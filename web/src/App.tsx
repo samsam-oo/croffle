@@ -44,6 +44,7 @@ import {
 import { ThemeToggle } from "./features/shell/ThemeToggle";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import { useTheme, type ThemeControls } from "./features/theme/useTheme";
+import { useLocale } from "./i18n";
 import { setupTakesPairingLink, useServerReady } from "./server";
 import { Button, Input, WindowDragStrip } from "./ui";
 
@@ -79,6 +80,8 @@ export default function App({
   readonly connectRequest?: string | null;
   readonly notificationLink?: string | null;
 }) {
+  // Another language renders everything again and keeps what is open.
+  useLocale();
   useCleanAddress();
   useServerReady();
   const engine = useEngine();

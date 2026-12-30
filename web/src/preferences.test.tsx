@@ -178,6 +178,7 @@ afterEach(() => {
   vi.doUnmock("./App");
   html.removeAttribute("data-croffle-preferences");
   html.removeAttribute("data-croffle-system-theme");
+  html.removeAttribute("data-croffle-language");
   html.removeAttribute("data-croffle-windows");
   html.removeAttribute("data-croffle-theme");
   html.removeAttribute("style");
@@ -594,6 +595,43 @@ describe("an app that keeps the preferences", () => {
       expect(kept).toEqual({ ...DEFAULTS, theme: "dark", compact: true });
     },
   );
+});
+
+describe("the language", () => {
+  async function chooseKorean() {
+    fireEvent.click(screen.getByRole("combobox", { name: "Language" }));
+    fireEvent.click(screen.getByRole("option", { name: "한국어" }));
+    await screen.findByRole("combobox", { name: "언어" });
+    await settle();
+  }
+
+  it("comes back in an app that keeps it, before anything shows", async () => {
+    html.dataset["croffleLanguage"] = "true";
+    kept = CHOSEN;
+    await openPage();
+    await chooseKorean();
+    expect(kept).toEqual({ ...CHOSEN, language: "ko" });
+
+    await restart();
+    await screen.findByRole("combobox", { name: "언어" });
+    expect(html.lang).toBe("ko");
+    toggle("Compact");
+    await settle();
+    expect(kept).toEqual({ ...CHOSEN, compact: true, language: "ko" });
+  });
+
+  it("is never sent to an app that would refuse it", async () => {
+    kept = CHOSEN;
+    await openPage();
+    await chooseKorean();
+    toggle("Compact");
+    await settle();
+    expect(kept).toEqual({ ...CHOSEN, compact: true });
+
+    // As on Android, whose webview keeps its storage.
+    await openPage();
+    await screen.findByRole("combobox", { name: "언어" });
+  });
 });
 
 it("leaves browsers and older apps with their own storage", async () => {

@@ -44,6 +44,7 @@ import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
 import type { Unsent } from "../shell/unsent";
+import { useLocale } from "../../i18n";
 import {
   Button,
   cn,
@@ -563,6 +564,7 @@ const ChatRow = memo(function ChatRow({
   readonly selectedRef: Ref<HTMLButtonElement>;
   readonly acts: RowActs;
 }) {
+  useLocale();
   const item: ChatRoot = { kind: "chat", id: chat.id };
   const key: RowKey = section === null ? `r:${String(chat.id)}` : itemKey(item);
   const label = chatLabel(chat, names);
@@ -652,6 +654,7 @@ const RosterList = memo(function RosterList({
   onCreateBot,
   onReveal,
 }: ListProps) {
+  useLocale();
   const { bots, changeTree } = engine;
   const online = engine.status === "online";
   const canChange = online && changeTree !== undefined;

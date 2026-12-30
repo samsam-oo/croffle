@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Fragment, memo, useId, useState, type ReactNode } from "react";
 
+import { useLocale } from "../../i18n";
 import { Button, Checkbox, cn, Input, Textarea } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { byteLength, reveal } from "../chat/text";
@@ -124,6 +125,7 @@ const Transcript = memo(function Transcript({
 }: {
   readonly messages: readonly ImportedMessage[];
 }) {
+  useLocale();
   return (
     <ReviewPages label="messages" count={messages.length}>
       {(start, end) => (
@@ -230,6 +232,7 @@ export const ReviewItem = memo(function ReviewItem({
   readonly onReview: (index: number | null) => void;
   readonly update: (row: Entry) => void;
 }) {
+  useLocale();
   const { item, included, index } = row;
   const sourceId = useId();
   const title =

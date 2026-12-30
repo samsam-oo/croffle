@@ -425,6 +425,9 @@ restores unread counts into a new page. See proposed
 
 Disconnecting or unpairing ends alerts for the device.
 
+The texts of the app and its languages are in
+[`src/i18n`](src/i18n/README.md).
+
 `src/preferences.ts` keeps the theme, Compact Mode, and the chat list's width
 in the Mac and Windows apps, whose private webview forgets `localStorage` when
 the app ends. It works only where the app sets `data-croffle-preferences` on

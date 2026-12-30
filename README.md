@@ -2303,6 +2303,9 @@ Settings opens on **General**. On a phone you see the page list first;
 to jump to a setting by name.
 
 - **General** has Appearance, Privacy, Notifications, and Helper model.
+  Appearance has the theme and the **Language** of this browser or app:
+  System, English or 한국어. So far only the frame of Settings and Appearance
+  are in Korean; the rest of the app is still in English.
 - **AI Accounts** is where you sign in to your AI providers.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
 - **[Vault](#vault-and-secure-forms)** has items, providers,
@@ -2476,7 +2479,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/settings/schedules/7` | Schedule number 7; `/settings/schedules/7/edit` opens its form and `/settings/schedules/new` an empty one. |
 | `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
-| `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `reply-finished` ("Replies and questions"), and `helper-model`. |
+| `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `language`, `reply-finished` ("Replies and questions"), and `helper-model`. |
 | `/settings/integrations/items/mcp` | MCP servers under Integrations. Use `integrations` for Apps or `app-provider` for App provider in place of `mcp`. |
 | `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
 | `/settings/nodes/3/scopes` | Opens the access form under "This computer" for the desktop app's own node. For other nodes, opens "Edit access" or, while approval is pending, "Review". Opening the link neither approves nor starts the node. |
@@ -3284,12 +3287,13 @@ is revoked, its keys in them no longer work.
 If the app cannot use its files, for example because their permissions were
 changed, it says so and does not store the key anywhere else.
 
-**Settings that stay in the apps.** The theme, Compact Mode, and the width
-of the chat list are kept when you close the app, for each server separately.
-This needs a current app and a current engine. An older iPhone or Linux app
-starts in the system's theme each time, and after its update you choose once
-more. "Disconnect" keeps them. Nothing else of the page is
-stored, and no chat.
+**Settings that stay in the apps.** The theme, Compact Mode, the width of the
+chat list and the language are kept when you close the app, for each server
+separately. This needs a current app and a current engine. An older iPhone or
+Linux app starts in the system's theme each time, and after its update you
+choose once more. An app from before the language setting starts in the
+system's language each time, except on Android. "Disconnect" keeps them.
+Nothing else of the page is stored, and no chat.
 
 ### Inbox
 

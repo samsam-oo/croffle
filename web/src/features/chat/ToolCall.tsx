@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { Fragment, memo, useRef, useState, type ReactNode } from "react";
 
+import { useLocale } from "../../i18n";
 import { cn } from "../../ui";
 import type { Shot } from "../screen/shots";
 import { Arrival } from "./Arrival";
@@ -509,6 +510,7 @@ const ToolRow = memo(function ToolRow({
   clipped,
   shot,
 }: CallProps & { readonly arriving: boolean }) {
+  useLocale();
   return (
     <li className="max-w-full min-w-0">
       <Arrival

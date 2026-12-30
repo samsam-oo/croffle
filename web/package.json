@@ -16,6 +16,7 @@
     "test:design": "node --test \"lint/**/*.test.js\"",
     "lint": "pnpm run lint:design",
     "lint:design": "pnpm run codegen && node lint/design-gate.js",
+    "i18n:untranslated": "eslint --rule \"croffle/untranslated: warn\" --ignore-pattern \"src/**/*.test.*\" --ignore-pattern \"src/{i18n,preview,test}/**\" src",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

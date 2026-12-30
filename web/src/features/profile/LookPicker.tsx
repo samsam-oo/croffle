@@ -1,5 +1,6 @@
 import { memo, useId, useState } from "react";
 
+import { useLocale } from "../../i18n";
 import { PictureChoice } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PARTS, choose, chosen, type Slot } from "../bots/look";
@@ -37,6 +38,7 @@ export const LookPicker = memo(function LookPicker({
   readonly disabled: boolean;
   readonly onChange: (look: string) => void;
 }) {
+  useLocale();
   const base = useId();
   const headingId = `${base}-heading`;
   const [shown, setShown] = useState<Slot>("shape");

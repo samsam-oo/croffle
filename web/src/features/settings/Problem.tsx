@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 
 /**
@@ -24,7 +25,7 @@ export function Problem({
       </p>
       {onRetry === undefined ? null : (
         <Button variant="outline" size="sm" onClick={onRetry}>
-          Try again
+          {t("common.tryAgain")}
         </Button>
       )}
     </div>

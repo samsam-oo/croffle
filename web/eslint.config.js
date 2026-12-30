@@ -169,6 +169,7 @@ export default defineConfig([
       "no-restricted-syntax": ["error", ...COMMON_SYNTAX],
       "croffle/no-inline-style": ["error", { allow: INLINE_STYLE_ALLOWLIST }],
       "croffle/no-raw-color": "error",
+      "croffle/i18n": "error",
       "croffle/icon-size": "error",
       "croffle/interactive-min-height": "error",
     },
@@ -217,5 +218,11 @@ export default defineConfig([
       "no-restricted-syntax": ["error", ...COMMON_SYNTAX, ...UI_SYNTAX],
       "no-restricted-imports": ["error", UI_IMPORTS],
     },
+  },
+
+  // Keeps what is on its way out as it was, its texts included.
+  {
+    files: ["src/ui/hold.ts"],
+    rules: { "croffle/i18n": "off" },
   },
 ]);

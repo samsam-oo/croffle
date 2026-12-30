@@ -10,6 +10,7 @@ import { Controls } from "../features/shell/Controls";
 import { useCleanAddress } from "../features/shell/navigation";
 import { Workspace, useOpenChat } from "../features/shell/Workspace";
 import { useTheme } from "../features/theme/useTheme";
+import { useLocale } from "../i18n";
 import { Button, cn } from "../ui";
 import { aiRevision, subscribeAi } from "./ai";
 import { useFixtureEngine } from "./fixtures";
@@ -64,6 +65,7 @@ function useLocalNotifications(): Notifications {
  * on this computer shows only where the page is marked as in the desktop app.
  */
 export function DesignPreviewApp() {
+  useLocale();
   useCleanAddress();
   const engine = useFixtureEngine();
   const theme = useTheme();

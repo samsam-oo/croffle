@@ -25,6 +25,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useLocale } from "../../i18n";
 import { cn } from "../../ui";
 import { followOwn } from "../shell/navigation";
 import { CodeBlock, Writing } from "./CodeBlock";
@@ -639,6 +640,7 @@ export const Markdown = memo(function Markdown({
   /** The text's leading mentions, in order; none when left out. */
   readonly mentions?: readonly Mention[] | undefined;
 }) {
+  useLocale();
   const [reading] = useState(() => new Reading());
   const length =
     mentions.find(({ start, end }) => start < revealed && revealed < end)

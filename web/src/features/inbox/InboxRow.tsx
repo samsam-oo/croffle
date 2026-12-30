@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { memo, useId, useRef, useState, type ReactNode } from "react";
 
+import { useLocale } from "../../i18n";
 import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { ActionDetails, actionWords } from "../chat/ApprovalCard";
@@ -171,6 +172,7 @@ const Summary = memo(function Summary({
   readonly line: string;
   readonly whole: boolean;
 }) {
+  useLocale();
   const { kind, at, pending, read, unread, sender, session, chat } = item;
   const type = kinds[kind];
   const time = chatTime(at, day);

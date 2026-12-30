@@ -1,12 +1,23 @@
 import { Check } from "lucide-react";
+import { useState } from "react";
 
-import { Button, SettingsGroup, SettingsSection, ThemeScope } from "../../ui";
+import { setLocale, useLocaleChoice, useT } from "../../i18n";
+import { isLanguage } from "../../preferences";
+import {
+  Button,
+  SettingsGroup,
+  SettingsRow,
+  SettingsSection,
+  SettingsSelect,
+  ThemeScope,
+} from "../../ui";
 import type { ThemeChoice } from "../theme/theme";
+import { Problem } from "./Problem";
 
 const THEMES = [
-  { theme: "light", name: "Light" },
-  { theme: "dark", name: "Dark" },
-  { theme: "system", name: "System" },
+  { theme: "light", name: "settings.theme.light" },
+  { theme: "dark", name: "settings.theme.dark" },
+  { theme: "system", name: "settings.theme.system" },
 ] as const;
 
 /**
@@ -58,9 +69,44 @@ function Preview({ theme }: { readonly theme: ThemeChoice }) {
   );
 }
 
+/** Each language goes by its own name, so that its speakers find it. */
+function LanguageSetting() {
+  const t = useT();
+  const choice = useLocaleChoice();
+  const [failed, setFailed] = useState(false);
+  const choose = (value: string) => {
+    if (!isLanguage(value)) return;
+    setFailed(false);
+    setLocale(value).catch(() => {
+      setFailed(true);
+    });
+  };
+  return (
+    <SettingsGroup>
+      <SettingsRow
+        id="language"
+        label={t("settings.language")}
+        control={
+          <SettingsSelect
+            aria-label={t("settings.language")}
+            value={choice}
+            options={[
+              { value: "system", label: t("settings.language.system") },
+              { value: "en", label: "English" },
+              { value: "ko", label: "한국어" },
+            ]}
+            onValueChange={choose}
+          />
+        }
+      />
+      <Problem>{failed ? t("settings.language.failed") : null}</Problem>
+    </SettingsGroup>
+  );
+}
+
 /**
- * Preview each choice side by side. The theme applies at once, to
- * this browser or app only, which remembers it.
+ * Preview each choice side by side. The theme and the language apply at once,
+ * to this browser or app only, which remembers them.
  */
 export function AppearancePage({
   theme,
@@ -69,12 +115,13 @@ export function AppearancePage({
   readonly theme: ThemeChoice;
   readonly onChooseTheme: (theme: ThemeChoice) => void;
 }) {
+  const t = useT();
   return (
-    <SettingsSection title="Appearance">
+    <SettingsSection title={t("settings.appearance")}>
       <SettingsGroup id="theme">
         <div
           role="group"
-          aria-label="Theme"
+          aria-label={t("settings.theme")}
           className="grid grid-cols-3 gap-2 p-2"
         >
           {THEMES.map((option) => {
@@ -91,7 +138,7 @@ export function AppearancePage({
               >
                 <Preview theme={option.theme} />
                 <span className="flex items-center justify-center gap-1">
-                  {option.name}
+                  {t(option.name)}
                   {chosen ? (
                     <Check aria-hidden="true" className="size-4" />
                   ) : null}
@@ -101,6 +148,7 @@ export function AppearancePage({
           })}
         </div>
       </SettingsGroup>
+      <LanguageSetting />
     </SettingsSection>
   );
 }

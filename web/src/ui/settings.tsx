@@ -1,6 +1,7 @@
 import { Link2 } from "lucide-react";
 import { useContext, useId, type ReactNode } from "react";
 
+import { t } from "../i18n";
 import { buttonVariants } from "./button";
 import { cn } from "./cn";
 import { SettingsJumpContext } from "./settings-target";
@@ -138,7 +139,7 @@ function SettingsLink({
 }) {
   const jumps = useContext(SettingsJumpContext);
   return (
-    <Tooltip label={`Link to ${title}`}>
+    <Tooltip label={t("settings.linkTo", { setting: title })}>
       {(trigger) => (
         <a
           {...trigger}

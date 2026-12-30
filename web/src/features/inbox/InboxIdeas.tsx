@@ -1,6 +1,7 @@
 import { Lightbulb } from "lucide-react";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { useLocale } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -69,6 +70,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
   readonly bots: readonly Bot[];
   readonly fallback: ReactNode;
 }) {
+  useLocale();
   const [batches, setBatches] = useState<ReadonlyMap<number, IdeaBatch>>(
     () => new Map(),
   );
