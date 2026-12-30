@@ -360,7 +360,8 @@ function Slot({ name }: { readonly name: keyof Slots }) {
  * chat's drag, over the search field so that no row shifts under the
  * pointer. Which folders are collapsed lives in this page only.
  *
- * A direct chat goes by its bot's name, and by its title only after it.
+ * A direct chat goes by its own title, then by whom it is with; without one,
+ * by that name alone.
  * Compact Mode, among the list options, keeps every chat on one line.
  * Off, a chat's row also shows its latest message. Both
  * count the messages that arrived unread since the page loaded.
@@ -572,8 +573,8 @@ const ChatRow = memo(function ChatRow({
     <TreeRow
       rowKey={key}
       parentKey={typeof section === "number" ? folderKey(section) : undefined}
-      title={chatTitle(chat, names)}
-      {...label}
+      title={label.heading}
+      aside={label.aside}
       state={state}
       details={compact ? undefined : summary}
       unread={unread}
@@ -1130,7 +1131,7 @@ const RosterList = memo(function RosterList({
   /** Only a room in the ordered list has a tree item, never a search hit. */
   const roomRow = (thread: SharedThread, item?: ChatRoot) => {
     if (shared === undefined) return null;
-    const { id, title, unread, pending } = thread;
+    const { id, title, aside, unread, pending } = thread;
     const summary = plainPreview(thread.summary);
     const folder = roomFolder(id);
     return (
@@ -1143,7 +1144,7 @@ const RosterList = memo(function RosterList({
             : undefined
         }
         title={title}
-        aside={compact ? summary : undefined}
+        aside={aside ?? (compact ? summary : undefined)}
         current={shared.selected === id}
         selectedRef={selectedRef}
         unread={unread}
@@ -1203,7 +1204,7 @@ const RosterList = memo(function RosterList({
           ref={drag.cardRef}
           icon={<ThreadAvatar thread={thread} large={!compact} />}
           title={thread.title}
-          detail={thread.summary}
+          detail={(compact ? thread.aside : undefined) ?? thread.summary}
         />
       );
     }
@@ -1341,10 +1342,11 @@ const RosterList = memo(function RosterList({
     }
     for (const thread of matchingThreads(text)) {
       const folder = roomFolder(thread.id);
+      const detail = [thread.aside, folder?.title].filter(Boolean).join(" · ");
       places.push({
         key: `chat:shared/${thread.id}`,
         title: thread.title,
-        ...(folder === undefined ? {} : { detail: folder.title }),
+        ...(detail === "" ? {} : { detail }),
         kind: "shared",
         thread,
         unread: thread.unread,

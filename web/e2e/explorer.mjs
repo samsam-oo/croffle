@@ -40,8 +40,7 @@
  * unrelated chats and one moved by hand where they are; Undo takes it
  * back, and a second run, which puts the folders first again, on the rest
  * says it found no related chats, a notice that goes away by itself.
- * A chat with one bot goes by the bot's
- * name, its own title following; one with several by its title, then them.
+ * A chat goes by its own title, its bot or bots following.
  *
  * A chat with croffle and Scout is made from the draft too, by picking
  * both in Add people, with no name to give: it goes by its own title, with
@@ -210,17 +209,9 @@ function rowsIn(scope) {
 /** The bots of the journey, for a pattern. */
 const ANY_BOT = `(?:${LEAD}|${OTHER})`;
 
-/**
- * What the row of a folder or chat is named: starting with `title`, after
- * the bot's name in a chat with one bot.
- */
-function rowName(title) {
-  return new RegExp(`^(?:${ANY_BOT}\\s*,\\s*)?${escaped(title)}`);
-}
-
 /** The row of the folder or chat titled `title`. */
 function row(scope, title) {
-  return scope.getByRole("button", { name: rowName(title) });
+  return scope.getByRole("button", { name: startsWith(title) });
 }
 
 function selectedRow(page) {
@@ -433,11 +424,10 @@ async function touchscreen(page) {
  */
 const STATE = String.raw`(\s*,\s*[A-Z][a-z]+( [a-z]+)?)?$`;
 
-/** A chat's row: its one bot, then its title, or its title, then its bots. */
+/** A chat's row: its title, then its bot or bots. */
 function owned(scope, title, owner) {
-  const [first, then] = owner === BOTH ? [title, owner] : [owner, title];
   return scope.getByRole("button", {
-    name: new RegExp(`^${escaped(first)}\\s*,\\s*${escaped(then)}${STATE}`),
+    name: new RegExp(`^${escaped(title)}\\s*,\\s*${escaped(owner)}${STATE}`),
   });
 }
 
@@ -638,7 +628,7 @@ async function opened(page, bot, title, stage, current = true) {
   if (current) {
     await visible(
       selectedRow(page).and(
-        explorer(page).getByRole("button", { name: rowName(title) }),
+        explorer(page).getByRole("button", { name: startsWith(title) }),
       ),
     ).catch((error) => {
       throw new Error(`${stage}: ${title} is not the current row`, {
@@ -651,7 +641,7 @@ async function opened(page, bot, title, stage, current = true) {
   );
   await visible(
     page
-      .getByRole("region", { name: bot, exact: true })
+      .getByRole("region", { name: `${title}, ${bot}`, exact: true })
       .getByText(title, { exact: true })
       .first(),
   );
@@ -905,12 +895,12 @@ export async function checkChatExplorer(page, kit) {
   await page.setViewportSize(DESKTOP);
   const nav = await visible(explorer(page));
   // The search is the first in Chats. A wide screen's grows into a panel
-  // over the chat, whose results name the bot first, as the rows do.
+  // over the chat, whose results name the title first, as the rows do.
   const search = nav.getByRole("searchbox", { name: "Search chats" });
   const results = nav.getByRole("region", { name: "Chat search" });
   const result = (title, owner = ANY_BOT) =>
     results.getByRole("option", {
-      name: new RegExp(`^${owner} ${escaped(title)}`),
+      name: new RegExp(`^${escaped(title)}.* ${owner}`),
     });
   const chatRow = (title) => row(nav, title).first();
 

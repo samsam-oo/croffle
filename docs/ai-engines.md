@@ -1916,7 +1916,9 @@ number; the list of the calls,
 memory steps included, stays closed until the user opens it
 ([0073](adr/0073-grouped-tool-steps.md),
 [0096](adr/0096-tool-calls-always-counted-and-listed.md), and
-[0108](adr/0108-tool-call-lists-closed-until-opened.md), proposed);
+[0108](adr/0108-tool-call-lists-closed-until-opened.md), proposed), and
+the line looks failed only if the last of them failed
+([0356](adr/0356-titles-first-table-copy-and-last-failure.md), proposed);
 turns from before
 the change are split at the visible `ai_delta` text instead
 ([0048](adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),

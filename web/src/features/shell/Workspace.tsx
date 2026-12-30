@@ -1871,6 +1871,7 @@ export function Workspace({
         engine={engine}
         asking={asking}
         people={people.api}
+        threads={people.threads}
         view={inboxView}
         onView={setInboxView}
         listRef={inboxList}
@@ -2068,6 +2069,8 @@ export function Workspace({
                 critical={
                   <CriticalCard
                     items={inbox.items}
+                    bots={bots}
+                    tree={engine.tree}
                     onOpen={(item) => {
                       openInboxItem(item, "chats");
                     }}

@@ -1312,8 +1312,11 @@ like tabs, in an order you set and your devices share (proposed
 On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
 **Compact Mode** are in **Chat list options** (the three dots) at its foot.
-Each chat goes by its bot's name, followed by the chat's own title if it
-has one. A closed folder shows its title and up to three small faces of the
+A chat with one bot goes by its title, followed by the bot's name; without a
+title of its own it goes by the bot. A one-to-one chat with a person works the
+same, and so do the chat's header, search, Inbox and the browser tab (proposed
+[ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md)).
+A closed folder shows its title and up to three small faces of the
 bots inside, and is highlighted only while it holds the open chat. An open
 one is a card around its contents (proposed
 [ADR 0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)).
@@ -1624,7 +1627,12 @@ quotes `>`, lists, headings, and fenced code, with line breaks kept; web,
 e-mail, phone and [app links](#links-in-the-app) become links, HTML is not interpreted, and images written in Markdown are not
 loaded. The copy button in the top right corner of a code block copies its
 code exactly as written, also over plain HTTP; while a reply is still being
-written, it appears once the block is complete. A fenced code block marked
+written, it appears once the block is complete. A table has the same button. It
+copies the table with its bold text and links for editors, and as tab-separated
+cells for spreadsheets and Slack, which turns them into a table of its own without
+the bold text and links (proposed
+[ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md); not tried
+with the real Slack). A fenced code block marked
 `mermaid` shows as a diagram, such as a
 flowchart or a sequence, once it is complete: click it to enlarge it, or choose
 **Show code** for its source. One that has an error or is too large stays
@@ -3300,7 +3308,8 @@ Nothing else of the page is stored, and no chat.
 Choose **Inbox** on the bottom bar or the bell beside Friends on wide
 screens to see what needs you, even with
 [notifications](#notifications-optional) off. Each row shows who wrote, in
-which chat, and how many messages are unread. **Unread only**, beside the
+which chat, and how many messages are unread; for a one-to-one chat with a title,
+the title comes first. **Unread only**, beside the
 **Inbox** title, works with any of these views:
 
 - **All** includes activity you've read and notices when a bot sends a

@@ -459,8 +459,30 @@ describe("one schedule", () => {
     await travel(() => {
       window.history.back();
     });
-    await user.click(await button("Open chat Helper · Reports"));
+    await user.click(await button("Open chat Reports · Helper"));
     expect(window.location.pathname).toBe("/chats/21");
+  });
+
+  it("names a chat before its bot, and the bot once", async () => {
+    engine.schedules = [
+      answered({ text: "Titled.", session_id: 21 }),
+      answered({ id: 8, text: "Untitled.", session_id: 11 }),
+      answered({ id: 9, text: "Together.", session_id: 24 }),
+      answered({
+        id: 10,
+        text: "Linked.",
+        session_id: 900,
+        channel: { provider: "discord", name: "Helper" },
+      }),
+    ];
+    openAt(PATH);
+    expect(await row("Titled.")).toHaveTextContent(/Reports · Helper$/u);
+    expect(await row("Untitled.")).toHaveTextContent(/Helper$/u);
+    expect(await row("Untitled.")).not.toHaveTextContent(/· Helper$/u);
+    expect(await row("Together.")).toHaveTextContent(/Helper · Team$/u);
+    expect(await row("Linked.")).toHaveTextContent(
+      /Helper · Discord · Helper$/u,
+    );
   });
 
   it("asks before it deletes, then closes and focuses the page", async () => {

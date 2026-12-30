@@ -32,7 +32,7 @@ import type {
   TreeChange,
 } from "../connection";
 import { RequestError } from "../connection/http";
-import { useThreads } from "../people/threads";
+import { useThreads, type SharedThread } from "../people/threads";
 import type { Contact, Local } from "../people/types";
 import { roomKey } from "./explorer";
 import { Roster } from "./Roster";
@@ -88,7 +88,10 @@ const weekendId = "abcdef0123456789abcdef0123456789";
 const clubId = "fedcba9876543210fedcba9876543210";
 
 function sharedRooms(
-  threads = [thread(weekendId, "Weekend"), thread(clubId, "Club")],
+  threads: readonly SharedThread[] = [
+    thread(weekendId, "Weekend"),
+    thread(clubId, "Club"),
+  ],
 ) {
   return {
     threads,
@@ -244,9 +247,9 @@ function bar() {
 
 const row = (name: RegExp | string) => screen.getByRole("button", { name });
 /** Of both bots in `tree`, of Scout alone in `nested`. */
-const standup = () => row(/^(?:Standup,|Scout,\s*Standup)/u);
-const notes = () => row(/^Scout,\s*Notes/u);
-const trip = () => row(/^(?:Ada|Scout),\s*Trip/u);
+const standup = () => row(/^Standup,/u);
+const notes = () => row(/^Notes,\s*Scout/u);
+const trip = () => row(/^Trip,\s*(?:Ada|Scout)/u);
 const work = () => row("Work");
 
 /** The row keys of a list, those of its folders' chats included. */
@@ -281,9 +284,9 @@ describe("Roster", () => {
 
     expect(keysOf("Pinned chats")).toEqual(["c:31", "c:20"]);
     expect(keysOf("Open chats")).toEqual(["c:30", "f:5", "c:40", "c:41"]);
-    // A group goes by its title, a direct chat by its bot.
+    // A group and a direct chat go by their titles, then their bots.
     expect(standup()).toHaveAccessibleName(/^Standup,\s*Scout, Ada$/u);
-    expect(trip()).toHaveAccessibleName(/^Ada,\s*Trip$/u);
+    expect(trip()).toHaveAccessibleName(/^Trip,\s*Ada$/u);
     expect(trip()).toHaveAttribute("aria-current", "true");
     expect(work()).not.toHaveTextContent(/\d/u);
     expect(work()).not.toHaveAccessibleDescription();
@@ -457,7 +460,7 @@ describe("Roster", () => {
 
     await user.click(work());
     expect(work()).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /^Scout,/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notes,/u })).toBeNull();
     await user.keyboard("{ArrowRight}{ArrowDown}");
     expect(notes()).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
@@ -551,6 +554,21 @@ describe("Roster", () => {
     );
     expect(row("Weekend")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Visitors" })).toBeNull();
+  });
+
+  it("says whom a titled shared chat is with, on one line and on two", async () => {
+    const user = userEvent.setup();
+    show(undefined, { chats: [], folders: [] }, [], [], new Set(), {
+      shared: sharedRooms([{ ...thread(weekendId, "Weekend"), aside: "Kai" }]),
+    });
+    expect(row(/^Weekend,/u)).toHaveAccessibleName(/^Weekend,\s*Kai$/u);
+    await user.click(row("Chat list options"));
+    await user.click(screen.getByRole("switch", { name: "Compact Mode" }));
+    onTestFinished(() => {
+      localStorage.clear();
+    });
+    expect(row(/^Weekend,/u)).toHaveAccessibleName(/^Weekend,\s*Kai$/u);
+    expect(row(/^Weekend,/u)).toHaveAccessibleDescription("No messages yet");
   });
 
   it("pins from the row's actions, which offer no move", async () => {
@@ -1348,7 +1366,7 @@ describe("Roster long press", () => {
     wait(1);
     // Felt and seen at once, before the finger moves.
     expect(haptic).toHaveBeenCalledExactlyOnceWith("lift");
-    expect(lifted()).toHaveTextContent(/^Ada/u);
+    expect(lifted()).toHaveTextContent(/^Trip/u);
     expect(liftedAt()).toBe("10px");
     // Its place in the list stays.
     expect(trip()).toHaveAttribute("data-source", "true");
@@ -1662,7 +1680,7 @@ describe("Roster moves", () => {
     layOut();
     mouseAt("pointerDown", trip(), 70);
     mouseAt("pointerMove", work(), 22);
-    expect(lifted()).toHaveTextContent(/^Ada/u);
+    expect(lifted()).toHaveTextContent(/^Trip/u);
     expect(trip()).toHaveAttribute("data-source", "true");
     expect(edges()).toEqual(["before"]);
     expect(work()).not.toHaveAttribute("data-drop");
@@ -1964,7 +1982,7 @@ describe("Roster moves", () => {
         shared: sharedRooms(),
       });
       const drag = lift(row("Club"));
-      drag.over(row(/^Scout,\s*Pinned/u));
+      drag.over(row(/^Pinned,\s*Scout/u));
       expect(edges()).toEqual([]);
       drag.drop();
       expect(changeTree).not.toHaveBeenCalled();

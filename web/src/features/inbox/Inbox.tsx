@@ -16,12 +16,14 @@ import {
 import { selectionFeedback } from "../../haptics";
 import { Badge, Button, cn, Tooltip } from "../../ui";
 import { botLabels } from "../labels";
+import type { SharedThread } from "../people/threads";
 import { useToday } from "../roster/chatTime";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import type { Item } from "./api";
 import { chatOf } from "./chosen";
 import { InboxIdeas } from "./InboxIdeas";
 import { InboxRow, ListHeading, type RowSource } from "./InboxRow";
+import { itemLabel, senderName } from "./label";
 import type { InboxState } from "./useInbox";
 
 /** Reading an item clears its unread mark, not an outstanding decision. */
@@ -177,6 +179,8 @@ export interface InboxView {
 export const ALL_ACTIVITY: InboxView = { filter: "All", unreadOnly: false };
 
 interface Props extends RowSource {
+  /** The chats with people, whose rows go by what the chat list calls them. */
+  readonly threads: readonly SharedThread[];
   readonly view: InboxView;
   readonly onView: (view: InboxView) => void;
   /** The scrolling list, which takes the focus as the Inbox opens. */
@@ -211,6 +215,7 @@ export function Inbox({
   engine,
   asking,
   people,
+  threads,
   view,
   onView,
   listRef,
@@ -222,7 +227,7 @@ export function Inbox({
   onOpen,
 }: Props) {
   const { items, error, loading } = state;
-  const { bots } = engine;
+  const { bots, tree } = engine;
   const { filter, unreadOnly } = view;
   const online = engine.status === "online";
   const titleId = useId();
@@ -242,6 +247,14 @@ export function Inbox({
     [items, today, view, chosen],
   );
   const names = useMemo(() => botLabels(bots), [bots]);
+  const chats = useMemo(
+    () => new Map(tree?.chats.map((chat) => [String(chat.id), chat])),
+    [tree],
+  );
+  const rooms = useMemo(
+    () => new Map(threads.map((thread) => [thread.id, thread])),
+    [threads],
+  );
   const pictures = useMemo(
     () => new Map(people?.contacts.map(({ id, avatar }) => [id, avatar])),
     [people?.contacts],
@@ -314,23 +327,23 @@ export function Inbox({
           )}
         >
           {rows.map((item) => {
-            const { sender } = item;
+            const { sender, session, room } = item;
             const isChosen = item.id === chosen?.id;
+            const name = senderName(item, names);
+            const label = itemLabel(
+              item,
+              name,
+              session === null ? undefined : chats.get(session),
+              room === null ? undefined : rooms.get(room),
+            );
             return (
               <InboxRow
                 key={item.id}
                 item={item}
                 day={heading === "Yesterday" ? yesterday : today}
-                // An older engine names nobody but in the title.
-                name={
-                  item.kind === "vault"
-                    ? "Vault"
-                    : ((sender?.kind === "bot" && sender.id !== null
-                        ? names.get(Number(sender.id))
-                        : undefined) ??
-                      sender?.name ??
-                      item.title)
-                }
+                name={name}
+                heading={label.heading}
+                aside={label.aside}
                 avatar={
                   sender?.kind === "person" && sender.id !== null
                     ? (pictures.get(sender.id) ?? "")

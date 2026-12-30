@@ -1,3 +1,35 @@
+import { PRIMARY_TITLE } from "./connection/tree";
+
+/** How a chat is called where it shows: `heading` first, then `aside`, dimmed. */
+export interface ChatLabel {
+  readonly heading: string;
+  readonly aside?: string | undefined;
+}
+
+/** The title someone or the helper gave a chat; null while it has none. */
+export function ownTitle(title: string | null | undefined): string | null {
+  return title === undefined || title === "" || title === PRIMARY_TITLE
+    ? null
+    : title;
+}
+
+/**
+ * A one-to-one chat goes by its own title, and the bot or person it is with
+ * follows. Without a title of its own it goes by that name alone.
+ */
+export function directLabel(
+  name: string,
+  title: string | null | undefined,
+): ChatLabel {
+  const own = ownTitle(title);
+  return own === null ? { heading: name } : { heading: own, aside: name };
+}
+
+/** A label where it has to be one plain text. */
+export function labelText({ heading, aside }: ChatLabel): string {
+  return aside === undefined ? heading : `${heading} · ${aside}`;
+}
+
 /**
  * What to call each item in a list, by its ID: its name, or, where several
  * share one, the name numbered in list order, "Helper (1)" and "Helper (2)".
