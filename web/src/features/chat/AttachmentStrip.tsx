@@ -97,6 +97,7 @@ export function AttachmentStrip({
               <img
                 src={url}
                 alt=""
+                data-picture=""
                 className="h-12 w-12 rounded-lg object-cover"
               />
             </Button>

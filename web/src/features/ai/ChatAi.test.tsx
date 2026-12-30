@@ -615,6 +615,46 @@ async function finishSignIn() {
   });
 }
 
+describe("the shortcut to choose a model", () => {
+  const press = (user: UserEvent) =>
+    user.keyboard("{Control>}{Shift>}M{/Shift}{/Control}");
+
+  it("opens and closes the choices as their button does", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(5, "Work", "codex")];
+    server.bots = [{ bot_id: 1, steps: [step("codex", 5)] }];
+    render(<Harness />);
+    await waitFor(() => {
+      expect(trigger()).toBeEnabled();
+    });
+    await user.click(screen.getByRole("textbox", { name: "Message" }));
+    await press(user);
+    expect(
+      screen.getByRole("group", { name: "Accounts for this chat" }),
+    ).toBeVisible();
+    expect(trigger()).toHaveFocus();
+    await press(user);
+    expect(
+      screen.queryByRole("group", { name: "Accounts for this chat" }),
+    ).toBeNull();
+  });
+
+  it("opens Select model where that is shown", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(5, "Work", "codex")];
+    render(<Harness />);
+    const button = await screen.findByRole("button", { name: SELECT_MODEL });
+    await user.click(screen.getByRole("textbox", { name: "Message" }));
+    await press(user);
+    expect(
+      await screen.findByRole("dialog", { name: SELECT_MODEL }),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
+    await selectModelClosed();
+    expect(button).toHaveFocus();
+  });
+});
+
 describe("without a model that answers", () => {
   /** Starts a new chat to Second, while Helper's chat was open. */
   async function draftToSecond(user: UserEvent, text: string) {

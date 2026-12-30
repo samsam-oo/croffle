@@ -17,6 +17,7 @@ interface Labels {
 
 const SETTINGS: Readonly<Record<string, string>> = {
   general: "General",
+  shortcuts: "Shortcuts",
   "ai-accounts": "AI Accounts",
   integrations: "Integrations",
   server: "Server",

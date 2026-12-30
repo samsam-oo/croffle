@@ -12,7 +12,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { useLocale } from "../../i18n";
-import { Badge, Button, cn } from "../../ui";
+import { Badge, Button, cn, useWorkspaceShortcut } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { bubble } from "../chat/bubble";
 import { LogEdges } from "../chat/ChatHeader";
@@ -481,11 +481,14 @@ const Post = memo(function Post({
 function RoomLog({
   sent,
   target,
+  onCopy,
   ...context
 }: PostContext & {
   readonly sent: readonly Sent[];
   /** The post a link asks for. */
   readonly target: string | null;
+  /** Copies a text, as its Quick actions do. */
+  readonly onCopy: (text: string) => void;
 }) {
   const { local } = context;
   const { id, status, direct, messages } = local.room;
@@ -498,6 +501,17 @@ function RoomLog({
   const listOpen = useRouteParam("chat") === "list";
   const settings = useRouteParam("settings");
   const visible = (wide || !listOpen) && settings === null;
+  const reply = messages.findLast(
+    (message) => message.via_bot && message.kind === "reply",
+  );
+  useWorkspaceShortcut(
+    "copyReply",
+    visible && reply !== undefined
+      ? () => {
+          onCopy(reply.text);
+        }
+      : null,
+  );
   // The first ones are just there; the others come in.
   const [opened] = useState(rows.length);
 
@@ -734,9 +748,11 @@ function Messages({
   const mention = useCallback((bot: RoomParticipant) => {
     field.current?.mention(bot);
   }, []);
-  const { open: onActions, overlays } = useMessageActions({
-    onQuote: writing ? quote : undefined,
-  });
+  const {
+    open: onActions,
+    copy,
+    overlays,
+  } = useMessageActions({ onQuote: writing ? quote : undefined });
   const timeline = (
     <>
       <RoomLog
@@ -746,6 +762,7 @@ function Messages({
         run={run}
         target={target}
         sent={outbox}
+        onCopy={copy}
         onActions={onActions}
         onMention={writing && !soleBot ? mention : null}
       />

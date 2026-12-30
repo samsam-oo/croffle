@@ -1,5 +1,5 @@
 import { ChevronDownIcon, LoaderCircle } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
   Button,
@@ -10,6 +10,8 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useShortcuts,
+  useWorkspaceShortcut,
 } from "../../ui";
 import { accountName } from "../bots/BotModelFields";
 import type { Bot } from "../connection";
@@ -46,7 +48,23 @@ function message(error: unknown): string {
 }
 
 /** In the model picker's place, as tall, while no account answers the bot. */
-export function SelectModelButton({ onOpen }: { readonly onOpen: () => void }) {
+export function SelectModelButton({
+  visible,
+  onOpen,
+}: {
+  /** Whether the shortcut to choose a model may press it. */
+  readonly visible: boolean;
+  readonly onOpen: () => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  const shortcuts = useShortcuts();
+  const open = () => {
+    // Safari does not focus a pressed button, and closing the dialog gives
+    // the focus back to what had it.
+    button.current?.focus({ preventScroll: true });
+    onOpen();
+  };
+  useWorkspaceShortcut("chooseModel", visible ? open : null);
   return (
     <div
       className="
@@ -55,21 +73,18 @@ export function SelectModelButton({ onOpen }: { readonly onOpen: () => void }) {
       "
     >
       <Button
+        ref={button}
         variant="ghost"
         size="sm"
         aria-haspopup="dialog"
+        aria-keyshortcuts={shortcuts.aria("chooseModel")}
         className="
           max-w-full min-w-0 shrink rounded-full px-2 text-base
           whitespace-normal
           lg:pr-2 lg:pl-3 lg:text-xs lg:whitespace-nowrap lg:text-foreground
           lg:hover:bg-secondary
         "
-        onClick={(event) => {
-          // Safari does not focus a pressed button, and closing the dialog
-          // gives the focus back to what had it.
-          event.currentTarget.focus({ preventScroll: true });
-          onOpen();
-        }}
+        onClick={open}
       >
         <span
           className="

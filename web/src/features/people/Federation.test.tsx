@@ -230,6 +230,40 @@ describe("Friend addresses", () => {
     ]);
   });
 
+  it("answers a request from the menu of its row", async () => {
+    const { user, writes } = openFriends({
+      directory: [{ ...friend, relation: "incoming", bots: [] }],
+    });
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: await screen.findByRole("button", { name: /^River/u }),
+    });
+    await user.click(screen.getByRole("menuitem", { name: "Decline" }));
+    expect(writes).toEqual([
+      ["/api/social", { op: "reject", user: friend.id }],
+    ]);
+  });
+
+  it("asks before the menu of a friend removes them", async () => {
+    const { user, writes } = openFriends({ directory: [friend] });
+    const row = await screen.findByRole("button", { name: /^River/u });
+    const remove = async () => {
+      row.focus();
+      await user.keyboard("{Shift>}{F10}{/Shift}");
+      await user.click(screen.getByRole("menuitem", { name: "Remove friend" }));
+    };
+    await remove();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(writes).toEqual([]);
+    expect(row).toHaveFocus();
+
+    await remove();
+    await user.click(screen.getByRole("button", { name: "Remove friend" }));
+    expect(writes).toEqual([
+      ["/api/social", { op: "remove", user: friend.id }],
+    ]);
+  });
+
   it("matches a remote shared bot by its exact owner, not a local namesake", () => {
     const local = { ...friend, username: "river", id: "c".repeat(32) };
     const all = friendRecipients([local, friend]);

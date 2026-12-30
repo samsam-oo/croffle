@@ -11,7 +11,7 @@ import { useCleanAddress } from "../features/shell/navigation";
 import { Workspace, useOpenChat } from "../features/shell/Workspace";
 import { useTheme } from "../features/theme/useTheme";
 import { useLocale } from "../i18n";
-import { Button, cn } from "../ui";
+import { Button, cn, ContextMenu } from "../ui";
 import { aiRevision, subscribeAi } from "./ai";
 import { useFixtureEngine } from "./fixtures";
 import "./preview.css";
@@ -120,6 +120,7 @@ export function DesignPreviewApp() {
           />
         )}
       />
+      <ContextMenu />
     </div>
   );
 }

@@ -31,6 +31,7 @@ import {
   SettingsDialogContent,
 } from "./dialog";
 import { Input } from "./input";
+import { menuTrigger, type MenuEvent } from "./menu-trigger";
 import {
   browserMoved,
   clearSlide,
@@ -39,7 +40,7 @@ import {
   useParked,
 } from "./paneSlide";
 import { SettingsJumpContext, type SettingsTarget } from "./settings-target";
-import { matchesShortcut, shortcutAria, shortcutLabel } from "./shortcuts";
+import { matchesShortcut, useShortcuts } from "./shortcuts";
 import { useEdgeBack } from "./useEdgeBack";
 
 /** A setting Settings search can find; `id` is the DOM id of its element. */
@@ -76,6 +77,8 @@ export interface SettingsShellSubpages {
    */
   readonly loading?: boolean | undefined;
   readonly entries: readonly SettingsShellSubpage[];
+  /** Opens the quick actions of the page `id`, from its rail entry. */
+  readonly onMenu?: ((event: MenuEvent, id: number) => void) | undefined;
 }
 
 /**
@@ -495,7 +498,7 @@ function RailPages({
   readonly onToggle: () => void;
   readonly onOpen: (entry: Entry) => void;
 }) {
-  const { entries } = subpages;
+  const { entries, onMenu } = subpages;
   if (entries.length === 0) {
     return (
       <li
@@ -531,10 +534,15 @@ function RailPages({
               onClick={() => {
                 onOpen(entry);
               }}
+              {...(onMenu &&
+                menuTrigger((event) => {
+                  onMenu(event, subpage.id);
+                }))}
               className={cn(
                 ENTRY,
                 `
                   gap-3 py-1 text-base
+                  data-held:select-none
                   max-md:min-h-12 max-md:text-lg
                 `,
                 selected ? SELECTED : IDLE,
@@ -825,6 +833,7 @@ function SettingsBody({
   readonly children: (id: string, subpageId?: number) => ReactNode;
 }) {
   const wide = useWide();
+  const shortcuts = useShortcuts();
   /** Where this opening started, which decides what is focused first. */
   const [start] = useState(place === null ? "list" : "page");
   const [view, setView] = useState<View>(() => ({
@@ -1483,7 +1492,7 @@ function SettingsBody({
               type="search"
               aria-label={t("settings.search.label")}
               data-settings-search=""
-              aria-keyshortcuts={shortcutAria("searchSettings")}
+              aria-keyshortcuts={shortcuts.aria("searchSettings")}
               aria-describedby={searchHintId}
               placeholder={t("settings.search")}
               autoComplete="off"
@@ -1531,7 +1540,7 @@ function SettingsBody({
                   pointer-coarse:hidden
                 "
               >
-                {shortcutLabel("searchSettings")}
+                {shortcuts.label("searchSettings")}
               </kbd>
             ) : null}
           </div>

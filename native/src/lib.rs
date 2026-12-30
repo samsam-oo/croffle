@@ -26,10 +26,11 @@
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
 //! shows, stops, and proposes to start or change the node on this computer,
 //! which the user confirms in a separate, local-only window. Everywhere the
-//! shell keeps how the page looks and shows what is around it in the same
-//! theme; see `preferences` and `surroundings`. On both platforms and Linux,
-//! the page can discover standard bot installations and request their files
-//! with a separate confirmation for each load; see `desktop`.
+//! shell keeps how the page looks and its changed keyboard shortcuts, and
+//! shows what is around it in the same theme; see `preferences` and
+//! `surroundings`. On both platforms and Linux, the page can discover standard
+//! bot installations and request their files with a separate confirmation for
+//! each load; see `desktop`.
 //!
 //! On macOS, iOS and Windows the user chooses the engine on the launcher,
 //! a page inside the app, by its address or a pairing link. Only that page

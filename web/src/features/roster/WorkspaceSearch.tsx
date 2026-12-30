@@ -23,15 +23,7 @@ import {
   type Ref,
 } from "react";
 
-import {
-  Badge,
-  Button,
-  cn,
-  composes,
-  Input,
-  shortcutAria,
-  shortcutLabel,
-} from "../../ui";
+import { Badge, Button, cn, composes, Input, useShortcuts } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
@@ -297,6 +289,8 @@ export function WorkspaceSearch({
   const show = useCallback((open: boolean) => {
     setView((current) => (open ? (current ?? INITIAL) : null));
   }, []);
+  const shortcuts = useShortcuts();
+  const searchKeys = shortcuts.label("searchChats");
   const { root, onBlur } = useFloatingList<HTMLDivElement>(shown, show);
   const list = useRef<HTMLDivElement>(null);
   const focus = useCallback(() => {
@@ -505,7 +499,7 @@ export function WorkspaceSearch({
               compact={!shown}
               type="search"
               aria-label="Search chats"
-              aria-keyshortcuts={shortcutAria("searchChats")}
+              aria-keyshortcuts={shortcuts.aria("searchChats")}
               aria-autocomplete="list"
               aria-controls={chosen ? id : undefined}
               aria-activedescendant={current}
@@ -583,7 +577,7 @@ export function WorkspaceSearch({
                   <Clock aria-hidden="true" className="size-5" />
                 </Button>
               </>
-            ) : (
+            ) : searchKeys === undefined ? null : (
               <kbd
                 aria-hidden="true"
                 className="
@@ -593,7 +587,7 @@ export function WorkspaceSearch({
                   pointer-coarse:hidden
                 "
               >
-                {shortcutLabel("searchChats")}
+                {searchKeys}
               </kbd>
             )}
           </div>

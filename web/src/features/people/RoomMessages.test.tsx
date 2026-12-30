@@ -170,6 +170,23 @@ describe("what is written in a chat between people", () => {
     );
   });
 
+  it("copies the last answer of a bot by the shortcut, not what a person wrote after it", async () => {
+    const question = post("lea", "Which day?", { target: "kai" });
+    const { user, field } = open([
+      question,
+      post("kai", "On **Friday**", {
+        kind: "reply",
+        via_bot: true,
+        author_bot: 1,
+        reply_to: question.id,
+      }),
+      post("kai", "Great"),
+    ]);
+    await user.click(field());
+    await user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
+    await expect(navigator.clipboard.readText()).resolves.toBe("On **Friday**");
+  });
+
   it("offers to copy it as written and to quote it, but no link to it", async () => {
     const text = "**Lunch**\n\n- at _noon_";
     const { user, field, run } = open([post("kai", text)]);
@@ -217,7 +234,7 @@ describe("writing in a chat between people", () => {
     field().setSelectionRange(0, 3);
     await user.keyboard("{Control>}b{/Control}");
     expect(field()).toHaveValue("**big** news");
-    fireEvent.contextMenu(field());
+    await user.click(screen.getByRole("button", { name: "Formatting" }));
     await user.click(screen.getByRole("button", { name: "Italic" }));
     expect(field()).toHaveValue("***big*** news");
     await user.keyboard("{Enter}");

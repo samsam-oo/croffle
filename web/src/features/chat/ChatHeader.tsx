@@ -1,7 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import type { ReactNode, Ref } from "react";
 
-import { Button, cn } from "../../ui";
+import { Button, cn, menuTrigger, type MenuEvent } from "../../ui";
 
 /**
  * The top row of a chat, of any kind. On a narrow screen it is a bar over the
@@ -101,6 +101,7 @@ export function HeadingPill({
   popup,
   disabled = false,
   onClick,
+  onMenu,
 }: {
   readonly ref?: Ref<HTMLButtonElement>;
   /** A word before the avatar. */
@@ -118,6 +119,8 @@ export function HeadingPill({
   readonly popup?: boolean;
   readonly disabled?: boolean;
   readonly onClick?: ((opener: HTMLButtonElement) => void) | undefined;
+  /** Opens its quick actions; only with `onClick`. */
+  readonly onMenu?: (event: MenuEvent) => void;
 }) {
   const content = (
     <>
@@ -162,12 +165,14 @@ export function HeadingPill({
       onClick={(event) => {
         onClick(event.currentTarget);
       }}
+      {...(onMenu && menuTrigger(onMenu))}
       className={cn(
         look,
         start,
         `
           hover:bg-secondary hover:cut-secondary
           disabled:opacity-100
+          data-held:select-none
         `,
       )}
     >

@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
 
 import type { ChatTree } from "../connection";
 import { ArchivePage, ClosedChats } from "./ArchivePage";
@@ -36,6 +37,31 @@ it("keeps history available while the bot archive loads or cannot restore", () =
   expect(restore).toBeDisabled();
   expect(restore).toHaveAccessibleDescription("Folder · 1 chat");
   expect(history).toBeEnabled();
+});
+
+it("restores a folder from the menu of its row", async () => {
+  const user = userEvent.setup();
+  const changeTree = vi.fn().mockResolvedValue(1);
+  render(
+    <ArchivePage
+      bots={[]}
+      tree={{ chats: [], folders: [{ id: 1, title: "Work", archived: true }] }}
+      online
+      changeTree={changeTree}
+    />,
+  );
+  await user.pointer({
+    keys: "[MouseRight]",
+    target: screen.getByText("Work"),
+  });
+  await user.click(screen.getByRole("menuitem", { name: "Restore" }));
+  expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+    op: "archive",
+    kind: "folder",
+    id: 1,
+    archived: false,
+  });
+  expect(await screen.findByText("Restored Work.")).toBeInTheDocument();
 });
 
 it("lists only the outermost archives and counts chats each restore reveals", () => {

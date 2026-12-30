@@ -17,7 +17,13 @@ import {
   useState,
 } from "react";
 
-import { Button, type ButtonProps, cn } from "../../ui";
+import {
+  Button,
+  type ButtonProps,
+  cn,
+  useShortcuts,
+  useWorkspaceShortcut,
+} from "../../ui";
 import type { Account, AccountProvider } from "./api";
 import { focusPickerButton } from "./floatingList";
 import { AUTO_LABEL, type ModelOption, modelLabel, useModels } from "./models";
@@ -414,6 +420,7 @@ export function ChatAccountPicker({
   onReset,
   onStart,
   disabled,
+  visible,
 }: {
   readonly engineKey: string;
   /** Every account, oldest first. */
@@ -433,6 +440,8 @@ export function ChatAccountPicker({
   readonly onReset: () => void;
   readonly onStart: (provider: AccountProvider, accountId?: number) => void;
   readonly disabled: boolean;
+  /** Whether the shortcut to choose a model may open the list. */
+  readonly visible: boolean;
 }) {
   const listId = useId();
   const root = useRef<HTMLSpanElement>(null);
@@ -539,6 +548,24 @@ export function ChatAccountPicker({
     refocus.current = true;
     setView(null);
   };
+  const toggle = () => {
+    if (shown) {
+      close();
+    } else {
+      setView({ step: "accounts", returned: false });
+    }
+  };
+  const shortcuts = useShortcuts();
+  useWorkspaceShortcut(
+    "chooseModel",
+    visible && !disabled
+      ? () => {
+          // As a press on the button: the list closes once the focus leaves.
+          trigger.current?.focus({ preventScroll: true });
+          toggle();
+        }
+      : null,
+  );
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (!shown) {
@@ -611,13 +638,8 @@ export function ChatAccountPicker({
         title={tip}
         aria-expanded={shown}
         aria-controls={shown ? listId : undefined}
-        onClick={() => {
-          if (shown) {
-            close();
-          } else {
-            setView({ step: "accounts", returned: false });
-          }
-        }}
+        aria-keyshortcuts={shortcuts.aria("chooseModel")}
+        onClick={toggle}
         className={cn(
           `
             max-w-full min-w-0 shrink rounded-xl px-1 text-base

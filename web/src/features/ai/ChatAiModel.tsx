@@ -440,6 +440,7 @@ export function ChatModelPicker({
   onChange,
   onStart,
   disabled,
+  visible,
 }: {
   readonly engineKey: string;
   readonly accounts: readonly Account[];
@@ -453,6 +454,8 @@ export function ChatModelPicker({
   readonly onChange: (pick: ChatPick | null) => void;
   readonly onStart: (provider: AccountProvider, accountId?: number) => void;
   readonly disabled: boolean;
+  /** Whether the shortcut to choose a model may open the list. */
+  readonly visible: boolean;
 }) {
   const pinned = pick?.model !== undefined;
   const active =
@@ -521,6 +524,7 @@ export function ChatModelPicker({
         }}
         onStart={onStart}
         disabled={disabled}
+        visible={visible}
       />
       <EffortPicker
         label="Effort for this chat"

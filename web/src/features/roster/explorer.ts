@@ -357,6 +357,23 @@ export function folderFaces(
   return Array.from(found.values());
 }
 
+/**
+ * The chats and shared rooms among `items`, in the order their rows show,
+ * those of a folder in its place, without what is in the `closed` folders.
+ */
+export function* chatsAmong(
+  explorer: Explorer,
+  items: readonly ChatRoot[],
+  closed: ReadonlySet<number>,
+): Iterable<ChatRoot> {
+  for (const item of items) {
+    if (item.kind !== "folder") yield item;
+    else if (!closed.has(item.id)) {
+      yield* chatsAmong(explorer, explorer.items(item.id), closed);
+    }
+  }
+}
+
 /** Whether `a` and `b` show the same items in the same places. */
 export function sameArrangement(a: Explorer, b: Explorer): boolean {
   const same = (section: Section) => {

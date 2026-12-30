@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { ContextMenu } from "../../ui";
 import { Markdown } from "./Markdown";
 
 /** One of each kind of block, as written, by name. */
@@ -158,6 +159,21 @@ describe("the copy button of a code block", () => {
     await user.click(screen.getByRole("button", { name: "Copy code" }));
     await expect(navigator.clipboard.readText()).resolves.toBe(CODE);
     expect(screen.getByRole("status")).toHaveTextContent("Copied.");
+  });
+
+  it("copies the same from the menu of a right click on the code", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <>
+        <Markdown text={QUOTED} />
+        <ContextMenu />
+      </>,
+    );
+    const code = container.querySelector("pre");
+    if (code === null) throw new Error("no code block");
+    await user.pointer({ keys: "[MouseRight]", target: code });
+    await user.click(screen.getByRole("menuitem", { name: "Copy code" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe(CODE);
   });
 
   it("goes back to a copy button after a moment", async () => {

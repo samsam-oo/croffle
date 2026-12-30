@@ -1,7 +1,7 @@
 import { ChevronRight, Pencil } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
-import { Button, cn } from "../../ui";
+import { Button, cn, menuTrigger, type MenuEvent } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { handle } from "./address";
 import type { User } from "./types";
@@ -54,6 +54,7 @@ export function PersonRow({
   desktopActions = false,
   domain,
   onClick,
+  onMenu,
   trailing,
 }: {
   readonly person: Person;
@@ -62,6 +63,7 @@ export function PersonRow({
   readonly desktopActions?: boolean;
   readonly domain?: string | null | undefined;
   readonly onClick: () => void;
+  readonly onMenu?: (event: MenuEvent) => void;
   readonly trailing?: ReactNode;
 }) {
   const identity = useId();
@@ -73,9 +75,11 @@ export function PersonRow({
         aria-describedby={profile ? identity : undefined}
         className="
           min-w-0 flex-1 gap-3 rounded-xl px-0 py-2 text-left text-foreground
+          data-held:select-none
           max-lg:text-base
         "
         onClick={onClick}
+        {...(onMenu && menuTrigger(onMenu))}
       >
         <ProfileAvatar name={person.name} avatar={person.avatar} size="lg" />
         <span id={identity} className="flex min-w-0 flex-1 flex-col gap-0.5">

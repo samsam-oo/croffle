@@ -1,3 +1,4 @@
+import { Type } from "lucide-react";
 import {
   useId,
   useRef,
@@ -9,7 +10,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { composes, modalOpen, type Anchor } from "../../ui";
+import { t } from "../../i18n";
+import { addMenuActions, composes, modalOpen, type Anchor } from "../../ui";
 import { format, type Format } from "./format";
 import { shortcutFormat } from "./FormatTools";
 
@@ -90,11 +92,11 @@ export interface MessageFieldView<T> {
  * and where it goes. Enter sends and Shift+Enter adds a line. An Enter that
  * confirms an input method's composition only confirms it, Safari's included.
  * Ctrl or Command with B or I, and the formatting tools, put Markdown into
- * the text. The tools open just above the field: at the pointer on a
- * right-click in the field, which keeps its selection, and at its start on
- * Shift+F10, the ContextMenu key, or a Formatting button shown on touch
- * screens only; Shift+right-click and a touch long-press keep the browser's
- * own menu. Any edit closes them. What `suggest` offers for the caret's place
+ * the text. The tools open just above the field: from Format in the page's
+ * menu (ContextMenu), at the pointer of the right-click that opened it, which
+ * keeps the field's selection, or at the field's start after Shift+F10 or the
+ * ContextMenu key; or from a Formatting button shown on touch screens only.
+ * Any edit closes them. What `suggest` offers for the caret's place
  * is listed above the field, focus staying in the field: the arrow keys
  * choose, Enter, a press, or where `tabPicks` Tab puts it in, and Escape, a
  * press outside, or the formatting tools close the list until the next edit.
@@ -143,8 +145,6 @@ export function useMessageField<T>({
   const toolsId = useId();
   const listId = useId();
   const input = useRef<HTMLTextAreaElement>(null);
-  /** The kind of pointer that last pressed the field. */
-  const pointer = useRef("");
   /** Escape gave Tab back to moving focus. */
   const leaving = useRef(false);
   /**
@@ -174,6 +174,13 @@ export function useMessageField<T>({
   const openTools = (anchor: Anchor, keyboard: boolean) => {
     setTools({ chat, anchor, keyboard });
   };
+  const formatAction = (anchor: Anchor, keyboard: boolean) => ({
+    label: t("menu.format"),
+    icon: Type,
+    onSelect: () => {
+      openTools(anchor, keyboard);
+    },
+  });
   const toolsOpen = tools?.chat === chat;
   // Where the caret is in the focused field and which suggestion is active.
   const [composing, setComposing] = useState(false);
@@ -296,8 +303,8 @@ export function useMessageField<T>({
       event.key === "ContextMenu" ||
       (event.key === "F10" && event.shiftKey)
     ) {
-      event.preventDefault();
-      openTools(event.currentTarget.getBoundingClientRect(), true);
+      const anchor = event.currentTarget.getBoundingClientRect();
+      addMenuActions(event, () => [formatAction(anchor, true)]);
       return;
     }
     if (event.key === "Escape" && toolsOpen) {
@@ -455,11 +462,8 @@ export function useMessageField<T>({
       onCaret(event);
     },
     onKeyDown,
-    onPointerDown: (event) => {
-      pointer.current = event.pointerType;
-    },
     onMouseDown: (event) => {
-      // A right press keeps the selection for the tools to format;
+      // A right press keeps the selection for the menu and the tools;
       // without one, the caret goes where the press lands.
       const field = event.currentTarget;
       if (
@@ -471,17 +475,11 @@ export function useMessageField<T>({
       }
     },
     onContextMenu: (event) => {
-      // Shift and a touch long-press keep the browser's menu.
-      if (event.shiftKey || pointer.current === "touch") {
-        return;
-      }
-      event.preventDefault();
-      const field = event.currentTarget;
-      field.focus({ preventScroll: true });
       // Above the whole field, so the selection stays in view.
-      const { top, bottom } = field.getBoundingClientRect();
+      const { top, bottom } = event.currentTarget.getBoundingClientRect();
       const x = event.clientX;
-      openTools({ left: x, right: x, top, bottom }, false);
+      const anchor = { left: x, right: x, top, bottom };
+      addMenuActions(event, () => [formatAction(anchor, false)]);
     },
     onBlur: (event) => {
       setComposing(false);

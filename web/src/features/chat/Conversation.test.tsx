@@ -31,7 +31,7 @@ import type {
   Engine,
   PendingSend,
 } from "../connection";
-import { navigate } from "../shell/navigation";
+import { navigate, ProfileContext } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 
 /** Tells whose avatar it is, however it looks. */
@@ -552,6 +552,29 @@ describe("Conversation", () => {
     );
   });
 
+  it("copies the last reply that ended, not one still being written", async () => {
+    const user = userEvent.setup();
+    const show = growing([event("user", { text: "hi" })]);
+    await user.click(screen.getByRole("textbox", { name: "Message" }));
+    const copy = () => user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
+    await navigator.clipboard.writeText("before");
+    await copy();
+    await expect(navigator.clipboard.readText()).resolves.toBe("before");
+
+    show(
+      event("assistant", { text: "First **answer**" }),
+      event("user", { text: "and now?" }),
+      event("ai_started"),
+      event("ai_delta", { text: "Let me look." }),
+      event("ai_tool", { text: "/read notes.txt" }),
+    );
+    await copy();
+    await expect(navigator.clipboard.readText()).resolves.toBe(
+      "First **answer**",
+    );
+    expect(await screen.findByText("Copied.")).toBeVisible();
+  });
+
   it("formats a streaming reply as it grows and once it is stored", async () => {
     const streamed = [
       event("user", { text: "tell me" }),
@@ -801,6 +824,12 @@ describe("Conversation", () => {
     ).toBeInTheDocument();
 
     await pickFromKeyboard(user, message, "Copy message");
+    await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
+
+    // The same by the shortcut.
+    await navigator.clipboard.writeText("");
+    await user.click(screen.getByRole("textbox", { name: "Message" }));
+    await user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
     await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
 
     await user.pointer({
@@ -1656,7 +1685,7 @@ describe("Conversation", () => {
     );
   });
 
-  it("opens on a press that selects a word, but leaves text selected before to the browser", async () => {
+  it("offers to copy text selected before a right click, not the word the click selects", async () => {
     const user = userEvent.setup();
     render(
       <Conversation
@@ -1686,10 +1715,10 @@ describe("Conversation", () => {
       },
       { capture: true, once: true },
     );
+    const items = () =>
+      screen.getAllByRole("menuitem").map((item) => item.textContent);
     await user.pointer({ keys: "[MouseRight]", target: first });
-    expect(
-      screen.getByRole("menu", { name: "Quick actions" }),
-    ).toBeInTheDocument();
+    expect(items()[0]).toBe("Copy message");
     await user.keyboard("{Escape}");
 
     await user.keyboard("{Control>}");
@@ -1698,15 +1727,16 @@ describe("Conversation", () => {
     fireEvent.contextMenu(second);
     await user.pointer({ keys: "[/MouseLeft]", target: second });
     await user.keyboard("{/Control}");
-    expect(
-      screen.getByRole("menu", { name: "Quick actions" }),
-    ).toBeInTheDocument();
+    expect(items()[0]).toBe("Copy message");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     select(first);
-    await user.pointer({ keys: "[MouseRight]", target: first });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.pointerDown(first, { button: 2 });
+    fireEvent.contextMenu(first, { button: 2 });
+    expect(items().slice(0, 2)).toEqual(["Copy", "Copy message"]);
+    await user.click(screen.getByRole("menuitem", { name: "Copy" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("first answer");
   });
 
   it("quotes a long message in full and leaves it to the size limit", async () => {
@@ -2394,7 +2424,8 @@ describe("Stopping a reply with Escape", () => {
 
   it("closes the formatting tools first", async () => {
     const { engine, field, user } = replying();
-    await user.pointer({ keys: "[MouseRight]", target: field });
+    field.focus();
+    await user.click(screen.getByRole("button", { name: "Formatting" }));
     expect(
       screen.getByRole("toolbar", { name: "Formatting" }),
     ).toBeInTheDocument();
@@ -3787,6 +3818,46 @@ describe("Conversation in a group", () => {
     );
   });
 
+  it("opens the menu of a bot at its name in the header and in the details", async () => {
+    const user = userEvent.setup();
+    const profiles = {
+      active: null,
+      online: true,
+      show: vi.fn(),
+      close: vi.fn(),
+    };
+    const { rerender } = render(
+      <ProfileContext value={profiles}>
+        <Conversation engine={groupEngine()} bot={bot} />
+      </ProfileContext>,
+    );
+    screen.getByRole("button", { name: /^Open profile for/u }).focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await user.click(screen.getByRole("menuitem", { name: "Open profile" }));
+    expect(profiles.show).toHaveBeenCalledExactlyOnceWith(1);
+
+    rerender(
+      <ProfileContext value={profiles}>
+        <Conversation
+          key="group"
+          engine={groupEngine()}
+          bot={lead}
+          room={room}
+        />
+      </ProfileContext>,
+    );
+    await user.click(screen.getByRole("button", { name: /Chat details$/u }));
+    const people = screen.getByRole("list", { name: "Participants" });
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: within(people).getByText("Ada"),
+    });
+    await user.click(screen.getByRole("menuitem", { name: "New chat" }));
+    expect(window.location.pathname + window.location.search).toBe(
+      "/chats/new?bots=2",
+    );
+  });
+
   it("opens the full group on a phone and returns to the header without sending the draft or stopping the reply", async () => {
     vi.stubGlobal("matchMedia", (media: string) => ({
       matches: false,
@@ -4920,13 +4991,27 @@ describe("Long press on a message", () => {
     expect(menu()).toBeInTheDocument();
   });
 
-  it("leaves links and text selected before to the browser", () => {
+  it("offers what a link does before what its message does", () => {
     show();
     const link = within(log()).getByRole("link", { name: "a link" });
     touch("touchStart", link, [120, 90]);
-    wait(1000);
-    expect(fireEvent.contextMenu(link)).toBe(true);
-    expect(touch("touchEnd", link)).toBe(true);
+    wait(400);
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual([
+      "Open link",
+      "Copy link address",
+      "Copy message",
+      "Copy message link",
+      "Select text",
+      "Quote reply",
+    ]);
+    // Lifting the finger does not follow the link.
+    expect(touch("touchEnd", link)).toBe(false);
+  });
+
+  it("leaves text selected before to the browser", () => {
+    show();
 
     const target = within(log()).getByText("a question");
     document.getSelection()?.selectAllChildren(target);
@@ -4988,11 +5073,7 @@ describe("Long press on a message", () => {
     touch("touchStart", target, [120, 90]);
     wait(400);
     expect(menu()).toBeInTheDocument();
-    expect(
-      fireEvent.contextMenu(
-        within(log()).getByRole("link", { name: "a link" }),
-      ),
-    ).toBe(true);
+    expect(fireEvent.contextMenu(log())).toBe(true);
 
     // The chat closes under the finger, which still must not click.
     unmount();
@@ -5040,7 +5121,7 @@ describe("Long press on a message", () => {
     expect(field).toHaveFocus();
   });
 
-  it("copies the message link on plain HTTP", async () => {
+  it("copies a message and its link on plain HTTP", async () => {
     withoutClipboard();
     const selected = withCopyCommand(() => true);
     show();
@@ -5049,16 +5130,15 @@ describe("Long press on a message", () => {
     touch("touchStart", target, [120, 90]);
     wait(400);
     touch("touchEnd", target);
-    expect(
-      screen.queryByRole("menuitem", { name: "Copy message" }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    fireEvent.contextMenu(target);
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Copy message link" }),
     );
 
-    expect(selected).toEqual([linkTo(10n, question.cursor)]);
+    expect(selected).toEqual(["a question", linkTo(10n, question.cursor)]);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByText("Copied.")).toBeInTheDocument();
+    expect(screen.getAllByText("Copied.")).toHaveLength(2);
     expect(menu()).toBeNull();
   });
 });

@@ -478,6 +478,17 @@ byId("setup").addEventListener(
   { passive: true },
 );
 
+// Never the webview's own menu. A finger's long press in a field still gets
+// the system's Paste.
+document.addEventListener("contextmenu", (event) => {
+  if (
+    event.pointerType !== "touch" ||
+    event.target.closest("input, textarea") === null
+  ) {
+    event.preventDefault();
+  }
+});
+
 // iOS lays the keyboard over the page and may pan to the field; the form
 // takes the part that stays visible. Zoomed in, that part says nothing.
 const viewport = window.visualViewport;

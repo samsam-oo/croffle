@@ -25,6 +25,7 @@ import {
   type PendingSend,
 } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useBotMenu } from "../bots/useBotMenu";
 import type { Item as InboxItem } from "../inbox/api";
 import { botLabels, displayLabels } from "../labels";
 import { ChatAvatar } from "../roster/ChatAvatar";
@@ -41,7 +42,14 @@ import {
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
 import { useLocale } from "../../i18n";
-import { Button, cn, useParked } from "../../ui";
+import {
+  Button,
+  cn,
+  menuTrigger,
+  useParked,
+  useWorkspaceShortcut,
+  type MenuEvent,
+} from "../../ui";
 import { actorName } from "./actors";
 import { settleArchive } from "./archive";
 import { trackPaneSize } from "./paneSize";
@@ -414,6 +422,7 @@ function GroupParticipants({
   readonly participants: readonly Participant[];
   readonly status: ActivityState | null;
 }) {
+  const { open, menu } = useBotMenu();
   return (
     <DetailList
       title="Participants"
@@ -440,8 +449,17 @@ function GroupParticipants({
           }
           name={label}
           badge={index === 0 ? "Lead" : null}
+          onMenu={
+            // One that was deleted has no name.
+            name === ""
+              ? undefined
+              : (event) => {
+                  open(event, id);
+                }
+          }
         />
       ))}
+      {menu}
     </DetailList>
   );
 }
@@ -1026,6 +1044,7 @@ export function Conversation({
   const trigger = useRef<HTMLButtonElement>(null);
   const wide = useWide();
   const profiles = useContext(ProfileContext);
+  const { open: openBotMenu, menu: botMenu } = useBotMenu();
   const [receipts] = useState(() => new Receipts());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
@@ -1440,6 +1459,7 @@ export function Conversation({
     online,
     ai,
     models: group || target !== bot ? undefined : models,
+    visible: visible && !details.open,
   });
   const composer = useRef<ComposerHandle>(null);
   const drop = useChatDrop(composer);
@@ -1464,10 +1484,11 @@ export function Conversation({
   const onQuote = useCallback((text: string) => {
     composer.current?.quote(text);
   }, []);
-  const { open: openMessageActions, overlays } = useMessageActions({
-    urlOf,
-    onQuote,
-  });
+  const {
+    open: openMessageActions,
+    copy: copyMessage,
+    overlays,
+  } = useMessageActions({ urlOf, onQuote });
 
   const { confirmed } = engine;
   const groups = useMemo(() => {
@@ -1516,6 +1537,26 @@ export function Conversation({
   // The replies open at once: one per bot a message went to.
   const replies = openReplies(live);
   const reply = replies.at(-1) ?? null;
+  // The last message of a reply that ended, not one between the steps of an
+  // open turn, even while older messages show.
+  const ended =
+    visible && !details.open
+      ? (history.newer ? live : loaded).findLast(
+          (item): item is Item & { readonly text: string } =>
+            item.type === "import_assistant" ||
+            (item.type === "reply" &&
+              item.text.trim() !== "" &&
+              !replies.some(({ turn }) => turn === item.turn)),
+        )
+      : undefined;
+  useWorkspaceShortcut(
+    "copyReply",
+    ended === undefined
+      ? null
+      : () => {
+          copyMessage(shownMentions(ended.text, participants));
+        },
+  );
   // The chat's own bots can ask for a secret there, a guest cannot.
   const ownReplies = replies.filter(({ botId }) =>
     participants === undefined
@@ -1692,6 +1733,9 @@ export function Conversation({
     opener.focus({ preventScroll: true });
     profiles?.show(bot.id);
   };
+  const onBotMenu = (event: MenuEvent) => {
+    openBotMenu(event, bot.id);
+  };
   const pillStatus = status ? (
     <span className="flex shrink-0 text-xs font-normal text-muted-foreground">
       <StatusLine status={status} />
@@ -1729,6 +1773,7 @@ export function Conversation({
                 popup
                 disabled={!profiles?.online}
                 onClick={showProfile}
+                onMenu={onBotMenu}
                 avatar={headingAvatar}
                 title={bot.name}
                 detail={ownTitle}
@@ -1753,9 +1798,11 @@ export function Conversation({
               onClick={(event) => {
                 showProfile(event.currentTarget);
               }}
+              {...menuTrigger(onBotMenu)}
               className="
                 -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
                 disabled:opacity-100
+                data-held:select-none
                 sm:gap-3
               "
             >
@@ -1825,6 +1872,7 @@ export function Conversation({
       </ChatHeader>
       {/* The AI's sign-in portals out; it stays out of the header. */}
       {chatAi.dialogs}
+      {botMenu}
       {/* The room between the header and the composer, which keeps its full
           height: on a short view, such as a phone with its keyboard open,
           the log gives way, never the message field. */}

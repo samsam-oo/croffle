@@ -228,6 +228,7 @@ export function useChatAi({
   online,
   ai,
   models,
+  visible,
 }: {
   readonly engineKey: string;
   readonly bot: Bot;
@@ -235,6 +236,8 @@ export function useChatAi({
   readonly ai: AiView | undefined;
   /** This page's per-chat picks; without them none is offered or sent. */
   readonly models: ChatModels | undefined;
+  /** Whether the chat is in sight, for the shortcut to choose a model. */
+  readonly visible: boolean;
 }): ChatAiParts {
   const [login, setLogin] = useState<Login | null>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
@@ -355,6 +358,7 @@ export function useChatAi({
         (account) => account.status === "signed_in",
       ) ? (
         <SelectModelButton
+          visible={visible}
           onOpen={() => {
             setSetup({ engineKey, botId: bot.id });
           }}
@@ -386,6 +390,7 @@ export function useChatAi({
         }}
         onStart={start}
         disabled={!online || login !== null}
+        visible={visible}
       />
     ),
     override: sent === null ? undefined : chatOverride(sent),

@@ -216,8 +216,9 @@ How they work:
     `{"op":"open_screen","chat_id":n,"node_id":n}`,
     `{"op":"open_browser","chat_id":n,"node_id"?:n,"bot_id"?:n}`,
     `{"op":"open_settings","page"?:"…","id"?:…,"view"?:"…"}`, and
-    `{"op":"close_settings"}`. Pages: `general`, `ai-accounts`, `integrations`,
-    `bot-settings`, `nodes`, `devices`, `channels`, `archived-chats`.
+    `{"op":"close_settings"}`. Pages: `general`, `shortcuts`, `ai-accounts`,
+    `integrations`, `bot-settings`, `nodes`, `devices`, `channels`,
+    `archived-chats`.
     `appearance`, `privacy`, `notifications`, and `helper-model` open sections
     of General. Use `mcp` for MCP servers under Integrations. `id` opens one
     entry (`"new"` to add an AI account, MCP server, or channel), and `view`

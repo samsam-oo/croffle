@@ -317,6 +317,30 @@ describe("Roster", () => {
     expect(await screen.findByText("Archived Ada")).toBeInTheDocument();
   });
 
+  it("goes through shared rooms with the chats, and to one with unread messages", async () => {
+    const user = userEvent.setup();
+    const shared = sharedRooms([
+      thread(weekendId, "Weekend"),
+      { ...thread(clubId, "Club"), unread: 2 },
+    ]);
+    // Pinned, then Work with Projects (Notes, Club) and Standup, Trip, Weekend.
+    const { onSelect } = show(undefined, nestedRooms, bots, [], undefined, {
+      shared,
+    });
+    expect(keysOf("Open chats").slice(-2)).toEqual(["c:41", "room:5"]);
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(shared.open).toHaveBeenLastCalledWith(weekendId, true);
+
+    await user.click(work());
+    await user.keyboard("{Alt>}{Shift>}{ArrowDown}{/Shift}{/Alt}");
+    expect(shared.open).toHaveBeenLastCalledWith(clubId, true);
+    // By number, past the closed folder.
+    await user.keyboard("{Alt>}13{/Alt}");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(20, true);
+    expect(shared.open).toHaveBeenLastCalledWith(weekendId, true);
+    expect(shared.open).toHaveBeenCalledTimes(3);
+  });
+
   it("opens a chat from its row and asks for a draft from New chat, creating nothing", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>();

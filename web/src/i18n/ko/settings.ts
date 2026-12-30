@@ -23,6 +23,7 @@ export default {
   "settings.group.other": "기타",
   "settings.noBots": "아직 봇이 없어요.",
   "settings.page.general": "일반",
+  "settings.page.shortcuts": "단축키",
   "settings.page.aiAccounts": "AI 계정",
   "settings.page.integrations": "연동",
   "settings.page.vault": "금고",

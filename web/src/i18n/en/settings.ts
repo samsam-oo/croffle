@@ -23,6 +23,7 @@ export default {
   "settings.group.other": "Other",
   "settings.noBots": "No bots yet.",
   "settings.page.general": "General",
+  "settings.page.shortcuts": "Shortcuts",
   "settings.page.aiAccounts": "AI Accounts",
   "settings.page.integrations": "Integrations",
   "settings.page.vault": "Vault",

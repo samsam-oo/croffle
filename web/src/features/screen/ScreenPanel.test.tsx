@@ -1474,6 +1474,9 @@ describe("choosing by the title of a live browser", () => {
     await user.keyboard("{Tab}{Escape}");
     expect(picker()).not.toBeInTheDocument();
     expect(button("Return control")).toBeInTheDocument();
+    // Nor does a shortcut of croffle act.
+    await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
+    expect(trigger()).toEqual({ pinned: true, open: true });
     // Neither key reached the page, and nothing was given back.
     expect(
       first.sent.filter((data) => typeof data === "string").join(),

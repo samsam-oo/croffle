@@ -25,6 +25,7 @@ export function ShotStrip({ shot: { title, url } }: { readonly shot: Shot }) {
           <img
             src={url}
             alt=""
+            data-picture=""
             className="h-24 max-w-full rounded-md object-contain"
           />
         </Button>

@@ -1,7 +1,7 @@
 import { ArrowUp, LoaderCircle, Square, Type } from "lucide-react";
 import type { MouseEvent, ReactNode, Ref, TextareaHTMLAttributes } from "react";
 
-import { Button, cn, Textarea } from "../../ui";
+import { Button, cn, Textarea, useShortcuts } from "../../ui";
 import { FormatTools } from "./FormatTools";
 import type { Participant } from "./mention";
 import { MentionBackdrop } from "./MentionBackdrop";
@@ -175,6 +175,8 @@ export function SendButton({
   readonly disabled: boolean;
   readonly onClick?: ((event: MouseEvent) => void) | undefined;
 }) {
+  const shortcuts = useShortcuts();
+  const stopKeys = shortcuts.label("stop");
   return (
     // Level with the last line. One element for all it shows, so it keeps its
     // place, and a keyboard's focus, as it changes. A press keeps focus, and
@@ -184,6 +186,12 @@ export function SendButton({
       type={shows === "stop" ? "button" : "submit"}
       size="icon"
       aria-label={label}
+      title={
+        shows === "stop" && stopKeys !== undefined
+          ? `${label} (${stopKeys})`
+          : undefined
+      }
+      aria-keyshortcuts={shows === "stop" ? shortcuts.aria("stop") : undefined}
       disabled={disabled}
       onMouseDown={(event) => {
         event.preventDefault();

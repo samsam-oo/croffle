@@ -8,12 +8,20 @@ import {
   type ReactNode,
 } from "react";
 
-import { Button, cn, Dialog, DialogTrigger, LiveSearchInput } from "../../ui";
+import {
+  Button,
+  cn,
+  Dialog,
+  DialogTrigger,
+  LiveSearchInput,
+  type MenuEvent,
+} from "../../ui";
 import type { Bot } from "../connection";
 import { searchKey } from "../roster/TreeDialogModel";
 import { friendFragment, handle } from "./address";
 import { FriendAddress, FriendRequest } from "./FriendAddress";
 import { AccountForm } from "./AccountForms";
+import { useContactMenu } from "./ContactActions";
 import { ContactDetail } from "./ContactDetail";
 import { PersonRow } from "./ProfileAvatar";
 import { repeatedNames, type Contact, type PeopleApi } from "./types";
@@ -38,6 +46,7 @@ const titles = {
 };
 export type Destination = keyof typeof titles | { contact: string };
 type Show = (page: Destination) => void;
+type OpenMenu = (event: MenuEvent, person: Contact) => void;
 
 function DirectorySection({
   title,
@@ -66,11 +75,13 @@ function DirectorySection({
 function ContactRow({
   person,
   show,
+  onMenu,
   address = true,
   children,
 }: {
   readonly person: Contact;
   readonly show: Show;
+  readonly onMenu: OpenMenu;
   readonly address?: boolean;
   readonly children?: ReactNode;
 }) {
@@ -98,6 +109,9 @@ function ContactRow({
         onClick={() => {
           show({ contact: person.id });
         }}
+        onMenu={(event) => {
+          onMenu(event, person);
+        }}
       />
       {children}
     </div>
@@ -108,10 +122,12 @@ function Directory({
   api,
   domain,
   show,
+  onMenu,
   query,
   setQuery,
 }: Pick<Props, "api" | "domain"> & {
   readonly show: Show;
+  readonly onMenu: OpenMenu;
   readonly query: string;
   readonly setQuery: (query: string) => void;
 }) {
@@ -180,7 +196,12 @@ function Directory({
           }
         >
           {incoming.map((person) => (
-            <ContactRow key={person.id} person={person} show={show}>
+            <ContactRow
+              key={person.id}
+              person={person}
+              show={show}
+              onMenu={onMenu}
+            >
               <div
                 role="group"
                 aria-label={`Request from ${handle(person.username)}`}
@@ -225,6 +246,7 @@ function Directory({
               key={person.id}
               person={person}
               show={show}
+              onMenu={onMenu}
               address={
                 !!key ||
                 !person.username.includes("@") ||
@@ -288,6 +310,7 @@ function Directory({
 function Detail({
   page,
   show,
+  onMenu,
   api,
   domain,
   bots,
@@ -295,6 +318,7 @@ function Detail({
 }: Pick<Props, "api" | "bots" | "onPair" | "domain"> & {
   readonly page: Exclude<Destination, "home">;
   readonly show: Show;
+  readonly onMenu: OpenMenu;
 }) {
   // A write can finish after Back has already opened another page.
   const mounted = useRef(false);
@@ -316,7 +340,12 @@ function Detail({
     ) : (
       <div>
         {contacts.map((person) => (
-          <ContactRow key={person.id} person={person} show={show} />
+          <ContactRow
+            key={person.id}
+            person={person}
+            show={show}
+            onMenu={onMenu}
+          />
         ))}
       </div>
     );
@@ -354,6 +383,9 @@ export function Contacts({
     friendFragment(window.location.hash),
   );
   const [queued, setQueued] = useState<string | null>(null);
+  const { open: openMenu, overlays } = useContactMenu(api, (contact) => {
+    show({ contact });
+  });
   const heading = useRef<HTMLHeadingElement>(null);
   const title =
     typeof destination === "string" ? titles[destination] : "Contact";
@@ -486,6 +518,7 @@ export function Contacts({
           api={api}
           domain={domain}
           show={show}
+          onMenu={openMenu}
           query={query}
           setQuery={setQuery}
         />
@@ -493,12 +526,14 @@ export function Contacts({
         <Detail
           page={destination}
           show={show}
+          onMenu={openMenu}
           api={api}
           domain={domain}
           bots={bots}
           onPair={onPair}
         />
       )}
+      {overlays}
     </div>
   );
 }

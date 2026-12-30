@@ -1630,9 +1630,8 @@ flowchart or a sequence, once it is complete: click it to enlarge it, or choose
 **Show code** for its source. One that has an error or is too large stays
 code. Commands,
 approvals, and tool output stay literal. To format a draft, select text,
-open the formatting tools by right-clicking
-in the composer, pressing Shift+F10 or the context-menu key, or tapping
-"Formatting" on a touch screen, and pick Bold, Italic, Strikethrough,
+open the formatting tools with "Format" in its [menu](#right-click-menus), or
+by tapping "Formatting" on a touch screen, and pick Bold, Italic, Strikethrough,
 Inline code, or Quote (hover or focus one for its name and shortcut);
 Escape or a click outside closes them. The
 [shortcuts](#keyboard-shortcuts) work without opening them.
@@ -2306,6 +2305,8 @@ to jump to a setting by name.
   Appearance has the theme and the **Language** of this browser or app:
   System, English or 한국어. So far only the frame of Settings and Appearance
   are in Korean; the rest of the app is still in English.
+- **Shortcuts** lists the [keyboard shortcuts](#keyboard-shortcuts) and changes
+  them.
 - **AI Accounts** is where you sign in to your AI providers.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
 - **[Vault](#vault-and-secure-forms)** has items, providers,
@@ -2399,33 +2400,74 @@ see and change all schedules. This is proposed
 ([ADR 0330](docs/adr/0330-a-page-to-manage-schedules.md)) and has not been tried
 with a real AI CLI.
 
+#### Right-click menus
+
+Right-click anywhere, or press Shift+F10 or the context-menu key, for a menu
+that fits the place (proposed
+[ADR 0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md)):
+a chat, a message, selected text, a link, a picture, a code block or table, a
+text field, or an empty place. On a touch screen, touch and hold a chat, a
+message, a link or a picture.
+
+- "Paste" needs the browser's permission to read the clipboard. Without it, as
+  over plain HTTP and in most app windows, a note names the keys to press.
+- Passwords and other secret fields offer no "Copy" or "Cut".
+- In a browser, Shift+right-click shows the browser's own menu, for example
+  for its spell check. The apps never show theirs.
+- While you control a bot's computer or browser, the right click goes there.
+- The app window cannot save pictures; use a browser for that.
+
 #### Keyboard shortcuts
+
+**Settings → Shortcuts** lists them and changes them for this browser or app:
+press the keys you want, clear them, or go back to the usual ones, which are:
 
 | Action | Mac | Other systems |
 |---|---|---|
-| Open Settings | ⌘, | Ctrl+, |
-| Search chats | ⌘K | Ctrl+K |
 | New chat | ⌘N or ⇧⌘O | Ctrl+N or Ctrl+Shift+O |
-| Next or previous bot, in the message of a new chat | Tab or ⇧Tab | Tab or Shift+Tab |
+| Search chats and messages | ⌘K | Ctrl+K |
+| Open or close Inbox | ⇧⌘A | Ctrl+Shift+A |
+| Open Settings | ⌘, | Ctrl+, |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
+| Show the shortcuts | ⌘/ | Ctrl+/ |
+| Previous or next chat in the list | ⌥↑ or ⌥↓ | Alt+↑ or Alt+↓ |
+| Next unread chat | ⌥⇧↓ | Alt+Shift+↓ |
+| First to ninth chat in the list | ⌃1 to ⌃9 | Alt+1 to Alt+9 |
+| Pin or unpin the open chat | ⇧⌘L | Ctrl+Shift+L |
+| Archive the open chat | ⇧⌘H | Ctrl+Shift+H |
+| Compact chat list on or off | ⇧⌘S | Ctrl+Shift+S |
+| Stop the reply, or all replies in a group chat | ⌘. or Esc | Ctrl+. or Esc |
+| Choose a model | ⇧⌘M | Ctrl+Shift+M |
+| Show or hide the screen | ⇧⌘D | Ctrl+Shift+D |
+| Copy the last reply | ⇧⌘C | Ctrl+Shift+C |
 | Bold | ⌘B | Ctrl+B |
 | Italic | ⌘I | Ctrl+I |
 | Strikethrough | ⇧⌘X | Ctrl+Shift+X |
 | Inline code | ⇧⌘E | Ctrl+Shift+E |
 | Quote | ⇧⌘9 | Ctrl+Shift+9 |
-| Stop the reply, or all replies in a group chat | Esc | Esc |
-| Go to the message field | Delete (⌫) | Backspace |
+
+These always stay the same: Esc stops the reply, Tab or Shift+Tab chooses the
+next or previous bot in the message of a new chat, and Backspace (Delete, ⌫)
+goes to the message field.
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
 "Search settings" fields show theirs inside, on wide screens "Search chats"
 only while you point at it, and neither on a touch screen.
 
-- The first three also work while you type a message or search chats, and
-  a draft is kept. They do nothing while a dialog, a menu, or Settings is
-  open, or while you type in another field. "New chat" also needs its
-  button to be available.
+- All but the formatting ones and the search in Settings also work while you
+  type a message or search chats, and a draft is kept. They do nothing while a
+  dialog, a menu, or Settings is open, or while you type in another field, or
+  when their action is not possible.
 - The five formatting shortcuts work only in the message field.
+- Alt+↑ or Alt+↓ (⌥ on a Mac) moves a chat in the list instead while its row has
+  the keyboard focus. After you click a chat, the message field has it.
+- A combination does one thing. If another action has it, Settings says which
+  and moves it only if you choose "Replace". It refuses keys that write or
+  edit text and those your browser or system keeps, and warns about keys that
+  your browser also uses.
+- The changes stay on this device. An older app forgets them when you close it.
+- On a phone the page is there only once you used a keyboard.
 - Tab changes the bot only in a new private chat to a single bot, and only
   if you have others. To leave the message field by keyboard there, press
   Esc and then Tab (proposed
@@ -2441,8 +2483,8 @@ only while you point at it, and neither on a touch screen.
   Shift+Esc to end control first.
 - In a browser, ⌘N or Ctrl+N may open a new browser window instead; use
   ⇧⌘O or Ctrl+Shift+O there.
-- Your browser or system may keep other combinations for itself too; use
-  the button instead.
+- Your browser or system may keep other combinations for itself too; choose
+  others in Settings, or use the button.
 
 #### Page addresses
 
@@ -3288,11 +3330,12 @@ If the app cannot use its files, for example because their permissions were
 changed, it says so and does not store the key anywhere else.
 
 **Settings that stay in the apps.** The theme, Compact Mode, the width of the
-chat list and the language are kept when you close the app, for each server
-separately. This needs a current app and a current engine. An older iPhone or
-Linux app starts in the system's theme each time, and after its update you
-choose once more. An app from before the language setting starts in the
-system's language each time, except on Android. "Disconnect" keeps them.
+chat list, the language and changed shortcuts are kept when you close the app,
+for each server separately. This needs a current app and a current engine. An
+older iPhone or Linux app starts in the system's theme each time, and after its
+update you choose once more. An app from before the language setting starts in
+the system's language each time, and one from before the shortcuts with the
+usual ones, except on Android. "Disconnect" keeps them.
 Nothing else of the page is stored, and no chat.
 
 ### Inbox

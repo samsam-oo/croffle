@@ -2,8 +2,8 @@ import { Check, Copy } from "lucide-react";
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { Button, Tooltip } from "../../ui";
-import { copyText } from "./copyText";
+import { Button, codeSource, Tooltip } from "../../ui";
+import { copyText } from "../../copyText";
 
 /** Whether more of the message around may still come, or is still to show. */
 export const Writing = createContext(false);
@@ -114,6 +114,7 @@ export function CodeBlock({
       "
     >
       <pre
+        ref={codeSource(text)}
         className="
           min-w-0 flex-1 overflow-x-auto py-2 pr-1 pl-3 font-mono text-base
           whitespace-pre
