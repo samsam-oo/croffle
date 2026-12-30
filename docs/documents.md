@@ -41,7 +41,9 @@
   [ADR 0379](adr/0379-reread-bot-messages-and-wait-data.md),
   for [shared skills](#shared-skills) and skills made in the app in
   [ADR 0359](adr/0359-shared-skills.md),
-  for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
+  for [secret placeholders](#secrets-in-tool-arguments) in
+  [ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md), and for `/secrets`
+  in [ADR 0237](adr/0237-vault-and-secure-forms.md),
   [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
   [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
   [ADR 0243](adr/0243-onepassword-connection-grants.md),
@@ -1995,7 +1997,11 @@ See the [security limits](security.md#browser-scripts).
 
 `/job` runs commands on a node in the background
 ([ADR 0303](adr/0303-background-commands.md), proposed), for what takes
-longer than the 10 seconds of `/run`.
+longer than the 10 seconds of `/run`. For a
+[secret-bearing command](#secrets-in-tool-arguments), `command` is a JSON
+argv array encoded as a string, not shell text. Its approval and stored
+command contain only the template; an upgraded node masks output before
+capture and polling.
 
 | `op` | Fields | Answer |
 |---|---|---|
@@ -3022,6 +3028,78 @@ real account). Which accounts, and in what order, is
   `assistant_images` event with the caption. The prompt and addresses are never in it,
   a path only in an approval.
 
+### Secrets in tool arguments
+
+Proposed [ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md);
+[paired setup](../README.md#secrets-in-commands-and-mcp). Never ask for, read,
+encode or paste a secret in chat. Let the engine resolve a public revision
+placeholder at execution:
+
+```text
+/secrets {"op":"command_items"}
+/run@2 ["client","--key","<vault:0123456789abcdef0123456789abcdef:key>"]
+/job {"op":"start","node":2,"command":"[\"client\",\"--key\",\"<vault:0123456789abcdef0123456789abcdef:key>\"]"}
+```
+
+The revision above is fabricated; use the current `id` from the metadata.
+`command_items` lists eligible originless saved items explicitly opted into
+commands, with their fields, grants and revisions, never values. Optional
+`query` and nonnegative `offset` follow catalog paging:
+`{"entries":[…],"next":null|<offset>}`, at most 20 entries and within the
+answer budget. Follow `next` until `null`.
+
+| Placeholder | Meaning |
+|---|---|
+| `<vault:ITEM:FIELD>` | A saved field at the current 32-lowercase-hex public item revision |
+| `<vault:ITEM:FIELD\|base64>` | Base64 of the field |
+| `<vault:ITEM:FIELD\|url>` | RFC 3986 percent encoding |
+| `<vault:ITEM:FIELD\|bearer>` | `Bearer VALUE` |
+| `<vault:ITEM:username:password\|join>` | `username:password` |
+| `<vault:ITEM:username:password\|base64>` | Base64 of that joined pair |
+| `<vault:ITEM:username:password\|basic>` | `Basic base64(username:password)` |
+
+Single fields accept no suffix, `base64`, `url` or `bearer`; pairs require
+an explicit `join`, `base64` or `basic`. There is no unsuffixed pair or
+arbitrary transform chaining.
+
+Literal concatenation is allowed, such as
+`"Authorization: <vault:ITEM:key|bearer>"`. `ITEM` in this explanation is not
+a usable ID. Raw provider references, stale revisions and unknown fields or
+operations are refused. Literal credentials still fail the ordinary guard,
+including after JSON command arguments are decoded.
+
+For node commands, the executable is literal and nonempty; no implicit shell
+interpolation occurs. On Windows it must be a native `.exe`. An older node
+without the private RPCs fails closed, never switching to ordinary shell.
+Private argv is limited to 8 KiB including separators and the whole RPC to
+32 KiB. Explicit interpreters still act on their arguments: direct argv is
+not a sandbox.
+
+For `/mcp call`, placeholders work only inside argument **string values**,
+not object keys, tool names or server IDs. Saved items must match the
+canonical exact HTTPS server origin; `commands` opt-in is irrelevant there.
+Only engine-mediated HTTPS servers qualify, not node relays, connected
+accounts, HTTP or stdio. For such a server, `<login:PROVIDER:password>` uses
+a fresh unambiguous exact-site 1Password or Dashlane Login from the connection
+whose current public revision `id` comes from `/secrets {"op":"catalog"}`.
+Fields are `username`, `password`, `code`, with the same operations and pairs.
+Login discovery happens fresh after approval, not in preflight. There is no
+live Login use for commands, raw-reference or cross-site fallback.
+
+Commands/MCP tools on Manual, any effective item on Ask, or a live Login
+requires **one paired approval**, showing the exact target and templates only.
+Otherwise existing automatic grants apply. Vault must be unlocked; grants,
+expiry, revisions, devices, the running turn and unchanged destination are
+checked again before dispatch. Approval does not grant later uses.
+
+Raw fields, joined pairs and transformed echoes are masked before node
+capture/polling or MCP projection/held storage, then the normal output guard
+applies. Background command rows keep only templates. The node receives raw
+masks even for encoded arguments. Trust it, its link, the process and the
+whole MCP destination: process lists and recipient logs may expose values;
+onward exfiltration, partial or re-encoded echoes are outside exact masking.
+See [threat model and limits](security.md#secrets-in-commands-and-mcp).
+
 ### Agent tool `/secrets`
 
 Only the bot uses `/secrets`; typing it in chat sends a message. It works in
@@ -3626,6 +3704,12 @@ the same action; what differs for them is under
   `auth: OAuth (the connected account)` when the server is signed in;
   in Auto (the default) it runs at once. In both modes a call whose
   approval text would exceed 16 KiB is `invalid`.
+- **Secret arguments.** [Placeholders](#secrets-in-tool-arguments) add a single
+  paired approval when any item requires asking or a live Login is used,
+  also on Auto. The card contains templates only; substitution happens after
+  approval for the exact HTTPS server origin. Mask known raw, joined and
+  transformed echoes before any projection or held-result storage.
+
 - **Answers.** Descriptions are cut to 2 KiB and fields other than
   those above dropped (`title` falls back to `annotations.title`); the
   engine pages a large server page with its

@@ -48,6 +48,22 @@ tied to a single bot: one node holds separate sessions for several bots.
   finished report. Chat UI is handled separately, not built in this branch.
   Real AI and app integration unverified.
 
+- **Secrets in commands and MCP** (owner-directed 2026-12-31; details drafted
+  in proposed [0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md)):
+  public-revision placeholders and fixed transforms are resolved after any
+  required approval, only at execution. Commands need an explicit originless
+  saved-item `commands` grant and direct argv on an upgraded node; MCP uses
+  only a direct engine HTTPS server's exact origin, never node relays, app
+  accounts, HTTP or stdio. Fresh unambiguous live 1Password/Dashlane Logins
+  require paired approval. Manual category or any effective Ask item asks
+  once for the exact template/target. Known raw, joined and transformed echoes
+  are masked before capture/projection/storage. The node receives raw masks
+  even for encoded arguments; onward exfiltration and partial/re-encoded echoes
+  are outside that protection. [Paired API setup](README.md#secrets-in-commands-and-mcp)
+  is available without new UI; command-grant visuals await design.
+  No new migration. Real providers, nodes, MCP servers and model behavior
+  unverified.
+
 - **Public domain for the Compose stack** (owner-approved 2026-12-31, details
   drafted in proposed
   [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with

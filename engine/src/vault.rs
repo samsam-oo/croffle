@@ -1,6 +1,6 @@
 //! Workspace credentials. Only paired devices can manage the registry; the
 //! secret-input tool can search permitted metadata and use a specific revision
-//! through the browser. Of an item for automatic use it also reads the fields
+//! through the browser or execution-only tool templates. Of an item for automatic use it also reads the fields
 //! that are no secrets. Only paired devices can edit a live provider item.
 //! Browsing returns validated metadata, including Login usernames, not secrets.
 
@@ -25,6 +25,7 @@ mod keys;
 mod logins;
 pub(crate) mod providers;
 mod store;
+pub(crate) mod tool;
 pub(crate) mod trust;
 mod values;
 
@@ -70,9 +71,12 @@ pub(crate) struct Item {
     pub bots: Option<Vec<i64>>,
     pub approval: String,
     /// Its bots may type the values into any app on a node's desktop. Never
-    /// a grant for a website; the only grant an item without an origin has.
+    /// a grant for a website or for commands.
     #[serde(default)]
     pub desktop: bool,
+    /// Explicit command opt-in, never a grant for desktop typing or a site.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
     // Clearing either is an explicit choice, not an omitted edit field.
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub expires_at: Option<i64>,
@@ -253,7 +257,7 @@ impl Item {
     // open its sealed file. Old 1Password links may have narrower grants.
     fn inherit_grant(&mut self, provider: &Provider) {
         if provider.grants_items() {
-            if self.origin.is_empty() && !self.desktop {
+            if self.origin.is_empty() && !self.desktop && !self.commands {
                 self.bots = Some(Vec::new());
             } else {
                 self.bots.clone_from(&provider.bots);
@@ -592,7 +596,10 @@ fn validate_item(item: &Item) -> Result<(), Fault> {
     {
         return Err(Fault::Invalid);
     }
-    if !item.origin.is_empty() || !(item.grants_nobody() || item.desktop) {
+    if item.commands && !item.origin.is_empty() {
+        return Err(Fault::Invalid);
+    }
+    if !item.origin.is_empty() || !(item.grants_nobody() || item.desktop || item.commands) {
         validate_origin(&item.origin)?;
     }
     Ok(())
@@ -621,6 +628,7 @@ fn input_item(
         bots: Some(vec![bot]),
         approval: "ask".to_owned(),
         desktop: false,
+        commands: false,
         expires_at: None,
         provider: None,
     };
@@ -694,7 +702,7 @@ async fn activity(
     outcome: &str,
     automatic: bool,
 ) -> Result<i64, Fault> {
-    if origin != DESKTOP {
+    if origin != DESKTOP && origin != "command" {
         validate_origin(origin)?;
     }
     // Serialize pruning independently of the file lock. A dispatch may

@@ -171,6 +171,7 @@ fn automatic_saved_use_requires_the_grant_and_exact_targets_even_without_an_item
         approval: "auto".into(),
         bots: Some(vec![CALLER.bot]),
         desktop: false,
+        commands: false,
         expires_at: None,
         provider: None,
     };
@@ -373,6 +374,7 @@ fn other_item(id: &str) -> Item {
         approval: "auto".into(),
         bots: Some(vec![CALLER.bot]),
         desktop: false,
+        commands: false,
         expires_at: None,
         provider: None,
     }
@@ -543,6 +545,7 @@ fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
         approval: "ask".into(),
         bots: Some(vec![CALLER.bot]),
         desktop: false,
+        commands: false,
         expires_at: None,
         provider: Some("revision".into()),
     };

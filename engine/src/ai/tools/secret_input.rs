@@ -3,6 +3,8 @@
 //! a single-use sender. Dropping the turn drops the registration and receiver.
 //! An answer counts for its own step, and for later ones of the same sign-in
 //! only if the user said so ([`next_steps`]).
+//! `command_items` pages metadata for explicit originless command grants;
+//! values are resolved only by the target-bound command or HTTPS MCP call.
 //!
 //! Every live turn may make them, whatever started it, with the same cards,
 //! grants and settings. Only a channel's hidden conversation has no screen for
@@ -212,6 +214,12 @@ enum Action {
         choose_login: bool,
         #[serde(default, deserialize_with = "present")]
         account: Option<String>,
+    },
+    CommandItems {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        offset: usize,
     },
     DesktopItems {
         #[serde(default)]
@@ -1766,6 +1774,20 @@ pub(super) async fn execute(
         Action::Read { origin, item_id } => {
             let read = plain::read(context, caller, &origin, &item_id);
             return Box::pin(read).await;
+        }
+        Action::CommandItems { query, offset } => {
+            let query = query.trim().to_lowercase();
+            let items =
+                vault::tool::command_items(context.pool, caller.device, caller.bot, caller.epoch)
+                    .await?;
+            let mut items = items
+                .into_iter()
+                .filter(|item| query.is_empty() || item.name.to_lowercase().contains(&query))
+                .skip(offset);
+            let page: Vec<_> = items.by_ref().take(20).collect();
+            let next = items.next().map(|_| offset.saturating_add(page.len()));
+            caller.live(context.pool, context.device).await?;
+            return catalog_answer(json!({"entries": page, "next": next}), offset);
         }
         Action::DesktopItems { query } => {
             return desktop::items(context, caller, &query).await;

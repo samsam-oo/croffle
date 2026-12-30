@@ -200,7 +200,7 @@ enum Live<'a> {
 
 // Pick one existing bot in the intersection of the two grants. On return,
 // check only that same bot; a different grant cannot authorize this reply.
-async fn granted_bot(
+pub(super) async fn granted_bot(
     tx: &mut Transaction<'_, Postgres>,
     node: i64,
     bots: Option<&[i64]>,

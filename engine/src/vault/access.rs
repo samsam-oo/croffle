@@ -15,7 +15,7 @@ use super::{
 use crate::auth::{Auth, Kind};
 use crate::{Fault, nodes::Hub};
 
-fn now() -> Result<i64, Fault> {
+pub(super) fn now() -> Result<i64, Fault> {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Fault::Unavailable)?;
@@ -68,6 +68,19 @@ pub(super) fn desktop_granted(
         return None;
     }
     effective_grant(item, provider, bot, at).filter(|item| item.approval == "auto")
+}
+
+/// Command consent is distinct from desktop consent and grants no website.
+pub(super) fn command_granted(
+    item: Item,
+    provider: Option<&Provider>,
+    bot: i64,
+    at: i64,
+) -> Option<Item> {
+    if !item.commands || !item.origin.is_empty() {
+        return None;
+    }
+    effective_grant(item, provider, bot, at)
 }
 
 fn effective_grant(mut item: Item, provider: Option<&Provider>, bot: i64, at: i64) -> Option<Item> {
@@ -167,6 +180,41 @@ pub(crate) async fn desktop_items(pool: &PgPool, bot: i64, epoch: i64) -> Result
                 .transpose()
         })
         .collect()
+}
+
+/// Metadata only; command consent never creates desktop or website consent.
+pub(super) async fn command_items(
+    pool: &PgPool,
+    device: i64,
+    bot: i64,
+    epoch: i64,
+) -> Result<Vec<Item>, Fault> {
+    let mut tx = store::authorized(pool, device).await?;
+    super::require_unlocked(&mut tx, epoch).await?;
+    store::active_bot(&mut tx, bot).await?;
+    let rows: Vec<Candidate> = sqlx::query_as(
+        "SELECT i.public_id, i.metadata, i.provider_id, i.provider_metadata AS provider \
+         FROM croffle.vault_index i WHERE i.kind = 'item' \
+         AND i.metadata::jsonb -> 'commands' = 'true' \
+         AND (i.provider_metadata::jsonb ->> 'node' IS NULL OR EXISTS ( \
+             SELECT 1 FROM croffle.devices d JOIN croffle.node_grants g ON g.node_id = d.id \
+             WHERE d.id = (i.provider_metadata::jsonb ->> 'node')::bigint AND d.kind = 'node' \
+             AND (g.scopes & $1) <> 0 AND (g.bot_ids IS NULL OR $2 = ANY(g.bot_ids)) FOR SHARE \
+         )) ORDER BY i.created_at, i.id",
+    )
+    .bind(crate::node_wire::MCP as i32)
+    .bind(bot)
+    .fetch_all(&mut *tx)
+    .await?;
+    let at = now()?;
+    let mut items = Vec::new();
+    for row in rows {
+        if let Some(item) = row.select(|item, provider| command_granted(item, provider, bot, at))? {
+            items.push(item);
+        }
+    }
+    tx.commit().await?;
+    Ok(items)
 }
 
 // A different site is eligible only for the paired picker or a matching
@@ -300,10 +348,34 @@ pub(crate) async fn resolve_desktop(
     .await
 }
 
+/// Resolves only the explicit command grant, never desktop consent.
+pub(super) async fn resolve_commands(
+    pool: &PgPool,
+    nodes: &Hub,
+    (device, epoch): (i64, i64),
+    bot: i64,
+    item_id: &str,
+    fields: &[Field],
+) -> Result<BTreeMap<String, String>, Fault> {
+    Access {
+        pool,
+        nodes,
+        device,
+        epoch,
+        bot,
+        destination: Destination::Commands,
+        item_id,
+        fields,
+    }
+    .read(false)
+    .await
+}
+
 /// Where the values go, which decides the grant they need.
 enum Destination<'a> {
     Site(&'a str),
     Desktop,
+    Commands,
 }
 
 struct Access<'a> {
@@ -350,6 +422,7 @@ impl Access<'_> {
         let item = match self.destination {
             Destination::Site(origin) => granted(item, provider.as_ref(), self.bot, origin, at),
             Destination::Desktop => desktop_granted(item, provider.as_ref(), self.bot, at),
+            Destination::Commands => command_granted(item, provider.as_ref(), self.bot, at),
         }
         .ok_or(Fault::Forbidden)?;
         if !permitted(&item, self.fields, automatic) {

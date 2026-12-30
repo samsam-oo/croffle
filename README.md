@@ -1912,6 +1912,23 @@ and answer simple ones there on a Mac or in an HTTP tab.
 None of this has been tried with a real AI CLI. All fields and limits:
 [docs/documents.md](docs/documents.md#agent-tool-ask).
 
+#### Long messages between bots
+
+A bot can hand work to your other bots and report back later. Briefs stay
+whole within the 16 KiB limit for the exact approval, including its framing
+and all briefs; replies stay in their existing events. Read pages hold at
+most 12 KiB of JSON-escaped text. If a preview is cut, the bot can follow `/bots read`
+to recover its sent brief or completed result, or its own received brief,
+without asking for the work again. It does not gain another chat's history.
+[Paired wait snapshots](docs/documents.md#bot-wait-data-for-paired-apps) expose
+queued, running, completed and failed work as app data, with a flag for cut
+report previews. [Reply pages](docs/documents.md#reported-reply-pages-for-paired-apps)
+recover completed reported replies without another model run, only for the
+exact source chat while its source and report turns remain visible.
+Waits attach to the sending turn, replies to the report turn with each
+target's name. Chat UI is handled separately, not built in this branch
+(proposed [ADR 0379](docs/adr/0379-reread-bot-messages-and-wait-data.md)).
+
 #### Vault and secure forms
 
 **Use a paired device and prefer HTTPS.** Vault and secure forms also work
@@ -2461,6 +2478,79 @@ secrets. Removing a connection doesn't revoke a device or end sessions.
 See [security limits](docs/security.md#vault-and-secure-forms) and
 [the bot's instructions](docs/documents.md#agent-tool-secrets). Live
 provider access and real site sign-ins are unverified.
+
+#### Secrets in commands and MCP
+
+Proposed [ADR 0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md).
+Ask the bot to use a saved field, not to reveal, paste or encode a credential.
+It sends a public-revision placeholder; the engine resolves it at execution.
+[Syntax and transforms](docs/documents.md#secrets-in-tool-arguments) include
+base64, URL encoding, `Bearer`, `user:pass` and Basic authentication.
+
+**Command grants currently use the paired API, not a new Settings control.**
+Use a trusted API client with your paired device's Bearer key, the normal
+Origin rules, JSON and preferably HTTPS. Never run this setup through a bot
+or put real values in chat, terminal history, scripts or logs.
+
+1. `GET /api/vault` for the current `epoch` and saved metadata.
+2. `POST /api/vault` with `op:"save_item"`, that epoch and a complete item.
+   This example uses fabricated IDs and a value placeholder; enter the real
+   value privately in the trusted client, never send the example as a key:
+
+   ```json
+   {
+     "op": "save_item",
+     "epoch": 1,
+     "item": {
+       "id": "",
+       "name": "CLI key",
+       "origin": "",
+       "fields": [{"id": "key", "label": "Key", "kind": "api_key"}],
+       "bots": [3],
+       "approval": "ask",
+       "desktop": false,
+       "commands": true,
+       "expires_at": null,
+       "provider": null
+     },
+     "values": {"key": "<ENTER_PRIVATELY_IN_PAIRED_CLIENT>"}
+   }
+   ```
+
+3. To enable an **existing originless item**, send its complete current
+   metadata with `commands:true`, its current public revision in `id`, the
+   current epoch, and `values:{}` to preserve unchanged encrypted fields.
+   Do not strip a website origin to repurpose an item. Editing fields,
+   origin or provider has the existing replacement rules. Each save changes
+   its public revision: use the newly returned metadata.
+4. Grant only trusted bots. `bots:null` includes future bots; `[3]` grants
+   only that bot. Keep `approval:"ask"` for review, or deliberately choose
+   `"auto"` for unattended use. Linked-provider effective grants still apply.
+   Website and desktop typing permissions do not imply command permission.
+
+The bot finds command items with `/secrets {"op":"command_items"}` and uses
+JSON argv, such as `/run@2 ["client","<vault:ITEM:key>"]` with the real current
+public revision instead of `ITEM`. `/job start` puts the array in its
+`command` string. Upgrade the node; older nodes fail closed, never switching
+to ordinary shell. Windows private commands require native `.exe` programs.
+
+For MCP, a saved item instead needs the server's **exact HTTPS origin** and
+its usual bot grants; the command opt-in is not needed. Only servers called
+directly by the engine qualify, not node relays, app accounts, HTTP or stdio.
+A live `<login:PROVIDER:password>` can use a fresh unambiguous exact-site
+1Password or Dashlane Login from that connection, always after paired
+approval. Commands/MCP tools on Manual or any item on Ask also requires one
+approval, with templates only and bound to the exact target.
+
+**Trust the recipient, not just the masking.** Known raw, joined and
+transformed echoes are masked before output is saved or given to the model.
+The node receives raw masks even for encoded arguments. Node links, process
+lists, debuggers, crash dumps and destination logs can expose values.
+A program or MCP server can send them onward; partial or re-encoded echoes
+are outside exact masking. Use narrow credentials and read the
+[security limits](docs/security.md#secrets-in-commands-and-mcp).
+New grant controls await design; real providers, nodes, MCP and AI are
+unverified.
 
 #### Settings
 

@@ -172,6 +172,7 @@ fn item(fields: &[(&str, &str)]) -> Item {
         expires_at: None,
         provider: None,
         desktop: false,
+        commands: false,
     }
 }
 

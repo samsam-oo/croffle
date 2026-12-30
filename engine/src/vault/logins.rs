@@ -146,6 +146,50 @@ pub(crate) async fn logins(
     discover(pool, nodes, search, browse, &query).await
 }
 
+/// One exact-site connection for a tool template. Fresh names only; a partial
+/// or ambiguous result must never select an arbitrary account.
+pub(super) async fn tool_login(
+    pool: &PgPool,
+    nodes: &Hub,
+    search: Search<'_>,
+    revision: &str,
+) -> Result<Login, Fault> {
+    super::validate_origin(search.origin)?;
+    let fields = mapped(search.fields).ok_or(Fault::Invalid)?;
+    super::validate_fields(&fields)?;
+    let connection = catalog::connections(pool, nodes, search.device, search.epoch, search.bot)
+        .await?
+        .into_iter()
+        .find(|connection| connection.id == revision)
+        .ok_or(Fault::Forbidden)?;
+    let lookup = Arc::new(Browse::Logins {
+        origin: search.origin.into(),
+    });
+    let listing = providers::browse(
+        pool,
+        nodes,
+        search.device,
+        search.epoch,
+        Some(search.bot),
+        revision,
+        &lookup,
+    )
+    .await?;
+    if listing.partial || listing.entries.len() != 1 {
+        return Err(Fault::Conflict);
+    }
+    let mut result = Logins::default();
+    result.add(
+        &listing.entries[0],
+        &connection,
+        &lookup,
+        search.bot,
+        &fields,
+        "",
+    )?;
+    result.entries.pop().ok_or(Fault::Conflict)
+}
+
 /// Private discovery for the paired picker or a destination's existing trust.
 /// Readers narrow by the query before they look up any username. Load saved
 /// revisions after the external calls, so a slow reader cannot keep a revoked
@@ -442,6 +486,7 @@ impl Logins {
                 bots: Some(vec![bot]),
                 approval: "ask".into(),
                 desktop: false,
+                commands: false,
                 expires_at: None,
                 provider: Some(connection.id.clone()),
             },

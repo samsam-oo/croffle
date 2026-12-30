@@ -1231,6 +1231,55 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   provider credentials or delete a provider, [move or delete its saved items first](../README.md#external-providers).
   Expiry doesn't erase a file; deletion doesn't erase backups.
 
+### Secrets in commands and MCP
+
+[ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md) (proposed);
+[paired API setup](../README.md#secrets-in-commands-and-mcp) and
+[agent syntax](documents.md#secrets-in-tool-arguments).
+
+- **Explicit grants and exact targets.** A command needs an originless saved
+  item with `commands:true`, off by default, current bot/provider grants and
+  unexpired access. Website and desktop typing grants do not imply it. MCP
+  instead requires an exact canonical HTTPS server origin; no node relay,
+  connected app account, HTTP or stdio. Live 1Password/Dashlane Login lookup is
+  only for that exact HTTPS site and connection, fresh after approval and
+  refused if ambiguous. Public revisions are not raw provider references.
+- **Consent.** Commands/MCP tools on Manual **or** any effective item on Ask
+  requires one paired approval for the exact template and target. Live Logins
+  always ask. Preflight reads metadata only; resolution follows approval,
+  then final dispatch checks the lock/epoch, revisions, grants, expiry, devices,
+  running turn and unchanged target. Values and masks never enter cards,
+  events, logs or PostgreSQL. Background job rows store templates only.
+- **Known echoes.** Mask every raw field, intermediate joined pair and
+  transformed value before command capture/polling or MCP projection and
+  held-result storage; keep safe output and apply the ordinary credential
+  guard afterwards. Node masking handles chunk boundaries; errors are fixed
+  codes, not raw diagnostics. Private RPC support is required: an older node
+  fails closed, with no ordinary-shell fallback.
+- **Trust the whole path.** The engine, Vault reader/provider, node, its link,
+  chosen program/children and whole MCP destination see plaintext.
+  **The node receives raw masks even when argv carries only a transform.**
+  Plaintext node links expose both. Direct argv is not process-list secrecy:
+  local software with sufficient rights, debuggers, crash dumps, OS audit and
+  recipient logs can expose arguments. Encoding is not encryption.
+- **Not an exfiltration boundary.** A program or MCP server can send values
+  onward, write them elsewhere or perform lasting actions; an ordinary
+  argument naming another URL is not independently origin-restricted.
+  Explicit interpreters can use arguments as code despite no implicit shell
+  parsing. Exact masks do not cover partial/disjoint pieces, new encodings,
+  recipient-chosen transforms, hashes or side channels, nor later reads of a
+  file or page the recipient wrote. A hostile recipient can disclose values
+  back to the model. Short common masks can hide unrelated output too.
+- **After dispatch.** Stop, timeout, lock, expiry and revocation cannot recall
+  plaintext, undo effects or prove nothing happened. Do not resend merely to
+  recover an answer. Prompt injection can induce any permitted use in any
+  turn; review the template and destination, not just the bot's purpose.
+
+No new command-grant controls or other visuals are included before owner
+design confirmation. Existing [reader](#external-vault-providers), [node](#m3-nodes)
+and [everyone-you-let-in](#everyone-you-let-in-acts-as-you) limits still apply.
+Real provider/node/MCP/model behavior is unverified here.
+
 ### Protected browser profiles
 
 The engine marks a bot's **entire default browser** as protected before
@@ -4277,7 +4326,8 @@ or keep every secret out of the log.
   what kind of work ran. `more` marks a list that does not name every part.
 - **What still holds commands or output.** A `/run` typed in chat and its
   output; a `/run` that waits for an approval, with the exact command on
-  the card, and its output; the paths and contents of `/read` and
+  the card, and its output; for [secret-bearing agent calls](#secrets-in-commands-and-mcp),
+  only the template and masked output; the paths and contents of `/read` and
   `/write`; and anything the agent repeats in a reply. The secret guard
   checks all of these, by shape only.
 - **Who else gets them.** The CLI receives the guarded output as before,

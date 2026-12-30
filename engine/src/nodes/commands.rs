@@ -22,9 +22,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{Hub, TASK_TIMEOUT, tool_text};
+use super::{Expected, Hub, MAX_RESULT_TEXT, SECRET_TIMEOUT, TASK_TIMEOUT, shown, tool_text};
 use crate::Fault;
 use crate::node_wire::SHELL;
+use crate::node_wire::{Frame, MAX_TEXT};
+use tokio::sync::oneshot;
+use tokio::time::{self, Instant};
+use zeroize::{Zeroize, Zeroizing};
 
 /// Time a node has to answer about a command it runs. Short, since it
 /// answers from memory and a pass goes on to the next command.
@@ -128,6 +132,74 @@ pub(crate) fn new_key() -> Result<String, Fault> {
 }
 
 impl Hub {
+    /// A private command already authorized by its caller. Its transaction
+    /// must remain locked until `written` fires. The request is withdrawn if
+    /// the link cannot start writing promptly; the answer is never logged.
+    pub(crate) fn private_command(
+        &self,
+        node: i64,
+        tool: &'static str,
+        mut arguments: Value,
+        written: oneshot::Sender<()>,
+    ) -> impl Future<Output = Result<String, Fault>> + use<> {
+        let hub = self.clone();
+        let settled = tokio::spawn(async move {
+            let mut masks = Zeroizing::new(
+                arguments["masks"]
+                    .as_array()
+                    .ok_or(Fault::Invalid)?
+                    .iter()
+                    .map(|value| value.as_str().map(str::to_owned).ok_or(Fault::Invalid))
+                    .collect::<Result<Vec<String>, _>>()?,
+            );
+            masks.retain(|mask| !mask.is_empty());
+            masks.sort_unstable_by_key(|mask| std::cmp::Reverse(mask.len()));
+            let id = hub.next_id();
+            let text = json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            })
+            .to_string();
+            for name in ["argv", "masks"] {
+                if let Some(values) = arguments[name].as_array_mut() {
+                    for value in values {
+                        if let Value::String(value) = value {
+                            value.zeroize();
+                        }
+                    }
+                }
+            }
+            if text.len() > MAX_TEXT {
+                return Err(Fault::Invalid);
+            }
+            let frame = Frame {
+                kind: "task".to_owned(),
+                id,
+                text,
+                ..Frame::default()
+            };
+            let deadline = Instant::now() + SECRET_TIMEOUT;
+            let queued = hub.queue(node, None, SHELL, Expected::Tool, frame);
+            let (sent, carried) = time::timeout_at(deadline, queued)
+                .await
+                .map_err(|_| Fault::Unavailable)??;
+            hub.carried(id, carried, deadline).await?;
+            let _ = written.send(());
+            let (id, text) = sent.answer(TASK_TIMEOUT).await?.plain()?;
+            // Even upgraded nodes are not trusted to omit foreground echoes.
+            // Mask before the result is handed to any projection or guard.
+            let (mut output, failed) = tool_text(id, &text)?;
+            for mask in masks.iter() {
+                if output.contains(mask.as_str()) {
+                    output = output.replace(mask.as_str(), "[redacted]");
+                }
+            }
+            masks.zeroize();
+            Ok(shown(output, failed, MAX_RESULT_TEXT))
+        });
+        async move { settled.await.map_err(|_| Fault::Unavailable)? }
+    }
+
     /// Whether `node` is linked to this engine process now.
     pub(crate) fn linked(&self, node: i64) -> bool {
         self.table().links.contains_key(&node)

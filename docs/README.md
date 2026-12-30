@@ -60,7 +60,13 @@ the original chat or, for prompts, in a new chat for each run, a page in
 Settings to see, create, edit, pause, run and delete schedules, with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
-turn on the results, and an agent-only
+turn on the results, with [paged rereads of long briefs and replies and paired
+app wait data](documents.md#agent-tool-bots), including
+[reported reply pages](documents.md#reported-reply-pages-for-paired-apps)
+(chat UI handled separately),
+and [secret placeholders in commands and HTTPS MCP arguments](documents.md#secrets-in-tool-arguments)
+with [paired API grants](../README.md#secrets-in-commands-and-mcp) instead of
+new controls (proposed 0379–0380; real services and AI unverified), and an agent-only
 [`/notify` tool](documents.md#agent-tool-notify) that tells a private
 direct chat a fact from another chat or a private group, also without being
 asked (not tried with a real AI CLI), and [approval settings per bot](security.md#approval-mode)
@@ -640,6 +646,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
 | [0379](adr/0379-reread-bot-messages-and-wait-data.md) | Reread bot messages and expose wait data | proposed; recover long bot messages and expose waiting owner-directed 2026-12-31; 16 KiB total exact approval including framing/all briefs, 12 KiB read pages, scoped rereads, pointers, paired source-chat wait snapshots and reported reply pages drafted; waits bind to source turns, named target replies to report turns; chat UI handled separately |
+| [0380](adr/0380-saved-secrets-in-commands-and-mcp.md) | Saved secrets in commands and MCP calls | proposed; command/job and MCP secret references and transforms owner-directed 2026-12-31; templates, explicit grants, destination checks and execution/output boundaries drafted; command grant UI awaits design |
 
 ## Adding an ADR
 
