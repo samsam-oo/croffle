@@ -6,7 +6,7 @@
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
 //! | `ai.default`   | provider name (`"codex"`, `"claude"`), or `null` for none     | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`] steps, never none; absent means the bot follows `ai.default` | any active device |
-//! | `bot.<id>.approvals` | [`Approvals`]: all nine modes default to `auto` | any active device |
+//! | `bot.<id>.approvals` | [`Approvals`]: all ten modes default to `auto` | any active device |
 //! | `bot.<id>.learning` | [`Learning`]: what the bot learns on its own; absent means [`Learning::default`] | any active device |
 //! | `bot.<id>.asking` | [`Asking`]: how often the bot asks the user; absent means [`Asking::Balanced`] | any active device |
 //! | `bot.<id>.permissions` | [`Permissions`]: what the bot may ask for; absent means [`Permissions::default`] | any active device |
@@ -48,9 +48,10 @@
 //! action on, also within a running turn. A stored value that no longer
 //! parses fails closed (`Unavailable`), never falling back to a laxer mode.
 //! One stored before `mcp` and `mcp_setup` existed is read as it worked
-//! then: `mcp` as its `commands`, and `mcp_setup` manual. A write always
-//! names all nine modes, so an older client is refused instead of resetting
-//! the two it does not know.
+//! then: `mcp` as its `commands`, and `mcp_setup` manual. One stored before
+//! `manage` existed reads it as `auto` only if every mode it stores is. A
+//! write always names all ten modes, so an older client is refused instead of
+//! resetting those it does not know.
 //!
 //! What a bot learns on its own is read fresh too. Writers of a bot's
 //! `bot.<id>.learning` and `bot.<id>.approvals` serialize on
@@ -123,9 +124,9 @@ const MAX_ROOMS_BYTES: usize = 2 * 1024;
 /// Largest stored `ai.helper`, in bytes: the longest account ID and model
 /// fit.
 const MAX_HELPER_BYTES: usize = 256;
-/// Largest stored `bot.<id>.approvals`, in bytes: nine fields of the
+/// Largest stored `bot.<id>.approvals`, in bytes: ten fields of the
 /// longest mode fit with room to spare.
-const MAX_APPROVALS_BYTES: usize = 256;
+const MAX_APPROVALS_BYTES: usize = 320;
 /// Largest stored `bot.<id>.learning`, in bytes, including the IANA zone.
 const MAX_LEARNING_BYTES: usize = 256;
 /// Largest stored `bot.<id>.permissions`, in bytes.
@@ -337,7 +338,7 @@ pub struct Approvals {
     /// Risky `/run`, `/read`, and `/write` node commands.
     pub commands: ApprovalMode,
     /// Every `/computer` and `/browser` action. Auto also permits provider
-    /// web search and source reading at launch in a user-started app chat.
+    /// web search and source reading at launch of a turn.
     pub computer: ApprovalMode,
     /// Risky `/say` and `/react` channel text.
     pub channels: ApprovalMode,
@@ -354,6 +355,9 @@ pub struct Approvals {
     pub mcp: ApprovalMode,
     /// Eligible MCP server and app account requests through `/manage`.
     pub mcp_setup: ApprovalMode,
+    /// Every other change of croffle's settings through `/manage` that needs
+    /// nothing from the user, those of `mcp_setup` too when on Auto.
+    pub manage: ApprovalMode,
 }
 
 /// What one bot learns on its own from its direct chats and from what people
@@ -661,7 +665,7 @@ pub fn same_mcp_name(a: &str, b: &str) -> bool {
 }
 
 impl Approvals {
-    /// A bot without a saved policy uses `mode` for all nine categories.
+    /// A bot without a saved policy uses `mode` for all ten categories.
     pub fn fallback(mode: ApprovalMode) -> Self {
         Self {
             commands: mode,
@@ -673,6 +677,7 @@ impl Approvals {
             bots: mode,
             mcp: mode,
             mcp_setup: mode,
+            manage: mode,
         }
     }
 }
@@ -1446,15 +1451,22 @@ fn effective(stored: Option<Value>, fallback: ApprovalMode) -> Result<Approvals,
     let Some(mut stored) = stored else {
         return Ok(Approvals::fallback(fallback));
     };
-    // Stored before both MCP kinds existed, when `commands` decided MCP use.
-    // With only one of them the value is damaged, not old.
+    // Stored before `manage` existed.
     if let Value::Object(modes) = &mut stored
-        && !modes.contains_key("mcp")
-        && !modes.contains_key("mcp_setup")
-        && let Some(commands) = modes.get("commands").cloned()
+        && !modes.contains_key("manage")
     {
-        modes.insert("mcp".to_owned(), commands);
-        modes.insert("mcp_setup".to_owned(), "manual".into());
+        let automatic = modes.values().all(|mode| mode == "auto");
+        // Before both MCP kinds, too, when `commands` decided MCP use. With
+        // only one of them the value is damaged, not old.
+        if !modes.contains_key("mcp")
+            && !modes.contains_key("mcp_setup")
+            && let Some(commands) = modes.get("commands").cloned()
+        {
+            modes.insert("mcp".to_owned(), commands);
+            modes.insert("mcp_setup".to_owned(), "manual".into());
+        }
+        let mode = if automatic { "auto" } else { "manual" };
+        modes.insert("manage".to_owned(), mode.into());
     }
     Approvals::deserialize(stored).map_err(|_| Fault::Unavailable)
 }
@@ -1480,6 +1492,61 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Whatever a stored policy lacks widens nothing: `manage` is automatic
+    /// only where everything the user stored is.
+    #[test]
+    fn approvals_stored_before_manage_existed_keep_what_was_chosen() {
+        const FIRST: [&str; 7] = [
+            "commands",
+            "computer",
+            "channels",
+            "soul",
+            "skills",
+            "schedules",
+            "bots",
+        ];
+        let read = |kinds: &[&str], manual: &str| {
+            let stored: serde_json::Map<String, Value> = kinds
+                .iter()
+                .map(|kind| {
+                    let mode = if *kind == manual { "manual" } else { "auto" };
+                    ((*kind).to_owned(), mode.into())
+                })
+                .collect();
+            effective(Some(stored.into()), ApprovalMode::Auto)
+        };
+        let nine = [&FIRST[..], &["mcp", "mcp_setup"]].concat();
+        for kinds in [&FIRST[..], &nine] {
+            assert_eq!(
+                read(kinds, "").expect("approvals").manage,
+                ApprovalMode::Auto
+            );
+            for kind in kinds {
+                let read = read(kinds, kind).expect("approvals");
+                assert_eq!(read.manage, ApprovalMode::Manual, "{kind}");
+            }
+        }
+        // Not chosen by anyone, so it does not count.
+        let seven = read(&FIRST, "").expect("approvals");
+        assert_eq!(seven.mcp_setup, ApprovalMode::Manual);
+
+        let ten = [&nine[..], &["manage"]].concat();
+        assert_eq!(
+            read(&ten, "commands").expect("approvals").manage,
+            ApprovalMode::Auto
+        );
+        for damaged in [
+            &ten[1..],
+            &[],
+            &[&FIRST[..], &["mcp"]].concat(),
+            &["manage"],
+        ] {
+            assert_eq!(read(damaged, ""), Err(Fault::Unavailable), "{damaged:?}");
+        }
+        let without_mcp = [&FIRST[..], &["manage"]].concat();
+        assert_eq!(read(&without_mcp, ""), Err(Fault::Unavailable));
+    }
 
     #[test]
     fn only_registered_keys_in_canonical_spelling_parse() {
@@ -2058,7 +2125,7 @@ mod tests {
             json!({
                 "commands": mode, "computer": mode, "channels": mode, "soul": mode,
                 "skills": mode, "schedules": mode, "bots": mode,
-                "mcp": mode, "mcp_setup": mode,
+                "mcp": mode, "mcp_setup": mode, "manage": mode,
             })
         };
         ok(approvals, all("auto"));
@@ -2073,7 +2140,7 @@ mod tests {
         ok(approvals, mixed);
         let largest = serde_json::to_string(&all("manual")).expect("serializes");
         // `jsonb` adds a space after each `:` and `,`.
-        assert!(largest.len() + 17 <= MAX_APPROVALS_BYTES, "{largest}");
+        assert!(largest.len() + 19 <= MAX_APPROVALS_BYTES, "{largest}");
         for field in [
             "commands",
             "computer",
@@ -2084,6 +2151,7 @@ mod tests {
             "bots",
             "mcp",
             "mcp_setup",
+            "manage",
         ] {
             let mut missing = all("auto");
             missing.as_object_mut().expect("object").remove(field);
@@ -2107,7 +2175,7 @@ mod tests {
         extra["documents"] = json!("auto");
         // What a client from before both MCP kinds sends is not completed.
         let mut old = all("auto");
-        for field in ["mcp", "mcp_setup"] {
+        for field in ["mcp", "mcp_setup", "manage"] {
             old.as_object_mut().expect("object").remove(field);
         }
         for value in [

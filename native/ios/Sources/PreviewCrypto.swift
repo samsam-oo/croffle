@@ -4,7 +4,8 @@ import Security
 import UserNotifications
 
 struct PreviewAlert: Decodable {
-  /// In place of a chat: the approvals that linked channels wait for.
+  /// In place of a chat: the approvals and questions that linked channels
+  /// wait for.
   private static let channelApprovals = "0"
   static let inbox = "inbox"
 
@@ -43,7 +44,8 @@ struct PreviewAlert: Decodable {
       guard kind == "answer_needed", approval != true, question == nil else { return false }
     } else {
       guard let number = Int64(sessionID), String(number) == sessionID,
-        number > 0 || (sessionID == Self.channelApprovals && approval == true)
+        number > 0
+          || (sessionID == Self.channelApprovals && kind == "answer_needed" && question == nil)
       else { return false }
     }
     if kind == "answer_needed" {

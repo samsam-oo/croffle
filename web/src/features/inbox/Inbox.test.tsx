@@ -482,7 +482,26 @@ describe("personal Inbox", () => {
       chat: null,
     });
     const question = item("question", "Review", { pending: true, target });
-    const { click, engine, submit, onOpen } = show([approval, question], [ask]);
+    // Simple enough to answer here, but of a hidden chat.
+    const simple = request({ id: "ship", type: "boolean", title: "Ship it?" });
+    const hidden = {
+      ...simple,
+      request_id: "b".repeat(32),
+      session_id: "0",
+    };
+    const channel = item("question", "Elsewhere", {
+      id: "question-channel",
+      pending: true,
+      session: "0",
+      target: hidden.request_id,
+      sender: null,
+      chat: null,
+    });
+    const { click, engine, submit, onOpen } = show(
+      [approval, question, channel],
+      [ask, hidden],
+    );
+    expect(screen.queryByText("Ship it?")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Yes" }),
     ).not.toBeInTheDocument();
@@ -491,6 +510,8 @@ describe("personal Inbox", () => {
     expect(onOpen).toHaveBeenCalledWith(approval);
     await click(/Question\.\s*Scout/);
     expect(onOpen).toHaveBeenCalledWith(question);
+    await click(/Question\.\s*Elsewhere/);
+    expect(onOpen).toHaveBeenCalledWith(channel);
     expect(engine.decide).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
   });

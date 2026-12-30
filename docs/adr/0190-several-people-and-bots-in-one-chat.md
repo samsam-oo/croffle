@@ -1,6 +1,8 @@
 # 0190 — Several people and bots in one chat
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): a bot asked in a room has its owner's croffle tools.
 - Private instructions in item 5 superseded by
   [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)

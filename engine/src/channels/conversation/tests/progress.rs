@@ -749,7 +749,7 @@ async fn only_a_person_in_a_thread_gets_a_plan_and_only_live_updates_a_lookup() 
             },
             Some(STATUS),
             &["status on", "postMessage"][..],
-            false,
+            true,
         ),
         (
             same,

@@ -1,6 +1,8 @@
 # 0151 — Built-in guides for Discord and Slack answers
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): webhooks and other platform bots get app tools too.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): `manage` replaces `channel-setup`.
 - Date: 2026-12-24
 - Deciders: project owner

@@ -1,6 +1,9 @@
 # 0290 — Group chats with every permission of a direct chat
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 4, guests, connected apps and work from another bot have the
+  same permissions.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean): bots need every

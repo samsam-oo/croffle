@@ -490,8 +490,8 @@ prints a summary of the gates that passed. Gates, in order:
   in place), a risky `/run` on the unconfigured test bot running
   without an approval, then Settings → Bots → that bot →
   Access showing "Approval mode" Auto and "Manage Croffle" on,
-  one category changed below it showing Custom, Auto setting all nine,
-  and Manual setting all nine
+  one category changed below it showing Custom, Auto setting all ten,
+  and Manual setting all ten
   (kept after a reload), after which a risky `/run rm` is denied (file
   kept) and then approved (file removed), "Automatic learning" on that
   bot's page showing everything on with 10 steps and the hint that Manual
@@ -1027,7 +1027,8 @@ understand a screen stays unverified until people are tested with it.
   approval, incomplete discovery, Ask, Manual and incompatible targets.
   Check username to `login`, password and code input restrictions, no
   automatic saving even with `allow_save`, and Auto revocation before
-  dispatch. Schedules still need an explicit saved item.
+  dispatch. Every turn, a scheduled one included, follows the same rules; where
+  no form can be shown (Discord, Slack, webhooks, friends) a card is refused.
 - Exercise [Dashlane](adr/0245-live-dashlane-logins.md) alongside 1Password
   with a fake CLI and disposable data. Check the installer offline,
   including opt-out and failed verification. Check that service device
@@ -1050,21 +1051,22 @@ understand a screen stays unverified until people are tested with it.
   auto mode running risky typed and agent
   actions, SOUL changes, skill activations, and schedules without
   approval events while every other check (grants, secret guard,
-  revocation, stale turns, scheduled turns' ban on changing schedules or
-  cancelling any but their own)
+  revocation, stale turns, and the
+  [limits on what automatic turns start](security.md#chains-of-automatic-turns))
   still refuses, and approval-flow tests selecting manual mode
   explicitly. Since the proposed
   [ADR 0053](adr/0053-approval-settings-per-bot.md) it also means
   `POST /api/ai/approvals` refusing a missing, extra, or unknown field
   or value and an unknown bot without storing anything, node and
   revoked keys refused, bots without saved policies using Auto for
-  all nine categories, a saved policy
+  all ten categories, a saved policy from before `manage` reading it as `auto`
+  only if all it stores is `auto`, a saved policy
   overriding those defaults, each category gating only its own actions, a change
   applying to the next engine action of a running turn, and a switch to
   auto leaving pending approvals pending. For [provider web search](adr/0199-provider-web-search.md)
   (proposed), use offline CLI fixtures: distinguish Auto from Manual
   at launch and on resume, including a policy change and ineligible
-  turns. Check that a reported start prevents fallback, that a completed
+  runs. Check that a reported start prevents fallback, that a completed
   search or read appears once in chat and on replay, and that unsafe
   queries, full URLs and raw results stay out of the step. Since the proposed
   [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
@@ -1082,24 +1084,26 @@ understand a screen stays unverified until people are tested with it.
   proposed). Since the proposed
   [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md) it also means
   `manage` on unless explicitly disabled, `/manage` refused without an approval event for a bot without the
-  permission, also with every approval on Auto, and in turns of connected
-  apps, other bots, and schedules with it; one bot's permission never
-  counting for another in a group; permitted changes still waiting for
-  approval outside the exceptions below, and lookups needing the permission
+  permission, also with every approval on Auto; one bot's permission never
+  counting for another in a group; permitted changes running at once with
+  `manage` on Auto in every turn, whatever started it, and waiting for
+  approval on Manual, but always where a secret is typed or the user signs in
+  ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed); and
+  lookups needing the permission
   alone, also with every approval on Manual
   ([ADR 0331](adr/0331-lookups-without-a-card.md), proposed);
   and a waiting request that cannot be opened or approved after
   the permission was turned off, or off and on again, while an approved one
-  runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running
-  only the [listed requests](documents.md#mcp-setup-without-a-card) and
+  runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto with `manage`
+  on Manual running only the [listed requests](documents.md#mcp-setup-without-a-card) and
   nothing without the permission, a switch to
   Manual asking again, a server added from a channel without naming bots going
   to the answering bot alone, one notice
   without the request while it waits, and no sign-in
   link toward the bot or the channel. Since the proposed
   [ADR 0273](adr/0273-edit-mcp-servers.md) it also means that editing an MCP
-  server waits for an approval even with `mcp_setup` on Auto, also when asked
-  for in Discord or Slack
+  server waits for an approval even with `mcp_setup` on Auto while `manage` is on
+  Manual, also when asked for in Discord or Slack
   ([ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
   proposed); that a sign-in card asks again when the server's name or address
   changed since it was shown; that a new address, command or caller passes every check for
@@ -1107,8 +1111,7 @@ understand a screen stays unverified until people are tested with it.
   keeps them and works on a server whose node lost its grant; and that a call
   waiting during an edit is refused. Since the proposed
   [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), check that only
-  the integration snapshot and label change join that list in the user's
-  app chat. Check two accounts of one app, unattended calls, and removal
+  the integration snapshot and label change join that list. Check two accounts of one app, unattended calls, and removal
   down to one: each explicit ID reaches only its assigned account without
   a picker or choice alert, an unavailable ID never switches, and Manual
   MCP tools still asks for each call. Since the proposed
@@ -1132,9 +1135,11 @@ understand a screen stays unverified until people are tested with it.
   yielding an answer, a chat message or typed command of any device closing
   the chat's cards as `cancelled` while a refused one closes none
   ([ADR 0271](adr/0271-a-message-closes-a-waiting-question.md), proposed),
-  no card in automatic turns, credential-shaped text
+  a card in every turn, whatever started it, that ends with the turn
+  ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed), one from
+  a channel shown without its chat, credential-shaped text
   refused and no file content in events. Check that answering alone saves no
-  preference, only the asking bot in the same active private direct app turn
+  preference, only the asking bot in the same running turn
   can save selected eligible answers by ID, and saving neither opens a card
   nor adds an event ([ADR 0178](adr/0178-question-cards-and-remembered-preferences.md),
   proposed). Check that forgetting clears preferences, not chat summaries.
@@ -1273,15 +1278,15 @@ invented people, projects and codes only, never real chats.
 - **Prompt cache and automatic turns.** `engine/tests/integration/ai/compact.rs`
   checks for both CLIs that a user's turn and a scheduled turn of one session
   get the same tools and guidance, with Computer use on Auto and on Manual,
-  that a scheduled turn's searches and pictures are kept, and that automatic
-  turns in the chats of channels and connected apps get neither. A `/compact`
+  that a scheduled turn's searches and pictures are kept, and that turns in
+  the chats of channels and connected apps get them too. A `/compact`
   fork of Claude Code has to list the same and allow none; a unit test in
   `ai/claude.rs` compares the flags ([ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md),
   proposed). The fake CLI has no cache; hits need the usage records of real
   runs.
 - **Automatic recall.** `engine/tests/integration/ai/compact.rs` covers
-  imported, restored and primary chats, dates, a chat not recalling itself,
-  another bot and a group getting nothing, escaping, the block's limits and
+  imported, restored and primary chats, dates, a scheduled turn, a chat not
+  recalling itself, another bot and a group getting nothing, escaping, the block's limits and
   a continuation that leaves no room. For notes it covers another bot's
   topic, a document a person wrote, one common word in a longer message and
   that quoting doesn't count for Dream. It also covers the switch, a request
@@ -1732,6 +1737,11 @@ output. Report which scenarios were actually exercised:
   missing standing grants without `fresh` and `share` or `shares` with and without
   `fresh` (even empty, `null` or with `rules`). Reject without opening
   a room or changing permissions.
+- Have a friend ask a shared bot for something that needs a tool, alone and in a
+  room ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). The
+  bot does it with its owner's tools. On Manual the card shows only on the owner's
+  devices, under "Channel approvals", and the room stays usable meanwhile. The
+  61st question of a room within an hour gets no turn.
 - As a member other than the starter, open [Add people and bots](security.md#adding-people-and-bots)
   while a post sends. Check selection and cancellation on a
   narrow screen and by keyboard. The full-history notice appears only

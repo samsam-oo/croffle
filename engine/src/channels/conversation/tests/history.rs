@@ -1,5 +1,5 @@
 //! What an answer may read from the platform itself: older messages of the
-//! place its question was asked in, for a person, where the rules allow it.
+//! place its question was asked in, where the rules allow it.
 
 use super::*;
 
@@ -202,7 +202,7 @@ async fn the_thread_below_a_question_is_read_only_for_an_answer_in_it() {
 }
 
 #[tokio::test]
-async fn only_a_person_reads_older_messages_and_only_where_that_is_on() {
+async fn older_messages_are_read_for_every_sender_and_only_where_that_is_on() {
     let mut live = reader("slack", "thread", &[READ_SLACK]).await;
     live.recall(HISTORY, Duration::ZERO, page(&[]));
     live.c.config.all_users = true;
@@ -226,8 +226,8 @@ async fn only_a_person_reads_older_messages_and_only_where_that_is_on() {
     for (rules, m, scoped) in [
         (off.clone(), asked_as("1700000001.000100"), false),
         (bare, asked_as("1700000002.000100"), false),
-        (allowed.clone(), bot, false),
-        (allowed.clone(), hook, false),
+        (allowed.clone(), bot, true),
+        (allowed.clone(), hook, true),
         (allowed.clone(), asked_as("1700000005.000100"), true),
     ] {
         live.c.config.rules = rules;

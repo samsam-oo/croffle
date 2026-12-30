@@ -87,15 +87,16 @@
 //!   not signed in is `conflict`.
 //! - `GET /api/ai/approvals` answers `{"bots":[{"bot_id":n,"approvals":
 //!   {"commands":m,"computer":m,"channels":m,"soul":m,"skills":m,
-//!   "schedules":m,"bots":m,"mcp":m,"mcp_setup":m}}]}`, every bot in ID
+//!   "schedules":m,"bots":m,"mcp":m,"mcp_setup":m,"manage":m}}]}`, every bot in ID
 //!   order with its effective approvals, each `m` `"auto"` or `"manual"`:
 //!   its stored `bot.<id>.approvals` (see [`settings::Approvals`]), else
-//!   all nine default to `"auto"`.
+//!   all ten default to `"auto"`.
 //!   One stored before `mcp` and `mcp_setup` existed shows its `commands` as
-//!   `mcp`, and `mcp_setup` manual. A stored value that does not parse is
+//!   `mcp`, and `mcp_setup` manual; one stored before `manage` did shows it
+//!   automatic only if all it stores is. A stored value that does not parse is
 //!   `unavailable`, never shown as a laxer mode.
 //! - `POST /api/ai/approvals` `{"bot_id":n,"approvals":{…}}` stores an
-//!   existing bot's approvals, all nine fields required, and answers
+//!   existing bot's approvals, all ten fields required, and answers
 //!   `{"ok":true}`; a missing, extra, or other value, or an unknown bot, is
 //!   `invalid`. It is independent of the bot's AI choice and applies from
 //!   the bot's next gated action on; pending approvals stay pending.
@@ -461,58 +462,6 @@ pub async fn keeps_profile(pool: &PgPool, id: i64) -> Result<bool, Fault> {
     .fetch_optional(pool)
     .await?
     .ok_or(Fault::Invalid)
-}
-
-/// The provider session chat session `session` last used with `account`,
-/// with the context stamp it last received (see module `ai::context`);
-/// `None` when unknown.
-pub async fn resume(
-    pool: &PgPool,
-    session: i64,
-    account: i64,
-) -> Result<Option<(String, Option<Vec<i64>>)>, Fault> {
-    Ok(sqlx::query_as(
-        "SELECT remote, context FROM croffle.ai_sessions \
-         WHERE session_id = $1 AND account_id = $2",
-    )
-    .bind(session)
-    .bind(account)
-    .fetch_optional(pool)
-    .await?)
-}
-
-/// Stores `remote`, a lowercase hyphenated UUID, as the provider session of
-/// `session` with `account`, replacing the previous one, with `context` as
-/// the stamp of the SOUL, MEMORY, and USER revision, the chat's own notes,
-/// the skill index and the service names (`None` when unknown). This is
-/// not a completed app message: it invalidates the last measurement, and
-/// may never replace a pending app continuation.
-pub async fn remember(
-    pool: &PgPool,
-    session: i64,
-    account: i64,
-    remote: &str,
-    context: Option<&[i64]>,
-) -> Result<(), Fault> {
-    if !is_uuid(remote) {
-        return Err(Fault::Invalid);
-    }
-    sqlx::query(
-        "INSERT INTO croffle.ai_sessions AS a (session_id, account_id, remote, context) \
-         VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (session_id, account_id) DO UPDATE SET \
-             remote = EXCLUDED.remote, context = EXCLUDED.context, updated_at = now(), \
-             used_tokens = NULL, window_tokens = NULL, last_turn = NULL, \
-             last_model = '', last_effort = NULL, last_fast = false \
-         WHERE a.pending IS NULL",
-    )
-    .bind(session)
-    .bind(account)
-    .bind(remote)
-    .bind(context)
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 #[derive(Serialize)]

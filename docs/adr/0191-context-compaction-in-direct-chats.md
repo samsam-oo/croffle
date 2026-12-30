@@ -1,6 +1,9 @@
 # 0191 — Context compaction in direct chats
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 1, automatic turns are part of the policy and continue the
+  same conversation.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: manage long conversations along the lines of

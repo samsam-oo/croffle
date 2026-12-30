@@ -17,11 +17,13 @@ use super::policy::{self, Category, Topic};
 /// An approval's action is only shown in the app, where it is decided.
 const APPROVAL: &str = "Open the chat to review this request.";
 const CHANNEL_APPROVAL: &str = "Open Croffle to review this request.";
+/// Its words may tell of a conversation that the app does not show.
+const CHANNEL_QUESTION: &str = "Open Croffle to answer this question.";
 
 #[derive(Serialize)]
 pub(super) struct Alert {
     pub(super) kind: &'static str,
-    /// `0` only for a channel approval; `inbox` for an open-only Inbox alert.
+    /// `0` only for a channel's approval or question; `inbox` for an open-only Inbox alert.
     pub(super) session_id: String,
     pub(super) binding: String,
     pub(super) title: String,
@@ -53,7 +55,7 @@ pub(super) struct Question {
 /// earlier one). The prompt only decides whether a quick answer is possible;
 /// one over 8 KiB holds more than such a question and stays in the database.
 /// Never return the card's answers, an approval's action, or anything that
-/// tells which channel session it is of.
+/// tells which channel session it is of, a question's words included.
 const SOURCE: &str = "\
     SELECT e.cursor, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session_id, \
            e.bot_id, t.cursor AS turn, b.name AS bot, \
@@ -61,7 +63,7 @@ const SOURCE: &str = "\
                THEN s.title END AS room, \
            coalesce(c.kind IN ('scheduled', 'check_back', 'reminder'), false) AS scheduled, \
            e.kind, e.created_at_ms, \
-           CASE WHEN $2 AND q.request_id IS NOT NULL THEN \
+           CASE WHEN $2 AND q.request_id IS NOT NULL AND NOT s.channel_only THEN \
                coalesce(q.prompt::json #>> '{questions,0,title}', q.title) END AS question, \
            CASE WHEN $2 THEN q.title END AS card, \
            CASE WHEN $2 THEN q.request_id END AS request_id, \
@@ -96,12 +98,12 @@ const SOURCE: &str = "\
         WHEN 'approval_requested' THEN e.bot_id > 0 AND a.id IS NOT NULL \
             AND (a.ai_turn IS NULL OR (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
                 AND NOT s.cancel_requested AND s.lease_expires > now()) \
-        ELSE e.bot_id > 0 AND NOT s.channel_only \
+        WHEN 'ask_requested' THEN e.bot_id > 0 AND q.request_id IS NOT NULL \
+        WHEN 'assistant' THEN e.bot_id > 0 AND NOT s.channel_only \
             AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel', 'bot_message', 'notice') \
                 AND NOT (c.kind = 'report' AND croffle.nested_report(t.cursor))) \
-            AND (q.request_id IS NOT NULL OR e.kind = 'assistant' \
-                AND (e.text ~ '\\S' OR i.text IS NOT NULL)) \
-        END";
+            AND (e.text ~ '\\S' OR i.text IS NOT NULL) \
+        ELSE false END";
 
 /// What an alert is about.
 #[derive(Clone, Copy)]
@@ -204,6 +206,7 @@ impl Source {
         );
         let (body, mode) = match subject {
             Subject::Reply => (reply::body(pool, &self).await?, None),
+            Subject::Question if self.session_id == 0 => (CHANNEL_QUESTION.to_owned(), None),
             Subject::Question => match self.quick() {
                 Some((body, mode)) => (body, Some(mode)),
                 None => (

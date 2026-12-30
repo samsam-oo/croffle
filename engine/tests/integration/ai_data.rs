@@ -909,7 +909,7 @@ async fn a_refused_model_creates_no_bot() {
 #[tokio::test]
 async fn login_status_and_provider_sessions_stay_per_account() {
     let engine = Engine::start().await;
-    let session = support::create_bot(engine.addr(), &engine.key, "Main").await;
+    support::create_bot(engine.addr(), &engine.key, "Main").await;
     let first = engine.add_account("claude", "First").await;
     let second = engine.add_account("claude", "Second").await;
 
@@ -976,39 +976,6 @@ async fn login_status_and_provider_sessions_stay_per_account() {
         data::profile(&engine.pool, 999_999).await,
         Err(Fault::Invalid)
     ));
-
-    assert_eq!(data::resume(&engine.pool, session, first).await, Ok(None));
-    let one = "01a28f30-ce1f-78d3-acd1-04c36eeec3c9";
-    let two = "6f1c2a4e-9b3d-4c5e-8f7a-0b1c2d3e4f5a";
-    for bad in ["", "not-a-uuid", "6F1C2A4E-9B3D-4C5E-8F7A-0B1C2D3E4F5A"] {
-        assert_eq!(
-            data::remember(&engine.pool, session, first, bad, None).await,
-            Err(Fault::Invalid),
-            "{bad:?}"
-        );
-    }
-    data::remember(&engine.pool, session, first, one, None)
-        .await
-        .expect("remember");
-    data::remember(&engine.pool, session, second, two, Some(&[1, 2, 3, 4]))
-        .await
-        .expect("remember");
-    assert_eq!(
-        data::resume(&engine.pool, session, first).await,
-        Ok(Some((one.to_owned(), None)))
-    );
-    assert_eq!(
-        data::resume(&engine.pool, session, second).await,
-        Ok(Some((two.to_owned(), Some(vec![1, 2, 3, 4]))))
-    );
-    // Replacing the provider session replaces its stamp too.
-    data::remember(&engine.pool, session, first, two, Some(&[5, 6, 7, 8]))
-        .await
-        .expect("replace");
-    assert_eq!(
-        data::resume(&engine.pool, session, first).await,
-        Ok(Some((two.to_owned(), Some(vec![5, 6, 7, 8]))))
-    );
 
     engine.finish().await;
 }
@@ -1190,15 +1157,15 @@ async fn removal_erases_the_profile_before_its_metadata() {
     let first_dir = engine.fill_profile(first).await;
     let spare_dir = engine.fill_profile(spare).await;
     let claude_dir = engine.fill_profile(claude).await;
-    data::remember(
-        &engine.pool,
-        session,
-        first,
-        "01a28f30-ce1f-78d3-acd1-04c36eeec3c9",
-        None,
+    sqlx::query(
+        "INSERT INTO croffle.ai_sessions (session_id, account_id, remote) \
+         VALUES ($1, $2, '01a28f30-ce1f-78d3-acd1-04c36eeec3c9')",
     )
+    .bind(session)
+    .bind(first)
+    .execute(&engine.pool)
     .await
-    .expect("remember");
+    .expect("a provider session");
 
     // A run, login, or status check holding the account blocks removal.
     let hold = engine.ai.hold(first).await;

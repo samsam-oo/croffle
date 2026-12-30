@@ -154,7 +154,7 @@ impl Engine {
 }
 
 #[tokio::test]
-async fn remembered_answers_reach_only_direct_app_chats_of_their_bot() {
+async fn remembered_answers_reach_every_direct_chat_of_their_bot() {
     let engine = Engine::start().await;
     let pool = &engine.state.pool;
     let answers = json!({"format": {"state": "answered", "option": "a"}});
@@ -196,27 +196,24 @@ async fn remembered_answers_reach_only_direct_app_chats_of_their_bot() {
     .await
     .expect("a connection");
 
-    for (session, allowed) in [
+    for (session, given) in [
         (engine.session, true),
         (direct, true),
+        (channel, true),
+        (app, true),
         (group, false),
-        (channel, false),
-        (app, false),
         (i64::MAX, false),
     ] {
-        // The members of a group may keep an answer, but none is quoted there.
-        let shared = session == group;
-        let own = eligible(pool, engine.bot, session).await;
-        assert_eq!(own, Ok(allowed || shared), "{session}");
-        // Anywhere else another bot answers only as a guest.
-        let other = eligible(pool, other_bot, session).await;
-        assert_eq!(other, Ok(shared), "{session}");
-        let expected = if allowed {
+        let expected = if given {
             vec![json!("PDF")]
         } else {
             Vec::new()
         };
-        assert_eq!(engine.answers(engine.bot, session).await, expected);
+        assert_eq!(
+            engine.answers(engine.bot, session).await,
+            expected,
+            "{session}"
+        );
     }
     assert!(engine.answers(other_bot, other).await.is_empty());
     assert!(engine.answers(other_bot, engine.session).await.is_empty());

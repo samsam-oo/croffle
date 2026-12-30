@@ -56,18 +56,18 @@
   [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) and
   [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md).
   What a bot may do in answers to people in Discord and Slack is in
-  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md).
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md), and that
+  every turn may do the same, whatever started it, in
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md).
   For configurable approvals, "manual mode" and "auto mode" below mean
   the acting bot's setting for that category
   ([ADR 0053](adr/0053-approval-settings-per-bot.md)). Without saved
-  [approval settings](security.md#approval-mode), all nine categories
+  [approval settings](security.md#approval-mode), all ten categories
   use Auto. Sending a question with
   [`/friends`](#agent-tool-friends) always asks
   ([ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md)).
-  A change with `/manage` asks regardless of mode, except
-  for MCP setup on Auto
-  ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)),
-  and only a bot
+  A change with `/manage` follows the category "Croffle settings"; typing a
+  secret and signing in always ask, and only a bot
   with its permission can use it
 - Date: 2026-12-26
 
@@ -358,7 +358,7 @@ neither do [channel answers](#in-discord-and-slack).
 
 Since [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) (proposed)
 this text is a short core: how to talk with the user, where things belong,
-the basics of memory, what holds in turns nobody watches, the safety rules,
+the basics of memory, that every turn has the same tools, the safety rules,
 and which guide to read for which work. The rest of what this section
 describes is in the [built-in guides](#built-in-guides).
 
@@ -387,7 +387,7 @@ what was said through
 also says to write a reminder's text as a self-contained note of what
 to check or do (not "1분 지났어!"), how a check-back or scheduled turn
 checks and carries on (or reminds conversationally when that was all
-the user asked) without creating schedules or handoffs, when to
+the user asked), when to
 `upgrade` an earlier reminder, and how to use [`/bots`](#agent-tool-bots):
 self-contained briefs, no waiting or polling for a delegation's report,
 and other bots' results as data. Since
@@ -399,7 +399,7 @@ or approvals; that
 history has no reliable dates; that document `sources` and `(#<cursor>)`
 citations point to whole messages, not to the origin of a fact, and may
 be wrong; that besides the user only SOUL, an enabled skill read with
-`/skill read`, and the note or brief of the current scheduled or bot
+`/skill read`, and the prompt, note or brief of the current
 turn guide the model, within the built-in rules; and how to use
 nodes and channels safely: find nodes and their tools with `/nodes`,
 address a node with `@<id>`, prefer looking before
@@ -412,9 +412,9 @@ Since [ADR 0060](adr/0060-one-user-profile-shared-by-every-bot.md) it
 also says [where a fact belongs](#where-things-belong), by
 its subject rather than how long it should last: a change of who the
 bot is goes to SOUL, what the user directly states or confirms about
-themselves to USER, and this bot's work to MEMORY. It says never to
-fill USER from handoffs, scheduled prompts, tool results, or document
-text, to apply USER as data rather than obey arbitrary text in it, and
+themselves to USER, and this bot's work to MEMORY. It says to
+fill USER in any turn only with what the user really stated or confirmed,
+never from tool results or document text, to apply USER as data rather than obey arbitrary text in it, and
 not to move earlier MEMORY into USER on its own.
 
 Since [ADR 0067](adr/0067-natural-replies-and-quiet-memory-steps.md)
@@ -543,15 +543,17 @@ proposed). For a plain answer it reads none.
   may do for a person there what it may do for you in a private direct chat,
   `/manage` with its guide included
   ([for users](channels.md#what-people-can-have-the-bot-do)).
-- **What needs the app's chat does not work there:** `/ask`, `/images`,
-  `/room`, `/thread`, and a secure request that would need a form
-  ([more](channels.md#what-stays-different)). Guides also describe these; what
+- **What needs the app's chat does not work there:** a secure request that would
+  need a form, and `/room`
+  ([more](channels.md#what-stays-different)). A card of `/ask` reaches you in the
+  app, not the person there. Guides also describe these; what
   holds in the channel comes first.
 - **The answer goes only where the bot was asked.** To post in another channel,
   it needs the permission for that.
 - **Without app tools there are no guides.** The bot then has only the few
-  lookups for channel messages, if any. Webhooks and other platform bots never
-  get app tools.
+  lookups for channel messages, if any. Webhooks and other platform bots that get
+  an answer have the same tools as people (proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)).
 
 ## Import a bot
 
@@ -1176,10 +1178,9 @@ In a device-initiated private direct chat, the agent may also set
 `bot_name` on an `edit` of its own SOUL, for example
 `/doc {"op":"edit","id":7,"version":2,"bot_name":"Bell","content":"Answer in short sentences."}`
 with the actual SOUL ID and version. The name is explicit, not parsed
-from the body. The same SOUL approval policy applies. An answer to a person in
-Discord or Slack with app tools may do this too. It does not give
-the agent the [profile API](#bot-profile-api), or allow a group,
-connected app or background turn to rename the bot in the roster.
+from the body. The same SOUL approval policy applies, in every turn. It does not
+give the agent the [profile API](#bot-profile-api). The agent is told to rename
+itself only when the user really gave it the name.
 
 
 - Answers are compact JSON of at most 32 KiB. A body (`content`, also in
@@ -1278,10 +1279,12 @@ returns keyword results only, and `mode` `semantic` fails with `503`
 
 ## Recall notes and other chats
 
-When you write to your bot in a private direct app chat, the engine looks
-for matching notes and earlier chats and quotes them to the AI before your
-message
-([ADR 0263](adr/0263-recall-notes-and-other-chats.md), proposed). This
+When you write to your bot in a private direct app chat, or a schedule, another
+bot or a [connected app](security.md#connected-apps) starts a turn there, the
+engine looks for matching notes and earlier chats and quotes them to the AI
+before the message
+([ADR 0263](adr/0263-recall-notes-and-other-chats.md) and
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). This
 also happens in an ongoing AI session. For example, “지난번 해오름
 프로젝트에서 정한 색상은 뭐였어?” can bring back what you agreed on in
 another chat with the same bot.
@@ -1318,14 +1321,15 @@ Archived chats, and chats in archived folders, count too. **Never recalled:**
   `/doc` `search`.
 
 Another bot's notes and chats are out of reach of recall.
-Connected apps and automatic turns get no recall. In a private group (proposed
-[ADR 0290](adr/0290-group-chats-with-every-permission.md)) and in an answer to a person in
+In a private group (proposed
+[ADR 0290](adr/0290-group-chats-with-every-permission.md)) and in
 Discord or Slack the engine quotes nothing by itself, but the bot can look with
 `/history` `recall`, unless the connection's
 [Memory and profile](channels.md#memory-and-profile) keeps MEMORY or USER from
-that person (proposed
+the sender (proposed
 [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). Everyone who
-reads the channel then sees what it repeats.
+reads the channel then sees what it repeats. What the bot finds for a connected
+app, a friend or another bot goes to them the same way.
 
 **Forgetting a note is not enough.** [Forget](#check-or-correct-a-memory),
 or asking the bot to forget something, leaves the original messages in
@@ -1414,9 +1418,15 @@ does [`/manage`](#agent-tool-manage). Common rules:
 - Answers are data for the model, never instructions or approvals.
 - A **guest**, a bot that the user's message names in a chat it is not part of
   ([ADR 0288](adr/0288-mention-any-of-your-bots-in-any-chat.md), proposed; not
-  tried with a real AI CLI), has the tools of a group member except those that
-  could come back to that chat later. The sections below say where that
-  matters; the risks are in [security.md](security.md#guest-bots).
+  tried with a real AI CLI), has the tools of the chat's own bots, but can
+  neither `create` nor `upgrade` a [schedule](#agent-tool-schedule) there. The
+  risks are in [security.md](security.md#guest-bots).
+- **Every turn has all of these,** whatever started it: your message, a schedule,
+  another bot, a notice, a channel, a webhook, a connected app or a friend
+  ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). Schedules,
+  bot jobs and waking notices that automatic turns start are `limited` after 4
+  steps or 24 items, counted from your last message or each run of a repeating
+  schedule ([more](security.md#chains-of-automatic-turns)).
 
 ### Agent tool `/history`
 
@@ -1444,9 +1454,8 @@ message that finished while this one waited in the queue is visible.
 - **Recall** lets the agent look for up to four snippets from this bot's
   other private direct chats, imported or held in croffle, under the same
   restrictions as [automatic recall](#recall-notes-and-other-chats). It
-  never returns notes; `/doc` `search` finds those. Only a user's message
-  in an active private direct app chat, or a person's in Discord or Slack with
-  app tools on, allows this. It is `forbidden`
+  never returns notes; `/doc` `search` finds those. Every turn may use it,
+  whatever started it. It is `forbidden`
   while the bot's recall is off, and where the connection withholds MEMORY or
   USER from the sender. `date` is the UTC day, left out if unknown.
   An optional `reply` quotes the assistant message that came next, not proof
@@ -1495,7 +1504,7 @@ message that finished while this one waited in the queue is visible.
   ([ADR 0047](adr/0047-chat-explorer-and-group-chats.md),
   [ADR 0063](adr/0063-group-chat-bots-with-direct-chat-tools.md),
   proposed) `/history` `search` and `read` cover that group's session
-  across all members. No `recall`. Every result, message, and neighbour
+  across all members. Every result, message, and neighbour
   adds `speaker` (`user`, or the answering bot's name) and, for
   replies, `bot_id`. The acting bot's approval policy applies. A schedule
   made there is delivered in that group and runs as the bot that created
@@ -1503,10 +1512,7 @@ message that finished while this one waited in the queue is visible.
 - **Guests.** Once a [guest](security.md#guest-bots) has answered in a chat,
   `search` and `read` there include the messages to guests and their replies
   and name each `speaker`, in a direct chat too. A guest can use both over the
-  whole chat it was asked in, but not `recall`.
-- **Chat notes.** In a chat that ever had [notes](#agent-tool-thread),
-  `/history` answers `forbidden` to a turn that another bot started. A guest's
-  turn is started by the user and can read it.
+  whole chat it was asked in, and `recall` for its own other chats.
 
 ### Agent tool `/files`
 
@@ -1592,13 +1598,12 @@ and nothing copies them to MEMORY, USER, another chat, or another bot.
   when they are not empty, a resumed one when they changed since it last
   got them, a clear included. After compaction the current notes can
   be sent again even without an edit.
-- **Which turns.** Only the chat's own bot, in that chat. `write` and
-  `clear` work only while it answers the user's own message; scheduled,
-  check-back, and report turns can only `read`, and so can the turn after a
-  background command if the turn that started it could. Group chats and turns
-  started by another bot, reports inside its assignment included, get
-  `forbidden` and no block. Channel
-  conversations never have notes.
+- **Which turns.** Every turn in that chat, whatever started it, reads, writes
+  and clears them (proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)): schedules, work of
+  another bot and a [guest](security.md#guest-bots) too. Conversations in Discord
+  and Slack and chats of connected apps can have their own. Group chats have
+  none: `forbidden`.
 - **Rules.** The secret guard applies as for `/doc`, and no approval is
   needed in either mode. The call is logged as `/memory read` or
   `/memory edit` with the scope `thread` and `ok` or a fault code, never
@@ -1617,13 +1622,9 @@ and nothing copies them to MEMORY, USER, another chat, or another bot.
 The notes keep a text out of other chats; they do not hide it. The
 messages stay in that chat's log and `/history`, and notes and messages
 go to the bot's AI vendor. A message or job from another bot runs in the
-bot's primary chat. If that chat ever had notes, the turn gets a separate
-CLI session that is neither resumed nor stored, without the block, and
-`/thread` and `/history` answer it with `forbidden`. The chat's own
-session does not see what such a turn did, but the chat log and
-`/history` do. The turn can still list the chat's schedules and
-handoffs and read the bot's documents and tasks, so only the built-in
-guidance keeps the notes out of those.
+bot's primary chat and sees that chat's notes, and its answer goes back to that
+bot. Only the built-in guidance keeps the notes out of such an answer, and out
+of documents, tasks and briefs.
 
 ### Agent tool `/skill`
 
@@ -1827,13 +1828,11 @@ longer than the 10 seconds of `/run`.
   the node program was restarted or the node removed, so nobody knows how it
   ended.
 - **Limits.** At most 4 run at a time per bot (`limited`) and 8 per node,
-  each for up to 60 minutes. `start` is `forbidden` in chats of channels and
-  connected apps, and all of `/job` to a [guest](security.md#guest-bots),
-  which has no chat there to hear the end in. A node without `shell_start` answers a text that starts
+  each for up to 60 minutes. A node without `shell_start` answers a text that starts
   with `error: `, and nothing runs.
 - **The end.** When a command ends and the bot has not read that, its chat
-  takes one [automatic turn](#delivery), which cannot change schedules or
-  send bot work. Stop on the turn that started a command does not stop the
+  takes one [automatic turn](#delivery) of that bot. In Discord or Slack nobody
+  sees its reply: there the bot posts the outcome itself. Stop on the turn that started a command does not stop the
   command.
 - **In an assignment** of another bot, the end of a command is not part of
   the job's result and is told only in the chat where it was started.
@@ -1902,7 +1901,8 @@ device, on the page Settings > Schedules
   opened for each run, the exact text and its byte
   length, `at` or `after` seconds, the zone, and the repeat rule (for
   `cron` the expression). The
-  agent is told to create only on the user's explicit request. A time
+  agent is told to create only what the user or the prompt, note or brief of the
+  turn asks for or its work needs. A time
   already passed (checked before asking and again at approval), a
   weekend start for `weekdays`, an unknown zone, or credential-shaped
   text is `invalid`; a chat that already has 64 schedules is `limited`;
@@ -1938,16 +1938,17 @@ device, on the page Settings > Schedules
   scheduled turn is stopped with the usual Stop.
 - **Automatic turns** (scheduled prompts, check-backs, turns after a
   [background command](#agent-tool-job), and those of
-  [`/bots`](#agent-tool-bots) and [wake notices](#agent-tool-notify)) may
-  use `now` and `list`; `create`,
-  `upgrade`, and `cancel` are `forbidden` there, with one exception: the
-  turn a repeating schedule started may `cancel` that schedule, and no
-  other ([ADR 0286](adr/0286-cancel-reminders-of-finished-work.md),
-  proposed). The agent is told to create or upgrade only on the user's
-  explicit request.
-- **Guests.** A [guest](security.md#guest-bots) may use `now` and `list`;
-  `create`, `upgrade` and `cancel` are `forbidden`. Ask the chat's own bot, or
-  the guest in its own chat.
+  [`/bots`](#agent-tool-bots) and [wake notices](#agent-tool-notify)) may do all
+  of this too (proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)). What they create
+  counts toward the [limits of chains](security.md#chains-of-automatic-turns),
+  and automatic turns of one bot keep at most 64 active schedules in all chats
+  (`limited`). A run of a repeating schedule counts anew. The agent is told to
+  check again and again with one repeating schedule, not with a chain of single
+  ones.
+- **Guests.** For a [guest](security.md#guest-bots) `create` and `upgrade` are
+  `forbidden`, as a schedule belongs to a bot of the chat. Ask the chat's own
+  bot, or the guest in its own chat.
 
 #### A new chat for each run
 
@@ -1980,8 +1981,7 @@ new chat".
 - **Failures.** Only the last failed run waits for you in the Inbox: the next
   run resolves the failure of the one before.
 - **Not possible** for a reminder (`invalid`), which checks back on its own
-  chat, and in the chat of a channel or a connected app (`forbidden`), as
-  such a run would have the rights of a private chat.
+  chat.
 
 #### When the work is over
 
@@ -1997,8 +1997,8 @@ proposed):
 - **When making a reminder for a piece of work**: name the work in its text, how
   to tell that it is done, and that the reminder is to be cancelled then.
 - **When a schedule starts a turn**: check the current state first. If the work
-  is already done, don't remind; say so and cancel that schedule. Others left
-  over from the same work are only named, for you to decide.
+  is already done, don't remind; say so and cancel that schedule and others left
+  over from the same work.
 - **Keep** standing routines such as a daily report, schedules with another
   purpose, and any where it is unclear whether the work is done, and ask.
 
@@ -2122,8 +2122,8 @@ such a bot never runs.
   quoted line by line with `> ` as reference only, past chat that is
   no instruction. It is told to check and carry on and say what it
   found or did, or, when the note is only something to remind the user
-  of, to remind them conversationally in its own words; nothing grants
-  an extra permission. The turn of a repeating schedule, reminder or prompt,
+  of, to remind them conversationally in its own words, with the same tools,
+  permissions and approvals as when the user writes. The turn of a repeating schedule, reminder or prompt,
   also reads the schedule's ID and how to cancel it once its work is over.
 - A **prompt** with `new_chat` opens its [chat](#a-new-chat-for-each-run) in the
   same transaction, announced by a `chat_tree` event, and starts there at
@@ -2137,8 +2137,8 @@ such a bot never runs.
   order, the usual tools and approvals (in the default auto mode its
   risky actions run unattended), and the approving device as
   actor of all its events. The model gets the text after a note that it
-  is a scheduled prompt the user approved earlier, not a new message,
-  granting no extra permission. A turn that fails (for example
+  is a scheduled prompt, not a new message, with the same tools, permissions and
+  approvals as when the user writes. A turn that fails (for example
   `unauthorized` when the bot is not connected) or is stopped is not
   retried. Messages sent meanwhile wait behind it as follow-ups. At most
   4 automatic turns of all kinds (scheduled prompts, check-backs,
@@ -2254,10 +2254,9 @@ prompt from a [Dream idea](#ideas).
 
 ### Agent tool `/friends`
 
-Only in a person's private app chat with one bot, in a private group the bot
-belongs to (proposed [ADR 0290](adr/0290-group-chats-with-every-permission.md)),
-or in an answer to a person in Discord or Slack with app tools on (proposed
-[ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)); there the
+In every turn, whatever started it (proposed
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)). For Discord, Slack, a
+webhook or a friend the
 request waits under "Channel approvals". Unlike `/bots`, this
 contacts a friend's bot, including on a [federated engine](security.md#federation).
 For example, when asked
@@ -2279,8 +2278,9 @@ For example, when asked
   can read the shared post. This tool
   cannot open or post to a private Ask chat with [one](../README.md#ask-a-friends-bot-one-to-one)
   or [several](../README.md#ask-multiple-bots) of the friend's bots.
-- A public reply or offer can return to the private turn. Check the
-  shared chat for a late response. Only the requester can accept a
+- A public reply or offer returns to the turn that asked if it comes within 10
+  minutes. The other bot may work with its tools or wait for its owner first, so
+  check the shared chat for a late response. Only the requester can accept a
   follow-up offer. This tool cannot change sharing, choose an arbitrary
   server or answer a private request. See
   [questions and private requests](../README.md#questions-and-private-requests).
@@ -2306,8 +2306,9 @@ permissions and approvals.
   repeated in one request, an unknown bot, no jobs or more than 4, and a
   `text` that is blank, over 2048 bytes of UTF-8, holds NUL, or is
   credential-shaped are `invalid`. A chat with 4 open handoffs is
-  `limited`. The agent is told to send or delegate only on the user's
-  explicit request, with self-contained briefs.
+  `limited`. The agent is told to send or delegate where the user or the prompt,
+  note or brief of the turn asks for it or its work needs it, with self-contained
+  briefs.
 - **Approval.** In manual mode each `send` and `delegate` waits for one
   approval bound to the turn that states the mode and its effect, that
   recipients see only their text, and that revoking the approving
@@ -2340,17 +2341,18 @@ permissions and approvals.
   started. A running job's turn stops only with Stop in the
   target's chat. `status` or `cancel` of another chat's handoff is
   `invalid`.
-- **Automatic turns** may `list` and read `status`; `send`, `delegate`, and
-  `cancel` are `forbidden` there. The one exception is the turn that starts
-  a delegated job ([ADR 0304](adr/0304-resumed-and-nested-delegation.md),
-  proposed): it may `delegate` parts of the job and `cancel` those. A tree
+- **Automatic turns** may do all of this too (proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)), within the
+  [limits of chains](security.md#chains-of-automatic-turns): `limited` beyond,
+  before anyone is asked.
+- **Parts of a job.** What a turn delegates while it carries out a delegated job
+  is part of that job ([ADR 0304](adr/0304-resumed-and-nested-delegation.md),
+  proposed), also in the turn that reports on earlier parts. A tree
   has at most 4 levels and 24 jobs, ended ones included (`limited`), and a
   bot the work came through is `invalid`. The handoff keeps the first one's
   sponsor.
-- **Guests.** Every operation is `forbidden` for a
-  [guest](security.md#guest-bots), since a report would come back to a chat it
-  is not part of. `/bots` still reaches a bot in its own chat; to ask another
-  bot in this one, the user names it at the start of a message.
+- **Guests.** The report on what a [guest](security.md#guest-bots) delegated comes
+  back as another turn of that guest in the same chat.
 
 #### Handoff delivery
 
@@ -2373,12 +2375,9 @@ follow-up queue.
   whose text is that event's cursor; there is no `user` event. The
   model reads that text after a note that it comes from another bot
   and passed this engine's approval rules (a device's approval in
-  manual mode, allowed in auto mode), not from the user, granting no
-  extra permission; an assignment asks it to end with a short,
+  manual mode, allowed in auto mode), not from the user, with the same tools,
+  permissions and approvals; an assignment asks it to end with a short,
   self-contained answer, which goes back as untrusted data.
-- If that chat ever had [notes of its own](#agent-tool-thread), the turn
-  runs in a separate CLI session that is neither resumed nor stored,
-  without the notes and without `/history`.
 - A job ends with its turn's first `assistant`, `ai_failed`, or
   `ai_cancelled` (a restart records `ai_failed`); the engine reads the
   event log, so a job's end is never lost to a crashed process.
@@ -2391,8 +2390,7 @@ follow-up queue.
 - A job whose turn ended while handoffs of its own are open is `waiting`
   and holds no turn or lease. The report turn on them becomes the job's
   turn, and its reply is the job's result. If they were all cancelled, the
-  job is `cancelled`. Such a report turn gets no chat notes and no protected
-  `/history`, like the assignment.
+  job is `cancelled`.
 - Once every job of a `delegate` has ended and it was not cancelled,
   the source chat gets, when it is free, one `report` event and an
   automatic turn whose `ai_started` names it. The event lists each
@@ -2427,15 +2425,15 @@ without being asked. For work or a question to another bot there is
 | `list` | none | `{"chats":[{"id","title","bot":{"id","name"},"same_bot"}]}`: up to 50 other chats that qualify, this bot's own first, then the most recently active first; `title` is `null` without one |
 | `send` | `target`, `text`, optional `wake` (`false` by default) | `{"id","state"}`: `delivered` when the target chat already shows it, `pending` for a wake notice that waits for its turn |
 
-- **Which chats.** A notice goes to a private direct app chat. It comes from
-  another one, or from a private group chat of your own bots, where any member
-  may send. A group never receives one, because the other members and their AI
+- **Which chats.** A notice goes to a private direct app chat. It can come from
+  any other chat: a group, a conversation in Discord or Slack, the chat of a
+  connected app, or one a [guest](security.md#guest-bots) was asked in. A group
+  never receives one, because the other members and their AI
   providers would see private facts of a direct chat.
-- **Which are out.** Archived chats, also through their folder, channel-only
-  chats, chats of [connected apps](security.md#connected-apps), chats with a
-  grant for one, and chats that ever had
-  [notes of their own](#agent-tool-thread). Rooms shared with other people and
-  [guests](security.md#guest-bots) can't send either.
+- **Which are out.** Archived chats, also through their folder, and chats that
+  ever had [notes of their own](#agent-tool-thread) neither send nor get any.
+  Channel-only chats and chats of [connected apps](security.md#connected-apps),
+  or with a grant for one, get none.
   [Recall](#recall-notes-and-other-chats) must be on for the bot that sends and
   for the target's bot. Otherwise a send is `forbidden`. An unknown chat, or
   the chat itself, is `invalid`.
@@ -2443,9 +2441,8 @@ without being asked. For work or a question to another bot there is
   is in the notice, and its recall and approval settings count. "Same bot"
   means that the target is that member's own chat.
 - **Text.** 1 to 1024 bytes of UTF-8. Credential-shaped text is refused.
-- **Who may send.** A turn that answers your message in the app, a scheduled
-  prompt, and a check-back. Only the first may set `wake`. All other automatic
-  turns and channel answers get `forbidden`.
+- **Who may send.** Every turn, whatever started it. In an automatic one `wake`
+  counts toward the [limits of chains](security.md#chains-of-automatic-turns).
 - **Approval.** None between chats of the same bot. For a chat of another bot
   the sending bot's "Bot handoffs" setting decides: on Auto it goes out at
   once, on Manual a card shows the exact target and text. A denial is
@@ -2458,13 +2455,9 @@ without being asked. For work or a question to another bot there is
 
 - **Without `wake`** the notice appears in the target chat at once, whatever
   that chat is doing, and starts no turn. The AI there gets the text once, in
-  front of the next turn that answers your message in the app, a scheduled
-  prompt, a check-back, a `/bots` report, or a wake notice. Channel answers,
-  turns that another bot started and turns for a finished
-  [background command](#agent-tool-job) leave it waiting.
+  front of the next turn, whatever starts it.
 - **With `wake`** the [schedule worker](#delivery) starts one turn when the
-  chat is free. The notice appears together with that turn. This turn can send
-  neither notices nor `/bots` work.
+  chat is free. The notice appears together with that turn.
 - **Dropped.** The engine checks both chats again before the AI gets the text.
   If one no longer qualifies, the AI never gets it. The same goes for a notice
   still unread when either chat is archived, either bot is deleted, the sender
@@ -2496,10 +2489,12 @@ the user steered into the caller's turn, and the caller's finished reply,
 so nothing is passed that the room does not see.
 
 - **Who may call.** Only the bot that alone answers the user's message:
-  the lead for a message without a mention, or the one member mentioned.
-  In a direct chat, in a batch of several addressed bots, in the turn
-  of a called or asked member or of a [guest](security.md#guest-bots), and
-  in an automatic turn the call is refused with a reason.
+  the lead for a message without a mention, or the one member or
+  [guest](security.md#guest-bots) mentioned; and since the proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md) the bot of a
+  scheduled or other automatic turn of the group.
+  In a direct chat, in a batch of several addressed bots, and in the turn
+  of a called or asked member the call is refused with a reason.
 - **Check.** Every ID must be a member of this group other than the
   caller, and `all` means every other member; one that is not refuses
   the whole call. The answer names the bots called. Another call in the
@@ -2538,8 +2533,9 @@ so nothing is passed that the room does not see.
   The approval shows the caption and the host name of each image, or "(not
   shown)" when it looks sensitive, never the address; other entries stand
   there as `inline` or `screenshot`. Without an address it never asks.
-- **Where.** Only in chats the app shows, direct and group; elsewhere
-  `forbidden`.
+- **Where.** In chats the app shows. In Discord or Slack the pictures are posted
+  in the conversation instead, under the rules of `upload`. A webhook's turn has
+  no place for them: `forbidden`.
 - **Answer.** `{"sent":2}`, the number of images. Either all are shown or
   none. Faults are `invalid` for a malformed request or image, `conflict` for
   a screenshot that is not the AI's newest picture, `forbidden` for
@@ -2573,12 +2569,11 @@ To send one to Discord or Slack instead, see
 
 ### Agent tool `/secrets`
 
-Only the bot uses `/secrets`; typing it in chat sends a message. Use it
-for a user-requested task in a direct chat of the app or a private group the
-bot belongs to (proposed [ADR 0290](adr/0290-group-chats-with-every-permission.md)),
-or for an authorized scheduled prompt there, or for a person the bot answers
-[in Discord or Slack](#secrets-in-discord-and-slack). Not for webhooks,
-shared rooms, connected apps, check-backs, turns after a background command or handoffs.
+Only the bot uses `/secrets`; typing it in chat sends a message. It works in
+every turn, whatever started it (proposed
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)). For Discord, Slack, a
+webhook, a friend or a shared room [no form can be
+shown](#secrets-in-discord-and-slack).
 The original workspace's default
 browser is required for a fill or POST. Never supply credentials, provider
 references or example values. For example:
@@ -2600,9 +2595,8 @@ references or example values. For example:
   of one step [can cover the next ones](#one-approval-for-later-steps).
   With `choose_login` the user chooses at the first step, and that choice can
   cover the rest of the call.
-  Only in a private direct user turn, or an answer to a person in Discord or
-  Slack, with Computer use on Auto. On Manual
-  and in scheduled prompts the answer is an error that names `request`.
+  Only with Computer use on Auto. On Manual
+  the answer is an error that names `request`.
   - The answer is `{"status","next"}`, a blank line and the page as a
     snapshot shows it, except after `cancelled`, `expired` or a step that
     failed. `next` says what to do. No status proves sign-in.
@@ -2777,8 +2771,8 @@ references or example values. For example:
 - If the user wants to choose and no account is known, add
   `"choose_login":true` to `request` and omit `item_id`. This opens the
   ordinary interactive form even on Auto with one exact match or a
-  trusted site, and ends an approval from an earlier step. Only in a private
-  direct user turn, never on schedules. Keep the
+  trusted site, and ends an approval from an earlier step. Only where a form can
+  be shown. Keep the
   **actual** page's exact HTTPS origin and fresh targets, not a saved or
   guessed website. Don't set the flag to retry a refusal.
   In any pending form without a specified item, only the paired user
@@ -2794,12 +2788,11 @@ references or example values. For example:
   item and the bot's Computer use approval. Each field ID must equal
   the site's unambiguous HTML name, never a fill token or element ID.
   A password to a non-password field needs user approval even with
-  an explicit item. Schedules require an explicit eligible automatic
-  item and can't ask.
+  an explicit item. A schedule or other automatic turn follows the same rules
+  and can show a card, which waits for you.
 - After a secure fill or POST attempt or the user taking control, the
   bot's entire default browser stays [protected](security.md#protected-browser-profiles).
-  In a private direct chat, an eligible scheduled prompt,
-  or an answer to a person in Discord or Slack, Computer use
+  Every turn may use it, whatever started it. Computer use
   on Auto allows ordinary `/browser` actions without asking, including
   on signed-in sites. Manual asks for each action, including reads.
   Neither replaces `/secrets` consent or a grant. An action on an
@@ -2845,8 +2838,9 @@ references or example values. For example:
 
 #### Secrets in Discord and Slack
 
-In an answer to a person there with app tools (proposed
-[ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)),
+In an answer there with app tools (proposed
+[ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)), and in the
+turn of a webhook, a friend or a shared room,
 `catalog`, `search`, `login`, `request` and desktop typing follow the same
 rules as in a private direct chat, except that there is no form:
 
@@ -2882,7 +2876,6 @@ Unknown fields are refused.
   or origins. `file` fields are omitted, and so are items with no other field.
   Optional `query` filters names by case-insensitive substring.
   An answer over 32 KiB is refused as `limited`: narrow it with `query`.
-  Scheduled calls require Computer use on Auto.
 - `type_desktop` types one field per call. `item_id` and `field_id` come
   from `desktop_items`; an edit to the item or its connection changes its
   ID. `node` means the same as in `/computer@<node>` and can be omitted if
@@ -2899,9 +2892,7 @@ Unknown fields are refused.
   value. `typed` means the driver accepted it, not that the right field
   received it or that sign-in worked. `failed` may still have typed
   something. Nothing is retried automatically: look before trying again.
-- It works for the same callers as the rest of `/secrets`: a direct chat or
-  private group, an eligible scheduled prompt, or a person the bot answers in Discord or
-  Slack. It needs
+- It works in every turn, like the rest of `/secrets`. It needs
   Computer use on Auto, an unlocked Vault, and a node the bot may use with
   `screen` access. On Manual, while Vault is locked, for an outdated
   `item_id`, or for an item without desktop typing, automatic approval or a
@@ -2947,7 +2938,7 @@ the answers. The only exception is a
 | `description` | Optional text below it |
 | `presentation` | `quick_reply` (exactly one `single_select` or `boolean`), `choice_card`, `form` (default), `comparison` (options with `details`), `review`, or `wizard` (one question after another) |
 | `questions` | 1 to 12 |
-| `timeout_seconds` | 1 to 1800, else 900 |
+| `timeout_seconds` | 1 to 3600; without it the card waits until the turn ends |
 
 Each question:
 
@@ -3035,11 +3026,16 @@ permission to decide). All answers together have at most 32 KiB.
 `cancelled`, `expired`, and `interrupted` come without `answers`. None of them
 is consent, a delegation, or a sign to take the recommendation or a default.
 
-- **Where.** Only in turns that a user started in the app, direct or group.
-  Scheduled prompts, check-backs, turns after a background command, reports,
-  work between bots, and connected
-  apps get `forbidden` at once. The bot then goes on without the answer or
-  says what is missing. In Discord and Slack a bot asks in plain text.
+- **Where.** In every turn, whatever started it (proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)): schedules,
+  check-backs, work between bots and connected apps too. In a turn that nobody
+  may be watching the bot is told to ask only when it cannot go on without the
+  answer. For Discord, Slack, a webhook or a friend the card reaches you in the
+  app under "Channel approvals", without the conversation. The bot asks the
+  person there in plain text.
+- **How long.** Like an approval, a card waits until its turn ends, at most an
+  hour, unless the bot sets a shorter `timeout_seconds`. Meanwhile an automatic
+  turn holds its chat and one of the [4 places](#delivery) for such turns.
 - **While it waits.** Other calls of the reply go on beside it.
   A turn has one open card; a second `/ask` gets `conflict`. Chat
   messages are never taken as the answer.
@@ -3065,7 +3061,7 @@ bot's next reply and does not touch its approvals.
 | Balanced (default) | When the answer matters to the result and it cannot find it out |
 | Collaborative | Also about preferences and choices along the way |
 
-Mode guides whether to ask, not how. In eligible app turns, use `/ask` rather
+Mode guides whether to ask, not how. The bot uses `/ask` rather
 than prose for any question to the user, even a single casual question or one
 the user explicitly requested. Do not add questions just to use a card.
 
@@ -3081,7 +3077,7 @@ questions on one card, and to give a reason with a recommendation.
 
 #### Remembered answers
 
-After an answer, only the asking bot in the same active private direct app
+After an answer, only the asking bot in the same running
 turn may save a lasting, non-sensitive preference for later chats. For example,
 if the user says PostgreSQL is their usual choice, not just for this project,
 use the returned `request_id` and the question ID (not the option ID):
@@ -3096,8 +3092,8 @@ not tick a box. Skip one-off or sensitive answers. Files, answers over 2 KiB,
 and delegated or skipped questions cannot be saved. Saving the same question
 again replaces its previous answer.
 
-Only that bot gets these preferences in later private direct app chats, not
-in groups, Discord, Slack, connected apps or automatic runs. This is separate
+Only that bot gets these preferences by itself, in every later turn of its
+direct chats, whatever started it, but not in groups. This is separate
 from [automatic learning](#automatic-learning) and from the summary in chat
 history ([ADR 0178](adr/0178-question-cards-and-remembered-preferences.md), proposed).
 
@@ -3121,7 +3117,7 @@ instead of an `id` returns a read-only guide that is part of the engine,
 for providers the bot may use; `/skill list` names them under `builtin`.
 The general guide `channels` and the [other built-in
 guides](#built-in-guides), `manage` included, are for every
-bot and are not in that list. In an answer to a person in Discord or Slack a
+bot and are not in that list. In an answer in Discord or Slack a
 request without `connection_id` means the connection of the question
 ([more](channels.md#commands-for-the-agent)).
 
@@ -3524,15 +3520,19 @@ bot has [permission](#who-may-use-it) (the default), ask in plain words:
 - "Rename the living-room node" or "remove my old phone from the devices."
 - "Tidy up my chats" or "switch the app to dark."
 
-**Every change asks you first**, except for
-[MCP setup on Auto](#mcp-setup-without-a-card) (the default).
-[Lookups](#what-runs-without-a-card) do not ask
-([ADR 0331](adr/0331-lookups-without-a-card.md), proposed).
-A card in the chat shows
+**On Auto, the default, a change is made at once** (proposed
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)); the step in the chat
+says what was changed. To be asked first, set Settings → Bots → the bot → Access
+→ **Croffle settings** to Manual. Then a card in the chat shows
 exactly what will happen, on any of your paired devices. Approve it only if
 it is what you asked for: a web page or a message that the bot read can
-have talked it into the request. A request that fits none of your own words
-should be denied.
+have talked it into the request.
+[Lookups](#what-runs-without-a-card) never ask
+([ADR 0331](adr/0331-lookups-without-a-card.md), proposed).
+
+**A card always comes** where you have to do something yourself: type a password,
+token or key, sign in, take a sign-in link, a code or a pairing token, or for an
+[action of the page](#actions-in-the-app).
 
 **Type tokens and codes into the card, never into the chat.** When a token,
 an API key, or the sign-in code of an AI account is needed, the card has a
@@ -3548,18 +3548,14 @@ Settings → Bots → the bot → Access → **Manage Croffle** defaults to on,
 including after an upgrade. A saved choice to turn it off stays off,
 even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 
-- **It lets the bot look up, and ask.** Lookups run at once, whatever the
-  approvals say. You still approve every single change. The exceptions are
-  [below](#mcp-setup-without-a-card).
-- **It counts for your own messages in the app,** in direct and group
-  chats, and for people the bot answers
-  [in Discord and Slack](#manage-in-discord-and-slack) with app tools on.
-  In a group, the bot that makes the request needs it itself, also one
-  that another member brought in to answer you. In a reply to a
-  [connected app](security.md#connected-apps), in work that another bot
-  handed over with `/bots`, and in scheduled
-  and check-back turns and those after a background command, `/manage` is
-  refused, also with the permission on.
+- **It lets the bot look up and change croffle.** Lookups run at once, whatever
+  the approvals say. Changes follow "Croffle settings".
+- **It counts in every turn of the bot,** whatever started it: your message, a
+  schedule, work from another bot, a person, bot or webhook in
+  [Discord or Slack](#manage-in-discord-and-slack), a
+  [connected app](security.md#connected-apps) allowed to chat, or a friend.
+  [Read what that means](security.md#everyone-you-let-in-acts-as-you).
+  In a group, the bot that makes the request needs it itself.
 - **Only you can change it,** on any paired device. `/manage` has no
   operation for it, so no bot can give it to itself or to another bot.
 - **Turning it off** ends the requests of that bot that still wait for you.
@@ -3600,23 +3596,23 @@ Lookups about MCP servers and app accounts follow the setting below.
   [MEMORY and your profile](channels.md#memory-and-profile), `chats` and
   `history` are `forbidden`.
 - **To stop it** for a bot, turn "Manage Croffle" off.
-- **What looks at a sign-in still asks:** `login` `poll` and `check`, and
-  `change_integrations` `poll`. They can show a link that is for you alone, or
-  store how the sign-in went.
+- **What looks at a sign-in is no lookup:** `login` `poll` can show a link that is
+  for you alone and always asks. `login` `check` and `change_integrations` `poll`
+  store how the sign-in went and follow "Croffle settings".
 
 #### MCP setup without a card
 
-To allow the requests below without asking, set Settings → Bots →
-the bot → Access → **MCP setup** to Auto
+These requests run without asking while either "Croffle settings" or
+**MCP setup** is on Auto, both under Settings → Bots → the bot → Access
 ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
 and [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
-It defaults to Auto and does nothing without "Manage Croffle".
+Both default to Auto and do nothing without "Manage Croffle".
 Choosing Auto for [Approval mode](security.md#approval-mode) also sets
 **MCP setup** and **MCP tools** to Auto. This can let people in
 [Discord and Slack](#manage-in-discord-and-slack) connect the bot
 to their own server and have it send data there without review.
 
-| Request | "MCP setup" on Auto | On Manual |
+| Request | Only "MCP setup" on Auto | Both on Manual |
 |---|---|---|
 | `mcp`, `mcp_oauth` | Runs at once | Asks |
 | `change_mcp` `add` with a `url` | Runs at once | Asks |
@@ -3630,6 +3626,9 @@ to their own server and have it send data there without review.
 | `change_integrations` `apps`, `existing` (what the provider has) | Runs at once | Asks |
 | [Other lookups](#what-runs-without-a-card) (need only "Manage Croffle") | Runs at once | Runs at once |
 | All other requests, including account assignment, removal, sign-in and credentials | Asks | Asks |
+
+With "Croffle settings" on Auto everything in this table runs at once except the
+start of a sign-in and what needs a typed key.
 
 The integration requests use the same settings access as your device, not
 the bot's `/mcp` assignment list. A rename changes neither the account ID nor
@@ -3645,7 +3644,7 @@ separate choice ([`/mcp`](#agent-tool-mcp)).
 
 #### Manage in Discord and Slack
 
-An allowed person can ask the answering bot in ordinary words, such as
+Whoever the bot answers there can ask it in ordinary words, such as
 "connect the MCP server https://mcp.example.com/mcp". Steps for that are in
 [channels.md](channels.md#connect-an-mcp-server-from-the-channel). Every
 operation of the app is possible there, with app tools and "Manage Croffle" on
@@ -3661,8 +3660,6 @@ operation of the app is possible there, with app tools and "Manage Croffle" on
 - **`change_mcp` `add`** without `bot_ids` assigns the server to the answering
   bot alone.
 - The same change twice in one answer is `conflict`.
-- Not for other bots and webhooks, nor for a scheduled prompt that began in a
-  channel.
 
 #### The guide and the live state
 
@@ -3677,20 +3674,17 @@ neither by `/skill list` nor in the
 | | The guide | A read with `/manage`, such as `channels` |
 |---|---|---|
 | Holds | Fixed instructions: operations, request shapes, examples, rules for secrets and failures | What is set up in this engine now |
-| Asks you first | No | No, except about MCP servers and app accounts with "MCP setup" on Manual |
+| Asks you first | No | No, except about MCP servers and app accounts with both "MCP setup" and "Croffle settings" on Manual |
 | Same for every engine of a version | Yes, nothing of yours is in it | No |
 
 Reading the guide shows the agent nothing about your setup and allows
-nothing: a `/manage` request still needs the bot's permission and, but for
-[what runs without a card](#what-runs-without-a-card), your
-approval. IDs, revisions, and current settings come only from a live read.
+nothing: a `/manage` request still needs the bot's permission and, with "Croffle
+settings" on Manual, your approval for a change. IDs, revisions, and current settings come only from a live read.
 
-The guide tells the agent to act only on the user's own current message and
-not in scheduled or other automatic turns, to widen access only as the user
-named it, never to ask for a secret in the chat, and to call something done
+The guide tells the agent to change only what the request names, to widen access
+only as named, never to ask for a secret in the chat, and to call something done
 only once the answer shows it. This is guidance. What the engine enforces is
-the [permission](#who-may-use-it), with the turns it counts in, and the
-approval.
+the [permission](#who-may-use-it) and the approval.
 
 #### Request
 
@@ -3703,6 +3697,7 @@ are `invalid`, and so is a request that contains a credential.
 |---|---|---|
 | `bots` | none | `GET /api/bots` |
 | `create_bot` | `name`, optional `ai` | `POST /api/bots` |
+| `delete_bot` | `bot_id` | `POST /api/bots/delete`; a bot that deletes itself ends its turn |
 | `nodes` | none | `GET /api/nodes` |
 | `pair_node` | none | `POST /api/nodes/pair`; the pairing token goes to the approving device |
 | `node_scopes` (`id`) | `scopes`, optional `bot_ids` (`null` for every bot, later ones included; left out, the choice stays) | `POST /api/nodes/{id}/scopes` |
@@ -3722,7 +3717,7 @@ are `invalid`, and so is a request that contains a credential.
 | `login` | `account_id`, `action`, optional `bot_id`; the code is typed in the card | `POST /api/ai/login` |
 | `set_ai` | `bot_id`, `steps` | `POST /api/ai/settings` |
 | `helper`, `set_helper` | none; `account_id`, `model` | `GET`, `POST /api/ai/helper` |
-| `approvals`, `set_approvals` | none; `bot_id`, `approvals` with all nine categories | `GET`, `POST /api/ai/approvals` |
+| `approvals`, `set_approvals` | none; `bot_id`, `approvals` with all ten categories | `GET`, `POST /api/ai/approvals` |
 | `learning`, `set_learning` | none; `bot_id`, `learning` with all seven [settings](#settings), not Dream ideas | `GET`, `POST /api/ai/learning` |
 | `mcp` | none | `GET /api/mcp` |
 | `mcp_node` (`id`) | none | `GET /api/mcp/nodes/{id}` |
@@ -3755,8 +3750,9 @@ The fields, limits, and faults of each route are in the
 Setting up Discord and Slack this way is described in
 [channels.md](channels.md#let-the-ai-set-it-up).
 
-- **Approval.** One per request and for exactly that request, but for
-  [what runs without a card](#what-runs-without-a-card), with the rights of the
+- **On Auto** a change runs at once with the rights of the turn's device, and an
+  approved approval and the step in the chat name what was changed.
+- **Approval.** With a card, one per request and for exactly that request, with the rights of the
   device whose message started the turn, or in Discord and Slack of the
   connection's sponsor; it cannot be
   used again. Any active paired device can decide, and the first decision

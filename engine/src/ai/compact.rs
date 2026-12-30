@@ -1,6 +1,6 @@
-//! Context of a stored direct app turn, scoped to its actual answering
-//! account. The CLI's own session is authoritative until it goes away or
-//! a checkpoint is ready. Never replay history on an ordinary resume.
+//! Context of a stored direct turn, whatever started it, scoped to its actual
+//! answering account. The CLI's own session is authoritative until it goes
+//! away or a checkpoint is ready. Never replay history on an ordinary resume.
 
 use std::borrow::Cow;
 use std::sync::{Mutex, PoisonError};
@@ -13,44 +13,27 @@ use super::{Ai, Hold, Profile, Turn, context, data, web};
 use crate::Fault;
 use crate::config::ApprovalMode;
 
-/// Same access boundary at admission, publication, foreground resume and
-/// recall of other chats.
-/// `s` is the session row, `$1` the requested chat. `direct` is the same for
-/// the session row `$chat`, archived or not.
-macro_rules! private_chat {
+/// The direct chat `$1` as the session row `s`, unless it is archived, also
+/// one of a connected app or a channel conversation: where idle work on its
+/// own provider session, admission and publication included, may happen.
+macro_rules! direct_chat {
     () => {
-        concat!("s.id = $1 AND ", private_chat!(scope))
+        "s.id = $1 AND s.members = '{}' AND NOT s.archived AND NOT EXISTS (\
+             SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)"
     };
+}
+
+/// Whose content may go to other chats: what the user and the bot said to
+/// each other alone, never what a connected app or a channel wrote. What a
+/// turn may do does not depend on it.
+/// `s` is the session row. `direct` is the same for the session row `$chat`,
+/// archived or not.
+macro_rules! private_chat {
     (scope) => {
         concat!(
             private_chat!(direct "s"),
             " AND NOT s.archived AND NOT EXISTS (\
                  SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)"
-        )
-    };
-    // A group of the user's own bots with `$bot` in it, where that bot may do
-    // what it may in its direct chats. A guest is no member.
-    (group $bot:literal) => {
-        concat!(
-            "s.members <> '{}' AND ",
-            $bot,
-            " = ANY (s.members) AND NOT s.channel_only AND NOT s.connected_app \
-             AND NOT s.archived AND NOT EXISTS (\
-                 SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id) \
-             AND NOT EXISTS (\
-                 SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
-        )
-    };
-    // Either: `$bot`'s own direct chat, or a group it belongs to.
-    (member $bot:literal) => {
-        concat!(
-            "(",
-            private_chat!(scope),
-            " AND s.bot_id = ",
-            $bot,
-            " OR ",
-            private_chat!(group $bot),
-            ")"
         )
     };
     (direct $chat:literal) => {
@@ -70,26 +53,23 @@ macro_rules! private_chat {
     // of the chat, not a series of AI turns. Each final cursor names one
     // message, even for consecutive messages from the same speaker.
     (imports) => {
-        concat!(
-            "SELECT a.cursor AS id, a.bot_id AS bot, a.image_count AS images, \
-                    CASE a.kind WHEN 'import_user' THEN 'user' ELSE 'assistant' END AS role, \
-                    COALESCE(( \
-                        SELECT string_agg(p.text, '' ORDER BY p.cursor) FROM croffle.events p \
-                        WHERE p.session_id = a.session_id AND p.bot_id = a.bot_id \
-                          AND p.kind = a.kind || '_part' AND p.cursor < a.cursor \
-                          AND p.cursor > COALESCE(( \
-                              SELECT e.cursor FROM croffle.events e \
-                              WHERE e.session_id = a.session_id AND e.bot_id = a.bot_id \
-                                AND e.kind IN ('import_user', 'import_assistant') \
-                                AND e.cursor < a.cursor ORDER BY e.cursor DESC LIMIT 1 \
-                          ), 0) \
-                    ), '') || a.text AS text \
-             FROM croffle.sessions s JOIN croffle.events a \
-               ON a.session_id = s.id AND a.bot_id = s.bot_id \
-             WHERE s.id = $2 AND s.bot_id = ANY ($1) AND a.cursor < s.ai_turn \
-               AND a.kind IN ('import_user', 'import_assistant') AND ",
-            private_chat!(scope)
-        )
+        "SELECT a.cursor AS id, a.bot_id AS bot, a.image_count AS images, \
+                CASE a.kind WHEN 'import_user' THEN 'user' ELSE 'assistant' END AS role, \
+                COALESCE(( \
+                    SELECT string_agg(p.text, '' ORDER BY p.cursor) FROM croffle.events p \
+                    WHERE p.session_id = a.session_id AND p.bot_id = a.bot_id \
+                      AND p.kind = a.kind || '_part' AND p.cursor < a.cursor \
+                      AND p.cursor > COALESCE(( \
+                          SELECT e.cursor FROM croffle.events e \
+                          WHERE e.session_id = a.session_id AND e.bot_id = a.bot_id \
+                            AND e.kind IN ('import_user', 'import_assistant') \
+                            AND e.cursor < a.cursor ORDER BY e.cursor DESC LIMIT 1 \
+                      ), 0) \
+                ), '') || a.text AS text \
+         FROM croffle.sessions s JOIN croffle.events a \
+           ON a.session_id = s.id AND a.bot_id = s.bot_id \
+         WHERE s.id = $2 AND s.bot_id = ANY ($1) AND a.cursor < s.ai_turn \
+           AND a.kind IN ('import_user', 'import_assistant') AND s.members = '{}'"
     };
 }
 pub(crate) use private_chat;
@@ -179,57 +159,35 @@ impl Meter {
     }
 }
 
-/// An automatic turn or a standalone caller must neither consume a
-/// pending continuation nor advance the provider session it belongs to.
+/// What a direct turn of any cause goes on from. A turn elsewhere has nothing
+/// of it.
 #[derive(Default, sqlx::FromRow)]
 pub(super) struct Resume {
     remote: Option<String>,
     context: Option<Vec<i64>>,
     pending: Option<String>,
-    pub(super) app: bool,
     pub(super) keep_warm: bool,
     recall: bool,
 }
 
 impl Resume {
-    pub(super) async fn load(
-        pool: &PgPool,
-        bot: i64,
-        session: i64,
-        account: i64,
-        app_chat: bool,
-    ) -> Result<Self, Fault> {
-        Ok(sqlx::query_as(concat!(
+    pub(super) async fn load(pool: &PgPool, session: i64, account: i64) -> Result<Self, Fault> {
+        Ok(sqlx::query_as(
             "SELECT a.remote, a.context, a.pending, COALESCE(p.keep_warm, true) AS keep_warm, \
-                    COALESCE(p.recall, true) AS recall, \
-                    $4 AND s.bot_id = $3 AND s.ai_turn IS NOT NULL AND ",
-            private_chat!(scope),
-            " AS app \
+                    COALESCE(p.recall, true) AS recall \
              FROM croffle.sessions s \
              LEFT JOIN croffle.ai_sessions a ON a.session_id = s.id AND a.account_id = $2 \
              LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
              WHERE s.id = $1",
-        ))
+        )
         .bind(session)
         .bind(account)
-        .bind(bot)
-        .bind(app_chat)
         .fetch_one(pool)
         .await?)
     }
 
-    pub(super) fn detached(&self) -> bool {
-        !self.app && self.pending.is_some()
-    }
-
-    /// Whether a compacted session waits for the user's next message, so that
-    /// no other turn has been part of it since.
-    pub(super) fn waiting(&self) -> bool {
-        self.pending.is_some()
-    }
-
     pub(super) fn remote(&self, recovering: bool) -> Option<&str> {
-        if recovering || self.detached() || self.pending.as_deref() == Some("fold") {
+        if recovering || self.pending.as_deref() == Some("fold") {
             None
         } else {
             self.remote.as_deref()
@@ -262,7 +220,7 @@ impl Resume {
             .await?;
         }
         let budget = REPLAY_BYTES.saturating_sub(input.len());
-        if !self.app || budget == 0 {
+        if budget == 0 {
             return Ok(context.prompt(input, received));
         }
         let (bot, session, _) = ids;
@@ -333,17 +291,17 @@ impl Resume {
             };
         history::replay(pool, bot, session, account, &summary, through, budget).await
     }
+}
 
-    /// A retry always starts cold, so it has no `turn.resume` of its own.
-    /// A rate limit is not context overflow. Nothing, including a dispatched
-    /// steering message or a timeout, may already have acted.
-    pub(super) fn retry(&self, turn: &Turn<'_>, fault: Fault) -> bool {
-        turn.resume.is_some()
-            && !turn.acted()
-            && !turn.stalled()
-            && (fault == Fault::Conflict
-                || (self.app && fault == Fault::Limited && turn.meter.snapshot().overflow))
-    }
+/// Whether to run `turn`, which failed with `fault`, once more in a new
+/// provider session. A retry always starts cold, so it has no `turn.resume`
+/// of its own. A rate limit is not context overflow. Nothing, including a
+/// dispatched steering message or a timeout, may already have acted.
+pub(super) fn retry(turn: &Turn<'_>, fault: Fault) -> bool {
+    turn.resume.is_some()
+        && !turn.acted()
+        && !turn.stalled()
+        && (fault == Fault::Conflict || (fault == Fault::Limited && turn.meter.snapshot().overflow))
 }
 
 /// Forgets what the provider session `remote`, if any, had received, since a
@@ -442,7 +400,7 @@ impl Completion {
              FROM croffle.sessions s \
              LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
              WHERE ",
-            private_chat!(),
+            direct_chat!(),
         ))
         .bind(session)
         .bind(self.profile.id)
@@ -526,19 +484,15 @@ mod tests {
     }
 
     #[test]
-    fn pending_fork_and_fold_only_continue_in_a_private_app_turn() {
+    fn a_pending_fork_resumes_and_a_pending_fold_starts_anew() {
         let mut resume = Resume {
             remote: Some("forked".into()),
             pending: Some("fork".into()),
             ..Resume::default()
         };
-        assert!(resume.detached());
-        assert_eq!(resume.remote(false), None);
-        resume.app = true;
         assert_eq!(resume.remote(false), Some("forked"));
         assert_eq!(resume.remote(true), None);
         resume.pending = Some("fold".into());
-        assert!(!resume.detached());
         assert_eq!(resume.remote(false), None);
     }
 
@@ -546,24 +500,19 @@ mod tests {
     fn overflow_is_not_quota_and_never_retries_after_work_or_a_stall() {
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("question", "", Some("remote"), &tx, super::super::IDLE);
-        let app = Resume {
-            app: true,
-            ..Resume::default()
-        };
-        assert!(!app.retry(&turn, Fault::Limited));
+        assert!(!retry(&turn, Fault::Limited));
         turn.meter.overflow();
-        assert!(!Resume::default().retry(&turn, Fault::Limited));
-        assert!(app.retry(&turn, Fault::Limited));
-        assert!(app.retry(&turn, Fault::Conflict));
+        assert!(retry(&turn, Fault::Limited));
+        assert!(retry(&turn, Fault::Conflict));
         turn.acted.store(true, Ordering::Relaxed);
-        assert!(!app.retry(&turn, Fault::Limited));
-        assert!(!app.retry(&turn, Fault::Conflict));
+        assert!(!retry(&turn, Fault::Limited));
+        assert!(!retry(&turn, Fault::Conflict));
         turn.acted.store(false, Ordering::Relaxed);
         turn.stalled.store(true, Ordering::Relaxed);
-        assert!(!app.retry(&turn, Fault::Conflict));
+        assert!(!retry(&turn, Fault::Conflict));
         turn.stalled.store(false, Ordering::Relaxed);
         turn.resume = None;
-        assert!(!app.retry(&turn, Fault::Limited));
-        assert!(!app.retry(&turn, Fault::Conflict));
+        assert!(!retry(&turn, Fault::Limited));
+        assert!(!retry(&turn, Fault::Conflict));
     }
 }

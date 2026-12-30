@@ -794,7 +794,6 @@ mod tests {
     fn web_is_an_explicit_pair_of_built_ins_even_on_warm_resume() {
         let (tx, _rx) = mpsc::channel(1);
         let mut turn = Turn::new("hi", "", Some(SESSION), &tx, crate::ai::IDLE);
-        turn.app_chat = true;
         for warm in [false, true] {
             for web in [false, true] {
                 turn.web = web;
@@ -908,9 +907,7 @@ mod tests {
         let resumed = Turn::new("next-5b8e0f", "", Some(SESSION), &tx, crate::ai::IDLE);
         let mut grouped = Turn::new("room-8d1f3b", "", None, &tx, crate::ai::IDLE);
         grouped.group = true;
-        let mut detached = Turn::new("brief-2f6c9a", "", None, &tx, crate::ai::IDLE);
-        detached.detached = true;
-        for turn in [&fresh, &resumed, &grouped, &detached] {
+        for turn in [&fresh, &resumed, &grouped] {
             let args = args(turn);
             let text = crate::ai::context::memory_skill(turn);
             assert!(text.starts_with(MEMORY_SKILL.trim_end()));
@@ -919,7 +916,7 @@ mod tests {
             assert!(args.iter().any(|arg| arg == MCP_CONFIG));
             assert!(args.iter().any(|arg| arg == REPLAY));
             let unsaved = args.iter().any(|arg| arg == "--no-session-persistence");
-            assert_eq!(unsaved, turn.group || turn.detached);
+            assert_eq!(unsaved, turn.group);
             let prompts = args.iter().filter(|arg| arg.contains("system-prompt"));
             assert_eq!(prompts.count(), 2);
             assert!(!args.iter().any(|arg| arg.contains(turn.prompt)));
@@ -1383,7 +1380,6 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"api_e
             .stdout(std::process::Stdio::piped());
         let (tx, mut rx) = mpsc::channel(1);
         let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
-        turn.app_chat = true;
         turn.web = true;
         assert_eq!(run(command, &turn).await, Err(Fault::Limited));
         assert!(turn.acted());
@@ -1524,7 +1520,7 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"termi
     }
 
     /// Image blocks of the model's own message arrive as one gallery with
-    /// no text around it, and only in an app chat; the echo of the user's
+    /// no text around it, and never in a one-shot run; the echo of the user's
     /// pictures and a subagent's message never do.
     #[tokio::test]
     async fn hands_on_only_the_models_own_images() {
@@ -1561,7 +1557,7 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"termi
                 .kill_on_drop(true);
             let (tx, mut rx) = mpsc::channel(8);
             let mut turn = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
-            turn.app_chat = app_chat;
+            turn.isolated = !app_chat;
             assert_eq!(run(command, &turn).await, Ok(SESSION.to_owned()));
             drop(turn);
             drop(tx);

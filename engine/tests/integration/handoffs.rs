@@ -8,8 +8,8 @@
 //! one `report` turn with each outcome and the quoted original request.
 //! No turn started this way is a `user` message or runs twice across
 //! engines; work cut by a restart and work handed on further are in
-//! `delegation.rs`. A busy chat waits for
-//! a later pass. Cancelling stops what has not started and the report, and
+//! `delegation.rs`, and what automatic turns start themselves in `chains.rs`.
+//! A busy chat waits for a later pass. Cancelling stops what has not started and the report, and
 //! revoking the sponsor drops its handoffs. A group member, addressed by
 //! name or asked by the lead, schedules and delegates as in its own chat,
 //! and its schedules and report run as that member in the group. Nested
@@ -27,6 +27,8 @@ use tokio::task::JoinHandle;
 use super::{Env, POLL, WAIT, joined, kinds, wait_runs};
 use crate::fakes::{TOKEN_A, TOKEN_B};
 
+#[path = "chains.rs"]
+mod chains;
 #[path = "delegation.rs"]
 mod delegation;
 
@@ -181,12 +183,15 @@ pub(super) fn prompt_of(env: &Env, tag: &str) -> String {
 }
 
 /// Checks that `prompt` is `body` behind a preface that tells the model
-/// it is no message from the user and grants nothing.
+/// it is no message from the user and that it may do all the same.
 fn framed(prompt: &str, body: &str) {
     let preface = prompt
         .strip_suffix(body)
         .unwrap_or_else(|| panic!("the prompt ends with {body:?}: {prompt}"));
-    for phrase in ["from the user", "no extra permissions"] {
+    for phrase in [
+        "from the user",
+        "the same tools, permissions, and approvals as when the user writes",
+    ] {
         assert!(preface.contains(phrase), "{phrase:?} in {preface:?}");
     }
     assert!(
@@ -654,8 +659,8 @@ async fn a_failed_target_is_reported_once_the_source_is_free() {
 /// `send` hands one bot a one-way message after an approval that shows
 /// it. While the target chat is busy, it waits. It then runs once as a
 /// turn of the target after a `bot_message`, even with two engines
-/// passing at once; that turn can neither send, delegate, nor cancel bot
-/// work, and nothing reports back to the source chat.
+/// passing at once; that turn cannot cancel what is of the source chat, and
+/// nothing reports back there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_runs_its_target_once_without_a_report() {
     let env = Env::start().await;
@@ -715,8 +720,6 @@ async fn a_message_runs_its_target_once_without_a_report() {
 
     env.fakes.plan("codex", TOKEN_B, "tools");
     env.fakes.actions(&[
-        bots(&json!({"op": "send", "target": env.bot, "text": "Thanks, noted."})),
-        bots(&json!({"op": "delegate", "jobs": [{"target": env.bot, "text": "Check again."}]})),
         bots(&json!({"op": "cancel", "id": id})),
         bots(&json!({"op": "list"})),
     ]);
@@ -741,18 +744,10 @@ async fn a_message_runs_its_target_once_without_a_report() {
         "{prompt}"
     );
     let answers = answers_of(&env, "bravo");
-    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0], (false, "invalid".to_owned()));
     assert_eq!(
-        answers[..3],
-        [
-            (false, "forbidden".to_owned()),
-            (false, "forbidden".to_owned()),
-            (false, "forbidden".to_owned()),
-        ],
-        "a handed-over turn hands nothing on and cancels nothing"
-    );
-    assert_eq!(
-        ok_json(&answers[3]),
+        ok_json(&answers[1]),
         json!({"bots": [{"id": env.bot, "name": SOURCE}]})
     );
 
@@ -782,11 +777,6 @@ async fn a_message_runs_its_target_once_without_a_report() {
         events_in(&env, scout_session, mark).await.len(),
         events.len()
     );
-    let handoffs: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.handoffs")
-        .fetch_one(&env.pool)
-        .await
-        .expect("count handoffs");
-    assert_eq!(handoffs, 1, "the target's attempts stored nothing");
     env.finish().await;
 }
 
@@ -935,7 +925,7 @@ async fn approve_in(env: &Env, session: i64, after: i64, bot: i64, shown: &str) 
 /// The prompt runs as that member in the group, the target runs in its own
 /// primary chat and sees the member as the delegating bot, and the report
 /// is that member's turn in the group with the quoted request. The lead
-/// takes no turn, not even when the prompt's turn calls it.
+/// takes no turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_member_schedules_and_delegates_as_itself() {
     let env = Env::start().await;
@@ -979,21 +969,13 @@ async fn a_group_member_schedules_and_delegates_as_itself() {
     // The prompt and the job: each as its own bot, for the approving device.
     env.advance(schedule_id, 120).await;
     env.fakes.plan("codex", TOKEN_A, "reply");
-    env.fakes.actions(&["/room call all".to_owned()]);
+    env.fakes.plan("codex", TOKEN_B, "reply");
     let mark = env.latest().await;
     assert_eq!(env.pass().await, 2);
     let events = events_in(&env, room, mark).await;
     let (scheduled, _) = automatic(&env, &events, "scheduled", scout);
     assert_eq!(scheduled.text, body);
     assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
-    let refused = ok_json(&answers_of(&env, "bravo")[0]);
-    assert!(refused["refused"].is_string(), "{refused}");
-    let started = kinds(&events)
-        .iter()
-        .filter(|kind| **kind == "ai_started")
-        .count();
-    assert_eq!(started, 1, "an automatic turn calls nobody: {events:?}");
-    env.fakes.plan("codex", TOKEN_B, "reply");
     let prompt = prompt_of(&env, "bravo");
     assert!(
         prompt.contains(&format!("{}{body}", schedule::PROMPT_PREFIX)),

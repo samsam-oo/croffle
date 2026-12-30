@@ -1,6 +1,8 @@
 # 0241 — Approval mode for all nine categories
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): ten categories, with `manage`.
 - MCP setup default superseded by [0252](0252-bot-access-defaults.md)
   (proposed): Auto without a saved policy.
 - Date: 2026-12-28

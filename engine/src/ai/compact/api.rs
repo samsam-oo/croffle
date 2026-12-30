@@ -1,6 +1,6 @@
-//! Device-only context controls for private app chats. A pin selects one AI
-//! account in this workspace, never a workspace or a fallback. Without a pin,
-//! show the account of the most recently saved app turn. Neither the provider
+//! Device-only context controls for direct chats, a connected app's included.
+//! A pin selects one AI account in this workspace, never a workspace or a
+//! fallback. Without a pin, show the account of the most recently saved turn. Neither the provider
 //! session ID nor any part of the conversation is returned.
 
 use axum::extract::{Request, State};
@@ -106,7 +106,7 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
              ORDER BY updated_at DESC, last_turn DESC LIMIT 1 \
          ) a ON true \
          WHERE ",
-        private_chat!(),
+        direct_chat!(),
         " AND ($2 IS NULL OR EXISTS (SELECT 1 FROM croffle.ai_accounts WHERE id = $2))",
     ))
     .bind(session_id)
@@ -138,8 +138,8 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
     Ok(context)
 }
 
-/// `POST /api/chat/context/settings`. Derive the bot from the private chat
-/// in the write itself so the request cannot independently name another bot.
+/// `POST /api/chat/context/settings`. Derive the bot from the chat in the
+/// write itself so the request cannot independently name another bot.
 pub(crate) async fn settings(State(state): State<AppState>, request: Request) -> Response {
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
@@ -151,7 +151,7 @@ pub(crate) async fn settings(State(state): State<AppState>, request: Request) ->
     let bot = sqlx::query_scalar::<_, i64>(concat!(
         "INSERT INTO croffle.chat_context_settings AS p (bot_id, auto_compact, keep_warm, recall) \
          SELECT s.bot_id, $2, $3, coalesce($4, true) FROM croffle.sessions s WHERE ",
-        private_chat!(),
+        direct_chat!(),
         " ON CONFLICT (bot_id) DO UPDATE SET auto_compact = EXCLUDED.auto_compact, \
                                              keep_warm = EXCLUDED.keep_warm, \
                                              recall = coalesce($4, p.recall) \

@@ -1,8 +1,9 @@
 /**
  * The AI's requests to read or change croffle itself (`/manage`), as the app
- * words them. The log holds only the fixed name of a request; what exactly it
- * asks comes from `POST /api/manage` (manageFlow.ts) to a device that reviews
- * it, and goes nowhere else.
+ * words them. The log holds only the fixed name of a request that asks for an
+ * approval; what exactly it asks comes from `POST /api/manage` (manageFlow.ts)
+ * to a device that reviews it, and goes nowhere else. A change that ran
+ * without one tells there what it changed (toolDetail.ts).
  */
 import type { Json } from "../connection/http";
 
@@ -67,6 +68,10 @@ const OPERATIONS = {
   },
   create_bot: {
     label: "Create a bot",
+  },
+  delete_bot: {
+    label: "Delete a bot",
+    scope: "Every private chat that includes it is lost.",
   },
   pair_node: {
     label: "Pair a new node",

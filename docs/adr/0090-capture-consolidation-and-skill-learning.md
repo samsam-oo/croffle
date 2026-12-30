@@ -1,6 +1,9 @@
 # 0090 — Capture, Consolidation, and Skill Learning, and notes for one chat
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 10, every turn of a chat may read and change its `/thread`
+  notes.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the owner asked by which criteria croffle and

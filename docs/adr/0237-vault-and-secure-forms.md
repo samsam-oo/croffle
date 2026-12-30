@@ -1,6 +1,9 @@
 # 0237 — Vault and secure forms
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 2, an unattended turn follows the same rules as the user's
+  own.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack, without a form.
 - Date: 2026-12-28
 - Deciders: project owner (pending review)

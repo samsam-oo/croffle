@@ -1,8 +1,8 @@
 //! Guests: a message may name any bot of the account at its start, in a
 //! one-to-one chat and in a group the bot is not in. That bot answers the
 //! one message there without joining the chat. It sees the chat's visible
-//! messages and nothing private, brings in nobody, and may start nothing
-//! that comes back to the chat. A one-to-one chat's own bot goes on in its
+//! messages and nothing private, may bring in the members of a group, gets
+//! back what it delegated there, and may leave no schedule. A one-to-one chat's own bot goes on in its
 //! own provider session and is told once what its guests were asked and
 //! replied; nobody learns from it. The fakes are in [`crate::fakes`]; no
 //! test runs a real CLI or uses a real credential.
@@ -242,8 +242,8 @@ async fn queued_and_failed_turns_lose_and_repeat_nothing() {
     env.finish().await;
 }
 
-/// A group takes a guest the same way: it stays outside, brings in nobody by
-/// call or by reply, and is no part of `@all`. A mention that names nobody
+/// A group takes a guest the same way: it stays outside and is no part of
+/// `@all`, but brings members in by call and by reply. A mention that names nobody
 /// is still refused there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guest_answers_in_a_group_without_joining_it() {
@@ -256,11 +256,17 @@ async fn a_guest_answers_in_a_group_without_joining_it() {
     env.fakes.plan("claude", TOKEN_B, "deltas");
     env.fakes.deltas_for(TOKEN_B, &["/room call all", reply]);
     let turn = env.say(room, "@Bea 한마디 해줘").await;
-    assert_eq!(starts(&turn), [(guest, String::new())]);
+    let user = of_kind(&turn, "user")[0].cursor.to_string();
+    assert_eq!(
+        starts(&turn),
+        [(guest, String::new()), (lead, user.clone()), (cy, user)]
+    );
+    let called = format!("/room call {lead} {cy}");
     assert_eq!(
         tool_log(&turn),
-        [("ai_tool", "/room call"), ("error", "forbidden")]
+        [("ai_tool", called.as_str()), ("result", "ok")]
     );
+    assert_eq!(count(&turn, "assistant"), 3, "{turn:?}");
     let prompt = env.prompt("bravo");
     assert!(prompt.contains("Croffle group chat"), "{prompt}");
     assert!(prompt.contains("You are a guest here"), "{prompt}");
@@ -271,9 +277,10 @@ async fn a_guest_answers_in_a_group_without_joining_it() {
     let prompt = env.prompt("alpha");
     let (lines, _) = group_block(&prompt);
     assert_eq!(
-        transcript(&lines),
+        transcript(&lines)[..2],
         [said("user", "@Bea 한마디 해줘"), said("Bea", reply)]
     );
+    assert_eq!(transcript(&lines).len(), 4, "{lines:?}");
     assert_eq!(
         lines[1]["participants"].as_array().map(Vec::len),
         Some(2),
@@ -345,25 +352,15 @@ async fn a_direct_chat_reads_other_mentions_as_text_and_checks_the_rest() {
             text: "/run ls".to_owned(),
         }))
     );
-
-    // The chat of a connected app has no mentions, whoever writes there.
-    sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
-        .bind(chat)
-        .execute(&env.pool)
-        .await
-        .expect("mark the chat");
-    let turn = env.say(chat, "@Bea hi").await;
-    assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
     env.finish().await;
 }
 
-/// What needs a chat of the bot's own, or would come back to this one, is
-/// refused to a guest before anyone is asked. The rest works as itself,
-/// under its own approvals, and the chat's `/history` names all speakers.
+/// Only a schedule, which would keep the guest in the chat, is refused, before
+/// anyone is asked. The rest works as itself, under its own approvals, and the
+/// chat's `/history` names all speakers.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_guest_uses_its_tools_but_leaves_nothing_behind() {
+async fn a_guest_uses_its_tools_but_leaves_no_schedule() {
     let env = Env::start().await;
-    let own = env.bot;
     let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
     let chat = env.session;
     env.say(chat, "apple marker").await;
@@ -375,49 +372,35 @@ async fn a_guest_uses_its_tools_but_leaves_nothing_behind() {
     assert!(answer.0 && !answer.1.contains("speaker"), "{answer:?}");
 
     let refused = [
-        (
-            "/schedule",
-            json!({"op": "create", "kind": "prompt", "text": "again", "after_seconds": 60}),
-        ),
-        ("/schedule", json!({"op": "cancel", "id": 1})),
-        ("/schedule", json!({"op": "upgrade", "id": 1})),
-        ("/bots", json!({"op": "list"})),
-        ("/bots", json!({"op": "send", "target": own, "text": "hi"})),
-        ("/bots", json!({"op": "status", "id": 1})),
-        ("/notify", json!({"op": "list"})),
-        ("/thread", json!({"op": "read"})),
-        ("/friends", json!({"op": "list"})),
-        ("/history", json!({"op": "recall", "q": "apple"})),
+        json!({"op": "create", "kind": "prompt", "text": "again", "after_seconds": 60}),
+        json!({"op": "upgrade", "id": 1}),
     ];
     let mut calls: Vec<String> = refused
         .iter()
-        .map(|(verb, request)| call(verb, request.clone()))
+        .map(|request| call("/schedule", request.clone()))
         .collect();
-    calls.push(call("/schedule", json!({"op": "list"})));
+    for verb in ["/schedule", "/bots", "/notify"] {
+        calls.push(call(verb, json!({"op": "list"})));
+    }
     calls.push(call("/doc", json!({"op": "context"})));
     calls.push(escaped(&search("apple")));
-    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    let mut pieces: Vec<&str> = calls.iter().map(String::as_str).collect();
+    pieces.push("done");
     env.fakes.plan("claude", TOKEN_B, "deltas");
-    let mut answers = Vec::new();
-    // One turn may make eight calls at once.
-    for calls in calls.chunks(8) {
-        env.fakes.deltas_for(TOKEN_B, &[calls, &["done"]].concat());
-        let before = env.latest().await;
-        let sent = env.asking(chat, "@Bea try").await.expect("answered");
-        assert_eq!(sent, Ok(None));
-        let turn = env.after(before).await;
-        assert_eq!(count(&turn, "approval_requested"), 0, "{turn:?}");
-        answers.extend(env.answers("bravo"));
-    }
-    assert_eq!(answers.len(), refused.len() + 3, "{answers:?}");
-    for ((verb, request), answer) in refused.iter().zip(&answers) {
-        assert_eq!(*answer, fault("forbidden"), "{verb} {request}");
-    }
-    let allowed = &answers[refused.len()..];
+    env.fakes.deltas_for(TOKEN_B, &pieces);
+    let before = env.latest().await;
+    let sent = env.asking(chat, "@Bea try").await.expect("answered");
+    assert_eq!(sent, Ok(None));
+    let turn = env.after(before).await;
+    assert_eq!(count(&turn, "approval_requested"), 0, "{turn:?}");
+    let answers = env.answers("bravo");
+    assert_eq!(answers.len(), calls.len(), "{answers:?}");
+    let (forbidden, allowed) = answers.split_at(refused.len());
+    assert_eq!(forbidden, [fault("forbidden"), fault("forbidden")]);
     assert!(allowed.iter().all(|answer| answer.0), "{allowed:?}");
-    let context: Value = serde_json::from_str(&allowed[1].1).expect("JSON context");
+    let context: Value = serde_json::from_str(&allowed[3].1).expect("JSON context");
     assert_eq!(context["soul"]["bot_id"], json!(guest));
-    assert!(allowed[2].1.contains(r#""speaker":"user""#), "{allowed:?}");
+    assert!(allowed[4].1.contains(r#""speaker":"user""#), "{allowed:?}");
 
     // Its approval is asked for and decided as its own.
     env.fakes.deltas_for(TOKEN_B, &[RISKY, "ok"]);
@@ -450,6 +433,66 @@ async fn a_guest_uses_its_tools_but_leaves_nothing_behind() {
         answer.0 && answer.1.contains(r#""speaker":"user""#),
         "{answer:?}"
     );
+    env.finish().await;
+}
+
+/// What a guest delegated comes back to it in the chat, once, and the chat's
+/// own bot is told of it like of any reply. Deleting the guest first stops
+/// the work, and the chat stays free.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guests_delegated_work_comes_back_to_the_chat() {
+    let env = Env::start().await;
+    let own = env.bot;
+    let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
+    let (helper, _) = env.bot("Cy").await;
+    let chat = env.session;
+    let jobs = json!([{"target": helper, "text": "Look up the opening hours."}]);
+    let delegate = call("/bots", json!({"op": "delegate", "jobs": jobs}));
+    let ask = async || {
+        env.fakes.plan("claude", TOKEN_B, "deltas");
+        env.fakes
+            .deltas_for(TOKEN_B, &[&delegate, "Cy looks it up."]);
+        let turn = env.say(chat, "@Bea when do they open?").await;
+        assert_eq!(ending(&turn), "assistant", "{turn:?}");
+        assert!(env.answers("bravo")[0].0);
+        env.fakes.plan("claude", TOKEN_B, "reply");
+    };
+    ask().await;
+    assert_eq!(env.pass().await, 1, "Cy works");
+    let before = env.latest().await;
+    assert_eq!(env.pass().await, 1, "Bea reports");
+    let turn: Vec<v1::Event> = env
+        .after(before)
+        .await
+        .into_iter()
+        .filter(|event| event.session_id == chat)
+        .collect();
+    let report = of_kind(&turn, "report")[0].cursor.to_string();
+    assert_eq!(starts(&turn), [(guest, report)]);
+    assert_eq!(ending(&turn), "assistant");
+    assert!(turn.iter().all(|event| event.bot_id == guest), "{turn:?}");
+    let prompt = env.prompt("bravo");
+    assert!(prompt.contains("Croffle started it on its own"), "{prompt}");
+    assert!(prompt.contains("You are a guest here"), "{prompt}");
+    assert!(group_block(&prompt).1.contains(ALPHA), "{prompt}");
+    assert_eq!(env.pass().await, 0);
+    let turn = env.say(chat, "Good").await;
+    assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
+    let missed = env.missed().expect("the exchange");
+    assert_eq!(missed.last(), Some(&said("Bea", BRAVO)));
+    assert_eq!(missed.len(), 3, "{missed:?}");
+
+    ask().await;
+    env.post(DELETE, &json!({"bot_id": guest}))
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(env.pass().await, 0, "nothing starts");
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.handoffs WHERE state = 'open'")
+            .fetch_one(&env.pool)
+            .await
+            .expect("count handoffs");
+    assert_eq!(open, 0);
     env.finish().await;
 }
 

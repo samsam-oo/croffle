@@ -1,5 +1,5 @@
 //! No transaction stays open while a provider runs. Compare the same
-//! successful app turn and remote at publication, under the session lock
+//! successful turn and remote at publication, under the session lock
 //! that serializes foreground lease acquisition.
 
 use std::sync::Arc;
@@ -65,7 +65,7 @@ macro_rules! eligible {
     () => {
         concat!(
             "SELECT s.id, s.bot_id FROM croffle.sessions s WHERE ",
-            private_chat!(),
+            direct_chat!(),
             " AND s.ai_turn IS NULL \
               AND (($3::bigint IS NOT NULL AND s.lease = $3 AND s.lease_expires > now()) \
                 OR ($3 IS NULL AND (s.lease IS NULL OR s.lease_expires < now()) \

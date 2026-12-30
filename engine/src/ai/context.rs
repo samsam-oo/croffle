@@ -9,7 +9,7 @@
 //! - a new provider session (a first turn, a fallback account, or the retry
 //!   after a lost session) when any document has content or the owner has
 //!   renamed the bot; otherwise the message goes unchanged;
-//! - a resumed session whose stored stamp (see [`super::data::resume`])
+//! - a resumed session whose stored stamp (see [`super::compact::Resume`])
 //!   differs from the current revision, even when the documents became
 //!   empty, so old content is superseded without dropping the session;
 //! - once, a resumed session with no stamp, stored before documents
@@ -36,10 +36,9 @@
 //! `<croffle-chat-notes>` block, one JSON object with their `version` and
 //! `content` and `<` escaped as well. A new provider session gets it when
 //! there are notes, a resumed one when their version is not the one it last
-//! received, cleared notes included. In a chat that ever had notes, a turn
-//! that may not see them (one another bot started) gets no block and is
-//! [`Context::detached`]: it neither resumes nor stores the chat's provider
-//! session, whose earlier messages may hold them.
+//! received, cleared notes included, whatever started the turn. A turn whose
+//! provider session is its own alone, that of a guest or an answer in a
+//! channel conversation, gets the notes of its chat too ([`notes`]).
 //!
 //! The active skill index ([`super::tools::skill::index`]: id, version,
 //! title, and summary of each enabled skill, never a body) follows as a
@@ -74,12 +73,12 @@
 //! nobody knows which list the session has, and the next message brings
 //! both.
 //!
-//! In a turn the user started in the app, direct or group, two more blocks
-//! may stand right before the message ([`asking_block`]): how often the bot
-//! asks the user, unless that is Balanced, which the built-in guidance
-//! describes, and preferences the bot kept from answers, only in a private
-//! direct chat ([`super::tools::asking::preferences`]). Both count for their
-//! own message only and are not in the stamp.
+//! Two more blocks may stand right before the message of a direct or group
+//! turn ([`asking_block`]): how often the bot asks the user, unless that is
+//! Balanced, which the built-in guidance describes, and preferences the bot
+//! kept from answers, only in a direct chat of its own
+//! ([`super::tools::asking::preferences`]). Both count for their own message
+//! only and are not in the stamp.
 //!
 //! The stored stamp is the documents' revision, `[soul_id, soul_version,
 //! memory_id, memory_version, user_id, user_version]`, followed by the
@@ -219,11 +218,8 @@ pub(super) struct Context {
     bot_name: Option<String>,
     user: String,
     memory: String,
-    /// The notes of this chat; their version is 0 when there never were any
-    /// or this turn may not see them.
+    /// The notes of this chat; their version is 0 when there never were any.
     notes: Notes,
-    /// Whether the chat ever had notes and this turn may not see them.
-    detached: bool,
     /// Empty, or the active skills as one JSON line with `<` escaped.
     skills: String,
     /// Empty, or the names of the bot's services as one JSON line with `<`
@@ -242,6 +238,33 @@ struct Notes {
     content: String,
 }
 
+impl Notes {
+    /// The `<croffle-chat-notes>` block and its blank line, or nothing when
+    /// the session needs none: `received` is `None` for a new provider
+    /// session, else the version the resumed one last received (0 when none
+    /// or unknown).
+    fn block(&self, received: Option<i64>) -> String {
+        let known = match received {
+            None => self.content.is_empty(),
+            Some(received) => self.version == 0 || received == self.version,
+        };
+        if known {
+            return String::new();
+        }
+        let notes = serde_json::to_string(self)
+            .unwrap_or_default()
+            .replace('<', "\\u003c");
+        format!("<croffle-chat-notes>\n{NOTES_HEADER}\n{notes}\n</croffle-chat-notes>\n\n")
+    }
+}
+
+/// The `<croffle-chat-notes>` block of the chat `session` for a turn that gets
+/// no [`Context`] and keeps no provider session; empty without notes.
+pub(super) async fn notes(pool: &PgPool, session: i64) -> Result<String, Fault> {
+    let (version, content) = super::tools::thread::load(pool, session).await?;
+    Ok(Notes { version, content }.block(None))
+}
+
 /// The `<croffle-context>` object, in this field order.
 #[derive(Serialize)]
 struct Documents<'a> {
@@ -254,18 +277,15 @@ struct Documents<'a> {
 
 impl Context {
     /// Reads the bot's SOUL and MEMORY, the shared USER, and their
-    /// revision in one statement, the notes of the direct chat `session` as
-    /// its running turn may see them, and the bot's active skill index and
-    /// service names.
+    /// revision in one statement, the notes of the direct chat `session`, and
+    /// the bot's active skill index and service names.
     pub(super) async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<Self, Fault> {
-        let (mut context, notes, skills, services) = tokio::try_join!(
+        let (mut context, (version, content), skills, services) = tokio::try_join!(
             Self::documents(pool, bot),
-            super::tools::thread::load(pool, bot, session),
+            super::tools::thread::load(pool, session),
             super::tools::skill::index(pool, bot),
             async { Ok(super::tools::mcp::services::index(pool, bot).await) }
         )?;
-        context.detached = notes.is_none();
-        let (version, content) = notes.unwrap_or_default();
         context.notes = Notes { version, content };
         context.skills = skills;
         context.services = services;
@@ -332,7 +352,6 @@ impl Context {
                 user,
                 memory,
                 notes: Notes::default(),
-                detached: false,
                 skills: String::new(),
                 services: String::new(),
                 stamp: vec![
@@ -350,19 +369,11 @@ impl Context {
                 user: String::new(),
                 memory: String::new(),
                 notes: Notes::default(),
-                detached: false,
                 skills: String::new(),
                 services: String::new(),
                 stamp: Vec::new(),
             },
         })
-    }
-
-    /// Whether the turn must neither resume nor store the chat's provider
-    /// session, since its earlier messages may hold notes this turn may not
-    /// see.
-    pub(super) fn detached(&self) -> bool {
-        self.detached
     }
 
     /// The revision to store with the provider session once the turn ends.
@@ -400,7 +411,9 @@ impl Context {
         let current = parse(&self.stamp);
         let received = resumed.map(|stamp| stamp.map(parse));
         let documents = self.documents_block(received.map(|got| got.map(|got| got.revision)));
-        let notes = self.notes_block(received.map(|got| got.map_or(0, |got| got.notes)));
+        let notes = self
+            .notes
+            .block(received.map(|got| got.map_or(0, |got| got.notes)));
         let skills = if !due(
             received.map(|got| got.and_then(|got| got.skills)),
             current.skills,
@@ -428,25 +441,6 @@ impl Context {
             return Cow::Borrowed(prompt);
         }
         Cow::Owned(format!("{documents}{notes}{skills}{services}{prompt}"))
-    }
-
-    /// The `<croffle-chat-notes>` block and its blank line, or nothing when
-    /// the session needs none: `received` is `None` for a new provider
-    /// session, else the version the resumed one last received (0 when none
-    /// or unknown).
-    fn notes_block(&self, received: Option<i64>) -> String {
-        let Notes { version, content } = &self.notes;
-        let known = match received {
-            None => content.is_empty(),
-            Some(received) => *version == 0 || received == *version,
-        };
-        if known {
-            return String::new();
-        }
-        let notes = serde_json::to_string(&self.notes)
-            .unwrap_or_default()
-            .replace('<', "\\u003c");
-        format!("<croffle-chat-notes>\n{NOTES_HEADER}\n{notes}\n</croffle-chat-notes>\n\n")
     }
 
     /// The `<croffle-context>` block and its blank line for a session that
@@ -580,7 +574,6 @@ mod tests {
             user: String::new(),
             memory: memory.to_owned(),
             notes,
-            detached: false,
             skills: skills.to_owned(),
             services: services.to_owned(),
             stamp: REVISION.to_vec(),
@@ -999,6 +992,29 @@ mod tests {
             block(3, "")
         );
         assert_eq!(cleared.prompt("hi", None), "hi");
+    }
+
+    /// An answer in a channel conversation gets nothing else of the app.
+    #[tokio::test]
+    async fn the_notes_of_a_channel_conversation_come_as_the_same_block() {
+        let db = crate::channels::testing::Database::create().await;
+        let device = db.pair().await;
+        let state = crate::http::AppState::new(db.pool.clone());
+        let own = state.chat.create(device, "Bot").await.expect("a chat");
+        assert_eq!(notes(&db.pool, own).await, Ok(String::new()));
+        let session: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions \
+                 (bot_id, is_primary, title, channel_only, notes, notes_version) \
+             SELECT bot_id, false, 'Talk', true, 'a < b', 2 FROM croffle.sessions WHERE id = $1 \
+             RETURNING id",
+        )
+        .bind(own)
+        .fetch_one(&db.pool)
+        .await
+        .expect("keep notes");
+        let block = notes(&db.pool, session).await.expect("read notes");
+        assert_eq!(format!("{block}hi"), noted(2, "a < b").prompt("hi", None));
+        db.drop().await;
     }
 
     #[test]

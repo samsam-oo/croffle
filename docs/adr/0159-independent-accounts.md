@@ -1,6 +1,8 @@
 # 0159 — Independent accounts and shared rooms
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 5, a bot asked in a room has its owner's croffle tools.
 - Private rules, previews and standing approvals in items 5, 7 and 8
   superseded by [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)

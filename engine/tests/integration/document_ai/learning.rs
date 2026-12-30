@@ -54,7 +54,7 @@ async fn approve_skills(env: &Env, mode: &str) {
     let approvals = json!({
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
         "skills": mode, "schedules": "auto", "bots": "auto", "mcp": "auto",
-        "mcp_setup": "auto",
+        "mcp_setup": "auto", "manage": "auto",
     });
     env.post(
         "/api/ai/approvals",

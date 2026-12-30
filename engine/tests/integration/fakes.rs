@@ -367,6 +367,11 @@ case "$line" in
 *) exit 3 ;;
 esac
 need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
+# A question of a friend or a shared room, whatever the account's plan: a
+# turn with the croffle tool, never an isolated run.
+case "$line" in
+*'"text":"Croffle People: answer'*) [ -z "$review" ] || exit 3; plan=people ;;
+esac
 if [ -n "$review" ]; then
   if naming "$line"; then
     plan=title
@@ -392,7 +397,7 @@ case "$line" in
 esac
 if [ "$plan" != title ]; then
   printf '%s %s %s %s\n' "$tag" "${model:--}" "$effort" "$fast" >> "$REC/tuning-codex"
-  if [ "$plan" = review ]; then
+  if [ "$plan" = review ] || [ "$plan" = people ]; then
     printf '%s\n' "$line" >> "$REC/review-codex-$tag"
   else
     printf '%s\n' "$web" >> "$REC/web-codex-$tag"
@@ -562,17 +567,34 @@ pictures)
     done
   done 3< "$REC/pictures"
   finish ;;
-tools)
+tools|people)
   # One croffle call per line of `$REC/actions`, in order, each answer
-  # appended to the record.
+  # appended to the record. A `people` turn calls those of
+  # `$REC/people-actions`, if any, into `people-codex-<tag>`, and answers as a
+  # review does.
+  calls=actions
+  record=tool
+  if [ "$plan" = people ]; then
+    calls=people-actions
+    record=people
+    [ -f "$REC/$calls" ] || printf '' > "$REC/$calls"
+    [ ! -s "$REC/$calls" ] || delta m1 'Working on it.'
+  fi
   n=0
   while IFS= read -r action <&3; do
     n=$((n + 1))
     say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
     take
-    printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
-  done 3< "$REC/actions"
-  delta m1 'tools done'
+    printf '%s\n' "$line" >> "$REC/$record-codex-$tag"
+  done 3< "$REC/$calls"
+  if [ "$plan" = people ]; then
+    held review
+    answer=$(cat "$REC/review" 2>/dev/null || printf NO_CHANGE)
+    # A message of its own, as after every real tool call.
+    delta m2 "$answer"
+  else
+    delta m1 'tools done'
+  fi
   finish ;;
 loop|heed)
   # The croffle call of `$REC/action` over and over, each answer appended to
@@ -1430,6 +1452,18 @@ impl Fakes {
     pub fn actions(&self, actions: &[String]) {
         let lines: Vec<String> = actions.iter().map(|action| escaped(action)).collect();
         fs::write(self.rec().join("actions"), lines.join("\n") + "\n").expect("write actions");
+    }
+
+    /// The tool actions of every later turn that answers a friend or a shared
+    /// room, one call each in order; each answer is a line of the
+    /// `people-codex-<tag>` record. The turn's request is recorded, and its
+    /// final answer set and held, like a one-shot review's.
+    pub fn people(&self, actions: &[String]) {
+        let lines: String = actions
+            .iter()
+            .map(|action| escaped(action) + "\n")
+            .collect();
+        fs::write(self.rec().join("people-actions"), lines).expect("write people actions");
     }
 
     /// How many native web searches a `searches` plan reports, all at once;

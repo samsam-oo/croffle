@@ -276,6 +276,9 @@ private enum PreviewCryptoTests {
         title: "Approval needed", subtitle: "Ada", category: "croffle.review")
     }
     try check(
+      "answer_needed", ["title": "Ada · Answer needed", "session_id": "0"],
+      title: "Answer needed", subtitle: "Ada", category: "croffle.open")
+    try check(
       "answer_needed", ["session_id": "inbox", "title": "Inbox"],
       title: "Inbox", subtitle: "", category: "")
     // The engine's text when the real one looks like a credential.
@@ -303,8 +306,11 @@ private enum PreviewCryptoTests {
       let invalid = try rejected("answer_needed", ["session_id": "inbox", key: value])
       precondition(invalid)
     }
-    let noChat = try rejected("answer_needed", ["session_id": "0"])
-    precondition(noChat)
+    let hiddenAnswer = try rejected(
+      "answer_needed", ["session_id": "0", "question": question("text")])
+    precondition(hiddenAnswer)
+    let hiddenReply = try rejected("reply_finished", ["session_id": "0"])
+    precondition(hiddenReply)
     let answerable = try rejected(
       "answer_needed", ["approval": true, "question": question("boolean")])
     precondition(answerable)

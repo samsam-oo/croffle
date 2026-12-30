@@ -204,10 +204,11 @@ describe("private secure forms", () => {
   });
 
   it.each([
-    ["a member", [1, 2], true],
-    ["no guest", [1, 3], false],
-  ])("shows the form of %s of a group", async (_, members, shown) => {
-    const { fetch } = serve(null);
+    ["a member of a group", [1, 2]],
+    ["a guest of a group", [1, 3]],
+    ["a guest of a direct chat", []],
+  ])("shows the form of %s in an automatic turn", async (_, members) => {
+    serve(null);
     const engine = liveEngine();
     const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
     const room = {
@@ -220,34 +221,32 @@ describe("private secure forms", () => {
       archived: false,
       activity: 0,
     };
-    const started = (cursor: bigint, botId: bigint) =>
+    const logged = (cursor: bigint, kind: string, botId: bigint, text = "") =>
       create(EventSchema, {
         cursor,
-        kind: "ai_started",
+        kind,
         botId,
         sessionId: chat.session,
+        text,
       });
     render(
       <Conversation
         engine={{
           ...engine,
           bots: [...engine.bots, { id: 2, name: "Bea", sessionId: 12n }],
-          events: [started(1n, 1n), started(2n, 2n)],
+          events: [
+            logged(1n, "check_back", 1n, "Sign in again"),
+            logged(2n, "ai_started", 1n, "1"),
+            logged(3n, "ai_started", 2n, "1"),
+          ],
         }}
         bot={bot}
         room={room}
       />,
     );
     // The served list has a request of bot 2 in this chat.
-    if (shown) {
-      const dialog = await screen.findByRole("dialog", { name: request.title });
-      expect(within(dialog).getAllByText("Bea")[0]).toBeVisible();
-    } else {
-      await waitFor(() => {
-        expect(fetch).toHaveBeenCalled();
-      });
-      expect(screen.queryByRole("dialog")).toBeNull();
-    }
+    const dialog = await screen.findByRole("dialog", { name: request.title });
+    expect(within(dialog).getAllByText("Bea")[0]).toBeVisible();
   });
 
   it("opens a new request once, not on polls, changed choices or recovery after dismissal", async () => {

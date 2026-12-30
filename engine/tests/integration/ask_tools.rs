@@ -1,8 +1,8 @@
 //! `/ask` of AI turns, through the tool call and `GET`/`POST /api/asking`
 //! as paired devices send it: the turn that asked, and it alone, gets the
 //! first valid answer of any device; what is refused leaves the card open;
-//! cancelled, expired, and interrupted cards take no more answers; an
-//! automatic turn cannot ask; and only the same private turn, in a group
+//! cancelled, expired, and interrupted cards take no more answers; any turn
+//! can ask, for as long as it may run; and only the same private turn, in a group
 //! that of the member that asked, can select answers to keep, never a
 //! guest's. The same over the CLIs is in `ai/asking.rs`. Nested in
 //! [`super`] for its [`Setup`].
@@ -13,7 +13,7 @@ use crate::support::{self, RawResponse};
 const ASKING: &str = "/api/asking";
 const MODES: &str = "/api/ai/asking";
 /// How long a card waits unless it says otherwise, in milliseconds.
-const DEFAULT_WAIT: i64 = 15 * 60 * 1000;
+const DEFAULT_WAIT: i64 = 60 * 60 * 1000;
 /// Slack between the clocks of two database statements, in milliseconds.
 const SLACK: i64 = 1000;
 
@@ -232,9 +232,7 @@ fn filled() -> Value {
 #[tokio::test]
 async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
     let setup = Setup::start().await;
-    let before = support::database_millis(setup.pool()).await;
     let card = Card::new(&setup, &form()).await;
-    let after = support::database_millis(setup.pool()).await;
     let id = card.id.clone();
     assert!(
         id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
@@ -250,11 +248,14 @@ async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
     assert_eq!(shown["bot_id"], json!(setup.bot.to_string()));
     assert_eq!(shown["turn"], json!(setup.turn.to_string()));
     assert!(shown.get("can_remember").is_none());
+    let started: i64 =
+        sqlx::query_scalar("SELECT created_at_ms FROM croffle.events WHERE cursor = $1")
+            .bind(setup.turn)
+            .fetch_one(setup.pool())
+            .await
+            .expect("start of the turn");
     let expires = shown["expires_at_ms"].as_i64().expect("expiry");
-    assert!(
-        (before + DEFAULT_WAIT - SLACK..=after + DEFAULT_WAIT + SLACK).contains(&expires),
-        "{expires}"
-    );
+    assert_eq!(expires, started + DEFAULT_WAIT);
     assert_eq!(shown["prompt"]["title"], "Plan the launch");
     let asked: Vec<&Value> = shown["prompt"]["questions"]
         .as_array()
@@ -504,7 +505,7 @@ async fn cancelled_and_expired_cards_are_no_answers() {
     assert!(open(&setup).await.is_empty());
 
     let asked = cards(&setup).await;
-    for seconds in [json!(0), json!(-1), json!(1801), json!(1.5), json!("60")] {
+    for seconds in [json!(0), json!(-1), json!(3601), json!(1.5), json!("60")] {
         brief["timeout_seconds"] = seconds;
         assert_eq!(
             setup.execute(&action(&brief)).await,
@@ -726,23 +727,32 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
     let answer = alone.answer(&picked("weekly"));
     assert_eq!(alone.settle(&setup, &answer).await, answer);
 
-    // A guest of the group gets its card, but remembers nothing.
+    // A guest of the group gets its card and keeps the answer for itself.
     let (guest, ..) = setup.chat_of("guest").await;
     let turn = setup.start_turn(guest, group).await;
     let card = Card::of(&setup, (guest, group, turn), &pick()).await;
     let save = remember(&card.id, &["rhythm"]);
     let answer = card.answer(&picked("weekly"));
     assert_eq!(card.settle(&setup, &answer).await, answer);
-    let refused = finished(setup.spawn_in(guest, group, turn, &save)).await;
-    assert_eq!(refused, Err(Fault::Forbidden));
+    let saved = finished(setup.spawn_in(guest, group, turn, &save)).await;
+    assert_eq!(saved, Ok(r#"{"ok":true}"#.to_owned()));
+    let kept = [
+        kept,
+        [(
+            guest,
+            "How often?".to_owned(),
+            r#""Once a week""#.to_owned(),
+        )],
+    ]
+    .concat();
     assert_eq!(remembered(&setup).await, kept);
     setup.harness.finish().await;
 }
 
-/// Taking control closes the browser to every chat the bot does not belong
-/// to, so a guest's card would lock it out of the step it is for.
+/// The browser is the bot's own, so its card can offer it in every chat, a
+/// guest's too.
 #[tokio::test]
-async fn control_is_handed_over_only_in_chats_the_bot_belongs_to() {
+async fn control_is_handed_over_in_every_chat() {
     let setup = Setup::start().await;
     let (member, ..) = setup.chat_of("member").await;
     let group: i64 = sqlx::query_scalar(
@@ -754,33 +764,20 @@ async fn control_is_handed_over_only_in_chats_the_bot_belongs_to() {
     .fetch_one(setup.pool())
     .await
     .expect("add group");
+    let hidden: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Channel', true) RETURNING id",
+    )
+    .bind(member)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add a channel's chat");
     let (guest, ..) = setup.chat_of("guest").await;
-    let turn = setup.start_turn(guest, group).await;
     let mut step = pick();
     step["questions"][0]["take_control"] = json!(true);
-
-    let call = setup.spawn_in(guest, group, turn, &action(&step));
-    let told = finished(call).await.expect("told why");
-    assert!(told.starts_with("error: forbidden"), "{told}");
-    assert!(told.contains("take_control"), "{told}");
-    assert_eq!(cards(&setup).await, 0);
-    let asked: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'ask_requested'")
-            .fetch_one(setup.pool())
-            .await
-            .expect("count events");
-    assert_eq!(asked, 0);
-    // Any other question of the guest still gets its card.
-    let card = Card::of(&setup, (guest, group, turn), &pick()).await;
-    let cancel = card.cancel();
-    assert_eq!(card.settle(&setup, &cancel).await, cancel);
-
-    let turn = setup.start_turn(member, group).await;
-    for asking in [
-        (member, group, turn),
-        (setup.bot, setup.session, setup.turn),
-    ] {
-        let card = Card::of(&setup, asking, &step).await;
+    for (bot, session) in [(guest, group), (member, group), (member, hidden)] {
+        let turn = setup.start_turn(bot, session).await;
+        let card = Card::of(&setup, (bot, session, turn), &step).await;
         let shown = open(&setup).await;
         assert_eq!(
             shown[0]["prompt"]["questions"][0]["take_control"],
@@ -792,41 +789,121 @@ async fn control_is_handed_over_only_in_chats_the_bot_belongs_to() {
     setup.harness.finish().await;
 }
 
-/// Nobody may be there for a turn that no message of the user started: it
-/// is told so at once and nothing is shown.
+/// Whatever started it, a turn gets its card and the answer. One in a chat
+/// that only a channel uses shows it without naming that chat.
 #[tokio::test]
-async fn an_automatic_turn_cannot_ask() {
+async fn any_turn_can_ask() {
     let setup = Setup::start().await;
     for cause in [
+        "user",
         "scheduled",
         "check_back",
         "assignment",
         "bot_message",
         "report",
+        "notice",
+        "job_done",
     ] {
         let cursor = appended(&setup, setup.session, cause, "Look at the build.").await;
         let turn = appended(&setup, setup.session, "ai_started", &cursor.to_string()).await;
         setup.update(turn, false, HOUR).await;
-        for call in [action(&pick()), remember(&"0".repeat(32), &["rhythm"])] {
-            let told = finished(setup.spawn(turn, &call)).await;
-            let told = told.expect("told what to do instead");
-            assert!(told.starts_with("error: forbidden"), "{cause}: {told}");
-        }
+        let card = Card::of(&setup, (setup.bot, setup.session, turn), &pick()).await;
+        let answer = card.answer(&picked("daily"));
+        assert_eq!(card.settle(&setup, &answer).await, answer, "{cause}");
     }
-    // A queued message is the user's, though its turn names it too.
-    let cursor = appended(&setup, setup.session, "user", "And the docs?").await;
-    let turn = appended(&setup, setup.session, "ai_started", &cursor.to_string()).await;
+    sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
+        .bind(setup.session)
+        .execute(setup.pool())
+        .await
+        .expect("make it a connected app's chat");
+    let turn = appended(&setup, setup.session, "ai_started", "").await;
     setup.update(turn, false, HOUR).await;
-    assert_eq!(cards(&setup).await, 0);
     let card = Card::of(&setup, (setup.bot, setup.session, turn), &pick()).await;
-    let asked: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'ask_requested'")
-            .fetch_one(setup.pool())
-            .await
-            .expect("count events");
-    assert_eq!(asked, 1);
     let cancel = card.cancel();
     assert_eq!(card.settle(&setup, &cancel).await, cancel);
+
+    let hidden: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'secret-room', true) RETURNING id",
+    )
+    .bind(setup.bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add a channel's chat");
+    let turn = setup.start_turn(setup.bot, hidden).await;
+    let before = setup.events.latest().await.expect("latest cursor");
+    let card = Card::of(&setup, (setup.bot, hidden, turn), &pick()).await;
+    let id = card.id.clone();
+    let shown = open(&setup).await;
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["request_id"], json!(id));
+    assert_eq!(shown[0]["session_id"], "0");
+    assert_eq!(shown[0]["bot_id"], json!(setup.bot.to_string()));
+    assert!(!shown[0].to_string().contains("secret-room"), "{shown:?}");
+    let answer = card.answer(&picked("weekly"));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    assert!(open(&setup).await.is_empty());
+    assert_eq!(resolved(&setup, &id).await["status"], "answered");
+    // The log itself keeps the chat, for the engine alone.
+    let log = setup.events.page(before).await.expect("read the log");
+    assert!(
+        log.iter().all(|event| event.session_id == hidden),
+        "{log:?}"
+    );
+
+    // It ends with its turn like any other.
+    let card = Card::of(&setup, (setup.bot, hidden, turn), &pick()).await;
+    let (id, late) = (card.id.clone(), card.answer(&picked("daily")));
+    card.call.abort();
+    let mut tx = setup.pool().begin().await.expect("begin");
+    tools::expire(&mut tx, hidden, turn).await.expect("expire");
+    tx.commit().await.expect("commit");
+    assert_eq!(resolved(&setup, &id).await["status"], "interrupted");
+    let late = post(&setup, &setup.other.key, &late).await;
+    assert_eq!(late.status, 409, "{late:?}");
+    setup.harness.finish().await;
+}
+
+/// A card has no deadline before that of its turn, which it never outlives
+/// either; a shorter wait stays as it was asked for.
+#[tokio::test]
+async fn a_card_waits_no_longer_than_its_turn_may_run() {
+    let setup = Setup::start().await;
+    let mut brief = pick();
+    brief["timeout_seconds"] = json!(60);
+    for (age, prompt, left) in [
+        (0, pick(), 60 * 60),
+        (50 * 60, pick(), 10 * 60),
+        (50 * 60, brief.clone(), 60),
+        (3590, brief, 10),
+    ] {
+        let turn: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.events \
+                 (actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms) \
+             VALUES ($1, 'ai_started', $2, $3, 0, '', \
+                 floor(extract(epoch FROM now()) * 1000)::bigint - $4 * 1000) RETURNING cursor",
+        )
+        .bind(setup.device.id)
+        .bind(setup.bot)
+        .bind(setup.session)
+        .bind(age)
+        .fetch_one(setup.pool())
+        .await
+        .expect("start an earlier turn");
+        setup.update(turn, false, HOUR).await;
+        let now = support::database_millis(setup.pool()).await;
+        let card = Card::of(&setup, (setup.bot, setup.session, turn), &prompt).await;
+        let expires = open(&setup).await[0]["expires_at_ms"]
+            .as_i64()
+            .expect("expiry");
+        let wait = expires - now;
+        assert!(
+            (left * 1000 - 5 * SLACK..=left * 1000 + 5 * SLACK).contains(&wait),
+            "{wait} ms left of a turn {age} s old"
+        );
+        let cancel = card.cancel();
+        assert_eq!(card.settle(&setup, &cancel).await, cancel);
+    }
     setup.harness.finish().await;
 }
 

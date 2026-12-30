@@ -413,9 +413,83 @@ async fn a_blocked_page_ends_with_what_to_do_and_asks_for_nothing() {
 }
 
 #[tokio::test]
-async fn only_a_private_user_turn_on_auto_may_sign_in() {
+async fn an_automatic_turn_uses_an_automatic_login_without_asking() {
     isolated(
-        "login::only_a_private_user_turn_on_auto_may_sign_in",
+        "login::an_automatic_turn_uses_an_automatic_login_without_asking",
+        async |setup| {
+            let service = setup.browser.serve();
+            save(setup, "Work", &[setup.bot], "auto", false).await;
+            let args = filled_in(&json!([["@fill:1", SAVED]]), setup, true);
+            // From the second on in a profile that the first one protected.
+            for cause in AUTOMATIC {
+                let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
+                let call = setup.spawn(turn, LOGIN);
+                show(&service, SITE, &[secret(1)]).await;
+                service.submitted(&args, "submitted").await;
+                waited(&service).await;
+                show_text(&service, &format!("url: {SITE}")).await;
+                assert_eq!(ended(call).await.0, "advanced", "{cause}");
+            }
+            let used = vec![(true, "submitted".to_owned()); AUTOMATIC.len()];
+            assert_eq!(uses(setup).await, used);
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_automatic_turn_asks_on_a_card_in_every_chat_that_devices_see() {
+    isolated(
+        "login::an_automatic_turn_asks_on_a_card_in_every_chat_that_devices_see",
+        async |setup| {
+            let service = setup.browser.serve();
+            save(setup, "Work", &[setup.bot], "ask", false).await;
+            let (other, theirs, _) = setup.chat_of("Other").await;
+            let chat = async |members: &[i64], connected: bool| -> i64 {
+                sqlx::query_scalar(
+                    "INSERT INTO croffle.sessions \
+                         (bot_id, members, is_primary, title, connected_app) \
+                     VALUES ($1, $2, false, 'Chat', $3) RETURNING id",
+                )
+                .bind(setup.bot)
+                .bind(members)
+                .bind(connected)
+                .fetch_one(setup.pool())
+                .await
+                .expect("add a chat")
+            };
+            for (session, cause) in [
+                (setup.session, "scheduled"),
+                (chat(&[], true).await, "job_done"),
+                (chat(&[setup.bot, other], false).await, "report"),
+                // A guest there.
+                (theirs, "user"),
+            ] {
+                let turn = caused(setup, session, &[setup.bot], cause).await[0];
+                let call = setup.spawn_in(setup.bot, session, turn, LOGIN);
+                show(&service, SITE, &[secret(1)]).await;
+                let shown = opened(setup).await;
+                assert_eq!(shown["session"], session);
+                assert_eq!(shown["bot"], setup.bot);
+                assert_eq!(shown["items"][0]["approval"], "ask");
+                enter(setup, &service, "password", ONCE).await;
+                waited(&service).await;
+                show_text(&service, &format!("url: {SITE}")).await;
+                assert_eq!(ended(call).await.0, "advanced", "{cause}");
+            }
+            let used = vec![(false, "submitted".to_owned()); 4];
+            assert_eq!(uses(setup).await, used);
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_login_names_no_target_and_sends_nothing_on_manual() {
+    isolated(
+        "login::a_login_names_no_target_and_sends_nothing_on_manual",
         async |setup| {
             let service = setup.browser.serve();
             for extra in ["origin", "fields", "item_id"] {
@@ -428,21 +502,12 @@ async fn only_a_private_user_turn_on_auto_may_sign_in() {
                 );
             }
             setup.store_approvals(setup.bot, &["computer"]).await;
-            let manual = setup.execute(LOGIN).await.expect("a refusal");
-            assert!(manual.starts_with("error: invalid. Nothing was sent."));
-            assert!(manual.contains("Manual") && manual.contains("op request"));
-            setup.store_approvals(setup.bot, &[]).await;
-            let turn = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-            let scheduled = finished(setup.spawn(turn, LOGIN)).await.expect("a refusal");
-            assert!(scheduled.starts_with("error: forbidden. Nothing was sent."));
-            assert!(scheduled.contains("item_id"));
-            for cause in ["assignment", "channel", "check_back"] {
+            for cause in ["user", "scheduled"] {
                 let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
-                assert_eq!(
-                    finished(setup.spawn(turn, LOGIN)).await,
-                    Err(Fault::Forbidden),
-                    "{cause}"
-                );
+                let manual = finished(setup.spawn(turn, LOGIN)).await;
+                let manual = manual.expect("a refusal");
+                assert!(manual.starts_with("error: invalid. Nothing was sent."));
+                assert!(manual.contains("Manual") && manual.contains("op request"));
             }
             assert!(uses(setup).await.is_empty());
             service.idle().await;

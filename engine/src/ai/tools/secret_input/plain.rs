@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::super::{Context, answer, schedule};
-use super::{Caller, Source, can_auto};
+use super::{Caller, can_auto};
 use crate::auth::Auth;
 use crate::config::ApprovalMode;
 use crate::vault::{self, Field, Values};
@@ -55,12 +55,11 @@ fn plain(field: &Field, value: &str) -> bool {
 pub(super) async fn read(
     context: &Context<'_>,
     caller: Caller,
-    source: Source,
     origin: &str,
     item_id: &str,
 ) -> Result<String, Fault> {
     vault::validate_origin(origin)?;
-    let outcome = values(context, caller, source, origin, item_id).await;
+    let outcome = values(context, caller, origin, item_id).await;
     if let Err(fault) = &outcome {
         let outcome = match fault {
             Fault::Unavailable => "failed",
@@ -74,7 +73,6 @@ pub(super) async fn read(
 async fn values(
     context: &Context<'_>,
     caller: Caller,
-    source: Source,
     origin: &str,
     item_id: &str,
 ) -> Result<String, Fault> {
@@ -126,9 +124,7 @@ async fn values(
     let expires_at = vault::recheck(&mut tx, item_id).await?;
     vault::require_unlocked(&mut tx, caller.epoch).await?;
     vault::record_read(&mut tx, caller.bot, origin).await?;
-    if caller.lock_turn(&mut tx).await? != source {
-        return Err(Fault::Forbidden);
-    }
+    caller.lock_turn(&mut tx).await?;
     vault::check_expiry(expires_at)?;
     tx.commit().await?;
     Ok(text)

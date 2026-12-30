@@ -4,8 +4,8 @@
 //! [`crate::script`] runs the program away from the engine. Whatever it asks
 //! of its `page` comes here as the JSON of one action and goes the way of a
 //! single one: it is parsed and guarded alike, and the running turn, its
-//! devices, the node's grant, the Vault lock, the private chat, the setting,
-//! and the user's control are checked right before it is sent.
+//! devices, the node's grant, the Vault lock, the setting, and the user's
+//! control are checked right before it is sent.
 //!
 //! A call that failed is an error the program may catch. What takes the
 //! browser from the turn is not: the program is ended with it, and so it is

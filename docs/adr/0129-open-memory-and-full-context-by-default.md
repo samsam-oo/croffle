@@ -1,6 +1,8 @@
 # 0129 — Open memory and full context by default for new Discord and Slack connections
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): app tools also for other bots and webhooks that get an answer.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): which app actions an answer to a person has.
 - Date: 2026-12-23
 - Deciders: project owner

@@ -1,6 +1,8 @@
 # 0252 — Bot access defaults
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): ten categories; `manage` is Auto without a saved policy.
 - Date: 2026-12-28
 - Deciders: project owner (defaults requested; upgrade details proposed)
 - Supersedes only the defaults in [0118](0118-permission-to-manage-croffle-per-bot.md)

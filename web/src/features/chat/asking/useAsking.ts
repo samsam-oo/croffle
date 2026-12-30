@@ -28,6 +28,8 @@ const MAX_LIST_BYTES = 8 * 1024 * 1024;
 const REQUEST_ID = /^[0-9a-f]{32}$/;
 /** A decimal engine ID or cursor. */
 const DECIMAL = /^[1-9][0-9]{0,18}$/;
+/** `0` stands for a hidden channel chat. */
+const SESSION = /^(?:0|[1-9][0-9]{0,18})$/;
 
 const TYPES: Readonly<Record<QuestionType, true>> = {
   single_select: true,
@@ -88,7 +90,7 @@ function strings(...values: readonly unknown[]): void {
 function askRequest(value: unknown): AskRequest {
   const entry = fields(value);
   matching(entry["request_id"], REQUEST_ID);
-  matching(entry["session_id"], DECIMAL);
+  matching(entry["session_id"], SESSION);
   matching(entry["bot_id"], DECIMAL);
   matching(entry["turn"], DECIMAL);
   if (typeof entry["expires_at_ms"] !== "number") {

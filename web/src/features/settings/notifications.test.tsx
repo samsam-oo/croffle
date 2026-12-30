@@ -1024,6 +1024,7 @@ describe("the banner of an open tab", () => {
       { ...QUESTION, question },
       { ...QUESTION, approval: true },
       { ...QUESTION, approval: true, session_id: "0" },
+      { ...QUESTION, session_id: "0" },
       { ...reply, scheduled: true },
       reply,
     ];
@@ -1035,7 +1036,7 @@ describe("the banner of an open tab", () => {
       { ...reply, scheduled: false },
       { ...QUESTION, approval: false },
       { ...QUESTION, approval: true, question },
-      { ...QUESTION, session_id: "0" },
+      { ...reply, session_id: "0" },
       { ...QUESTION, session_id: "0", question },
       { ...reply, approval: true },
       { ...reply, approval: true, session_id: "0" },

@@ -1517,6 +1517,13 @@ mod tests {
                     ..auto
                 },
             ),
+            (
+                "manage",
+                Approvals {
+                    manage: manual,
+                    ..auto
+                },
+            ),
         ];
         let actions = [
             ("/run rm -rf x", "commands"),

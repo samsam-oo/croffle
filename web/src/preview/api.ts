@@ -82,13 +82,14 @@ const MODELS: Readonly<Record<number, unknown>> = {
   },
 };
 const DEFAULT_APPROVALS = withMode("auto");
-/** The manager has a pending MCP setup request; its saved policy asks first. */
+/** The manager has pending `/manage` requests; its saved policy asks first. */
 const policies = new Map<number, unknown>([
   [
     MANAGER,
     {
       ...DEFAULT_APPROVALS,
       mcp_setup: "manual",
+      manage: "manual",
       commands: "manual",
       computer: "manual",
       soul: "manual",

@@ -1,14 +1,16 @@
 //! `/manage` of AI turns, through the tool call, the approval, and
 //! `POST /api/manage` as a paired device sends it. Only a bot with the
-//! permission may ask, only in a turn that answers a person, here one that
-//! wrote in the app, and only until that permission is taken away. Then a
-//! lookup runs at once and answers what the app shows, and every other
-//! request waits for one device's decision whatever the approval
-//! mode; the device sees the exact request, the shared log only its name; an approved
+//! permission may ask, in any turn, and only until that permission is taken
+//! away. Then a lookup runs at once and answers what the app shows. With
+//! `manage` of the approvals on Auto so does every change that needs nothing
+//! from the user, and the log says what it changed. Any other request waits
+//! for one device's decision; the device sees the exact request, the shared
+//! log only its name; an approved
 //! one runs once through the app's own API and answers the turn; and a
 //! denied, cancelled, replayed, or strange one changes nothing. What is
-//! private goes to the approving device alone. The exceptions for MCP setup
-//! include reading integrations and changing account labels, not grants. Channel
+//! private goes to the approving device alone. MCP setup has a mode of its
+//! own, which includes reading integrations and changing account labels, not
+//! grants. Channel
 //! connections, which need a platform, and requests from a channel are in
 //! `src/ai/tools/manage/tests.rs`, lookups at an integration provider in
 //! `src/integrations/tests.rs`, and connected apps in `connect/ask.rs`.
@@ -36,8 +38,15 @@ fn main_turn(setup: &Setup) -> Turn {
     (setup.bot, setup.session, setup.turn)
 }
 
-/// A reply to the user's message with no saved approvals or permissions.
+/// [`automatic`], but changes wait for an approval; MCP setup does not.
 async fn permitted() -> Setup {
+    let setup = automatic().await;
+    setup.store_approvals(setup.bot, &["manage"]).await;
+    setup
+}
+
+/// A reply to the user's message with no saved approvals or permissions.
+async fn automatic() -> Setup {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     setup.turn = caused(&setup, setup.session, &[setup.bot], "user").await[0];
     setup.start = setup.turn;
@@ -211,8 +220,9 @@ async fn kept(setup: &Setup, text: &str) -> i64 {
     .expect("search the log")
 }
 
+/// The approvals anyone was asked for.
 async fn approvals(setup: &Setup) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
+    sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = 'approval_requested'")
         .fetch_one(setup.pool())
         .await
         .expect("count approvals")
@@ -254,6 +264,7 @@ async fn a_bot_without_the_permission_asks_nobody_whatever_its_approvals() {
 
     // One bot's permission is no other bot's, whoever has a turn.
     permit(&setup, alpha, true).await;
+    setup.store_approvals(alpha, &["manage"]).await;
     assert!(!allowed(&setup, setup.bot).await);
     refused(main_turn(&setup)).await;
     let borrowed = (setup.bot, session, turn);
@@ -300,7 +311,7 @@ async fn no_bot_gives_itself_or_another_the_permission() {
     request["body"]["approvals"] = json!({
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
         "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
-        "mcp_setup": "auto",
+        "mcp_setup": "auto", "manage": "auto",
     });
     let asked = Asked::new(&setup, &request).await;
     let device = Some(setup.other.key.as_str());
@@ -322,8 +333,11 @@ async fn taking_the_permission_away_ends_what_waits_for_good() {
     let (alpha, session, _) = setup.chat_of("alpha").await;
     let turn = caused(&setup, session, &[alpha], "user").await[0];
     permit(&setup, alpha, true).await;
+    setup.store_approvals(alpha, &["manage"]).await;
     let kept = Asked::of(&setup, (alpha, session, turn), &create("Kept")).await;
-    setup.store_approvals(setup.bot, &["commands"]).await;
+    setup
+        .store_approvals(setup.bot, &["commands", "manage"])
+        .await;
     let command = setup.spawn(setup.turn, RISKY);
     let ordinary = setup.pending(setup.turn, 0).await;
 
@@ -431,10 +445,13 @@ async fn a_request_approved_before_the_permission_went_runs_to_its_end() {
     setup.harness.finish().await;
 }
 
-#[tokio::test]
-async fn only_a_turn_that_answers_a_message_typed_in_the_app_may_ask() {
-    let setup = permitted().await;
+/// A turn of `bot` for each way one can start, in a direct chat of its own
+/// each: what caused it, where it is no message of the user, also in a
+/// conversation that only a channel shows.
+async fn turns_of_every_kind(setup: &Setup, bot: i64) -> Vec<Turn> {
+    let mut turns = Vec::new();
     for cause in [
+        "user",
         "scheduled",
         "check_back",
         "bot_message",
@@ -442,18 +459,62 @@ async fn only_a_turn_that_answers_a_message_typed_in_the_app_may_ask() {
         "report",
         "channel",
     ] {
-        let turn = caused(&setup, setup.session, &[setup.bot], cause).await[0];
-        let turn = (setup.bot, setup.session, turn);
-        for request in [
-            json!({ "op": "ai" }),
-            json!({ "op": "devices" }),
-            create("Unattended"),
-        ] {
-            let ended = unasked(&setup, turn, &request).await;
-            assert_eq!(ended, Err(Fault::Forbidden), "{cause}: {request}");
+        for channel_only in [false, true] {
+            let session: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+                 VALUES ($1, false, 'Other', $2) RETURNING id",
+            )
+            .bind(bot)
+            .bind(channel_only)
+            .fetch_one(setup.pool())
+            .await
+            .expect("add chat");
+            let turn = caused(setup, session, &[bot], cause).await[0];
+            turns.push((bot, session, turn));
         }
     }
-    assert_eq!(bots_named(&setup, "Unattended").await, 0);
+    turns
+}
+
+#[tokio::test]
+async fn every_turn_of_a_permitted_bot_may_manage_whatever_started_it() {
+    let setup = automatic().await;
+    let turns = turns_of_every_kind(&setup, setup.bot).await;
+    for (index, turn) in turns.iter().enumerate() {
+        let lookup = unasked(&setup, *turn, &json!({ "op": "ai" })).await;
+        assert!(lookup.is_ok(), "{lookup:?}");
+        let name = format!("Made {index}");
+        let made = unasked(&setup, *turn, &create(&name)).await;
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(bots_named(&setup, &name).await, 1);
+    }
+    // On Manual each of them asks.
+    setup.store_approvals(setup.bot, &["manage"]).await;
+    for turn in &turns {
+        let asked = Asked::of(&setup, *turn, &create("Asked for")).await;
+        let denied = setup.chat.decide(setup.other.id, asked.approval, false);
+        assert_eq!(denied.await, Ok(None));
+        setup.events.notify();
+        assert_eq!(finished(asked.call).await, Err(Fault::Forbidden));
+    }
+    assert_eq!(bots_named(&setup, "Asked for").await, 0);
+
+    // Without the permission no turn may, on Auto either.
+    setup.store_approvals(setup.bot, &[]).await;
+    permit(&setup, setup.bot, false).await;
+    let stored = kept(&setup, "/manage").await;
+    for turn in &turns {
+        for request in [
+            json!({ "op": "ai" }),
+            create("Uninvited"),
+            json!({ "op": "pair_node" }),
+        ] {
+            let ended = unasked(&setup, *turn, &request).await;
+            assert_eq!(ended, Err(Fault::Forbidden), "{request}");
+        }
+    }
+    assert_eq!(kept(&setup, "/manage").await, stored);
+    assert_eq!(bots_named(&setup, "Uninvited").await, 0);
 
     // In a group, too, each bot needs a permission of its own.
     let (alpha, ..) = setup.chat_of("alpha").await;
@@ -474,9 +535,341 @@ async fn only_a_turn_that_answers_a_message_typed_in_the_app_may_ask() {
     assert_eq!(lead, Err(Fault::Forbidden));
     let borrowed = unasked(&setup, (bravo, group, turns[0]), &request).await;
     assert!(borrowed.is_err(), "another member's turn");
-    let asked = Asked::of(&setup, (bravo, group, turns[1]), &request).await;
-    asked.approve(&setup).await;
-    assert_eq!(bots_named(&setup, "From the group").await, 1);
+    let made = unasked(&setup, (bravo, group, turns[1]), &request).await;
+    assert!(made.is_ok(), "{made:?}");
+    // Nor does a guest, who is no part of the chat, need anything more.
+    let guest = caused(&setup, setup.session, &[bravo], "user").await[0];
+    let made = unasked(&setup, (bravo, setup.session, guest), &request).await;
+    assert!(made.is_ok(), "{made:?}");
+    assert_eq!(bots_named(&setup, "From the group").await, 2);
+    setup.harness.finish().await;
+}
+
+/// The approvals of the setup's turn: text, state, and who decided.
+async fn decided(setup: &Setup) -> Vec<(String, String, Option<i64>)> {
+    sqlx::query_as(
+        "SELECT action, state, decided_by FROM croffle.approvals WHERE ai_turn = $1 ORDER BY id",
+    )
+    .bind(setup.turn)
+    .fetch_all(setup.pool())
+    .await
+    .expect("read approvals")
+}
+
+#[tokio::test]
+async fn on_auto_a_change_runs_at_once_and_the_log_says_what_it_changed() {
+    let setup = automatic().await;
+    let created = alone(&setup, &create("Researcher")).await.expect("a bot");
+    let bot = created["bot_id"].as_i64().expect("its ID");
+    assert_eq!(bots_named(&setup, "Researcher").await, 1);
+
+    let name = json!({ "op": "node_name", "id": setup.node.id, "body": { "name": "Studio" } });
+    let named = alone(&setup, &name).await.expect("a named node");
+    assert_eq!(named["name"], "Studio");
+
+    let program = json!({ "command": "/opt/private/tool", "args": ["--home", "/Users/me"] });
+    let grant = json!({ "op": "node_scopes", "id": setup.node.id, "body": { "scopes": 17 } });
+    alone(&setup, &grant).await.expect("the scopes");
+    let stdio = add_stdio(setup.node.id, "Files", program, json!([bot]));
+    let server = alone(&setup, &json!({ "op": "change_mcp", "body": stdio })).await;
+    let server = server.expect("a server")["id"].clone();
+    let removed = json!({ "op": "change_mcp", "body": remove(server.as_str().expect("ID")) });
+    assert_eq!(alone(&setup, &removed).await, Ok(json!({ "ok": true })));
+
+    // One the engine refuses is told at once, too.
+    let refused = json!({ "op": "delete_bot", "body": { "bot_id": bot + 1000 } });
+    assert_eq!(alone(&setup, &refused).await, Err(Fault::Invalid));
+    let deleted = json!({ "op": "delete_bot", "body": { "bot_id": bot } });
+    assert_eq!(alone(&setup, &deleted).await, Ok(json!({ "ok": true })));
+    assert_eq!(bots_named(&setup, "Researcher").await, 0);
+
+    let label = |op: &str, detail: Value| format!("/manage {op} {detail}");
+    let node = setup.node.id;
+    let steps = [
+        (label("create_bot", json!({ "name": "Researcher" })), "ok"),
+        (
+            label("node_name", json!({ "id": node, "name": "Studio" })),
+            "ok",
+        ),
+        (
+            label("node_scopes", json!({ "id": node, "scopes": 17 })),
+            "ok",
+        ),
+        (
+            label(
+                "change_mcp",
+                json!({
+                    "op": "add", "name": "Files", "node_id": node, "bot_ids": [bot],
+                    "stdio": { "command": "…", "args": ["…", "…"] },
+                }),
+            ),
+            "ok",
+        ),
+        (
+            label("change_mcp", json!({ "op": "remove", "id": server })),
+            "ok",
+        ),
+        (
+            label("delete_bot", json!({ "bot_id": bot + 1000 })),
+            "invalid",
+        ),
+        (label("delete_bot", json!({ "bot_id": bot })), "ok"),
+    ];
+    let device = setup.device.id;
+    let expected: Vec<_> = steps
+        .iter()
+        .flat_map(|(label, outcome)| {
+            let kind = if *outcome == "ok" { "result" } else { "error" };
+            [
+                entry("ai_tool", 0, device, label),
+                entry(kind, 0, device, outcome),
+            ]
+        })
+        .collect();
+    assert_eq!(setup.log().await, expected);
+    let approved: Vec<_> = steps
+        .into_iter()
+        .map(|(label, _)| (label, "approved".to_owned(), Some(device)))
+        .collect();
+    assert_eq!(decided(&setup).await, approved);
+    for private in ["/opt/private", "/Users/me"] {
+        assert_eq!(kept(&setup, private).await, 0, "{private}");
+    }
+    setup.harness.finish().await;
+}
+
+/// Whatever the user has to enter, open, or let its page do is still asked
+/// for on Auto, and nothing of it happens before.
+#[tokio::test]
+async fn on_auto_what_the_user_takes_part_in_still_asks() {
+    let setup = automatic().await;
+    let account = add_account(&setup).await;
+    let login = |action: &str| json!({ "op": "login", "body": { "account_id": account, "action": action } });
+    let mut submit = login("submit");
+    submit["credentials"] = json!(true);
+    let discord = json!({ "name": "Home", "provider": "discord", "owner": setup.bot });
+    for (request, fields) in [
+        (json!({ "op": "pair_node" }), json!([])),
+        (login("start"), json!([])),
+        (login("poll"), json!([])),
+        (submit, json!(["code"])),
+        (
+            json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": "a" } }),
+            json!([]),
+        ),
+        (
+            integration(json!({ "op": "start", "profile_id": "p", "app": "gmail" })),
+            json!([]),
+        ),
+        (
+            integration(json!({ "op": "add_profile", "provider": "composio", "name": "P" })),
+            json!(["api_key"]),
+        ),
+        (
+            integration(json!({ "op": "replace_key", "id": "p" })),
+            json!(["api_key"]),
+        ),
+        (
+            json!({ "op": "change_channels", "body": { "op": "save", "config": discord } }),
+            json!(["token"]),
+        ),
+        (
+            json!({ "op": "local", "body": { "op": "theme", "theme": "dark" } }),
+            json!([]),
+        ),
+    ] {
+        let asked = Asked::new(&setup, &request).await;
+        assert_eq!(asked.review(&setup).await["fields"], fields, "{request}");
+        let denied = setup.chat.decide(setup.other.id, asked.approval, false);
+        assert_eq!(denied.await, Ok(None), "{request}");
+        setup.events.notify();
+        assert_eq!(finished(asked.call).await, Err(Fault::Forbidden));
+    }
+    setup.harness.finish().await;
+}
+
+/// The mode and the permission count as they are when the change is stored,
+/// not when it was asked for.
+#[tokio::test]
+async fn auto_or_the_permission_taken_away_meanwhile_stops_a_change() {
+    let setup = automatic().await;
+    setup.store_approvals(setup.bot, &[]).await;
+    permit(&setup, setup.bot, true).await;
+    let hold = async || {
+        let mut tx = setup.pool().begin().await.expect("begin");
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('learning ' || $1::bigint, 0))")
+            .bind(setup.bot)
+            .execute(&mut *tx)
+            .await
+            .expect("hold the approvals");
+        tx
+    };
+    let change = async |mut tx: sqlx::Transaction<'static, sqlx::Postgres>, change: &str| {
+        let waits = async {
+            loop {
+                let waits: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+                     WHERE NOT l.granted AND l.locktype = 'advisory' \
+                       AND d.datname = current_database())",
+                )
+                .fetch_one(setup.pool())
+                .await
+                .expect("read the locks");
+                if waits {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, waits).await.expect("it waits");
+        sqlx::query(sqlx::AssertSqlSafe(change.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .expect("change the setting");
+        tx.commit().await.expect("commit");
+    };
+    let key = |kind: &str| format!("bot.{}.{kind}", setup.bot);
+    let manual = format!(
+        "UPDATE croffle.settings SET value = jsonb_set(value, '{{manage}}', '\"manual\"') \
+         WHERE key = '{}'",
+        key("approvals")
+    );
+    let tx = hold().await;
+    let call = setup.spawn(setup.turn, &action(&create("Late")));
+    change(tx, &manual).await;
+    let approval = setup.pending(setup.turn, 0).await;
+    let denied = setup.chat.decide(setup.other.id, approval, false);
+    assert_eq!(denied.await, Ok(None));
+    setup.events.notify();
+    assert_eq!(finished(call).await, Err(Fault::Forbidden));
+
+    setup.store_approvals(setup.bot, &[]).await;
+    let off = format!(
+        "UPDATE croffle.settings SET value = '{{\"manage\":false}}' WHERE key = '{}'",
+        key("permissions")
+    );
+    let tx = hold().await;
+    let call = setup.spawn(setup.turn, &action(&create("Late")));
+    change(tx, &off).await;
+    assert_eq!(finished(call).await, Err(Fault::Forbidden));
+    assert_eq!(bots_named(&setup, "Late").await, 0);
+    assert_eq!(kept(&setup, "Late").await, 0);
+    setup.harness.finish().await;
+}
+
+/// A change stands also when it takes away what the turn runs on.
+#[tokio::test]
+async fn a_change_that_ends_its_own_turn_stands() {
+    let setup = automatic().await;
+    // Its own approvals: the next change asks.
+    let mut approvals = json!({ "commands": "auto", "computer": "auto", "channels": "auto",
+        "soul": "auto", "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
+        "mcp_setup": "auto", "manage": "auto" });
+    let set = |approvals: &Value| {
+        json!({ "op": "set_approvals",
+            "body": { "bot_id": setup.bot, "approvals": approvals } })
+    };
+    approvals["manage"] = json!("manual");
+    assert_eq!(
+        alone(&setup, &set(&approvals)).await,
+        Ok(json!({ "ok": true }))
+    );
+    approvals["manage"] = json!("auto");
+    run(&setup, &set(&approvals)).await;
+
+    // Its own chat and its own reply.
+    let archive = json!({ "op": "chat",
+        "body": { "op": "archive", "kind": "chat", "id": setup.session, "archived": true } });
+    // Whether it may is the app's own rule; it answers either way.
+    let _ = alone(&setup, &archive).await;
+    let stop = json!({ "op": "cancel_turn",
+        "body": { "session_id": setup.session, "turn": setup.turn } });
+    assert_eq!(alone(&setup, &stop).await, Ok(json!({ "ok": true })));
+    let after = alone(&setup, &create("Too late")).await;
+    assert_eq!(after, Err(Fault::Conflict));
+
+    // The device it runs for.
+    setup.update(setup.turn, false, HOUR).await;
+    let revoke = json!({ "op": "revoke_device", "id": setup.device.id });
+    let revoked = alone(&setup, &revoke).await;
+    assert_eq!(revoked, Ok(json!({ "id": setup.device.id })));
+    let auth = Auth::new(setup.pool().clone());
+    let gone = auth.check(setup.device.id, Kind::Device).await;
+    assert_eq!(gone, Err(Fault::Unauthorized));
+    let log = setup.log().await;
+    let done = entry("result", 0, setup.device.id, "ok");
+    assert_eq!(log.last(), Some(&done));
+    let after = alone(&setup, &create("Too late")).await;
+    assert_eq!(after, Err(Fault::Unauthorized));
+    assert_eq!(bots_named(&setup, "Too late").await, 0);
+    setup.harness.finish().await;
+}
+
+/// A bot goes with its running turn, but not while it works in another chat.
+#[tokio::test]
+async fn a_bot_that_deletes_itself_waits_for_its_turn_to_stop() {
+    let setup = automatic().await;
+    let delete = json!({ "op": "delete_bot", "body": { "bot_id": setup.bot } });
+    let other: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title) \
+         VALUES ($1, false, 'Other') RETURNING id",
+    )
+    .bind(setup.bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add chat");
+    let busy = caused(&setup, other, &[setup.bot], "user").await[0];
+    assert_eq!(alone(&setup, &delete).await, Err(Fault::Conflict));
+    let cancelled = async || -> bool {
+        sqlx::query_scalar("SELECT cancel_requested FROM croffle.sessions WHERE id = $1")
+            .bind(setup.session)
+            .fetch_one(setup.pool())
+            .await
+            .expect("read the chat")
+    };
+    assert!(!cancelled().await, "the turn goes on");
+    let end = async |session: i64| {
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn = NULL, parallel_turns = '{}', \
+             cancel_requested = false, lease = NULL, lease_expires = NULL WHERE id = $1",
+        )
+        .bind(session)
+        .execute(setup.pool())
+        .await
+        .expect("end the turn");
+    };
+    assert!(busy > 0);
+    end(other).await;
+
+    let call = setup.spawn(setup.turn, &action(&delete));
+    tokio::time::timeout(WAIT, async {
+        while !cancelled().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the turn is stopped");
+    assert!(!call.is_finished());
+    // As the chat does once it sees that; the call goes with the turn.
+    call.abort();
+    end(setup.session).await;
+    let gone = async {
+        loop {
+            let left: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots WHERE id = $1")
+                .bind(setup.bot)
+                .fetch_one(setup.pool())
+                .await
+                .expect("count bots");
+            let log = setup.log().await;
+            if left == 0 && log.last().is_some_and(|(kind, ..)| kind == "result") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, gone)
+        .await
+        .expect("the bot is gone");
     setup.harness.finish().await;
 }
 
@@ -539,7 +932,9 @@ async fn new_discord_and_slack_saves_review_the_open_answer_defaults() {
 #[tokio::test]
 async fn mcp_servers_are_added_edited_assigned_and_removed_once_approved() {
     let setup = permitted().await;
-    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
+    setup
+        .store_approvals(setup.bot, &["mcp_setup", "manage"])
+        .await;
     let (alpha, ..) = setup.chat_of("alpha").await;
     let change = |body: Value| json!({ "op": "change_mcp", "body": body });
 
@@ -787,21 +1182,22 @@ async fn mcp_setup_covers_the_settings_overview_and_an_account_label_not_its_gra
     expected["accounts"][0]["label"] = json!("개인");
     assert_eq!(read(&setup, path).await, expected);
     let device = setup.device.id;
+    let label = format!("/manage change_integrations {}", rename("  개인  ")["body"]);
     assert_eq!(
         setup.log().await,
         [
             entry("ai_tool", 0, device, "/manage integrations"),
             entry("result", 0, device, "ok"),
-            entry("ai_tool", 0, device, "/manage change_integrations"),
+            entry("ai_tool", 0, device, &label),
             entry("result", 0, device, "ok"),
         ]
     );
-    assert_eq!(kept(&setup, "개인").await, 0);
-    assert_eq!(kept(&setup, &id).await, 0);
+    let approved = (label, "approved".to_owned(), Some(device));
+    assert_eq!(decided(&setup).await, [approved]);
 
     // MCP tools has its own, independent policy. Keep the route's checks,
     // including its byte limit before trimming.
-    setup.store_approvals(setup.bot, &["mcp"]).await;
+    setup.store_approvals(setup.bot, &["mcp", "manage"]).await;
     let mut extra = rename("Other");
     extra["body"]["bot_ids"] = json!(null);
     for (request, fault) in [
@@ -833,7 +1229,9 @@ async fn mcp_setup_covers_the_settings_overview_and_an_account_label_not_its_gra
     assert_eq!(generation, "b".repeat(64));
 
     // Both requests need a review on Manual, even with MCP tools on Auto.
-    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
+    setup
+        .store_approvals(setup.bot, &["mcp_setup", "manage"])
+        .await;
     assert_eq!(run(&setup, &overview).await, expected);
     let asked = Asked::new(&setup, &rename("Home")).await;
     assert_eq!(asked.review(&setup).await["request"], rename("Home"));
@@ -872,19 +1270,27 @@ async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
         sign_ins.expect("the sign-ins")["servers"],
         json!([state(on_node), state(&id)])
     );
-    // Each is logged by its name alone.
+    // A lookup is logged by its name alone, a change with what it changed.
     let device = setup.device.id;
-    let expected: Vec<_> = ["change_mcp", "change_mcp", "mcp", "mcp_oauth"]
-        .iter()
-        .flat_map(|op| {
-            [
-                entry("ai_tool", 0, device, &format!("/manage {op}")),
-                entry("result", 0, device, "ok"),
-            ]
-        })
-        .collect();
+    let mut shown = add("Notes", URL, json!([setup.bot]));
+    // Not a host that is clearly public.
+    shown["url"] = json!("…");
+    let expected: Vec<_> = [
+        format!("change_mcp {shown}"),
+        format!("change_mcp {}", assign(&id, json!([setup.bot, alpha]))),
+        "mcp".to_owned(),
+        "mcp_oauth".to_owned(),
+    ]
+    .iter()
+    .flat_map(|call| {
+        [
+            entry("ai_tool", 0, device, &format!("/manage {call}")),
+            entry("result", 0, device, "ok"),
+        ]
+    })
+    .collect();
     assert_eq!(setup.log().await[before..], expected);
-    assert_eq!(kept(&setup, &id).await, 0);
+    assert_eq!(kept(&setup, "mcp.example.com").await, 0);
 
     // A refusal changes nothing and is told at once.
     for (body, fault) in [
@@ -901,11 +1307,11 @@ async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
     ] {
         assert_eq!(alone(&setup, &change(body)).await, Err(fault));
         let log = setup.log().await;
-        let failed = [
-            entry("ai_tool", 0, device, "/manage change_mcp"),
-            entry("error", 0, device, fault.code()),
-        ];
-        assert_eq!(log[log.len() - 2..], failed);
+        let [.., call, failed] = log.as_slice() else {
+            panic!("a call and its fault: {log:?}");
+        };
+        assert!(call.3.starts_with("/manage change_mcp {"), "{call:?}");
+        assert_eq!(*failed, entry("error", 0, device, fault.code()));
     }
 
     let registry = read(&setup, "/api/mcp").await;
@@ -947,9 +1353,8 @@ async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
 }
 
 #[tokio::test]
-async fn automatic_mcp_setup_needs_the_permission_and_the_users_message() {
+async fn automatic_mcp_setup_needs_the_permission() {
     let setup = unpermitted().await;
-    setup.store_approvals(setup.bot, &[]).await;
     let requests = [
         json!({ "op": "mcp" }),
         json!({ "op": "change_mcp", "body": add("Notes", URL, json!(null)) }),
@@ -959,32 +1364,28 @@ async fn automatic_mcp_setup_needs_the_permission_and_the_users_message() {
         json!({ "op": "bots" }),
         json!({ "op": "channels" }),
     ];
-    let refused = async |turn: Turn| {
+    for manual in [&["manage"][..], &[]] {
+        setup.store_approvals(setup.bot, manual).await;
         let before = setup.log().await.len();
         for request in &requests {
-            let ended = unasked(&setup, turn, request).await;
+            let ended = unasked(&setup, main_turn(&setup), request).await;
             assert_eq!(ended, Err(Fault::Forbidden), "{request}");
         }
         assert_eq!(setup.log().await.len(), before, "nothing is logged");
-    };
-    refused(main_turn(&setup)).await;
-    permit(&setup, setup.bot, true).await;
-    permit(&setup, setup.bot, false).await;
-    refused(main_turn(&setup)).await;
-
-    permit(&setup, setup.bot, true).await;
-    for cause in ["scheduled", "assignment", "channel"] {
-        let turn = caused(&setup, setup.session, &[setup.bot], cause).await[0];
-        refused((setup.bot, setup.session, turn)).await;
     }
     assert_eq!(read(&setup, "/api/mcp").await, json!({ "servers": [] }));
 
-    // Back on Manual, the same request waits again.
-    let turn = caused(&setup, setup.session, &[setup.bot], "user").await[0];
-    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
-    let turn = (setup.bot, setup.session, turn);
-    let asked = Asked::of(&setup, turn, &requests[1]).await;
-    assert_eq!(read(&setup, "/api/mcp").await, json!({ "servers": [] }));
+    // It waits only with both modes on Manual.
+    permit(&setup, setup.bot, true).await;
+    for (manual, name) in [("mcp_setup", "One"), ("manage", "Two")] {
+        setup.store_approvals(setup.bot, &[manual]).await;
+        let request = json!({ "op": "change_mcp", "body": add(name, URL, json!(null)) });
+        assert!(alone(&setup, &request).await.is_ok(), "{manual}");
+    }
+    setup
+        .store_approvals(setup.bot, &["mcp_setup", "manage"])
+        .await;
+    let asked = Asked::new(&setup, &requests[1]).await;
     asked.approve(&setup).await;
     id_of(&read(&setup, "/api/mcp").await, "Notes");
     setup.harness.finish().await;

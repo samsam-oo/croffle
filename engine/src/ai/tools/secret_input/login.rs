@@ -37,9 +37,6 @@ const FAILED: &str = "error: ";
 const MANUAL: &str = "error: invalid. Nothing was sent. Computer use is on Manual, where the user \
                       approves each browser action: take a snapshot, then use op request with \
                       targets from it.";
-const SCHEDULED: &str = "error: forbidden. Nothing was sent. A scheduled prompt can only use one \
-                         explicit saved login: take a snapshot, then use op request with its \
-                         item_id.";
 /// Longest title of a card, in characters.
 const MAX_TITLE: usize = 120;
 
@@ -253,9 +250,6 @@ pub(super) async fn run(
     account: Option<String>,
     choose_login: bool,
 ) -> Result<String, Fault> {
-    if source == Source::Schedule {
-        return Ok(SCHEDULED.to_owned());
-    }
     // Neither a choice nor the way out on Manual exists without a card.
     if source == Source::Channel && (choose_login || !can_auto(context).await?) {
         return Err(Fault::Forbidden);
@@ -375,7 +369,7 @@ async fn reaction(
 }
 
 /// Sends `wait`, which shows nothing and is no event, under the locks that
-/// prove the private turn: after a step the profile is protected.
+/// prove the live turn: after a step the profile is protected.
 async fn pause(context: &Context<'_>, wait: Value) -> Result<(), Fault> {
     let (pool, device) = (context.pool, context.device);
     if !can_auto(context).await? {

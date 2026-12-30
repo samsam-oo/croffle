@@ -118,7 +118,7 @@ pub fn linked(sponsor: i64, rooms: &[&Arc<Linked>]) -> Channels {
 type Row = (String, i64, i64, i64, i64, String);
 
 /// Every category of a bot's approval policy.
-pub const CATEGORIES: [&str; 9] = [
+pub const CATEGORIES: [&str; 10] = [
     "commands",
     "computer",
     "channels",
@@ -128,6 +128,7 @@ pub const CATEGORIES: [&str; 9] = [
     "bots",
     "mcp",
     "mcp_setup",
+    "manage",
 ];
 
 /// Stores `bot`'s approval policy as `device` saves it: the categories in

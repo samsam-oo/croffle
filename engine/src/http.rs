@@ -329,6 +329,8 @@ pub struct AppState {
     // Only the entry state keeps the registry alive, never the states
     // registered in it or held by its workers.
     registry: Option<Arc<Registry>>,
+    /// Set only by [`AppState::acting`].
+    pub(crate) device: Option<i64>,
     pub(crate) accounts: Accounts,
     pub(crate) pool: PgPool,
     pub(crate) auth: Auth,
@@ -361,6 +363,17 @@ impl AppState {
             pool,
             Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
         )
+    }
+
+    /// The same state for one handler that the engine itself calls for
+    /// `device`, which then authenticates without a key; it must still be
+    /// active. No route ever serves such a state.
+    pub(crate) fn acting(&self, device: i64) -> Self {
+        Self {
+            registry: None,
+            device: Some(device),
+            ..self.clone()
+        }
     }
 
     /// The node hub that routes actions and screen streams to connected
@@ -416,6 +429,7 @@ impl AppState {
             .with_runtime(auth.clone(), drain);
         Self {
             registry: None,
+            device: None,
             accounts,
             auth,
             chat,

@@ -326,7 +326,8 @@ export async function notificationPreview(
     (question !== undefined && !asking) ||
     (approval !== undefined &&
       (approval !== true || !asking || question !== undefined)) ||
-    (target.session_id === CHANNEL_APPROVALS && approval === undefined) ||
+    (target.session_id === CHANNEL_APPROVALS &&
+      (!asking || question !== undefined)) ||
     (target.session_id === "inbox" &&
       (!asking || question !== undefined || approval !== undefined))
   ) {

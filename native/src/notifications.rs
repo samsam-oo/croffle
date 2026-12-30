@@ -218,8 +218,8 @@ pub enum Kind {
 /// Most bytes of a typed response, the engine's limit for a chat message.
 const MAX_TEXT: usize = 16 * 1024;
 
-/// In place of a chat: the approvals that linked channels wait for. The
-/// engine never names the hidden chat behind one.
+/// In place of a chat: the approvals and questions that linked channels wait
+/// for. The engine never names the hidden chat behind one.
 const CHANNEL_APPROVALS: &str = "0";
 const INBOX: &str = "inbox";
 
@@ -393,7 +393,7 @@ impl Alert {
             })
             && (!self.approval || self.kind == Kind::AnswerNeeded && self.question.is_none())
             && match self.target.session_id.as_str() {
-                CHANNEL_APPROVALS => self.approval,
+                CHANNEL_APPROVALS => self.kind == Kind::AnswerNeeded && self.question.is_none(),
                 INBOX => {
                     self.kind == Kind::AnswerNeeded && !self.approval && self.question.is_none()
                 }
@@ -1888,7 +1888,7 @@ mod tests {
             }),
             Err(Failure::Denied)
         );
-        for id in ["", "0", "01", "+1", "4/2", "9223372036854775808"] {
+        for id in ["", "01", "+1", "4/2", "9223372036854775808"] {
             let mut bad = preview();
             id.clone_into(&mut bad.target.session_id);
             assert_eq!(notify(bad), Err(Failure::Denied));
@@ -2074,6 +2074,9 @@ mod tests {
         approval["session_id"] = "0".into();
         let channel = json!({ "approval": true, "sessionId": "0" });
         assert_eq!(shown(channel), Some(approval));
+        let mut channel = plain.clone();
+        channel["session_id"] = "0".into();
+        assert_eq!(shown(json!({ "sessionId": "0" })), Some(channel));
         let mut inbox = plain;
         inbox["session_id"] = "inbox".into();
         assert_eq!(shown(json!({ "sessionId": "inbox" })), Some(inbox));
@@ -2084,7 +2087,7 @@ mod tests {
             json!({ "sessionId": "inbox", "kind": "reply_finished" }),
             json!({ "sessionId": "inbox", "question": question }),
             json!({ "sessionId": "inbox", "scheduled": true }),
-            json!({ "sessionId": "0" }),
+            json!({ "sessionId": "0", "kind": "reply_finished" }),
             json!({ "sessionId": "0", "question": question }),
             json!({ "sessionId": "00", "approval": true }),
             json!({ "approval": true, "question": question }),

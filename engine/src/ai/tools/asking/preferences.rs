@@ -7,10 +7,10 @@
 //! automatic learning, documents, and search. An answer is kept in
 //! words, option labels instead of the IDs of its card, in
 //! `croffle.asking_preferences`. Saving a new answer under the same card
-//! and question titles replaces the old one. Only an [`eligible`] chat gets the
-//! answers back ([`load`]): a direct chat of the app, never a group, a
-//! channel conversation, or the chat of a connected app. The caller of
-//! [`load`] makes sure that the user started the turn there.
+//! and question titles replaces the old one. Any turn that may ask may keep
+//! answers for its bot, and every turn in a direct chat of that bot gets them
+//! back ([`load`]), whatever started it. A group, or a chat where the bot is
+//! only a guest, gets none by itself.
 //!
 //! Routes (an active paired device only; bodies as in [`crate::api`]):
 //!
@@ -28,10 +28,9 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::Fault;
-use crate::ai::compact::private_chat;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
 use crate::settings::{self, Asking, present};
@@ -45,14 +44,6 @@ const MAX_WORDS: usize = 4096;
 const MAX_KEPT: i64 = 64;
 /// Most bytes of the answers one turn gets, the newest that fit.
 const MAX_LINE: usize = 8 * 1024;
-
-/// Whether session `s` is a direct chat of the app alone.
-macro_rules! private {
-    () => {
-        "s.members = '{}' AND NOT s.channel_only AND NOT EXISTS (\
-             SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
-    };
-}
 
 #[derive(Serialize)]
 struct Listing {
@@ -140,30 +131,8 @@ async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Whether `bot` may remember answers given to it in `session`: only in a
-/// chat of its own or a group it belongs to, not as a guest.
-pub(super) async fn eligible(
-    db: impl PgExecutor<'_>,
-    bot: i64,
-    session: i64,
-) -> Result<bool, Fault> {
-    Ok(sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
-         WHERE s.id = $1 AND (s.bot_id = $2 AND ",
-        private!(),
-        " OR ",
-        private_chat!(group "$2"),
-        "))"
-    ))
-    .bind(session)
-    .bind(bot)
-    .fetch_one(db)
-    .await?)
-}
-
 /// Has `bot` remember the answers to the questions `ids` of `prompt`, which
-/// the caller validated with [`super::schema::validate`] and which were
-/// given in an [`eligible`] chat.
+/// the caller validated with [`super::schema::validate`].
 ///
 /// `Invalid`, and nothing may be committed, for an ID that is unknown or
 /// repeated, a question not answered (hidden, skipped, or delegated), a file,
@@ -265,17 +234,16 @@ fn label(question: &Value, id: &str) -> Result<String, Fault> {
     })
 }
 
-/// The answers `bot` remembers, newest first, for a turn the user started in
-/// `session`: one JSON line of at most [`MAX_LINE`] bytes with `<` escaped,
-/// or empty when there are none or the chat is not [`eligible`].
+/// The answers `bot` remembers, newest first, for a turn in `session`: one
+/// JSON line of at most [`MAX_LINE`] bytes with `<` escaped, or empty when
+/// there are none or the chat is no direct one of `bot`.
 pub(in crate::ai) async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<String, Fault> {
-    let rows: Vec<(String, String, Value)> = sqlx::query_as(concat!(
+    let rows: Vec<(String, String, Value)> = sqlx::query_as(
         "SELECT p.topic, p.question, p.answer FROM croffle.asking_preferences p \
          JOIN croffle.sessions s ON s.id = $2 AND s.bot_id = p.bot_id \
-         WHERE p.bot_id = $1 AND ",
-        private!(),
-        " ORDER BY p.saved_at DESC, p.key"
-    ))
+         WHERE p.bot_id = $1 AND s.members = '{}' \
+         ORDER BY p.saved_at DESC, p.key",
+    )
     .bind(bot)
     .bind(session)
     .fetch_all(pool)

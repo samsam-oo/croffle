@@ -129,6 +129,10 @@ impl Picture {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.data
     }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.data
+    }
 }
 
 /// Never shows the bytes.

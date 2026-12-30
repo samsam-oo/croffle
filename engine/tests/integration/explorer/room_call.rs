@@ -1,8 +1,11 @@
-//! `/room call`: the one member that alone answers a user's message brings
-//! other members in without a mention. They start as one batch once its
-//! reply is stored, each once, and see the message and that reply; every
-//! other turn, and a caller without a stored reply, brings in nobody. A
-//! message naming nobody is the lead's from the start, at no extra run.
+//! `/room call`: the one bot that alone answers a user's message, or alone
+//! takes an automatic turn, brings other members in without a mention. They
+//! start as one batch once its reply is stored, each once, and see the message
+//! or prompt and that reply; every other turn, and a caller without a stored
+//! reply, brings in nobody. A message naming nobody is the lead's from the
+//! start, at no extra run.
+
+use croffle_engine::chat::schedule::{self, PROMPT_PREFIX};
 
 use super::*;
 
@@ -37,6 +40,38 @@ impl Env {
             .await
             .expect("saved steps")[0]
             .account_id
+    }
+
+    /// Schedules the prompt `body` of `bot` in `room`, due now, that repeats
+    /// as `recurrence` says and opens a chat for each run with `new_chat`.
+    async fn due(&self, room: i64, bot: i64, body: &str, recurrence: &str, new_chat: bool) -> i64 {
+        sqlx::query_scalar(
+            "WITH a AS (\
+                 INSERT INTO croffle.approvals \
+                     (session_id, requested_by, action, state, decided_by, decided_at) \
+                 VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
+             INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
+                 due_at, zone, recurrence, local_time, bot_id, new_chat) \
+             SELECT $1, $2, a.id, 'prompt', $4, now() - interval '1 minute', 'UTC', $5, \
+                    CASE WHEN $5 <> 'once' THEN '00:00'::time END, $3, $6 \
+             FROM a RETURNING id",
+        )
+        .bind(room)
+        .bind(self.device)
+        .bind(bot)
+        .bind(body)
+        .bind(recurrence)
+        .bind(new_chat)
+        .fetch_one(&self.pool)
+        .await
+        .expect("add a schedule")
+    }
+
+    /// One pass of the launcher; how much it started.
+    pub(crate) async fn pass(&self) -> usize {
+        schedule::pass(&self.chat, &Channels::default())
+            .await
+            .expect("a pass")
     }
 }
 
@@ -471,5 +506,128 @@ async fn a_message_naming_nobody_steers_only_the_lead_and_reaches_the_called() {
     let next = of_kind(&turns, "user")[1].cursor.to_string();
     assert!(of_kind(&turns, "ai_steered").is_empty(), "{turns:?}");
     assert_eq!(starts(&turns), [(bea, String::new()), (lead, next)]);
+    env.finish().await;
+}
+
+/// An automatic turn of a member brings others in like the answer to a
+/// message does, by call or by its reply: they answer the same prompt after
+/// its reply, once, and can bring in nobody. Their place among automatic
+/// turns is the caller's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_brings_members_in_once() {
+    let env = Env::start().await;
+    let lead = env.bot;
+    let (bea, _) = env.bot_with("Bea", TOKEN_B).await;
+    let (cy, _) = env.bot("Cy").await;
+    let soul = "Bea knows places to stay.";
+    env.identify(bea, soul).await;
+    let room = env.group(lead, &[lead, bea, cy], "Trio").await;
+    env.fakes.plan("claude", TOKEN_A, "deltas");
+    env.fakes.plan("claude", TOKEN_B, "deltas");
+    env.fakes
+        .deltas_for(TOKEN_B, &["/room call all", "@Cy 너는 어때?"]);
+    let body = "주말 계획을 정리해.";
+    let mine = "일정은 내가 정리했어.";
+    let asking = "@Bea 숙소는 어때?";
+    for (pieces, reply) in [
+        (vec![call(&[bea]), mine.to_owned()], mine),
+        (vec![asking.to_owned()], asking),
+    ] {
+        let pieces: Vec<&str> = pieces.iter().map(String::as_str).collect();
+        env.fakes.deltas_for(TOKEN_A, &pieces);
+        env.due(room, lead, body, "once", false).await;
+        let start = env.latest().await;
+        assert_eq!(env.pass().await, 1);
+        let turns = in_session(env.after(start).await, room);
+        let scheduled = of_kind(&turns, "scheduled");
+        assert_eq!(scheduled.len(), 1, "{turns:?}");
+        let cause = scheduled[0].cursor.to_string();
+        assert_eq!(
+            log(&turns),
+            [
+                entry("ai_started", lead, &cause),
+                entry("assistant", lead, reply),
+                entry("ai_started", bea, &cause),
+                entry("assistant", bea, "@Cy 너는 어때?"),
+            ]
+        );
+
+        let prompt = env.prompt("alpha");
+        assert!(prompt.contains("Croffle started it on its own"), "{prompt}");
+        assert_eq!(
+            participants(&prompt)[1],
+            json!({"id": bea, "name": "Bea", "soul": soul})
+        );
+        let prompt = env.prompt("bravo");
+        let (lines, asked) = group_block(&prompt);
+        assert_eq!(asked, format!("{PROMPT_PREFIX}{body}"));
+        assert_eq!(transcript(&lines).last(), Some(&said("croffle", reply)));
+        assert!(prompt.contains(&asked_by(lead)), "{prompt}");
+        assert!(prompt.contains("This turn: Croffle's note"), "{prompt}");
+        assert!(refusal(&env.answers("bravo")[0]).contains("alone answers"));
+
+        let started: Vec<i64> = of_kind(&turns, "ai_started")
+            .iter()
+            .map(|event| event.cursor)
+            .collect();
+        let places: Vec<(i64, i64, i16)> = sqlx::query_as(
+            "SELECT turn, root, depth FROM croffle.turn_chains WHERE turn = ANY ($1) \
+             ORDER BY turn",
+        )
+        .bind(&started)
+        .fetch_all(&env.pool)
+        .await
+        .expect("read the chain");
+        assert_eq!(
+            places,
+            [(started[0], started[0], 1), (started[1], started[0], 1)]
+        );
+        assert_eq!(env.pass().await, 0, "nothing goes on");
+    }
+
+    // What a person starts has no place, whoever is brought in.
+    env.say(room, "어때?").await;
+    let places: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.turn_chains")
+        .fetch_one(&env.pool)
+        .await
+        .expect("count places");
+    assert_eq!(places, 4);
+    env.finish().await;
+}
+
+/// A run in a chat of its own lasts until the members it brought in have
+/// answered: the next one waits for them too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_run_waits_for_the_members_of_the_last_one() {
+    let env = Env::start().await;
+    let lead = env.bot;
+    let (bea, _) = env.bot_with("Bea", TOKEN_B).await;
+    let room = env.group(lead, &[lead, bea], "Pair").await;
+    env.fakes.plan("claude", TOKEN_A, "deltas");
+    env.fakes.deltas_for(TOKEN_A, &["@Bea 숙소는 어때?"]);
+    env.fakes.plan("claude", TOKEN_B, "gate");
+    let id = env.due(room, lead, "계획해.", "daily", true).await;
+    let start = env.latest().await;
+    let chat = env.chat.clone();
+    let first = tokio::spawn(async move { schedule::pass(&chat, &Channels::default()).await });
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while starts(&env.after(start).await).len() < 2 {
+        assert!(tokio::time::Instant::now() < deadline, "Bea answers");
+        tokio::time::sleep(POLL).await;
+    }
+    sqlx::query("UPDATE croffle.schedules SET due_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(id)
+        .execute(&env.pool)
+        .await
+        .expect("make it due");
+    assert_eq!(env.pass().await, 0, "Bea still answers");
+    env.fakes.open_gate();
+    assert_eq!(first.await.expect("join"), Ok(1));
+    assert_eq!(env.pass().await, 1);
+    let answering: Vec<i64> = starts(&env.after(start).await)
+        .into_iter()
+        .map(|(bot, _)| bot)
+        .collect();
+    assert_eq!(answering, [lead, bea, lead, bea]);
     env.finish().await;
 }

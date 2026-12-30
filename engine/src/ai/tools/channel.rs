@@ -16,7 +16,8 @@
 //! those the user blocked, and no connection takes a direct message as a
 //! room. An automatic reply on a channel may name any room under the same
 //! grants; only a request without one is bound to the place of the message it
-//! answers ([`platform_action`]).
+//! answers ([`platform_action`]), and so are the pictures it shows
+//! ([`show`], [`post_drawn`]).
 //! A bot without a grant sees only the Discord and Slack connections it answers.
 //!
 //! A write [`risk::operation_requires_approval`] calls risky follows the
@@ -43,6 +44,7 @@ use crate::auth::Auth;
 use crate::channels::commands::{self, Operation};
 use crate::channels::registry::{self, Connection, Grant};
 use crate::channels::{Channels, conversation, directory, history};
+use crate::images::Picture;
 use crate::{Fault, guard, risk};
 
 mod extended;
@@ -127,7 +129,7 @@ configured Channels approval mode; Auto can run without a prompt. The answering 
 new typed and raw operations within provider scope; explicit connection rules override this. Other bots \
 keep least-privilege fallback. Raw API is available only when all_rooms is on and blocked_rooms is empty. \
 It uses full bot-token scope, including non-channel reads, and can perform admin/moderator tasks equivalent \
-to typed ops. Allowed humans can request those actions; disable api.* and narrower API grants to restrict. \
+to typed ops. Whoever the connection answers can request those actions; disable api.* and narrower API grants to restrict. \
 Identity requests such as \
 “이제 네 이름은 벨이야” or “기억을 바꾸라고” mean change the bot's persistent identity, not the \
 provider account name: use `/doc` to update SOUL, follow the user's configured SOUL approval mode, \
@@ -259,8 +261,8 @@ macro_rules! chat {
               `api` follows the bot's configured Channels approval mode (Auto may run without a prompt). \
               Answering bots default to all typed/raw operations within provider scope unless explicit \
               rules restrict them; other bots keep least-privilege fallback. Raw API requires `all_rooms` \
-              and no blocked rooms; it exposes full token scope, including non-channel reads. Allowed \
-              humans can request admin/moderator actions; raw API can do the same. Disable `api.*` and \
+              and no blocked rooms; it exposes full token scope, including non-channel reads. Whoever \
+              the connection answers can request admin/moderator actions; raw API can do the same. Disable `api.*` and \
               narrower API grants to restrict those actions. Requests like “이제 네 이름은 벨이야” \
               or “기억을 바꾸라고” ask to persist bot identity, not rename the provider account. Use \
               `/doc` to update SOUL, follow the configured SOUL approval mode, and expect it next turn. \
@@ -528,6 +530,8 @@ pub(super) async fn execute(
 /// by the accepted platform event. Other values from the model are ignored in
 /// favor of this verified destination.
 pub(crate) struct PlatformDestination {
+    /// `discord` or `slack`.
+    pub(crate) provider: String,
     pub(crate) connection_id: String,
     pub(crate) channel: String,
     pub(crate) thread: Option<String>,
@@ -546,6 +550,31 @@ pub(crate) async fn platform_action(
     destination: &PlatformDestination,
 ) -> Result<Option<crate::nodes::ToolOutput>, Fault> {
     extended::platform_action(context, focus, action, destination).await
+}
+
+/// Posts the pictures of an `/images` request of an automatic reply at
+/// `destination`, as one upload under `caption`.
+pub(super) async fn show(
+    context: &super::Context<'_>,
+    focus: &super::Focus,
+    pictures: Vec<super::images::Source>,
+    caption: String,
+    destination: &PlatformDestination,
+) -> Result<(), Fault> {
+    let pictures = sources::Source::shown(pictures);
+    extended::show(context, focus, pictures, caption, destination).await
+}
+
+/// Posts `pictures` the model itself produced at `destination`, as one
+/// upload.
+pub(crate) async fn post_drawn(
+    context: &super::Context<'_>,
+    focus: &super::Focus,
+    pictures: Vec<Picture>,
+    destination: &PlatformDestination,
+) -> Result<(), Fault> {
+    let pictures = sources::Source::drawn(pictures);
+    extended::show(context, focus, pictures, String::new(), destination).await
 }
 
 fn any(grant: &Grant) -> bool {

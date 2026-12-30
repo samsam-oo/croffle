@@ -1240,6 +1240,7 @@ async fn webhook_deliveries_share_a_chat_but_never_a_prompt() {
         assert_eq!(done, Ok(()));
     }
 
+    assert_eq!(live.modes(), ["scoped"; 2]);
     let prompts = fs::read_to_string(live.dir.path().join("prompts")).expect("prompts");
     let prompts: Vec<&str> = prompts.lines().collect();
     assert_eq!(prompts.len(), 2);

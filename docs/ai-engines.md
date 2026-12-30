@@ -205,13 +205,13 @@ the sign-in prompt is unverified until the
   request to summarize them, which the log does not show. No CLI gets the
   original. Not tried with a real CLI.
 - **Image generation.** Codex can create and edit images itself. This is on
-  only in turns that answer a message sent in the app, by bots brought into a
-  group's answer included, and in automatic turns of such chats (proposed
-  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md)),
+  in every turn of a chat or channel, whatever started it (proposed
+  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md) and
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)),
   and Codex is told
-  to use it only when you explicitly ask for it. It stays off for
-  connected apps and channels, automatic turns in their chats included,
-  reviews, and the helper model. It can edit only images already in the conversation, counts against
+  to use it only when you, or the prompt or brief of the turn, explicitly ask for
+  it. In Discord and Slack its pictures are posted with the answer. It stays off
+  for reviews and the helper model. It can edit only images already in the conversation, counts against
   the account's own image limits, and Codex keeps a copy under
   `generated_images/` in that account's profile directory. Claude Code has no
   image generation. From either CLI one account's attempt takes at most 24
@@ -332,8 +332,8 @@ development container without credentials and are fixed in M7
   served over the stream-json control channel as `mcp__croffle__croffle`.
   The only built-ins enabled and allowed are `WebSearch` and `WebFetch`
   [where allowed](#provider-web-search); otherwise `--tools=` leaves
-  all built-ins off. Automatic turns in the user's own chats get the same as
-  the user's own turns: another list of tools would miss the provider's prompt
+  all built-ins off. Every turn gets the same, whatever started it: another list
+  of tools would miss the provider's prompt
   cache for the whole chat
   ([ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md),
   proposed). The next turn adds `--resume <session id>`.
@@ -382,16 +382,12 @@ pages. Neither uses the bot's browser profile or opens Screen. For a
 login, navigation or interaction, ask for `/browser` in plain language.
 There is no automatic switch between them.
 
-- Only a paired user's message in a direct chat or private group of
-  their own bots qualifies, a scheduled or other automatic turn in such a chat
+- Every turn of a chat qualifies, whatever started it: your message, a schedule,
+  another bot, a person, bot or webhook in a channel, a connected app, a friend
   (proposed
-  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md)),
-  or a person's message in Discord or Slack on a
-  connection with app tools on (proposed
-  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). Shared
-  rooms, a friend's bot, webhooks and other platform bots,
-  connected apps, automatic turns in the chats of channels and connected
-  apps, isolated runs, reviews, lookups, compaction and helper runs do not. The app shows no steps
+  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md) and
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)). Isolated runs,
+  reviews, compaction and helper runs do not. The app shows no steps
   of an answer in Discord or Slack.
 - Each acting bot needs **Computer use** on Auto (the default) at launch.
   Changing it does not reconfigure a running reply, even if you steer it.
@@ -717,7 +713,7 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   before migration `0025` posts its text without the AI until the
   agent upgrades it with `/schedule upgrade`
   ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)).
-- **Work between bots.** On the user's request the agent can send
+- **Work between bots.** The agent can send
   another bot a one-way message or delegate briefs to 1 to 4 other bots
   with `/bots` ([documents.md](documents.md#agent-tool-bots)). Each
   target runs a turn in its primary chat on its own model order and
@@ -730,8 +726,11 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   automatic turns of all kinds (scheduled prompts,
   check-backs, bot work, wake notices, and ended
   [background commands](documents.md#agent-tool-job)) run at once per
-  workspace.
-- **Notices between chats.** From a private direct or group chat the agent can
+  workspace. What such turns start themselves ends after 4 steps and 24 items
+  ([limits](security.md#chains-of-automatic-turns), proposed
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)). Each run of a
+  repeating schedule counts anew, so its cost is up to the schedule.
+- **Notices between chats.** From any chat the agent can
   tell another private direct chat a
   fact with `/notify` ([documents.md](documents.md#agent-tool-notify),
   proposed [ADR 0278](adr/0278-notices-between-chats.md)), also without being
@@ -749,7 +748,7 @@ change MEMORY or replace [automatic learning](documents.md#automatic-learning).
 In an existing, unarchived private chat with one bot, enter either command
 by itself, without attachments. The app handles these as controls, not
 messages to the bot. They do not apply to groups, shared rooms, connected
-apps, channel replies or scheduled work.
+apps or channel replies.
 
 - **`/context`** or **Context** (the ring beside Send, on phones beside the
   model) shows the last
@@ -783,7 +782,8 @@ persist after a reload.
   Turning it off does not prevent the CLI itself from compacting, disable
   manual compaction or prevent recovery of a lost or full session.
 - **Recall notes and other chats** lets croffle quote matching learned notes
-  and excerpts from this bot's other private chats before each message
+  and excerpts from this bot's other private chats before each message or
+  automatic turn
   ([what is recalled](documents.md#recall-notes-and-other-chats), proposed
   [ADR 0263](adr/0263-recall-notes-and-other-chats.md)). Excerpts go to the
   AI provider that answers. Turned off, imported chats aren't quoted either,
@@ -880,9 +880,11 @@ exchange.
   and its completed answer. A large message can leave room for fewer
   exchanges or only parts of them. Old images are referenced, not
   uploaded again. The engine can include [open task references](documents.md#agent-tool-task).
-  After a successful switch, normal replies resume the new session
-  without adding the same continuation again. A scheduled turn while a
-  switch is pending runs separately; it does not take your place.
+  After a successful switch, replies resume the new session
+  without adding the same continuation again. Schedules, check-backs, bot work
+  and other automatic turns go on in the same session, before and after a switch,
+  and count as exchanges in the summary, marked as not your words
+  (proposed [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)).
 - **Recovery.** If the CLI no longer knows a session or explicitly reports
   a context overflow before output or a tool call, the engine can try a
   fresh session once on the same account. It uses available summary,
@@ -1483,7 +1485,7 @@ when you press Enter or leave it
    the bot asks before an action it is allowed to do
    ([ADR 0053](adr/0053-approval-settings-per-bot.md), proposed;
    reference in [security.md](security.md#approval-mode)). "Approval
-   mode" sets all nine categories to Auto or Manual. Any mix, including
+   mode" sets all ten categories to Auto or Manual. Any mix, including
    the defaults, shows "Custom" ([ADR 0241](adr/0241-approval-mode-for-all-nine-categories.md),
    proposed). Directly below it is one Auto or
    Manual choice each for "Commands and files" (risky `/run`, `/read`,
@@ -1492,7 +1494,9 @@ when you press Enter or leave it
    MCP servers, choosing their bots, reading integration settings and
    renaming app accounts; see [which requests skip the card](documents.md#mcp-setup-without-a-card),
    [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
-   proposed), "Computer use" (every `/computer` and `/browser`, including
+   proposed), "Croffle settings" (every other change with `/manage`;
+   [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed),
+   "Computer use" (every `/computer` and `/browser`, including
    [protected profiles](security.md#protected-browser-profiles) where Auto
    lets the bot use existing sign-ins without asking),
    "Channel messages"
@@ -1503,13 +1507,14 @@ when you press Enter or leave it
    whole policy at once with `POST /api/ai/approvals`; a failed save is
    shown on the page with a retry, and other devices update on the
    `settings_changed` event. Approvals are independent of the model
-   order. Without saved approval settings, all nine categories use Auto.
+   order. Without saved approval settings, all ten categories use Auto.
    A change applies to
    the bot's next action that could need approval, even later in a reply
    already running, and never decides a request already waiting.
    [Provider web search](#provider-web-search) is set at launch instead.
-   "Manage Croffle", on the same tab, lets the bot ask to look up or change
-   croffle's own settings; it is on by default and approves nothing
+   "Manage Croffle", on the same tab, lets the bot look up and change
+   croffle's own settings; it is on by default, and "Croffle settings" decides
+   whether changes ask first
    ([documents.md](documents.md#agent-tool-manage)).
    What the bot is allowed to do on a Discord or Slack connection is
    separate from Auto and Manual. The "Channels" tab sets it for one

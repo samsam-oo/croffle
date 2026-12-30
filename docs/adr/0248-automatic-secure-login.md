@@ -1,6 +1,8 @@
 # 0248 — Automatic secure login
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): automatic login in every turn.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack answers.
 - Date: 2026-12-28
 - Deciders: project owner (details pending review)

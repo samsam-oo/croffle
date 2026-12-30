@@ -127,8 +127,9 @@ describe("Inbox", () => {
       chat: null,
     };
     const shown = { ...approval, action: "/run date" };
-    fetch.mockResolvedValueOnce(response([hidden]));
-    expect((await load(key, null))?.items).toEqual([hidden]);
+    const question = { ...hidden, id: "question:3", kind: "question" };
+    fetch.mockResolvedValueOnce(response([hidden, question]));
+    expect((await load(key, null))?.items).toEqual([hidden, question]);
     fetch.mockResolvedValueOnce(response([shown]));
     expect((await load(key, null))?.items).toEqual([shown]);
   });

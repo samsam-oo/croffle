@@ -728,9 +728,9 @@ async fn a_new_connection_serves_live_metadata_without_saved_items() {
 }
 
 #[tokio::test]
-async fn catalog_requires_a_valid_selection_and_a_private_turn() {
+async fn catalog_requires_a_valid_selection_and_a_live_turn() {
     isolated(
-        "catalog::catalog_requires_a_valid_selection_and_a_private_turn",
+        "catalog::catalog_requires_a_valid_selection_and_a_live_turn",
         async |setup| {
             let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
             let id = &provider["id"];
@@ -770,34 +770,33 @@ async fn catalog_requires_a_valid_selection_and_a_private_turn() {
                 )
             );
             assert_eq!(result, Err(Fault::Conflict));
+            // An automatic turn finds what the user's own does, live names
+            // included, and looks on Manual too.
             let root = r#"/secrets {"op":"catalog"}"#;
-            let delegated = caused(setup, setup.session, &[setup.bot], "assignment").await[0];
-            assert_eq!(
-                finished(setup.spawn(delegated, root)).await,
-                Err(Fault::Forbidden)
-            );
-            let scheduled = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-            // Live names are interactive choices, not scheduled grants.
             let search = format!("/secrets {}", json!({"op":"search","origin":SITE}));
-            let found = finished(setup.spawn(scheduled, &search))
-                .await
-                .expect("scheduled search");
-            assert_eq!(
-                serde_json::from_str::<Value>(&found).expect("saved grants"),
-                json!({"items":[]})
-            );
-            let allowed = finished(setup.spawn(scheduled, root))
-                .await
-                .expect("automatic lookup");
-            assert_eq!(
-                serde_json::from_str::<Value>(&allowed).expect("page"),
-                json!({"entries":[{"id":id,"name":"1Password"}],"next":null})
-            );
-            setup.store_approvals(setup.bot, &["computer"]).await;
-            assert_eq!(
-                finished(setup.spawn(scheduled, root)).await,
-                Err(Fault::Forbidden)
-            );
+            let action = json!({"action":"logins","origin":SITE});
+            let accounts = logins::listing(1);
+            for (cause, manual) in [
+                ("assignment", None),
+                ("scheduled", None),
+                ("scheduled", Some("computer")),
+            ] {
+                setup.store_approvals(setup.bot, manual.as_slice()).await;
+                let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
+                let page = finished(setup.spawn(turn, root)).await.expect("a lookup");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&page).expect("page"),
+                    json!({"entries":[{"id":id,"name":"1Password"}],"next":null})
+                );
+                let (found, ()) = tokio::join!(
+                    finished(setup.spawn(turn, &search)),
+                    reply(&mut link, &action, &accounts, async {})
+                );
+                assert_eq!(
+                    serde_json::from_str::<Value>(&found.expect("a search")).expect("names"),
+                    json!({"items":[],"live_logins":[{"name":"Fixture Login"}]})
+                );
+            }
         },
     )
     .await;

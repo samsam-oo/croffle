@@ -1,6 +1,9 @@
 # 0113 — Images in chat, in both directions
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): Codex's image generation and `/images` also in channels and chats
+  of connected apps.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the owner asked (summarized from Korean) to be able

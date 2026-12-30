@@ -1,5 +1,6 @@
 //! One-use decisions, dispatch accounting and revocation while a send is in flight.
 
+use super::super::manage_tools::caused;
 use super::*;
 
 pub(super) async fn save(
@@ -205,12 +206,25 @@ async fn replacing_the_live_turn_invalidates_manual_submission() {
             setup.update(setup.start, false, HOUR).await;
             denied(setup, &setup.device.key, REQUESTS, &form.manual(ONCE)).await;
             assert!(matches!(finished(form.call).await, Err(Fault::Conflict)));
-            // A bare ai_started, with no preceding input, is not a user.
-            let search = json!({"op":"search", "origin":SITE});
-            assert!(matches!(
-                finished(setup.spawn(setup.start, &format!("/secrets {search}"))).await,
-                Err(Fault::Forbidden)
-            ));
+
+            // Whatever started a turn, only its own device's calls count, and
+            // only while it runs.
+            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
+            let turn = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
+            let found = finished(setup.spawn(turn, &search)).await;
+            assert_eq!(found, Ok(json!({"items":[]}).to_string()));
+            let context = Context {
+                device: setup.other.id,
+                turn,
+                ..setup.context()
+            };
+            let other = tools::execute(&context, &setup.focus, &search).await;
+            assert_eq!(other.map(|output| output.text), Err(Fault::Conflict));
+            for (cancelled, lease) in [(true, HOUR), (false, -1.0)] {
+                setup.update(turn, cancelled, lease).await;
+                let ended = finished(setup.spawn(turn, &search)).await;
+                assert_eq!(ended, Err(Fault::Conflict));
+            }
             sealed(setup, 0).await;
             service.idle().await;
         },

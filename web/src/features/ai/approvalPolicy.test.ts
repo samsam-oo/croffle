@@ -50,6 +50,7 @@ const AUTO: ApprovalPolicy = {
   skills: "auto",
   schedules: "auto",
   bots: "auto",
+  manage: "auto",
 };
 const MANUAL: ApprovalPolicy = {
   commands: "manual",
@@ -61,6 +62,7 @@ const MANUAL: ApprovalPolicy = {
   skills: "manual",
   schedules: "manual",
   bots: "manual",
+  manage: "manual",
 };
 
 afterEach(() => {
@@ -110,6 +112,8 @@ describe("approval policies", () => {
     schedules: "auto",
     bots: "auto",
   };
+  /** What one answered before other settings had approvals of their own. */
+  const nineKinds = { ...sevenKinds, mcp: "auto", mcp_setup: "auto" };
   it.each([
     ["a list instead of an object", []],
     ["no bots", {}],
@@ -119,6 +123,10 @@ describe("approval policies", () => {
     [
       "a policy without the MCP kinds",
       { bots: [{ bot_id: 1, approvals: sevenKinds }] },
+    ],
+    [
+      "a policy without the settings kind",
+      { bots: [{ bot_id: 1, approvals: nineKinds }] },
     ],
     [
       "a policy with an unknown kind",
@@ -174,7 +182,7 @@ describe("approval policies", () => {
     });
   });
 
-  it("sets all nine kinds and reports a shared mode only when all agree", () => {
+  it("sets all ten kinds and reports a shared mode only when all agree", () => {
     expect(withMode("auto")).toEqual(AUTO);
     expect(withMode("manual")).toEqual(MANUAL);
     expect(sharedMode(AUTO)).toBe("auto");
@@ -185,7 +193,7 @@ describe("approval policies", () => {
     }
   });
 
-  it("writes one bot's whole policy, all nine kinds", async () => {
+  it("writes one bot's whole policy, all ten kinds", async () => {
     const sent = serve({ ok: true });
     await savePolicy(KEY, APPROVALS, 3, { ...AUTO, channels: "manual" });
 

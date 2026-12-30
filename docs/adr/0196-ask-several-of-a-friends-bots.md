@@ -1,6 +1,8 @@
 # 0196 — Ask several of a friend's bots
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): bots asked by a friend have their owner's croffle tools.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: allow calling several bots, not just one.

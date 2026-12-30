@@ -22,18 +22,18 @@
 //!
 //! In a group a leading mention that names nobody is `Invalid`. A direct
 //! chat refuses none: there its leading mentions end at the first `@` that
-//! names nobody, `@all` included, and the rest is the message. What an app
-//! connected to a direct chat takes part in has no mentions at all: a message
-//! it sends, and any in its own chat (`sessions.connected_app`).
+//! names nobody, `@all` included, and the rest is the message. A message of
+//! an app connected to a direct chat is read the same way.
 //!
 //! A message that names nobody goes to the lead or the direct chat's bot.
 //!
-//! A member that alone answers a message brings other members in for it
-//! once ([`brought_in`]): those its successful reply mentions when it
+//! A bot that alone answers a message in a group, a guest included, or alone
+//! takes an automatic turn there, brings other members in for it once
+//! ([`brought_in`]): those its successful reply mentions when it
 //! starts the same way, followed by a nonblank question, and those it
 //! called with `/room call` while it ran ([`crate::ai::tools::Calls`]).
 //! Any other reply text, a mention of no single member included, is just
-//! text. A reply never names a guest, and a guest brings in nobody.
+//! text. A reply never names a guest.
 
 use sqlx::PgPool;
 
@@ -62,24 +62,23 @@ pub(crate) fn mentions(text: &str) -> bool {
     text.trim_start().starts_with('@')
 }
 
-/// Whom `text` in `session` is for; `app` when a connected app sent it.
+/// Whom `text` in `session` is for.
 /// `Invalid` for an unknown session, one that only holds a channel
 /// conversation, or in a group a leading mention that names nobody.
 pub(super) async fn responder<'a>(
     pool: &PgPool,
     session: i64,
     text: &'a str,
-    app: bool,
 ) -> Result<Responder<'a>, Fault> {
-    let (lead, members, unnamed, app_chat): (i64, Vec<i64>, bool, bool) = sqlx::query_as(
-        "SELECT bot_id, members, auto_title, connected_app FROM croffle.sessions \
+    let (lead, members, unnamed): (i64, Vec<i64>, bool) = sqlx::query_as(
+        "SELECT bot_id, members, auto_title FROM croffle.sessions \
          WHERE id = $1 AND NOT channel_only",
     )
     .bind(session)
     .fetch_optional(pool)
     .await?
     .ok_or(Fault::Invalid)?;
-    let (mut bots, command) = if mentions(text) && !app && !app_chat {
+    let (mut bots, command) = if mentions(text) {
         let names: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM croffle.bots")
             .fetch_all(pool)
             .await?;
@@ -102,7 +101,7 @@ pub(super) async fn responder<'a>(
     })
 }
 
-/// The other members of group `session` that member `bot` brings in, each
+/// The other members of group `session` that `bot` brings in, each
 /// once: first those `reply`, its reply, asks by starting with their
 /// mentions and a nonblank question, then those it `called`. Empty in a
 /// direct chat.
@@ -152,8 +151,9 @@ async fn group(pool: &PgPool, session: i64) -> Result<Option<(i64, Vec<(i64, Str
     })
 }
 
-/// The ID and name of each of `members`, in their order.
-async fn named(pool: &PgPool, members: &[i64]) -> Result<Vec<(i64, String)>, Fault> {
+/// The ID and name of each of `members`, in their order; none for a deleted
+/// bot.
+pub(super) async fn named(pool: &PgPool, members: &[i64]) -> Result<Vec<(i64, String)>, Fault> {
     Ok(sqlx::query_as(
         "SELECT b.id, b.name FROM unnest($1::bigint[]) WITH ORDINALITY AS m(id, n) \
          JOIN croffle.bots b ON b.id = m.id ORDER BY m.n",

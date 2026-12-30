@@ -14,8 +14,12 @@
 //! [`Ai::answer`] is the same isolated run without giving way, for the
 //! conversations of managed channels ([`crate::channels`]), and
 //! [`Ai::answer_with_context`] adds to it the one tool of module `lookup`.
+//!
+//! [`Ai::run_people`] is no such run but a turn with every tool, whose
+//! prompt, like theirs, says all there is to know.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::PgPool;
@@ -24,7 +28,7 @@ use tokio::sync::mpsc;
 use super::data::{self, Attempt, Provider};
 use super::ledger::{Kind, Origin, Record};
 use super::lookup::{Lookup, Requests};
-use super::{Ai, MAX_PROMPT, Piece, Turn, claude, codex, login};
+use super::{Ai, AttemptRun, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer, tools};
 use crate::Fault;
 
 /// Longest review, when shorter than the attempt limit.
@@ -33,13 +37,6 @@ const MAX: Duration = Duration::from_secs(600);
 pub(crate) const MAX_REPLY: usize = 32 * 1024;
 /// How often a running review looks for a foreground turn.
 const POLL: Duration = Duration::from_secs(1);
-
-/// Exceptions to the usual tool-free run with recorded login checks.
-#[derive(Clone, Copy)]
-pub(super) enum Mode<'a> {
-    Private,
-    Lookup(&'a Requests),
-}
 
 /// Why a one-shot run ([`Ai::one_shot`]) gave no reply.
 pub(super) enum Stop {
@@ -89,16 +86,44 @@ impl Ai {
             .await
     }
 
-    /// A friend's direct question still uses the bot's model choices and
-    /// live login checks, but must not advance `last_check` in the owner's app.
-    pub(crate) async fn answer_privately(
+    /// Runs the `turn` that answers a friend or a shared room, with the
+    /// bot's model choices and every tool, in a provider session that is
+    /// never resumed or stored. A `private` question must not advance
+    /// `last_check` in the owner's app.
+    pub(crate) async fn run_people(
         &self,
-        pool: &PgPool,
-        bot: i64,
+        turn: &tools::Context<'_>,
         prompt: &str,
-    ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, (Kind::People, None), prompt, Some(Mode::Private))
-            .await
+        private: bool,
+        tx: mpsc::Sender<Piece>,
+    ) -> Result<(), Fault> {
+        if prompt.len() > MAX_PROMPT {
+            return Err(Fault::Invalid);
+        }
+        let run = AttemptRun {
+            bot: turn.bot,
+            session: turn.session,
+            prompt: prompt.into(),
+            query: "".into(),
+            attempts: data::choices(turn.pool, turn.bot).await?,
+            overridden: None,
+            source: if private {
+                Source::Private
+            } else {
+                Source::Channel
+            },
+            kind: Kind::People,
+            stream: steer::Stream {
+                tx,
+                inbox: None,
+                images: Arc::default(),
+                files: Arc::default(),
+                approvals: turn.approval_mode,
+                kind: Kind::People,
+                turn: Some(turn.turn),
+            },
+        };
+        self.run_attempts(turn.pool, run).await.map(drop)
     }
 
     /// [`Ai::answer`] with one tool, which asks `requests` for the
@@ -115,7 +140,7 @@ impl Ai {
         prompt: &str,
         requests: Requests,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, about, prompt, Some(Mode::Lookup(&requests)))
+        self.by_steps(pool, bot, about, prompt, Some(&requests))
             .await
     }
 
@@ -128,7 +153,7 @@ impl Ai {
         bot: i64,
         (kind, session): (Kind, Option<i64>),
         prompt: &str,
-        mode: Option<Mode<'_>>,
+        requests: Option<&Requests>,
     ) -> Result<String, Fault> {
         let origin = Origin {
             kind,
@@ -148,7 +173,7 @@ impl Ai {
                 last = Fault::Unauthorized;
                 continue;
             }
-            let run = self.one_shot(pool, attempt, prompt, limit, mode, origin);
+            let run = self.one_shot(pool, attempt, prompt, limit, requests, origin);
             match run.await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
@@ -163,9 +188,8 @@ impl Ai {
     }
 
     /// Runs `prompt` once on the account and model of `attempt`, for at
-    /// most `limit`, isolated: no tool except in [`Mode::Lookup`],
-    /// no channel helper, no context, and no stored provider
-    /// session. Returns the reply text, at most [`MAX_REPLY`] bytes
+    /// most `limit`, isolated: no tool except the lookup of `requests`, no
+    /// channel helper, no context, and no stored provider session. Returns the reply text, at most [`MAX_REPLY`] bytes
     /// ([`Fault::Invalid`] beyond), not yet checked by the guard.
     pub(super) async fn one_shot(
         &self,
@@ -173,7 +197,7 @@ impl Ai {
         attempt: &Attempt,
         prompt: &str,
         limit: Duration,
-        mode: Option<Mode<'_>>,
+        requests: Option<&Requests>,
         origin: Origin,
     ) -> Result<String, Stop> {
         let _hold = self.hold(attempt.account_id).await;
@@ -186,14 +210,7 @@ impl Ai {
         if self.signing_in(profile.id) {
             return Err(Stop::Next(Fault::Unauthorized));
         }
-        let signed_in = || async {
-            if matches!(mode, Some(Mode::Private)) {
-                login::status(self, &profile).await.map(|(ok, _)| ok)
-            } else {
-                login::signed_in(self, pool, &profile).await
-            }
-        };
-        match signed_in().await {
+        match login::signed_in(self, pool, &profile).await {
             Ok(true) => {}
             Ok(false) => return Err(Stop::SignedOut),
             Err(fault) => return Err(Stop::Next(fault)),
@@ -208,7 +225,7 @@ impl Ai {
         turn.effort = attempt.effort.as_deref();
         turn.fast = fast;
         turn.isolated = true;
-        if let Some(Mode::Lookup(requests)) = mode {
+        if let Some(requests) = requests {
             turn.lookup = Some(Lookup::new(requests));
         }
         let record = Record::start(
@@ -258,7 +275,7 @@ impl Ai {
             return Err(Stop::Final(fault));
         }
         if fault == Fault::Unauthorized
-            && let Ok(false) = signed_in().await
+            && let Ok(false) = login::signed_in(self, pool, &profile).await
         {
             return Err(Stop::SignedOut);
         }

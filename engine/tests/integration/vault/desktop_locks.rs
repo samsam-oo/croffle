@@ -142,7 +142,8 @@ impl Paused {
         let link = StoppedLink::start(control).await;
         self.activity.rollback().await.expect("release activity");
         // Its last statement before it is sent.
-        backends(control, "SELECT u.kind FROM croffle.sessions", true).await;
+        let turn = "FROM croffle.sessions s JOIN croffle.events t ON t.session_id = s.id";
+        backends(control, turn, true).await;
         (self.call, link)
     }
 }

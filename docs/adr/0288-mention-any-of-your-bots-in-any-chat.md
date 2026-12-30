@@ -1,6 +1,9 @@
 # 0288 — Mention any of your bots in any private chat
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 5, a guest may do everything but create schedules, and item
+  8, a connected app's message can name bots.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean): even where a bot

@@ -1,5 +1,6 @@
-//! What an approved `/manage` request does: one fixed operation, run by the
-//! handler of its own HTTP route as the device that approved it.
+//! What a `/manage` request does: one fixed operation, run by the handler of
+//! its own HTTP route as the device that approved it, or as the turn's where
+//! nobody has to.
 //!
 //! A request is `{"op":"…","id"?:n,"body"?:{…},"credentials"?:true}`. [`OPS`]
 //! names every operation; nothing in a request can name a route or a header.
@@ -23,11 +24,11 @@
 //! - The start of an MCP sign-in is only its beginning: how that sign-in ends
 //!   reaches the `completion` given to [`Plan::run`].
 //!
-//! Where [`setup`](super::setup) skips the approval, [`Plan::look_up`] and
-//! [`Plan::set_up`] run the request for the turn's device instead, with the
-//! code its route shares but no request of that device: only
-//! `connected_apps` `get` misses something for it, the address its route
-//! takes from the request.
+//! Where [`setup`](super::setup) skips the approval, there is no request of a
+//! device. [`Plan::look_up`] and [`Plan::set_up`] run it for the turn's device
+//! with the code its route shares, and any other goes through [`Plan::run`]
+//! with a state that acts for that device ([`AppState::acting`]). Only what an
+//! address depends on is missing then: `connected_apps` `get` has none.
 //!
 //! Secrets pass one way, each to one place. A body never holds one:
 //! [`Plan::parse`] refuses a secret-named key at any depth, and text that
@@ -54,7 +55,9 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::oneshot;
 use tokio::time;
 
+use super::PREFIX;
 use super::setup::{Registry, Unasked};
+use crate::ai::tools::browser::public_host;
 use crate::ai::tools::{Context, MAX_DOC_ANSWER, cut, parse, schedule, size};
 use crate::ai::{catalog, data, login};
 use crate::channels::{self, registry};
@@ -87,6 +90,34 @@ const SECRET_KEYS: [&str; 14] = [
 ];
 /// What a handler answers for the user's eyes only.
 const PRIVATE: [&str; 3] = ["url", "code", "token"];
+/// Most bytes of what the event log keeps of a change.
+const MAX_LABEL: usize = 4096;
+/// The fields whose text the event log keeps: names the app shows and choices
+/// from a list. Any other text is left out, such as an address, a program,
+/// a message, directions, or who a person is.
+const LOGGED: [&str; 21] = [
+    "op",
+    "action",
+    "kind",
+    "target_kind",
+    "id",
+    "name",
+    "label",
+    "title",
+    "provider",
+    "model",
+    "effort",
+    "app",
+    "scopes",
+    "dream_zone",
+    "reply",
+    "threads",
+    "match_mode",
+    "memory_scope",
+    "processing",
+    "completed",
+    "failed",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
@@ -105,6 +136,7 @@ enum Op {
     Integrations,
     Channels,
     CreateBot,
+    DeleteBot,
     PairNode,
     NodeScopes,
     NodeName,
@@ -147,6 +179,7 @@ const OPS: &[(&str, Op)] = &[
     ("integrations", Op::Integrations),
     ("channels", Op::Channels),
     ("create_bot", Op::CreateBot),
+    ("delete_bot", Op::DeleteBot),
     ("pair_node", Op::PairNode),
     ("node_scopes", Op::NodeScopes),
     ("node_name", Op::NodeName),
@@ -350,7 +383,8 @@ fn merge(stored: &mut Value, change: Value) {
     }
 }
 
-/// A checked request. Not `Debug`: what it holds is for the approval alone.
+/// A checked request. Not `Debug`: what it holds is private, but for its
+/// [`label`](Plan::label).
 pub(super) struct Plan {
     name: &'static str,
     op: Op,
@@ -469,16 +503,86 @@ impl Plan {
         self.name
     }
 
-    /// What lets this request run without a card, by
-    /// [`set_up`](Self::set_up) for a registry's and by
-    /// [`look_up`](Self::look_up) for any other. The rest always waits for a
-    /// device, also a look at how a sign-in goes: `login` `poll` answers a
-    /// link for the user alone, `login` `check` records what it finds, and
-    /// `change_integrations` `poll` moves its attempt on.
+    /// What the event log and the approval of an unasked change tell of it:
+    /// `/manage <op>`, and for one that changes something its `id` and body as
+    /// JSON, like `/manage node_name {"id":4,"name":"Studio"}`. Text of a field
+    /// not in [`LOGGED`] is only `…`, but an address is its host where that
+    /// is clearly public.
+    pub(super) fn label(&self) -> String {
+        let name = format!("{PREFIX}{}", self.name);
+        if self.only_reads() {
+            return name;
+        }
+        let mut detail = Map::new();
+        if let Some(id) = self.id {
+            detail.insert("id".to_owned(), id.into());
+        }
+        for (field, value) in &self.body {
+            detail.insert(field.clone(), logged(field, value));
+        }
+        // Too much of it, still what it did and to what.
+        let brief = detail
+            .iter()
+            .filter(|(field, value)| {
+                matches!(field.as_str(), "op" | "action")
+                    || (field.ends_with("id") && !value.is_object() && !value.is_array())
+            })
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        [detail, brief]
+            .into_iter()
+            .filter(|detail: &Map<_, _>| !detail.is_empty())
+            .map(|detail| format!("{name} {}", Value::Object(detail)))
+            .find(|label| label.len() <= MAX_LABEL && guard::check(label).is_ok())
+            .unwrap_or(name)
+    }
+
+    /// Whether the user has to take part, so that a device decides it in every
+    /// mode: it enters a secret, gets a link, code, or token for its own eyes,
+    /// or its page carries the request out.
+    pub(super) fn personal(&self) -> bool {
+        !self.fields.is_empty() || self.private() || self.op == Op::Local
+    }
+
+    /// Whether the answer may hold something of [`PRIVATE`].
+    fn private(&self) -> bool {
+        matches!(
+            (self.op, self.verb()),
+            (Op::PairNode, _)
+                | (Op::Login, "start" | "poll" | "submit")
+                | (Op::ChangeMcpOauth | Op::ChangeIntegrations, "start")
+        )
+    }
+
+    /// The device whose sign-in this goes on with, which alone may; `None`
+    /// when it is about no sign-in under way.
+    pub(super) fn signer(&self, state: &AppState) -> Option<i64> {
+        let field = |name| self.body.get(name);
+        match (self.op, self.verb()) {
+            (Op::Login, "cancel") => state.logins.starter(field("account_id")?.as_i64()?),
+            (Op::ChangeMcpOauth, "cancel") => state.oauth.starter(field("id")?.as_str()?),
+            (Op::ChangeIntegrations, "poll" | "finish" | "cancel") => {
+                state.integrations.starter(field("attempt")?.as_str()?)
+            }
+            _ => None,
+        }
+    }
+
+    /// The bot it deletes.
+    pub(super) fn deletes(&self) -> Option<i64> {
+        if self.op != Op::DeleteBot {
+            return None;
+        }
+        self.body.get("bot_id")?.as_i64()
+    }
+
+    /// What lets this request run without a card whatever `manage` of the
+    /// bot's approvals says, by [`set_up`](Self::set_up) for a registry's and
+    /// by [`look_up`](Self::look_up) for any other.
     ///
-    /// Every operation is named, and only a verb named here skips the card,
-    /// so that a new one of either asks until it is classified by what its
-    /// handler does.
+    /// Every operation is named, and only a verb named here is one of these,
+    /// so that a new one of either is a change until it is classified by what
+    /// its handler does.
     pub(super) fn unasked(&self) -> Option<Unasked> {
         Some(match (self.op, self.verb()) {
             (
@@ -507,6 +611,7 @@ impl Plan {
             }
             (
                 Op::CreateBot
+                | Op::DeleteBot
                 | Op::PairNode
                 | Op::NodeScopes
                 | Op::NodeName
@@ -661,7 +766,8 @@ impl Plan {
         json!({"request": request, "fields": self.fields})
     }
 
-    /// Runs the request for the device whose key is in `headers`, with the
+    /// Runs the request for the device whose key is in `headers`, or for the
+    /// one `state` acts for, with the
     /// `values` it entered, exactly the fields [`review`](Self::review)
     /// names. Answers what the model may know, and the response to the
     /// device: `{"ok":true,"private"?:{…},"local"?:{…}}` with the cookies of
@@ -672,7 +778,7 @@ impl Plan {
         &self,
         state: AppState,
         headers: HeaderMap,
-        client: ClientAddr,
+        client: Option<ClientAddr>,
         values: Value,
         completion: Option<oneshot::Sender<bool>>,
     ) -> Result<(Value, Response), Fault> {
@@ -793,6 +899,7 @@ impl Plan {
             Op::McpOauth => mcp::oauth::get(state, request).await,
             Op::Integrations => integrations::api::get(state, request).await,
             Op::CreateBot => api::create_bot(state, request).await,
+            Op::DeleteBot => api::delete_bot(state, request).await,
             Op::PairNode => api::pair_node(state, request).await,
             Op::NodeScopes => nodes::set_scopes(state, node, request).await,
             Op::NodeName => nodes::set_name(state, node, request).await,
@@ -850,8 +957,7 @@ impl Plan {
         let id = |entry: Option<&Value>| entry.and_then(|entry| entry.get("id")).cloned();
         let mut receipt = json!({"ok": true});
         match (self.op, self.verb()) {
-            (Op::PairNode | Op::Login, _)
-            | (Op::ChangeMcpOauth | Op::ChangeIntegrations, "start") => {
+            _ if self.private() || self.op == Op::Login => {
                 private.extend(PRIVATE.into_iter().filter_map(|name| {
                     let value = answer.remove(name)?;
                     (!value.is_null()).then(|| (name.to_owned(), value))
@@ -978,11 +1084,28 @@ fn channel_fields(body: &Map<String, Value>) -> Result<&'static [&'static str], 
     }
 }
 
+/// `value` of the field `name` as the event log may hold it.
+fn logged(name: &str, value: &Value) -> Value {
+    match value {
+        Value::String(text) if LOGGED.contains(&name) || matches!(&**text, "auto" | "manual") => {
+            value.clone()
+        }
+        Value::String(text) => public_host(text).unwrap_or_else(|| "…".to_owned()).into(),
+        Value::Array(entries) => entries.iter().map(|entry| logged(name, entry)).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), logged(name, value)))
+            .collect(),
+        plain => plain.clone(),
+    }
+}
+
 /// The request a handler gets: `body` with the headers the device sent its
-/// approval with, which name it and the origin it uses.
+/// approval with, which name it and the origin it uses; none of these where
+/// the state acts for the device.
 fn request(
     mut headers: HeaderMap,
-    client: ClientAddr,
+    client: Option<ClientAddr>,
     body: &Map<String, Value>,
 ) -> Result<Request, Fault> {
     let body = serde_json::to_vec(body).map_err(|_| Fault::Invalid)?;
@@ -995,7 +1118,9 @@ fn request(
     headers.insert(nodes::SCOPES_HEADER, node_wire::ALL.into());
     let mut request = Request::new(Body::from(body));
     *request.headers_mut() = headers;
-    request.extensions_mut().insert(client);
+    if let Some(client) = client {
+        request.extensions_mut().insert(client);
+    }
     Ok(request)
 }
 

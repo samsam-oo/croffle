@@ -1,6 +1,8 @@
 # 0089 — Changing the answering bot of a channel, and opt-in memory in its answers
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): webhook runs have the bot's tools.
 - Date: 2026-12-22
 - Deciders: project owner
 - Owner direction, 2026-12-22 (summarized from Korean):

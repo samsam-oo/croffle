@@ -1,6 +1,9 @@
 # 0098 — A connected app chats with its bot like the user does
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): `/manage` and everything else left out also works in the chat of
+  a connected app.
 - Date: 2026-12-22
 - Deciders: project owner
 - Owner direction, 2026-12-22 (summarized from Korean): an AI app that

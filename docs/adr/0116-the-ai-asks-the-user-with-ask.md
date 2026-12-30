@@ -1,6 +1,9 @@
 # 0116 — The AI asks the user with `/ask`
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 7, cards in every turn, and item 6, a card waits until its
+  turn ends.
 - Amended in part by [0178](0178-question-cards-and-remembered-preferences.md)
   (proposed): how to ask and who chooses which answers to remember.
 - Amended in part by [0271](0271-a-message-closes-a-waiting-question.md)

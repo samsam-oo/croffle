@@ -2,14 +2,21 @@
 //! AI call, and commit the exact public message before attempting delivery.
 //! Neither a database transaction nor a model waits for a human or a peer.
 
+use std::time::Duration;
+
 use sqlx::PgConnection;
 use sqlx::types::Json;
+use tokio::time::{self, MissedTickBehavior};
 
 use super::{
-    AI_TIMEOUT, Local, MAX_TEXT, Message, Notice, Pending, ai, check_text, id, locked, transport,
+    Local, MAX_TEXT, Message, Notice, Pending, ai, check_text, id, locked, transport, turn,
 };
 use crate::Fault;
 use crate::http::AppState;
+
+/// How long a claim lasts unless renewed, and how often it is.
+const CLAIM: Duration = Duration::from_secs(30);
+const RENEW: Duration = Duration::from_secs(2);
 
 fn child<'a>(local: &'a Local, parent: &str) -> Option<&'a Message> {
     local
@@ -66,20 +73,23 @@ fn message(
     })
 }
 
-/// One model run at most per worker pass. An interrupted run eventually gets
-/// the same neutral reply as a failed run, not a fresh charge on every poll.
-pub(super) async fn advance(state: &AppState, local: &Local) -> Result<(), Fault> {
-    let messages = &local.room.messages;
-    if let Some(decision) = reconcile(state, local).await? {
-        return transport::post(state, &local.room.id, decision).await;
+/// Delivers what is due and returns the questions to [`answer`], the oldest
+/// of each bot. Never waits for a model.
+pub(super) async fn advance(state: &AppState, local: Local) -> Result<Vec<Message>, Fault> {
+    if let Some(decision) = reconcile(state, &local).await? {
+        transport::post(state, &local.room.id, decision).await?;
+        return Ok(Vec::new());
     }
-    if let Some(question) = messages
-        .iter()
-        .find(|m| addressed(local, m) && child(local, &m.id).is_none())
-    {
-        answer(state, &local.room.id, question).await?;
+    let mut questions: Vec<Message> = Vec::new();
+    for message in &local.room.messages {
+        if addressed(&local, message)
+            && child(&local, &message.id).is_none()
+            && !questions.iter().any(|q| q.target_bot == message.target_bot)
+        {
+            questions.push(message.clone());
+        }
     }
-    Ok(())
+    Ok(questions)
 }
 
 #[derive(sqlx::FromRow)]
@@ -89,7 +99,60 @@ struct Claim {
     expired: bool,
 }
 
-async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), Fault> {
+/// Whether another question to the same bot is being answered: they share a
+/// chat, and the later one should see the earlier answer.
+async fn busy(db: &mut PgConnection, room: &str, question: &Message) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.people_requests \
+         WHERE room = $1 AND question_id <> $2 AND response IS NULL AND alive_until > now() \
+           AND (question->>'target_bot')::bigint IS NOT DISTINCT FROM $3)",
+    )
+    .bind(room)
+    .bind(&question.id)
+    .bind(question.target_bot)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Renews the claim of `question` and returns why it ended: the room closed,
+/// its audience changed, or the requester left. That ends the turn.
+async fn lapsed(state: &AppState, local: &Local, question: &Message) -> Fault {
+    let mut tick = time::interval(RENEW);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let renewed = async {
+            if local.local_policy.is_some() {
+                transport::refresh(state).await?;
+            }
+            let claims = sqlx::query(
+                "UPDATE croffle.people_requests p \
+                 SET alive_until = clock_timestamp() + make_interval(secs => $4) \
+                 FROM croffle.people_rooms r \
+                 WHERE p.room = $1 AND p.question_id = $2 AND p.revision = $3 \
+                   AND p.response IS NULL \
+                   AND r.id = p.room AND r.status = 'active' AND r.revision = $3",
+            )
+            .bind(&local.room.id)
+            .bind(&question.id)
+            .bind(local.revision)
+            .bind(CLAIM.as_secs_f64())
+            .execute(&state.pool)
+            .await?;
+            Ok(claims.rows_affected() == 1)
+        };
+        match renewed.await {
+            Ok(true) => {}
+            Ok(false) => return Fault::Conflict,
+            Err(fault) => return fault,
+        }
+    }
+}
+
+/// Answers `question` unless somebody does or did. Its turn runs once at
+/// most: an interrupted one gets the same neutral reply as a failed one, not
+/// a fresh charge, and what it did is not done again.
+pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), Fault> {
     let mut tx = state.pool.begin().await?;
     let mut local = locked(&mut tx, room).await?;
     // A stale worker snapshot must not start another turn after delivery.
@@ -97,12 +160,11 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
         return Ok(());
     }
     let claim: Option<Claim> = sqlx::query_as(
-        "SELECT revision, response, started_at + make_interval(secs => $3) < now() AS expired \
+        "SELECT revision, response, alive_until < now() AS expired \
          FROM croffle.people_requests WHERE room = $1 AND question_id = $2",
     )
     .bind(room)
     .bind(&question.id)
-    .bind(AI_TIMEOUT.as_secs_f64() + 10.0)
     .fetch_optional(&mut *tx)
     .await?;
     let answer = if let Some(claim) = claim {
@@ -126,16 +188,32 @@ async fn answer(state: &AppState, room: &str, question: &Message) -> Result<(), 
         // ID: the previous attempt may have reached the host already.
         None
     } else {
+        if busy(&mut tx, room, question).await? {
+            return Ok(());
+        }
         sqlx::query(
-            "INSERT INTO croffle.people_requests (room, question, revision) VALUES ($1, $2, $3)",
+            "INSERT INTO croffle.people_requests (room, question, revision, alive_until) \
+             VALUES ($1, $2, $3, clock_timestamp() + make_interval(secs => $4))",
         )
         .bind(room)
         .bind(Json(question))
         .bind(local.revision)
+        .bind(CLAIM.as_secs_f64())
         .execute(&mut *tx)
         .await?;
+        let admitted = turn::admit(&mut tx, room).await?;
         tx.commit().await?;
-        let result = ai::answer(state, &local, question).await;
+        let result = if admitted {
+            tokio::select! {
+                result = ai::answer(state, &local, question) => result,
+                fault = lapsed(state, &local, question) => Err(fault),
+            }
+        } else {
+            Err(Fault::Limited)
+        };
+        if let Err(fault) = &result {
+            tracing::warn!(people.fault = fault.code(), "shared room answer failed");
+        }
         if local.local_policy.is_some() {
             transport::refresh(state).await?;
         }

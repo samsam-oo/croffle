@@ -285,6 +285,13 @@ impl Flows {
         self.lock().get_mut(state)?.completion.take()
     }
 
+    /// The device that started the flow for `server`, if there is one.
+    pub(crate) fn starter(&self, server: &str) -> Option<i64> {
+        let flows = self.lock();
+        let flow = flows.values().find(|flow| flow.server == server)?;
+        Some(flow.device)
+    }
+
     /// Forgets `device`'s flow for `server`.
     fn cancel(&self, server: &str, device: i64) {
         self.lock()

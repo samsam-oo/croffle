@@ -1,6 +1,9 @@
 # 0238 — Vault lock and browser approvals
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 3, every turn may use a protected profile, whatever started
+  it.
 - Date: 2026-12-28
 - Deciders: project owner (pending review)
 - Extends [0237](0237-vault-and-secure-forms.md). Amends

@@ -1,3 +1,4 @@
+import { isManageOp, manageText } from "./manage";
 import {
   errorMessage,
   parseCall,
@@ -514,7 +515,7 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
     },
     query: phrase("Reading MCP result", "Read MCP result", "Read MCP result"),
   },
-  // Only what runs without an approval; the others are approval cards.
+  // The others read as `managed` says.
   manage: {
     mcp: phrase(
       "Checking MCP servers",
@@ -604,6 +605,24 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
 
 const UNKNOWN = phrase("Running action", "Ran action", "Run action");
 
+/** A `/manage` request that ran without an approval. */
+function managed(op: string): Phrase | undefined {
+  if (!isManageOp(op)) {
+    return undefined;
+  }
+  return manageText(op, null).label.startsWith("Read ")
+    ? phrase(
+        "Checking Croffle settings",
+        "Checked Croffle settings",
+        "Check Croffle settings",
+      )
+    : phrase(
+        "Changing Croffle settings",
+        "Changed Croffle settings",
+        "Change Croffle settings",
+      );
+}
+
 /**
  * A bot of a group bringing in other members, with the IDs of those it
  * called, or none when the engine refused the call.
@@ -677,12 +696,18 @@ export function toolKind(text: string): ToolKind {
   const [, family = "", op = ""] =
     AGENT_TOOL.exec(ROOM_CALL.test(text) ? "/room call" : text) ?? [];
   const known = Object.hasOwn(AGENT, family) ? AGENT[family] : undefined;
-  const agent = known !== undefined && Object.hasOwn(known, op);
+  const named =
+    known !== undefined && Object.hasOwn(known, op)
+      ? known[op]
+      : family === "manage"
+        ? managed(op)
+        : undefined;
+  const agent = named !== undefined;
   return {
     ...plain,
     agent,
     silent: agent && (family === "doc" || family === "memory"),
-    phrase: agent ? (known[op] ?? UNKNOWN) : UNKNOWN,
+    phrase: named ?? UNKNOWN,
   };
 }
 
@@ -719,8 +744,10 @@ export function targetOf(detail: ToolDetail): string | null {
     page,
     continued,
     purpose,
+    change,
   } = detail;
   const parts = [
+    change,
     purpose ?? programsOf(detail),
     query ?? sources?.join(", "),
     service,

@@ -17,9 +17,10 @@
 //! serve devices (`Events::recent`, `Events::visible`, and
 //! `Events::history`) leave out every `channel` event, however old, and
 //! every event of a session that only a channel uses
-//! (`croffle.sessions.channel_only`) except approval requests and decisions.
-//! Those events have `session_id` projected to zero so the internal channel
-//! session is not exposed. [`Events::page`] and the log itself keep the full
+//! (`croffle.sessions.channel_only`) except approval requests and decisions
+//! and question cards (`ask_requested`, `ask_resolved`). Those events have
+//! `session_id` projected to zero so the internal channel session is not
+//! exposed. [`Events::page`] and the log itself keep the full
 //! events for the engine.
 //!
 //! Pictures the AI gets are not events: `Events::screenshot` hands them to
@@ -58,7 +59,8 @@ const PAGE_LIMIT: i64 = 100;
 /// Newest events [`Events::recent`] returns.
 const RECENT_LIMIT: i64 = 100;
 
-/// Most pending approval requests [`Events::recent`] adds before its window.
+/// Most pending approval requests, and as many open questions,
+/// [`Events::recent`] adds before its window.
 const PENDING_LIMIT: i64 = 40;
 
 /// Most events returned by one [`Events::history`] call.
@@ -71,6 +73,16 @@ const WAKE_CAPACITY: usize = 16;
 /// approval_id, text, created_at_ms, image_count, call_id, file_count`.
 type Row = (i64, i64, String, i64, i64, i64, String, i64, i32, i64, i32);
 
+/// Whether devices may see event `e` of session `s`: all of a visible chat,
+/// and what a hidden one needs a device for.
+macro_rules! shown {
+    () => {
+        "(e.session_id = 0 OR NOT s.channel_only OR e.kind IN ( \
+            'approval_requested', 'approval_approved', 'approval_denied', \
+            'ask_requested', 'ask_resolved'))"
+    };
+}
+
 /// [`Events::recent`] in one statement, so one snapshot: the newest
 /// [`RECENT_LIMIT`] visible events (`$1`) by the primary key, plus, older
 /// than all of them, the `ai_started` event of each running turn of every
@@ -78,25 +90,26 @@ type Row = (i64, i64, String, i64, i64, i64, String, i64, i32, i64, i32);
 /// roster is small), its assignment or last gallery, if any, and the
 /// `approval_requested` event of the newest `$2`
 /// pending approvals (`approvals_pending`, then `events_approval_requests`)
-/// of those sessions. It also includes channel-only approval request and
-/// decision events in the tail, and pending requests from hidden sessions
-/// with their session IDs projected to zero. `chat_read` and
+/// and the `ask_requested` event of the newest `$2` open questions of those
+/// sessions. It also includes the approval and question events of hidden
+/// sessions in the tail, and their pending requests, with their session IDs
+/// projected to zero. `chat_read` and
 /// `schedules_changed` events are left out: they only tell a client that was
 /// connected of a change, and must not take the place of messages. An ending
 /// commits together with
 /// taking its cursor out of `ai_turn` or `parallel_turns`, and a decision
-/// with leaving `pending`, so no extra event belongs to a turn or approval
-/// that the window shows closed.
-const RECENT: &str = "\
-    WITH tail AS ( \
+/// with leaving `pending`, so no extra event belongs to a turn, approval or
+/// question that the window shows closed.
+const RECENT: &str = concat!(
+    "WITH tail AS ( \
         SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
             CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
             e.created_at_ms, e.image_count, e.call_id, e.file_count \
         FROM croffle.events e \
         LEFT JOIN croffle.sessions s ON s.id = e.session_id \
-        WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') AND (e.session_id = 0 OR NOT s.channel_only \
-            OR (s.channel_only AND e.kind IN ('approval_requested', 'approval_approved', 'approval_denied'))) \
-        ORDER BY e.cursor DESC LIMIT $1 \
+        WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') AND ",
+    shown!(),
+    " ORDER BY e.cursor DESC LIMIT $1 \
     ), edge AS ( \
         SELECT min(cursor) AS cursor FROM tail \
     ), running AS ( \
@@ -139,23 +152,36 @@ const RECENT: &str = "\
         JOIN croffle.sessions s ON s.id = a.session_id \
         CROSS JOIN edge \
         WHERE a.state = 'pending' AND e.session_id = a.session_id \
-            AND (NOT s.channel_only OR e.kind = 'approval_requested') \
             AND e.cursor < edge.cursor \
         ORDER BY a.id DESC LIMIT $2 \
     ) pending \
-    ORDER BY cursor";
+    UNION ALL \
+    SELECT * FROM ( \
+        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
+            CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
+            e.created_at_ms, e.image_count, e.call_id, e.file_count \
+        FROM croffle.asking q \
+        JOIN croffle.sessions s ON s.id = q.session_id \
+        JOIN croffle.events e ON e.session_id = q.session_id AND e.cursor > q.turn \
+            AND e.kind = 'ask_requested' AND e.text = q.request_id \
+        CROSS JOIN edge \
+        WHERE q.status = 'pending' AND e.cursor < edge.cursor \
+        ORDER BY e.cursor DESC LIMIT $2 \
+    ) asked \
+    ORDER BY cursor"
+);
 
 /// Visible events after `$1`, oldest first, by the primary key.
-const VISIBLE: &str = "\
-    SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
+const VISIBLE: &str = concat!(
+    "SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
         CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
         e.created_at_ms, e.image_count, e.call_id, e.file_count \
     FROM croffle.events e \
     LEFT JOIN croffle.sessions s ON s.id = e.session_id \
-    WHERE e.cursor > $1 AND e.kind <> 'channel' \
-        AND (e.session_id = 0 OR NOT s.channel_only \
-            OR (s.channel_only AND e.kind IN ('approval_requested', 'approval_approved', 'approval_denied'))) \
-    ORDER BY e.cursor LIMIT $2";
+    WHERE e.cursor > $1 AND e.kind <> 'channel' AND ",
+    shown!(),
+    " ORDER BY e.cursor LIMIT $2"
+);
 
 /// One session's visible events before `$2`, newest first, by
 /// `events_session_cursor`.
@@ -244,7 +270,8 @@ impl Events {
     /// The start of a device's fresh replay, in cursor order: the newest 100
     /// visible events (the window), preceded, when older than all of them,
     /// by each running AI turn's start and the newest 40 pending approval
-    /// requests, so a client can stop a turn or decide an approval. A turn's
+    /// requests and as many open questions, so a client can stop a turn,
+    /// decide an approval or answer. A turn's
     /// assignment or most recent gallery also lets it distinguish internal
     /// work and image-only replies when the turn finishes live. Read from
     /// one snapshot, without any `chat_read` or `schedules_changed`. When the

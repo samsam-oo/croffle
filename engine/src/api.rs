@@ -581,8 +581,13 @@ pub(crate) async fn history(
     })
 }
 
-/// The active device named by exactly one `Authorization: Bearer <key>`.
+/// The active device named by exactly one `Authorization: Bearer <key>`, or
+/// the one the engine itself calls the handler for ([`AppState::acting`]).
 pub(crate) async fn device(state: &AppState, headers: &HeaderMap) -> Result<i64, Fault> {
+    if let Some(device) = state.device {
+        state.auth.check(device, Kind::Device).await?;
+        return Ok(device);
+    }
     let principal = state.auth.verify(bearer(headers)?).await?;
     if principal.kind != Kind::Device {
         return Err(Fault::Forbidden);

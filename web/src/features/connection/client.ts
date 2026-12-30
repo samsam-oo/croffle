@@ -1952,7 +1952,7 @@ export class EngineClient {
     if (ACTED[kind] === true) {
       this.#outbox.acted(event, event.actorId === this.#deviceId);
     }
-    if (kind === "approval_requested") {
+    if (kind === "approval_requested" || kind === "ask_requested") {
       return this.#ready && event.botId !== 0n;
     }
     if (kind === "ai_started") {
@@ -1966,27 +1966,20 @@ export class EngineClient {
       if (turn !== undefined) {
         turn.images = true;
       }
-    } else if (TERMINAL[kind] === true || kind === "ask_requested") {
+    } else if (TERMINAL[kind] === true) {
       const key = turnKey(event);
       const turn = this.#open.get(key);
-      if (kind !== "ask_requested") {
-        this.#open.delete(key);
-        if (turn !== undefined && !this.#replying(event.sessionId)) {
-          this.#outbox.answered(event.sessionId, turn.cursor);
-        }
-      }
-      if (
-        !this.#ready ||
-        event.sessionId === 0n ||
-        event.botId === 0n ||
-        turn?.internal === true
-      ) {
-        return false;
+      this.#open.delete(key);
+      if (turn !== undefined && !this.#replying(event.sessionId)) {
+        this.#outbox.answered(event.sessionId, turn.cursor);
       }
       return (
-        kind === "ask_requested" ||
-        (kind === "assistant" &&
-          (turn?.images === true || /\S/u.test(event.text)))
+        kind === "assistant" &&
+        this.#ready &&
+        event.sessionId !== 0n &&
+        event.botId !== 0n &&
+        turn?.internal !== true &&
+        (turn?.images === true || /\S/u.test(event.text))
       );
     }
     return false;

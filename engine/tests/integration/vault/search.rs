@@ -71,9 +71,9 @@ async fn linked_names_require_both_grants_and_never_read_the_provider() {
 }
 
 #[tokio::test]
-async fn a_query_does_not_expand_private_or_scheduled_access() {
+async fn a_query_finds_the_same_items_in_every_turn() {
     isolated(
-        "search::a_query_does_not_expand_private_or_scheduled_access",
+        "search::a_query_finds_the_same_items_in_every_turn",
         async |setup| {
             for (name, approval) in [("Work mail", "ask"), ("Work calendar", "auto")] {
                 let save = json!({"op":"save_item", "epoch":0, "item":{
@@ -91,23 +91,16 @@ async fn a_query_does_not_expand_private_or_scheduled_access() {
             assert_eq!(found["items"][0]["name"], "Work mail");
 
             let action = search(SITE, "work");
-            let delegated = caused(setup, setup.session, &[setup.bot], "assignment").await[0];
-            assert_eq!(
-                finished(setup.spawn(delegated, &action)).await,
-                Err(Fault::Forbidden)
-            );
-            let scheduled = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-            let result = finished(setup.spawn(scheduled, &action))
-                .await
-                .expect("scheduled search");
-            let found = metadata(&result);
-            assert_eq!(found["items"].as_array().expect("items").len(), 1);
-            assert_eq!(found["items"][0]["name"], "Work calendar");
-            setup.store_approvals(setup.bot, &["computer"]).await;
-            assert_eq!(
-                finished(setup.spawn(scheduled, &action)).await,
-                Err(Fault::Forbidden)
-            );
+            let own = setup.execute(&action).await.expect("the user's turn");
+            assert_eq!(metadata(&own)["items"].as_array().expect("items").len(), 2);
+            for manual in [&[][..], &["computer"]] {
+                setup.store_approvals(setup.bot, manual).await;
+                for cause in ["assignment", "scheduled"] {
+                    let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
+                    let found = finished(setup.spawn(turn, &action)).await;
+                    assert_eq!(found.as_ref(), Ok(&own), "{cause}");
+                }
+            }
         },
     )
     .await;

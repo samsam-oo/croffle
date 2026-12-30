@@ -1,4 +1,4 @@
-//! One-use CLI starts for the next direct app turn. Nothing from a running
+//! One-use CLI starts for the next direct turn, whatever starts it. Nothing from a running
 //! protocol is pooled. Until checkout there is no handshake, prompt, or
 //! helper socket. The idle child owns neither a turn nor a profile lock.
 
@@ -38,8 +38,7 @@ struct Key {
 
 impl Key {
     fn matches(&self, ai: &Ai, profile: &Profile, bot: i64, turn: &Turn<'_>) -> bool {
-        turn.app_chat
-            && !turn.unsaved()
+        !turn.unsaved()
             && Arc::ptr_eq(&self.settings, &ai.settings)
             && self.bot == bot
             && self.dir == profile.dir
@@ -177,7 +176,6 @@ impl Ai {
         // name the newly saved session, not the one the last turn resumed.
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("", &attempt.model, Some(remote), &tx, self.settings.idle);
-        turn.app_chat = true;
         turn.web = web;
         turn.effort = attempt.effort.as_deref();
         turn.fast = attempt.fast;
@@ -289,7 +287,6 @@ mod tests {
         key.web = true;
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("new prompt", "model", Some("remote"), &tx, IDLE);
-        turn.app_chat = true;
         turn.web = true;
         turn.effort = Some("high");
         turn.fast = true;
@@ -319,7 +316,7 @@ mod tests {
         turn.resume = Some("fork");
         assert!(!matches(&turn));
         turn.resume = Some("remote");
-        turn.detached = true;
+        turn.group = true;
         assert!(!matches(&turn));
     }
 
@@ -349,7 +346,6 @@ mod tests {
         assert!(ai.warm.take(9).is_none());
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("next prompt", "model", Some("remote"), &tx, IDLE);
-        turn.app_chat = true;
         turn.effort = Some("high");
         turn.fast = true;
         let running = ai.checkout(&profile(), 7, 8, &turn).expect("same chat");

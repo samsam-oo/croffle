@@ -141,7 +141,7 @@ interface Chat {
   readonly name: string;
 }
 
-/** Only mounted for a visible, live private turn. No events or draft storage. */
+/** Only mounted for a visible chat's live turn. No events or draft storage. */
 export function SecretRequest({ engineKey, session, bot, name }: Chat) {
   const [loaded, setLoaded] = useState<{
     key: string;

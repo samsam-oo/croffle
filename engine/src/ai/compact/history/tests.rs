@@ -140,13 +140,13 @@ async fn chat() -> Chat {
     .fetch_one(&db.pool)
     .await
     .expect("account");
-    data::remember(
-        &db.pool,
-        session,
-        account,
-        "11111111-1111-1111-1111-111111111111",
-        None,
+    sqlx::query(
+        "INSERT INTO croffle.ai_sessions (session_id, account_id, remote) \
+         VALUES ($1, $2, '11111111-1111-1111-1111-111111111111')",
     )
+    .bind(session)
+    .bind(account)
+    .execute(&db.pool)
     .await
     .expect("provider session");
     Chat {
@@ -289,5 +289,94 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
             serde_json::json!({"assistant":"blue sky", "images":3}),
         ]
     );
+    db.drop().await;
+}
+
+/// An exchange of any other cause counts like the user's in the tail and in
+/// what a checkpoint folds, but its opening is never quoted as the user's.
+#[tokio::test]
+async fn turns_of_any_cause_are_replayed_and_folded_but_never_as_the_users_words() {
+    let Chat {
+        db,
+        session,
+        account,
+        device,
+        bot,
+        ..
+    } = chat().await;
+    let causes = [
+        "scheduled",
+        "check_back",
+        "assignment",
+        "bot_message",
+        "report",
+        "notice",
+        "job_done",
+        "user",
+    ];
+    for (n, kind) in causes.iter().enumerate() {
+        sqlx::query(
+            "WITH cause AS ( \
+                 INSERT INTO croffle.events (actor_id, session_id, bot_id, approval_id, kind, text) \
+                 VALUES ($1, $2, $3, 0, $5, 'cause-' || $6) RETURNING cursor \
+             ), turn AS ( \
+                 INSERT INTO croffle.events (actor_id, session_id, bot_id, approval_id, kind, text) \
+                 SELECT $1, $2, $3, 0, 'ai_started', cursor::text FROM cause RETURNING cursor \
+             ) INSERT INTO croffle.ai_context_turns (session_id, account_id, turn_id) \
+               SELECT $2, $4, cursor FROM turn",
+        )
+        .bind(device)
+        .bind(session)
+        .bind(bot)
+        .bind(account)
+        .bind(kind)
+        .bind(n.to_string())
+        .execute(&db.pool)
+        .await
+        .expect("start a turn");
+        sqlx::query(
+            "INSERT INTO croffle.events (actor_id, session_id, bot_id, approval_id, kind, text) \
+             VALUES ($1, $2, $3, 0, 'assistant', 'answer-' || $4)",
+        )
+        .bind(device)
+        .bind(session)
+        .bind(bot)
+        .bind(n.to_string())
+        .execute(&db.pool)
+        .await
+        .expect("answer it");
+    }
+    let block = replay(&db.pool, bot, session, account, "", 0, 48 * 1024)
+        .await
+        .expect("replay");
+    let lines: Vec<Value> = block
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect();
+    let expected: Vec<Value> = causes
+        .iter()
+        .enumerate()
+        .flat_map(|(n, kind)| {
+            let role = if *kind == "user" { "user" } else { "automatic" };
+            [
+                serde_json::json!({role: format!("cause-{n}")}),
+                serde_json::json!({"assistant": format!("answer-{n}")}),
+            ]
+        })
+        .collect();
+    assert_eq!(lines, expected);
+
+    // The two before the six newest are folded; none of them is a request of
+    // the user to quote.
+    let page = transcript::load(&db.pool, session, account, 0, None)
+        .await
+        .expect("prefix");
+    let (folded, opening) = prefix(&page);
+    assert!(opening.is_none());
+    let input = prompt("", folded, opening);
+    assert!(input.contains(r#"{"automatic":"cause-0"}"#) && input.contains("answer-1"));
+    assert!(!input.contains("cause-2"));
+    assert_eq!(attributed("Summary".to_owned(), opening, folded), "Summary");
     db.drop().await;
 }

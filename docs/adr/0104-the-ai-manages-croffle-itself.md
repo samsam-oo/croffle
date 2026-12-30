@@ -1,6 +1,9 @@
 # 0104 — The AI can use every feature of croffle itself
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): items 3 and 10, changes run without a card with "Croffle
+  settings" on Auto, and every turn can cause one.
 - Item 3 amended by [0274](0274-read-the-bot-list-without-a-card.md)
   (proposed): `bots` needs no approval.
 - Item 3 amended by [0331](0331-lookups-without-a-card.md) (proposed): no

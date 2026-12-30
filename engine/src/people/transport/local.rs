@@ -23,7 +23,7 @@ pub(crate) enum ChatMode {
     Direct,
 }
 
-/// Private app turns approve exactly one sending bot and one receiving bot.
+/// `/friends ask` approves exactly one sending bot and one receiving bot.
 pub(crate) async fn chat(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -653,7 +653,7 @@ async fn current(
     .ok_or(Fault::Conflict)
 }
 
-/// A private app turn's bot already wrote the exact public question the
+/// The bot of `/friends ask` already wrote the exact public question the
 /// device approved. Do not run another model over it. The caller holds the
 /// device, turn, both users and both grants through the commit of `chat`.
 pub(crate) async fn post_question(
@@ -729,7 +729,7 @@ async fn append_as(
     .bind(local.and_then(|l| l.local_policy))
     .bind(local.and_then(|l| l.bot_id))
     .bind(matches!(authority, Authority::Peer))
-    // Neither private Ask nor proposals from private turns can use room access.
+    // Neither private Ask nor `/friends ask` can use room access.
     .bind((!matches!(authority, Authority::Proposal) && !timeline.direct).then_some(room))
     .fetch_all(&mut *db)
     .await?;

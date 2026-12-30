@@ -186,6 +186,7 @@ interface FakePolicy {
   skills: FakeMode;
   schedules: FakeMode;
   bots: FakeMode;
+  manage: FakeMode;
 }
 
 const POLICY_KINDS = [
@@ -198,6 +199,7 @@ const POLICY_KINDS = [
   "skills",
   "schedules",
   "bots",
+  "manage",
 ] as const satisfies readonly (keyof FakePolicy)[];
 
 function policy(mode: FakeMode, extra: Partial<FakePolicy> = {}): FakePolicy {
@@ -211,13 +213,14 @@ function policy(mode: FakeMode, extra: Partial<FakePolicy> = {}): FakePolicy {
     skills: mode,
     schedules: mode,
     bots: mode,
+    manage: mode,
     ...extra,
   };
 }
 
 const DEFAULT_POLICY = policy("auto");
 
-/** The engine's strict check of a policy: all nine kinds, nothing else. */
+/** The engine's strict check of a policy: all ten kinds, nothing else. */
 function enginePolicy(value: unknown): value is FakePolicy {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
@@ -961,6 +964,7 @@ const KIND_LABELS: Readonly<Record<keyof FakePolicy, string>> = {
   skills: "Skills",
   schedules: "Schedules",
   bots: "Bot handoffs",
+  manage: "Croffle settings",
 };
 
 function kindSelect(kind: keyof FakePolicy) {
@@ -986,6 +990,7 @@ function shownPolicy(): FakePolicy {
     skills: mode("skills"),
     schedules: mode("schedules"),
     bots: mode("bots"),
+    manage: mode("manage"),
   };
 }
 

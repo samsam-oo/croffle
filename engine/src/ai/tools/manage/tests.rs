@@ -1,5 +1,5 @@
-//! Slack and Discord set up by a permitted bot's turn that answers a
-//! message typed in the app, from [`tools::execute`] over the engine's own
+//! Slack and Discord set up by a permitted bot's turn whose changes wait for
+//! an approval, from [`tools::execute`] over the engine's own
 //! HTTP server to a loopback platform: the person's device enters the
 //! tokens, and the turn, the event log, and the database never get them.
 //! Also what a turn in a channel conversation may ask for, and who may still
@@ -185,7 +185,36 @@ impl Engine {
         let permit = json!({ "bot_id": bot, "permissions": { "manage": true } });
         let (status, saved) = engine.post("/api/ai/permissions", &permit).await;
         assert_eq!(status, 200, "{saved}");
+        engine.approve_kinds(&["manage"]).await;
         engine
+    }
+
+    /// Sets the approvals of the bot: `manual` waits, the rest is automatic.
+    async fn approve_kinds(&self, manual: &[&str]) {
+        let mut approvals = json!({
+            "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
+            "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
+            "mcp_setup": "auto", "manage": "auto",
+        });
+        for kind in manual {
+            approvals[*kind] = "manual".into();
+        }
+        let approvals = json!({ "bot_id": self.bot, "approvals": approvals });
+        let (status, saved) = self.post("/api/ai/approvals", &approvals).await;
+        assert_eq!(status, 200, "{saved}");
+    }
+
+    /// The steps of the turn and how each ended.
+    async fn steps(&self) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT kind, text FROM croffle.events WHERE session_id = $1 AND cursor > $2 \
+             ORDER BY cursor",
+        )
+        .bind(self.session)
+        .bind(self.turn)
+        .fetch_all(&self.database.pool)
+        .await
+        .expect("read the log")
     }
 
     /// Moves on to a running turn that answers a person in a new channel
@@ -255,11 +284,11 @@ impl Engine {
         serde_json::to_value(servers).expect("JSON")["servers"].take()
     }
 
-    /// Rows of the event log and the approvals.
+    /// Rows of the event log, and the approvals anyone was asked for.
     async fn stored_rows(&self) -> (i64, i64) {
         sqlx::query_as(
-            "SELECT (SELECT count(*) FROM croffle.events), \
-             (SELECT count(*) FROM croffle.approvals)",
+            "SELECT count(*), count(*) FILTER (WHERE kind = 'approval_requested') \
+             FROM croffle.events",
         )
         .fetch_one(&self.database.pool)
         .await
@@ -612,6 +641,7 @@ fn only_what_can_change_something_counts_as_a_change() {
             true,
         ),
         (json!({ "op": "pair_node" }), true),
+        (json!({ "op": "delete_bot", "body": { "bot_id": 1 } }), true),
         (json!({ "op": "unknown" }), false),
     ] {
         assert_eq!(
@@ -674,8 +704,8 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     assert_eq!(listed["servers"], engine.servers().await);
     assert_eq!(listed["servers"][1]["bot_ids"], Value::Null);
 
-    // An edit waits for a card in every mode, runs once approved, and keeps
-    // the bots.
+    // An edit waits for a card with the settings on Manual, runs once
+    // approved, and keeps the bots.
     let moved = "https://notes.example.com/mcp";
     let update = change(json!({ "op": "update", "id": id, "name": "Moved", "url": moved }));
     let asked = engine.channel_asks(&update).await;
@@ -698,13 +728,7 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     assert_eq!(engine.servers().await.as_array().map(Vec::len), Some(1));
 
     // With MCP setup on Manual a look at the servers waits, too.
-    let approvals = json!({ "bot_id": engine.bot, "approvals": {
-        "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
-        "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
-        "mcp_setup": "manual",
-    } });
-    let (status, saved) = engine.post("/api/ai/approvals", &approvals).await;
-    assert_eq!(status, 200, "{saved}");
+    engine.approve_kinds(&["mcp_setup", "manage"]).await;
     let bots = engine.channel_unasked(&json!({ "op": "bots" })).await;
     assert!(bots.is_ok(), "{bots:?}");
     let asked = engine.channel_asks(&json!({ "op": "mcp" })).await;
@@ -723,19 +747,27 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
 }
 
 /// Whatever the approvals say, a channel answer reads the channel settings
-/// at once, without their secrets. A change of them still waits for a card.
+/// at once, without their secrets. A change of them waits for a card on
+/// Manual and runs at once on Auto, with what it changed in the log.
 #[tokio::test]
 async fn a_channel_answer_reads_the_channel_settings_without_a_card() {
     let mut engine = Engine::start().await;
     let stored = engine.add_discord().await;
     engine.in_channel().await;
-    let approvals = json!({ "bot_id": engine.bot, "approvals": {
-        "commands": "manual", "computer": "manual", "channels": "manual", "soul": "manual",
-        "skills": "manual", "schedules": "manual", "bots": "manual", "mcp": "manual",
-        "mcp_setup": "manual",
-    } });
-    let (status, saved) = engine.post("/api/ai/approvals", &approvals).await;
-    assert_eq!(status, 200, "{saved}");
+    engine
+        .approve_kinds(&[
+            "commands",
+            "computer",
+            "channels",
+            "soul",
+            "skills",
+            "schedules",
+            "bots",
+            "mcp",
+            "mcp_setup",
+            "manage",
+        ])
+        .await;
 
     let listed = engine.channel_unasked(&json!({ "op": "channels" })).await;
     let listed = listed.expect("the channel settings");
@@ -744,17 +776,8 @@ async fn a_channel_answer_reads_the_channel_settings_without_a_card() {
     for token in TOKENS {
         assert!(!listed.to_string().contains(token), "{listed}");
     }
-    let logged: Vec<(String, String)> = sqlx::query_as(
-        "SELECT kind, text FROM croffle.events WHERE session_id = $1 AND cursor > $2 \
-         ORDER BY cursor",
-    )
-    .bind(engine.session)
-    .bind(engine.turn)
-    .fetch_all(&engine.database.pool)
-    .await
-    .expect("read the log");
     assert_eq!(
-        logged,
+        engine.steps().await,
         [call("ai_tool", "/manage channels"), call("result", "ok")]
     );
 
@@ -773,7 +796,35 @@ async fn a_channel_answer_reads_the_channel_settings_without_a_card() {
     assert_eq!(engine.stored().await.revision, stored.revision);
     let (status, _) = engine.approve(asked, json!({})).await;
     assert_eq!(status, 200);
-    assert_eq!(engine.stored().await.config.rate, 3);
+    let changed = engine.stored().await;
+    assert_eq!(changed.config.rate, 3);
+
+    engine.approve_kinds(&[]).await;
+    engine.start_turn(None).await;
+    let config = json!({ "rate": 4, "instructions": "Be brief with Dana." });
+    let body = json!({
+        "op": "patch", "id": stored.id, "revision": changed.revision, "config": config,
+    });
+    let request = json!({ "op": "change_channels", "body": body });
+    let receipt = engine.channel_unasked(&request).await.expect("the change");
+    assert_eq!(receipt["revision"], changed.revision + 1);
+    let config = engine.stored().await.config;
+    assert_eq!(
+        (config.rate, &*config.instructions),
+        (4, "Be brief with Dana.")
+    );
+    let mut logged = body;
+    logged["config"]["instructions"] = "…".into();
+    assert_eq!(
+        engine.steps().await,
+        [
+            call("ai_tool", &format!("/manage change_channels {logged}")),
+            call("result", "ok")
+        ]
+    );
+    // A stale change fails as it does for the app.
+    let stale = engine.channel_unasked(&request).await;
+    assert_eq!(stale, Err(Fault::Conflict));
     engine.finish().await;
 }
 
@@ -814,7 +865,7 @@ async fn a_page_carries_out_what_a_channel_asked_of_the_app() {
 }
 
 #[tokio::test]
-async fn a_channel_turn_without_the_permission_or_a_person_leaves_nothing() {
+async fn a_channel_turn_needs_the_permission_whatever_started_it() {
     let mut engine = Engine::start().await;
     engine.in_channel().await;
     let requests = [
@@ -827,31 +878,34 @@ async fn a_channel_turn_without_the_permission_or_a_person_leaves_nothing() {
         } }),
         json!({ "op": "change_mcp", "body": { "op": "remove", "id": "a" } }),
     ];
-    let refused = async |engine: &Engine, why: &str| {
-        let before = engine.stored_rows().await;
-        for request in &requests {
-            let ended = engine.channel_unasked(request).await;
-            assert_eq!(ended, Err(Fault::Forbidden), "{why}: {request}");
-        }
-        assert_eq!(engine.stored_rows().await, before, "{why}");
-        assert_eq!(engine.servers().await, json!([]), "{why}");
-    };
-    for cause in [
-        "scheduled",
-        "check_back",
-        "bot_message",
-        "assignment",
-        "report",
-    ] {
-        engine.start_turn(Some(cause)).await;
-        refused(&engine, cause).await;
+    let causes = [
+        None,
+        Some("scheduled"),
+        Some("check_back"),
+        Some("bot_message"),
+        Some("assignment"),
+        Some("report"),
+    ];
+    for cause in causes {
+        engine.start_turn(cause).await;
+        let bots = engine.channel_unasked(&requests[0]).await;
+        assert!(bots.is_ok(), "{cause:?}: {bots:?}");
     }
 
-    engine.start_turn(None).await;
+    engine.approve_kinds(&[]).await;
     let permissions = json!({ "bot_id": engine.bot, "permissions": { "manage": false } });
     let (status, saved) = engine.post("/api/ai/permissions", &permissions).await;
     assert_eq!(status, 200, "{saved}");
-    refused(&engine, "no permission").await;
+    for cause in causes {
+        engine.start_turn(cause).await;
+        let before = engine.stored_rows().await;
+        for request in &requests {
+            let ended = engine.channel_unasked(request).await;
+            assert_eq!(ended, Err(Fault::Forbidden), "{cause:?}: {request}");
+        }
+        assert_eq!(engine.stored_rows().await, before, "{cause:?}");
+        assert_eq!(engine.servers().await, json!([]), "{cause:?}");
+    }
     engine.finish().await;
 }
 
@@ -868,23 +922,7 @@ async fn a_sign_in_asked_for_in_a_channel_waits_for_the_person_and_its_end() {
     engine.in_channel().await;
     let id = engine.add_server().await;
     let start = json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": id } });
-    // Not through the app's own entry, whatever the approvals.
-    let context = Context {
-        pool: &engine.state.pool,
-        events: &engine.state.events,
-        nodes: &engine.state.nodes,
-        channels: &engine.state.channels,
-        device: engine.device,
-        session: engine.session,
-        bot: engine.bot,
-        turn: engine.turn,
-        approval_mode: ApprovalMode::Auto,
-        calls: None,
-        call: None,
-    };
-    let app = tools::execute(&context, &Focus::default(), &format!("/manage {start}")).await;
-    assert_eq!(app.err(), Some(Fault::Forbidden));
-
+    engine.approve_kinds(&[]).await;
     let asked = engine.channel_asks(&start).await;
     assert_eq!(engine.review(&asked).await, (start, Vec::new()));
     let denied = engine

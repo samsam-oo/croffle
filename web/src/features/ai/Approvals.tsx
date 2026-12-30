@@ -29,6 +29,7 @@ const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
   skills: "Enable skills.",
   schedules: "Create or upgrade schedules.",
   bots: "Message or delegate to another bot.",
+  manage: "Change bots, models, nodes, channels and other settings.",
 };
 
 const MODE_OPTIONS: readonly {

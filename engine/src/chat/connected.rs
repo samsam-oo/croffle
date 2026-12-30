@@ -3,12 +3,12 @@
 //!
 //! [`connected`] is a normal chat message of the device that approved the
 //! connection. It takes its place in the chat's line, runs the usual turn
-//! with every tool and approval, and is stored like any other message. Only
-//! three things differ:
+//! with every tool and approval, may name other bots like one typed in
+//! croffle, and is stored like any other message. Only three things differ:
 //!
-//! - the caller waits for the answer of exactly its own message, so such a
-//!   message never steers a running reply, and no other message steers the
-//!   turn that answers it;
+//! - the caller waits for the answer of exactly its own message, from
+//!   whichever bots it named, so such a message never steers a running reply,
+//!   and no other message steers the turn that answers it;
 //! - the [`Connection`] must allow chat for as long as the message waits and
 //!   runs. It is checked wherever the device is: before the message is
 //!   stored, when its turn starts, every [`super::CANCEL_POLL`], and when
@@ -20,7 +20,7 @@
 
 use sqlx::PgPool;
 
-use super::{Answered, Ending, Message, Ticket, Uploads, check_text};
+use super::{Answered, Ending, Message, Ticket, Uploads, check_text, room};
 use crate::Fault;
 use crate::http::AppState;
 use crate::socket;
@@ -87,8 +87,9 @@ impl Connection {
 pub(crate) struct ConnectedReply {
     /// Cursor of its `user` event.
     pub(crate) id: i64,
-    /// The whole reply as stored, or the stored output of the node action
-    /// it typed. Empty while that action waits for `approval_id`.
+    /// The whole reply as stored, those of several bots each under its bot's
+    /// name, or the stored output of the node action it typed. Empty while
+    /// that action waits for `approval_id`.
     pub(crate) answer: String,
     /// The pending approval of the node action it typed. Once a device
     /// approves it, the outcome is only stored in the chat.
@@ -149,14 +150,8 @@ async fn answer(
         .await?;
     let (answer, approval_id) = match answered {
         Answered::Turn(Ending::Reply(reply)) => (reply, None),
-        Answered::Turn(Ending::Cancelled) => return Err(Fault::Conflict),
-        Answered::Turn(Ending::Failed(fault)) => {
-            return Err(match fault {
-                Fault::Conflict | Fault::Limited => fault,
-                // Neither the app's message nor its connection is at fault.
-                _ => Fault::Unavailable,
-            });
-        }
+        Answered::Turn(ending) => return Err(unanswered(&ending)),
+        Answered::Batch(endings) => (together(&state.pool, &endings).await?, None),
         Answered::Approval(approval) => (String::new(), Some(approval)),
         Answered::Action(action) => {
             let output = socket::release(state, device, action, 0).await?;
@@ -166,12 +161,51 @@ async fn answer(
             })?;
             (output, None)
         }
-        // Not in the direct chat of a connection, whose messages never steer.
-        Answered::Batch | Answered::Steered => return Err(Fault::Invalid),
+        // A connection's messages never steer.
+        Answered::Steered => return Err(Fault::Invalid),
     };
     Ok(ConnectedReply {
         id,
         answer,
         approval_id,
     })
+}
+
+/// Why there is no reply, for a turn that ended as `ending`.
+fn unanswered(ending: &Ending) -> Fault {
+    match ending {
+        Ending::Failed(fault @ (Fault::Conflict | Fault::Limited)) => *fault,
+        // Neither the app's message nor its connection is at fault.
+        Ending::Failed(_) | Ending::Reply(_) => Fault::Unavailable,
+        Ending::Cancelled => Fault::Conflict,
+    }
+}
+
+/// The replies in `endings`, those of all bots one message named, each under
+/// its bot's name; the first one's fault when none replied.
+async fn together(pool: &PgPool, endings: &[(i64, Ending)]) -> Result<String, Fault> {
+    if !endings
+        .iter()
+        .any(|(_, ending)| matches!(ending, Ending::Reply(_)))
+    {
+        return Err(endings
+            .first()
+            .map_or(Fault::Unavailable, |(_, ending)| unanswered(ending)));
+    }
+    let bots: Vec<i64> = endings.iter().map(|(bot, _)| *bot).collect();
+    let names = room::named(pool, &bots).await?;
+    let replies: Vec<String> = endings
+        .iter()
+        .map(|(bot, ending)| {
+            let name = names
+                .iter()
+                .find(|(id, _)| id == bot)
+                .map_or("Deleted bot", |(_, name)| name.as_str());
+            match ending {
+                Ending::Reply(reply) => format!("{name}:\n{reply}"),
+                Ending::Failed(_) | Ending::Cancelled => format!("{name}: (no reply)"),
+            }
+        })
+        .collect();
+    Ok(replies.join("\n\n"))
 }

@@ -1,6 +1,8 @@
 # 0193 — Ask a friend's bot one-to-one
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): a bot asked by a friend has its owner's croffle tools.
 - Standing instructions and previews in items 3–4 superseded by
   [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Date: 2026-12-27

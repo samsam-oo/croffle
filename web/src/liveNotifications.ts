@@ -1,8 +1,8 @@
 import type { Item } from "./features/inbox/api";
 
 /**
- * In place of a chat: the approvals that linked channels wait for. The
- * engine never names the hidden chat behind one.
+ * In place of a chat: the approvals and questions that linked channels wait
+ * for. The engine never names the hidden chat behind one.
  */
 export const CHANNEL_APPROVALS = "0";
 
@@ -27,7 +27,10 @@ export interface NotificationAlert extends NotificationTarget {
   readonly body: string;
   /** Only on a finished reply to a schedule or a check-back. */
   readonly scheduled?: true;
-  /** Only on `answer_needed`; without it, the question needs its chat. */
+  /**
+   * Only on `answer_needed`; without it, the question needs its chat, or the
+   * channel approvals.
+   */
   readonly question?: NotificationQuestion;
   /**
    * Only on `answer_needed` without a question: a request to approve or deny

@@ -33,7 +33,7 @@ function previewText(value, length) {
 // show fewer keep the first.
 const dismiss = { action: "dismiss", title: "Dismiss" };
 const chatActions = [{ action: "open", title: "Open chat" }, dismiss];
-const approvalActions = [{ action: "open", title: "Review" }, dismiss];
+const reviewActions = [{ action: "open", title: "Review" }, dismiss];
 const inboxActions = [{ action: "open", title: "Open Inbox" }, dismiss];
 
 globalThis.addEventListener("push", (event) => {
@@ -59,7 +59,12 @@ globalThis.addEventListener("push", (event) => {
       return;
   }
   let target = openTarget(message);
-  if (target?.session_id === "0" && !approval) target = null;
+  // What a hidden chat waits for is only reviewed in the app.
+  if (
+    target?.session_id === "0" &&
+    (message.kind !== "answer_needed" || message.question !== undefined)
+  )
+    target = null;
   if (target?.session_id === "inbox") {
     if (
       message.kind !== "answer_needed" ||
@@ -77,8 +82,8 @@ globalThis.addEventListener("push", (event) => {
     const actions =
       target.session_id === "inbox"
         ? inboxActions
-        : approval
-          ? approvalActions
+        : approval || target.session_id === "0"
+          ? reviewActions
           : chatActions;
     if (slots > 0) options.actions = actions.slice(0, slots);
   }

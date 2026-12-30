@@ -626,8 +626,8 @@ async fn an_edited_reminder_stays_a_reminder() {
     env.session = channel_chat(&env, "Support").await;
     let (channel, _) = env.add("prompt", "Sum up", DAY, "daily", None).await;
     let body = json!({"op": "update", "id": channel, "revision": 1, "new_chat": true});
-    refused(&env, body, 403).await;
-    let body = json!({"op": "update", "id": channel, "revision": 1, "text": "Sum up well"});
+    assert_eq!(ask(&env, body).await["new_chat"], true);
+    let body = json!({"op": "update", "id": channel, "revision": 2, "text": "Sum up well"});
     assert_eq!(ask(&env, body).await["text"], "Sum up well");
     env.finish().await;
 }

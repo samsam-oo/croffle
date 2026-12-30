@@ -1,12 +1,26 @@
 //! Leased AI turns for connected channel conversations.
+//!
+//! One that no person started, but another bot or a webhook, may start and
+//! send as much as any other. What it reaches outside may answer with the
+//! next message or delivery, a loop no chain of turns shows
+//! ([`chain`](super::chain)). So a connection starts at most
+//! [`MAX_AUTOMATIC`] of them in any hour (`croffle.channel_automatic_turns`,
+//! migration 0148), counted where the turn starts, and each begins a chain of
+//! its own for what it starts here.
+
+use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
-use crate::ai::tools::{self, Call, Context};
+use crate::ai::tools::{self, Call, Context, Focus};
 use crate::auth::Kind;
+use crate::chat::chain::{self, Step};
 use crate::chat::runaway::Limits;
 use crate::chat::{self, Lease, event, leave};
 use crate::events;
 use crate::http::AppState;
+
+/// Most turns that one connection starts for bots and webhooks in any hour.
+pub(crate) const MAX_AUTOMATIC: i64 = 60;
 
 /// An AI turn in a hidden, channel-only session.
 ///
@@ -23,23 +37,32 @@ pub(crate) struct Turn {
     session: i64,
     turn: i64,
     approval_mode: crate::config::ApprovalMode,
+    /// Identical command failures in a row that end the turn, where nobody
+    /// watches it.
+    repeat_stop: Option<u32>,
     lease: Option<Lease>,
 }
 
 impl Turn {
     /// Validate the sponsor and start a leased turn in the bot's channel-only
     /// session. A session belonging to another bot or a visible app chat is
-    /// rejected.
+    /// rejected, and one that has a turn is a `Conflict`. `automatic` is the
+    /// connection when no person asked for the turn: `Limited` once that has
+    /// started [`MAX_AUTOMATIC`] such turns within the hour.
     pub(crate) async fn start(
         state: &AppState,
         device: i64,
         bot: i64,
         session: i64,
+        automatic: Option<&str>,
     ) -> Result<Self, Fault> {
         state.auth.check(device, Kind::Device).await?;
         let lease = Lease::acquire(&state.pool, session, None).await?;
         let started = async {
             let mut tx = state.pool.begin().await?;
+            if let Some(connection) = automatic {
+                admit(&mut tx, connection).await?;
+            }
             let row: Option<(i64, bool)> = sqlx::query_as(
                 "SELECT bot_id, channel_only FROM croffle.sessions WHERE id = $1 FOR UPDATE",
             )
@@ -53,6 +76,17 @@ impl Turn {
             // is only available once that process's lease expires.
             chat::close_open(&mut tx, session).await?;
             let turn = chat::start_turn(&mut tx, device, bot, session, None).await?;
+            if let Some(connection) = automatic {
+                chain::started(&mut tx, turn, None, Step::Next).await?;
+                sqlx::query(
+                    "INSERT INTO croffle.channel_automatic_turns (turn, connection_id) \
+                     VALUES ($1, $2)",
+                )
+                .bind(turn)
+                .bind(connection)
+                .execute(&mut *tx)
+                .await?;
+            }
             state.auth.check(device, Kind::Device).await?;
             tx.commit().await?;
             state.events.notify();
@@ -70,6 +104,7 @@ impl Turn {
                 session,
                 turn,
                 approval_mode: state.chat.approval_default(),
+                repeat_stop: automatic.and(state.chat.repeat_stop),
                 lease: Some(lease),
             }),
             Err(error) => {
@@ -95,6 +130,11 @@ impl Turn {
             calls: None,
             call: Some(call),
         }
+    }
+
+    /// What the turn's calls share, for all of them.
+    pub(crate) fn focus(&self) -> Focus {
+        Focus::guarding(self.repeat_stop)
     }
 
     /// Confirm that the device remains active and this turn is still the
@@ -143,11 +183,14 @@ impl Turn {
         Fault::Runaway
     }
 
-    /// Whether the turn waits for a paired device to decide an approval.
+    /// Whether the turn waits for a paired device to decide an approval or
+    /// answer a question.
     pub(crate) async fn waits_for_device(&self) -> Result<bool, Fault> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM croffle.approvals \
-             WHERE state = 'pending' AND session_id = $1 AND ai_turn = $2)",
+                 WHERE state = 'pending' AND session_id = $1 AND ai_turn = $2) \
+             OR EXISTS (SELECT 1 FROM croffle.asking \
+                 WHERE status = 'pending' AND session_id = $1 AND turn = $2)",
         )
         .bind(self.session)
         .bind(self.turn)
@@ -217,6 +260,35 @@ impl Turn {
             lease.release().await;
         }
         outcome
+    }
+}
+
+/// `Limited` once `connection` has started [`MAX_AUTOMATIC`] turns for bots
+/// and webhooks within the hour. Its row stays locked until `tx` ends, so
+/// that turns starting together count one after another; it comes before any
+/// other lock, as in [`registry::pin`](crate::channels::registry::pin).
+async fn admit(tx: &mut Transaction<'_, Postgres>, connection: &str) -> Result<(), Fault> {
+    sqlx::query("SELECT 1 FROM croffle.channel_connections WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(connection)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM croffle.channel_automatic_turns \
+         WHERE connection_id = $1 AND started_at <= clock_timestamp() - interval '1 hour'",
+    )
+    .bind(connection)
+    .execute(&mut **tx)
+    .await?;
+    let started: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.channel_automatic_turns WHERE connection_id = $1",
+    )
+    .bind(connection)
+    .fetch_one(&mut **tx)
+    .await?;
+    if started < MAX_AUTOMATIC {
+        Ok(())
+    } else {
+        Err(Fault::Limited)
     }
 }
 

@@ -39,12 +39,8 @@ pub(crate) struct Stream {
     /// The block on the files of the user's message, put right before its
     /// text ([`crate::files::block`]); empty without any.
     pub files: Arc<str>,
-    /// Whether it answers a paired user's message in the app.
-    pub app_chat: bool,
-    /// Only for a turn in the user's own chats, an automatic one too: the
-    /// mode of a bot without stored approvals. Only these turns may use the
-    /// CLI's own web tools and return pictures.
-    pub native: Option<ApprovalMode>,
+    /// The mode of a bot without stored approvals.
+    pub approvals: ApprovalMode,
     /// What started the turn, for the usage records.
     pub kind: Kind,
     /// Cursor of the turn's `ai_started`, if it is one of a chat.

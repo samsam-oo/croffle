@@ -1,6 +1,9 @@
 # 0045 — Check-back reminders and work between bots
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 7, automatic turns may send, delegate and cancel, within
+  limits.
 - Date: 2026-12-20
 - Deciders: project owner
 - Builds on: [0044](0044-scheduled-reminders-and-prompts.md)

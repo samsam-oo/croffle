@@ -7,8 +7,9 @@
   tokens, `/compact` runs and resumed chats that miss the prompt cache. Then:
   a turn nobody's message started is the same bot and may use every tool, with
   web search exactly as in the user's own turns, for Codex too, so that the
-  start of a session's requests never changes; `/compact` still runs no tool;
-  limits on turns that others than the owner start stay as they are.
+  start of a session's requests never changes; `/compact` still runs no tool.
+  Later that day the owner extended this to turns that others start
+  ([0336](0336-every-turn-has-the-same-abilities.md)).
 - Drafted, not approved individually: which chats count as the user's own,
   image generation in the same turns, and how `/compact` refuses the web tools.
 - Amends in part [0199](0199-provider-web-search.md) item 1 (proposed): web
@@ -45,8 +46,8 @@ compaction does the same and still reads the whole chat.
 
 ## Decision
 
-1. **Automatic turns have the user's web tools.** In the user's own chats,
-   direct or of a group of bots, a turn nobody's message started gets Claude
+1. **Automatic turns have the user's web tools.** In every chat, a turn nobody's
+   message started gets Claude
    Code's `WebSearch` and `WebFetch` or Codex's live web search as the user's
    own turns do: allowed on Auto for Computer use, absent on Manual. Its
    searches are logged and count toward the reply's limit in the same way.
@@ -60,14 +61,11 @@ compaction does the same and still reads the whole chat.
    `WebSearch`, but Claude Code reads the sites on a list of its own, such as
    `docs.python.org`, with no permission. So the fork also gets
    `--disallowedTools=WebFetch(domain:*)`.
-4. **Work others start keeps its limits.** Nothing changes for
-   - answers to people in Discord and Slack, which have web search but no image
-     generation, in a session of their own each time;
-   - other bots, webhooks, shared rooms and questions of friends to a shared
-     bot: a run of its own with no web tools;
-   - messages of connected apps: every croffle tool, no web search, no images;
-   - automatic turns in the chats of channels and connected apps: likewise
-     no web search and no images.
+4. **Whoever starts a turn, the tools are the same.** Web search and image
+   generation follow the bot's Computer use and the CLI alone, also in answers in
+   Discord and Slack, for webhooks, friends' questions and connected apps, and in
+   the automatic turns of their chats. What else such turns may do is in
+   [0336](0336-every-turn-has-the-same-abilities.md).
 
 ## Alternatives considered
 
@@ -88,14 +86,10 @@ compaction does the same and still reads the whole chat.
   turn works on, such as mail or a page, can steer a request and put private
   context into a query or an address. Computer use on Manual turns this off,
   for the user's own turns too.
-- Work a Discord or Slack message or a connected app hands to another bot with
-  `/bots` runs in that bot's own chat, under the approvals of `/bots`, and so
-  with web search. Before, it had none there. A connected app gets no web
-  search itself, but can reach it this way.
-- Where turns with and without web search still share a session, the cache is
-  missed when they alternate: in the chat of a connected app, if the user also
-  writes there in croffle. Nothing else of the owner's shares a session with
-  those of item 4.
+- The same holds for turns that a channel, a webhook, a friend or a connected app
+  starts: whoever can write there can have the bot search and read pages.
+- No two turns of one session differ in their tools any more, so alternating
+  between croffle and a connected app in the same chat keeps the cache too.
 - For `/compact`, the CLI's permission check, not the absence of the tools,
   keeps the web away. A CLI update has to be checked for it.
 - The first turn of a session after its tools or guidance change, with this

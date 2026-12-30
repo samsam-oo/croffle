@@ -1210,7 +1210,9 @@ async fn raw_api_defaults_to_owner_access_and_follows_manual_approval_and_revoca
     assert!(
         disclosure.to_lowercase().contains("full bot-token scope")
             && disclosure.to_lowercase().contains("non-channel reads")
-            && disclosure.to_lowercase().contains("allowed humans")
+            && disclosure
+                .to_lowercase()
+                .contains("whoever the connection answers")
             && disclosure.to_lowercase().contains("moderator")
             && disclosure.contains("auth.test"),
         "{disclosure}",

@@ -17,13 +17,16 @@ before inviting others. Below, “all paired devices” means those of one
 account, not every user on the engine.
 
 **Before upgrading:** New and existing bots now default to **Auto** for
-all nine approvals and **Manage Croffle** on. Saved settings still win
-independently. With app tools enabled, anyone the bot answers in Discord
-or Slack [has the bot's full reach](docs/channels.md#what-people-can-have-the-bot-do)
-without asking you: nodes, signed-in websites, other channels, and adding
-their own MCP server. Pause channel access until you review **Settings → Bots →
+all ten approvals and **Manage Croffle** on. Saved settings still win
+independently. **croffle assumes that only people and services you trust reach
+your bots.** Whoever can start a turn, on Discord or Slack, through a webhook, a
+connected app or as a friend, [acts with your
+reach](docs/security.md#everyone-you-let-in-acts-as-you) without asking you:
+nodes, signed-in websites, other channels, and croffle's own settings. Pause
+channels, webhooks, apps and shared bots until you review **Settings → Bots →
 each bot → Access**. Turn off **Manage Croffle** to block management, or
-set **MCP setup** to **Manual** to review additions. Check new bots too.
+set **Croffle settings** and **MCP setup** to **Manual** to review changes. Check
+new bots too.
 
 **Upgrading from engine-wide Manual approvals?** This includes the old
 Dokploy template by default. The engine no longer reads
@@ -38,8 +41,8 @@ resuming. Do this for new bots too.
 1Password and Dashlane **Bot access** before upgrading. In a private
 direct chat, bots with **Computer use → Auto** (the default) can now
 sign in without asking using a single matching login, even one you've
-never used in croffle, and so for people they answer in Discord or Slack
-with app tools on. **Existing grants can now fill fields directly
+never used in croffle, and so in every other turn, whoever or whatever started
+it. **Existing grants can now fill fields directly
 on a page. Its scripts can read the values immediately.** Review saved
 items too. Remove access or switch Computer use to Manual if you need
 to review each use.
@@ -56,7 +59,7 @@ an account picker, even on a schedule. Set **MCP tools** to **Manual**
 to review each call. With **Manage Croffle** on and **MCP setup** on
 **Auto**, your bot can also read integration settings, look up
 existing Composio connections and
-rename accounts in response to your messages without asking.
+rename accounts without asking.
 
 Milestone M1 is a runnable skeleton: an engine with a `/healthz`
 endpoint backed by PostgreSQL, a minimal offline node binary, a small
@@ -171,7 +174,7 @@ channel posts, the agent's SOUL changes, skill activations, and
 schedules no longer ask by default (proposed
 [ADR 0046](docs/adr/0046-automatic-approval-by-default.md)). Each bot
 has its own approval settings under Settings → Bots → the bot → Access.
-All nine categories default to Auto, including MCP setup
+All ten categories default to Auto, including MCP setup and Croffle settings
 (proposed [ADR 0252](docs/adr/0252-bot-access-defaults.md)).
 A macOS node shows its screen and takes "Take over" input without a VNC
 server: it captures the main display with ScreenCaptureKit and posts
@@ -452,34 +455,36 @@ another zone. With memory learning on, the first Dream can revisit up to
 seven days of eligible chat, including Discord. Later reviews can reuse
 up to 30 days of eligible exchanges as evidence.
 
-**All nine categories default to Auto.** These actions can run
+**All ten categories default to Auto.** These actions can run
 without an "Approval needed" card: risky `/run`, `/read`, and `/write`
 commands, calls to MCP servers
 and app accounts, every `/computer`
 action on a node's screen, browser actions (including signed-in sites
 in [protected browsers](#vault-and-secure-forms)), sensitive-looking
 channel posts, and the
-agent's SOUL changes, skill activations, schedules, and handoffs to
-other bots, also in scheduled turns nobody watches. "Bot handoffs" also covers
+agent's SOUL changes, skill activations, schedules, changes to croffle's own
+settings, and handoffs to
+other bots, also in turns nobody watches. "Bot handoffs" also covers
 [notices](docs/documents.md#agent-tool-notify) to another bot's chat; a notice
 between chats of the same bot never asks. Text the agent
 reads (channel messages, node output, files, web pages) can steer all
-of that, and so can a [connected app](#what-chatting-allows) you let chat
-with the bot; pairing, node scopes, the secret guard, and revocation still
+of that, and so can [everyone and everything you let start a
+turn](docs/security.md#everyone-you-let-in-acts-as-you); pairing, node scopes, the secret guard, and revocation still
 apply.
 
 In **Settings → Bots → the bot → Access**, **Approval mode** shows
 **Auto** by default and **Custom** for any mix. Choose **Manual**
-to ask first in all nine categories, or set individual categories below:
-"Commands and files", "MCP tools", "MCP setup", "Computer use", "Channel
+to ask first in all ten categories, or set individual categories below:
+"Commands and files", "MCP tools", "MCP setup", "Croffle settings", "Computer use", "Channel
 messages", "SOUL changes", "Skills", "Schedules", and "Bot handoffs".
 
-**Auto includes both MCP setup and MCP tools.**
-A bot with **Manage Croffle** can add remote servers without asking.
-With app tools on, anyone it answers in Discord or Slack can
+**Auto includes MCP setup, MCP tools and Croffle settings.**
+A bot with **Manage Croffle** can add remote servers and change croffle without
+asking. With app tools on, anyone it answers in Discord or Slack can
 [connect it to a server of their own](docs/channels.md#connect-an-mcp-server-from-the-channel).
 The bot can then send data there without review. To review setup, set
-**MCP setup** on Manual and change the other categories individually.
+**MCP setup** and **Croffle settings** on Manual and change the other categories
+individually.
 
 A change is saved at once and applies
 to the bot's next engine action, even in a reply already running.
@@ -491,8 +496,8 @@ See [docs/security.md](docs/security.md#approval-mode).
 **Search the public web.** In a direct or group chat with your own bots,
 ask for current information and links to the original sources. With
 **Computer use** on Auto (the default), Codex or Claude Code can search
-and read sources without opening the bot's browser or asking first. People the
-bot answers in Discord or Slack can ask for this too.
+and read sources without opening the bot's browser or asking first. This works
+in every turn, also for people the bot answers in Discord or Slack.
 Open the tool steps to see the query and source sites when available.
 Search terms can leave the engine and stay in chat. Avoid private details.
 
@@ -504,20 +509,20 @@ browser action, even a read. See [availability and limits](docs/ai-engines.md#pr
 
 **Ask the AI to set croffle up.** Settings → Bots → the bot → Access →
 "Manage Croffle" is on by default. Only a paired device can change it.
-If it is on, tell that
-cannot. Then you need not look for a setting: tell that
+If it is on, you need not look for a setting: tell that
 bot "register this MCP server", "connect my Discord bot", "make a new bot for
-research", or "switch to dark", and it does that itself. It can do so in
-reply to your own messages in the app and to
-[people it answers in Discord or Slack](docs/channels.md#what-people-can-have-the-bot-do),
-not for a connected app, another bot, or a schedule.
-Most changes ask first. Lookups never do: the bot can read the names of your
+research", or "switch to dark", and it does that itself, in
+[every turn](docs/security.md#everyone-you-let-in-acts-as-you), whoever or
+whatever started it.
+With **Croffle settings** on **Auto**, the default, changes are made at once; on
+**Manual** each shows a card. Typing a password or key and signing in always need
+you. Lookups never ask: the bot can read the names of your
 devices, your chats, and your channel settings, and so can
 [anyone it answers](docs/channels.md#what-people-can-have-the-bot-do) in
-Discord or Slack through it. By default **MCP setup** is on
-**Auto**, which lets it check MCP servers and sign-in
-status, add a server by URL and choose bots for servers the engine calls.
-[Editing](#edit-an-mcp-server) or removing a server always asks.
+Discord or Slack through it. **MCP setup** alone on
+**Auto** lets it check MCP servers and sign-in
+status, add a server by URL and choose bots for servers the engine calls, while
+[editing](#edit-an-mcp-server) or removing a server asks.
 It can also read integration settings, look up connections at Composio, and
 rename an app account without a card. Changing account access, removing an account,
 entering credentials and signing in still need you. In Discord or Slack
@@ -1600,18 +1605,17 @@ with a real AI CLI):
   quiet unless you name it too. Your next message without a mention goes to
   the chat's own bot or the lead again.
 - **It can read this chat.** Recent messages go to that bot's AI provider, and
-  it can look up older ones. It doesn't get the MEMORY, chat notes or tool
-  results of the chat's bot.
+  it can look up older ones and the chat's notes. It doesn't get the MEMORY or
+  tool results of the chat's bot.
 - **It works as itself,** with its own default model, tools and approval
   settings. A command after its mention, as in `@Atlas /run ls`, is its own
-  too; name only one bot then. It can't make or cancel reminders here, hand
-  work to other bots or bring others in.
+  too; name only one bot then. It can't make reminders here.
 - **The chat's own bot catches up.** In a chat with one bot, that bot learns
   what you asked and what came back on its next turn.
 
 In a chat with one bot, an `@` that names none of your bots is ordinary text,
-and so is `@all`. In the chat of a [connected app](#what-chatting-allows),
-every `@` is text.
+and so is `@all`. A [connected app](#what-chatting-allows) you let chat can name
+your other bots the same way.
 
 To start a private group, choose **New chat → Add people**, select two
 or more of **My bots**, then choose **Write message**. The first bot
@@ -1698,8 +1702,9 @@ with one simple choice, a tap on an option sends it at once. You can also ask
 for a card: "Ask me before you choose the colors."
 
 - **Nothing is chosen for you.** A recommendation or a value already filled in
-  counts only when you send it. If you do not answer in time, usually 15
-  minutes, the question closes without an answer.
+  counts only when you send it. The question waits as long as the reply can run,
+  at most an hour, unless the bot set a shorter time. Then it closes without an
+  answer.
 - **Other ways to answer,** where the card offers them: "Something else" takes
   your own words, "Let … decide" lets the bot choose, and "Skip" only means
   that you do not say. "Don't answer" closes the whole card without an answer.
@@ -1735,8 +1740,11 @@ for a card: "Ask me before you choose the colors."
 
 How often a bot asks is set under Settings → Bots → the bot →
 "Asking": "Autonomous", "Balanced" (the default), or "Collaborative".
-Scheduled and other automatic work, connected apps, Discord, and Slack never
-show cards; there the bot goes on without the answer or says what is missing.
+Cards also come from schedules, other bots' work and connected apps, but there
+the bot is told to ask only when it cannot go on without the answer. A question
+from an answer on Discord or Slack, a webhook or a friend waits under "Channel
+approvals"; the person there never sees it (proposed
+[ADR 0336](docs/adr/0336-every-turn-has-the-same-abilities.md)).
 You can [turn on notifications](#notifications-optional) for waiting questions
 and answer simple ones there on a Mac or in an HTTP tab.
 None of this has been tried with a real AI CLI. All fields and limits:
@@ -1911,7 +1919,7 @@ it to scripts immediately. Cancel if unsure. **Fill once**, **Fill and sign
 in** or **Submit once** authorizes this step and, if the form says so, the
 [next steps of this sign-in](#next-sign-in-steps). It doesn't add a website
 to the login or save a copy, and later sign-ins ask again. A request locked
-to one item or a schedule can't use this option.
+to one item can't use this option.
 
 <a id="trusted-sites"></a>
 **Don't want to choose again?** After selecting the login and confirming
@@ -1973,8 +1981,7 @@ Otherwise it is refused; ask in your private chat with the bot
 ([more](docs/channels.md#what-stays-different)).
 
 **Does a step need you?** For a CAPTCHA, a passkey or an approval on your
-phone the bot can show a question card with **Open browser**, only in your
-private direct chat. It opens the bot's default browser, not a node's: choose
+phone the bot can show a question card with **Open browser**. It opens the bot's default browser, not a node's: choose
 **Take control** there, do the step, choose **Return control**, then answer
 the card. The card itself gives nobody control.
 
@@ -2017,10 +2024,9 @@ accounts you trust the bot to use.
 
 **What happens to the browser?** Sending a secure form (even if it
 fails) or taking control protects that bot's **whole default browser**,
-not just one tab or site. Only your private direct chats, eligible
-scheduled prompts and people the bot answers in
-[Discord or Slack](docs/channels.md#what-people-can-have-the-bot-do) with app
-tools on can use it through the bot. **Computer use → Auto**
+not just one tab or site. Everyone and everything that can
+[start a turn](docs/security.md#everyone-you-let-in-acts-as-you) can use it
+through the bot. **Computer use → Auto**
 lets the bot use existing sign-ins without asking. It can read private
 pages, send messages or make purchases, even after a Vault grant expires.
 Choose **Manual** for a card per action, including reads. Neither setting
@@ -2059,8 +2065,7 @@ You can't read back or export saved values. Keep a separate recovery copy.
    delete the item. Where available, keep **Ask each time** to review
    each use. Automatic use requires field IDs equal to the site's
    unambiguous input **names** (not element IDs) and Settings → Bots →
-   the bot → Access → Computer use on Auto. Scheduled prompts must name that
-   saved item explicitly. The engine and browser service can run with your
+   the bot → Access → Computer use on Auto. The engine and browser service can run with your
    PC off. A reader on your PC cannot.
 3. Review **Vault activity** for recent outcomes. A completed fill also
    counts as submitted here. **Read** means the bot read emails, texts or
@@ -2120,9 +2125,8 @@ too. Use an account with limited access, not your main password.
 4. Check that the bot has Settings → Bots → the bot → Access →
    **Computer use** on **Auto**, and that it may use a node with screen
    access.
-5. Ask the bot in your private direct chat to use the item. In a scheduled
-   prompt, say which item to use. People it answers in Discord or Slack with
-   app tools on can ask for it too.
+5. Ask the bot to use the item. This works in every turn, so people it answers in
+   Discord or Slack can ask for it too.
 
 **Items already linked to 1Password** have no Approval choice. Choose
 **Edit** on the item: the checkbox is there if at least one bot has access
@@ -2205,7 +2209,7 @@ personal account to make this work.
    quotes or a master password. Keep it out of chat, logs and `.env`.
 
 For a site match, save the full HTTPS website in Dashlane, not just a
-domain. Dashlane logins can't be saved as links or used by schedules.
+domain. Dashlane logins can't be saved as links.
 
 **1Password.** Limit the [service account](https://www.1password.dev/service-accounts/get-started/)
 to the vaults you want to share. Use read-only access unless you want
@@ -4254,6 +4258,14 @@ in the room and asks no bot, even if there's just one.
 **Need something from your bot?** Mention it in the conversation.
 **Everyone in the room can read your request.**
 
+**A bot answers with its owner's tools** (proposed
+[ADR 0336](docs/adr/0336-every-turn-has-the-same-abilities.md)). If someone in the
+room asks your bot, it may use your nodes, accounts, signed-in websites and
+other chats as if you had asked. On Auto you aren't asked first; what needs your
+approval waits under "Channel approvals". Share only a bot whose reach you would
+lend to that person, or set it to Manual
+([risks](docs/security.md#who-can-do-what)).
+
 **From a private chat with your bot**, you can ask a friend's bot if
 you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)
 in **Friends**. There are two ways to ask:
@@ -4526,9 +4538,10 @@ Stop every older engine that uses the same database before the upgrade.
 #### What chatting allows
 
 An app with "Chat with the bot, with full access" gets the same bot as
-you, with two exceptions: in a reply to an app the bot cannot use
-`/friends` to contact a friend's bot or `/manage` to change croffle
-itself, even if "Manage Croffle" is on for it.
+you, without exceptions (proposed
+[ADR 0336](docs/adr/0336-every-turn-has-the-same-abilities.md)): it can also have
+the bot change croffle itself while "Manage Croffle" is on, sign in to websites,
+search your other chats with it, and name your other bots with `@`.
 
 - **Actions.** Commands on your nodes, the screen and browser with the
   sites it is signed in to, connected accounts, schedules, and other bots.
@@ -4541,7 +4554,8 @@ itself, even if "Manage Croffle" is on for it.
   does so too, as if you had said it. That stays after you disconnect.
 
 To keep it narrower, set the bot's
-[approvals](docs/security.md#approval-mode) to Manual, or make a bot for
+[approvals](docs/security.md#approval-mode) to Manual, turn off "Manage Croffle"
+and recall for it, or make a bot for
 the app. Every bot shares your user profile.
 
 An app waits for the bot's answer, and for your approval where the bot
@@ -5205,8 +5219,8 @@ you press "Save". Its bots stay as they are; change those under "Bot access".
 - **Two devices?** If both edit the same server, the later save counts.
 - **You can also ask a bot,** for example "change the address of the Docs
   server to https://mcp.example.com/v2/mcp". It needs "Manage Croffle" and
-  always asks you first, even with "MCP setup" on Auto. Asked in Discord or
-  Slack, the request waits in the app under "Channel approvals". A new address
+  asks you first only while "Croffle settings" is on Manual. Asked in Discord or
+  Slack, such a request waits in the app under "Channel approvals". A new address
   or "Connect from" ends the sign-in here too, but the card does not say so.
 
 Proposed ([ADR 0273](docs/adr/0273-edit-mcp-servers.md)), and not run against
@@ -5534,7 +5548,7 @@ This needs the engine and the node of this version; an older node refuses
 inputs to a window.
 
 **What this sends where.** By default the agent looks and clicks
-without asking, also in scheduled turns; set the bot's "Computer use"
+without asking, in every turn; set the bot's "Computer use"
 approval to Manual to approve each one (the card shows the request,
 not the picture). A screenshot holds whatever is on screen, passwords
 and tokens included: croffle's secret guard checks text only, never

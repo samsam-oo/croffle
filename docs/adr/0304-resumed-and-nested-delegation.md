@@ -1,6 +1,9 @@
 # 0304 — Resumed and nested delegation
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 3, other automatic turns may hand on work too, within
+  limits.
 - Date: 2026-12-29
 - Deciders: project owner (details pending review)
 - Owner direction, given on 2026-12-29 (summarized): resume delegated work

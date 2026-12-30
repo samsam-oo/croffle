@@ -26,9 +26,8 @@
 //! submission, so the compaction item and its turn must also complete.
 //!
 //! The pictures of a user message are `image` items with `data:` URLs
-//! before its text, in `turn/start` and `turn/steer` alike. A turn of an app
-//! chat, an automatic one too ([`Turn::app_chat`](super::Turn)), may also
-//! generate images, with
+//! before its text, in `turn/start` and `turn/steer` alike. Every turn
+//! but a one-shot run ([`Turn::draws`](super::Turn)) may also generate images, with
 //! [`IMAGES_GUIDE`] on when to do so as the entry [`IMAGES`] of
 //! `additionalContext`; every other run switches that off ([`NO_IMAGES`]).
 //! Each finished `imageGeneration` item becomes one gallery
@@ -158,11 +157,11 @@ move a file or picture in pieces through /run, /read, or /write: if it does not 
 tell the user that it is too large.";
 /// `additionalContext` key of the group guidance, on group turns only.
 const GROUP: &str = "croffle-group-chat";
-/// `additionalContext` key of [`IMAGES_GUIDE`], on app chat turns only.
+/// `additionalContext` key of [`IMAGES_GUIDE`], on every turn but a one-shot run.
 const IMAGES: &str = "croffle-images";
 /// When a turn that can generate images may do so.
-const IMAGES_GUIDE: &str = "Generate or edit an image only when the user explicitly asks you to \
-create or change one: it uses up the account's own image allowance. To show a picture that \
+const IMAGES_GUIDE: &str = "Generate or edit an image only when the user, or the prompt, note, or \
+brief of this turn, explicitly asks you to create or change one: it uses up the account's own image allowance. To show a picture that \
 already exists, use the croffle action /images instead, never the image generator. A generated \
 image reaches the user by itself once it is finished: do not send it again, link it, or name its \
 file. If you have no image generation tool, or it fails, say so, and never claim that an image \
@@ -210,14 +209,14 @@ pub(super) const ARGS: [&str; 33] = [
     "--disable",
     "workspace_dependencies",
 ];
-/// Arguments after [`ARGS`] of every run but the turns of an app chat: no
+/// Arguments after [`ARGS`] of one-shot runs: no
 /// image generation.
 pub(super) const NO_IMAGES: [&str; 2] = ["--disable", "image_generation"];
 
 /// Starts a single-use app server without sending it any requests.
 pub(super) fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, Fault> {
     command.args(ARGS);
-    if !turn.app_chat {
+    if !turn.draws() {
         command.args(NO_IMAGES);
     }
     super::spawn(command)
@@ -525,7 +524,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
                     "value": super::group::GUIDE,
                 });
             }
-            if self.turn.app_chat {
+            if self.turn.draws() {
                 params["additionalContext"][IMAGES] = json!({
                     "kind": "application",
                     "value": IMAGES_GUIDE,
@@ -1577,7 +1576,7 @@ read -r l
             )
         };
         let [first, second] = PICTURES;
-        // Image generation is switched off outside an app chat only.
+        // Image generation is switched off in one-shot runs only.
         let (off, on) = if app_chat {
             ("exit 1", "")
         } else {
@@ -1601,7 +1600,7 @@ read -r l
         let (tx, rx) = mpsc::channel(8);
         let seen = gate(rx);
         let mut turn = test_turn(&tx);
-        turn.app_chat = app_chat;
+        turn.isolated = !app_chat;
         assert_eq!(run(fake(&script), &turn).await, Ok(THREAD.to_owned()));
         assert_eq!(turn.pending.load(std::sync::atomic::Ordering::Relaxed), 0);
         drop(turn);
@@ -1610,9 +1609,9 @@ read -r l
     }
 
     /// Each generated image arrives once and in order, with no text around
-    /// it, and only in an app chat.
+    /// it, and never in a one-shot run.
     #[tokio::test]
-    async fn hands_on_generated_images_in_app_chats_only() {
+    async fn hands_on_generated_images_but_in_one_shot_runs() {
         assert_eq!(
             generate(true).await,
             PICTURES.map(|data| format!("images:{data}"))
@@ -1641,7 +1640,6 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn"
 "#.replace("@THREAD@", THREAD);
         let (tx, mut rx) = mpsc::channel(8);
         let mut turn = Turn::new("hi", "", Some(THREAD), &tx, IDLE);
-        turn.app_chat = true;
         turn.web = true;
         assert_eq!(run(fake(&script), &turn).await, Ok(THREAD.to_owned()));
         for (expected, error) in [
@@ -1680,7 +1678,6 @@ exit 1
             );
             let (tx, mut rx) = mpsc::channel(1);
             let mut turn = test_turn(&tx);
-            turn.app_chat = true;
             turn.web = web;
             assert_eq!(run(fake(&script), &turn).await, Err(Fault::Unavailable));
             assert_eq!(turn.acted(), acted);
@@ -1726,13 +1723,13 @@ read -r l; exit 1
         assert!(rx.recv().await.is_none());
     }
 
-    /// Every app chat turn, new or resumed, carries this build's skill as
+    /// Every chat turn, new or resumed, carries this build's skill as
     /// its `additionalContext`, whatever the turn's prompt: a thread from an
     /// older build (or whose documents are empty) gets the current guidance.
     /// No thread request carries instructions, and a review gets none. A
     /// channel turn gets no skill, but a tool that names the guides itself.
     #[tokio::test]
-    async fn passes_the_memory_skill_to_every_app_chat_turn_only() {
+    async fn passes_the_guidance_of_each_kind_of_turn() {
         let (tx, _rx) = mpsc::channel(8);
         let dir = tempfile::tempdir().expect("temporary directory");
         let fresh = Turn::new("SOUL-7f3a9c MEMORY-1e2d4b", "", None, &tx, IDLE);
@@ -1741,11 +1738,9 @@ read -r l; exit 1
         review.isolated = true;
         let mut grouped = Turn::new("room-8d1f3b", "", None, &tx, IDLE);
         grouped.group = true;
-        let mut detached = Turn::new("brief-2f6c9a", "", None, &tx, IDLE);
-        detached.detached = true;
         let mut channel = Turn::new("post-6e0b7d", "", None, &tx, IDLE);
         channel.channel = true;
-        let turns = [&fresh, &resumed, &review, &grouped, &detached, &channel];
+        let turns = [&fresh, &resumed, &review, &grouped, &channel];
         for (n, turn) in turns.into_iter().enumerate() {
             // Records the thread and turn requests, one per line.
             let record = dir.path().join(n.to_string());
@@ -1799,20 +1794,29 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                 "value": crate::ai::context::MEMORY_SKILL,
             });
             let code_mode = json!({"kind": "application", "value": CODE_MODE_GUIDE});
+            let images = json!({"kind": "application", "value": IMAGES_GUIDE});
             if turn.isolated {
                 assert_eq!(context, None);
             } else if turn.channel {
-                assert_eq!(context, Some(&json!({CODE_MODE: code_mode})));
+                assert_eq!(
+                    context,
+                    Some(&json!({CODE_MODE: code_mode, IMAGES: images}))
+                );
             } else if turn.group {
                 assert_eq!(
                     context,
-                    Some(&json!({SKILL: skill, CODE_MODE: code_mode, GROUP: {
-                        "kind": "application",
-                        "value": crate::ai::group::GUIDE,
-                    }}))
+                    Some(
+                        &json!({SKILL: skill, CODE_MODE: code_mode, IMAGES: images, GROUP: {
+                            "kind": "application",
+                            "value": crate::ai::group::GUIDE,
+                        }})
+                    )
                 );
             } else {
-                assert_eq!(context, Some(&json!({SKILL: skill, CODE_MODE: code_mode})));
+                assert_eq!(
+                    context,
+                    Some(&json!({SKILL: skill, CODE_MODE: code_mode, IMAGES: images}))
+                );
             }
         }
     }

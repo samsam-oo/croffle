@@ -46,6 +46,8 @@ const STAMP: &str = concat!(
         CROSS JOIN LATERAL ( \
             SELECT e.created_at_ms FROM croffle.events e WHERE e.kind = k.kind \
                 AND e.kind IN ('assistant','reminder','ai_failed','approval_requested','ask_requested') \
+                AND (k.kind IN ('approval_requested','ask_requested') OR e.session_id <> ALL ( \
+                    ARRAY (SELECT session_id FROM croffle.people_sessions))) \
                 AND e.created_at_ms >= ",
     cutoff!(),
     " ORDER BY e.created_at_ms LIMIT 1 \
@@ -236,9 +238,10 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
 
 // An approval can outlive the window when typed directly. Auto approvals
 // have no request event. Expiration is not a user's denial. A hidden
-// channel request can only be opened while it is still in Channel approvals.
-// Questions have a deadline of at most 30 minutes. Only a pending request
-// of a visible chat brings its action: the event's text, as on its card.
+// channel request can only be opened while it is still in Channel approvals,
+// and brings neither its action nor its question. Questions end with their
+// turn. Only a pending request of a visible chat brings its action: the
+// event's text, as on its card.
 const REQUESTS: &str = concat!(
     "WITH approvals AS ( \
         SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id, e.text \
@@ -262,13 +265,15 @@ const REQUESTS: &str = concat!(
                 AND d.kind = 'approval_denied' AND d.text = 'expired')) \
         UNION ALL SELECT e.cursor, e.created_at_ms, q.session_id, q.bot_id, \
             'question', q.request_id, q.status, \
-            coalesce(q.prompt::json #>> '{questions,0,title}', q.title), NULL \
+            CASE WHEN NOT s.channel_only THEN \
+                coalesce(q.prompt::json #>> '{questions,0,title}', q.title) END, NULL \
         FROM croffle.events e JOIN croffle.asking q ON q.request_id = e.text \
             AND q.session_id = e.session_id AND q.bot_id = e.bot_id \
-        JOIN croffle.sessions s ON s.id = q.session_id AND NOT s.channel_only \
+        JOIN croffle.sessions s ON s.id = q.session_id \
         WHERE e.kind = 'ask_requested' AND e.created_at_ms >= ",
     cutoff!(),
-    " AND (q.status = 'answered' OR (q.status = 'pending' AND q.expires_at > now() AND ",
+    " AND ((q.status = 'answered' AND NOT s.channel_only) \
+            OR (q.status = 'pending' AND q.expires_at > now() AND ",
     running!("q.turn"),
     ")) \
     ) SELECT r.*, b.name AS bot, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session, \
@@ -289,7 +294,10 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
         let (kind, body) = match row.try_get("kind")? {
             "question" => (
                 "question",
-                notifications::body(row.try_get("question")?, "Question"),
+                match row.try_get::<Option<&str>, _>("question")? {
+                    Some(question) => notifications::body(question, "Question"),
+                    None => "Answer the question.".to_owned(),
+                },
             ),
             _ => {
                 let body = match status {

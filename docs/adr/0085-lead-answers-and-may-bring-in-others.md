@@ -1,6 +1,8 @@
 # 0085 — The lead answers, and may quietly bring in others
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): `/room call` also in automatic turns of a group.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the owner found the selection run of

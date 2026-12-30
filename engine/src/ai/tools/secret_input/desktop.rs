@@ -2,8 +2,8 @@
 //! bot names the item and field; the value goes to the node only. Neither it
 //! nor anything the node answers, which can echo it, gets past this module.
 //! What the screen shows afterwards is not hidden from the bot. It never asks,
-//! so an answer to a person in a channel conversation may type as a private
-//! user turn does: on Auto, and only what is granted for it.
+//! so every turn may type alike, also in a channel conversation: on Auto, and
+//! only what is granted for it.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use super::super::{Context, Focus, answer, schedule, screen_used};
-use super::{Caller, Source, allow_lookup, can_auto};
+use super::{Caller, can_auto};
 use crate::Fault;
 use crate::auth::Auth;
 use crate::config::ApprovalMode;
@@ -65,10 +65,8 @@ fn typeable(text: &str) -> bool {
 pub(super) async fn items(
     context: &Context<'_>,
     caller: Caller,
-    source: Source,
     query: &str,
 ) -> Result<String, Fault> {
-    allow_lookup(context, source).await?;
     let query = query.trim().to_lowercase();
     let items: Vec<Value> = vault::desktop_items(context.pool, caller.bot, caller.epoch)
         .await?
@@ -87,13 +85,12 @@ pub(super) async fn execute(
     context: &Context<'_>,
     focus: &Focus,
     caller: Caller,
-    source: Source,
     typing: Typing,
 ) -> Result<String, Fault> {
     let input = typing.input()?;
     let mut dispatched = None;
     let outcome = async {
-        let target = Target::authorize(context, focus, caller, source, &typing, &input).await?;
+        let target = Target::authorize(context, focus, caller, &typing, &input).await?;
         // Neither provider failures nor the node's answer cross the tool boundary.
         let typed = target.submit(context, focus, &mut dispatched).await;
         Ok::<_, Fault>(if typed.is_ok() { "typed" } else { "failed" })
@@ -115,7 +112,6 @@ pub(super) async fn execute(
 /// One field and where it goes, as authorized before its value is read.
 struct Target<'a> {
     caller: Caller,
-    source: Source,
     item: &'a str,
     field: Field,
     node: i64,
@@ -127,7 +123,6 @@ impl<'a> Target<'a> {
         context: &Context<'_>,
         focus: &Focus,
         caller: Caller,
-        source: Source,
         typing: &'a Typing,
         input: &'a Action,
     ) -> Result<Self, Fault> {
@@ -160,7 +155,6 @@ impl<'a> Target<'a> {
         }
         Ok(Self {
             caller,
-            source,
             item: &typing.item_id,
             field,
             node,
@@ -178,7 +172,6 @@ impl<'a> Target<'a> {
     ) -> Result<(), Fault> {
         let Self {
             caller,
-            source,
             item,
             field,
             node,
@@ -223,9 +216,7 @@ impl<'a> Target<'a> {
             .allowed_for(&mut *tx, node, SCREEN, caller.bot)
             .await?;
         let position = vault::dispatch(&mut tx, caller.bot, vault::DESKTOP, true).await?;
-        if caller.lock_turn(&mut tx).await? != source {
-            return Err(Fault::Forbidden);
-        }
+        caller.lock_turn(&mut tx).await?;
         vault::check_expiry(expires_at)?;
         // The look it relies on may have grown old during the lookup.
         if focus.refuse(node, input).is_some() {

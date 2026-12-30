@@ -1,6 +1,9 @@
 # 0278 — Notices between chats
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): every turn may send and get notices, and wake a chat within
+  limits.
 - Date: 2026-12-29
 - Deciders: project owner (details pending review)
 - Owner direction, 2026-12-29 (summarized): a chat's AI can tell
