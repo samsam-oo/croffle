@@ -1,6 +1,10 @@
 # Dokploy → Docker Compose → Raw (Compose 2.23.1+, Linux amd64).
 # Run `openssl rand -hex 32` separately for POSTGRES_PASSWORD and CROFFLE_DB_PASSWORD.
-# Keep both across deploys. Set CROFFLE_DOMAIN to the bare DNS hostname and
+# Keep both across deploys; CROFFLE_RUNTIME_PASSWORD optionally separates the
+# runtime login (otherwise it uses CROFFLE_DB_PASSWORD on fresh volumes).
+# Existing volumes need manual runtime-role provisioning and offline import:
+# see README's "Upgrade and operation"; init SQL never reruns on those volumes.
+# Set CROFFLE_DOMAIN to the bare DNS hostname and
 # CROFFLE_ENGINE_IMAGE to the published engine image for this Compose revision.
 # Unset CROFFLE_BROWSER_IMAGE or update it to preview-edc130781f to match the engine.
 # The image must include the seccomp filter. No host seccomp file is needed.
@@ -24,6 +28,7 @@ services:
       POSTGRES_DB: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       CROFFLE_DB_PASSWORD: ${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}
+      CROFFLE_RUNTIME_PASSWORD: ${CROFFLE_RUNTIME_PASSWORD:-}
     configs:
       - source: postgres-hba
         target: /etc/croffle-pg_hba.conf
@@ -78,6 +83,7 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD}@postgres:5432/croffle
+      CROFFLE_RUNTIME_PASSWORD: ${CROFFLE_RUNTIME_PASSWORD:-}
       CROFFLE_TRAEFIK_HOST: ${CROFFLE_DOMAIN:?set CROFFLE_DOMAIN}
       CROFFLE_ALLOW_PUBLIC: ${CROFFLE_ALLOW_PUBLIC:-0}
       CROFFLE_MANAGED_VAULT_CLI: ${CROFFLE_MANAGED_VAULT_CLI:-1}
@@ -158,15 +164,21 @@ configs:
   postgres-hba:
     content: |
       local all postgres scram-sha-256
-      host croffle croffle_engine samenet scram-sha-256
+      host croffle croffle_engine,croffle_runtime samenet scram-sha-256
+      # Legacy import sources only, never runtime.
       host /^croffle_user_[0-9a-f]{32}$$ croffle_engine samenet scram-sha-256
   postgres-init:
     content: |
       \getenv engine_password CROFFLE_DB_PASSWORD
-      CREATE ROLE croffle_engine WITH LOGIN NOSUPERUSER CREATEDB NOCREATEROLE
+      \getenv runtime_password CROFFLE_RUNTIME_PASSWORD
+      SELECT coalesce(nullif(:'runtime_password', ''), :'engine_password') AS runtime_password \gset
+      CREATE ROLE croffle_engine WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
         NOREPLICATION NOBYPASSRLS PASSWORD :'engine_password';
+      CREATE ROLE croffle_runtime WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+        NOREPLICATION NOBYPASSRLS PASSWORD :'runtime_password';
       CREATE DATABASE croffle OWNER croffle_engine;
       REVOKE ALL ON DATABASE croffle FROM PUBLIC;
+      GRANT CONNECT ON DATABASE croffle TO croffle_runtime;
       REVOKE CONNECT, TEMPORARY ON DATABASE postgres FROM PUBLIC;
 
 networks:

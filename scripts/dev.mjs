@@ -20,8 +20,8 @@
 // database passwords are removed from the environment Compose sees. The
 // passwords live only in .env.hot in the repository root (git-ignored, mode
 // 0600), generated on first use and never read or printed here, so they
-// never reach the web server. An optional CROFFLE_SECRET_KEY of the shell is
-// passed to docker only, for the engine container.
+// never reach the web server. Optional CROFFLE_SECRET_KEY and
+// CROFFLE_RUNTIME_PASSWORD from the shell are passed to docker only.
 //
 // Private state lives outside the repository in CROFFLE_DEV_HOME,
 // croffle-hot/ under $XDG_DATA_HOME (when absolute and existing) or
@@ -49,7 +49,9 @@ const SECRET_NAMES = ['POSTGRES_PASSWORD', 'CROFFLE_DB_PASSWORD'];
 // Taken out of this process's environment, which the web server and its
 // tools share; composeEnv() hands it to docker.
 const SECRET_KEY = process.env.CROFFLE_SECRET_KEY;
+const RUNTIME_PASSWORD = process.env.CROFFLE_RUNTIME_PASSWORD;
 delete process.env.CROFFLE_SECRET_KEY;
+delete process.env.CROFFLE_RUNTIME_PASSWORD;
 const ENGINE_HOST = '127.0.0.1';
 const ENGINE_PORT = 3000;
 const PAIR_ORIGIN = 'http://127.0.0.1:5173';
@@ -197,14 +199,15 @@ process.on('SIGTERM', onTerminate);
 
 // The environment of every docker command: the shell's, without Compose
 // settings and the passwords (which would override .env.hot), plus the
-// engine's key when the shell set one, where the engine container keeps its
-// state, and which user it runs as.
+// engine's key and runtime password when the shell set them, where the engine
+// container keeps its state, and which user it runs as.
 function composeEnv() {
   const env = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (!name.startsWith('COMPOSE_') && !SECRET_NAMES.includes(name)) env[name] = value;
   }
   if (SECRET_KEY) env.CROFFLE_SECRET_KEY = SECRET_KEY;
+  if (RUNTIME_PASSWORD) env.CROFFLE_RUNTIME_PASSWORD = RUNTIME_PASSWORD;
   return {
     ...env,
     CROFFLE_DEV_UID: String(process.getuid()),

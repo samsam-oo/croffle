@@ -1,9 +1,9 @@
 #!/bin/sh
 # Entrypoint of the croffle PostgreSQL image (deploy/postgres.Dockerfile).
 # Starts the server through the official entrypoint, unchanged, then, once
-# the real server accepts connections, enables pgvector for each workspace
-# as the bootstrap superuser through the socket inside the
-# container. It runs on every start, so a data volume created before
+# the real server accepts connections, enables pgvector in the shared database
+# as the bootstrap superuser through the socket inside the container.
+# It runs on every start, so a data volume created before
 # pgvector was added gets the extension too, and ALTER EXTENSION brings its
 # SQL objects up to the installed library after an image update. The engine
 # connects as croffle_engine, which is no superuser and can do neither.
@@ -53,23 +53,9 @@ enable_vector() {
 }
 
 if running; then
-	# New member databases copy template1. Existing ones need their own
-	# update; do not connect to a database still being provisioned.
-	enable_vector template1
+	# Legacy member databases are offline import/rollback sources. Leave them
+	# and template1 untouched; all live workspaces now share croffle.
 	enable_vector croffle
-	if members=$(admin --dbname=postgres --tuples-only --no-align <<'SQL'
-SELECT datname FROM pg_database
-WHERE datname ~ '^croffle_user_[0-9a-f]{32}$'
-  AND datdba = 'croffle_engine'::regrole AND datallowconn AND NOT datistemplate;
-SQL
-	); then
-		# The anchored pattern admits neither whitespace nor shell metacharacters.
-		for member in $members; do
-			enable_vector "$member"
-		done
-	else
-		echo 'croffle: could not list member databases; semantic search may be unavailable' >&2
-	fi
 fi
 
 # wait returns early when a trapped signal arrives; keep waiting until the

@@ -110,8 +110,9 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_DB: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the env file}
-      # Password for the croffle_engine role created on first start.
+      # Migration-owner password; runtime defaults to it on first start.
       CROFFLE_DB_PASSWORD: ${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD in the env file}
+      CROFFLE_RUNTIME_PASSWORD: ${CROFFLE_RUNTIME_PASSWORD:-}
     volumes:
       - postgres-data:/var/lib/postgresql
       - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
@@ -157,8 +158,9 @@ services:
       cli:
         condition: service_completed_successfully
     environment:
-      # On empty volumes, initdb creates a non-superuser with CREATEDB for member databases.
+      # Migrations own the shared schema; runtime connects as croffle_runtime.
       DATABASE_URL: postgres://croffle_engine:${CROFFLE_DB_PASSWORD:?set CROFFLE_DB_PASSWORD in the env file}@postgres:5432/croffle
+      CROFFLE_RUNTIME_PASSWORD: ${CROFFLE_RUNTIME_PASSWORD:-}
       # Shared with Caddy; the engine requires it on every request that does
       # not come from loopback.
       CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY in the env file}
