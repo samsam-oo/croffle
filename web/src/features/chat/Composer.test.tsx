@@ -110,6 +110,54 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("Composer lists", () => {
+  const LINE = "{Shift>}{Enter}{/Shift}";
+
+  it("goes on with a list, ends it at an empty item, and sends it as written", async () => {
+    const { engine, field, user } = setup();
+    await user.type(field, `- one${LINE}two${LINE}`);
+    expect(marked(field)).toBe("- one\n- two\n- |");
+    await user.keyboard(`${LINE}**end**`);
+    expect(marked(field)).toBe("- one\n- two\n\n**end**|");
+    await user.keyboard("{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      10n,
+      "- one\n- two\n\n**end**",
+    );
+  });
+
+  it("moves an item with Tab, which elsewhere still steps through the bots", async () => {
+    const onStep = vi.fn();
+    render(
+      <Composer engine={engineWith()} bot={bot} turn={0n} onStep={onStep} />,
+    );
+    const user = userEvent.setup();
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message",
+    });
+    await user.type(field, `- one${LINE}two{Tab}`);
+    expect(marked(field)).toBe("- one\n  - two|");
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(marked(field)).toBe("- one\n- two|");
+    expect(onStep).not.toHaveBeenCalled();
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(onStep).toHaveBeenCalledExactlyOnceWith(-1);
+    await user.keyboard("{Escape}{Tab}");
+    expect(field).toHaveValue("- one\n- two");
+    expect(field).not.toHaveFocus();
+  });
+
+  it("leaves a draft of a node command as written", async () => {
+    const { field, user } = setup();
+    const drawn = () => document.querySelector("[data-drawn]");
+    await user.type(field, "echo **a**");
+    expect(drawn()).toHaveTextContent("echo **a**");
+    await user.clear(field);
+    await user.type(field, "/run echo **a**");
+    expect(drawn()).toBeNull();
+  });
+});
+
 describe("Composer formatting", () => {
   it("opens every tool at a right-click, even in an empty draft beside Stop", async () => {
     const { field, user } = setup(7n);

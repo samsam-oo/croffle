@@ -1644,6 +1644,13 @@ in the composer, pressing Shift+F10 or the context-menu key, or tapping
 Inline code, or Quote (hover or focus one for its name and shortcut);
 Escape or a click outside closes them. The
 [shortcuts](#keyboard-shortcuts) work without opening them.
+While you write, the message field already shows that Markdown in place:
+bullets, numbers, checkboxes for `- [ ]`, quotes, headings, links, code, and
+emphasis, with the other marks in gray. Shift+Enter in a list or quote starts
+the next item, and in an empty one ends it; Tab and Shift+Tab move an item
+under the one before it and back out. A draft over 8,000 characters and a
+command such as `/run` show as written (proposed
+[ADR 0354](docs/adr/0354-markdown-while-you-write.md)).
 The message is sent exactly as typed, and the "Copy message" and "Quote
 reply" quick actions (right-click a message, or touch and hold it) keep
 its source Markdown, with hidden characters spelled out. "Copy message
@@ -2415,6 +2422,7 @@ with a real AI CLI.
 | Search chats | ⌘K | Ctrl+K |
 | New chat | ⌘N or ⇧⌘O | Ctrl+N or Ctrl+Shift+O |
 | Next or previous bot, in the message of a new chat | Tab or ⇧Tab | Tab or Shift+Tab |
+| Move a list item in or out, in a message | Tab or ⇧Tab | Tab or Shift+Tab |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
 | Bold | ⌘B | Ctrl+B |
 | Italic | ⌘I | Ctrl+I |
@@ -2435,9 +2443,10 @@ only while you point at it, and neither on a touch screen.
   button to be available.
 - The five formatting shortcuts work only in the message field.
 - Tab changes the bot only in a new private chat to a single bot, and only
-  if you have others. To leave the message field by keyboard there, press
-  Esc and then Tab (proposed
-  [ADR 0298](docs/adr/0298-tab-changes-the-bot-of-a-new-chat.md)).
+  if you have others. In a list it moves the item instead, in every chat. To
+  leave the message field by keyboard there, press Esc and then Tab (proposed
+  [ADR 0298](docs/adr/0298-tab-changes-the-bot-of-a-new-chat.md) and
+  [ADR 0354](docs/adr/0354-markdown-while-you-write.md)).
 - Esc stops the reply in the open chat from the message field, from the
   messages, or with nothing focused. If suggestions, a menu, or a dialog is
   open, it closes that first.
