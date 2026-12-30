@@ -35,7 +35,7 @@ opened or searched, still alerts, and stands for something that is over.
 
 1. **A hidden chat goes on out of sight.** It is in no part of the chat list and
    in no unread count or app badge, its replies are neither in the Inbox nor
-   alerted, whatever is set for that chat, and Organize leaves it alone. It works,
+   alerted (but see item 6), whatever is set for that chat, and Organize leaves it alone. It works,
    learns and is recalled like any other chat.
 2. **It is no secret.** Settings → Hidden chats, beside Archived chats, lists
    every one. Search finds its title and messages. It opens from there like any
@@ -53,7 +53,7 @@ opened or searched, still alerts, and stands for something that is over.
    |---|---|---|
    | Meant for | what goes on without you | what is over |
    | Opens, is searched | yes | only once restored |
-   | Alerts for replies | no | yes |
+   | Alerts for replies | only for a reminder | yes |
    | A schedule runs in it | stays hidden | comes back |
    | You write in it | comes back | not possible in the app |
 
@@ -69,6 +69,12 @@ opened or searched, still alerts, and stands for something that is over.
    failed work of another bot. Elsewhere such a failure is only seen in its chat
    or in the report on it, but nobody looks into a hidden chat, and nothing
    reports a failed `send`. A later reply of that bot in the chat clears it.
+   **Reminders** too: the reply to a due reminder is in the Inbox and alerts, for
+   being told is all a reminder is for, and one that comes silently is lost. A
+   reminder that a bot sets to check on its own work is told as well, since the
+   engine can't tell the two apart. The alert needs the device's choice for
+   scheduled replies, off by default as anywhere; the Inbox has it in any case.
+   The reply to a scheduled prompt is in neither.
 
 ### Coming back
 
@@ -77,7 +83,7 @@ opened or searched, still alerts, and stands for something that is over.
    approval or a question.
 8. **Afterwards only the user decides.** No later request of an app or a bot
    hides a chat that the user showed.
-9. **Schedules leave it hidden.** Archiving puts a chat away, and a schedule shows
+9. **Schedules leave it hidden**, reminders included. Archiving puts a chat away, and a schedule shows
    it isn't over. Hiding says that the chat may go on unseen. The Schedules page
    still lists its schedules and runs. A chat opened for one run is hidden like
    its home chat.

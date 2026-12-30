@@ -104,7 +104,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0360](docs/adr/0360-hidden-chats.md)): a private chat can go on out of the chat
   list, unread counts and reply alerts, by hand or when a connected app or a bot
   starts it with `hidden`. It is no secret: Settings lists it and search finds it.
-  Approvals, questions and failures still reach the user. The user's own message
+  Approvals, questions, failures and reminders still reach the user. The user's own message
   shows it again; schedules don't. Hidden work between two bots has a chat of its
   own. "Hide chats of apps and bots" is off by default. Migration `0162`.
 

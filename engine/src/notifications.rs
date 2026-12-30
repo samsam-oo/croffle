@@ -67,8 +67,8 @@
 //! A finished reply is an `assistant` event, in direct and group chats, that
 //! devices can see and that is nonblank or ends a turn in which its bot
 //! showed images (`assistant_images`). Parts of a reply, cancelled ones,
-//! channel conversations, replies in hidden chats (`chat/hidden.rs`), replies
-//! to another bot or to a notice from another chat, and work one bot delegated to
+//! channel conversations, replies in hidden chats (`chat/hidden.rs`) but to a
+//! reminder, replies to another bot or to a notice from another chat, and work one bot delegated to
 //! another, whose outcome the delegating bot reports, send nothing.
 //!
 //! Questions and approvals are sent for any session and turn, channels, hidden
@@ -205,14 +205,14 @@ const SWEEP: Duration = Duration::from_secs(60 * 60);
 /// turn its bot started before it in that chat, whose text names the event
 /// that caused the turn, unless a user's message right before it did. None
 /// tells of work between bots, nor of a report on what such work handed on.
-/// A question or approval counts whatever caused its turn. A copy is no news.
+/// A question or approval counts whatever caused its turn; of the replies in a
+/// hidden chat, only one to a reminder does. A copy is no news.
 const DUE: &str = "\
     SELECT n.device_id, n.web_push, n.generation, n.push_only, e.cursor \
     FROM croffle.notifications n \
     CROSS JOIN croffle.events e \
     JOIN croffle.sessions s ON s.id = e.session_id \
-        AND (e.kind IN ('approval_requested', 'ask_requested') \
-            OR NOT (s.channel_only OR s.hidden)) \
+        AND (e.kind IN ('approval_requested', 'ask_requested') OR NOT s.channel_only) \
     WHERE n.scope = CASE WHEN n.web_push THEN $4::text ELSE $3::text END \
         AND e.cursor >= $1 AND (e.cursor, n.device_id, n.web_push) > ($1, $6, $7) \
         AND e.cursor <= $2 AND e.origin = 0 AND e.created_at_ms >= n.enabled_at_ms \
@@ -227,6 +227,12 @@ const DUE: &str = "\
                     ORDER BY t.cursor DESC LIMIT 1 \
                 ) \
         )) \
+        AND (NOT s.hidden OR (SELECT CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN \
+                (SELECT c.kind FROM croffle.events c WHERE c.cursor = t.text::bigint) END \
+            FROM croffle.events t \
+            WHERE t.session_id = e.session_id AND t.bot_id = e.bot_id \
+                AND t.kind = 'ai_started' AND t.cursor < e.cursor \
+            ORDER BY t.cursor DESC LIMIT 1) = 'check_back') \
         AND NOT EXISTS ( \
             SELECT 1 FROM ( \
                 SELECT t.cursor, CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END \

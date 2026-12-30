@@ -85,7 +85,7 @@ export default {
   "settings.chats.folderOf": "폴더 · 채팅 {count}개",
   "settings.chats.in": "{detail} · {folder} 폴더",
   "settings.hidden.hint":
-    "연결된 앱이 시작한 채팅과 봇끼리 맡긴 작업이 채팅 목록에 나오지 않아요. 승인, 질문, 실패는 그대로 알려 드려요.",
+    "연결된 앱이 시작한 채팅과 봇끼리 맡긴 작업이 채팅 목록에 나오지 않아요. 승인, 질문, 실패, 리마인더는 그대로 알려 드려요.",
   "settings.hidden.loadFailed": "이 설정을 불러오지 못했어요.",
   "settings.hidden.saveFailed": "이 설정을 저장하지 못했어요.",
   "settings.hidden.list": "숨긴 채팅 목록",

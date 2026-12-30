@@ -2416,7 +2416,8 @@ such a bot never runs.
   a `chat_tree` event; from an archived folder it moves to the top level and
   the folder stays archived. An occurrence that doesn't run changes nothing
   ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed).
-  A [hidden chat](../README.md#hidden-chats) stays hidden whatever runs in it.
+  A [hidden chat](../README.md#hidden-chats) stays hidden whatever runs in it: a
+  reminder still reaches the Inbox and alerts, the reply to a prompt does not.
 - **Revocation.** Revoking the approving device deletes it and, by
   foreign key, its schedules.
 - A schedule sends no channel message or alert of its own. A reminder

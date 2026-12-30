@@ -116,11 +116,19 @@ Ways to close that gap of the first request, still open, tried and not adopted:
   It can't know whether a site asked for the detailed hints.
 - Without our `--user-agent`, Chromium fills in every hint, but requests for
   service worker scripts say "HeadlessChrome".
-- Without headless mode (`--ozone-platform=headless`) all values are right, but
-  `window.print()` blocks the page for good.
+- **For `linux`, starting Chromium without headless mode**
+  (`--ozone-platform=headless`) and without our `--user-agent` gave the first
+  request the right values. `window.print()` then blocks the page for good, unless
+  the image's policy sets `PrintingEnabled` to `false`. With that, one run each
+  showed no difference from today in printing, permission requests, file
+  choosers, full screen, zoom, dialogs, HTTP sign-in, downloads, tabs, the live
+  view and screenshots. Not tried that way: human checks such as Cloudflare's,
+  all kinds of tabs through the service, and `linux/arm64`. It is the likeliest
+  fix, but changes how every bot's default browser starts.
 
 ## Open questions
 
+- Whether the default browser should start without headless mode for `linux`.
 - Whether a form's content may pass through the service for `windows` and
   `macos`, or whether those two should go
   ([0299](0299-the-default-browser-says-linux-everywhere.md), proposed).

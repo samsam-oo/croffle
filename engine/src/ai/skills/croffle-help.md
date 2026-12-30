@@ -67,8 +67,8 @@ selecting the bot's name at the top of its direct chat.
   accounts make them. `image_accounts`, `set_image_accounts`. Guide `images`.
 - **Hidden chats**: Settings > Hidden chats lists chats that go on out of the chat
   list, also those of apps and between bots, and brings them back. Only the user
-  can change "Hide chats of apps and bots" there. Their approvals, questions and
-  failures still reach the user. `chats` marks them `hidden`; `chat` `hide`.
+  can change "Hide chats of apps and bots" there. Their approvals, questions,
+  failures and reminders still reach the user, results of scheduled prompts not. `chats` marks them `hidden`; `chat` `hide`.
 - **Bot import**: **New bot** > **Import a bot**. Only the user can do it. It
   makes a copy as a new bot.
 

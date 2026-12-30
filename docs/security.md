@@ -3337,8 +3337,9 @@ permission, not repeated prompts. The AI cannot enable notifications.
   bypasses it, including over HTTPS through [Dokploy ingress](#dokploy-ingress).
 
 - **Hidden chats** ([ADR 0360](adr/0360-hidden-chats.md), proposed) raise no
-  alert for a reply, also with **Always**. Their approvals, questions and
-  failures alert as usual, failed work between bots included.
+  alert for a reply, also with **Always**, but for one to a due reminder. Their
+  approvals, questions and failures alert as usual, failed work between bots
+  included.
 - **Delivery preferences.** Paired `GET`/`POST /api/inbox/alerts` reads
   or changes this device's categories and up to 4096 chat or room
   overrides. Each override applies to all categories. Read marks shared
@@ -5144,7 +5145,9 @@ Group chats).
     later request of either kind.
   - *What needs you is never held back.* A waiting approval or question and every
     failed turn, one of work between bots too, are in the Inbox and alert as for
-    any chat. The engine decides this, not the app. Actions on Auto ask nobody,
+    any chat, and so is the reply to a due reminder (its alert only on devices that
+    want scheduled ones). The result of a scheduled
+    prompt is not. The engine decides this, not the app. Actions on Auto ask nobody,
     hidden or not: look into the chat, or set the bot to Manual, if you want to
     follow them.
   - *Bots and `/manage`.* A bot that may [change croffle](#the-ai-managing-croffle)
