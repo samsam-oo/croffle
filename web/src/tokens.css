@@ -2384,6 +2384,32 @@
   }
 }
 
+/* The bars of Settings > Usage, and the first column of its tables. */
+@utility usage-plot {
+  height: 9rem;
+}
+
+@utility usage-name {
+  min-width: 8rem;
+}
+
+/*
+ * Such a table, scrolling sideways: a shadow on the right edge tells that there
+ * is more, until its end moves a cover over it.
+ */
+@utility usage-scroll {
+  overflow-x: auto;
+  background:
+    linear-gradient(to left, var(--surface-raised) 50%, transparent) right /
+      2rem 100% no-repeat local,
+    linear-gradient(
+        to left,
+        color-mix(in oklab, var(--foreground) 16%, transparent),
+        transparent
+      )
+      right / 1rem 100% no-repeat;
+}
+
 /* The Settings title bar and page toolbar, as tall as a row. */
 @utility settings-bar {
   height: 3rem;

@@ -191,6 +191,8 @@ async fn the_document_is_served_at_every_page_with_a_strict_policy() {
         "/settings/appearance/items/theme",
         "/settings/privacy/items/reports",
         "/settings/ai-accounts/items/accounts",
+        "/settings/usage",
+        "/settings/usage/items/usage",
         "/settings/nodes/items/nodes",
         "/settings/devices/items/devices",
         "/settings/members",

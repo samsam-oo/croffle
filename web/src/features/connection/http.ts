@@ -686,6 +686,30 @@ export async function requestPlain(
   return JSON.parse(raw);
 }
 
+/** As `requestIfChanged`, with plain numbers as `requestPlain` has them. */
+export async function requestPlainIfChanged(
+  path: string,
+  key: string,
+  etag: string | null,
+  maxBytes: number,
+  limitMs: number,
+  signal: AbortSignal,
+): Promise<{ value: unknown; etag: string | null } | null> {
+  const reply = await exchange(
+    "GET",
+    path,
+    key,
+    undefined,
+    maxBytes,
+    limitMs,
+    etag,
+    signal,
+  );
+  return reply.unchanged
+    ? null
+    : { value: JSON.parse(reply.raw), etag: reply.headers.get("ETag") };
+}
+
 function refusal(status: number, raw: string): RequestError {
   try {
     const { error, ...details } = record(parse(raw));

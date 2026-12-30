@@ -221,12 +221,12 @@ impl Work {
         let fast = attempt.fast && self.ai.supports_fast(profile, model).await;
         let command = self.ai.build(profile, None, Some((model, fast)))?;
         let meter = Arc::default();
-        let account = (profile.id, profile.provider);
         let record = Record::start(
             &self.pool,
             Origin::compaction(self.session),
-            account,
-            (model, effort),
+            (&self.ai, profile),
+            (model, effort, fast),
+            Some(remote),
             &meter,
         );
         let outcome = match profile.provider {

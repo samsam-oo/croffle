@@ -544,5 +544,12 @@ Navigation, menus, and interaction feedback use the short motion tokens in
 asks for reduced motion. Chat history and reopened chats do not replay the
 arrival of their messages.
 
+Settings → **Usage** (`src/features/usage/`,
+[ADR 0357](../docs/adr/0357-a-usage-page.md), proposed) reads `GET /api/usage`
+for days in the device's time zone: when shown, 1.5 seconds after an
+`assistant`, `ai_failed` or `ai_cancelled` event, and every 30 seconds with
+`If-None-Match`, only while visible. In the design preview, `?usage=empty`,
+`failed` or `stale` shows those states.
+
 Design preview (dev only, fixture data, no engine): open `/#design-preview`
 on either server.

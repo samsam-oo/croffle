@@ -24,13 +24,15 @@ import { aiState, saveBotAi } from "./ai";
 import { inbox } from "./inbox";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 import { schedules } from "./schedules";
+import { usage } from "./usage";
 
 /**
  * Static stand-in for the engine's JSON API inside the DEV design preview
  * frame: Settings reads fixed AI account, approval, and integration
- * answers, and each signed-in account's made-up model list. The bots'
- * model orders (see ai.ts), what they learn and may do, the helper model, the
- * MCP servers with their changes, and the Composio For You profiles (see
+ * answers, made-up token use (see usage.ts), and each signed-in account's
+ * made-up model list. The bots' model orders (see ai.ts), what they learn and
+ * may do, the helper model, the MCP servers with their changes, and the
+ * Composio For You profiles (see
  * `USER_KEYS`) and existing app accounts added stay until the frame reloads,
  * as do the schedules (see schedules.ts), the changes the AI asked for (see
  * manage.ts) once approved, and the Inbox with the people in it (see inbox.ts);
@@ -1402,11 +1404,13 @@ export function installFixtureApi(): void {
                     ? channels(method, init?.body)
                     : url.pathname === INTEGRATIONS_PATH
                       ? integrations(method, init?.body)
-                      : url.pathname === "/api/schedules"
-                        ? schedules(method, init?.body)
-                        : method === "POST" && url.pathname === "/api/manage"
-                          ? manage(init?.body)
-                          : inbox(method, url.pathname, init);
+                      : url.pathname === "/api/usage"
+                        ? usage(method, url.searchParams)
+                        : url.pathname === "/api/schedules"
+                          ? schedules(method, init?.body)
+                          : method === "POST" && url.pathname === "/api/manage"
+                            ? manage(init?.body)
+                            : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

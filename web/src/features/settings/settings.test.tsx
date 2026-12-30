@@ -1164,6 +1164,7 @@ describe("settings pages", () => {
       [
         "General",
         "AI Accounts",
+        "Usage",
         "Integrations",
         "Vault",
         "Schedules",
@@ -2888,6 +2889,7 @@ describe("settings links", () => {
     ["notifications", "reply-finished"],
     ["privacy", "reports"],
     ["ai-accounts", "accounts"],
+    ["usage", "usage"],
     ["nodes", "nodes"],
     ["devices", "devices"],
     ["mcp", "mcp"],
