@@ -5,9 +5,9 @@
 - Deciders: project owner (details pending review)
 - **Not what the owner reported.** On 2026-12-30 (summarized from Korean) the
   owner reported that a sign-in is lost when a page in tab 1 opens tab 2, later
-  that it happens in Gabia's console, and that a restart of the browser is not
-  the cause. This record fixes a separate defect found while looking for that
-  one. The report stays open; see "Still open: the new tab".
+  that it happens in one site's console, and that a restart of the browser is
+  not the cause. This record fixes a separate defect found while looking for
+  that one; see "The reported sign-out".
 - Drafted, not approved individually: everything below.
 - Amends in part [0079](0079-browser-for-bots-on-a-node.md) (proposed), item 2:
   the profile that stays now includes session cookies.
@@ -79,10 +79,19 @@ session.
   process has got its number by then, the old tabs load again once.
 - Not tried: a node's browser on macOS, and `linux/arm64`.
 
-## Still open: the new tab
+## The reported sign-out
 
-Compared on 2026-12-30 with an ordinary Chromium of the same version in a window,
-without agent-browser, at local sites:
+**It comes from the network address, not from the new tab.** Seen on 2026-12-30
+in a signed-in bot browser: the console asks an API of the site for a token,
+that request fails, and the console then goes to its sign-in page. Without a
+sign-in, every request to that API from the network address of the browser's
+server was answered `520`, while another network got ordinary answers. Whether
+the site blocks the address on purpose, and how the failure leads to the
+sign-out, is not known. Nothing in croffle was changed for it: a browser on a node
+in another network, or the site allowing the address, would be the ways around.
+
+What was compared before that, on 2026-12-30, with an ordinary Chromium of the same version in
+a window, without agent-browser, at local sites:
 
 - **A sign-in bound to the client hints ends in the first request of a tab
   without an opener**, only in our image. With `linux` it takes a site that asks
@@ -90,13 +99,14 @@ without agent-browser, at local sites:
   `macos` any HTTPS site gets `Sec-CH-UA-Platform: "Linux"`. A node's own Chrome
   without `CROFFLE_BROWSER_PLATFORM` is not affected. This is the gap that
   [0262](0262-one-desktop-identity-for-the-browser.md) (proposed) leaves open.
-- **It doesn't explain Gabia with `linux`.** None of its public pages asked for
-  such hints. Its way of keeping the session and opening tabs, read from its
-  public scripts and copied to a local site, behaved the same in both browsers.
+- That gap doesn't explain the report: none of the site's public pages asked for
+  such hints with `linux`. Its way of keeping the session and opening tabs, read
+  from its public scripts and copied to a local site, behaved the same in both
+  browsers.
 - A site that keeps its token only in `sessionStorage`, and signs out where it is
   missing, ends the session in both browsers.
 
-Ways to close the gap, tried and not adopted:
+Ways to close that gap of the first request, still open, tried and not adopted:
 
 - An override on the waiting tab, for its session, its tab or the whole browser
   comes too late or doesn't exist.
@@ -111,7 +121,6 @@ Ways to close the gap, tried and not adopted:
 
 ## Open questions
 
-- What ends the session at Gabia, which only somebody signed in there can see.
 - Whether a form's content may pass through the service for `windows` and
   `macos`, or whether those two should go
   ([0299](0299-the-default-browser-says-linux-everywhere.md), proposed).
