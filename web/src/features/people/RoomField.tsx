@@ -161,6 +161,7 @@ export function RoomField({
 
   const field = useMessageField<MentionTarget>({
     chat: room,
+    text,
     onText: (next) => {
       setChoosing(null);
       write(next);

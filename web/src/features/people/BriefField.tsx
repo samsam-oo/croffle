@@ -48,6 +48,7 @@ export function BriefField({
   };
   const field = useMessageField<never>({
     chat: "brief",
+    text,
     onText: setText,
     busy: locked,
     suggest: () => null,
