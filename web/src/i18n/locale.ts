@@ -30,6 +30,11 @@ function speaks(language: string, locale: Locale): boolean {
   return language.toLowerCase().split("-", 1)[0] === locale;
 }
 
+/** The supported language of the browser, falling back to English. */
+export function systemLocale(): Locale {
+  return speaks(navigator.language, "ko") ? "ko" : "en";
+}
+
 /** The language of the texts now. */
 export function locale(): Locale {
   return current;
@@ -48,8 +53,7 @@ export function formatTag(): string {
 async function show(next: Language): Promise<boolean> {
   turns += 1;
   const turn = turns;
-  const to =
-    next !== "system" ? next : speaks(navigator.language, "ko") ? "ko" : "en";
+  const to = next === "system" ? systemLocale() : next;
   const loaded = to === "ko" ? (await import("./ko")).ko : en;
   if (turn !== turns) return false;
   choice = next;

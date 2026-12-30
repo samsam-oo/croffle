@@ -10,6 +10,7 @@ export {
   locale,
   prepareLocale,
   setLocale,
+  systemLocale,
   useLocale,
   useLocaleChoice,
   type Locale,

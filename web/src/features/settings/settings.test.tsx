@@ -5,6 +5,7 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { setLocale, t } from "../../i18n";
 import { openOptions, pickOption } from "../../test/select";
 import type { ApprovalMode, ApprovalPolicy } from "../ai/approvalPolicy";
 import type {
@@ -18,6 +19,7 @@ import type {
 import { RequestError } from "../connection/http";
 import type { PeopleApi, User } from "../people/types";
 import { useTheme } from "../theme/useTheme";
+import { AppearancePage } from "./AppearancePage";
 import {
   closedConfig,
   isChat,
@@ -1304,6 +1306,52 @@ describe("settings pages", () => {
     expect(document.documentElement).not.toHaveClass("dark");
     expect(light).toHaveAttribute("aria-pressed", "true");
   });
+
+  it.each([
+    {
+      browser: "ko-KR",
+      explicit: "en",
+      resolved: "ko",
+      language: "한국어",
+    },
+    {
+      browser: "fr-FR",
+      explicit: "ko",
+      resolved: "en",
+      language: "English",
+    },
+  ] as const)(
+    "labels System with the $browser browser language, not explicit $explicit",
+    async ({ browser, explicit, resolved, language }) => {
+      const browserLanguage = vi
+        .spyOn(navigator, "language", "get")
+        .mockReturnValue(browser);
+      try {
+        await act(() => setLocale(explicit));
+        const user = userEvent.setup();
+        render(<AppearancePage theme="system" onChooseTheme={vi.fn()} />);
+        const select = screen.getByRole("combobox", {
+          name: t("settings.language"),
+        });
+        const systemLabel = `${t("settings.language.system")} · ${language}`;
+        const options = await openOptions(user, select);
+        expect(
+          options.find((option) => option.textContent === systemLabel),
+        ).toHaveAttribute("aria-selected", "false");
+
+        await pickOption(user, select, systemLabel);
+        await waitFor(() => {
+          expect(document.documentElement).toHaveAttribute("lang", resolved);
+          expect(select).toHaveTextContent(
+            `${t("settings.language.system")} · ${language}`,
+          );
+        });
+      } finally {
+        browserLanguage.mockRestore();
+        await act(() => setLocale("en"));
+      }
+    },
+  );
 
   it("finds a setting from the keyboard and opens its page", async () => {
     server.telemetry = { enabled: true, asked: true, configured: true };

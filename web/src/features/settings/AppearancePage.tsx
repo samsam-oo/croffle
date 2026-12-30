@@ -1,7 +1,7 @@
 import { ArrowUp, Check, Search, Settings } from "lucide-react";
 import { useState } from "react";
 
-import { setLocale, useLocale, useLocaleChoice, useT } from "../../i18n";
+import { setLocale, systemLocale, useLocaleChoice, useT } from "../../i18n";
 import { isLanguage } from "../../preferences";
 import {
   Button,
@@ -96,7 +96,7 @@ function Preview({ theme }: { readonly theme: ThemeChoice }) {
 function LanguageSetting() {
   const t = useT();
   const choice = useLocaleChoice();
-  const locale = useLocale();
+  const system = systemLocale();
   const [failed, setFailed] = useState(false);
   const choose = (value: string) => {
     if (!isLanguage(value)) return;
@@ -117,7 +117,7 @@ function LanguageSetting() {
             options={[
               {
                 value: "system",
-                label: `${t("settings.language.system")} · ${locale === "ko" ? "한국어" : "English"}`,
+                label: `${t("settings.language.system")} · ${system === "ko" ? "한국어" : "English"}`,
               },
               { value: "en", label: "English" },
               { value: "ko", label: "한국어" },
