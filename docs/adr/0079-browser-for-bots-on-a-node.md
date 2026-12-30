@@ -9,6 +9,9 @@
   limit and approval rules, not an ordinary agent-browser command.
 - Amended in part by [0272](0272-masked-secrets-and-one-time-codes-in-chat.md)
   (proposed), only item 6: page text reaches the model without withheld lines.
+- Amended in part (2026-12-30) by
+  [0351](0351-sign-ins-outlive-a-browser-restart.md) (proposed), only item 2:
+  session cookies stay in the profile too when the browser closes.
 - Note: on 2026-12-22 the owner asked how OpenMausBot does its browser,
   got a proposal for croffle, and answered to build it that way and to
   provide the browser through Docker Compose (summarized from Korean).

@@ -4,7 +4,9 @@
 //! Every bot has its own Chrome with its own persistent profile,
 //! `<profiles>/<bot id>/profile`, so its sign-ins survive restarts and never
 //! reach another bot. agent-browser keeps one background process per bot that
-//! owns that Chrome and closes it after [`IDLE_MS`] without a command.
+//! owns that Chrome and closes it after [`IDLE_MS`] without a command. The
+//! next one starts without the old tabs, but with every cookie: also session
+//! cookies, which many sites sign in with and Chrome would drop.
 //!
 //! Each ordinary action is parsed onto a fixed list of agent-browser commands: no
 //! script, file, command-line flag, or profile can be chosen from outside.
@@ -103,12 +105,16 @@ const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// `navigator.webdriver` false, as in a browser that a person started. That
 /// is Chromium's own switch; nothing is injected into pages.
 ///
+/// Chrome keeps session cookies over a restart only when it also restores the
+/// last session. [`forget_tabs`] leaves no tabs in that to restore.
+///
 /// A headless Chrome's screen is 800x600, smaller than agent-browser's window.
 const CHROME_ARGS: &str = "--host-resolver-rules=MAP localhost ~NOTFOUND,\
     MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
     MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
     MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND\n\
     --disable-blink-features=AutomationControlled\n\
+    --restore-last-session\n\
     --screen-info={1920x1080}";
 
 /// Milliseconds without a command after which a bot's Chrome closes.
@@ -1008,6 +1014,7 @@ impl Browser {
         }
         #[cfg(target_os = "linux")]
         release(&profile);
+        forget_tabs(&profile);
 
         let mut child = self
             .command()
@@ -1125,6 +1132,16 @@ fn release(profile: &Path) {
             // the command reports.
             let _removed = std::fs::remove_file(profile.join(name));
         }
+    }
+}
+
+/// Removes the tabs that the last Chrome left in `profile`, unless one runs:
+/// Chrome holds the lock before it reads or writes them. The next Chrome would
+/// otherwise load all of them again, see [`CHROME_ARGS`].
+fn forget_tabs(profile: &Path) {
+    if profile.join("SingletonLock").symlink_metadata().is_err() {
+        // Usually there are none. What cannot be removed only comes back.
+        let _removed = std::fs::remove_dir_all(profile.join("Default/Sessions"));
     }
 }
 
@@ -1523,6 +1540,27 @@ mod tests {
         release(dir.path());
         assert!(lock.symlink_metadata().is_err());
     }
+    #[cfg(unix)]
+    #[test]
+    fn a_new_chrome_gets_the_cookies_but_not_the_tabs_of_the_last_one() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let tabs = dir.path().join("Default/Sessions/Tabs_1");
+        let cookies = dir.path().join("Default/Cookies");
+        std::fs::create_dir_all(tabs.parent().expect("directory")).expect("directory");
+        for file in [&tabs, &cookies] {
+            std::fs::write(file, "x").expect("file");
+        }
+        // As Chrome does it: a link that leads nowhere.
+        let lock = dir.path().join("SingletonLock");
+        std::os::unix::fs::symlink("host-1", &lock).expect("lock");
+        forget_tabs(dir.path());
+        assert!(tabs.exists(), "a running Chrome still uses them");
+
+        std::fs::remove_file(&lock).expect("unlocked");
+        forget_tabs(dir.path());
+        assert!(!tabs.exists());
+        assert!(cookies.exists());
+    }
 
     #[cfg(unix)]
     pub(super) mod commands {
@@ -1622,6 +1660,8 @@ mod tests {
             let env = fake.read("env");
             assert!(!env.contains("hunter2") && !text.contains("hunter2"));
             assert!(env.contains("AGENT_BROWSER_SESSION=bot-101\n"));
+            // Without it Chrome signs the bot out of sites at every start.
+            assert!(env.contains("\n--restore-last-session\n"));
             assert!(env.contains("/101/profile\n"));
             assert!(!env.contains("CARGO"), "inherited environment");
             assert_eq!(
