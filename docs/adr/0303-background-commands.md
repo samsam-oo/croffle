@@ -10,6 +10,9 @@
   taken from it.
 - Extends [0039](0039-agent-history-task-skill-and-node-tools.md) and
   [0045](0045-check-back-reminders-and-work-between-bots.md).
+- Amended in part by [0353](0353-background-commands-for-days.md) (proposed):
+  a command may run for 24 hours, or up to 7 days when the bot asks for it,
+  and the node remembers its end for a day.
 
 ## Context
 

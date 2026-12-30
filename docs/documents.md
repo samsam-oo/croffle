@@ -1817,7 +1817,7 @@ longer than the 10 seconds of `/run`.
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `start` | optional `node`, `command` | `{"id","state":"running"}` at once, in manual mode after the approval a `/run` of it needs |
+| `start` | optional `node`, `command`, optional `hours` (1 to 168, default 24) | `{"id","state":"running","hours"}` at once, in manual mode after the approval a `/run` of it needs |
 | `list` | none | `{"jobs":[…]}`, the bot's newest 20 of this chat |
 | `read` | `id` | the state and at most 12 KiB of the latest output |
 | `stop` | `id` | kills the command and answers its state |
@@ -1827,8 +1827,11 @@ longer than the 10 seconds of `/run`.
   the node program was restarted or the node removed, so nobody knows how it
   ended.
 - **Limits.** At most 4 run at a time per bot (`limited`) and 8 per node,
-  each for up to 60 minutes. `start` is `forbidden` in chats of channels and
-  connected apps, and all of `/job` to a [guest](security.md#guest-bots),
+  each for up to its `hours`, after which the node kills it
+  ([ADR 0353](adr/0353-background-commands-for-days.md), proposed). A node
+  whose croffle is older kills it after an hour: the answer then has
+  `"hours":1` and a `note` that says so. `start` is `forbidden` in chats of
+  channels and connected apps, and all of `/job` to a [guest](security.md#guest-bots),
   which has no chat there to hear the end in. A node without `shell_start` answers a text that starts
   with `error: `, and nothing runs.
 - **The end.** When a command ends and the bot has not read that, its chat

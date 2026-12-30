@@ -1107,7 +1107,7 @@ describe("Conversation", () => {
   });
 
   it("asks to run a command in the background as that exact command", () => {
-    const ask = (command: string, more = "") => {
+    const ask = (command: string, more = "", hours?: number) => {
       const { unmount } = render(
         <Conversation
           engine={engineWith({
@@ -1115,7 +1115,7 @@ describe("Conversation", () => {
               event("ai_started"),
               event("approval_requested", {
                 approvalId: 3n,
-                text: `/job ${JSON.stringify({ op: "start", node: 7, command })}${more}`,
+                text: `/job ${JSON.stringify({ op: "start", node: 7, command, hours })}${more}`,
               }),
             ],
           })}
@@ -1131,6 +1131,14 @@ describe("Conversation", () => {
     expect(plain).toContain("Run command in the background on an unknown node");
     expect(plain).toContain('make "all"');
     expect(plain).not.toContain("/job");
+    for (const [hours, limit] of [
+      [1, "on an unknown node for up to 1 hour"],
+      [168, "on an unknown node for up to 168 hours"],
+    ] as const) {
+      const limited = ask("make", "", hours);
+      expect(limited).toContain(limit);
+      expect(limited).not.toContain("/job");
+    }
     expect(ask("rm a\u0007b")).toContain("U+0007");
     // Whatever does not read as the engine writes it shows as it is.
     expect(ask("make", " ")).toContain(

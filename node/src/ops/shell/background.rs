@@ -2,8 +2,8 @@
 //!
 //! [`Commands`] holds every background command of this process. One starts
 //! like any other shell command (see [`super::spawn`]) and then runs on its
-//! own until it exits, [`Commands::stop`] ends it, or [`Limits::run`] has
-//! passed. Whichever comes first, everything left in its process group or
+//! own until it exits, [`Commands::stop`] ends it, or the time it was given
+//! has passed. Whichever comes first, everything left in its process group or
 //! job is killed. At most [`Limits::running`] run at a time. The last
 //! [`MAX_TAIL`] bytes of combined output are kept, also of a command that
 //! ended, for [`Limits::keep`] after its end; of those that ended, only the
@@ -52,8 +52,6 @@ fn is_id(id: &str) -> bool {
 
 #[derive(Clone, Copy)]
 struct Limits {
-    /// Longest run of one command.
-    run: Duration,
     /// How long a command that ended is remembered.
     keep: Duration,
     /// Most commands running at a time.
@@ -65,8 +63,9 @@ struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            run: Duration::from_secs(60 * 60),
-            keep: Duration::from_secs(60 * 60),
+            // As long as the engine keeps the output, so that a command that
+            // ends while the link is down is not lost.
+            keep: Duration::from_secs(24 * 60 * 60),
             running: 8,
             ended: 64,
         }
@@ -81,7 +80,7 @@ pub(crate) enum State {
     Ended(ExitStatus),
     /// It was killed because the engine asked for it.
     Stopped,
-    /// It was killed at [`Limits::run`].
+    /// It was killed at its time limit.
     TimedOut,
 }
 
@@ -125,12 +124,14 @@ fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Commands {
-    /// Starts `line` in `root` as `id` and returns once it runs.
+    /// Starts `line` in `root` as `id`, to be killed after `limit`, and
+    /// returns once it runs.
     pub(in crate::ops) async fn start(
         &self,
         root: &Path,
         id: &str,
         line: &str,
+        limit: Duration,
     ) -> Result<(), &'static str> {
         if !is_id(id) {
             return Err(BAD_ID);
@@ -171,9 +172,9 @@ impl Commands {
             entries: Arc::downgrade(&self.entries),
             id: id.to_owned(),
         };
-        let Limits { run, keep, .. } = self.limits;
+        let keep = self.limits.keep;
         let task = tokio::spawn(async move {
-            supervised.finish(stdout, stderr, run).await;
+            supervised.finish(stdout, stderr, limit).await;
             sleep(keep).await;
             expiry.forget();
         })
@@ -362,6 +363,8 @@ mod tests {
     use super::{Commands, LIMITED, Limits, MAX_TAIL, State, Tail, UNKNOWN};
 
     const WAIT: Duration = Duration::from_secs(10);
+    /// A time limit no test reaches.
+    const LONG: Duration = Duration::from_secs(60 * 60);
 
     fn commands(limits: Limits) -> Commands {
         Commands {
@@ -396,7 +399,7 @@ mod tests {
 
     /// Starts `line`, which must write its shell's process ID to `pid`.
     async fn start_with_pid(commands: &Commands, root: &Path, id: &str, line: &str) {
-        commands.start(root, id, line).await.expect("starts");
+        commands.start(root, id, line, LONG).await.expect("starts");
         let started = Instant::now();
         while std::fs::read_to_string(root.join("pid")).map_or(true, |pid| !pid.ends_with('\n')) {
             assert!(started.elapsed() < WAIT, "no pid file");
@@ -411,7 +414,7 @@ mod tests {
         let started = Instant::now();
         let line = "echo first; while [ ! -e go ]; do sleep 0.05; done; echo last >&2; exit 3";
         commands
-            .start(dir.path(), &id(1), line)
+            .start(dir.path(), &id(1), line, LONG)
             .await
             .expect("starts");
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -440,17 +443,13 @@ mod tests {
     #[tokio::test]
     async fn the_time_limit_kills_the_whole_group() {
         let dir = root();
-        let commands = commands(Limits {
-            run: Duration::from_millis(500),
-            ..Limits::default()
-        });
-        start_with_pid(
-            &commands,
-            dir.path(),
-            &id(1),
-            "sleep 60 & echo $! > pid; wait",
-        )
-        .await;
+        let commands = Commands::default();
+        let line = "sleep 60 & echo $! > pid; wait";
+        let limit = Duration::from_millis(500);
+        commands
+            .start(dir.path(), &id(1), line, limit)
+            .await
+            .expect("starts");
         assert_eq!(ended(&commands, &id(1)).await, State::TimedOut);
         assert!(gone(dir.path()).await, "background process survived");
     }
@@ -508,7 +507,7 @@ mod tests {
         let commands = Commands::default();
         for n in [1, 2] {
             commands
-                .start(dir.path(), &id(n), "sleep 60")
+                .start(dir.path(), &id(n), "sleep 60", LONG)
                 .await
                 .expect("starts");
         }
@@ -526,7 +525,7 @@ mod tests {
             ended: 1,
             ..Limits::default()
         });
-        let start = async |n: u8, line| commands.start(dir.path(), &id(n), line).await;
+        let start = async |n: u8, line| commands.start(dir.path(), &id(n), line, LONG).await;
         assert_eq!(start(1, "sleep 60").await, Ok(()));
         assert_eq!(
             start(1, "touch twice").await,
@@ -545,7 +544,7 @@ mod tests {
         assert_eq!(commands.poll(&id(2), 0), Err(UNKNOWN));
         for bad in ["", "1", &"A".repeat(32), &"a".repeat(33)] {
             assert_eq!(
-                commands.start(dir.path(), bad, "true").await,
+                commands.start(dir.path(), bad, "true", LONG).await,
                 Err("id must be 32 lowercase hex digits")
             );
         }
@@ -560,7 +559,7 @@ mod tests {
             ..Limits::default()
         });
         commands
-            .start(dir.path(), &id(1), "true")
+            .start(dir.path(), &id(1), "true", LONG)
             .await
             .expect("starts");
         let started = Instant::now();
@@ -576,7 +575,7 @@ mod tests {
         let commands = Commands::default();
         let line = "head -c 300000 /dev/zero | tr '\\0' a; echo the end";
         commands
-            .start(dir.path(), &id(1), line)
+            .start(dir.path(), &id(1), line, LONG)
             .await
             .expect("starts");
         assert_eq!(code(ended(&commands, &id(1)).await), Some(0));
