@@ -452,6 +452,7 @@ export function Composer({
   const alerting = hint === attached.problem;
   const field = useMessageField<MentionTarget | Command>({
     chat: bot.sessionId,
+    text,
     onText: (next) => {
       write(next);
       clearProblem();

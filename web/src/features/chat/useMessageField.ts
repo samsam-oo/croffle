@@ -106,6 +106,7 @@ export interface MessageFieldView<T> {
  */
 export function useMessageField<T>({
   chat,
+  text,
   onText,
   busy,
   suggest,
@@ -119,6 +120,7 @@ export function useMessageField<T>({
 }: {
   /** Whose draft it is; what is open for another one's is let go. */
   readonly chat: bigint | string;
+  readonly text: string;
   /** Told each edit, whatever makes it. */
   readonly onText: (text: string) => void;
   /** The text can be neither edited nor sent. */
@@ -417,6 +419,12 @@ export function useMessageField<T>({
       ime.pendingChat = null;
     },
     onCompositionEnd: (event) => {
+      // Firefox tells of the text it commits only after this event. Rendering
+      // before the owner has it would put the old text back.
+      const { value } = event.currentTarget;
+      if (value !== text) {
+        onText(value);
+      }
       setComposing(false);
       const ime = composition.current;
       ime.active = false;

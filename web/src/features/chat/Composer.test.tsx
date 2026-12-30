@@ -158,6 +158,20 @@ describe("Composer lists", () => {
   });
 });
 
+describe("Composer composition", () => {
+  it("keeps text an input method commits before the input event, as in Firefox", async () => {
+    const { engine, field, user } = setup();
+    await user.type(field, "- ");
+    fireEvent.compositionStart(field);
+    field.setRangeText("한글", 2, 2, "end");
+    fireEvent.compositionEnd(field, { data: "한글" });
+    expect(field).toHaveValue("- 한글");
+    fireEvent.input(field);
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "- 한글");
+  });
+});
+
 describe("Composer formatting", () => {
   it("opens every tool at a right-click, even in an empty draft beside Stop", async () => {
     const { field, user } = setup(7n);
