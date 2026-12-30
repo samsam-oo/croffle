@@ -257,6 +257,7 @@ import {
   validPaneEntry,
 } from "./panes.mjs";
 import { FRAME_COLOR, startMockRfb } from "./rfb.mjs";
+import { checkMarkdownTables } from "./tables.mjs";
 import {
   closeOptions,
   openOptions,
@@ -7795,6 +7796,13 @@ async function demo(work) {
   await screenshot(page, shots, "not-connected");
   log("the first message made a chat and failed as signed out");
   await checkPhoneSearch(page, unanswered);
+  await checkMarkdownTables(page, {
+    chat,
+    send,
+    check,
+    until,
+    assertNoHorizontalOverflow,
+  });
 
   // Only a connected node with the Screen scope offers its preview. The
   // idle window has nothing to manage nodes with, stays while the chat is
