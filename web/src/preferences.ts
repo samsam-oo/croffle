@@ -12,6 +12,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { inWindowsApp } from "./windows";
+import { isQuickChatWindow } from "./features/quickChat/window";
 
 /** `system` follows the browser. */
 export type Language = "system" | "en" | "ko";
@@ -131,6 +132,7 @@ export function loadShortcuts(): Shortcuts {
 
 /** An app from before them leaves them to its webview, as the language. */
 export function saveShortcuts(shortcuts: Shortcuts): void {
+  if (isQuickChatWindow()) return;
   try {
     localStorage.setItem(SHORTCUTS_ENTRY, JSON.stringify(shortcuts));
   } catch {
@@ -156,6 +158,7 @@ export function loadLanguage(): Language {
  * it when the app ends.
  */
 export function saveLanguage(language: Language): void {
+  if (isQuickChatWindow()) return;
   try {
     localStorage.setItem(LANGUAGE_ENTRY, language);
   } catch {
@@ -284,7 +287,7 @@ export async function loadPreferences(): Promise<void> {
       stored ??= answer.held;
       // A late answer no longer changes what the user already sees.
       if (waiting) current = answer.held;
-      if (!answer.saved) moveWebPreferences(waiting);
+      if (!answer.saved && !isQuickChatWindow()) moveWebPreferences(waiting);
     },
     () => undefined,
   );
@@ -314,6 +317,7 @@ function moveWebPreferences(show: boolean): void {
  * take still applies until the page is gone.
  */
 export function changePreferences(change: PreferenceChange): void {
+  if (isQuickChatWindow()) return;
   if (!keepsPreferences()) {
     saveWebPreferences(change);
     return;
@@ -361,6 +365,6 @@ async function save(): Promise<void> {
 
 /** The last chance for a choice that waits for an earlier save, or failed. */
 function saveBeforeLeaving(): void {
-  if (saved === made || stored === null) return;
+  if (isQuickChatWindow() || saved === made || stored === null) return;
   send(stored).catch(() => undefined);
 }

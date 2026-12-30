@@ -186,6 +186,7 @@ export function PickerFrame({
   onAddressKey,
   onBack,
   trigger,
+  embedded = false,
   rows,
   children,
 }: {
@@ -203,6 +204,8 @@ export function PickerFrame({
   readonly onAddressKey?: (key: "Backspace" | "Enter") => void;
   readonly onBack: (() => void) | undefined;
   readonly trigger?: RefObject<HTMLButtonElement | null>;
+  /** An inline quick-window picker, rather than a dialog or phone page. */
+  readonly embedded?: boolean;
   readonly rows: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -371,7 +374,12 @@ export function PickerFrame({
       >
         {rows}
       </div>
-      <div className="flex recipient-actions shrink-0 flex-col justify-end">
+      <div
+        className={cn(
+          "flex shrink-0 flex-col justify-end",
+          !embedded && "recipient-actions",
+        )}
+      >
         {children}
       </div>
     </div>
@@ -384,13 +392,18 @@ export function PickerFrame({
       continueSearch();
     }
   };
-  if (!onBack) {
+  if (!onBack || embedded) {
     return (
       <div
-        className="
-          recipient-panel mx-auto flex min-h-0 w-full flex-col safe-bottom
-          max-lg:flex-1
-        "
+        className={cn(
+          "mx-auto flex min-h-0 w-full flex-col",
+          embedded
+            ? "h-full"
+            : `
+              recipient-panel safe-bottom
+              max-lg:flex-1
+            `,
+        )}
         data-group={canGroup ? true : undefined}
         onKeyDown={(event) => {
           if (event.key === "Escape") escape(event.nativeEvent);

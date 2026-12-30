@@ -42,6 +42,7 @@ import { notifyLive } from "../../liveNotifications";
 import { canChangeServer } from "../../server";
 import { cancelTurn } from "../ai/api";
 import type { BotImport } from "../bots/botImport";
+import { isQuickChatWindow } from "../quickChat/window";
 import { disconnectNotifications } from "../settings/notificationPlatform";
 import { clearKey, loadKey, saveKey } from "../storage";
 import { PairingStore } from "../storage/pairing";
@@ -1418,8 +1419,10 @@ export class EngineClient {
         this.#publishedAt = performance.now();
       });
     }
-    for (const cursor of alerts) {
-      notifyLive(cursor);
+    if (!isQuickChatWindow()) {
+      for (const cursor of alerts) {
+        notifyLive(cursor);
+      }
     }
     for (const { told, done } of this.#followers) {
       if (!this.#ready || (publishing && this.#published.some(told))) {
@@ -1469,7 +1472,7 @@ export class EngineClient {
         }
         if (key === null) {
           // Finishes what an app closed while disconnecting left behind.
-          disconnectNotifications("");
+          if (!isQuickChatWindow()) disconnectNotifications("");
           this.#linkNeed = "required";
         }
         if (this.#blocked !== null) {

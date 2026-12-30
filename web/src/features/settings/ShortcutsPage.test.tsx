@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   changeShortcuts,
@@ -84,6 +84,13 @@ function press(code: string, key: string, init: KeyboardEventInit = {}) {
 function matches(name: Shortcut, init: KeyboardEventInit) {
   return matchesShortcut(new KeyboardEvent("keydown", init), name);
 }
+
+afterEach(() => {
+  delete document.documentElement.dataset["croffleQuickChat"];
+  delete document.documentElement.dataset["croffleQuickWindow"];
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   resetShortcuts();

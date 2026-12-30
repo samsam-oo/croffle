@@ -62,6 +62,10 @@ describe("refusalOf", () => {
     ["KeyK", "browser", "modifier"],
     ["Shift+KeyK", "browser", "modifier"],
     ["Shift+ArrowUp", "Mac app", "modifier"],
+    ["Space", "app", "modifier"],
+    ["Shift+Space", "Mac app", "modifier"],
+    ["Alt+Shift+Space", "Mac app", null],
+    ["Mod+Alt+Space", "app", null],
     ["F4", "browser", null],
     ["Shift+F4", "app", null],
     ["F2", "app", "fixed"],
@@ -104,6 +108,16 @@ describe("refusalOf", () => {
     expect(refusalOf(binding(text), PLATFORMS[platform])).toBe(refusal);
   });
 
+  it.each(["F4", "Shift+F4"])(
+    "requires a modifier for %s only for global shortcuts",
+    (text) => {
+      expect(refusalOf(binding(text), { ...PLATFORMS.app, global: true })).toBe(
+        "modifier",
+      );
+      expect(refusalOf(binding(text), PLATFORMS.app)).toBeNull();
+    },
+  );
+
   it("looks at each of the nine digits", () => {
     const digits = binding("Mod+Shift+Digit1");
     expect(refusalOf(digits, PLATFORMS["Mac app"], true)).toBe("system");
@@ -136,6 +150,7 @@ describe("pressedBinding", () => {
     ["the place for Hangul", "KeyK", "ㅏ", "K"],
     ["the sign of another layout", "KeyQ", "'", "'"],
     ["the digit of a layout with signs there", "Digit1", "&", "1"],
+    ["Space by its name", "Space", " ", "Space"],
   ])("takes %s", (_, code, key, taken) => {
     expect(pressedBinding(press(code, key), false, false)).toEqual({
       key: taken,

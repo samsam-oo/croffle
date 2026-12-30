@@ -40,6 +40,7 @@ import {
   SettingsPage,
   SettingsSection,
   SHORTCUT_GROUPS,
+  shortcutAvailable,
   shortcutBindings,
   shortcutCommand,
   SHORTCUTS,
@@ -48,6 +49,7 @@ import {
   type Binding,
   type Shortcut,
 } from "../../ui";
+import { useQuickChatShortcutError } from "./useQuickChatShortcut";
 import {
   bindingsLeft,
   browserUses,
@@ -209,6 +211,7 @@ function ShortcutRow({
   name,
   recording,
   note,
+  error,
   onRecord,
   onStop,
   onDismiss,
@@ -219,6 +222,7 @@ function ShortcutRow({
   /** Whether the next keys pressed become its keys. */
   readonly recording: boolean;
   readonly note: Note | null;
+  readonly error: string | null;
   readonly onRecord: () => void;
   readonly onStop: () => void;
   readonly onDismiss: () => void;
@@ -624,7 +628,15 @@ export function ShortcutsPage() {
     const refusal =
       typeof pressed === "string"
         ? pressed
-        : refusalOf(pressed, { apple: apple(), app: isTauri() }, digits);
+        : refusalOf(
+            pressed,
+            {
+              apple: apple(),
+              app: isTauri(),
+              global: recording === "quickChat",
+            },
+            digits,
+          );
     if (refusal !== null) {
       setNote({ name: recording, kind: "refused", refusal });
     } else if (typeof pressed !== "string") {

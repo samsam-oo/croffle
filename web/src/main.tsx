@@ -7,6 +7,7 @@ import {
   takeNotificationFragment,
   takePairingFragment,
 } from "./features/connection";
+import { isQuickChatWindow } from "./features/quickChat/window";
 import { prepareTheme } from "./features/theme/theme";
 import { locale, prepareLocale } from "./i18n";
 import { closeKeyboardByTouch } from "./ios";
@@ -16,9 +17,10 @@ import { showVisibleArea } from "./viewport";
 // Taken once, before anything waits or renders: the token leaves the address
 // bar and history immediately and is redeemed at most once, also under
 // StrictMode.
-const pairingLink = takePairingFragment();
-const connectRequest = takeConnectFragment();
-const notificationLink = takeNotificationFragment();
+const quickWindow = isQuickChatWindow();
+const pairingLink = quickWindow ? null : takePairingFragment();
+const connectRequest = quickWindow ? null : takeConnectFragment();
+const notificationLink = quickWindow ? null : takeNotificationFragment();
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("Missing #root element in index.html");
@@ -42,7 +44,17 @@ async function start(): Promise<void> {
   // Dev only (removed from production builds): the design preview on fixture
   // data. `#design-preview` is the width switch, `#design-preview-app` the
   // app shell inside its frame, which never reaches an engine.
-  if (
+  if (quickWindow) {
+    // Keep this native-only root outside browser startup and its module-loading
+    // smoke tests; ordinary tabs never need the secondary window's UI.
+    const { QuickChatRoot } =
+      await import("./features/quickChat/QuickChatRoot");
+    root.render(
+      <StrictMode>
+        <QuickChatRoot />
+      </StrictMode>,
+    );
+  } else if (
     import.meta.env.DEV &&
     (window.location.hash === "#design-preview" ||
       window.location.hash === "#design-preview-app")

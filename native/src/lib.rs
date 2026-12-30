@@ -21,7 +21,8 @@
 //! and on Apple platforms and Android commands for registration, sharing a
 //! preview key with the engine, setting the app icon's unread count, and
 //! taking a notification tap or, on Mac, a response typed in a notification.
-//! All require the main window showing the engine origin.
+//! All require the main window showing the engine origin, except read-only
+//! key and preference loads in the session-bound desktop quick-chat window.
 //!
 //! On macOS and Windows the app stays in the menu bar or tray, and the page
 //! shows, stops, and proposes to start or change the node on this computer,
@@ -64,6 +65,10 @@ mod mobile_update;
 pub mod notifications;
 pub mod origin;
 mod preferences;
+#[cfg(any(target_os = "macos", windows, test))]
+mod quick_chat;
+#[cfg(any(target_os = "macos", windows, test))]
+mod quick_shortcut;
 #[cfg(any(target_vendor = "apple", windows, test))]
 mod server;
 pub mod shell;
@@ -261,6 +266,7 @@ const dark = matchMedia('(prefers-color-scheme: dark)').matches;",
         desktop::MARKER,
         desktop::import::MARKER,
         preferences::MARKER,
+        quick_chat::MARKER,
     ])
 }
 
@@ -329,6 +335,47 @@ impl<'de, R: Runtime> CommandArg<'de, R> for EngineCaller {
         } else {
             Err(InvokeError::from(FORBIDDEN))
         }
+    }
+}
+
+/// Read-only key and preference access. Only these two commands accept the
+/// secondary window; EngineCaller remains main-only for every other command.
+struct ReadCaller {
+    session: Session,
+    #[cfg(any(target_os = "macos", windows, test))]
+    quick: Option<quick_chat::Lease>,
+}
+
+impl ReadCaller {
+    fn answer<T, E: From<&'static str>>(&self, result: Result<T, E>) -> Result<T, E> {
+        #[cfg(any(target_os = "macos", windows, test))]
+        if self.quick.as_ref().is_some_and(|lease| !lease.is_open()) {
+            return Err(E::from(FORBIDDEN));
+        }
+        if self.session.is_open() {
+            result
+        } else {
+            Err(E::from(FORBIDDEN))
+        }
+    }
+}
+
+impl<'de, R: Runtime> CommandArg<'de, R> for ReadCaller {
+    fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        #[cfg(any(target_os = "macos", windows, test))]
+        if item.message.webview_ref().label() == quick_chat::LABEL {
+            let caller = quick_chat::Caller::from_command(item)?;
+            return Ok(Self {
+                session: caller.session,
+                quick: Some(caller.lease),
+            });
+        }
+        let caller = EngineCaller::from_command(item)?;
+        Ok(Self {
+            session: caller.0,
+            #[cfg(any(target_os = "macos", windows, test))]
+            quick: None,
+        })
     }
 }
 
@@ -422,8 +469,8 @@ where
 
 /// The stored device key of the engine origin, `null` when there is none.
 #[tauri::command]
-async fn load_key(caller: EngineCaller) -> Result<Option<String>, String> {
-    let engine = Arc::clone(caller.0.engine());
+async fn load_key(caller: ReadCaller) -> Result<Option<String>, String> {
+    let engine = Arc::clone(caller.session.engine());
     caller.answer(blocking(move || engine.keys.load()).await)
 }
 
@@ -436,6 +483,11 @@ async fn save_key(
     key: String,
 ) -> Result<(), String> {
     let key = Zeroizing::new(key);
+    #[cfg(any(target_os = "macos", windows, test))]
+    if caller.0.is_open() {
+        quick_shortcut::clear(&_app);
+        quick_chat::clear(&_app);
+    }
     let engine = Arc::clone(caller.0.engine());
     let saving = blocking(move || engine.keys.save(&key));
     #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
@@ -470,6 +522,11 @@ async fn clear_key(
     _app: AppHandle,
     sign_ins: State<'_, mcp::SignIns>,
 ) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", windows, test))]
+    if caller.0.is_open() {
+        quick_shortcut::clear(&_app);
+        quick_chat::clear(&_app);
+    }
     let engine = Arc::clone(caller.0.engine());
     let clearing = async {
         #[cfg(target_vendor = "apple")]
@@ -631,7 +688,7 @@ async fn connect_server(
     let attempt = shell.attempt().ok_or(FORBIDDEN)?;
     let address = server::admit(&shell, attempt, &address).await?;
     let (page, offer) = (address.page(), address.pairs());
-    let grant = |origin: &EngineOrigin| app.add_capability(engine_capability(origin)).is_ok();
+    let grant = |origin: &EngineOrigin| grant_engine(&app, origin).is_ok();
     let session = shell
         .open(attempt, address.origin, offer, grant)
         .ok_or(UNAVAILABLE)?;
@@ -734,6 +791,8 @@ fn show(app: &AppHandle, url: &str) -> bool {
 /// has no unread count or alerts, and stays in the theme of the engine left.
 #[cfg(any(target_os = "macos", windows))]
 fn leave_engine(app: &AppHandle) {
+    quick_shortcut::clear(app);
+    quick_chat::clear(app);
     desktop::revoke(app);
     #[cfg(windows)]
     windows_alerts::reset(app);
@@ -776,9 +835,19 @@ fn recover(webview: &Webview) {
     let app = webview.app_handle();
     // Losing either page ends a pending question; only main can be restored.
     #[cfg(target_os = "macos")]
-    desktop::prompt::dismiss(app, webview.label());
+    {
+        desktop::prompt::dismiss(app, webview.label());
+        if webview.label() == quick_chat::LABEL {
+            quick_chat::clear(app);
+        }
+    }
     if webview.label() != MAIN {
         return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        quick_shortcut::clear(app);
+        quick_chat::clear(app);
     }
     match app.state::<Arc<Shell>>().restart() {
         shell::Restart::Launcher => {
@@ -1003,6 +1072,8 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
     let capability = SERVER_PERMISSIONS
         .into_iter()
         .fold(capability, CapabilityBuilder::permission);
+    #[cfg(any(target_os = "macos", windows, test))]
+    let capability = capability.permission("allow-set-quick-chat-shortcut");
     #[cfg(target_os = "macos")]
     let capability = WINDOW_PERMISSIONS
         .into_iter()
@@ -1023,6 +1094,15 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
     preferences::PERMISSIONS
         .into_iter()
         .fold(capability, CapabilityBuilder::permission)
+}
+
+/// Added only when Shell first admits an origin, not every time a window is
+/// opened: Tauri retains capabilities for engines that were left.
+fn grant_engine(app: &AppHandle, origin: &EngineOrigin) -> tauri::Result<()> {
+    app.add_capability(engine_capability(origin))?;
+    #[cfg(any(target_os = "macos", windows, test))]
+    app.add_capability(quick_chat::capability(origin))?;
+    Ok(())
 }
 
 /// The capability of the launcher, and of no page from an engine. Names no
@@ -1101,6 +1181,8 @@ fn start() -> Result<(), String> {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         desktop::show(app);
     }));
+    #[cfg(any(target_os = "macos", windows, test))]
+    let builder = quick_shortcut::install(builder).manage(quick_chat::QuickChat::default());
     #[cfg(windows)]
     let builder = builder.manage(windows_alerts::Alerts::default());
     #[cfg(desktop)]
@@ -1192,7 +1274,11 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::prompt::node_answer,
             preferences::load_preferences,
-            preferences::save_preferences
+            preferences::save_preferences,
+            #[cfg(any(target_os = "macos", windows, test))]
+            crate::quick_shortcut::set_quick_chat_shortcut,
+            #[cfg(any(target_os = "macos", windows, test))]
+            quick_chat::quick_chat_window
         ])
         .setup(move |app| {
             #[cfg(any(target_vendor = "apple", windows))]
@@ -1206,7 +1292,7 @@ fn start() -> Result<(), String> {
             let page = match &initial {
                 Some(session) => {
                     let origin = &session.engine().origin;
-                    app.add_capability(engine_capability(origin))?;
+                    grant_engine(app.handle(), origin)?;
                     WebviewUrl::External(origin.url().clone())
                 }
                 None => WebviewUrl::App("index.html".into()),
@@ -1340,6 +1426,7 @@ fn start() -> Result<(), String> {
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true)
                 .initialization_script(MACOS_MARKER)
+                .initialization_script(quick_chat::MARKER)
                 .initialization_script(desktop::screen::MARKER);
             #[cfg(target_vendor = "apple")]
             let window = window
@@ -1392,6 +1479,17 @@ fn start() -> Result<(), String> {
     app.manage(macos::MacPlugin::install(app.handle(), gateway));
     #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
     app.run(|app, event| {
+        #[cfg(any(target_os = "macos", windows, test))]
+        if matches!(event, tauri::RunEvent::Exit)
+            || matches!(&event, tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == MAIN)
+        {
+            quick_shortcut::clear(app);
+            quick_chat::clear(app);
+        }
         #[cfg(windows)]
         if matches!(event, tauri::RunEvent::Exit) {
             windows_alerts::reset(app);

@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 
 import { inAndroidApp } from "../../android";
+import { isQuickChatWindow } from "../quickChat/window";
 import { isDeviceKey } from "./deviceKey";
 import { clearNative, loadNative, saveNative } from "./native";
 import { clearPlain, loadPlain, PLAIN_ENTRY, savePlain } from "./plain";
@@ -32,6 +33,8 @@ function store(): Store {
 }
 
 export async function loadKey(): Promise<string | null> {
+  // The secondary only reads the app's current key; never migrate web data.
+  if (isQuickChatWindow()) return loadNative();
   switch (store()) {
     case "native":
       return loadNative();
@@ -71,6 +74,7 @@ async function changePlain(key: string | null): Promise<void> {
 }
 
 export async function saveKey(key: string): Promise<void> {
+  if (isQuickChatWindow()) throw new Error("Pair this device in the main app.");
   if (!isDeviceKey(key)) throw new Error("This is not a device key.");
   switch (store()) {
     case "native":
@@ -86,6 +90,7 @@ export async function saveKey(key: string): Promise<void> {
 }
 
 export async function clearKey(): Promise<void> {
+  if (isQuickChatWindow()) throw new Error("Manage pairing in the main app.");
   switch (store()) {
     case "native":
       return clearNative();

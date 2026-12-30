@@ -21,7 +21,9 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, State};
 use tokio::sync::Mutex;
 
-use crate::{EngineCaller, INVALID, UNAVAILABLE, config_dir, file, surroundings};
+use crate::{
+    EngineCaller, INVALID, ReadCaller, Session, UNAVAILABLE, config_dir, file, surroundings,
+};
 
 /// The permissions of the engine page for the commands here.
 pub(crate) const PERMISSIONS: [&str; 2] = ["allow-load-preferences", "allow-save-preferences"];
@@ -180,20 +182,24 @@ pub(crate) struct Turns(Mutex<()>);
 
 impl Turns {
     /// Runs `work` with the configuration directory and the origin of the
-    /// engine that `caller` shows, off the async workers.
+    /// engine of `session`, off the async workers.
     async fn run<T: Send + 'static>(
         &self,
         app: &AppHandle,
-        caller: &EngineCaller,
+        session: &Session,
         work: impl FnOnce(&Path, &str) -> io::Result<T> + Send + 'static,
     ) -> Result<T, &'static str> {
         let dir = config_dir(app).map_err(|_| UNAVAILABLE)?;
-        let engine = Arc::clone(caller.0.engine());
+        let engine = Arc::clone(session.engine());
         let _turn = self.0.lock().await;
         let done =
             tauri::async_runtime::spawn_blocking(move || work(&dir, engine.origin.as_str())).await;
         // The system's own error can contain the path.
-        caller.answer(done.ok().and_then(Result::ok).ok_or(UNAVAILABLE))
+        if session.is_open() {
+            done.ok().and_then(Result::ok).ok_or(UNAVAILABLE)
+        } else {
+            Err(crate::FORBIDDEN)
+        }
     }
 }
 
@@ -201,12 +207,12 @@ impl Turns {
 /// `format` that the page asks for; see [`Answer`].
 #[tauri::command]
 pub(crate) async fn load_preferences(
-    caller: EngineCaller,
+    caller: ReadCaller,
     app: AppHandle,
     turns: State<'_, Turns>,
     format: Option<u32>,
 ) -> Result<Answer, &'static str> {
-    let saved = turns.run(&app, &caller, load).await?;
+    let saved = caller.answer(turns.run(&app, &caller.session, load).await)?;
     Ok(Answer::new(saved, format))
 }
 
@@ -222,7 +228,7 @@ pub(crate) async fn save_preferences(
     let preferences: Preferences = serde_json::from_value(preferences).map_err(|_| INVALID)?;
     let theme = preferences.theme.pinned();
     let save = move |dir: &Path, origin: &str| save(dir, origin, &preferences);
-    let saved = turns.run(&app, &caller, save).await;
+    let saved = turns.run(&app, &caller.0, save).await;
     if caller.0.is_open() {
         surroundings::apply(&app, theme).await;
     }

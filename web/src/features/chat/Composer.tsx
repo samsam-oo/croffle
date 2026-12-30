@@ -250,6 +250,7 @@ export function Composer({
   autoFocus = false,
   unsent = false,
   large = false,
+  compact = false,
   onSend,
   sending = false,
   held,
@@ -320,6 +321,8 @@ export function Composer({
   readonly unsent?: boolean;
   /** Room for a first message, in a pane with no messages above. */
   readonly large?: boolean;
+  /** The quick window's text-only field, without attachment or mention buttons. */
+  readonly compact?: boolean;
   /** Takes the message, with its override, instead of the engine. */
   readonly onSend?:
     ((text: string, override: ModelOverride | undefined) => void) | undefined;
@@ -349,8 +352,8 @@ export function Composer({
   );
   const { images, files, sent } = attached;
   const hasAttachments = images.length + files.length > 0;
-  const takesImages = engine.uploadImage !== undefined;
-  const takesFiles = engine.uploadFile !== undefined;
+  const takesImages = !compact && engine.uploadImage !== undefined;
+  const takesFiles = !compact && engine.uploadFile !== undefined;
   const attaches = takesImages || takesFiles;
   const working = sending || attached.sending;
   const busy = working || held !== undefined;
@@ -421,7 +424,7 @@ export function Composer({
     !several && ((model !== null && model !== undefined) || contextShown);
   // On a phone, a group's buttons take a row of their own under the field,
   // which stands in for the model's while that one is empty.
-  const stacked = group && !large;
+  const stacked = group && !large && !compact;
   const buttonRow = stacked && !modelShown;
   const direct = !group && !large;
   // On touch phones with the field beside its actions, leave the field
@@ -874,6 +877,7 @@ export function Composer({
     >
       <FieldBox
         bare={!attaches}
+        compact={compact}
         quote={
           replyTo === 0n || handed ? undefined : (
             <ReplyQuote
@@ -938,6 +942,7 @@ export function Composer({
             participants={participants}
             literal={action}
             large={large}
+            compact={compact}
             aria-label={t("composer.field")}
             aria-describedby={hintId}
             aria-invalid={invalid && held === undefined}
@@ -978,8 +983,8 @@ export function Composer({
                   : "composer-narrow:grow",
             )}
           >
-            <FormattingButton field={field} />
-            {group ? (
+            {compact ? null : <FormattingButton field={field} />}
+            {group && !compact ? (
               <Button
                 size="icon"
                 variant="ghost"
@@ -1004,6 +1009,7 @@ export function Composer({
             {wide && modelShown ? contextMeter : null}
             <SendButton
               ref={mainButton}
+              compact={compact}
               label={t(
                 showsStop
                   ? replies > 1

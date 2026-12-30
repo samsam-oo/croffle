@@ -3226,7 +3226,8 @@ Known risks:
   that the OS lets read that store entry (for example the same user's
   processes on a Linux Secret Service without per-application access
   control) can read the key. The key commands are offered only to the
-  main window on the configured engine origin; a compromised engine or
+  main window on the configured engine origin, with the read-only quick-chat
+  exception [below](#desktop-quick-chat); a compromised engine or
   plain-HTTP attacker who controls that origin's script can still call
   them. On iOS such a script can also call `ios_theme` and `ios_haptic`:
   it can change the light or dark appearance and play haptics while the
@@ -3261,6 +3262,42 @@ Known risks:
   [Implementation boundaries](#implementation-boundaries) (a release
   build paired only on Linux under Xvfb with a throwaway Secret Service),
   real OS credential stores, and mobile WebViews beyond that iPhone screen.
+
+### Desktop quick chat
+
+The Mac/Windows quick-chat direction and pictures were owner-approved on
+2026-12-31; the following is the security contract drafted in proposed
+[ADR 0386](adr/0386-quick-chat-from-a-desktop-shortcut.md), not a claim of
+real-OS verification. It is a narrow exception to the single engine window
+and main-only key/preference reads described above; writes stay main-only.
+
+- The secondary `quick-chat` window loads only `/` at the active engine
+  origin, without URL parameters. It has no pairing or server-selection flow.
+  Native authorization checks the calling window and exact active origin,
+  not the page's platform or quick-window marker.
+- A dedicated scoped capability permits read-only `load_key` and
+  `load_preferences`, `quick_chat_window` with fixed input, picker, chat,
+  open and window-control actions, and Tauri core dragging and internal
+  toggle-maximize for drag regions. The secondary cannot save or clear keys,
+  save preferences, register global shortcuts, manage the linked node or use
+  other main-only commands. Only the paired main page calls
+  `set_quick_chat_shortcut`; an OS registration refusal rejects that call.
+- Open in app hands off only a chat number or bot numbers, never text, secrets
+  or an arbitrary URL. It neither sends a message again nor grants access.
+  Normal device authentication, workspace checks, approvals and revocation
+  still apply.
+- Unsent text is not transferred to main or saved to preferences, URLs or web
+  storage. Open in app hides the quick window while it holds unsent text in
+  memory; otherwise it closes. Hidden is not erased: reopening exposes that
+  draft again, and closing the window or ending the app can lose it.
+- The secondary reads the same active device key and is another trusted
+  engine-origin page, not a security sandbox. A compromised engine,
+  same-origin script or plain-HTTP attacker can use that key with the paired
+  device's authority. The shortcut and small window add no local unlock or
+  new protection for chat content.
+
+Global shortcut registration and conflicts, focus, native controls and real
+macOS/Windows behavior remain unverified here.
 
 ### Links out of the app
 
