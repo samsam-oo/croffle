@@ -120,7 +120,8 @@ prints a summary of the gates that passed. Gates, in order:
   concurrent delegation.
 - **Background command tests.** Unit tests in the node's
   `ops::shell::background` and `mcp`, `node/tests/client.rs`, and the engine
-  integration modules `job_tools` (mock nodes) and `jobs` (the automatic
+  integration modules `job_tools` (mock nodes, the `job_state` events and
+  `/api/jobs`) and `jobs` (the automatic
   turn). The integration modules need `DATABASE_URL`.
 - **Parallel call tests.** `ai/parallel.rs` covers calls sent together by
   both fake CLIs against mock nodes that answer only when told: overlapping

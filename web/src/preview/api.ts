@@ -22,6 +22,7 @@ import type {
 } from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
 import { inbox } from "./inbox";
+import { jobs } from "./jobs";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 import { schedules } from "./schedules";
 import { usage } from "./usage";
@@ -34,7 +35,8 @@ import { usage } from "./usage";
  * may do, the helper model, the MCP servers with their changes, and the
  * Composio For You profiles (see
  * `USER_KEYS`) and existing app accounts added stay until the frame reloads,
- * as do the schedules (see schedules.ts), the changes the AI asked for (see
+ * as do the schedules (see schedules.ts), what became of the background
+ * commands (see jobs.ts), the changes the AI asked for (see
  * manage.ts) once approved, and the Inbox with the people in it (see inbox.ts);
  * every other request is refused with `503 {"error":"unavailable"}`. Never
  * calls the real `fetch`.
@@ -1409,9 +1411,12 @@ export function installFixtureApi(): void {
                         ? usage(method, url.searchParams)
                         : url.pathname === "/api/schedules"
                           ? schedules(method, init?.body)
-                          : method === "POST" && url.pathname === "/api/manage"
-                            ? manage(init?.body)
-                            : inbox(method, url.pathname, init);
+                          : url.pathname.startsWith("/api/jobs")
+                            ? jobs(method, url.pathname, url.searchParams)
+                            : method === "POST" &&
+                                url.pathname === "/api/manage"
+                              ? manage(init?.body)
+                              : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

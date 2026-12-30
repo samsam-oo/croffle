@@ -141,6 +141,7 @@ export function moodsIn(
         latest = false;
         break;
       case "notice":
+      case "job":
         latest &&= !item.woke;
         break;
       default:
@@ -197,6 +198,7 @@ export function facesOf(
       } else if (
         item.type === "user" ||
         item.type === "automation" ||
+        (item.type === "job" && item.woke) ||
         notices.some(({ woke }) => woke)
       ) {
         latest = false;

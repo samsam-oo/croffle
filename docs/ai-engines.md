@@ -1793,7 +1793,8 @@ Every turn writes events to `croffle.events`, which every device receives:
 | --- | --- | --- |
 | `user` | your message; empty for images or files without text (`image_count` and `file_count` are their numbers) | you send |
 | `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, `notice`, or `job_done`) | the turn starts; its cursor identifies the turn |
-| `job_done` | `Background command <id> succeeded`, `… failed`, `… was stopped`, or `… was lost` | a background command ended and its bot had not read that yet; an automatic turn follows |
+| `job_done` | `Background command <id> succeeded`, `… failed`, `… was stopped`, or `… was lost` | a background command ended, its bot had not read that yet, and the user had not stopped it in the app; an automatic turn follows |
+| `job_state` | JSON `{"id","state","started","ended"?,"name"?}`, times in Unix milliseconds; `state` is `running`, `stopping`, `succeeded`, `failed`, `stopped`, or `lost` | a background command runs, is being stopped, or ended (below) |
 | `ai_fallback` | `codex:<id>` or `claude:<id>` | the engine starts the next step's account (a step skipped as signed out writes none) |
 | `ai_delta` | a piece of the reply (≤ 16 KiB) | while the CLI writes |
 | `ai_steered` | `<user cursor>:<offset>`: the steering message's `user` cursor and the reply's UTF-16 length at that point, counted like `ai_boundary` below | the CLI took a steering message into the running turn |
@@ -1862,7 +1863,22 @@ text of bot work that starts once more after a restart begins with the line
 `reminder` comes only from a reminder created before migration `0025`.
 The end of a background command that the bot has not read writes
 `job_done`, then its turn's `ai_started`, with the device the command ran
-for as actor ([0303](adr/0303-background-commands.md), proposed).
+for as actor ([0303](adr/0303-background-commands.md), proposed). One that the
+user stopped in the app writes neither.
+
+`job_state` ([0366](adr/0366-background-commands-in-the-app.md), proposed) lets
+the app follow a background command without asking. The engine writes it in the
+transaction that changes the command's row, once for each change: when the node
+runs it, when it is being stopped, and when it ended, also when the bot has read
+that. A start that failed for the bot writes none, and nothing is written in a
+deleted chat. `ended` is there only for the last four states.
+`name` is what the bot said the command is for. It is left out when the bot gave
+none. The command, its node and its output are never in the event; the app
+reads them with [`GET /api/jobs/{id}`](documents.md#get-apijobsid). The actor is
+the device the command runs for, or the one that stopped it in the app; once the
+first is revoked, the device of the turn that started the command.
+A `job_state` is no message: it doesn't move the chat up, count as unread or
+notify, and `/history`, compaction and learning leave it out.
 
 A notice between chats
 ([0278](adr/0278-notices-between-chats.md), proposed) writes one event in

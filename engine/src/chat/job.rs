@@ -1,12 +1,14 @@
 //! Commands that run on a node in the background
-//! (`croffle.background_commands`, migration 0134), started, read, and
-//! stopped by the AI's `/job` tool while its turns come and go.
+//! (`croffle.background_commands`, migrations 0134 and 0169), started, read,
+//! and stopped by the AI's `/job` tool while its turns come and go, and
+//! listed, read, and stopped by the user in the app ([`api`]).
 //!
 //! The node runs the command ([`crate::nodes::commands`]); the row here
 //! names it with a random key and belongs to the chat, the bot, and the turn
 //! that started it, and to the device it runs for. So a command outlives its
 //! turn, a restart of the engine, and a lost link. It ends by itself, at its
-//! time limit, which the node keeps, by [`stop`], or with the node program.
+//! time limit, which the node keeps, by [`stop`] or [`api::stop`], or with
+//! the node program.
 //! A bot has at most [`MAX_RUNNING`] that run and are not being stopped; the node
 //! has a limit of its own.
 //!
@@ -22,38 +24,56 @@
 //!
 //! - records how a command ended with the end of its output; one its node
 //!   does not know, or whose node was removed, is `lost`;
-//! - stops a command that [`stop`] could not reach, and every one whose
+//! - stops a command that a stop could not reach, and every one whose
 //!   device, chat, bot, or `shell` grant for the bot is gone. That needs no
 //!   grant, and the output is then not asked for. It is tried again until the
 //!   node answers. A command on an offline node stays as it is: the node
 //!   runs it on;
 //! - drops the output a day after the end and the row after a week.
 //!
+//! When a command runs, is being stopped, or ended, a [`JOB_STATE`] event
+//! says so to the devices, in the transaction that changes the row: its ID,
+//! state, and times, and the name its bot gave it ([`name`]). One whose start
+//! failed for the bot has none.
+//!
 //! The end of a command starts one automatic turn of its bot in its chat,
-//! unless the bot saw it before, by [`read`] or [`stop`]: [`pending`],
+//! unless the bot saw it before, by [`read`] or [`stop`], or the user stopped
+//! it in the app: [`pending`],
 //! [`claim`], and [`mark_started`] are to [`super::schedule`] what those of
 //! [`super::handoff`] are. The turn runs for the command's device, only
 //! while that is active and the bot is still the chat's bot or a member of
 //! its group. Its cause event `job_done` holds the ID and the outcome alone.
 //! The command and its output are stored in the row and shown to the bot's
-//! AI, never in an event or a log; output shaped like a credential is
-//! withheld from both.
+//! AI and in the app, never in an event or a log; output shaped like a
+//! credential is withheld from all of them.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
 use super::handoff::{self, Launch};
+use crate::ai::catalog::invisible;
+use crate::events::{self, Events};
 use crate::node_wire::SHELL;
 use crate::nodes::Hub;
 use crate::nodes::commands::{self, MAX_TAIL, NotStarted, Report, State};
 use crate::{Fault, guard};
 
+pub(crate) mod api;
+
+/// Kind of the events that tell devices what became of a command.
+const JOB_STATE: &str = "job_state";
+/// Most characters of a command's name.
+const MAX_NAME: usize = 60;
+/// Longest wait for a node while someone waits for the answer, shorter than
+/// a request may take: a pass makes up for a stop it cuts off.
+const NODE_WAIT: Duration = Duration::from_secs(7);
 /// Interval between passes of [`worker`].
 pub const POLL: Duration = Duration::from_secs(5);
 /// Most commands of one bot that run at a time.
@@ -88,8 +108,156 @@ pub(crate) struct Request<'a> {
     pub(crate) device: i64,
     pub(crate) node: i64,
     pub(crate) command: &'a str,
+    /// What it is for, from [`name`].
+    pub(crate) name: Option<&'a str>,
     /// Hours after which the node kills it.
     pub(crate) hours: u32,
+}
+
+/// `text` on one line without the characters that hide or reorder text.
+fn plain(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        let from = line.len();
+        line.extend(word.chars().filter(|c| !invisible(*c)));
+        if from > 0 && line.len() > from {
+            line.insert(from, ' ');
+        }
+    }
+    line
+}
+
+/// The first [`MAX_NAME`] characters of `text`.
+fn cut(text: &str) -> &str {
+    text.char_indices()
+        .nth(MAX_NAME)
+        .map_or(text, |(at, _)| text[..at].trim_end())
+}
+
+/// The name to store for a command that its bot calls `given`: [`plain`] and
+/// [`cut`], `None` when nothing is left. It is untrusted text that goes to
+/// the event log, so one shaped like a credential is `Invalid`.
+pub(crate) fn name(given: &str) -> Result<Option<String>, Fault> {
+    let name = plain(given);
+    guard::check(&name)?;
+    let name = cut(&name);
+    if name.is_empty() {
+        return Ok(None);
+    }
+    // As the log checks it, which must not refuse a change of the row later.
+    guard::check(&state_text(0, "running", 0, None, Some(name))?)?;
+    Ok(Some(name.to_owned()))
+}
+
+/// What stands for the name of a `command` without one: its first line with
+/// text, cut like a name.
+fn first_part(command: &str) -> String {
+    let line = command
+        .lines()
+        .map(plain)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let part = cut(&line);
+    if part.len() < line.len() {
+        format!("{part}…")
+    } else {
+        line
+    }
+}
+
+/// The text of a [`JOB_STATE`] event. The name comes last, so nothing after
+/// it can look like the value of what it says.
+fn state_text(
+    id: i64,
+    state: &str,
+    started: i64,
+    ended: Option<i64>,
+    name: Option<&str>,
+) -> Result<String, Fault> {
+    #[derive(Serialize)]
+    struct Text<'a> {
+        id: i64,
+        state: &'a str,
+        started: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ended: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
+    }
+    let text = Text {
+        id,
+        state,
+        started,
+        ended,
+        name,
+    };
+    serde_json::to_string(&text).map_err(|_| Fault::Unavailable)
+}
+
+/// The SQL expression of the state devices see of the command `j`.
+macro_rules! shown_state {
+    () => {
+        "CASE WHEN j.state = 'running' AND j.reason IS NOT NULL THEN 'stopping' ELSE j.state END"
+    };
+}
+use shown_state;
+
+/// The SQL expression of the time `$time` in Unix milliseconds.
+macro_rules! millis {
+    ($time:literal) => {
+        concat!("floor(extract(epoch FROM ", $time, ") * 1000)::bigint")
+    };
+}
+use millis;
+
+/// Chat, bot, actor, state, name, start, and end of a command.
+type Told = (i64, i64, i64, String, Option<String>, i64, Option<i64>);
+
+/// Appends the event for the command `id` as changed in `tx`, which must not
+/// take another lock after it; none for a chat that is deleted. It is the
+/// device `actor`'s, or else that of the one it runs for or, once that is
+/// revoked, of the turn that started it.
+pub(super) async fn announce(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    actor: Option<i64>,
+) -> Result<(), Fault> {
+    let told: Option<Told> = sqlx::query_as(concat!(
+        "SELECT j.session_id, j.bot_id, coalesce($2, j.device_id, t.actor_id), ",
+        shown_state!(),
+        ", j.name, ",
+        millis!("j.created_at"),
+        ", ",
+        millis!("j.ended_at"),
+        " FROM croffle.background_commands j \
+         JOIN croffle.sessions s ON s.id = j.session_id \
+         JOIN croffle.events t ON t.cursor = j.turn \
+         WHERE j.id = $1"
+    ))
+    .bind(id)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((session, bot, actor, state, name, started, ended)) = told else {
+        return Ok(());
+    };
+    let text = state_text(id, &state, started, ended, name.as_deref())?;
+    let event = super::event(JOB_STATE, bot, session, 0, &text);
+    events::append_in(tx, actor, event).await?;
+    Ok(())
+}
+
+/// Commits `tx`, which changed the command `id`, and [`announce`]s that.
+async fn tell(
+    mut tx: Transaction<'_, Postgres>,
+    events: &Events,
+    id: i64,
+    actor: Option<i64>,
+) -> Result<(), Fault> {
+    announce(&mut tx, id, actor).await?;
+    tx.commit().await?;
+    events.notify();
+    Ok(())
 }
 
 /// A stored command that the node was not asked for yet.
@@ -118,8 +286,8 @@ pub(crate) async fn insert(
     let key = commands::new_key()?;
     let id = sqlx::query_scalar(
         "INSERT INTO croffle.background_commands \
-             (session_id, bot_id, turn, device_id, node_id, node_job, command) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+             (session_id, bot_id, turn, device_id, node_id, node_job, command, name) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
     .bind(request.session)
     .bind(request.bot)
@@ -128,6 +296,7 @@ pub(crate) async fn insert(
     .bind(request.node)
     .bind(&key)
     .bind(request.command)
+    .bind(request.name)
     .fetch_one(&mut **tx)
     .await?;
     Ok(Begun { id, key })
@@ -139,6 +308,7 @@ pub(crate) async fn insert(
 pub(crate) async fn begin(
     pool: &PgPool,
     nodes: &Hub,
+    events: &Events,
     begun: &Begun,
     request: &Request<'_>,
 ) -> Result<u32, NotStarted> {
@@ -155,28 +325,46 @@ pub(crate) async fn begin(
             },
         )
         .await;
-    let change = match &started {
-        Ok(_) => {
-            "UPDATE croffle.background_commands SET state = 'running' \
-             WHERE id = $1 AND state = 'starting'"
-        }
-        Err(NotStarted::Unanswered) => {
-            "UPDATE croffle.background_commands SET settled = true, \
-                 reason = CASE WHEN ended_at IS NULL THEN 'request' ELSE reason END \
-             WHERE id = $1"
-        }
-        Err(_) => "DELETE FROM croffle.background_commands WHERE id = $1",
+    let changed = async {
+        let change = match &started {
+            Ok(_) => return confirm(pool, events, begun.id).await,
+            Err(NotStarted::Unanswered) => {
+                "UPDATE croffle.background_commands SET settled = true, \
+                     reason = CASE WHEN ended_at IS NULL THEN 'request' ELSE reason END \
+                 WHERE id = $1"
+            }
+            Err(_) => "DELETE FROM croffle.background_commands WHERE id = $1",
+        };
+        sqlx::query(change).bind(begun.id).execute(pool).await?;
+        Ok(())
     };
     // The answer stands whatever happens here: a row left as it was is
     // settled by a pass.
-    if let Err(error) = sqlx::query(change).bind(begun.id).execute(pool).await {
+    if let Err(fault) = changed.await {
+        let fault: Fault = fault;
         tracing::warn!(
             job.id = begun.id,
-            job.fault = Fault::from(error).code(),
+            job.fault = fault.code(),
             "background command not updated"
         );
     }
     started
+}
+
+/// Notes that the node runs the command `id`, which was `starting`.
+async fn confirm(pool: &PgPool, events: &Events, id: i64) -> Result<(), Fault> {
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE croffle.background_commands SET state = 'running' \
+         WHERE id = $1 AND state = 'starting'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(());
+    }
+    tell(tx, events, id, None).await
 }
 
 /// One command as the bot sees it.
@@ -186,6 +374,7 @@ struct Row {
     node_id: Option<i64>,
     node_job: String,
     command: String,
+    name: Option<String>,
     state: String,
     reason: Option<String>,
     exit_status: Option<i32>,
@@ -208,6 +397,9 @@ impl Row {
             &self.state
         };
         let mut view = json!({"id": self.id, "node": self.node_id, "state": state});
+        if let Some(name) = &self.name {
+            view["name"] = name.as_str().into();
+        }
         if let Some(status) = self.exit_status {
             view["exit_status"] = status.into();
         }
@@ -224,8 +416,8 @@ impl Row {
 macro_rules! rows {
     ($filter:literal) => {
         concat!(
-            "SELECT id, node_id, node_job, command, state, reason, exit_status, signal, output, \
-                    output_cut, floor(extract(epoch FROM now() - created_at))::bigint AS age \
+            "SELECT id, node_id, node_job, command, name, state, reason, exit_status, signal, \
+                    output, output_cut, floor(extract(epoch FROM now() - created_at))::bigint AS age \
              FROM croffle.background_commands WHERE session_id = $1 AND bot_id = $2 AND ",
             $filter
         )
@@ -275,6 +467,7 @@ pub(crate) async fn list(pool: &PgPool, session: i64, bot: i64) -> Result<Value,
 pub(crate) async fn read(
     pool: &PgPool,
     nodes: &Hub,
+    events: &Events,
     session: i64,
     bot: i64,
     id: i64,
@@ -294,14 +487,14 @@ pub(crate) async fn read(
         match nodes.command(node, &row.node_job, MAX_TAIL).await {
             Ok(Some(report)) => {
                 if row.runs() && report.state != State::Running {
-                    record(pool, id, Some(&report)).await?;
+                    record(pool, events, id, Some(&report), None).await?;
                     row = find(pool, session, bot, id).await?;
                 }
-                output = Some((report.output, report.cut));
+                output = report.output.map(|output| (output, report.cut));
             }
             // A node that does not know a `starting` one may still get it.
             Ok(None) if row.state == "running" => {
-                record(pool, id, None).await?;
+                record(pool, events, id, None, None).await?;
                 row = find(pool, session, bot, id).await?;
             }
             Ok(None) => {}
@@ -309,7 +502,8 @@ pub(crate) async fn read(
             Err(fault) => return Err(fault),
         }
         if output.is_none() {
-            output = row.output.take().map(|output| (output, row.output_cut));
+            let stored = row.output.take().filter(|output| !output.is_empty());
+            output = stored.map(|output| (output, row.output_cut));
         }
     }
     let mut answer = row.view();
@@ -340,22 +534,19 @@ pub(crate) async fn read(
 pub(crate) async fn stop(
     pool: &PgPool,
     nodes: &Hub,
+    events: &Events,
     session: i64,
     bot: i64,
     id: i64,
 ) -> Result<Value, Fault> {
     let mut row = find(pool, session, bot, id).await?;
     if row.runs() {
-        request_stop(pool, id, "request").await?;
-        if let Some(node) = row.node_id {
-            match nodes.stop_command(node, &row.node_job).await {
-                Ok(report) if ended(report.as_ref()) => {
-                    record(pool, id, report.as_ref()).await?;
-                }
-                Ok(_) | Err(Fault::Unavailable | Fault::Limited) => {}
-                Err(fault) => return Err(fault),
-            }
-        }
+        let placed = Placed {
+            id,
+            node: row.node_id,
+            key: &row.node_job,
+        };
+        kill(pool, nodes, events, &placed, "request", None).await?;
         row = find(pool, session, bot, id).await?;
     }
     if !row.runs() {
@@ -369,18 +560,117 @@ fn ended(report: Option<&Report>) -> bool {
     report.is_none_or(|report| report.state != State::Running)
 }
 
+/// A command and where it runs.
+struct Placed<'a> {
+    id: i64,
+    node: Option<i64>,
+    /// Its name there.
+    key: &'a str,
+}
+
+/// Stops a running command because of `reason`, for the device `actor` where
+/// one asked for it. While its node cannot be reached, a pass does it later.
+async fn kill(
+    pool: &PgPool,
+    nodes: &Hub,
+    events: &Events,
+    command: &Placed<'_>,
+    reason: &str,
+    actor: Option<i64>,
+) -> Result<(), Fault> {
+    request_stop(pool, events, command.id, reason, actor).await?;
+    let halted = halt(pool, nodes, events, command, true, actor);
+    match time::timeout(NODE_WAIT, halted).await {
+        Ok(Ok(())) | Err(_) | Ok(Err(Fault::Unavailable | Fault::Limited)) => Ok(()),
+        Ok(Err(fault)) => Err(fault),
+    }
+}
+
+/// Kills a command on its node and records how it ended, if the node says so.
+/// One that ended by itself first may have output that nobody has seen, which
+/// is asked for with `output`.
+async fn halt(
+    pool: &PgPool,
+    nodes: &Hub,
+    events: &Events,
+    command: &Placed<'_>,
+    output: bool,
+    actor: Option<i64>,
+) -> Result<(), Fault> {
+    let Some(node) = command.node else {
+        return Ok(());
+    };
+    let mut report = nodes.stop_command(node, command.key).await?;
+    if !ended(report.as_ref()) {
+        return Ok(());
+    }
+    if output
+        && report
+            .as_ref()
+            .is_some_and(|report| report.state != State::Stopped)
+    {
+        match nodes.command(node, command.key, END_TAIL).await {
+            Ok(Some(full)) => report = Some(full),
+            Ok(None) | Err(Fault::Forbidden) => {}
+            Err(fault) => return Err(fault),
+        }
+    }
+    record(pool, events, command.id, report.as_ref(), actor).await
+}
+
 /// Notes why the running command `id` is being stopped, unless it is
 /// already.
-async fn request_stop(pool: &PgPool, id: i64, reason: &str) -> Result<(), Fault> {
-    sqlx::query(
+async fn request_stop(
+    pool: &PgPool,
+    events: &Events,
+    id: i64,
+    reason: &str,
+    actor: Option<i64>,
+) -> Result<(), Fault> {
+    let mut tx = pool.begin().await?;
+    let running: Option<bool> = sqlx::query_scalar(
         "UPDATE croffle.background_commands SET reason = $2 \
-         WHERE id = $1 AND ended_at IS NULL AND reason IS NULL",
+         WHERE id = $1 AND ended_at IS NULL AND reason IS NULL RETURNING state = 'running'",
     )
     .bind(id)
     .bind(reason)
-    .execute(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    if running == Some(true) {
+        return tell(tx, events, id, actor).await;
+    }
+    tx.commit().await?;
     Ok(())
+}
+
+/// Withdraws the commands of the deleted `bot` and of the deleted chats
+/// `sessions`: the next pass stops them on their nodes, which needs neither
+/// the chat nor the grant that go away. Answers those that now are being
+/// stopped in chats that stay, for the caller to [`announce`].
+pub(super) async fn retire(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    sessions: &[i64],
+) -> Result<Vec<i64>, Fault> {
+    let stopping = sqlx::query_scalar(
+        "SELECT id FROM croffle.background_commands \
+         WHERE bot_id = $2 AND session_id <> ALL ($1) AND state = 'running' AND reason IS NULL \
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(sessions)
+    .bind(bot)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE croffle.background_commands SET settled = true, output = NULL, \
+             reason = CASE WHEN ended_at IS NULL THEN coalesce(reason, 'access') ELSE reason END \
+         WHERE session_id = ANY($1) OR bot_id = $2",
+    )
+    .bind(sessions)
+    .bind(bot)
+    .execute(&mut **tx)
+    .await?;
+    Ok(stopping)
 }
 
 /// The bot saw how the command `id` ended: it starts no turn any more.
@@ -395,8 +685,16 @@ async fn settle(pool: &PgPool, id: i64) -> Result<(), Fault> {
 }
 
 /// Records the end of the command `id` as its node tells it, `None` for one
-/// the node does not know; only the first one counts.
-async fn record(pool: &PgPool, id: i64, report: Option<&Report>) -> Result<(), Fault> {
+/// the node does not know; only the first one counts. One that the user
+/// stopped is settled with it. The event is the device `actor`'s, where one
+/// asked for the end.
+async fn record(
+    pool: &PgPool,
+    events: &Events,
+    id: i64,
+    report: Option<&Report>,
+    actor: Option<i64>,
+) -> Result<(), Fault> {
     let (state, status, signal) = match report.map(|report| report.state) {
         None => ("lost", None, None),
         Some(State::Running) => return Err(Fault::Conflict),
@@ -406,16 +704,27 @@ async fn record(pool: &PgPool, id: i64, report: Option<&Report>) -> Result<(), F
         Some(State::Stopped | State::TimedOut) => ("stopped", None, None),
     };
     let timed_out = report.is_some_and(|report| report.state == State::TimedOut);
-    let output = report
-        .filter(|report| !report.output.is_empty() && guard::check(&report.output).is_ok())
-        .map(|report| (report.output.as_str(), report.cut));
+    let told = report.and_then(|report| Some((report.output.as_deref()?, report.cut)));
+    let output = told.filter(|(output, _)| guard::check(output).is_ok());
+    let mut tx = pool.begin().await?;
+    let failed_start: Option<bool> = sqlx::query_scalar(
+        "SELECT state = 'starting' AND settled FROM croffle.background_commands \
+         WHERE id = $1 AND ended_at IS NULL FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(failed_start) = failed_start else {
+        return Ok(());
+    };
     sqlx::query(
         "UPDATE croffle.background_commands \
          SET state = $2, exit_status = $3, signal = $4, \
              reason = CASE WHEN $2 <> 'stopped' THEN NULL WHEN $5 THEN 'time_limit' \
                            ELSE coalesce(reason, 'access') END, \
-             output = $6, output_cut = $7, ended_at = now() \
-         WHERE id = $1 AND ended_at IS NULL",
+             settled = settled OR ($2 = 'stopped' AND NOT $5 AND reason IS NOT DISTINCT FROM 'user'), \
+             output = $6, output_cut = $7, output_withheld = $8, ended_at = now() \
+         WHERE id = $1",
     )
     .bind(id)
     .bind(state)
@@ -424,14 +733,19 @@ async fn record(pool: &PgPool, id: i64, report: Option<&Report>) -> Result<(), F
     .bind(timed_out)
     .bind(output.map(|(output, _)| output))
     .bind(output.is_some_and(|(_, cut)| cut))
-    .execute(pool)
+    .bind(told.is_some() && output.is_none())
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    if failed_start {
+        tx.commit().await?;
+        return Ok(());
+    }
+    tell(tx, events, id, actor).await
 }
 
 /// Runs a [`pass`] every [`POLL`] until the engine stops. A node still
 /// being asked by an earlier pass is left out of the next one.
-pub async fn worker(pool: PgPool, nodes: Hub) {
+pub async fn worker(pool: PgPool, nodes: Hub, events: Events) {
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut checks = Checks::default();
@@ -440,7 +754,7 @@ pub async fn worker(pool: PgPool, nodes: Hub) {
         while let Some(done) = checks.tasks.try_join_next_with_id() {
             checks.done(done);
         }
-        if let Err(fault) = sweep(&pool, &nodes, &mut checks).await {
+        if let Err(fault) = sweep(&pool, &nodes, &events, &mut checks).await {
             tracing::warn!(job.fault = fault.code(), "background command pass failed");
         }
     }
@@ -448,9 +762,9 @@ pub async fn worker(pool: PgPool, nodes: Hub) {
 
 /// Looks once after every command that runs, as described in the module
 /// docs, and waits for the nodes it asked.
-pub async fn pass(pool: &PgPool, nodes: &Hub) -> Result<(), Fault> {
+pub async fn pass(pool: &PgPool, nodes: &Hub, events: &Events) -> Result<(), Fault> {
     let mut checks = Checks::default();
-    let swept = sweep(pool, nodes, &mut checks).await;
+    let swept = sweep(pool, nodes, events, &mut checks).await;
     while let Some(done) = checks.tasks.join_next_with_id().await {
         checks.done(done);
     }
@@ -487,27 +801,37 @@ struct Live {
     /// Whether it may run on: nobody asked to stop it, and its device, chat,
     /// bot, and grant are all there.
     keep: bool,
+    /// Whether the bot or the user asked to stop it.
+    asked: bool,
 }
 
 /// Tidies up, then asks each linked node that no task of `checks` is
 /// asking about its commands.
-async fn sweep(pool: &PgPool, nodes: &Hub, checks: &mut Checks) -> Result<(), Fault> {
+async fn sweep(
+    pool: &PgPool,
+    nodes: &Hub,
+    events: &Events,
+    checks: &mut Checks,
+) -> Result<(), Fault> {
     sqlx::query(
         "WITH old AS (DELETE FROM croffle.background_commands \
              WHERE ended_at < now() - interval '7 days') \
-         UPDATE croffle.background_commands SET output = NULL \
+         UPDATE croffle.background_commands SET output = NULL, output_withheld = false \
          WHERE ended_at BETWEEN now() - interval '7 days' AND now() - interval '1 day' \
-           AND output IS NOT NULL",
+           AND (output IS NOT NULL OR output_withheld)",
     )
     .execute(pool)
     .await?;
-    sqlx::query(
-        "UPDATE croffle.background_commands SET state = 'lost', reason = NULL, ended_at = now() \
-         WHERE state IN ('starting', 'running') AND node_id IS NULL",
+    let orphans: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM croffle.background_commands \
+         WHERE state IN ('starting', 'running') AND node_id IS NULL ORDER BY id",
     )
-    .execute(pool)
+    .fetch_all(pool)
     .await?;
-    let rows: Vec<(i64, i64, String, bool, bool)> = sqlx::query_as(
+    for id in orphans {
+        record(pool, events, id, None, None).await?;
+    }
+    let rows: Vec<(i64, i64, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT j.node_id, j.id, j.node_job, j.state = 'running', \
                 j.reason IS NULL \
                 AND EXISTS (SELECT 1 FROM croffle.devices d \
@@ -516,7 +840,8 @@ async fn sweep(pool: &PgPool, nodes: &Hub, checks: &mut Checks) -> Result<(), Fa
                 AND EXISTS (SELECT 1 FROM croffle.bots b WHERE b.id = j.bot_id) \
                 AND EXISTS (SELECT 1 FROM croffle.node_grants g WHERE g.node_id = j.node_id \
                     AND g.scopes & $1 = $1 \
-                    AND (g.bot_ids IS NULL OR j.bot_id = ANY (g.bot_ids))) \
+                    AND (g.bot_ids IS NULL OR j.bot_id = ANY (g.bot_ids))), \
+                coalesce(j.reason IN ('request', 'user'), false) \
          FROM croffle.background_commands j \
          WHERE j.state IN ('starting', 'running') AND j.node_id IS NOT NULL \
            AND (j.state = 'running' OR j.reason IS NOT NULL \
@@ -528,22 +853,23 @@ async fn sweep(pool: &PgPool, nodes: &Hub, checks: &mut Checks) -> Result<(), Fa
     .fetch_all(pool)
     .await?;
     let mut by_node: HashMap<i64, Vec<Live>> = HashMap::new();
-    for (node, id, key, confirmed, keep) in rows {
+    for (node, id, key, confirmed, keep, asked) in rows {
         by_node.entry(node).or_default().push(Live {
             id,
             key,
             confirmed,
             keep,
+            asked,
         });
     }
     for (node, jobs) in by_node {
         if !nodes.linked(node) || checks.nodes.values().any(|&asked| asked == node) {
             continue;
         }
-        let (pool, nodes) = (pool.clone(), nodes.clone());
+        let (pool, nodes, events) = (pool.clone(), nodes.clone(), events.clone());
         let task = checks.tasks.spawn(async move {
             for job in jobs {
-                if let Err(fault) = check(&pool, &nodes, node, &job).await {
+                if let Err(fault) = check(&pool, &nodes, &events, node, &job).await {
                     tracing::debug!(
                         job.id = job.id,
                         job.fault = fault.code(),
@@ -560,26 +886,26 @@ async fn sweep(pool: &PgPool, nodes: &Hub, checks: &mut Checks) -> Result<(), Fa
 }
 
 /// Asks `node` about `job` and records what changed.
-async fn check(pool: &PgPool, nodes: &Hub, node: i64, job: &Live) -> Result<(), Fault> {
+async fn check(
+    pool: &PgPool,
+    nodes: &Hub,
+    events: &Events,
+    node: i64,
+    job: &Live,
+) -> Result<(), Fault> {
     if job.keep {
         match nodes.command(node, &job.key, 0).await {
             Ok(Some(report)) if report.state == State::Running => {
                 if !job.confirmed {
-                    sqlx::query(
-                        "UPDATE croffle.background_commands SET state = 'running' \
-                         WHERE id = $1 AND state = 'starting'",
-                    )
-                    .bind(job.id)
-                    .execute(pool)
-                    .await?;
+                    confirm(pool, events, job.id).await?;
                 }
                 return Ok(());
             }
             Ok(Some(_)) => {
                 let report = nodes.command(node, &job.key, END_TAIL).await?;
-                return record(pool, job.id, report.as_ref()).await;
+                return record(pool, events, job.id, report.as_ref(), None).await;
             }
-            Ok(None) => return record(pool, job.id, None).await,
+            Ok(None) => return record(pool, events, job.id, None, None).await,
             // The link may not use the shell, though the grant says so: it
             // was turned off on the node, or is about to come back. Either
             // way the node stopped what ran.
@@ -587,12 +913,13 @@ async fn check(pool: &PgPool, nodes: &Hub, node: i64, job: &Live) -> Result<(), 
             Err(fault) => return Err(fault),
         }
     }
-    request_stop(pool, job.id, "access").await?;
-    let report = nodes.stop_command(node, &job.key).await?;
-    if ended(report.as_ref()) {
-        record(pool, job.id, report.as_ref()).await?;
-    }
-    Ok(())
+    request_stop(pool, events, job.id, "access", None).await?;
+    let placed = Placed {
+        id: job.id,
+        node: Some(node),
+        key: &job.key,
+    };
+    halt(pool, nodes, events, &placed, job.asked, None).await
 }
 
 /// An ended command whose bot did not see that yet.
@@ -703,7 +1030,7 @@ pub(crate) async fn claim(
     prompt.push_str(".\n\nThe command:\n");
     // Room for every line of it, however short, behind its mark.
     handoff::quote(&mut prompt, &command, 3 * command.len() + 16);
-    match output {
+    match output.filter(|output| !output.is_empty()) {
         Some(output) => {
             prompt.push_str(if cut {
                 "\nThe end of its output; older output is left out:\n"

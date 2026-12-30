@@ -33,7 +33,8 @@
   for [recall](#recall-notes-and-other-chats) in
   [ADR 0263](adr/0263-recall-notes-and-other-chats.md),
   for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
-  for `/job` in [ADR 0303](adr/0303-background-commands.md),
+  for `/job` in [ADR 0303](adr/0303-background-commands.md) and
+  [ADR 0366](adr/0366-background-commands-in-the-app.md),
   for resumed and nested `/bots` work in
   [ADR 0304](adr/0304-resumed-and-nested-delegation.md),
   for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
@@ -1501,8 +1502,8 @@ message that finished while this one waited in the queue is visible.
   the replies of their turns
   ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)),
   and for `notice` events and the replies of the turns they start
-  ([ADR 0278](adr/0278-notices-between-chats.md)). A `notice_sent` event is
-  no message here either.
+  ([ADR 0278](adr/0278-notices-between-chats.md)). `notice_sent` and
+  `job_state` events are no messages here either.
 - **Group chats.** In a group chat
   ([ADR 0047](adr/0047-chat-explorer-and-group-chats.md),
   [ADR 0063](adr/0063-group-chat-bots-with-direct-chat-tools.md),
@@ -1821,15 +1822,23 @@ longer than the 10 seconds of `/run`.
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `start` | optional `node`, `command`, optional `hours` (1 to 168, default 24) | `{"id","state":"running","hours"}` at once, in manual mode after the approval a `/run` of it needs |
+| `start` | optional `node`, `command`, optional `name`, optional `hours` (1 to 168, default 24) | `{"id","state":"running","hours"}` at once, in manual mode after the approval a `/run` of it needs |
 | `list` | none | `{"jobs":[…]}`, the bot's newest 20 of this chat |
 | `read` | `id` | the state and at most 12 KiB of the latest output |
 | `stop` | `id` | kills the command and answers its state |
 
 - **States** are `starting`, `running`, `stopping`, `succeeded`, `failed`,
-  `stopped` (with `reason` `request`, `access`, or `time_limit`), and `lost`:
-  the node program was restarted or the node removed, so nobody knows how it
-  ended.
+  `stopped` (with `reason` `request`, `user`, `access`, or `time_limit`), and
+  `lost`: the node program was restarted or the node removed, so nobody knows
+  how it ended. `user` means that the user stopped it in the app.
+- **Name** ([ADR 0366](adr/0366-background-commands-in-the-app.md), proposed).
+  What the command is for, in a few words and the user's language. The app shows
+  it and the [event log](ai-engines.md#expected-events) keeps it.
+  The engine drops control and direction characters, turns white space into
+  single spaces and cuts it at 60 characters. One that looks like a credential
+  makes the start `invalid`. The approval card doesn't show it: it is the bot's
+  word, and what is approved is the command. `list`, `read` and `stop` answer it
+  as `name` where there is one.
 - **Limits.** At most 4 run at a time per bot (`limited`) and 8 per node,
   each for up to its `hours`, after which the node kills it
   ([ADR 0353](adr/0353-background-commands-for-days.md), proposed). A node
@@ -1840,11 +1849,63 @@ longer than the 10 seconds of `/run`.
   `limited` before anyone is asked. A node without `shell_start` answers a text that starts
   with `error: `, and nothing runs.
 - **The end.** When a command ends and the bot has not read that, its chat
-  takes one [automatic turn](#delivery) of that bot. In Discord or Slack nobody
+  takes one [automatic turn](#delivery) of that bot, except when the user stopped
+  it in the app. In Discord or Slack nobody
   sees its reply: there the bot posts the outcome itself. Stop on the turn that started a command does not stop the
   command.
 - **In an assignment** of another bot, the end of a command is not part of
   the job's result and is told only in the chat where it was started.
+
+The app shows the commands of the chats it lists, those of all bots, and can
+stop them ([ADR 0366](adr/0366-background-commands-in-the-app.md), proposed). An
+active paired device (a node key gets `403`) uses three routes, without the AI.
+Between two answers it follows the `job_state` events. J is
+`{"id","session_id","bot_id","state","name","started_at_ms","ended_at_ms"}`:
+
+- `state` is one of those above except `starting`. A command that its node has
+  not confirmed is in no answer;
+- `name` is the bot's, or the first line of the command, cut at 60 characters
+  with `…`;
+- the times are Unix milliseconds, and `ended_at_ms` is `null` while it runs.
+
+Chats that only a channel uses are left out. They, unknown chats and unknown
+commands are `400`.
+
+#### `GET /api/jobs`
+
+`{"cursor":n,"jobs":[J]}`: every command that runs or is being stopped, oldest
+first. With the query `session_id=<chat>` it is that chat's newest 50 commands
+in any state, oldest first. Another query is `400`. The answer is at least as new
+as the position `cursor` of the event log. So a `job_state` event with a greater
+cursor may tell of a later change, and one up to it tells nothing new.
+
+#### `GET /api/jobs/{id}`
+
+`{"job":J,"command","output","cut","withheld","online"}`: the exact command and at
+most 12 KiB of its latest output, with `cut` when older output is left out. The
+engine asks the node first, which remembers a command for a day after its end,
+and else gives the output it stored at the end, also at most 12 KiB. `online`
+tells whether the node answered.
+
+| `output` | Meaning |
+|---|---|
+| text | the latest output |
+| `""` | the command wrote nothing |
+| `null`, `withheld` `true` | it looks like it holds a credential, so nobody gets it |
+| `null` while it runs, `online` `false` | the node can't be reached now |
+| `null` otherwise | it is gone: a day has passed since the end, or the engine never got it, such as for a stopped command whose node is offline |
+
+Reading here is not reading by the bot: the end of the command still starts its
+turn. It doesn't need the bot's access to the node either, since every device
+of the account may use the node itself.
+
+#### `POST /api/jobs/{id}/stop`
+
+Body `{}`, answer J. It stops the command as the bot's `stop` does, with the
+`reason` `user`, and starts no automatic turn. While the node can't be reached the
+answer is `stopping`, and the engine stops the command once the node is back. A
+command that ended by itself first keeps that end, and the bot hears of it. One
+that has ended is answered as it is.
 
 ### Agent tool `/schedule`
 

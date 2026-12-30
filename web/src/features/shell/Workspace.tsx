@@ -43,6 +43,7 @@ import { botLabels } from "../labels";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotPage } from "../bots/CreateBotPage";
 import { useCreateBot } from "../bots/useCreateBot";
+import { JobsProvider } from "../jobs/JobsProvider";
 import type { Item } from "../inbox/api";
 import { CriticalCard } from "../inbox/CriticalCard";
 import { chosenItem } from "../inbox/chosen";
@@ -2584,7 +2585,7 @@ export function Workspace({
   return (
     <ProfileContext value={profiles}>
       <ChatDetailsContext value={hasDetails ? details.history : null}>
-        {content}
+        <JobsProvider engine={engine}>{content}</JobsProvider>
       </ChatDetailsContext>
       <DialogExit>
         {profileBot === null ? null : (

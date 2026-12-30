@@ -329,5 +329,14 @@ async fn deleting_the_bot_lets_its_commands_be_stopped() {
             "left for a pass to stop on its node"
         );
     }
+    // The app follows only the one in the chat that stays.
+    let told: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT session_id, bot_id, text::json ->> 'state' FROM croffle.events \
+         WHERE kind = 'job_state'",
+    )
+    .fetch_all(&env.pool)
+    .await
+    .expect("read events");
+    assert_eq!(told, [(env.session, bot, "stopping".to_owned())]);
     env.finish().await;
 }

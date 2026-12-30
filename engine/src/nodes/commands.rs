@@ -55,7 +55,8 @@ pub(crate) enum State {
 /// private.
 pub(crate) struct Report {
     pub(crate) state: State,
-    pub(crate) output: String,
+    /// `None` when it was not asked for.
+    pub(crate) output: Option<String>,
     /// Whether older output is left out.
     pub(crate) cut: bool,
 }
@@ -113,7 +114,7 @@ impl Answer {
         };
         Some(Report {
             state,
-            output,
+            output: Some(output),
             cut: self.cut,
         })
     }
@@ -200,7 +201,7 @@ impl Hub {
             .about(node, 0, "shell_stop", json!({"id": key}))
             .await?;
         Ok(report.map(|report| Report {
-            output: String::new(),
+            output: None,
             cut: false,
             ..report
         }))

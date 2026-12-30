@@ -2,14 +2,15 @@
 //! waiting for its end, under the rules of the same `/run`, and is listed,
 //! read, and stopped by the bot that started it. The passes of
 //! [`job::pass`] record how it ended, also after an engine restart, and stop
-//! it on its node once its device or grant is gone. The event log never gets
-//! the command, its node, or its output, except where a device is asked to
-//! approve exactly that command.
+//! it on its node once its device or grant is gone. Devices follow it by its
+//! `job_state` events and list, read, and stop it over HTTP without the bot.
+//! The event log never gets the command, its node, or its output, except where
+//! a device is asked to approve exactly that command.
 
 use croffle_engine::chat::{self, job};
 
 use super::*;
-use crate::support::{begun, chained};
+use crate::support::{RawResponse, begun, chained, request as get, request_with_body};
 
 /// Private but not credential-shaped, so only the fixed log texts keep it
 /// out of the event log.
@@ -61,8 +62,8 @@ impl Setup {
 
     /// A pass of the engine's worker in the background.
     fn pass(&self) -> JoinHandle<Result<(), Fault>> {
-        let (pool, hub) = (self.pool().clone(), self.hub.clone());
-        tokio::spawn(async move { job::pass(&pool, &hub).await })
+        let (pool, hub, events) = (self.pool().clone(), self.hub.clone(), self.events.clone());
+        tokio::spawn(async move { job::pass(&pool, &hub, &events).await })
     }
 
     /// A pass that finds the command `key` ended as `end`, which is asked
@@ -75,6 +76,88 @@ impl Setup {
             self.link.answer(id, end, false).await;
         }
         assert_eq!(finished(pass).await, Ok(()));
+    }
+
+    /// The log without the `job_state` events.
+    async fn calls(&self) -> Vec<(String, i64, i64, String)> {
+        let mut log = self.log().await;
+        log.retain(|(kind, ..)| kind != "job_state");
+        log
+    }
+
+    /// The `job_state` events of the chat: actor and content.
+    async fn states(&self) -> Vec<(i64, Value)> {
+        self.log()
+            .await
+            .into_iter()
+            .filter(|(kind, ..)| kind == "job_state")
+            .map(|(_, _, actor, text)| (actor, serde_json::from_str(&text).expect("JSON")))
+            .collect()
+    }
+
+    /// The actors and states of [`Setup::states`] for the command `id`.
+    async fn steps(&self, id: i64) -> Vec<(i64, String)> {
+        let states = self.states().await.into_iter();
+        states
+            .filter(|(_, state)| state["id"] == id)
+            .map(|(actor, state)| (actor, state["state"].as_str().expect("state").to_owned()))
+            .collect()
+    }
+
+    /// Sends `method path` with the device key `key` in the background.
+    fn send(&self, method: &'static str, path: &str, key: &str) -> JoinHandle<RawResponse> {
+        let (addr, path) = (self.harness.addr(), format!("/api/jobs{path}"));
+        let bearer = format!("Authorization: Bearer {key}");
+        tokio::spawn(async move {
+            if method == "GET" {
+                return get(addr, method, &path, &[&bearer]).await;
+            }
+            let headers = [bearer.as_str(), "Content-Type: application/json"];
+            request_with_body(addr, method, &path, &headers, "{}").await
+        })
+    }
+
+    /// What another device than the one the commands run for gets.
+    fn app(&self, method: &'static str, path: &str) -> JoinHandle<RawResponse> {
+        self.send(method, path, &self.other.key)
+    }
+
+    /// The IDs of the listed commands.
+    async fn listed(&self, query: &str) -> Vec<i64> {
+        let listing = body(self.app("GET", query)).await;
+        assert!(listing["cursor"].as_i64() > Some(0), "{listing}");
+        let jobs = listing["jobs"].as_array().expect("jobs");
+        jobs.iter()
+            .map(|job| job["id"].as_i64().expect("ID"))
+            .collect()
+    }
+
+    /// The log of the command `id` when its node says `report` of it.
+    async fn log_of(&mut self, id: i64, report: &str) -> Value {
+        let log = self.app("GET", &format!("/{id}"));
+        let (call, arguments) = asked(&mut self.link, "shell_poll").await;
+        assert_eq!(arguments["tail"], 12 * 1024);
+        self.link.answer(call, report, false).await;
+        body(log).await
+    }
+
+    /// Closes the node's link and waits until the engine sees that.
+    async fn offline(&mut self) {
+        self.link.0.close(None).await.expect("close");
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let nodes = self.hub.nodes(self.pool()).await.expect("nodes");
+                if nodes
+                    .iter()
+                    .any(|node| node.id == self.node.id && !node.online)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("offline");
     }
 
     /// The stored job `id`.
@@ -121,6 +204,19 @@ impl Setup {
             }
         }
     }
+}
+
+/// The JSON of an accepted request.
+async fn body(sent: JoinHandle<RawResponse>) -> Value {
+    let response = sent.await.expect("request");
+    assert_eq!(response.status, 200, "{response:?}");
+    serde_json::from_str(&response.body).expect("JSON")
+}
+
+/// Output and why there is none in the log of a command: `cut`, `withheld`,
+/// and `online` follow it.
+fn shown(log: &Value) -> Value {
+    json!([log["output"], log["cut"], log["withheld"], log["online"]])
 }
 
 /// State, reason, whether its end is settled, and output of a command.
@@ -187,7 +283,7 @@ async fn a_command_starts_at_once_and_is_listed_read_and_stopped() {
         };
         expected.push(entry("result", 0, device, outcome));
     }
-    assert_eq!(setup.log().await, expected);
+    assert_eq!(setup.calls().await, expected);
     setup.nothing_leaked().await;
     setup.harness.finish().await;
 }
@@ -198,7 +294,7 @@ async fn a_risky_command_waits_for_the_approval_of_exactly_that_command() {
     let (device, other, node) = (setup.device.id, setup.other.id, setup.node.id);
     // What `/run` runs without asking, `/job` does too.
     setup.started("echo hi").await;
-    let quiet = setup.log().await.len();
+    let quiet = setup.calls().await.len();
 
     let command = "rm -rf \"build dir\"\nmake";
     let action = start(command);
@@ -226,7 +322,7 @@ async fn a_risky_command_waits_for_the_approval_of_exactly_that_command() {
     assert_eq!(sponsor, other, "it runs for the device that approved it");
 
     assert_eq!(
-        setup.log().await[quiet..],
+        setup.calls().await[quiet..],
         [
             entry("approval_requested", first, device, &shown),
             entry("approval_denied", first, other, ""),
@@ -612,7 +708,7 @@ async fn a_node_that_hangs_holds_back_no_other_node_and_a_stop_is_made_up_for() 
         link.answer(id, &exited(0, ""), false).await;
     }
     tokio::time::timeout(Duration::from_secs(5), async {
-        while setup.job(quick).await != ended("succeeded", None) {
+        while setup.job(quick).await != ended("succeeded", Some("")) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -622,21 +718,7 @@ async fn a_node_that_hangs_holds_back_no_other_node_and_a_stop_is_made_up_for() 
     pass.abort();
 
     // The hung node goes away. The bot's stop is kept for its return.
-    setup.link.0.close(None).await.expect("close");
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let online = setup.hub.nodes(setup.pool()).await.expect("nodes");
-            if online
-                .iter()
-                .any(|node| node.id == first_node && !node.online)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("offline");
+    setup.offline().await;
     let read = parsed(finished(setup.read(hung)).await);
     assert_eq!(
         read,
@@ -681,6 +763,7 @@ async fn a_start_without_an_answer_is_stopped_and_credentials_are_withheld() {
             .await
             .expect("read job");
     assert!(settled, "the bot was told that it failed");
+    assert_eq!(setup.states().await, [], "no device is told of it");
 
     let (job, key) = setup.started("make").await;
     let secret = fake_credential();
@@ -695,5 +778,356 @@ async fn a_start_without_an_answer_is_stopped_and_credentials_are_withheld() {
         json!({"id": job, "node": setup.node.id, "state": "failed", "exit_status": 1,
             "output": null, "withheld": true})
     );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn devices_follow_a_named_command_and_see_nothing_private() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, node) = (setup.device.id, setup.node.id);
+    let command = format!("make {ARGUMENT}");
+    let name = " 사이트\u{202e} 전체\n링크 \u{200b} 검사\u{7} ";
+    let action = request(&json!({"op": "start", "command": command, "name": name}));
+    let task = setup.spawn(setup.turn, &action);
+    let (id, arguments) = asked(&mut setup.link, "shell_start").await;
+    let key = arguments["id"].as_str().expect("key").to_owned();
+    setup.link.answer(id, r#"{"state":"running"}"#, false).await;
+    let job = parsed(finished(task).await)["id"].as_i64().expect("ID");
+
+    let name = "사이트 전체 링크 검사";
+    let states = setup.states().await;
+    let started = states[0].1["started"].as_i64().expect("start");
+    assert_eq!(
+        states,
+        [(
+            device,
+            json!({"id": job, "state": "running", "name": name, "started": started})
+        )]
+    );
+    let listed = parsed(setup.execute(&request(&json!({"op": "list"}))).await);
+    assert_eq!(listed["jobs"][0]["name"], name);
+
+    let chats = async |setup: &Setup| {
+        let bearer = format!("Authorization: Bearer {}", setup.other.key);
+        let tree = get(setup.harness.addr(), "GET", "/api/chat/tree", &[&bearer]).await;
+        assert_eq!(tree.status, 200, "{tree:?}");
+        tree.body
+    };
+    let before = chats(&setup).await;
+    setup.ends(&key, &exited(0, OUTPUT)).await;
+    assert_eq!(chats(&setup).await, before, "the chat does not move");
+    let states = setup.states().await;
+    let ended = states[1].1["ended"].as_i64().expect("end");
+    assert!(ended >= started);
+    assert_eq!(
+        states[1..],
+        [(
+            device,
+            json!({"id": job, "state": "succeeded", "name": name, "started": started,
+                "ended": ended})
+        )]
+    );
+    setup.nothing_leaked().await;
+
+    // The app is told the end even once the device is gone.
+    let (job, _) = setup.started("make").await;
+    Auth::new(setup.pool().clone())
+        .revoke(node)
+        .await
+        .expect("remove node");
+    assert_eq!(finished(setup.pass()).await, Ok(()));
+    assert_eq!(
+        setup.steps(job).await,
+        [(device, "running".to_owned()), (device, "lost".to_owned())]
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_name_is_short_and_no_credential_and_else_the_command_stands_for_it() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let secret = json!({"op": "start", "command": "make", "name": fake_credential()});
+    assert_eq!(setup.execute(&request(&secret)).await, Err(Fault::Invalid));
+    let long = "빌드".repeat(40);
+    let script = format!("\n  set -e  # {}\nmake", "x".repeat(60));
+    for (command, name, expected) in [
+        ("make", Some(long.as_str()), "빌드".repeat(30)),
+        ("make", Some(" \u{200b}\n"), "make".to_owned()),
+        // Nothing after it in the event may turn it into a credential.
+        (
+            "make",
+            Some("Rotate the api_key:"),
+            "Rotate the api_key:".to_owned(),
+        ),
+        (&script, None, format!("set -e # {}…", "x".repeat(51))),
+    ] {
+        let task = setup.spawn(
+            setup.turn,
+            &request(&json!({"op": "start", "command": command, "name": name})),
+        );
+        let (id, arguments) = asked(&mut setup.link, "shell_start").await;
+        let key = arguments["id"].as_str().expect("key").to_owned();
+        setup.link.answer(id, r#"{"state":"running"}"#, false).await;
+        parsed(finished(task).await);
+        let listing = body(setup.app("GET", "")).await;
+        assert_eq!(listing["jobs"][0]["name"], expected);
+        setup.ends(&key, &exited(0, "")).await;
+    }
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn the_app_stops_a_command_without_a_turn_also_on_an_offline_node() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let step = |actor: i64, state: &str| (actor, state.to_owned());
+    let stopped = Some(("stopped".to_owned(), Some("user".to_owned()), true, None));
+
+    let (job, key) = setup.started("make").await;
+    let stop = setup.app("POST", &format!("/{job}/stop"));
+    let (id, arguments) = asked(&mut setup.link, "shell_stop").await;
+    assert_eq!(arguments, json!({"id": key}));
+    setup.link.answer(id, r#"{"state":"stopped"}"#, false).await;
+    let answer = body(stop).await;
+    assert_eq!(
+        (
+            &answer["id"],
+            &answer["state"],
+            &answer["session_id"],
+            &answer["bot_id"]
+        ),
+        (
+            &json!(job),
+            &json!("stopped"),
+            &json!(setup.session),
+            &json!(setup.bot)
+        )
+    );
+    assert_eq!(setup.job(job).await, stopped, "its end starts no turn");
+    assert_eq!(
+        setup.steps(job).await,
+        [
+            step(device, "running"),
+            step(other, "stopping"),
+            step(other, "stopped")
+        ]
+    );
+    // Once more changes nothing.
+    assert_eq!(
+        body(setup.app("POST", &format!("/{job}/stop"))).await,
+        answer
+    );
+
+    // It ended by itself first: the bot hears of that, with the output.
+    let (job, _) = setup.started("make").await;
+    let stop = setup.app("POST", &format!("/{job}/stop"));
+    let (id, _) = asked(&mut setup.link, "shell_stop").await;
+    setup.link.answer(id, &exited(0, ""), false).await;
+    let (id, _) = asked(&mut setup.link, "shell_poll").await;
+    setup.link.answer(id, &exited(0, OUTPUT), false).await;
+    assert_eq!(body(stop).await["state"], "succeeded");
+    assert_eq!(setup.job(job).await, ended("succeeded", Some(OUTPUT)));
+
+    let (job, _) = setup.started("make").await;
+    setup.offline().await;
+    for _ in 0..2 {
+        let answer = body(setup.app("POST", &format!("/{job}/stop"))).await;
+        assert_eq!(answer["state"], "stopping", "{answer}");
+    }
+    assert_eq!(
+        parsed(
+            setup
+                .execute(&request(&json!({"op": "stop", "id": job})))
+                .await
+        ),
+        json!({"id": job, "node": setup.node.id, "state": "stopping", "reason": "user"})
+    );
+    setup.link = Node::connect(setup.harness.addr(), &setup.node.key).await;
+    let pass = setup.pass();
+    let (id, _) = asked(&mut setup.link, "shell_stop").await;
+    setup.link.answer(id, r#"{"state":"stopped"}"#, false).await;
+    assert_eq!(finished(pass).await, Ok(()));
+    assert_eq!(setup.job(job).await, stopped);
+    assert_eq!(
+        setup.steps(job).await,
+        [
+            step(device, "running"),
+            step(other, "stopping"),
+            step(device, "stopped")
+        ]
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn the_app_tells_apart_why_a_log_is_empty_and_leaves_the_end_to_the_bot() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (secret, command) = (fake_credential(), format!("make {ARGUMENT}"));
+    let (talks, _) = setup.started(&command).await;
+    let log = setup.log_of(talks, &report("running", OUTPUT)).await;
+    assert_eq!(shown(&log), json!([OUTPUT, false, false, true]));
+    assert_eq!(
+        (&log["command"], &log["job"]["state"]),
+        (&json!(command), &json!("running"))
+    );
+    let log = setup.log_of(talks, &report("running", "")).await;
+    assert_eq!(shown(&log), json!(["", false, false, true]));
+    let log = setup.log_of(talks, &report("running", &secret)).await;
+    assert_eq!(shown(&log), json!([null, false, true, true]));
+
+    // The app learns of the end first. That is none of the bot's reading.
+    let log = setup.log_of(talks, &exited(1, OUTPUT)).await;
+    assert_eq!(log["job"]["state"], "failed");
+    assert!(log["job"]["ended_at_ms"].is_i64(), "{log}");
+    assert_eq!(setup.job(talks).await, ended("failed", Some(OUTPUT)));
+
+    let (silent, key) = setup.started("make").await;
+    setup.ends(&key, &exited(0, "")).await;
+    let (hides, key) = setup.started("make").await;
+    setup.ends(&key, &exited(0, &secret)).await;
+    let (stopped, _) = setup.started("make").await;
+    let stop = setup.app("POST", &format!("/{stopped}/stop"));
+    let (id, _) = asked(&mut setup.link, "shell_stop").await;
+    setup.link.answer(id, r#"{"state":"stopped"}"#, false).await;
+    body(stop).await;
+    let (runs, _) = setup.started("make").await;
+
+    // Without the node there is what was stored.
+    setup.offline().await;
+    let stored =
+        async |setup: &Setup, id: i64| shown(&body(setup.app("GET", &format!("/{id}"))).await);
+    assert_eq!(
+        stored(&setup, talks).await,
+        json!([OUTPUT, true, false, false])
+    );
+    assert_eq!(
+        stored(&setup, silent).await,
+        json!(["", true, false, false])
+    );
+    assert_eq!(
+        stored(&setup, hides).await,
+        json!([null, false, true, false])
+    );
+    assert_eq!(
+        stored(&setup, stopped).await,
+        json!([null, false, false, false])
+    );
+    assert_eq!(
+        stored(&setup, runs).await,
+        json!([null, false, false, false])
+    );
+
+    // A day later it is gone, whatever it was.
+    sqlx::query(
+        "UPDATE croffle.background_commands SET created_at = created_at - interval '2 days', \
+             ended_at = ended_at - interval '2 days'",
+    )
+    .execute(setup.pool())
+    .await
+    .expect("age");
+    assert_eq!(finished(setup.pass()).await, Ok(()));
+    for id in [talks, silent, hides] {
+        let output = &stored(&setup, id).await;
+        assert_eq!(
+            (&output[0], &output[2]),
+            (&json!(null), &json!(false)),
+            "{id}"
+        );
+    }
+    setup.nothing_leaked().await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn lists_hold_what_devices_may_see() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let home = setup.session;
+    let (done, key) = setup.started("make").await;
+    setup.ends(&key, &exited(0, "")).await;
+    let (first, _) = setup.started("make").await;
+    let mut hidden = 0;
+    let mut elsewhere = (0, 0);
+    for channel in [true, false] {
+        let session: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+             VALUES ($1, false, 'Others', $2) RETURNING id",
+        )
+        .bind(setup.bot)
+        .bind(channel)
+        .fetch_one(setup.pool())
+        .await
+        .expect("add the chat");
+        let turn = setup.start_turn(setup.bot, session).await;
+        let task = setup.spawn_in(setup.bot, session, turn, &start("make"));
+        let (id, _) = asked(&mut setup.link, "shell_start").await;
+        setup.link.answer(id, r#"{"state":"running"}"#, false).await;
+        let job = parsed(finished(task).await)["id"].as_i64().expect("ID");
+        if channel {
+            hidden = job;
+            assert_eq!(
+                setup
+                    .app("GET", &format!("?session_id={session}"))
+                    .await
+                    .expect("request")
+                    .status,
+                400
+            );
+        } else {
+            elsewhere = (job, session);
+        }
+    }
+    // Not confirmed by the node yet.
+    let starting: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.background_commands \
+             (session_id, bot_id, turn, device_id, node_id, node_job, command) \
+         SELECT session_id, bot_id, turn, device_id, node_id, md5('starting'), command \
+         FROM croffle.background_commands WHERE id = $1 RETURNING id",
+    )
+    .bind(first)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add command");
+
+    assert_eq!(setup.listed("").await, [first, elsewhere.0]);
+    assert_eq!(
+        setup.listed(&format!("?session_id={home}")).await,
+        [done, first]
+    );
+    assert_eq!(
+        setup.listed(&format!("?session_id={}", elsewhere.1)).await,
+        [elsewhere.0]
+    );
+    for (method, path) in [
+        ("GET", format!("/{hidden}")),
+        ("GET", format!("/{starting}")),
+        ("GET", "/0".to_owned()),
+        ("GET", "/x".to_owned()),
+        ("GET", "?session_id=0".to_owned()),
+        ("GET", format!("?session_id={home}&session_id={home}")),
+        ("GET", "?chat=1".to_owned()),
+        ("POST", format!("/{hidden}/stop")),
+        ("POST", format!("/{starting}/stop")),
+    ] {
+        let response = setup.app(method, &path).await.expect("request");
+        response.assert_json(400, r#"{"error":"invalid"}"#);
+    }
+
+    // Only for a device that is still paired.
+    let revoked = setup.other.key.clone();
+    Auth::new(setup.pool().clone())
+        .revoke(setup.other.id)
+        .await
+        .expect("revoke");
+    for (key, status) in [(revoked, 401), (setup.node.key.clone(), 403)] {
+        for (method, path) in [
+            ("GET", String::new()),
+            ("GET", format!("/{first}")),
+            ("POST", format!("/{first}/stop")),
+        ] {
+            let response = setup.send(method, &path, &key).await.expect("request");
+            assert_eq!(response.status, status, "{method} {path}");
+        }
+    }
+    assert_eq!(setup.job(first).await, ended("running", None));
     setup.harness.finish().await;
 }

@@ -109,13 +109,13 @@ mod organize;
 
 /// The SQL expression of a chat's `activity`, the session being aliased
 /// `s`: the cursor of its newest event other than those of creating it,
-/// notices, and channel messages, which no device sees, or 0. A macro so
-/// that queries can `concat!` it.
+/// notices, the state of background commands, and channel messages, which no
+/// device sees, or 0. A macro so that queries can `concat!` it.
 macro_rules! activity {
     () => {
         "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
          AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
-             'notice', 'notice_sent')), 0)"
+             'notice', 'notice_sent', 'job_state')), 0)"
     };
 }
 pub(crate) use activity;

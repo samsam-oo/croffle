@@ -6,7 +6,7 @@ use futures_util::TryStreamExt;
 use sqlx::{Postgres, Transaction};
 use tokio::time::{Instant, sleep};
 
-use super::{CANCEL_POLL, Chat, event, lifecycle, notice, schedule, tree};
+use super::{CANCEL_POLL, Chat, event, job, lifecycle, notice, schedule, tree};
 use crate::accounts::social;
 use crate::http::AppState;
 use crate::{Fault, events, settings};
@@ -34,7 +34,7 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     if answers_elsewhere(tx, bot).await? {
         return Err(Fault::Conflict);
     }
-    let unscheduled = lifecycle::retire(tx, bot, &sessions).await?;
+    let (unscheduled, stopping) = lifecycle::retire(tx, bot, &sessions).await?;
     remove_chats(tx, &sessions).await?;
     notice::drop_ineligible(tx).await?;
     sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
@@ -48,6 +48,9 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     events::append_in(tx, device, tree::notice()).await?;
     if unscheduled {
         events::append_in(tx, device, schedule::changed()).await?;
+    }
+    for command in stopping {
+        job::announce(tx, command, Some(device)).await?;
     }
     deletion.commit(bot).await?;
     state.events.notify();

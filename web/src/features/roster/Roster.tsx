@@ -31,6 +31,7 @@ import { Kept } from "../chat/kept";
 import { useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
 import { useSettled } from "../chat/useMoods";
+import { useJobCounts } from "../jobs/useJobs";
 import {
   NEW_CHAT_TITLE,
   type ChatFolder,
@@ -561,6 +562,7 @@ const ChatRow = memo(function ChatRow({
   state,
   asking,
   unread,
+  jobs,
   current,
   mark,
   source,
@@ -580,6 +582,8 @@ const ChatRow = memo(function ChatRow({
   readonly state: ChatState | undefined;
   readonly asking: ReadonlySet<number> | undefined;
   readonly unread: number | undefined;
+  /** How many background commands run in it. */
+  readonly jobs: number | undefined;
   readonly current: boolean;
   readonly mark: Mark | undefined;
   readonly source: boolean;
@@ -602,11 +606,13 @@ const ChatRow = memo(function ChatRow({
       state={state}
       details={compact ? undefined : summary}
       unread={unread}
+      jobs={jobs}
       icon={
         <ChatAvatar
           {...recipients(chat, names)}
           large={!compact}
           {...rowFaces(log, asking, settled, offline)}
+          running={jobs !== undefined}
         />
       }
       current={current}
@@ -774,23 +780,35 @@ const RosterList = memo(function RosterList({
     explorer.rooms,
   );
   useUnreadBadge(appBadge, explorer.chats, unread, threads);
-  const folderUnread = useMemo(() => {
-    const totals = new Map<number, number>();
-    const add = (folderId: number | null | undefined, count: number) => {
+  const jobs = useJobCounts();
+  /** What each folder holds at any depth, of the chats listed in it. */
+  const totals = useMemo(() => {
+    const unreadIn = new Map<number, number>();
+    const jobsIn = new Map<number, number>();
+    const add = (
+      to: Map<number, number>,
+      folderId: number | null | undefined,
+      count: number,
+    ) => {
       for (const { id } of folderChain(explorer.folders, folderId)) {
-        totals.set(id, (totals.get(id) ?? 0) + count);
+        to.set(id, (to.get(id) ?? 0) + count);
       }
     };
     for (const [chatId, count] of unread) {
       const chat = explorer.chats.get(chatId);
-      if (chat !== undefined && !chat.pinned) add(chat.folderId, count);
+      if (chat !== undefined && !chat.pinned)
+        add(unreadIn, chat.folderId, count);
     }
     for (const thread of explorer.rooms.values()) {
       if (thread.unread > 0)
-        add(byThread.get(thread.id)?.folderId, thread.unread);
+        add(unreadIn, byThread.get(thread.id)?.folderId, thread.unread);
     }
-    return totals;
-  }, [explorer, unread, byThread]);
+    for (const [chatId, count] of jobs) {
+      const chat = explorer.chats.get(Number(chatId));
+      if (chat !== undefined && !chat.pinned) add(jobsIn, chat.folderId, count);
+    }
+    return { unread: unreadIn, jobs: jobsIn };
+  }, [explorer, unread, jobs, byThread]);
   const names = useMemo(
     () => new Map(bots.map((bot) => [bot.id, bot.name])),
     [bots],
@@ -1179,6 +1197,7 @@ const RosterList = memo(function RosterList({
         state={states.get(chat.id)}
         asking={asking.get(chat.id)}
         unread={unread.get(chat.id)}
+        jobs={jobs.get(BigInt(chat.id))}
         current={chat.id === selectedId}
         mark={listed && drag.over?.key === key ? drag.over.mark : undefined}
         source={listed && drag.source === key}
@@ -1297,7 +1316,8 @@ const RosterList = memo(function RosterList({
         compact={compact}
         expanded={open}
         holdsCurrent={!open && around.has(folder.id)}
-        unread={folderUnread.get(folder.id)}
+        unread={totals.unread.get(folder.id)}
+        jobs={open ? undefined : totals.jobs.get(folder.id)}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
         actions={folderActions(folder)}

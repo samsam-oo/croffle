@@ -40,7 +40,7 @@ Use `/run` for a command that ends within 10 seconds, and `/job` for one that ma
 take longer, such as a build, a test suite, an install, or a download:
 
 ```
-/job {"op":"start","node":3,"command":"cd app && cargo test"}
+/job {"op":"start","node":3,"name":"Test the shop","command":"cd app && cargo test"}
 /job {"op":"read","id":7}
 /job {"op":"stop","id":7}
 ```
@@ -48,8 +48,16 @@ take longer, such as a build, a test suite, an install, or a download:
 `start` answers an `id` at once and the command goes on, also after your turn
 ended. It is killed after 24 hours, or after the `hours` you give `start`, 1 to
 168: `{"op":"start","command":"…","hours":72}`. The `hours` in the answer are
-what it really has: a node with an older croffle allows only 1. Do other work
-meanwhile, or tell the user what you started and end your turn. When the
+what it really has: a node with an older croffle allows only 1.
+
+Always give `start` a `name`: a few words, at most 60 characters, in the user's
+language that say what the command is for. The user sees it in the app while the
+command runs and when it ends, and it stays in the log of the chat, so never put
+a secret, address, path, or anything else private in it. The user can also stop
+the command in the app. No turn follows then, and `read` and `list` show the
+`reason` `user`: do not start it again unasked.
+
+Do other work meanwhile, or tell the user what you started and end your turn. When the
 command ends, this chat takes a turn by itself with the outcome and the end of
 the output, so never poll it in a loop, sleep, or set a reminder for it. `read` once when you need the output so far;
 after you read how it ended, no turn follows. A node without the tool

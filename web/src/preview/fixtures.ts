@@ -30,6 +30,16 @@ import {
 } from "../features/connection/tree";
 import { addBotAi } from "./ai";
 import { ASK, connectInbox, type InboxDemo } from "./inbox";
+import {
+  GROUP_LOG,
+  JOBS_BOT,
+  JOBS_CHAT,
+  JOBS_LOG,
+  JOBS_TITLE,
+  SNAPSHOT_LOG,
+  connectJobs,
+  type JobsDemo,
+} from "./jobs";
 import { MANAGED, MANAGER, connectManaged, type ManagedChats } from "./manage";
 
 /**
@@ -116,6 +126,7 @@ const CHATS: readonly ChatRoom[] = [
   room(17, 5, "Newsletter outline"),
   ...MANAGED.map(({ id, title }) => room(id, MANAGER, title)),
   room(22, 1, "Release week", { folderId: 2 }),
+  room(JOBS_CHAT, JOBS_BOT, JOBS_TITLE, { folderId: 2 }),
 ];
 
 /** Every chat and folder as last arranged. */
@@ -132,6 +143,7 @@ const ORDER: readonly ChatRoot[] = [
   })),
   { kind: "folder", id: 4 },
   { kind: "chat", id: 22 },
+  { kind: "chat", id: JOBS_CHAT },
 ];
 
 /** Where Organize files each chat that is still loose, by folder title. */
@@ -632,6 +644,17 @@ function notice(
 /** When the first line of every scripted chat was logged. */
 const SCRIPTED = LOADED - 10 * MINUTE;
 
+/** What a chat with background commands logged (see jobs.ts). */
+function timed(log: typeof JOBS_LOG): readonly Line[] {
+  let time = SCRIPTED;
+  return log.map(({ kind, text = "", ago, bot }) => {
+    const after = LOADED - ago - time;
+    time += after;
+    const by = bot === undefined ? undefined : BigInt(bot);
+    return [kind, text, SELF, by, after];
+  });
+}
+
 /**
  * What the launch page chat answers besides its own messages: events of other
  * chats, standing for a message of its own too old to be loaded and for a
@@ -671,6 +694,7 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["user", "How many nightly snapshots do we keep?"],
       ["ai_started"],
       ["assistant", "Fourteen nightly and four weekly snapshots."],
+      ...timed(SNAPSHOT_LOG),
     ],
   ],
   [
@@ -777,6 +801,7 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["assistant", "Yes, Thursday at 10:00. I left the other one out."],
     ],
   ],
+  [BigInt(JOBS_CHAT), timed(JOBS_LOG)],
   [
     17n,
     [
@@ -805,6 +830,7 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       notice("to", 12, "The disk has room for the launch assets.", 3n),
       ["assistant", "Told the disk alerts chat.", SELF, 1n],
       ["assistant", "Told both of mine.", SELF, 3n],
+      ...timed(GROUP_LOG),
     ],
   ],
   [
@@ -1050,7 +1076,9 @@ interface Demo
  * "Ops standup" some that two members sent.
  * Each chat of `MANAGED` waits for its change to be approved. "Launch page
  * checks" goes back to yesterday, answers a message there, one too old to be
- * loaded and a deleted one, and holds one that was not sent.
+ * loaded and a deleted one, and holds one that was not sent. In chat
+ * `JOBS_CHAT` commands run in the background, one in "Snapshot retention", and
+ * some of both bots in "Ops standup".
  */
 const DEMO: Demo = {
   bots: BOTS,
@@ -1193,9 +1221,10 @@ const DEMO: Demo = {
         return {
           kind,
           sessionId,
-          // A notice right before a turn started it, so the turn names it.
+          // What is right before a turn and started it is named by the turn.
           text:
-            kind === "ai_started" && lines[index - 1]?.[0] === "notice"
+            kind === "ai_started" &&
+            /^(?:notice|job_done)$/u.test(lines[index - 1]?.[0] ?? "")
               ? String(last + BigInt(index))
               : text,
           actorId,
@@ -1323,6 +1352,12 @@ function createDemo() {
       ]);
     },
   };
+  const jobs: JobsDemo = {
+    cursor: () => state.events.at(-1)?.cursor ?? 0n,
+    add: (chat, bot, kind, text) => {
+      add([{ kind, text, sessionId: BigInt(chat), botId: BigInt(bot) }]);
+    },
+  };
   const inbox: InboxDemo = {
     bots: () => state.bots,
     chats: () => readTree(state).chats,
@@ -1332,6 +1367,7 @@ function createDemo() {
   return {
     managed,
     inbox,
+    jobs,
     get: () => state,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -1533,6 +1569,7 @@ export function useFixtureEngine(): Engine {
   // at once and takes a refusal for its end.
   useLayoutEffect(() => connectManaged(demo.managed), [demo]);
   useLayoutEffect(() => connectInbox(demo.inbox), [demo]);
+  useLayoutEffect(() => connectJobs(demo.jobs), [demo]);
 
   return useMemo(
     () => ({

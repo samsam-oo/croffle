@@ -1,0 +1,47 @@
+import type { Area } from "../messages";
+
+export default {
+  "jobs.title": "Background tasks",
+  "jobs.strip": {
+    one: "{count} background task running",
+    other: "{count} background tasks running",
+  },
+  "jobs.running": {
+    one: "{count} task running",
+    other: "{count} tasks running",
+  },
+  "jobs.keepTalking": "You can keep chatting with {name} while they run.",
+  "jobs.keepTalkingGroup": "You can keep chatting while they run.",
+  "jobs.unnamed": "Background task {id}",
+  "jobs.runs": "Running",
+  "jobs.stopping": "Stopping",
+  "jobs.succeeded": "Done",
+  "jobs.failed": "Failed",
+  "jobs.stopped": "Stopped",
+  "jobs.lost": "Result unknown",
+  "jobs.stateFor": "{state} · {duration}",
+  "jobs.replyFailed": "Reply failed",
+  "jobs.viewLog": "View log",
+  "jobs.viewLogOf": "View log: {name}",
+  "jobs.stop": "Stop",
+  "jobs.stopOf": "Stop: {name}",
+  "jobs.stoppingOf": "Stopping: {name}",
+  "jobs.stopFailed": "Could not stop it. Try again.",
+  "jobs.log.description": "The command and its latest output",
+  "jobs.log.command": "Command",
+  "jobs.log.output": "Output",
+  "jobs.log.waiting": "No output yet.",
+  "jobs.log.none": "It wrote no output.",
+  "jobs.log.withheld":
+    "The output is hidden because it looks like it has a password or key in it.",
+  "jobs.log.offline":
+    "The computer it runs on is offline. The log shows once it is back.",
+  "jobs.log.gone": "The log is no longer available.",
+  "jobs.log.cut": "Older output is left out.",
+  "jobs.log.loadFailed": "Could not load the log.",
+  "jobs.log.updateFailed": "Could not update the log.",
+  "jobs.seconds": "{seconds}s",
+  "jobs.minutes": "{minutes}m {seconds}s",
+  "jobs.hours": "{hours}h {minutes}m",
+  "jobs.days": "{days}d {hours}h",
+} as const satisfies Area<"jobs">;

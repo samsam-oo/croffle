@@ -198,6 +198,13 @@ message Event {
   // log position, or "room:<room id>:<count>" for the first messages of a
   // shared room, all numbers decimal. A client drops those from its unread
   // counts. A replay from cursor 0 leaves these events out.
+  // "job_state" tells what became of a background command of the event's bot
+  // in the event's session: its text is JSON, {"id":n,"state":s,"started":n,
+  // "ended":n,"name":"…"} in any order, with times in Unix milliseconds.
+  // state is "running", "stopping", "succeeded", "failed", "stopped", or
+  // "lost"; only the last four have "ended". Without "name" the bot gave
+  // none. It is untrusted text, and the command is never in the event. A
+  // "job_done" may follow, which starts an AI turn at the end of the command.
   // Imported history has no live turn: zero or more "import_user_part"
   // followed by "import_user", or "import_assistant_part" pieces followed
   // by "import_assistant". Concatenate their text in cursor order.

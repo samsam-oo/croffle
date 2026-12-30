@@ -39,7 +39,9 @@
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
-//! [`crate::chat`]), `GET`/`POST /api/schedules` (see [`ai::tools::schedule`]),
+//! [`crate::chat`]), `GET /api/jobs`, `GET /api/jobs/{id}` and
+//! `POST /api/jobs/{id}/stop` (see [`chat::job::api`]),
+//! `GET`/`POST /api/schedules` (see [`ai::tools::schedule`]),
 //! `POST /api/manage` (see `ai/tools/manage.rs`),
 //! `POST /api/documents` and `POST /api/bots/profile` (see [`crate::documents`]),
 //! `GET`/`POST /api/mcp`
@@ -95,7 +97,8 @@
 //! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
 //! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
 //! travel in URLs), except `GET /api/usage`, whose query names a time zone, a
-//! period, and lists, and two that OAuth requires. No query is ever logged.
+//! period, and lists, `GET /api/jobs`, whose query names a chat, and two that
+//! OAuth requires. No query is ever logged.
 //! The two of OAuth are the redirect target, whose one-time `state` and
 //! authorization code arrive in its query, and `/oauth/authorize`, whose
 //! query holds an outside app's sign-in request. A page of the web UI takes
@@ -793,6 +796,14 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route(
+            "/api/jobs/{id}",
+            get(account(chat::job::api::get_one)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/jobs/{id}/stop",
+            post(account(chat::job::api::post_stop)).fallback(method_not_allowed),
+        )
+        .route(
             "/api/schedules",
             get(account(ai::tools::schedule::get))
                 .post(account(ai::tools::schedule::handle))
@@ -851,11 +862,15 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
         .merge(connect::routes())
         .route_layer(middleware::from_fn(guard));
-    // Takes a query, which `guard` refuses.
+    // Take a query, which `guard` refuses.
     let queried = Router::new()
         .route(
             "/api/usage",
             get(account(usage::api::get)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/jobs",
+            get(account(chat::job::api::get)).fallback(method_not_allowed),
         )
         .route_layer(middleware::from_fn(origin_guard));
     let machines = Router::new()
@@ -1288,6 +1303,7 @@ fn body_limit(path: &str) -> Option<usize> {
     } else if JSON_ROUTES.contains(&path)
         || numbered(path, "/api/nodes/", "/name")
         || numbered(path, "/api/devices/", "/revoke")
+        || numbered(path, "/api/jobs/", "/stop")
     {
         Some(MAX_JSON_BYTES)
     } else {
@@ -1653,6 +1669,7 @@ mod tests {
             ("/api/ai/dreams", MAX_IDEA_BYTES),
             ("/api/schedules", MAX_SCHEDULE_BYTES),
             ("/api/nodes/12/scopes", MAX_NODE_GRANT_BYTES),
+            ("/api/jobs/12/stop", MAX_JSON_BYTES),
             ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
             ("/api/manage", MAX_MANAGE_BYTES),
             ("/api/inbox", inbox::MAX_BYTES),
