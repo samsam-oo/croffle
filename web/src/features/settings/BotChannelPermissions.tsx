@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { t } from "../../i18n";
 import { SettingsGroup, SettingsSection } from "../../ui";
 import type { Bot } from "../connection";
 import { botPanelHref, CHANNEL_PERMISSIONS_ID } from "./botPanels";
@@ -7,7 +8,7 @@ import { ScopeRow } from "./ChannelForms";
 import {
   ChannelPermissionEditor,
   DraftProblem,
-  REPLACED,
+  replacedText,
 } from "./ChannelPermissions";
 import * as api from "./channels";
 import type { ChannelStore } from "./channelStore";
@@ -44,12 +45,13 @@ export function BotChannelPermissions({
     .map(({ id, config: stored }) => {
       const draft = drafts.get(id);
       const config = draft?.config ?? stored;
+      const failure = draft?.failure ?? null;
       return {
         id,
         config,
-        label: `${config.name} · ${api.PROVIDERS[config.provider]}`,
+        label: `${config.name} · ${api.providerName(config.provider)}`,
         saving: draft?.failure === null,
-        failure: draft?.failure ?? null,
+        failure: failure === null ? null : t(failure),
         replaced: replaced.has(id),
       };
     });
@@ -64,7 +66,7 @@ export function BotChannelPermissions({
   return (
     <SettingsSection
       id={CHANNEL_PERMISSIONS_ID}
-      title="Channel permissions"
+      title={t("channelRules.bot.title")}
       href={botPanelHref(bot.id, CHANNEL_PERMISSIONS_ID)}
       busy={channels === null && !loadFailed}
     >
@@ -77,14 +79,14 @@ export function BotChannelPermissions({
               }}
             >
               {channels === null
-                ? "Could not load the channels."
-                : "Could not refresh the channels."}
+                ? t("channelRules.bot.loadFailed")
+                : t("channelRules.bot.refreshFailed")}
             </Problem>
           </div>
         ) : null}
         {shown !== undefined ? (
           <ScopeRow
-            label="Connection"
+            label={t("channelRules.bot.connection")}
             value={shown.id}
             options={connections.map(({ id, label }) => ({ value: id, label }))}
             answers={shown.config.owner === bot.id}
@@ -94,15 +96,15 @@ export function BotChannelPermissions({
         ) : channels !== null ? (
           <div className="flex flex-col gap-1 px-3 py-2">
             <span className="text-base font-medium text-foreground">
-              No Discord or Slack connections yet.
+              {t("channelRules.bot.empty")}
             </span>
             <span className="text-sm text-muted-foreground">
-              Add one in Settings → Channels.
+              {t("channelRules.bot.empty.hint")}
             </span>
           </div>
         ) : loadFailed ? null : (
           <p className="px-3 py-2 text-sm text-muted-foreground">
-            Loading the channels…
+            {t("channelRules.bot.loading")}
           </p>
         )}
         {troubled.map((entry) => (
@@ -128,7 +130,7 @@ export function BotChannelPermissions({
             />
             {entry.replaced ? (
               <p role="status" className="text-sm text-muted-foreground">
-                {REPLACED}
+                {replacedText()}
               </p>
             ) : null}
           </div>

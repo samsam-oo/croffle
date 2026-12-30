@@ -6,6 +6,7 @@ import {
   type Ref,
 } from "react";
 
+import { t } from "../../i18n";
 import { cn, Input, SettingsRow, SettingsSelect, Switch } from "../../ui";
 import { MAX_RATE, MAX_RATE_MINUTES } from "./channels";
 
@@ -113,20 +114,18 @@ export function ChoiceRow<T extends string | number>({
   );
 }
 
+/** Takes the text of a field, or tells why not, worded when it is shown. */
+type Commit = (typed: string) => (() => string) | null;
+
 /**
  * What a field saved on Enter or when focus leaves it needs: the props of its
  * `Input`, and why its text was refused. Escape drops what was typed. Refused
  * text stays until it is typed over, or another value is saved elsewhere.
  */
-function useCommitField(
-  value: string,
-  disabled: boolean,
-  /** Takes the text, or tells why not. */
-  onCommit: (typed: string) => string | null,
-) {
+function useCommitField(value: string, disabled: boolean, onCommit: Commit) {
   /** The unsaved text; null while the field shows the saved one. */
   const [draft, setDraft] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<(() => string) | null>(null);
   const [seen, setSeen] = useState(value);
   const edit = (text: string | null) => {
     setDraft(text);
@@ -140,7 +139,7 @@ function useCommitField(
     if (draft === null || disabled) return;
     const refused = draft.trim() === value ? null : onCommit(draft);
     if (refused === null) edit(null);
-    else setProblem(refused);
+    else setProblem(() => refused);
   };
   const field = {
     "aria-invalid": problem !== null,
@@ -169,7 +168,7 @@ function useCommitField(
   } satisfies ComponentProps<typeof Input> & {
     readonly "data-settings-escape": string | undefined;
   };
-  return { field, problem };
+  return { field, problem: problem?.() ?? null };
 }
 
 /**
@@ -197,8 +196,7 @@ export function TextRow({
   readonly maxLength: number;
   readonly numeric?: boolean;
   readonly disabled: boolean;
-  /** Takes the text, or tells why not. */
-  readonly onCommit: (typed: string) => string | null;
+  readonly onCommit: Commit;
 }) {
   const noteId = useId();
   const { field, problem } = useCommitField(value, disabled, onCommit);
@@ -234,11 +232,11 @@ export function TextRow({
 }
 
 /** Takes a whole number from 1 to `max`, or tells what to enter. */
-function countCommit(max: number, onChange: (count: number) => void) {
-  return (typed: string) => {
+function countCommit(max: number, onChange: (count: number) => void): Commit {
+  return (typed) => {
     const count = /^\s*\d+\s*$/u.test(typed) ? Number(typed) : 0;
     if (count < 1 || count > max) {
-      return `Enter a whole number from 1 to ${String(max)}.`;
+      return () => t("channels.limit.range", { max: String(max) });
     }
     onChange(count);
     return null;
@@ -282,22 +280,24 @@ function LimitFields({
       >
         <Input
           {...messages.field}
-          aria-label={`${label}: messages`}
+          aria-label={t("channels.limit.messages", { label })}
           aria-describedby={messages.problem === null ? undefined : noteId}
           inputMode="numeric"
           className="w-16 px-2"
         />
         <span>
-          {messages.field.value.trim() === "1" ? "message" : "messages"} every
+          {t("channels.limit.every", { count: Number(messages.field.value) })}
         </span>
         <Input
           {...span.field}
-          aria-label={`${label}: minutes`}
+          aria-label={t("channels.limit.minutes", { label })}
           aria-describedby={span.problem === null ? undefined : noteId}
           inputMode="numeric"
           className="w-16 px-2"
         />
-        <span>{span.field.value.trim() === "1" ? "minute" : "minutes"}</span>
+        <span>
+          {t("channels.limit.unit", { count: Number(span.field.value) })}
+        </span>
       </div>
       {problem === null ? null : (
         <p id={noteId} role="alert" className="text-sm text-destructive">
@@ -307,11 +307,6 @@ function LimitFields({
     </div>
   );
 }
-
-const LIMITS: Choices<"none" | "limited"> = [
-  ["none", "No limit"],
-  ["limited", "Limited"],
-];
 
 /**
  * How many messages are handled in how many minutes, or no limit, which is a
@@ -335,7 +330,10 @@ export function RateRow({
       <ChoiceRow
         label={label}
         value={rate === 0 ? "none" : "limited"}
-        choices={LIMITS}
+        choices={[
+          ["none", t("channels.limit.none")],
+          ["limited", t("channels.limit.limited")],
+        ]}
         disabled={false}
         onChange={(choice) => {
           onChange(choice === "none" ? 0 : start, minutes);

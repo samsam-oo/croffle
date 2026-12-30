@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ExternalLink } from "lucide-react";
 import { useId, useState } from "react";
 
+import { t } from "../../i18n";
 import { Button, buttonVariants, cn, Textarea } from "../../ui";
 import { Problem } from "./Problem";
 
@@ -95,14 +96,10 @@ function AppLink({ url, label, primary = false }: Props) {
           empty:-mt-1
         "
       >
-        {outcome === "sent"
-          ? "Sent to your web browser. If nothing opened, show the link."
-          : null}
+        {outcome === "sent" ? t("integrations.link.sent") : null}
       </p>
       <Problem>
-        {outcome === "failed"
-          ? "This app could not open your web browser. Show the link."
-          : null}
+        {outcome === "failed" ? t("integrations.link.failed") : null}
       </Problem>
       {shown ? (
         <>
@@ -110,7 +107,7 @@ function AppLink({ url, label, primary = false }: Props) {
             htmlFor={linkId}
             className="text-xs font-medium text-muted-foreground"
           >
-            {`Link: ${label}`}
+            {t("integrations.link", { label })}
           </label>
           {/* Not an input: Enter would submit the key form around it. */}
           <Textarea
@@ -133,12 +130,12 @@ function AppLink({ url, label, primary = false }: Props) {
         <Button
           variant="secondary"
           size="sm"
-          aria-label={`Show link: ${label}`}
+          aria-label={t("integrations.link.show.named", { label })}
           onClick={() => {
             setShown(true);
           }}
         >
-          Show link
+          {t("integrations.link.show")}
         </Button>
       )}
     </div>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button } from "../../ui";
+import { appLabel } from "../settings/connect";
 import { Problem } from "../settings/Problem";
 import { CroffleMark } from "../shell/CroffleMark";
 import { ConsentForm } from "./ConsentForm";
@@ -20,18 +22,18 @@ type State =
       readonly step: "ready";
       readonly app: ConnectingApp;
       readonly sending: boolean;
-      readonly problem: string | null;
+      readonly problem: PlainKey | null;
     }
   | { readonly step: "done"; readonly app: ConnectingApp };
 
 function title(state: State): string {
   switch (state.step) {
     case "ready":
-      return `Connect ${state.app.name}?`;
+      return t("connect.consent.question", { app: appLabel(state.app.name) });
     case "done":
-      return `Returning to ${state.app.name}`;
+      return t("connect.consent.returning", { app: appLabel(state.app.name) });
     default:
-      return "An app wants to connect";
+      return t("connect.consent.title");
   }
 }
 
@@ -100,7 +102,7 @@ export function ConsentPage({
               step: "ready",
               app,
               sending: false,
-              problem: failure.message,
+              problem: failure.reason,
             },
       );
       return;
@@ -135,7 +137,7 @@ export function ConsentPage({
         </h1>
         {state.step === "loading" ? (
           <p role="status" className="text-base text-muted-foreground">
-            Checking the request…
+            {t("connect.consent.checking")}
           </p>
         ) : null}
         {state.step === "failed" ? (
@@ -149,14 +151,14 @@ export function ConsentPage({
                   }
             }
           >
-            {state.failure.message}
+            {t(state.failure.reason)}
           </Problem>
         ) : null}
         {state.step === "ready" ? (
           <ConsentForm
             app={state.app}
             sending={state.sending}
-            problem={state.problem}
+            problem={state.problem === null ? null : t(state.problem)}
             onDecide={(decision) => {
               void decide(state.app, decision);
             }}
@@ -164,7 +166,7 @@ export function ConsentPage({
         ) : null}
         {state.step === "failed" || state.step === "done" ? (
           <Button variant="secondary" onClick={onClose} className="self-start">
-            Open Croffle
+            {t("connect.consent.open")}
           </Button>
         ) : null}
       </div>

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useId, type Ref } from "react";
 
+import { t } from "../../i18n";
 import { Checkbox, cn } from "../../ui";
 import type { Bot } from "../connection";
 import { BROWSER, FILES, MCP, SCOPES, SCREEN, SHELL } from "../screen/scopes";
@@ -74,15 +75,15 @@ export function BotChoices({
       <div className="flex items-center gap-2">
         <BotIcon aria-hidden="true" className="size-4 text-muted-foreground" />
         <span className="text-sm font-semibold text-foreground">
-          Bot access
+          {t("nodes.bots.access")}
         </span>
         <span className="ml-auto text-xs text-muted-foreground">
-          {value === null ? "All bots" : botCount(value.length)}
+          {value === null ? t("nodes.bots.all") : botCount(value.length)}
         </span>
       </div>
       <AccessFields
-        selectLabel="Bot access"
-        listLabel="Bots"
+        selectLabel={t("nodes.bots.access")}
+        listLabel={t("nodes.bots")}
         access={value}
         bots={bots}
         labels={labels}
@@ -131,10 +132,10 @@ export function ScopeChoices({
           className="size-4 text-muted-foreground"
         />
         <span id={labelId} className="text-sm font-semibold text-foreground">
-          Permissions
+          {t("nodes.permissions")}
         </span>
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-          {selected} of {choices.length}
+          {t("nodes.permissions.chosen", { selected, total: choices.length })}
         </span>
       </div>
       <div

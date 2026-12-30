@@ -1,5 +1,6 @@
 import { useRef, useState, type ComponentProps } from "react";
 
+import { useT } from "../../i18n";
 import { Button, SettingsPage } from "../../ui";
 import { RequestError } from "../connection/http";
 import { PairingLink } from "../people/AccountForms";
@@ -20,13 +21,14 @@ export function DevicesPage({
   readonly online: boolean;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
 }) {
+  const t = useT();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const returnFocus = useRef<HTMLButtonElement>(null);
   const me = api?.accounts.me;
   const unavailable = !online
-    ? "Reconnect to pair another device."
+    ? t("settings.devices.offline")
     : me === undefined || me.suspended
-      ? "Device pairing is unavailable right now."
+      ? t("settings.devices.unavailable")
       : undefined;
   const pending = pairing === "pending";
   const disabled = unavailable !== undefined || api?.busy === true || pending;
@@ -46,7 +48,7 @@ export function DevicesPage({
   }
   return (
     <SettingsPage
-      title="Devices"
+      title={t("settings.page.devices")}
       description={unavailable}
       action={
         <Button
@@ -59,15 +61,17 @@ export function DevicesPage({
             void pair();
           }}
         >
-          {pending ? "Creating link…" : "Pair another device"}
+          {t(pending ? "settings.devices.pairing" : "settings.devices.pair")}
         </Button>
       }
       scope={
         pairing === "failed" || pairing === "limited" ? (
           <Problem>
-            {pairing === "limited"
-              ? "Could not create a pairing link. Wait a moment and try again."
-              : "Could not create a pairing link. Try again."}
+            {t(
+              pairing === "limited"
+                ? "settings.devices.limited"
+                : "settings.devices.failed",
+            )}
           </Problem>
         ) : undefined
       }
@@ -76,8 +80,8 @@ export function DevicesPage({
       {typeof pairing === "object" && pairing !== null && me !== undefined ? (
         <ConnectionDialog
           instant
-          title="Private QR code and link"
-          description="Sign in to your account on another device."
+          title={t("settings.devices.link")}
+          description={t("settings.devices.link.hint")}
           action={null}
           onClose={close}
           onEscape={undefined}

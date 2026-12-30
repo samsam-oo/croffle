@@ -16,6 +16,7 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { useT, type PlainKey } from "../../i18n";
 import {
   CHANNEL_APPROVALS,
   type NotificationAlert,
@@ -26,15 +27,37 @@ import { ChatAvatar } from "../roster/ChatAvatar";
 import { openNotificationTarget } from "./notificationOpen";
 import {
   loadNotificationChoices,
+  NotificationProblem,
   sendNotificationResponse,
   type NotificationChoice,
   type NotificationResponse,
 } from "./notificationReply";
 import { useSendOnEnter } from "./useSendOnEnter";
 
-const ANSWER_NEEDED = "Answer needed";
-const APPROVAL_NEEDED = "Approval needed";
-const SCHEDULED = "Scheduled";
+/** What an alert is. */
+interface Kind {
+  readonly label: PlainKey;
+  /**
+   * What the engine calls it, in the language it sends to this device, which
+   * may be another than the app shows now.
+   */
+  readonly tags: readonly string[];
+}
+
+const INBOX: Kind = { label: "notifications.kind.inbox", tags: [] };
+const NEW_REPLY: Kind = { label: "notifications.kind.reply", tags: [] };
+const ANSWER_NEEDED: Kind = {
+  label: "notifications.kind.answer",
+  tags: ["Answer needed", "답변 필요"],
+};
+const APPROVAL_NEEDED: Kind = {
+  label: "notifications.kind.approval",
+  tags: ["Approval needed", "승인 필요"],
+};
+const SCHEDULED: Kind = {
+  label: "notifications.kind.scheduled",
+  tags: ["Scheduled", "예약"],
+};
 
 /** How long the engine has to answer before the card can be used again. */
 const LIMIT_MS = 15_000;
@@ -62,32 +85,35 @@ type Panel =
     };
 
 /**
- * What an alert is, and who it is from. The engine also ends the title with
- * the former, for notifications that have no line for it.
+ * What an alert is, who it is from and what it says. The engine also ends the
+ * title with the first, for notifications that have no line for it, and
+ * repeats it where it has no text to show.
  */
 function headingOf({
   kind,
   approval,
   scheduled,
   title,
+  body,
   session_id,
 }: NotificationAlert) {
-  if (session_id === "inbox") return { label: "Inbox", name: title };
-  const label =
-    kind === "answer_needed"
-      ? approval === true
-        ? APPROVAL_NEEDED
-        : ANSWER_NEEDED
-      : scheduled === true
-        ? SCHEDULED
-        : null;
-  const suffix = label === null ? "" : ` · ${label}`;
+  const { label, tags } =
+    session_id === "inbox"
+      ? INBOX
+      : kind === "answer_needed"
+        ? approval === true
+          ? APPROVAL_NEEDED
+          : ANSWER_NEEDED
+        : scheduled === true
+          ? SCHEDULED
+          : NEW_REPLY;
+  const suffix = tags
+    .map((tag) => ` · ${tag}`)
+    .find((end) => title.endsWith(end));
   return {
-    label: label ?? "New reply",
-    name:
-      suffix !== "" && title.endsWith(suffix)
-        ? title.slice(0, -suffix.length)
-        : title,
+    label,
+    name: suffix === undefined ? title : title.slice(0, -suffix.length),
+    body: tags.includes(body) ? null : body,
   };
 }
 
@@ -157,12 +183,11 @@ function AlertCard({
   engine,
   isCurrent,
 }: BannerProps) {
+  const t = useT();
   const id = useId();
   const summaryId = `${id}-summary`;
   const problemId = `${id}-problem`;
-  const { label, name } = headingOf(alert);
-  // Without a text to show, the engine repeats the label.
-  const body = alert.body === label ? null : alert.body;
+  const { label, name, body } = headingOf(alert);
   const { question } = alert;
   const inbox = alert.session_id === "inbox";
   const Icon = inbox
@@ -178,7 +203,7 @@ function AlertCard({
   const [panel, setPanel] = useState<Panel | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"loading" | "sending" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<NotificationProblem | null>(null);
   const [cancelled, setCancelled] = useState(false);
 
   // A newer alert waits for what is being written, sent or reported here.
@@ -193,7 +218,7 @@ function AlertCard({
   /** Runs `task`; past the limit it has failed, and what it brings is late. */
   const run = <T,>(
     kind: "loading" | "sending",
-    late: string,
+    late: PlainKey,
     task: (inTime: () => boolean) => Promise<T>,
     done: (value: T) => void,
   ) => {
@@ -204,14 +229,14 @@ function AlertCard({
       clearTimeout(limit);
       then();
     };
-    const fail = (message: string) => {
+    const fail = (reason: NotificationProblem) => {
       settle(() => {
         setBusy(null);
-        setProblem(message);
+        setProblem(reason);
       });
     };
     const limit = setTimeout(() => {
-      fail(late);
+      fail(new NotificationProblem(late));
     }, LIMIT_MS);
     setBusy(kind);
     setProblem(null);
@@ -223,9 +248,9 @@ function AlertCard({
       },
       (error: unknown) => {
         fail(
-          error instanceof Error
-            ? error.message
-            : "Something went wrong. Try again.",
+          error instanceof NotificationProblem
+            ? error
+            : new NotificationProblem("notifications.problem.unknown"),
         );
       },
     );
@@ -236,8 +261,8 @@ function AlertCard({
       "sending",
       // An answer may have arrived all the same; a reply has not.
       response.type === "reply"
-        ? "Not sent. The engine did not answer in time."
-        : "No answer in time. Check the chat before you try again.",
+        ? "notifications.problem.replyLate"
+        : "notifications.problem.answerLate",
       // Too late to be reported is too late to be sent.
       (inTime) =>
         sendNotificationResponse(
@@ -253,7 +278,7 @@ function AlertCard({
   const choose = (requestId: string) => {
     run(
       "loading",
-      "Could not load the choices. Try again.",
+      "notifications.problem.choices",
       () => loadNotificationChoices(engine.key, alert, requestId),
       (choices) => {
         setBusy(null);
@@ -300,10 +325,10 @@ function AlertCard({
     </Action>
   );
   const actions = () => {
-    if (alert.kind === "reply_finished") return write("Reply");
+    if (alert.kind === "reply_finished") return write(t("notifications.reply"));
     switch (question?.mode) {
       case "text":
-        return write("Answer");
+        return write(t("notifications.answer"));
       case "boolean":
         return [true, false].map((value) => (
           <Action
@@ -318,7 +343,7 @@ function AlertCard({
               });
             }}
           >
-            {value ? "Yes" : "No"}
+            {t(value ? "notifications.yes" : "notifications.no")}
           </Action>
         ));
       case "choice":
@@ -330,7 +355,7 @@ function AlertCard({
               choose(question.request_id);
             }}
           >
-            Choose an answer
+            {t("notifications.choose")}
             {busy !== null ? (
               <LoaderCircle
                 aria-hidden="true"
@@ -344,9 +369,11 @@ function AlertCard({
         // hidden chat asks.
         return (
           <Action busy={false} onClick={openChat}>
-            {alert.approval === true || alert.session_id === CHANNEL_APPROVALS
-              ? "Review"
-              : "Open in chat"}
+            {t(
+              alert.approval === true || alert.session_id === CHANNEL_APPROVALS
+                ? "notifications.review"
+                : "notifications.openInChat",
+            )}
           </Action>
         );
     }
@@ -372,11 +399,13 @@ function AlertCard({
         onClick={openChat}
       >
         <span className="sr-only">
-          {inbox
-            ? "Open Inbox"
-            : alert.session_id === CHANNEL_APPROVALS
-              ? "Open channel approvals"
-              : "Open chat"}
+          {t(
+            inbox
+              ? "notifications.openInbox"
+              : alert.session_id === CHANNEL_APPROVALS
+                ? "notifications.openChannelApprovals"
+                : "notifications.openChat",
+          )}
         </span>{" "}
         <span
           id={summaryId}
@@ -392,7 +421,7 @@ function AlertCard({
             )}
           >
             <Icon aria-hidden="true" className="size-4 shrink-0" />
-            {label}
+            {t(label)}
           </span>{" "}
           <span
             className={cn(
@@ -440,7 +469,7 @@ function AlertCard({
       <Button
         variant="ghost"
         size="icon"
-        aria-label="Dismiss"
+        aria-label={t("notifications.dismiss")}
         className="
           absolute top-1 right-1
           aria-disabled:cursor-not-allowed aria-disabled:opacity-50
@@ -456,7 +485,7 @@ function AlertCard({
         // Level with the name, beside the avatar's column.
         <div
           role="group"
-          aria-label="Quick actions"
+          aria-label={t("notifications.quickActions")}
           aria-describedby={summaryId}
           className="flex flex-wrap gap-2 pr-3 pb-3 pl-16"
         >
@@ -474,11 +503,17 @@ function AlertCard({
             className="bg-background"
             autoFocus
             aria-label={
-              question === undefined ? `Reply to ${name}` : "Your answer"
+              question === undefined
+                ? t("notifications.replyTo", { name })
+                : t("notifications.yourAnswer")
             }
             aria-describedby={problem === null ? summaryId : problemId}
             aria-invalid={problem !== null}
-            placeholder={question === undefined ? "Reply" : "Your answer"}
+            placeholder={t(
+              question === undefined
+                ? "notifications.reply"
+                : "notifications.yourAnswer",
+            )}
             enterKeyHint="send"
             readOnly={sending}
             value={draft}
@@ -495,7 +530,7 @@ function AlertCard({
           <Button
             type="submit"
             size="icon"
-            aria-label="Send"
+            aria-label={t("notifications.send")}
             disabled={sending || blank}
             className="
               mb-1
@@ -520,7 +555,7 @@ function AlertCard({
         <div
           ref={takeFocus}
           role="group"
-          aria-label="Choices"
+          aria-label={t("notifications.choices")}
           aria-describedby={summaryId}
           tabIndex={-1}
           className="
@@ -557,7 +592,7 @@ function AlertCard({
           role="alert"
           className="px-3 pb-3 text-xs wrap-anywhere text-destructive"
         >
-          {problem}
+          {problem.text()}
         </p>
       )}
     </Card>

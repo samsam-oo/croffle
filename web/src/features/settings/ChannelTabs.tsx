@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn } from "../../ui";
 
 export interface Tab<T extends string> {
@@ -103,7 +104,7 @@ export function ChannelTabs<T extends string>({
               <>
                 <span className="relative">
                   {name}
-                  <span className="sr-only">, not saved</span>
+                  <span className="sr-only">{t("channels.tab.unsaved")}</span>
                 </span>
                 <span
                   aria-hidden="true"

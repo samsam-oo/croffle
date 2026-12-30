@@ -1,17 +1,11 @@
+import { t } from "../../i18n";
 import { SettingsGroup, SettingsSection } from "../../ui";
 import { botPanelHref, PERMISSIONS_ID } from "../settings/botPanels";
 import { SwitchRow } from "../settings/ChannelRows";
 import type { PermissionPolicy } from "./permissionPolicy";
 import { shownPolicy } from "./policyAutosave";
-import { PolicyNotices, PolicyStatus, type PolicyTexts } from "./PolicyNotices";
+import { PolicyNotices, PolicyStatus } from "./PolicyNotices";
 import type { PolicySettings } from "./usePolicies";
-
-const TEXTS: PolicyTexts = {
-  name: "permissions",
-  unavailable: "Permissions are not available right now.",
-  stale: "Could not refresh the permissions.",
-  missing: "This bot's permissions are not available yet.",
-};
 
 /**
  * The Permissions section of a bot's settings: whether it may manage croffle
@@ -36,19 +30,28 @@ export function Permissions({
     <SettingsSection
       id={PERMISSIONS_ID}
       href={botPanelHref(botId, PERMISSIONS_ID)}
-      title="Permissions"
+      title={t("policies.permissions")}
       busy={snapshot.stored === null && snapshot.load === "loading"}
       action={<PolicyStatus settings={settings} botId={botId} />}
     >
-      <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
+      <PolicyNotices
+        settings={settings}
+        botId={botId}
+        texts={{
+          name: t("policies.permissions.name"),
+          unavailable: t("policies.permissions.unavailable"),
+          stale: t("policies.permissions.stale"),
+          missing: t("policies.permissions.missing"),
+        }}
+      />
       {permissions === null ? null : (
         <SettingsGroup>
           <SwitchRow
-            label="Manage Croffle"
+            label={t("policies.permissions.manage")}
             description={
               failed && permissions.manage ? (
                 <span className="text-warning">
-                  Turning this off was not saved. This bot still has access.
+                  {t("policies.permissions.manage.unsaved")}
                 </span>
               ) : undefined
             }

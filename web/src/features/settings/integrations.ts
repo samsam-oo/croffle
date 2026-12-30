@@ -5,6 +5,7 @@
  * (connection/http.ts). A profile's API key only ever travels to the engine;
  * no reply carries one, and nothing here is kept in the browser.
  */
+import { t } from "../../i18n";
 import {
   RequestError,
   flag,
@@ -16,9 +17,9 @@ import {
   text,
   type Json,
 } from "../connection/http";
-import { MAX_BOTS, nameProblem, type Access } from "./mcp";
+import { MAX_BOTS, nameProblemKey, type Access } from "./mcp";
 
-export { RequestError, nameProblem };
+export { RequestError, nameProblemKey };
 export type { Access };
 
 /** The most provider profiles the engine stores. */
@@ -180,7 +181,7 @@ function matching(value: Json | undefined, pattern: RegExp): string {
 
 function name(value: Json | undefined): string {
   const found = text(value);
-  if (nameProblem(found) !== null) throw invalid();
+  if (nameProblemKey(found) !== null) throw invalid();
   return found;
 }
 
@@ -525,9 +526,9 @@ export function isUserKey(apiKey: string): boolean {
  * the one of the profile whose key it replaces; a new profile takes both kinds.
  */
 export function keyProblem(apiKey: string, provider?: string): string | null {
-  if (apiKey === "") return "Paste an API key.";
+  if (apiKey === "") return t("integrations.key.missing");
   if (!/^[\x21-\x7e]+$/u.test(apiKey)) {
-    return "This does not look like an API key. Copy it again.";
+    return t("integrations.key.malformed");
   }
   if (
     provider === undefined ||
@@ -536,8 +537,8 @@ export function keyProblem(apiKey: string, provider?: string): string | null {
     return null;
   }
   return provider === COMPOSIO_PERSONAL
-    ? "This provider uses Composio For You. Paste a user API key (uak_…)."
-    : "This is a user API key, but this provider uses a project API key (ak_…).";
+    ? t("integrations.key.needsPersonal")
+    : t("integrations.key.needsProject");
 }
 
 /**

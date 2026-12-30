@@ -27,7 +27,7 @@ import { AiSettings } from "./aiSettings";
 import { cancelTurn } from "./api";
 import { POLL_MS, VERIFY_MS } from "./login";
 import { LoginDialog } from "./LoginDialog";
-import { AUTO_LABEL, effortLabel } from "./models";
+import { autoLabel, effortLabel } from "./models";
 
 /** Not a real key; only proves which device the requests belong to. */
 const KEY = "fake-device-key-for-ai-tests";
@@ -1221,6 +1221,8 @@ function shownSteps(): string[][] {
     models[index] ?? "",
   ]);
 }
+
+const AUTO_LABEL = autoLabel();
 
 /** The level names, as the effort picker writes them. */
 function levels(...ids: readonly string[]): string[] {

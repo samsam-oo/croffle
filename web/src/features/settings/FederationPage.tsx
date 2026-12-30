@@ -1,6 +1,7 @@
 import { Check, ChevronRight } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 
+import { listFormat, t, useT, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
@@ -54,22 +55,34 @@ function domains(lines: string) {
   return entries.every(validDomain) ? entries : null;
 }
 
-const LIST = new Intl.ListFormat("en", { type: "conjunction" });
+const effectList = listFormat({ type: "conjunction" });
 
 function lost({ friends, requests, chats }: Relations): string {
-  const clauses = [
-    friends === 1
-      ? "1 friend on another server must be added again"
-      : friends > 0 &&
-        `${String(friends)} friends on other servers must be added again`,
-    requests === 1
-      ? "1 friend request is withdrawn"
-      : requests > 0 && `${String(requests)} friend requests are withdrawn`,
-    chats === 1
-      ? "1 shared chat closes"
-      : chats > 0 && `${String(chats)} shared chats close`,
-  ].filter((clause) => clause !== false);
-  return `${LIST.format(clauses)}.${chats > 0 ? " Messages stay." : ""}`;
+  const effects = [
+    friends > 0 && t("settings.federation.ends.friends", { count: friends }),
+    requests > 0 && t("settings.federation.ends.requests", { count: requests }),
+    chats > 0 && t("settings.federation.ends.chats", { count: chats }),
+  ].filter((effect) => effect !== false);
+  const ends = t("settings.federation.ends", { effects: effectList(effects) });
+  return chats > 0
+    ? `${ends} ${t("settings.federation.ends.messagesStay")}`
+    : ends;
+}
+
+/** The text for what the engine said, by its HTTP status. */
+function refusal(status: number): PlainKey {
+  switch (status) {
+    case 409:
+      return "settings.federation.problem.changed";
+    case 403:
+      return "settings.federation.problem.access";
+    case 413:
+      return "settings.federation.problem.tooLong";
+    case 400:
+      return "settings.federation.problem.refused";
+    default:
+      return "settings.federation.problem.unconfirmed";
+  }
 }
 
 function ConfirmDomain({
@@ -83,6 +96,7 @@ function ConfirmDomain({
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }) {
+  const t = useT();
   return (
     <Dialog
       open={ends !== null}
@@ -93,22 +107,27 @@ function ConfirmDomain({
       <DialogContent
         aria-busy={saving}
         closeDisabled={saving}
+        closeLabel={t("common.close")}
         onKeyDown={(event) => {
           event.stopPropagation();
         }}
       >
         <DialogHeader>
-          <DialogTitle>Change the domain?</DialogTitle>
+          <DialogTitle>{t("settings.federation.change.question")}</DialogTitle>
           <DialogDescription>{ends && lost(ends)}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <DialogClose asChild>
             <Button variant="secondary" disabled={saving}>
-              Cancel
+              {t("settings.cancel")}
             </Button>
           </DialogClose>
           <Button variant="destructive" disabled={saving} onClick={onConfirm}>
-            {saving ? "Changing…" : "Change domain"}
+            {t(
+              saving
+                ? "settings.federation.changing"
+                : "settings.federation.change",
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -169,6 +188,7 @@ function Policy({
   readonly engineKey: string;
   readonly initial: Federation;
 }) {
+  const t = useT();
   const domainId = useId();
   const accessId = useId();
   const [saved, setSaved] = useState(() => fields(initial));
@@ -176,7 +196,7 @@ function Policy({
   const [ends, setEnds] = useState<Relations | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PlainKey | null>(null);
   const saving = status === "saving";
   const configured = saved.domain !== "";
   const changed =
@@ -188,12 +208,20 @@ function Policy({
   const blocked = useMemo(() => domains(draft.blocked), [draft.blocked]);
   const summary =
     allowed === null || blocked === null
-      ? "Check domains"
+      ? t("settings.federation.access.check")
       : allowed.length === 0 && blocked.length === 0
-        ? "Everyone"
+        ? t("settings.federation.access.everyone")
         : [
-            allowed.length ? `${String(allowed.length)} allowed` : null,
-            blocked.length ? `${String(blocked.length)} blocked` : null,
+            allowed.length
+              ? t("settings.federation.access.allowed", {
+                  count: allowed.length,
+                })
+              : null,
+            blocked.length
+              ? t("settings.federation.access.blocked", {
+                  count: blocked.length,
+                })
+              : null,
           ]
             .filter(Boolean)
             .join(" · ");
@@ -213,12 +241,12 @@ function Policy({
   async function apply(confirm: boolean) {
     const domain = draft.domain.trim();
     if (!validDomain(domain)) {
-      setError("Enter a lowercase domain without https:// or a path.");
+      setError("settings.federation.problem.domain");
       return;
     }
     if (allowed === null || blocked === null) {
       setExpanded(true);
-      setError("Use one lowercase domain per line, without URLs or wildcards.");
+      setError("settings.federation.problem.lists");
       return;
     }
     setStatus("saving");
@@ -246,24 +274,13 @@ function Policy({
       const relations = unconfirmed(cause);
       setEnds(relations);
       if (relations !== null) return;
-      const code = cause instanceof RequestError ? cause.status : 0;
-      setError(
-        code === 409
-          ? "The domain was changed elsewhere. Reopen Federation to load it."
-          : code === 403
-            ? "Only an owner or admin can change federation."
-            : code === 413
-              ? "Shorten the domain lists."
-              : code === 400
-                ? "Check the public domain and access lists."
-                : "Could not confirm the change. Try again.",
-      );
+      setError(refusal(cause instanceof RequestError ? cause.status : 0));
     }
   }
 
   return (
     <SettingsPage
-      title="Federation"
+      title={t("settings.page.federation")}
       action={
         changed ? (
           <Button
@@ -272,26 +289,31 @@ function Policy({
               void apply(false);
             }}
           >
-            {saving ? "Applying…" : "Apply policy"}
+            {t(
+              saving
+                ? "settings.federation.applying"
+                : "settings.federation.apply",
+            )}
           </Button>
         ) : status === "saved" ? (
           <span
             role="status"
             className="flex items-center gap-1 text-sm text-muted-foreground"
           >
-            <Check aria-hidden="true" className="size-4" /> Saved
+            <Check aria-hidden="true" className="size-4" />{" "}
+            {t("settings.federation.saved")}
           </span>
         ) : undefined
       }
     >
       <SettingsSection id={FEDERATION_ID}>
-        <Problem>{error}</Problem>
+        <Problem>{error === null ? null : t(error)}</Problem>
         <SettingsGroup>
           <SettingsRow
-            label="Enable federation"
+            label={t("settings.federation.enable")}
             control={
               <Switch
-                label="Enable federation"
+                label={t("settings.federation.enable")}
                 checked={draft.enabled}
                 disabled={saving}
                 onCheckedChange={(enabled) => {
@@ -307,7 +329,7 @@ function Policy({
           <SettingsGroup>
             <div className="flex min-w-0 flex-col gap-1 px-3 py-2">
               <label htmlFor={domainId} className="text-base font-medium">
-                Public domain
+                {t("settings.federation.domain")}
               </label>
               <Input
                 id={domainId}
@@ -340,7 +362,7 @@ function Policy({
                 <span className={cn(domainColumns)}>
                   {/* The space parts the two in the button's name. */}
                   <span className="shrink-0 font-medium">
-                    Domain access
+                    {t("settings.federation.access")}
                   </span>{" "}
                   <span className={cn(domainValue)}>{summary}</span>
                 </span>
@@ -359,8 +381,8 @@ function Policy({
                 className="flex min-w-0 flex-col gap-4 px-3 py-2"
               >
                 <DomainList
-                  label="Allowed domains"
-                  help="One per line."
+                  label={t("settings.federation.allowed")}
+                  help={t("settings.federation.allowed.hint")}
                   placeholder="friends.example.com"
                   value={draft.allowed}
                   disabled={saving}
@@ -369,7 +391,7 @@ function Policy({
                   }}
                 />
                 <DomainList
-                  label="Blocked domains"
+                  label={t("settings.federation.blocked")}
                   placeholder="blocked.example.com"
                   value={draft.blocked}
                   disabled={saving}
@@ -397,6 +419,7 @@ function Policy({
 }
 
 export function FederationPage({ engineKey }: { readonly engineKey: string }) {
+  const t = useT();
   const [initial, setInitial] = useState<Federation | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -417,17 +440,17 @@ export function FederationPage({ engineKey }: { readonly engineKey: string }) {
   return initial !== null ? (
     <Policy initial={initial} engineKey={engineKey} />
   ) : (
-    <SettingsPage title="Federation">
+    <SettingsPage title={t("settings.page.federation")}>
       <SettingsSection
         busy={!failed}
-        description={failed ? undefined : "Loading policy…"}
+        description={failed ? undefined : t("settings.federation.loading")}
       >
         <Problem
           onRetry={() => {
             setFailed(false);
           }}
         >
-          {failed ? "Could not load federation settings." : null}
+          {failed ? t("settings.federation.loadFailed") : null}
         </Problem>
       </SettingsSection>
     </SettingsPage>

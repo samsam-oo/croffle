@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { dateFormat, t, type PlainKey } from "../../i18n";
 import {
   Badge,
   Button,
@@ -27,10 +28,7 @@ import { ScopeChecks } from "./ScopeChecks";
 /** Texts longer than this many characters start out cut. */
 const LONG_TEXT = 600;
 
-const when = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
+const when = dateFormat({ dateStyle: "medium", timeStyle: "short" });
 
 /**
  * Sends one change and shows the state the engine answers with, announcing
@@ -39,34 +37,34 @@ const when = new Intl.DateTimeFormat(undefined, {
 type Change = (
   change: api.ConnectChange,
   done: string,
-) => Promise<string | null>;
+) => Promise<PlainKey | null>;
 
-function failureText(code: string): string {
+function failureOf(code: string): PlainKey {
   switch (code) {
     case "invalid":
-      return "The engine refused this. Leave out passwords, keys, and other secrets.";
+      return "connect.problem.refused";
     case "conflict":
-      return "Something changed first. Refresh and try again.";
+      return "connect.problem.changed";
     case "limited":
-      return "A limit was reached. Remove something, or try again later.";
+      return "connect.problem.limited";
     case "forbidden":
     case "unauthorized":
-      return "This device can no longer change connected apps.";
+      return "connect.problem.access";
     default:
-      return "Could not reach the engine. Refresh to check the change.";
+      return "connect.problem.unconfirmed";
   }
 }
 
 function lengthProblem(value: string): string | null {
   return api.bytes(value.trim()) > api.MAX_TEXT_BYTES
-    ? `Use a shorter text, up to ${String(api.MAX_TEXT_BYTES)} bytes.`
+    ? t("connect.tooLong", { size: String(api.MAX_TEXT_BYTES) })
     : null;
 }
 
 /** One change at a time of a row or form, with its outcome. */
 function useRun(change: Change) {
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   const run = (
     request: api.ConnectChange,
     done: string,
@@ -173,7 +171,7 @@ function FormButtons({
       </Button>
       {onCancel === undefined ? null : (
         <Button variant="outline" size="sm" onClick={onCancel}>
-          Cancel
+          {t("connect.cancel")}
         </Button>
       )}
     </div>
@@ -223,7 +221,7 @@ function TextForm({
         readOnly={busy}
         onChange={setValue}
       />
-      <Problem>{problem}</Problem>
+      <Problem>{problem === null ? null : t(problem)}</Problem>
       <FormButtons
         submit={submit}
         disabled={busy || text === "" || tooLong !== null}
@@ -261,7 +259,7 @@ function LongText({
             setAll((shown) => !shown);
           }}
         >
-          {all ? "Show less" : "Show all"}
+          {all ? t("connect.item.showLess") : t("connect.item.showAll")}
         </Button>
       ) : null}
     </>
@@ -294,25 +292,32 @@ function GrantRow({
   const [leaving, setLeaving] = useState(false);
   /** The permissions being saved; null while the saved ones show. */
   const [wanted, setWanted] = useState<readonly string[] | null>(null);
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refused, setRefused] = useState<PlainKey | null>(null);
   const { busy, problem, run } = useRun(change);
   const current = wanted ?? grant.scopes;
   const used =
     grant.lastUsedMs === null
-      ? "Not used yet"
-      : `Last used ${when.format(grant.lastUsedMs)}`;
+      ? t("connect.app.unused")
+      : t("connect.app.used", { time: when(grant.lastUsedMs) });
   // Whether it can chat and gets private information shows without opening
   // the row. An app allowed less under the same permission before has it off
   // until turned on.
   const mayChat = grant.allowedScopes.includes(api.CHAT);
-  let chat = "Chat not allowed";
-  if (current.includes(api.CHAT)) chat = "Chat on, full access";
-  else if (mayChat) chat = "Chat off";
-  const knowledge = !grant.allowedScopes.includes(api.KNOWLEDGE)
-    ? ""
-    : current.includes(api.KNOWLEDGE)
-      ? " · knowledge search on"
-      : " · knowledge search off";
+  const facts = [
+    current.includes(api.CHAT)
+      ? t("connect.app.chat.on")
+      : mayChat
+        ? t("connect.app.chat.off")
+        : t("connect.app.chat.never"),
+    used,
+  ];
+  if (grant.allowedScopes.includes(api.KNOWLEDGE)) {
+    facts.push(
+      current.includes(api.KNOWLEDGE)
+        ? t("connect.app.knowledge.on")
+        : t("connect.app.knowledge.off"),
+    );
+  }
 
   const close = () => {
     setOpen(false);
@@ -335,7 +340,7 @@ function GrantRow({
         ...(turnsOn(api.KNOWLEDGE) ? { enable_knowledge: true } : {}),
         ...(turnsOn(api.CHAT) ? { enable_chat: true } : {}),
       },
-      "Permissions saved.",
+      t("connect.app.permissions.saved"),
     ).then((failure) => {
       if (mine !== newest.current) return;
       setWanted(null);
@@ -347,13 +352,13 @@ function GrantRow({
     <li>
       <SettingsRow
         label={name}
-        description={`${chat} · ${used}${knowledge}`}
+        description={facts.join(" · ")}
         control={
           <Button
             ref={opener}
             size="sm"
             variant="secondary"
-            aria-label={`Manage ${name}`}
+            aria-label={t("connect.app.manageOf", { app: name })}
             aria-expanded={open}
             aria-controls={open ? panelId : undefined}
             onClick={() => {
@@ -361,21 +366,25 @@ function GrantRow({
               else setOpen(true);
             }}
           >
-            Manage
+            {t("connect.app.manage")}
           </Button>
         }
       />
       {open ? (
-        <Panel id={panelId} label={`Settings of ${name}`} onClose={close}>
+        <Panel
+          id={panelId}
+          label={t("connect.app.settings", { app: name })}
+          onClose={close}
+        >
           {mayChat ? null : (
             <p className="text-sm text-foreground">
-              To allow chat, reconnect the app.
+              {t("connect.app.reconnect")}
             </p>
           )}
           {grant.allowedScopes.length === 0 ? null : (
             <div
               role="group"
-              aria-label={`Permissions of ${name}`}
+              aria-label={t("connect.app.permissions", { app: name })}
               className="flex flex-col items-start"
             >
               <ScopeChecks
@@ -385,27 +394,27 @@ function GrantRow({
               />
             </div>
           )}
-          <Problem>{refused}</Problem>
+          <Problem>{refused === null ? null : t(refused)}</Problem>
           {grant.scopes.includes("messages:read") ? (
             <TextForm
-              label={`Message to ${name}`}
-              submit="Send message"
+              label={t("connect.app.message", { app: name })}
+              submit={t("connect.app.message.send")}
               change={change}
               request={(text) => ({ op: "send", grant_id: grant.id, text })}
-              done="Message sent."
+              done={t("connect.app.message.sent")}
             />
           ) : null}
           {leaving ? (
             <Confirm
-              question={`Disconnect ${name}? Its items in the app inbox are deleted.`}
-              confirm="Disconnect"
-              keep="Keep"
+              question={t("connect.app.disconnect.question", { app: name })}
+              confirm={t("connect.app.disconnect.confirm")}
+              keep={t("connect.app.disconnect.keep")}
               destructive
               busy={busy}
               onConfirm={() => {
                 run(
                   { op: "disconnect", id: grant.id },
-                  `Disconnected ${name}.`,
+                  t("connect.app.disconnected", { app: name }),
                   onGone,
                 );
               }}
@@ -423,11 +432,11 @@ function GrantRow({
                   setLeaving(true);
                 }}
               >
-                Disconnect app
+                {t("connect.app.disconnect")}
               </Button>
             </div>
           )}
-          <Problem>{problem}</Problem>
+          <Problem>{problem === null ? null : t(problem)}</Problem>
         </Panel>
       ) : null}
     </li>
@@ -435,29 +444,37 @@ function GrantRow({
 }
 
 /**
- * What an item is, before the name of its app. Questions and answers are from
+ * What an item is, with the name of its app. Questions and answers are from
  * before apps could chat with the bot; newer ones are in that chat.
  */
-const KINDS: Readonly<Record<string, string>> = {
-  message: "Message from",
-  reply: "Reply from",
-  question: "Earlier question from",
-  answer: "Bot's earlier answer to",
-  information: "Information from",
-  task: "Task request from",
-  outgoing: "You to",
-};
+const KINDS = {
+  message: "connect.item.message",
+  reply: "connect.item.reply",
+  question: "connect.item.question",
+  answer: "connect.item.answer",
+  information: "connect.item.information",
+  task: "connect.item.task",
+  outgoing: "connect.item.outgoing",
+} as const;
+
+function itemTitle(kind: string, app: string): string {
+  return Object.hasOwn(KINDS, kind)
+    ? t(KINDS[kind as keyof typeof KINDS], { app })
+    : `${kind} ${app}`;
+}
 
 function StatusBadge({ item }: { readonly item: api.Item }) {
   switch (item.status) {
     case "pending":
-      return <Badge variant="warning">Waiting for you</Badge>;
+      return <Badge variant="warning">{t("connect.status.pending")}</Badge>;
     case "done":
-      return <Badge variant="success">Done</Badge>;
+      return <Badge variant="success">{t("connect.status.done")}</Badge>;
     case "declined":
       return (
         <Badge variant="secondary">
-          {item.kind === "task" ? "Declined" : "Dismissed"}
+          {item.kind === "task"
+            ? t("connect.status.declined")
+            : t("connect.status.dismissed")}
         </Badge>
       );
     default:
@@ -520,22 +537,22 @@ function ItemRow({
       "
     >
       <SettingsRow
-        label={
-          <span id={titleId}>{`${KINDS[item.kind] ?? item.kind} ${app}`}</span>
-        }
-        description={when.format(item.createdMs)}
+        label={<span id={titleId}>{itemTitle(item.kind, app)}</span>}
+        description={when(item.createdMs)}
         control={<StatusBadge item={item} />}
       />
       <div className="flex flex-col items-start gap-2 px-3 pb-2">
         {original === undefined ? null : (
           <p className="max-w-full truncate text-xs text-muted-foreground">
-            {`In reply to: ${original.slice(0, LONG_TEXT)}`}
+            {t("connect.item.inReplyTo", {
+              text: original.slice(0, LONG_TEXT),
+            })}
           </p>
         )}
         <LongText text={item.text} full={expanded} />
         {pending && !information && !replyable ? (
           <p className="text-sm text-muted-foreground">
-            You cannot reply: this app may not read your answer.
+            {t("connect.item.noReply")}
           </p>
         ) : null}
         {pending ? (
@@ -553,7 +570,7 @@ function ItemRow({
                   setOpen(!expanded);
                 }}
               >
-                Reply
+                {t("connect.reply")}
               </Button>
             ) : null}
             <Button
@@ -564,25 +581,29 @@ function ItemRow({
               onClick={() => {
                 run(
                   { op: "dismiss", id: item.id },
-                  task ? "Task declined." : "Dismissed.",
+                  task ? t("connect.decline.done") : t("connect.dismiss.done"),
                   handled,
                 );
               }}
             >
-              {task ? "Decline" : "Dismiss"}
+              {task ? t("connect.decline") : t("connect.dismiss")}
             </Button>
           </div>
         ) : null}
-        <Problem>{problem}</Problem>
+        <Problem>{problem === null ? null : t(problem)}</Problem>
       </div>
       {expanded ? (
-        <Panel id={panelId} label="Reply" onClose={close}>
+        <Panel id={panelId} label={t("connect.reply")} onClose={close}>
           <TextForm
-            label={task ? `Result for ${app}` : `Reply to ${app}`}
-            submit={task ? "Send result" : "Send reply"}
+            label={
+              task
+                ? t("connect.result.for", { app })
+                : t("connect.reply.to", { app })
+            }
+            submit={task ? t("connect.result.send") : t("connect.reply.send")}
             change={change}
             request={(text) => ({ op: "reply", id: item.id, text })}
-            done={task ? "Result sent." : "Reply sent."}
+            done={task ? t("connect.result.sent") : t("connect.reply.sent")}
             onDone={handled}
             onCancel={close}
           />
@@ -646,28 +667,25 @@ export function ConnectedApps({
   }, [send]);
 
   const reload = () => {
-    void send({ op: "get" }, "Refreshed.").then(setFailure);
+    void send({ op: "get" }, t("connect.apps.refreshed")).then(setFailure);
   };
   const change: Change = async (request, done) => {
     const code = await send(request, done);
     if (code === "invalid" && request.op === "permissions") {
       // This page was out of date: show what is really allowed.
       setFailure(await send({ op: "get" }, null));
-      return "These permissions were out of date. Check them and try again.";
+      return "connect.app.permissions.changed";
     }
-    return code === null ? null : failureText(code);
+    return code === null ? null : failureOf(code);
   };
 
   if (state === null) {
     const inboxOpened = targetId === APP_INBOX_ID;
     if (failure === "not_found") {
       return !inboxOpened && targetId !== CONNECTED_APPS_ID ? null : (
-        <SettingsSection id={targetId} title="Connected apps">
+        <SettingsSection id={targetId} title={t("connect.apps")}>
           <SettingsGroup>
-            <SettingsRow
-              label="Connected apps are not available on this engine."
-              control={null}
-            />
+            <SettingsRow label={t("connect.apps.unsupported")} control={null} />
           </SettingsGroup>
         </SettingsSection>
       );
@@ -676,7 +694,7 @@ export function ConnectedApps({
       <SettingsSection
         id={CONNECTED_APPS_ID}
         href={botPanelHref(botId, CONNECTED_APPS_ID)}
-        title="Connected apps"
+        title={t("connect.apps")}
         busy={failure === null}
       >
         <SettingsGroup>
@@ -685,9 +703,9 @@ export function ConnectedApps({
             id={failure !== null && inboxOpened ? APP_INBOX_ID : undefined}
             label={
               failure === null ? (
-                "Loading connected apps…"
+                t("connect.apps.loading")
               ) : (
-                <span role="alert">Could not load the connected apps.</span>
+                <span role="alert">{t("connect.apps.failed")}</span>
               )
             }
             control={
@@ -695,10 +713,10 @@ export function ConnectedApps({
                 <Button
                   size="sm"
                   variant="secondary"
-                  aria-label="Retry loading the connected apps"
+                  aria-label={t("connect.apps.retry")}
                   onClick={reload}
                 >
-                  Retry
+                  {t("connect.retry")}
                 </Button>
               )
             }
@@ -709,7 +727,9 @@ export function ConnectedApps({
   }
 
   const { url, grants, items } = state;
-  const names = displayLabels(grants, ({ clientName }) => clientName);
+  const names = displayLabels(grants, ({ clientName }) =>
+    api.appLabel(clientName),
+  );
   const scopesOf = new Map(grants.map((grant) => [grant.id, grant.scopes]));
   const texts = new Map(items.map((item) => [item.id, item.text]));
   // Browsers offer the clipboard only on HTTPS or localhost.
@@ -720,24 +740,21 @@ export function ConnectedApps({
       <SettingsSection
         id={CONNECTED_APPS_ID}
         href={botPanelHref(botId, CONNECTED_APPS_ID)}
-        title="Connected apps"
+        title={t("connect.apps")}
       >
         <SettingsGroup>
           <SettingsRow
-            label="MCP server URL"
+            label={t("connect.url")}
             description={
               url === null ? (
-                "Open Croffle over https:// to connect an app."
+                t("connect.url.insecure")
               ) : (
                 <>
                   <code className="break-all text-foreground select-all">
                     {url}
                   </code>
                   {copy === "refused" ? (
-                    <span role="alert">
-                      {" "}
-                      Copying was refused. Select the URL and copy it.
-                    </span>
+                    <span role="alert"> {t("connect.url.refused")}</span>
                   ) : null}
                 </>
               )
@@ -751,7 +768,7 @@ export function ConnectedApps({
                     navigator.clipboard.writeText(url).then(
                       () => {
                         setCopy("copied");
-                        setNote("URL copied.");
+                        setNote(t("connect.url.copied.note"));
                       },
                       () => {
                         setCopy("refused");
@@ -760,7 +777,9 @@ export function ConnectedApps({
                   }}
                 >
                   <Copy aria-hidden="true" className="size-4" />
-                  {copy === "copied" ? "Copied" : "Copy URL"}
+                  {copy === "copied"
+                    ? t("connect.url.copied")
+                    : t("connect.url.copy")}
                 </Button>
               )
             }
@@ -768,12 +787,12 @@ export function ConnectedApps({
           <SettingsRow
             label={
               grants.length === 0
-                ? "No apps connected to this bot."
-                : `${String(grants.length)} ${grants.length === 1 ? "app" : "apps"} connected`
+                ? t("connect.apps.none")
+                : t("connect.apps.count", { count: grants.length })
             }
             description={
               failure === null ? undefined : (
-                <span role="alert">Could not refresh.</span>
+                <span role="alert">{t("connect.apps.refreshFailed")}</span>
               )
             }
             control={
@@ -781,22 +800,22 @@ export function ConnectedApps({
                 ref={refresh}
                 size="sm"
                 variant="secondary"
-                aria-label="Refresh connected apps"
+                aria-label={t("connect.apps.refresh")}
                 onClick={reload}
               >
-                Refresh
+                {t("connect.refresh")}
               </Button>
             }
           />
         </SettingsGroup>
         {grants.length === 0 ? null : (
           <SettingsGroup>
-            <ul aria-label="Connected apps" className="flex flex-col">
+            <ul aria-label={t("connect.apps")} className="flex flex-col">
               {grants.map((grant) => (
                 <GrantRow
                   key={grant.id}
                   grant={grant}
-                  name={names.get(grant.id) ?? grant.clientName}
+                  name={names.get(grant.id) ?? api.appLabel(grant.clientName)}
                   change={change}
                   onGone={() => {
                     refresh.current?.focus();
@@ -812,25 +831,28 @@ export function ConnectedApps({
         <SettingsSection
           id={APP_INBOX_ID}
           href={botPanelHref(botId, APP_INBOX_ID)}
-          title="App inbox"
+          title={t("connect.inbox")}
         >
           <SettingsGroup>
             {items.length === 0 ? (
               <SettingsRow
                 label={
                   grants.length === 0
-                    ? "Nothing here while no app is connected to this bot."
-                    : "Nothing yet."
+                    ? t("connect.inbox.noApps")
+                    : t("connect.inbox.empty")
                 }
                 control={null}
               />
             ) : (
-              <ul aria-label="App inbox" className="flex flex-col gap-2">
+              <ul
+                aria-label={t("connect.inbox")}
+                className="flex flex-col gap-2"
+              >
                 {items.map((item) => (
                   <ItemRow
                     key={item.id}
                     item={item}
-                    app={names.get(item.grantId) ?? "a disconnected app"}
+                    app={names.get(item.grantId) ?? t("connect.app.gone")}
                     scopes={scopesOf.get(item.grantId) ?? []}
                     original={
                       item.replyTo === null

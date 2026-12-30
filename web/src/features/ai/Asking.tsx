@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useId, useRef, useState } from "react";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
   SettingsGroup,
@@ -18,25 +19,13 @@ import {
 } from "./askingMode";
 import { errorCode } from "./names";
 import { shownPolicy } from "./policyAutosave";
-import { PolicyNotices, PolicyStatus, type PolicyTexts } from "./PolicyNotices";
+import { PolicyNotices, PolicyStatus } from "./PolicyNotices";
 import type { PolicySettings } from "./usePolicies";
 
-const MODE_LABELS: Readonly<Record<AskingMode, string>> = {
-  autonomous: "Autonomous",
-  balanced: "Balanced",
-  collaborative: "Collaborative",
-};
-
-const MODE_OPTIONS = ASKING_MODES.map((value) => ({
-  value,
-  label: MODE_LABELS[value],
-}));
-
-const TEXTS: PolicyTexts = {
-  name: "asking mode",
-  unavailable: "The asking mode is not available right now.",
-  stale: "Could not refresh the asking mode.",
-  missing: "This bot's asking mode is not available yet.",
+const MODE_LABELS: Readonly<Record<AskingMode, PlainKey>> = {
+  autonomous: "policies.asking.autonomous",
+  balanced: "policies.asking.balanced",
+  collaborative: "policies.asking.collaborative",
 };
 
 /**
@@ -52,7 +41,7 @@ function ForgetRow({
 }) {
   const [asked, setAsked] = useState(false);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const busy = state === "busy";
@@ -73,13 +62,13 @@ function ForgetRow({
         setState("idle");
         switch (errorCode(error)) {
           case "invalid":
-            setProblem("Not forgotten: the engine refused this.");
+            setProblem("policies.asking.forget.refused");
             break;
           case "limited":
-            setProblem("Not forgotten: too many changes. Retry in a moment.");
+            setProblem("policies.asking.forget.limited");
             break;
           default:
-            setProblem("Not forgotten: the engine is unreachable.");
+            setProblem("policies.asking.forget.unreachable");
         }
       },
     );
@@ -96,10 +85,14 @@ function ForgetRow({
   return (
     <>
       <SettingsRow
-        label="Remembered answers"
+        label={t("policies.asking.remembered")}
         description={
-          <span role="status" aria-label="Remembered answers">
-            {busy ? "Forgetting…" : state === "done" ? "Forgotten." : ""}
+          <span role="status" aria-label={t("policies.asking.remembered")}>
+            {busy
+              ? t("policies.asking.forgetting")
+              : state === "done"
+                ? t("policies.asking.forgotten")
+                : ""}
           </span>
         }
         control={
@@ -122,9 +115,14 @@ function ForgetRow({
             }}
           >
             <span className="relative">
-              Forget{" "}
               {/* On a phone the row's own label beside it says the rest. */}
-              <span className="max-sm:sr-only">remembered answers</span>
+              {tx("policies.asking.forget", {
+                answers: (
+                  <span className="max-sm:sr-only">
+                    {t("policies.asking.forget.answers")}
+                  </span>
+                ),
+              })}
             </span>
           </Button>
         }
@@ -137,9 +135,9 @@ function ForgetRow({
           className="mx-3 mb-2 rounded-lg bg-surface-sunken p-3"
         >
           <Confirm
-            question="Forget every answer this bot remembers?"
-            confirm="Forget answers"
-            keep="Keep"
+            question={t("policies.asking.forget.question")}
+            confirm={t("policies.asking.forget.confirm")}
+            keep={t("policies.asking.forget.keep")}
             destructive
             busy={false}
             onConfirm={forget}
@@ -149,7 +147,7 @@ function ForgetRow({
       ) : null}
       {problem === null ? null : (
         <div className="px-3 pb-2">
-          <Problem onRetry={forget}>{problem}</Problem>
+          <Problem onRetry={forget}>{t(problem)}</Problem>
         </div>
       )}
     </>
@@ -176,20 +174,32 @@ export function Asking({
     <SettingsSection
       id={ASKING_ID}
       href={botPanelHref(botId, ASKING_ID)}
-      title="Asking"
+      title={t("policies.asking")}
       busy={snapshot.stored === null && snapshot.load === "loading"}
       action={<PolicyStatus settings={settings} botId={botId} />}
     >
-      <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
+      <PolicyNotices
+        settings={settings}
+        botId={botId}
+        texts={{
+          name: t("policies.asking.name"),
+          unavailable: t("policies.asking.unavailable"),
+          stale: t("policies.asking.stale"),
+          missing: t("policies.asking.missing"),
+        }}
+      />
       {mode === null ? null : (
         <SettingsGroup>
           <SettingsRow
-            label="Asking mode"
+            label={t("policies.asking.mode")}
             control={
               <SettingsSelect
-                aria-label="Asking mode"
+                aria-label={t("policies.asking.mode")}
                 value={mode}
-                options={MODE_OPTIONS}
+                options={ASKING_MODES.map((value) => ({
+                  value,
+                  label: t(MODE_LABELS[value]),
+                }))}
                 onValueChange={(value) => {
                   if (isAskingMode(value)) {
                     store.change(botId, value);

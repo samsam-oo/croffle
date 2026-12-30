@@ -1,5 +1,5 @@
 import type { Access } from "../settings/mcp";
-import { kinds } from "./schema";
+import { kindTexts } from "./schema";
 
 export interface Field {
   id: string;
@@ -274,7 +274,7 @@ function validField(
     );
   return (
     provider === "op" &&
-    Object.hasOwn(kinds, kind) &&
+    Object.hasOwn(kindTexts, kind) &&
     /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)?$/.test(id)
   );
 }

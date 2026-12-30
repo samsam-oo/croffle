@@ -5,12 +5,13 @@ import { t } from "../../i18n";
 import { Button, Input, SettingsSelect, cn } from "../../ui";
 import { MODEL } from "../connection/protocol";
 import type * as api from "./api";
-import { MODEL_PROBLEM, allAccounts } from "./botAutosave";
+import { allAccounts, modelIdProblem } from "./botAutosave";
 import { focusPickerButton, useFloatingList } from "./floatingList";
 import {
-  AUTO_LABEL,
-  CUSTOM_MODEL,
+  CUSTOM_VALUE,
   type ModelOption,
+  autoLabel,
+  customOption,
   effortOptions,
   supportsFast,
 } from "./models";
@@ -355,19 +356,19 @@ export function ModelPicker({
     <SettingsSelect
       data-model={number}
       mobileField
-      aria-label={`Model ${String(number)}`}
+      aria-label={t("ai.order.model", { number })}
       disabled={disabled}
-      value={custom ? CUSTOM_MODEL.value : model}
+      value={custom ? CUSTOM_VALUE : model}
       options={[
-        { value: "", label: AUTO_LABEL },
+        { value: "", label: autoLabel() },
         ...listed.map((option) => ({ value: option.id, label: option.label })),
         ...(models === null && model !== "" && !custom
           ? [{ value: model, label: model }]
           : []),
-        ...(disabled ? [] : [CUSTOM_MODEL]),
+        ...(disabled ? [] : [customOption()]),
       ]}
       onValueChange={(next) => {
-        if (next === CUSTOM_MODEL.value) {
+        if (next === CUSTOM_VALUE) {
           onCustom();
         } else {
           onPick(next);
@@ -404,18 +405,20 @@ export function CustomModel({
 }) {
   const problemId = useId();
   const invalid =
-    typing !== null && !MODEL.test(typing.trim()) ? MODEL_PROBLEM : problem;
+    typing !== null && !MODEL.test(typing.trim()) ? modelIdProblem() : problem;
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <Input
         data-custom={number}
         className="max-lg:text-lg"
-        aria-label={`Custom model ID ${String(number)}`}
+        aria-label={t("ai.order.customId", { number })}
         aria-invalid={invalid !== null}
         aria-describedby={invalid === null ? undefined : problemId}
         value={typing ?? model}
         maxLength={96}
-        placeholder={`${PROVIDER_NAMES[provider]} model ID`}
+        placeholder={t("ai.order.customId.hint", {
+          provider: PROVIDER_NAMES[provider],
+        })}
         autoComplete="off"
         autoCapitalize="none"
         autoCorrect="off"
@@ -453,7 +456,7 @@ export function CustomModel({
             max-lg:text-base
           "
         >
-          Changed on another device. Press Enter to keep yours.
+          {t("ai.order.customId.replaced")}
         </span>
       ) : null}
     </div>

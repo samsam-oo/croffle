@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { t } from "../../i18n";
 import {
   Button,
   SettingsGroup,
@@ -17,17 +18,8 @@ import {
   type LearningPolicy,
 } from "./learningPolicy";
 import { shownPolicy } from "./policyAutosave";
-import { PolicyNotices, PolicyStatus, type PolicyTexts } from "./PolicyNotices";
+import { PolicyNotices, PolicyStatus } from "./PolicyNotices";
 import type { PolicySettings } from "./usePolicies";
-
-const TEXTS: PolicyTexts = {
-  name: "automatic learning",
-  unavailable: "Automatic learning settings are not available right now.",
-  stale: "Could not refresh the automatic learning settings.",
-  missing: "This bot's automatic learning settings are not available yet.",
-};
-
-const STEPS_RANGE = `${String(MIN_SKILL_STEPS)} to ${String(MAX_SKILL_STEPS)}`;
 
 const HOURS = Array.from({ length: 24 }, (_, value) => ({
   value,
@@ -55,15 +47,24 @@ export function Learning({
     <SettingsSection
       id={LEARNING_ID}
       href={botPanelHref(botId, LEARNING_ID)}
-      title="Automatic learning"
+      title={t("policies.learning")}
       busy={snapshot.stored === null && snapshot.load === "loading"}
       action={<PolicyStatus settings={settings} botId={botId} />}
     >
-      <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
+      <PolicyNotices
+        settings={settings}
+        botId={botId}
+        texts={{
+          name: t("policies.learning.name"),
+          unavailable: t("policies.learning.unavailable"),
+          stale: t("policies.learning.stale"),
+          missing: t("policies.learning.missing"),
+        }}
+      />
       {learning === null ? null : (
         <SettingsGroup>
           <SwitchRow
-            label="Learn memories"
+            label={t("policies.learning.memory")}
             checked={learning.memory}
             disabled={false}
             onChange={(memory) => {
@@ -71,9 +72,11 @@ export function Learning({
             }}
           />
           <SwitchRow
-            label="Dream"
+            label={t("policies.learning.dream")}
             description={
-              learning.memory ? undefined : "Turn on Learn memories first."
+              learning.memory
+                ? undefined
+                : t("policies.learning.dream.needsMemory")
             }
             checked={learning.dream}
             disabled={!learning.memory}
@@ -82,10 +85,10 @@ export function Learning({
             }}
           />
           <SettingsRow
-            label="Dream hour"
+            label={t("policies.learning.dream.hour")}
             control={
               <SettingsSelect
-                aria-label="Dream hour"
+                aria-label={t("policies.learning.dream.hour")}
                 value={learning.dream_hour}
                 options={HOURS}
                 disabled={!learning.memory || !learning.dream}
@@ -99,7 +102,7 @@ export function Learning({
             }
           />
           <SettingsRow
-            label="Dream time zone"
+            label={t("policies.learning.dream.zone")}
             description={
               <Button
                 size="sm"
@@ -114,12 +117,12 @@ export function Learning({
                   store.change(botId, { ...learning, dream_zone: localZone });
                 }}
               >
-                Use my local time
+                {t("policies.learning.dream.zone.local")}
               </Button>
             }
             control={
               <ZoneSelect
-                label="Dream time zone"
+                label={t("policies.learning.dream.zone")}
                 zone={learning.dream_zone}
                 disabled={!learning.memory || !learning.dream}
                 onChange={(dream_zone) => {
@@ -140,7 +143,7 @@ export function Learning({
             />
           ) : null}
           <SwitchRow
-            label="Learn skills"
+            label={t("policies.learning.skills")}
             checked={learning.skills}
             disabled={false}
             onChange={(skills) => {
@@ -150,7 +153,7 @@ export function Learning({
           {learning.skills ? (
             <>
               <TextRow
-                label="Tool steps before a skill review"
+                label={t("policies.learning.steps")}
                 value={String(learning.skill_steps)}
                 placeholder="10"
                 maxLength={8}
@@ -159,14 +162,18 @@ export function Learning({
                 onCommit={(typed) => {
                   const steps = parseSkillSteps(typed);
                   if (steps === null) {
-                    return `Enter a whole number from ${STEPS_RANGE}.`;
+                    return () =>
+                      t("policies.learning.steps.range", {
+                        min: MIN_SKILL_STEPS,
+                        max: MAX_SKILL_STEPS,
+                      });
                   }
                   store.change(botId, { ...learning, skill_steps: steps });
                   return null;
                 }}
               />
               <SwitchRow
-                label="Turn on new skills"
+                label={t("policies.learning.enable")}
                 checked={learning.auto_enable}
                 disabled={false}
                 onChange={(on) => {

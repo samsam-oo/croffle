@@ -18,6 +18,7 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -32,35 +33,37 @@ import {
 } from "../../ui";
 import type * as api from "./api";
 import { LoginFlow, STAGES, stageOf, type Stage, type View } from "./login";
-import { SIGN_IN_ACTIONS, SIGN_IN_NAMES } from "./names";
+import { SIGN_IN_NAMES, signInAction } from "./names";
 
-const REFUSED = "The browser refused to copy. Copy the selected text yourself.";
-
-const STAGE_NAMES: Readonly<Record<Stage, string>> = {
-  prepare: "Prepare",
-  "sign-in": "Sign in",
-  verify: "Verify",
-  done: "Done",
+const STAGE_NAMES: Readonly<Record<Stage, PlainKey>> = {
+  prepare: "accounts.login.stage.prepare",
+  "sign-in": "accounts.login.stage.signIn",
+  verify: "accounts.login.stage.verify",
+  done: "accounts.login.stage.done",
 };
 
 function status(view: View, provider: api.AccountProvider): string {
   switch (view.step) {
     case "creating":
-      return "Creating the account…";
+      return t("accounts.login.creating");
     case "starting":
-      return "Starting sign-in…";
+      return t("accounts.login.starting");
     case "waiting":
-      return view.url === null ? "Starting sign-in…" : "Waiting for sign-in…";
+      return view.url === null
+        ? t("accounts.login.starting")
+        : t("accounts.login.waiting");
     case "verifying":
-      return "Verifying the connection…";
+      return t("accounts.login.verifying");
     case "stopping":
-      return "Stopping sign-in…";
+      return t("accounts.login.stopping");
     case "cancelled":
-      return "Sign-in cancelled.";
+      return t("accounts.login.cancelled");
     case "failed":
-      return "Sign-in did not finish.";
+      return t("accounts.login.failed");
     case "connected":
-      return `${SIGN_IN_NAMES[provider]} is connected`;
+      return t("accounts.login.connected", {
+        provider: SIGN_IN_NAMES[provider],
+      });
   }
 }
 
@@ -87,7 +90,10 @@ function Stages({ view }: { readonly view: View }) {
   const stopped = view.step === "cancelled" || view.step === "failed";
   const connected = view.step === "connected";
   return (
-    <ol aria-label="Sign-in steps" className="grid grid-cols-4 gap-2">
+    <ol
+      aria-label={t("accounts.login.steps")}
+      className="grid grid-cols-4 gap-2"
+    >
       {STAGES.map((stage, index) => {
         const finished = index < at || connected;
         const current = index === at;
@@ -133,12 +139,16 @@ function Stages({ view }: { readonly view: View }) {
                   )}
                 />
               ) : null}
-              {STAGE_NAMES[stage]}
+              {t(STAGE_NAMES[stage])}
               {finished && !current ? (
-                <span className="sr-only">, done</span>
+                <span className="sr-only">
+                  {t("accounts.login.stage.finished")}
+                </span>
               ) : null}
               {current && stopped ? (
-                <span className="sr-only">, stopped</span>
+                <span className="sr-only">
+                  {t("accounts.login.stage.stopped")}
+                </span>
               ) : null}
             </span>
           </li>
@@ -199,7 +209,9 @@ function Status({
         </p>
         {view.step === "failed" ? (
           <p role="alert" className="text-sm text-destructive">
-            {view.problem}
+            {view.keptNew
+              ? `${t(view.problem)} ${t("accounts.problem.keptNew")}`
+              : t(view.problem)}
           </p>
         ) : null}
       </div>
@@ -238,11 +250,11 @@ function AppSignInButton({
         className="w-full"
       >
         <ExternalLink aria-hidden="true" className="size-4" />
-        Open sign-in page
+        {t("accounts.login.open")}
       </Button>
       {state === "failed" ? (
         <p role="alert" className="text-sm text-destructive">
-          Could not open your browser. Copy the sign-in link below.
+          {t("accounts.login.open.failed")}
         </p>
       ) : null}
     </>
@@ -276,7 +288,7 @@ function Waiting({
   const codeText = useRef<HTMLParagraphElement>(null);
   const pageCodeField = useRef<HTMLInputElement>(null);
   const [pageCode, setPageCode] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   const [refused] = useState(() => view.problem !== null);
   const canCopy = window.isSecureContext && "clipboard" in navigator;
   const { url, code, problem } = view;
@@ -289,11 +301,11 @@ function Waiting({
   const copy = (value: string, select: () => void) => {
     navigator.clipboard.writeText(value).then(
       () => {
-        setNotice("Copied.");
+        setNotice("accounts.login.copied");
       },
       () => {
         select();
-        setNotice(REFUSED);
+        setNotice("accounts.login.copy.refused");
       },
     );
   };
@@ -310,7 +322,7 @@ function Waiting({
       {code === null ? null : (
         <div className="flex flex-col gap-2">
           <p id={codeId} className="text-xs font-medium text-muted-foreground">
-            Code to enter
+            {t("accounts.login.code")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <p
@@ -338,7 +350,7 @@ function Waiting({
                 }}
               >
                 <Copy aria-hidden="true" className="size-4" />
-                Copy code
+                {t("accounts.login.code.copy")}
               </Button>
             ) : null}
           </div>
@@ -358,14 +370,14 @@ function Waiting({
               className={cn(buttonVariants({ variant: "default" }), "w-full")}
             >
               <ExternalLink aria-hidden="true" className="size-4" />
-              Open sign-in page
+              {t("accounts.login.open")}
             </a>
           )}
           <label
             htmlFor={linkId}
             className="text-xs font-medium text-muted-foreground"
           >
-            Sign-in link
+            {t("accounts.login.link")}
           </label>
           <div className="flex gap-2">
             <Input
@@ -399,19 +411,19 @@ function Waiting({
                 }}
               >
                 <Copy aria-hidden="true" className="size-4" />
-                Copy link
+                {t("accounts.login.link.copy")}
               </Button>
             ) : null}
           </div>
         </div>
       )}
       <p aria-live="polite" className="text-xs text-muted-foreground">
-        {notice}
+        {notice === null ? null : t(notice)}
       </p>
       {provider === "claude" && url !== null ? (
         <form noValidate onSubmit={submit} className="flex flex-col gap-2">
           <label htmlFor={pageCodeId} className="text-sm text-foreground">
-            Code from the sign-in page
+            {t("accounts.login.pageCode")}
           </label>
           <div
             className="
@@ -434,13 +446,13 @@ function Waiting({
                 setPageCode(event.target.value);
               }}
             />
-            <Button type="submit">Submit code</Button>
+            <Button type="submit">{t("accounts.login.pageCode.submit")}</Button>
           </div>
         </form>
       ) : null}
       {problem === null ? null : (
         <p role="alert" className="text-sm text-destructive">
-          {problem}
+          {t(problem)}
         </p>
       )}
     </div>
@@ -535,7 +547,7 @@ export function LoginDialog({
       }}
     >
       <DialogContent
-        closeLabel="Close sign-in"
+        closeLabel={t("accounts.login.close")}
         className="
           gap-4 p-5
           sm:p-6
@@ -546,8 +558,10 @@ export function LoginDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>{SIGN_IN_ACTIONS[provider]}</DialogTitle>
-          <DialogDescription>{`Account ${label}`}</DialogDescription>
+          <DialogTitle>{signInAction(provider)}</DialogTitle>
+          <DialogDescription>
+            {t("accounts.named", { name: label })}
+          </DialogDescription>
         </DialogHeader>
         <Stages view={view} />
         <Status view={view} provider={provider} />
@@ -568,7 +582,7 @@ export function LoginDialog({
                 flow.cancel();
               }}
             >
-              Cancel sign-in
+              {t("accounts.login.cancel")}
             </Button>
           ) : null}
           {ended ? (
@@ -579,7 +593,7 @@ export function LoginDialog({
                   flow.dismiss();
                 }}
               >
-                Close
+                {t("common.close")}
               </Button>
               <Button
                 ref={retry}
@@ -587,7 +601,7 @@ export function LoginDialog({
                   flow.retry();
                 }}
               >
-                Try again
+                {t("common.tryAgain")}
               </Button>
             </>
           ) : null}
@@ -598,7 +612,7 @@ export function LoginDialog({
                 flow.dismiss();
               }}
             >
-              Done
+              {t("accounts.login.done")}
             </Button>
           ) : null}
         </DialogFooter>

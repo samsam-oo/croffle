@@ -555,7 +555,7 @@ describe("MCP API", () => {
       "C:\\Program Files\\nodejs\\node.exe",
       "C:/tools/server.exe",
     ]) {
-      expect(api.commandProblem(good), good).toBeNull();
+      expect(api.commandProblemKey(good), good).toBeNull();
     }
     for (const bad of [
       "",
@@ -575,39 +575,39 @@ describe("MCP API", () => {
       "/opt/ser\u007fver",
       "/opt/\u202eserver",
     ]) {
-      expect(api.commandProblem(bad), JSON.stringify(bad)).not.toBeNull();
+      expect(api.commandProblemKey(bad), JSON.stringify(bad)).not.toBeNull();
     }
   });
 
   it("checks a command's arguments before they are sent", () => {
-    expect(api.argsProblem("npx", [])).toBeNull();
+    expect(api.argsProblemKey("npx", [])).toBeNull();
     expect(
-      api.argsProblem("npx", ["-y", " My  Files ", "$HOME", "a;b", "가"]),
+      api.argsProblemKey("npx", ["-y", " My  Files ", "$HOME", "a;b", "가"]),
     ).toBeNull();
     for (const bad of ["a\0b", "\u001b[31m", "\u009b", "a\u202eb", "\u2066a"]) {
       expect(
-        api.argsProblem("npx", ["-y", bad]),
+        api.argsProblemKey("npx", ["-y", bad]),
         JSON.stringify(bad),
       ).not.toBeNull();
     }
 
     const many = Array.from({ length: 64 }, () => "a");
-    expect(api.argsProblem("npx", many)).toBeNull();
-    expect(api.argsProblem("npx", [...many, "a"])).not.toBeNull();
+    expect(api.argsProblemKey("npx", many)).toBeNull();
+    expect(api.argsProblemKey("npx", [...many, "a"])).not.toBeNull();
 
     // The limit is the bytes of the compact JSON, command included.
     const room = 2048 - JSON.stringify({ command: "npx", args: [""] }).length;
-    expect(api.argsProblem("npx", ["a".repeat(room)])).toBeNull();
-    expect(api.argsProblem("npx", ["a".repeat(room + 1)])).not.toBeNull();
-    expect(api.argsProblem("node", ["a".repeat(room)])).not.toBeNull();
-    expect(api.argsProblem("npx", ["가".repeat(room / 2)])).not.toBeNull();
+    expect(api.argsProblemKey("npx", ["a".repeat(room)])).toBeNull();
+    expect(api.argsProblemKey("npx", ["a".repeat(room + 1)])).not.toBeNull();
+    expect(api.argsProblemKey("node", ["a".repeat(room)])).not.toBeNull();
+    expect(api.argsProblemKey("npx", ["가".repeat(room / 2)])).not.toBeNull();
     // An escaped quote takes two bytes.
-    expect(api.argsProblem("npx", ['"'.repeat(room)])).not.toBeNull();
+    expect(api.argsProblemKey("npx", ['"'.repeat(room)])).not.toBeNull();
   });
 
   it("checks a node's endpoint before it is sent", () => {
-    expect(api.nodeUrlProblem("http://127.0.0.1:3845/mcp")).toBeNull();
-    expect(api.nodeUrlProblem("http://localhost:3845")).toBeNull();
+    expect(api.nodeUrlProblemKey("http://127.0.0.1:3845/mcp")).toBeNull();
+    expect(api.nodeUrlProblemKey("http://localhost:3845")).toBeNull();
     for (const bad of [
       "",
       "localhost:3845/mcp",
@@ -618,13 +618,13 @@ describe("MCP API", () => {
       "http://127.0.0.1:3845/mcp?token=x",
       "http://127.0.0.1:3845/mcp#part",
     ]) {
-      expect(api.nodeUrlProblem(bad)).not.toBeNull();
+      expect(api.nodeUrlProblemKey(bad)).not.toBeNull();
     }
   });
 
   it("checks an endpoint's shape before it is sent", () => {
-    expect(api.urlProblem("https://mcp.example.com/mcp")).toBeNull();
-    expect(api.urlProblem("http://192.0.2.10:8080/mcp")).toBeNull();
+    expect(api.urlProblemKey("https://mcp.example.com/mcp")).toBeNull();
+    expect(api.urlProblemKey("http://192.0.2.10:8080/mcp")).toBeNull();
     for (const bad of [
       "",
       "mcp.example.com",
@@ -635,11 +635,11 @@ describe("MCP API", () => {
       "https://mcp.example.com/mcp#part",
       `https://mcp.example.com/${"a".repeat(1024)}`,
     ]) {
-      expect(api.urlProblem(bad)).not.toBeNull();
+      expect(api.urlProblemKey(bad)).not.toBeNull();
     }
-    expect(api.nameProblem("a".repeat(64))).toBeNull();
+    expect(api.nameProblemKey("a".repeat(64))).toBeNull();
     // 22 three-byte characters are 66 bytes.
-    expect(api.nameProblem("가".repeat(22))).not.toBeNull();
+    expect(api.nameProblemKey("가".repeat(22))).not.toBeNull();
   });
 
   it("follows `mcp` setting changes only", () => {
@@ -2272,9 +2272,9 @@ describe("MCP sign-in API", () => {
   });
 
   it("checks client IDs and scopes before they are sent", () => {
-    expect(api.clientIdProblem("public-client.example")).toBeNull();
-    expect(api.clientIdProblem("client\tid")).not.toBeNull();
-    expect(api.clientIdProblem("클라이언트")).not.toBeNull();
+    expect(api.clientIdProblemKey("public-client.example")).toBeNull();
+    expect(api.clientIdProblemKey("client\tid")).not.toBeNull();
+    expect(api.clientIdProblemKey("클라이언트")).not.toBeNull();
     expect(api.scopeText("  read   write\n")).toBe("read write");
     expect(api.scopeText("")).toBe("");
     expect(api.scopeText('read "write"')).toBeNull();

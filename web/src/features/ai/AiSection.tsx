@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 
+import { t } from "../../i18n";
 import {
   Button,
   SettingsGroup,
@@ -8,7 +9,7 @@ import {
   SettingsSection,
 } from "../../ui";
 import type { Bot } from "../connection";
-import { ACCOUNTS_TITLE, Accounts } from "./Accounts";
+import { Accounts, accountsTitle } from "./Accounts";
 import type { AiSettings } from "./aiSettings";
 import { BotChoice } from "./BotChoice";
 import { HelperPage } from "./HelperPage";
@@ -117,17 +118,15 @@ export function AiSection({
   }
   if (state === null) {
     return (
-      <SettingsPage title={ACCOUNTS_TITLE}>
+      <SettingsPage title={accountsTitle()}>
         <SettingsSection>
           <SettingsGroup>
             <SettingsRow
               label={
                 failed ? (
-                  <span role="alert">
-                    AI settings are not available right now.
-                  </span>
+                  <span role="alert">{t("ai.unavailable")}</span>
                 ) : (
-                  "Loading…"
+                  t("common.loading")
                 )
               }
               control={
@@ -139,7 +138,7 @@ export function AiSection({
                       void settings.load();
                     }}
                   >
-                    Retry
+                    {t("ai.policy.retry")}
                   </Button>
                 ) : null
               }

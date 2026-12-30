@@ -6,11 +6,12 @@ import {
   type SetStateAction,
 } from "react";
 
+import { t } from "../../i18n";
 import { Button, Checkbox, cn, SettingsSelect } from "../../ui";
 import { HttpNote } from "../settings/HttpNote";
 import { Field as TextField } from "../settings/McpServerForm";
 import type { Field, Item, Provider } from "./api";
-import { canRetain, kinds, referenceHelp } from "./schema";
+import { canRetain, fieldLabel, kindTexts, referenceHelp } from "./schema";
 import { SecretValueInput } from "./SecretRequestInput";
 
 /** Keep typed values attached to rows, never to editable field IDs. */
@@ -33,11 +34,6 @@ export function changedValues(rows: Row[]) {
       .map((row) => [row.field.id, row.value]),
   );
 }
-
-const options = Object.entries(kinds).map(([value, label]) => ({
-  value,
-  label,
-}));
 
 function FieldBar({ children }: { children: ReactNode }) {
   return (
@@ -65,11 +61,15 @@ export function FieldEditor({
     rows.some((row) => !row.field.label),
   );
   const { provider } = source;
+  const options = Object.entries(kindTexts).map(([value, label]) => ({
+    value,
+    label: t(label),
+  }));
   return (
     <>
       <FieldBar>
         <span className="text-sm font-medium">
-          {provider ? "Field references" : "Fields"}
+          {t(provider ? "vault.fields.references" : "vault.fields")}
         </span>
         <Button
           size="sm"
@@ -79,7 +79,9 @@ export function FieldEditor({
             setCustomize(!customize);
           }}
         >
-          {customize ? "Hide field settings" : "Customize fields"}
+          {t(
+            customize ? "vault.fields.hideSettings" : "vault.fields.customize",
+          )}
         </Button>
       </FieldBar>
       {provider && (
@@ -89,7 +91,7 @@ export function FieldEditor({
       )}
       {customize && (
         <p className="text-sm text-muted-foreground">
-          Start IDs with a letter, then letters, digits, _ or -.
+          {t("vault.fields.idHint")}
         </p>
       )}
       {rows.length > 0 && <HttpNote />}
@@ -110,12 +112,14 @@ export function FieldEditor({
             provider?.id ?? null,
             field,
           );
-        const label = field.label || `Field ${String(index + 1)}`;
+        const label =
+          fieldLabel(field) ||
+          t("vault.fields.unnamed", { number: String(index + 1) });
         const passwordEdit =
           source.original?.provider === null &&
           !provider &&
           field.kind === "password";
-        const placeholder = required ? "" : "Blank keeps saved value";
+        const placeholder = required ? "" : t("vault.fields.keepsSaved");
         return (
           <div
             key={key}
@@ -128,7 +132,7 @@ export function FieldEditor({
               <>
                 <div className="grid min-w-0 grid-cols-2 gap-2">
                   <TextField
-                    label="Label"
+                    label={t("vault.fields.label")}
                     required
                     maxLength={120}
                     problem={null}
@@ -141,7 +145,7 @@ export function FieldEditor({
                     }}
                   />
                   <TextField
-                    label="Field ID"
+                    label={t("vault.fields.id")}
                     required
                     maxLength={48}
                     pattern="[A-Za-z][A-Za-z0-9_\-]{0,47}"
@@ -159,7 +163,7 @@ export function FieldEditor({
                 </div>
                 <FieldBar>
                   <SettingsSelect
-                    aria-label={`Type of ${label}`}
+                    aria-label={t("vault.fields.typeOf", { label })}
                     value={field.kind}
                     options={options}
                     onValueChange={(kind) => {
@@ -173,12 +177,12 @@ export function FieldEditor({
                     <Button
                       variant="ghost"
                       size="sm"
-                      aria-label={`Remove ${label}`}
+                      aria-label={t("vault.fields.remove.named", { label })}
                       onClick={() => {
                         onChange(rows.filter((other) => other !== row));
                       }}
                     >
-                      Remove
+                      {t("vault.fields.remove")}
                     </Button>
                   )}
                 </FieldBar>
@@ -190,7 +194,7 @@ export function FieldEditor({
                 provider
                   ? {
                       ...field,
-                      label: `${label} reference`,
+                      label: t("vault.fields.reference", { label }),
                       kind: "concealed",
                     }
                   : { ...field, label }
@@ -205,7 +209,7 @@ export function FieldEditor({
             />
             {passwordEdit && value !== "" && (
               <Checkbox
-                label={`Replace ${label} in Vault only`}
+                label={t("vault.fields.replace", { label })}
                 checked={row.confirmed === true}
                 onCheckedChange={(confirmed) => {
                   replace({ confirmed });
@@ -214,7 +218,7 @@ export function FieldEditor({
             )}
             {!provider && field.kind === "otp" && (
               <p className="text-xs text-muted-foreground">
-                Base32 setup key, not a code.
+                {t("vault.fields.otpHint")}
               </p>
             )}
           </div>
@@ -244,7 +248,7 @@ export function FieldEditor({
             ]);
           }}
         >
-          Add field
+          {t("vault.fields.add")}
         </Button>
       )}
     </>

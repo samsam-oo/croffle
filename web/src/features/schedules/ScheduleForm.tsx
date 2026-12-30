@@ -8,12 +8,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import { Button, Input, SettingsSelect, Textarea } from "../../ui";
 import { ZoneSelect } from "../ai/DreamIdeas";
 import { BotAvatar } from "../bots/BotAvatar";
 import { byteLength } from "../chat/text";
 import { PRIMARY_TITLE } from "../connection";
-import { displayLabels } from "../labels";
+import { displayLabels, shownTitle } from "../labels";
 import { archiveIndex } from "../roster/explorer";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { Problem } from "../settings/Problem";
@@ -25,18 +26,13 @@ import {
   type Schedule,
   type Timing,
 } from "./api";
-import {
-  botName,
-  homeName,
-  OFFLINE,
-  RunsIn,
-  type Places,
-} from "./ScheduleParts";
+import { botName, homeName, RunsIn, type Places } from "./ScheduleParts";
 import {
   HERE,
   ruleWords,
   tomorrow,
   wallNow,
+  weekdayName,
   WEEKDAYS,
   weekdayOf,
   zonePlace,
@@ -46,13 +42,12 @@ import {
  * The rules offered here. A bot can make any other in chat; an existing one
  * keeps its rule until another is chosen.
  */
-const REPEATS: readonly (readonly [Timing["repeat"], string])[] = [
-  ["daily", "Every day"],
-  ["weekdays", "Weekdays"],
-  ["weekly", "Every week"],
-  ["once", "Once"],
+const REPEATS: readonly (readonly [Timing["repeat"], PlainKey])[] = [
+  ["daily", "schedules.form.repeat.daily"],
+  ["weekdays", "schedules.form.repeat.weekdays"],
+  ["weekly", "schedules.form.repeat.weekly"],
+  ["once", "schedules.form.repeat.once"],
 ];
-const DAYS = WEEKDAYS.map(([value, label]) => ({ value, label }));
 const MAX_BYTES = 2048;
 
 /** What can be entered about the time, whichever rule uses it. */
@@ -100,37 +95,37 @@ function timingOf({ repeat, weekday, date, time, zone }: When): Timing | null {
   }
 }
 
-function timeProblemOf({ date, time }: When, timing: Timing): string | null {
+function timeProblemOf({ date, time }: When, timing: Timing): PlainKey | null {
   const once = timing.repeat === "once";
-  if (once && date === "") return "Choose a date.";
-  if (time === "") return "Choose a time.";
+  if (once && date === "") return "schedules.form.date.missing";
+  if (time === "") return "schedules.form.time.missing";
   return once && timing.at <= wallNow(timing.zone)
-    ? "Choose a time that is still to come."
+    ? "schedules.form.time.past"
     : null;
 }
 
-function failureText(creating: boolean, error: unknown): string {
+function failureOf(creating: boolean, error: unknown): PlainKey {
   switch (error instanceof RequestError ? error.code : "") {
     case "conflict":
       return creating
-        ? "The bot or the chat changed. Choose again."
-        : "The schedule was changed elsewhere. Your changes are still here: check them, then save again.";
+        ? "schedules.problem.create.changed"
+        : "schedules.problem.save.changed";
     case "limited":
       return creating
-        ? "This chat already has 64 schedules. Delete one, or choose another chat."
-        : "Too many requests. Wait a moment and try again.";
+        ? "schedules.problem.create.full"
+        : "schedules.problem.limited";
     case "invalid":
-      return "The engine did not accept this. Check the text and the time.";
+      return "schedules.problem.refused";
     case "forbidden":
       return creating
-        ? "This chat does not allow that. Choose another chat."
-        : "Its chat does not allow that.";
+        ? "schedules.problem.create.chat"
+        : "schedules.problem.chat";
     case "unauthorized":
-      return "This device can no longer change schedules.";
+      return "schedules.problem.access";
     default:
       return creating
-        ? "The engine did not confirm the schedule. Check the list, then try again."
-        : "Could not save the schedule. Try again.";
+        ? "schedules.problem.create.unconfirmed"
+        : "schedules.problem.save.failed";
   }
 }
 
@@ -156,7 +151,9 @@ function chatsOf(places: Places, botId: number) {
         b.id - a.id,
     );
   const labels = displayLabels(found, ({ id, title }) =>
-    id === main && title === PRIMARY_TITLE ? "Main chat" : title,
+    id === main && title === PRIMARY_TITLE
+      ? t("schedules.place.main")
+      : shownTitle(title),
   );
   return {
     // A schedule brings an archived main chat back when it runs.
@@ -211,10 +208,11 @@ export function ScheduleForm({
   const id = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const when = useRef<HTMLDivElement>(null);
+  const zoneField = useRef<HTMLSpanElement>(null);
   const zoneButton = useRef<HTMLButtonElement>(null);
   const working = useRef(false);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<PlainKey | null>(null);
   /**
    * What the edit is of. It stays when the schedule changes meanwhile, so that
    * the engine refuses to overwrite that, and only then becomes the new one.
@@ -262,13 +260,14 @@ export function ScheduleForm({
     (base === null || JSON.stringify(timing) !== JSON.stringify(timingOf(own)));
 
   let textProblem: string | null = null;
-  if (text.trim() === "") textProblem = `Write what ${name} should do.`;
-  else if (byteLength(text.trim()) > MAX_BYTES) {
-    textProblem = "Shorten the text to 2,048 bytes or less.";
+  if (text.trim() === "") {
+    textProblem = t("schedules.form.text.missing", { bot: name });
+  } else if (byteLength(text.trim()) > MAX_BYTES) {
+    textProblem = t("schedules.form.text.long", { size: MAX_BYTES });
   }
   const timeProblem = retimed ? timeProblemOf(now, timing) : null;
   const shownText = tried ? textProblem : null;
-  const shownTime = tried ? timeProblem : null;
+  const shownTime = tried && timeProblem !== null ? t(timeProblem) : null;
 
   const save = async (): Promise<Schedule | null> => {
     if (base === null) {
@@ -314,7 +313,7 @@ export function ScheduleForm({
         const all = await onReload();
         const latest = all?.find((entry) => entry.id === base?.id);
         if (latest !== undefined) setBase(latest);
-        setFailure(failureText(base === null, error));
+        setFailure(failureOf(base === null, error));
       })
       .finally(() => {
         working.current = false;
@@ -324,8 +323,8 @@ export function ScheduleForm({
 
   return (
     <ConnectionDialog
-      title={base === null ? "New schedule" : "Edit schedule"}
-      description="Schedule"
+      title={base === null ? t("schedules.new") : t("schedules.edit.title")}
+      description={t("schedules.schedule")}
       action={null}
       onClose={onClose}
       onEscape={undefined}
@@ -337,7 +336,7 @@ export function ScheduleForm({
             <BotAvatar name={name} botId={bot} size="tile" />
             {base === null ? (
               <SettingsSelect
-                aria-label="Bot"
+                aria-label={t("schedules.bot")}
                 value={bot}
                 options={places.bots.map((entry) => ({
                   value: entry.id,
@@ -354,10 +353,14 @@ export function ScheduleForm({
           </div>
           <Textarea
             ref={field}
-            aria-label={base?.kind === "reminder" ? "Reminder" : "Prompt"}
+            aria-label={
+              base?.kind === "reminder"
+                ? t("schedules.reminder")
+                : t("schedules.form.prompt")
+            }
             aria-invalid={shownText !== null}
             aria-describedby={shownText === null ? undefined : `${id}-text`}
-            placeholder={`What should ${name} do?`}
+            placeholder={t("schedules.form.text", { bot: name })}
             value={text}
             className="
               min-h-20
@@ -376,17 +379,20 @@ export function ScheduleForm({
           className="flex flex-col gap-1"
         >
           <span id={`${id}-when`} className="text-sm font-medium">
-            When
+            {t("schedules.when")}
           </span>
           <div className="flex flex-wrap items-center gap-2 text-base">
             <SettingsSelect
-              aria-label="Repeat"
+              aria-label={t("schedules.form.repeat")}
               value={repeat}
               options={[
                 ...(base !== null && timingOf(own) === null
                   ? [{ value: base.repeat, label: ruleWords(base) }]
                   : []),
-                ...REPEATS.map(([value, label]) => ({ value, label })),
+                ...REPEATS.map(([value, label]) => ({
+                  value,
+                  label: t(label),
+                })),
               ]}
               onValueChange={(value) => {
                 const next =
@@ -397,64 +403,77 @@ export function ScheduleForm({
             />
             {repeat === "weekly" ? (
               <span className="flex items-center gap-2">
-                on
-                <SettingsSelect
-                  aria-label="Day of the week"
-                  value={weekday}
-                  options={DAYS}
-                  onValueChange={(value) => {
-                    change({ weekday: Number(value) });
-                  }}
-                />
+                {tx("schedules.form.on", {
+                  day: (
+                    <SettingsSelect
+                      aria-label={t("schedules.form.weekday")}
+                      value={weekday}
+                      options={WEEKDAYS.map((value) => ({
+                        value,
+                        label: weekdayName(value),
+                      }))}
+                      onValueChange={(value) => {
+                        change({ weekday: Number(value) });
+                      }}
+                    />
+                  ),
+                })}
               </span>
             ) : null}
             {repeat === "once" ? (
               <span className="flex items-center gap-2">
-                on
-                <Input
-                  compact
-                  type="date"
-                  aria-label="Date"
-                  aria-invalid={shownTime !== null}
-                  aria-describedby={
-                    shownTime === null ? undefined : `${id}-time`
-                  }
-                  value={date}
-                  className="w-min"
-                  onChange={(event) => {
-                    change({ date: event.currentTarget.value });
-                  }}
-                />
+                {tx("schedules.form.on", {
+                  day: (
+                    <Input
+                      compact
+                      type="date"
+                      aria-label={t("schedules.form.date")}
+                      aria-invalid={shownTime !== null}
+                      aria-describedby={
+                        shownTime === null ? undefined : `${id}-time`
+                      }
+                      value={date}
+                      className="w-min"
+                      onChange={(event) => {
+                        change({ date: event.currentTarget.value });
+                      }}
+                    />
+                  ),
+                })}
               </span>
             ) : null}
             {timing === null ? null : (
               <>
                 <span className="flex items-center gap-2">
-                  at
-                  <Input
-                    compact
-                    type="time"
-                    aria-label="Time"
-                    aria-invalid={shownTime !== null}
-                    aria-describedby={
-                      shownTime === null ? undefined : `${id}-time`
-                    }
-                    value={time}
-                    className="w-min"
-                    onChange={(event) => {
-                      change({ time: event.currentTarget.value });
-                    }}
-                  />
+                  {tx("schedules.form.at", {
+                    time: (
+                      <Input
+                        compact
+                        type="time"
+                        aria-label={t("schedules.form.time")}
+                        aria-invalid={shownTime !== null}
+                        aria-describedby={
+                          shownTime === null ? undefined : `${id}-time`
+                        }
+                        value={time}
+                        className="w-min"
+                        onChange={(event) => {
+                          change({ time: event.currentTarget.value });
+                        }}
+                      />
+                    ),
+                  })}
                 </span>
                 {choosingZone ? (
                   <span
+                    ref={zoneField}
                     className="flex min-w-0"
                     onBlur={() => {
                       setChoosingZone(false);
                     }}
                   >
                     <ZoneSelect
-                      label="Time zone"
+                      label={t("schedules.zone")}
                       zone={zone}
                       disabled={false}
                       onChange={(next) => {
@@ -478,12 +497,10 @@ export function ScheduleForm({
                         setChoosingZone(true);
                       });
                       // One press goes straight to the zones.
-                      when.current
-                        ?.querySelector<HTMLElement>('[aria-label="Time zone"]')
-                        ?.click();
+                      zoneField.current?.querySelector("button")?.click();
                     }}
                   >
-                    {zonePlace(zone)} time
+                    {t("schedules.form.zone", { place: zonePlace(zone) })}
                   </Button>
                 )}
               </>
@@ -498,7 +515,7 @@ export function ScheduleForm({
               homeName(base, places)
             ) : chats.options.length > 1 ? (
               <SettingsSelect
-                aria-label="Chat"
+                aria-label={t("schedules.form.chat")}
                 value={chat}
                 options={chats.options}
                 onValueChange={(value) => {
@@ -508,21 +525,21 @@ export function ScheduleForm({
             ) : null}
           </RunsIn>
         )}
-        <Problem>{failure}</Problem>
+        <Problem>{failure === null ? null : t(failure)}</Problem>
         <div className="flex flex-wrap items-center justify-end gap-3">
           {online ? null : (
             <p role="status" className="text-sm text-muted-foreground">
-              {OFFLINE}
+              {t("schedules.offline")}
             </p>
           )}
           <Button type="submit" disabled={!online} aria-busy={busy}>
             {base === null
               ? busy
-                ? "Creating…"
-                : "Create schedule"
+                ? t("schedules.form.creating")
+                : t("schedules.form.create")
               : busy
-                ? "Saving…"
-                : "Save"}
+                ? t("schedules.form.saving")
+                : t("schedules.form.save")}
           </Button>
         </div>
       </form>

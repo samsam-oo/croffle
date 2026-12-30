@@ -1,11 +1,12 @@
 import { Plus, X } from "lucide-react";
 import { useRef, useState, type SubmitEvent } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import * as api from "./channels";
 import { Field } from "./McpServerForm";
 
-/** The words for one kind of ID on one platform. */
+/** The words for one kind of ID on one platform, in the app's language. */
 export interface IdText {
   readonly title: string;
   readonly one: string;
@@ -31,16 +32,18 @@ export function IdList({
   readonly text: IdText;
   readonly ids: readonly string[];
   readonly disabled?: boolean;
-  /** Why this list does not take an ID of the right kind, or null. */
-  readonly refuse?: (id: string) => string | null;
+  /**
+   * Why this list does not take an ID of the right kind, worded when it is
+   * shown, or null.
+   */
+  readonly refuse?: (id: string) => (() => string) | null;
   readonly onChange: (ids: readonly string[]) => void;
 }) {
   const field = useRef<HTMLInputElement>(null);
   const [typed, setTyped] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<(() => string) | null>(null);
 
-  const add = text.blocks === true ? "Block" : "Add";
-  const remove = text.blocks === true ? "Unblock" : "Remove";
+  const { one, blocks = false } = text;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -50,19 +53,26 @@ export function IdList({
       refuse === undefined
         ? null
         : (read.ids.map(refuse).find((why) => why !== null) ?? null);
-    let found: string | null = null;
-    if (read.bad !== null) {
-      found = `“${read.bad}” is not a ${api.PROVIDERS[provider]} ${text.one} ID.`;
+    let found: (() => string) | null = null;
+    const { bad } = read;
+    if (bad !== null) {
+      found = () =>
+        t("channels.ids.wrong", {
+          id: bad,
+          provider: api.providerName(provider),
+          one: idTexts(provider)[kind].one,
+        });
     } else if (refused !== null) {
       found = refused;
     } else if (read.ids.length === 0) {
-      found = `Paste a ${text.one} ID.`;
+      found = () =>
+        t("channels.ids.missing", { one: idTexts(provider)[kind].one });
     } else if (next.length === ids.length) {
-      found = "Already in the list.";
+      found = () => t("channels.ids.known");
     } else if (next.length > api.MAX_IDS) {
-      found = `Up to ${String(api.MAX_IDS)} entries.`;
+      found = () => t("channels.ids.full", { max: api.MAX_IDS });
     }
-    setProblem(found);
+    setProblem(() => found);
     field.current?.focus();
     if (found !== null) return;
     setTyped("");
@@ -80,7 +90,7 @@ export function IdList({
           <Field
             ref={field}
             label={text.title}
-            problem={problem}
+            problem={problem?.() ?? null}
             {...(ids.length === 0 && text.empty !== undefined
               ? { help: text.empty }
               : {})}
@@ -102,12 +112,16 @@ export function IdList({
           type="submit"
           variant="secondary"
           disabled={disabled || typed.trim() === ""}
-          aria-label={`${add} ${text.one}`}
+          aria-label={
+            blocks
+              ? t("channels.ids.blockOne", { one })
+              : t("channels.ids.addOne", { one })
+          }
           // Beside the field, under its label.
           className="mt-6"
         >
           <Plus aria-hidden="true" className="size-4" />
-          {add}
+          {blocks ? t("channels.ids.block") : t("channels.ids.add")}
         </Button>
       </form>
       {ids.length === 0 ? null : (
@@ -125,7 +139,11 @@ export function IdList({
                 variant="ghost"
                 size="icon"
                 disabled={disabled}
-                aria-label={`${remove} ${text.one} ${id}`}
+                aria-label={
+                  blocks
+                    ? t("channels.ids.unblockOne", { one, id })
+                    : t("channels.ids.removeOne", { one, id })
+                }
                 onClick={() => {
                   field.current?.focus();
                   onChange(ids.filter((other) => other !== id));
@@ -141,37 +159,34 @@ export function IdList({
   );
 }
 
-export const ID_TEXTS: Readonly<
-  Record<"discord" | "slack", Readonly<Record<api.IdKind, IdText>>>
-> = {
-  discord: {
+/** The words for the IDs of a platform, for the lists that let them in. */
+export function idTexts(
+  provider: "discord" | "slack",
+): Readonly<Record<api.IdKind, IdText>> {
+  const slack = provider === "slack";
+  return {
     rooms: {
-      title: "Channel IDs",
-      one: "channel",
-      placeholder: "Channel ID",
+      title: t("channels.ids.channel.title"),
+      one: t("channels.ids.channel"),
+      placeholder: slack ? "C0123456789" : t("channels.ids.channel.example"),
     },
-    users: {
-      title: "User IDs",
-      one: "user",
-      placeholder: "User ID",
-    },
-    roles: {
-      title: "Role IDs",
-      one: "role",
-      placeholder: "Role ID",
-    },
-  },
-  slack: {
-    rooms: {
-      title: "Channel IDs",
-      one: "channel",
-      placeholder: "C0123456789",
-    },
-    users: {
-      title: "Member IDs",
-      one: "member",
-      placeholder: "U0123456789",
-    },
-    roles: { title: "", one: "", placeholder: "" },
-  },
-};
+    users: slack
+      ? {
+          title: t("channels.ids.member.title"),
+          one: t("channels.ids.member"),
+          placeholder: "U0123456789",
+        }
+      : {
+          title: t("channels.ids.user.title"),
+          one: t("channels.ids.user"),
+          placeholder: t("channels.ids.user.example"),
+        },
+    roles: slack
+      ? { title: "", one: "", placeholder: "" }
+      : {
+          title: t("channels.ids.role.title"),
+          one: t("channels.ids.role"),
+          placeholder: t("channels.ids.role.example"),
+        },
+  };
+}

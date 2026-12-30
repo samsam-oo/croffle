@@ -1,18 +1,17 @@
 import { MessageCircle, MessageCirclePlus } from "lucide-react";
 import { useId, type ReactNode, type Ref } from "react";
 
+import { t } from "../../i18n";
 import { Badge, Button } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot, ChatRoom, ChatTree } from "../connection";
-import { botLabels, directLabel, labelText } from "../labels";
-import { PROVIDERS } from "../settings/channels";
+import { botLabels, directLabel, labelText, shownTitle } from "../labels";
+import { KINDS, providerName } from "../settings/channels";
 import type { Schedule } from "./api";
 import { briefTime, firstLine, ruleWords } from "./words";
 
 /** The page's ID in Settings and the DOM ID its search result jumps to. */
 export const SCHEDULES_ID = "schedules";
-
-export const OFFLINE = "Connect to the engine to change schedules.";
 
 /** The bots and chats that schedules name. */
 export interface Places {
@@ -31,7 +30,7 @@ export function placesOf(
 }
 
 export function botName({ names }: Places, id: number): string {
-  return names.get(id) ?? "Unknown bot";
+  return names.get(id) ?? t("schedules.bot.unknown");
 }
 
 export function chatOf(places: Places, id: number): ChatRoom | undefined {
@@ -42,26 +41,26 @@ export function chatOf(places: Places, id: number): ChatRoom | undefined {
 export function homeName(schedule: Schedule, places: Places): string {
   const { channel } = schedule;
   if (channel !== null) {
-    const known = Object.entries(PROVIDERS).find(
-      ([provider]) => provider === channel.provider,
-    );
+    const known = KINDS.find((kind) => kind === channel.provider);
     // Without its connection the engine no longer knows the platform.
-    return [known?.[1] ?? "Channel", channel.name]
-      .filter((part) => part !== "")
-      .join(" · ");
+    const platform =
+      known === undefined ? t("schedules.place.channel") : providerName(known);
+    return [platform, channel.name].filter((part) => part !== "").join(" · ");
   }
   const chat = chatOf(places, schedule.session_id);
   if (chat === undefined) {
-    return places.tree === undefined ? "Existing chat" : "Unknown chat";
+    return places.tree === undefined
+      ? t("schedules.place.existing")
+      : t("schedules.place.unknown");
   }
-  if (chat.members.length > 0) return chat.title;
+  if (chat.members.length > 0) return shownTitle(chat.title);
   return labelText(directLabel(botName(places, chat.botId), chat.title));
 }
 
 /** Its bot and where it runs, without naming the bot twice. */
 function whereText(schedule: Schedule, places: Places): string {
   const bot = botName(places, schedule.bot_id);
-  if (schedule.new_chat) return `${bot} · New chat each time`;
+  if (schedule.new_chat) return `${bot} · ${t("schedules.place.new")}`;
   const home = homeName(schedule, places);
   // Only its own direct chat already names it. A channel or a group may be
   // called like the bot.
@@ -96,7 +95,9 @@ export function ScheduleRow({
   // A chat's own list says where only if it is somewhere else.
   const where = grouped || new_chat ? whereText(schedule, places) : null;
   const Where = new_chat ? MessageCirclePlus : MessageCircle;
-  const time = paused ? "Paused" : briefTime(due_at_ms, now, !grouped);
+  const time = paused
+    ? t("schedules.paused")
+    : briefTime(due_at_ms, now, !grouped);
   return (
     <Button
       ref={ref}
@@ -137,11 +138,11 @@ export function ScheduleRow({
           )}
           {last_run?.outcome === "failed" ? (
             <Badge variant="destructive" dot className="sm:ml-auto">
-              Last run failed
+              {t("schedules.lastFailed")}
             </Badge>
           ) : last_run?.outcome === "waiting" ? (
             <Badge variant="warning" dot className="sm:ml-auto">
-              Waiting for approval
+              {t("schedules.outcome.waiting")}
             </Badge>
           ) : null}
         </span>
@@ -168,7 +169,7 @@ export function RunsIn({
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <span id={id} className="text-sm font-medium">
-        Runs in
+        {t("schedules.place")}
       </span>
       <div
         role="group"
@@ -194,7 +195,7 @@ export function RunsIn({
               aria-pressed:active:bg-surface-raised
             "
           >
-            {newChat ? "New chat each time" : "Existing chat"}
+            {newChat ? t("schedules.place.new") : t("schedules.place.existing")}
           </Button>
         ))}
       </div>

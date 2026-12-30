@@ -5,6 +5,7 @@
  * abandoned new account. The sign-in link and device code live only in the
  * current view and are dropped as soon as the sign-in stops waiting.
  */
+import type { PlainKey } from "../../i18n";
 import * as api from "./api";
 import { errorCode } from "./names";
 
@@ -29,47 +30,44 @@ export type Step =
   | "check"
   | "remove";
 
-const UNAVAILABLE: Readonly<Record<Step, string>> = {
-  create: "The engine is unavailable right now. Try again.",
-  rename: "The engine is unavailable right now. Try again.",
-  start: "The sign-in tool is not available on this engine right now.",
-  poll: "The engine is unavailable right now. Start the sign-in again.",
-  submit: "The engine is unavailable right now. Start the sign-in again.",
-  cancel: "The engine is unavailable right now.",
-  check: "Could not check the account right now. Try again.",
-  remove:
-    "Could not delete the sign-in files, so the account was kept. Try again.",
+const UNAVAILABLE: Readonly<Record<Step, PlainKey>> = {
+  create: "accounts.problem.engine.retry",
+  rename: "accounts.problem.engine.retry",
+  start: "accounts.problem.tool",
+  poll: "accounts.problem.engine.restart",
+  submit: "accounts.problem.engine.restart",
+  cancel: "accounts.problem.engine",
+  check: "accounts.problem.check",
+  remove: "accounts.problem.files",
 };
 
-/** A readable explanation of a failed request in `step`. */
-export function message(step: Step, error: unknown): string {
+/** The text that explains a failed request in `step`. */
+export function problemKey(step: Step, error: unknown): PlainKey {
   switch (errorCode(error)) {
     case "invalid":
       if (step === "create" || step === "rename") {
-        return "Use 1 to 48 letters, digits, spaces, dots, - and _.";
+        return "accounts.problem.name";
       }
       return step === "submit"
-        ? "The code was refused. Copy it again from the sign-in page."
-        : "The engine refused this. Reopen Settings and try again.";
+        ? "accounts.problem.code"
+        : "accounts.problem.refused";
     case "conflict":
       if (step === "remove") {
-        return "This account is in use. Try again later.";
+        return "accounts.problem.inUse";
       }
       return step === "start"
-        ? "This account is busy. Try again shortly."
-        : "This sign-in has ended. Start it again.";
+        ? "accounts.problem.busy"
+        : "accounts.problem.ended";
     case "not_found":
-      return "This account no longer exists.";
+      return "accounts.problem.gone";
     case "forbidden":
-      return "Only the device that started this sign-in can continue it.";
+      return "accounts.problem.device";
     case "limited":
-      return "Too many attempts. Wait a moment and try again.";
+      return "accounts.problem.limited";
     default:
       return UNAVAILABLE[step];
   }
 }
-
-export const FAILED = "Sign-in failed. Try again.";
 
 /** The stages of a sign-in, in order, as the dialog shows them. */
 export const STAGES = ["prepare", "sign-in", "verify", "done"] as const;
@@ -85,7 +83,7 @@ export type View =
       readonly url: string | null;
       /** Codex device code to enter on that page. */
       readonly code: string | null;
-      readonly problem: string | null;
+      readonly problem: PlainKey | null;
     }
   | {
       /**
@@ -99,7 +97,13 @@ export type View =
     }
   | { readonly step: "stopping"; readonly stage: Stage }
   | { readonly step: "cancelled"; readonly stage: Stage }
-  | { readonly step: "failed"; readonly problem: string; readonly stage: Stage }
+  | {
+      readonly step: "failed";
+      readonly problem: PlainKey;
+      /** The account created here stays, as its sign-in may have finished. */
+      readonly keptNew: boolean;
+      readonly stage: Stage;
+    }
   | { readonly step: "connected" };
 
 /** The stage `view` is in; one that stopped keeps the stage it reached. */
@@ -159,11 +163,7 @@ type Known = "none" | "maybe" | "out";
 type Stopped =
   | { readonly result: "ended" }
   | { readonly result: "connected" }
-  | { readonly result: "unknown"; readonly problem: string };
-
-/** Added when closing could not confirm that the sign-in ended. */
-const KEPT_NEW = "The new account was kept in Settings.";
-const NOT_REMOVED = "Could not delete the new account. Remove it in Settings.";
+  | { readonly result: "unknown"; readonly problem: PlainKey };
 
 /**
  * One sign-in. Requests that change the flow (create, start, submit,
@@ -260,7 +260,7 @@ export class LoginFlow {
     if (!PAGE_CODE.test(code)) {
       this.show({
         ...view,
-        problem: message("submit", new api.RequestError(400, "invalid")),
+        problem: problemKey("submit", new api.RequestError(400, "invalid")),
       });
       return;
     }
@@ -282,10 +282,10 @@ export class LoginFlow {
         }
         if (errorCode(error) === "invalid") {
           // Refused before it reached the CLI: the sign-in still waits.
-          this.show({ ...view, problem: message("submit", error) });
+          this.show({ ...view, problem: problemKey("submit", error) });
           this.schedule(generation);
         } else {
-          this.fail(message("submit", error));
+          this.fail(problemKey("submit", error));
         }
       }
     });
@@ -342,13 +342,11 @@ export class LoginFlow {
         return;
       }
       if (stopped.result === "unknown") {
-        this.unresolved(
-          this.created ? `${stopped.problem} ${KEPT_NEW}` : stopped.problem,
-        );
+        this.unresolved(stopped.problem, this.created);
         return;
       }
       if (!(await this.discard())) {
-        this.unresolved(NOT_REMOVED);
+        this.unresolved("accounts.problem.notRemoved");
         return;
       }
       this.close();
@@ -356,14 +354,14 @@ export class LoginFlow {
   }
 
   /** Shows `problem` once and stays open; the next dismissal closes. */
-  private unresolved(problem: string): void {
+  private unresolved(problem: PlainKey, keptNew = false): void {
     if (this.warned) {
       this.close();
       return;
     }
     this.warned = true;
     this.closing = false;
-    this.fail(problem);
+    this.fail(problem, keptNew);
   }
 
   private abandon(): void {
@@ -400,9 +398,9 @@ export class LoginFlow {
     }
   }
 
-  private fail(problem: string): void {
+  private fail(problem: PlainKey, keptNew = false): void {
     this.next();
-    this.show({ step: "failed", problem, stage: stageOf(this.view) });
+    this.show({ step: "failed", problem, keptNew, stage: stageOf(this.view) });
   }
 
   /** Shows the verify stage, which keeps its start once entered. */
@@ -450,7 +448,7 @@ export class LoginFlow {
         id = await api.createAccount(engineKey, provider, label);
       } catch (error) {
         if (generation === this.generation) {
-          this.fail(message("create", error));
+          this.fail(problemKey("create", error));
         }
         return;
       }
@@ -473,7 +471,7 @@ export class LoginFlow {
         this.known = before;
       }
       if (generation === this.generation) {
-        this.fail(message("start", error));
+        this.fail(problemKey("start", error));
       }
     }
   }
@@ -490,7 +488,7 @@ export class LoginFlow {
         this.connect();
         return;
       case "failed":
-        this.fail(FAILED);
+        this.fail("accounts.problem.failed");
         return;
       case "waiting": {
         if (this.view.step === "verifying") {
@@ -500,7 +498,7 @@ export class LoginFlow {
         }
         const { url, code } = login;
         if (url !== null && !api.official(this.target.provider, url)) {
-          this.fail(message("start", new api.RequestError(0, "invalid")));
+          this.fail(problemKey("start", new api.RequestError(0, "invalid")));
           return;
         }
         const problem = this.view.step === "waiting" ? this.view.problem : null;
@@ -523,7 +521,7 @@ export class LoginFlow {
         },
         (error: unknown) => {
           if (generation === this.generation) {
-            this.fail(message("poll", error));
+            this.fail(problemKey("poll", error));
           }
         },
       );
@@ -550,12 +548,12 @@ export class LoginFlow {
       login = await api.signIn(engineKey, id, "cancel");
     } catch (error) {
       if (errorCode(error) !== "conflict") {
-        return { result: "unknown", problem: message("cancel", error) };
+        return { result: "unknown", problem: problemKey("cancel", error) };
       }
       try {
         login = await api.signIn(engineKey, id, "check");
       } catch (checkError) {
-        return { result: "unknown", problem: message("check", checkError) };
+        return { result: "unknown", problem: problemKey("check", checkError) };
       }
     }
     switch (login.phase) {
@@ -568,7 +566,7 @@ export class LoginFlow {
       case "waiting":
         return {
           result: "unknown",
-          problem: message("cancel", new api.RequestError(0, "unavailable")),
+          problem: problemKey("cancel", new api.RequestError(0, "unavailable")),
         };
     }
   }

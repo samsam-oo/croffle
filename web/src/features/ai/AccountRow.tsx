@@ -15,11 +15,12 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { haptic } from "../../ios";
 import { Button, Input, cn } from "../../ui";
 import type * as api from "./api";
 import type { Step } from "./login";
-import { STATUS_NAMES } from "./names";
+import { statusName } from "./names";
 
 /** What a row shows besides itself: its actions, the rename, the removal. */
 export type RowView = "actions" | "rename" | "confirm" | null;
@@ -31,14 +32,14 @@ interface Failure {
   retry: (() => void) | null;
 }
 
-const PENDING: Partial<Readonly<Record<Step, string>>> = {
-  check: "Checking…",
-  rename: "Renaming…",
-  remove: "Removing…",
+const PENDING: Partial<Readonly<Record<Step, PlainKey>>> = {
+  check: "accounts.checking",
+  rename: "accounts.renaming",
+  remove: "accounts.removing",
 };
 
 function statusLine(account: api.Account): string {
-  const status = STATUS_NAMES[account.status];
+  const status = statusName(account.status);
   return account.accountLabel === null
     ? status
     : `${status} · ${account.accountLabel}`;
@@ -77,7 +78,7 @@ function RenameField({
   return (
     <Input
       ref={field}
-      aria-label="New name"
+      aria-label={t("accounts.rename.field")}
       className="max-lg:text-lg"
       aria-invalid={problemId !== undefined}
       aria-describedby={problemId}
@@ -145,7 +146,7 @@ function Confirm({
           max-lg:text-base
         "
       >
-        Remove {account.label}?
+        {t("accounts.remove.question", { name: account.label })}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -157,7 +158,7 @@ function Confirm({
           disabled={busy}
           onClick={onRemove}
         >
-          Remove account
+          {t("accounts.remove.confirm")}
         </Button>
         <Button
           ref={keep}
@@ -166,7 +167,7 @@ function Confirm({
           className="max-lg:text-base"
           onClick={onKeep}
         >
-          Keep
+          {t("accounts.remove.keep")}
         </Button>
       </div>
     </div>
@@ -243,7 +244,7 @@ export function AccountRow({
     }
   };
 
-  const pendingText = pending === null ? undefined : PENDING[pending];
+  const pendingKey = pending === null ? undefined : PENDING[pending];
   let dot = "bg-muted-foreground";
   if (account.status === "signed_in") dot = "bg-success";
   else if (signedOut) dot = "bg-warning";
@@ -252,7 +253,7 @@ export function AccountRow({
     <div
       ref={row}
       role="group"
-      aria-label={`Account ${label}`}
+      aria-label={t("accounts.named", { name: label })}
       aria-busy={pending !== null}
       data-settings-escape={view === null ? undefined : ""}
       onKeyDown={escape}
@@ -322,7 +323,7 @@ export function AccountRow({
                 lg:truncate
               "
             >
-              {pendingText ?? statusLine(account)}
+              {pendingKey === undefined ? statusLine(account) : t(pendingKey)}
             </span>
           </span>
         </div>
@@ -332,7 +333,7 @@ export function AccountRow({
               variant="secondary"
               size="sm"
               className="max-lg:text-base"
-              aria-label={`Sign in ${label}`}
+              aria-label={t("accounts.signIn.label", { name: label })}
               disabled={locked}
               onClick={onSignIn}
             >
@@ -343,14 +344,14 @@ export function AccountRow({
                   max-sm:hidden
                 "
               />
-              Sign in
+              {t("accounts.signIn")}
             </Button>
           ) : null}
           <Button
             ref={trigger}
             variant="ghost"
             size="icon"
-            aria-label={`Actions for ${label}`}
+            aria-label={t("accounts.actions", { name: label })}
             aria-expanded={view === "actions"}
             aria-controls={view === "actions" ? panelId : undefined}
             onClick={() => {
@@ -372,7 +373,7 @@ export function AccountRow({
             variant="outline"
             size="sm"
             className="max-lg:text-base"
-            aria-label={`Check ${label}`}
+            aria-label={t("accounts.check.label", { name: label })}
             disabled={locked}
             onClick={() => {
               close();
@@ -380,14 +381,14 @@ export function AccountRow({
             }}
           >
             <RefreshCw aria-hidden="true" className="size-4" />
-            Check status
+            {t("accounts.check")}
           </Button>
           {signedOut ? null : (
             <Button
               variant="outline"
               size="sm"
               className="max-lg:text-base"
-              aria-label={`Sign in ${label}`}
+              aria-label={t("accounts.signIn.label", { name: label })}
               disabled={locked}
               onClick={() => {
                 close();
@@ -395,34 +396,34 @@ export function AccountRow({
               }}
             >
               <LogIn aria-hidden="true" className="size-4" />
-              Sign in again
+              {t("accounts.signIn.again")}
             </Button>
           )}
           <Button
             variant="outline"
             size="sm"
             className="max-lg:text-base"
-            aria-label={`Rename ${label}`}
+            aria-label={t("accounts.rename.label", { name: label })}
             disabled={locked}
             onClick={() => {
               onView("rename");
             }}
           >
             <Pencil aria-hidden="true" className="size-4" />
-            Rename
+            {t("accounts.rename")}
           </Button>
           <Button
             variant="outline"
             size="sm"
             className="max-lg:text-base"
-            aria-label={`Remove ${label}`}
+            aria-label={t("accounts.remove.label", { name: label })}
             disabled={locked}
             onClick={() => {
               onView("confirm");
             }}
           >
             <Trash2 aria-hidden="true" className="size-4" />
-            Remove
+            {t("accounts.remove")}
           </Button>
         </div>
       ) : null}
@@ -454,7 +455,7 @@ export function AccountRow({
               className="max-lg:text-base"
               onClick={failure.retry}
             >
-              Try again
+              {t("common.tryAgain")}
             </Button>
           )}
         </div>

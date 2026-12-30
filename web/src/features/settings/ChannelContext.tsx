@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { duration } from "./channelPresets";
 import { ChoiceRow, numberChoices, SwitchRow } from "./ChannelRows";
 import { MAX_CONTEXT, OPEN_ANSWER_DEFAULTS, type Rules } from "./channels";
@@ -14,11 +15,17 @@ const CONTEXT_COUNTS = [0, 5, 10, 20, 30, MAX_CONTEXT];
 /** What the closed details say. */
 export function contextSummary(rules: Rules): string {
   if (!rules.receive_only) {
-    return rules.context === 0
-      ? "None"
-      : `Up to ${String(rules.context)} messages${rules.platform_history ? ", older on request" : ""}`;
+    if (rules.context === 0) return t("channelRules.none");
+    return t(
+      rules.platform_history
+        ? "channelRules.context.summaryOlder"
+        : "channelRules.context.summary",
+      { count: rules.context },
+    );
   }
-  return rules.retention === 0 ? "Others not kept" : duration(rules.retention);
+  return rules.retention === 0
+    ? t("channelRules.context.notKept")
+    : duration(rules.retention);
 }
 
 /**
@@ -39,10 +46,12 @@ export function ContextRows({
     <>
       {answers ? (
         <ChoiceRow
-          label="Messages the bot reads first"
+          label={t("channelRules.context.first")}
           value={rules.context}
           choices={numberChoices(CONTEXT_COUNTS, rules.context, (value) =>
-            value === 0 ? "None" : `Up to ${String(value)}`,
+            value === 0
+              ? t("channelRules.none")
+              : t("channelRules.context.upTo", { count: value }),
           )}
           disabled={disabled}
           onChange={(context) => {
@@ -52,10 +61,10 @@ export function ContextRows({
       ) : null}
       {answers ? (
         <SwitchRow
-          label="Read platform history"
+          label={t("channelRules.context.history")}
           description={
             rules.context === 0
-              ? "No effect while the bot reads no messages first."
+              ? t("channelRules.context.history.noEffect")
               : undefined
           }
           checked={rules.platform_history}
@@ -66,17 +75,17 @@ export function ContextRows({
         />
       ) : null}
       <ChoiceRow
-        label="Keep other messages for"
+        label={t("channelRules.context.keep")}
         description={
           rules.retention === 0 && (rules.read_bots || rules.read_webhooks) ? (
             <span className="text-warning">
-              Nothing from bots and webhooks is kept, either. Choose a time.
+              {t("channelRules.context.keep.nothing")}
             </span>
           ) : undefined
         }
         value={rules.retention}
         choices={numberChoices(RETENTION_SECONDS, rules.retention, (value) =>
-          value === 0 ? "Don’t keep" : duration(value),
+          value === 0 ? t("channelRules.context.keep.never") : duration(value),
         )}
         disabled={disabled}
         onChange={(retention) => {
@@ -84,7 +93,7 @@ export function ContextRows({
         }}
       />
       <SwitchRow
-        label="Read other bots"
+        label={t("channelRules.context.bots")}
         checked={rules.read_bots}
         disabled={disabled}
         onChange={(checked) => {
@@ -92,7 +101,7 @@ export function ContextRows({
         }}
       />
       <SwitchRow
-        label="Read webhooks and alerts"
+        label={t("channelRules.context.webhooks")}
         checked={rules.read_webhooks}
         disabled={disabled}
         onChange={(checked) => {
@@ -100,7 +109,7 @@ export function ContextRows({
         }}
       />
       <SwitchRow
-        label="Follow edits"
+        label={t("channelRules.context.edits")}
         checked={rules.read_edits}
         disabled={disabled}
         onChange={(checked) => {
@@ -109,7 +118,7 @@ export function ContextRows({
       />
       {answers ? (
         <SwitchRow
-          label="Keep up while answering"
+          label={t("channelRules.context.live")}
           checked={rules.live_updates}
           disabled={disabled}
           onChange={(checked) => {

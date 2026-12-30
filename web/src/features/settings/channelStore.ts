@@ -8,6 +8,7 @@
  * with its problem, until it is corrected, sent again, or undone. A change
  * made on another device wins over one that did not reach the engine.
  */
+import type { PlainKey } from "../../i18n";
 import * as api from "./channels";
 
 /** A config changed here that the engine has not confirmed. */
@@ -16,7 +17,7 @@ export interface Draft {
   /** The stored revision the change was made on. */
   readonly revision: number;
   /** Why it was not saved; null while it is on its way. */
-  readonly failure: string | null;
+  readonly failure: PlainKey | null;
 }
 
 export interface Snapshot {
@@ -33,22 +34,22 @@ export function errorCode(error: unknown): string {
   return error instanceof api.RequestError ? error.code : "";
 }
 
-function failureText(error: unknown): string {
+function failureOf(error: unknown): PlainKey {
   switch (errorCode(error)) {
     case "invalid":
-      return "Not saved: the engine refused this change. Correct it or undo it.";
+      return "channels.unsaved.refused";
     case "limited":
-      return "Not saved: too many changes. Try again in a moment.";
+      return "channels.unsaved.limited";
     case "unauthorized":
     case "forbidden":
-      return "Not saved: this device can no longer change channels.";
+      return "channels.unsaved.access";
     default:
-      return "Not saved: the engine is unreachable.";
+      return "channels.unsaved.unreachable";
   }
 }
 
 /** Shown when a conflict was found but not what the engine now holds. */
-const OUTDATED = "Not saved: the channels changed on another device.";
+const OUTDATED: PlainKey = "channels.unsaved.outdated";
 
 /**
  * The channel connections of one engine, as an external store for
@@ -203,7 +204,7 @@ export class ChannelStore {
         this.#outdated.add(connectionId);
         await this.#resolve(connectionId);
       } else if (this.#snapshot.drafts.get(connectionId) === draft) {
-        this.#draft(connectionId, { ...draft, failure: failureText(error) });
+        this.#draft(connectionId, { ...draft, failure: failureOf(error) });
       }
     }
   }

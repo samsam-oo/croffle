@@ -20,6 +20,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t, tx } from "../../i18n";
 import {
   Button,
   cn,
@@ -37,7 +38,7 @@ import type {
   VaultOverview,
 } from "./api";
 import { ProviderItemEditor } from "./ProviderItemEditor";
-import { kinds, providerName } from "./schema";
+import { kindTexts, providerName } from "./schema";
 
 type ReaderState = VaultOverview["provider_states"][string] | undefined;
 
@@ -69,7 +70,7 @@ export function VaultSearch({
           focus-visible:relative
         "
         aria-label={label}
-        placeholder="Search"
+        placeholder={t("vault.search")}
         value={value}
         onChange={(event) => {
           onChange(event.target.value);
@@ -112,7 +113,7 @@ export function VaultRefresh({
           sm:hidden
         "
       />
-      <span className="max-sm:hidden">Refresh</span>
+      <span className="max-sm:hidden">{t("vault.refresh")}</span>
     </Button>
   );
 }
@@ -171,17 +172,19 @@ export function ProviderRow({
         <>
           <p className="wrap-anywhere">{details}</p>
           {testing ? (
-            <p role="status">Testing…</p>
+            <p role="status">{t("vault.providers.testing")}</p>
           ) : outcome === "failed" && state === outcome ? (
             <Problem>
-              {provider.kind === "dcli"
-                ? "Connection failed. Check the service device keys and reader."
-                : "Connection failed. Check the service account and reader."}
+              {t(
+                provider.kind === "dcli"
+                  ? "vault.providers.test.failedKeys"
+                  : "vault.providers.test.failed",
+              )}
             </Problem>
           ) : (
             <p role="status">
               {outcome === "ready" && state === outcome
-                ? "Connection successful"
+                ? t("vault.providers.test.ok")
                 : status}
             </p>
           )}
@@ -195,11 +198,13 @@ export function ProviderRow({
               size="sm"
               variant="outline"
               className="max-sm:px-2"
-              aria-label={`View items for ${provider.name}`}
+              aria-label={t("vault.providers.view.named", {
+                name: provider.name,
+              })}
               disabled={disabled || testing || offline(state)}
               onClick={onView}
             >
-              View items
+              {t("vault.providers.view")}
             </Button>
           )}
           {onView &&
@@ -213,7 +218,7 @@ export function ProviderRow({
                   setTesting(false);
                 }}
               >
-                Cancel test
+                {t("vault.providers.test.cancel")}
               </Button>
             ) : (
               <Button
@@ -225,7 +230,7 @@ export function ProviderRow({
                   void test();
                 }}
               >
-                Test connection
+                {t("vault.providers.test")}
               </Button>
             ))}
           {edit}
@@ -358,11 +363,12 @@ function Fields({
       controller.abort();
     };
   }, [provider, vault, item]);
-  if (fields === "failed") return <Problem>Could not load fields.</Problem>;
+  if (fields === "failed")
+    return <Problem>{t("vault.live.fields.failed")}</Problem>;
   if (!fields)
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        Loading fields…
+        {t("vault.live.fields.loading")}
       </p>
     );
   return (
@@ -375,8 +381,9 @@ function Fields({
               (id === "username" || /^username$/i.test(label))
                 ? UserRound
                 : fieldIcons[kind];
+            const type = t(kindTexts[kind]);
             return (
-              <div key={id} title={kinds[kind]}>
+              <div key={id} title={type}>
                 <dt className="flex items-start gap-2">
                   <Icon
                     aria-hidden="true"
@@ -384,13 +391,17 @@ function Fields({
                   />
                   <bdi className="wrap-anywhere">{label}</bdi>
                 </dt>
-                <dd className="sr-only">Type: {kinds[kind]}</dd>
+                <dd className="sr-only">
+                  {t("vault.live.fields.type", { type })}
+                </dd>
               </div>
             );
           })}
         </dl>
       ) : (
-        <p className="text-sm text-muted-foreground">No fields</p>
+        <p className="text-sm text-muted-foreground">
+          {t("vault.live.fields.none")}
+        </p>
       )}
       {provider.kind === "op" && item.version !== undefined && (
         <ProviderItemEditor
@@ -442,7 +453,7 @@ export function LiveProviderItems({
   const loading = !inventory || inventory.loading;
   const brand = providerName(provider.kind);
   const failed = inventory?.failed
-    ? `Could not load all ${brand} items.`
+    ? t("vault.live.failed", { provider: brand })
     : null;
   const partial = !loading && !failed && inventory.partial;
   const term = query.trim().toLocaleLowerCase();
@@ -469,11 +480,12 @@ export function LiveProviderItems({
             variant="ghost"
             aria-expanded={open}
             aria-label={item.label}
-            aria-description={
-              item.username
-                ? `Username: ${item.username} · Vault: ${vault.label}`
-                : `Vault: ${vault.label}`
-            }
+            aria-description={[
+              ...(item.username
+                ? [t("vault.username", { username: item.username })]
+                : []),
+              t("vault.live.vault", { vault: vault.label }),
+            ].join(" · ")}
             className="
               min-w-0 justify-between px-2 py-1 text-left whitespace-normal
               text-foreground
@@ -488,11 +500,13 @@ export function LiveProviderItems({
               <span className="flex flex-wrap gap-x-4 text-sm font-normal">
                 {item.username && (
                   <span>
-                    Username: <bdi>{item.username}</bdi>
+                    {tx("vault.username", {
+                      username: <bdi>{item.username}</bdi>,
+                    })}
                   </span>
                 )}
                 <span className="text-muted-foreground">
-                  Vault: <bdi>{vault.label}</bdi>
+                  {tx("vault.live.vault", { vault: <bdi>{vault.label}</bdi> })}
                 </span>
               </span>
             </span>
@@ -527,17 +541,17 @@ export function LiveProviderItems({
   }
   return (
     <SettingsSection
-      title={`${brand} items`}
+      title={t("vault.live.items", { provider: brand })}
       action={
         <VaultRefresh
-          label={`Refresh ${brand}`}
+          label={t("vault.live.refresh", { provider: brand })}
           disabled={false}
           onRefresh={onRefresh}
         />
       }
     >
       <VaultSearch
-        label={`Search ${brand} items`}
+        label={t("vault.live.search", { provider: brand })}
         value={query}
         onChange={(value) => {
           setShowSaved(false);
@@ -550,23 +564,23 @@ export function LiveProviderItems({
         <SettingsGroup layout="list">
           {showSaved && (
             <p role="status" className="text-sm text-muted-foreground">
-              Changes saved to 1Password.
+              {t("vault.live.saved")}
             </p>
           )}
           <Problem>{failed}</Problem>
           {loading && (
             <p role="status" className="text-sm text-muted-foreground">
-              Loading…
+              {t("common.loading")}
             </p>
           )}
           {partial && (
             <p role="status" className="text-sm text-muted-foreground">
-              Some {brand} items can&apos;t be shown.
+              {t("vault.live.partial", { provider: brand })}
             </p>
           )}
           {!loading && !failed && !rows.length && (term || !partial) && (
             <p role="status" className="text-sm text-muted-foreground">
-              {term ? "No matching items" : "No items"}
+              {t(term ? "vault.item.noMatch" : "vault.item.none")}
             </p>
           )}
         </SettingsGroup>
@@ -580,7 +594,7 @@ export function LiveProviderItems({
             setLimit(limit + 40);
           }}
         >
-          Show more
+          {t("vault.showMore")}
         </Button>
       )}
     </SettingsSection>

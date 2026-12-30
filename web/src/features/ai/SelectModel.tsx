@@ -1,6 +1,7 @@
 import { ChevronDownIcon, LoaderCircle } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Choice,
@@ -19,7 +20,7 @@ import * as api from "./api";
 import type { AiView } from "./ChatAi";
 import { chatBase } from "./ChatAiModel";
 import { explicit } from "./connect";
-import { AUTO_LABEL, useModels, type ModelOption } from "./models";
+import { autoLabel, useModels, type ModelOption } from "./models";
 
 /** The chosen account and model, with their names in case they go away. */
 interface Picked {
@@ -27,24 +28,28 @@ interface Picked {
   readonly accountName: string;
   /** Empty for Auto. */
   readonly model: string;
+  /** The CLI's name for `model`; empty for Auto. */
   readonly modelName: string;
 }
 
+/** Why the choice was not saved: a text, or the bot has too many models. */
+type Failure = PlainKey | "full";
+
 /** Why a save failed. Without a refusal, the engine may still have saved. */
-function message(error: unknown): string {
+function message(error: unknown): PlainKey {
   if (error instanceof api.RequestError) {
     if (error.code === "conflict") {
-      return "Not saved: this bot's models were changed meanwhile. Try again.";
+      return "ai.select.conflict";
     }
     if (error.code === "limited") {
-      return "Not saved: too many changes. Try again in a moment.";
+      return "ai.select.limited";
     }
     // An unreadable reply is `invalid` too, but no refusal.
     if (error.code === "invalid" && error.status === 400) {
-      return "Not saved: the engine refused this choice.";
+      return "ai.policy.refused";
     }
   }
-  return "The engine did not confirm this. Try again.";
+  return "ai.select.unconfirmed";
 }
 
 /** In the model picker's place, as tall, while no account answers the bot. */
@@ -92,7 +97,7 @@ export function SelectModelButton({
             lg:truncate
           "
         >
-          Select model
+          {t("ai.select.title")}
         </span>
         <ChevronDownIcon aria-hidden="true" className="size-4 shrink-0" />
       </Button>
@@ -130,13 +135,16 @@ function AccountModels({
   const models = useModels(engineKey, accounts, null, accountId);
   const signedIn = accounts.some((account) => account.id === accountId);
   const options: Pick<ModelOption, "id" | "label">[] = signedIn
-    ? [{ id: "", label: AUTO_LABEL }, ...(models ?? [])]
+    ? [{ id: "", label: autoLabel() }, ...(models ?? [])]
     : [];
   if (
     picked !== null &&
     !options.some((option) => option.id === picked.model)
   ) {
-    options.push({ id: picked.model, label: picked.modelName });
+    options.push({
+      id: picked.model,
+      label: picked.model === "" ? autoLabel() : picked.modelName,
+    });
   }
   return (
     <div
@@ -170,7 +178,7 @@ function AccountModels({
               accountId,
               accountName: name,
               model: id,
-              modelName: label,
+              modelName: id === "" ? "" : label,
             });
           }}
         />
@@ -182,7 +190,7 @@ function AccountModels({
             lg:text-xs
           "
         >
-          {models === null ? "Loading models…" : "Models unavailable."}
+          {t(models === null ? "ai.models.loading" : "ai.models.unavailable")}
         </p>
       ) : null}
     </div>
@@ -214,7 +222,7 @@ export function SelectModelDialog({
   const [picked, setPicked] = useState<Picked | null>(null);
   const [saving, setSaving] = useState(false);
   /** Why the choice was not saved; another choice starts over. */
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   /**
    * The order to save on top of: the one the dialog opened with, so that the
    * engine refuses once another device changed it. The user is told so, and
@@ -255,13 +263,17 @@ export function SelectModelDialog({
     working.step.model === picked.model;
   const blocked = !done && (working !== null || !signedIn || !listed);
 
-  let problem = failure;
+  let problem: string | null = null;
   if (!done && working !== null) {
-    problem = `${bot.name} already has a working model. Close this dialog to see it.`;
+    problem = t("ai.select.working", { bot: bot.name });
   } else if (!done && picked !== null && !signedIn) {
-    problem = `${picked.accountName} is no longer signed in. Choose another account.`;
+    problem = t("ai.select.signedOut", { account: picked.accountName });
   } else if (!done && picked !== null && !listed && models !== null) {
-    problem = `${picked.modelName} is not available from this account. Choose another model or ${AUTO_LABEL}.`;
+    problem = t("ai.select.unlisted", { model: picked.modelName });
+  } else if (failure === "full") {
+    problem = t("ai.select.full", { bot: bot.name, max: api.MAX_STEPS });
+  } else if (failure !== null) {
+    problem = t(failure);
   }
 
   // The save that seemed to fail did reach the engine.
@@ -286,9 +298,7 @@ export function SelectModelDialog({
     }
     const order = opened ?? saved;
     if (explicit(state, order).length >= api.MAX_STEPS) {
-      setFailure(
-        `Not saved: ${bot.name} can have up to ${String(api.MAX_STEPS)} models. Remove one in Settings.`,
-      );
+      setFailure("full");
       return;
     }
     setSaving(true);
@@ -339,7 +349,7 @@ export function SelectModelDialog({
             sm:max-lg:pointer-coarse:landscape:justify-center
           "
         >
-          <DialogTitle>Select model</DialogTitle>
+          <DialogTitle>{t("ai.select.title")}</DialogTitle>
         </DialogHeader>
         <div
           className="
@@ -356,12 +366,12 @@ export function SelectModelDialog({
                 lg:text-xs
               "
             >
-              No AI account is signed in. Sign in under Settings → AI Accounts.
+              {t("ai.select.noAccounts")}
             </p>
           ) : (
             <div
               role="radiogroup"
-              aria-label="Account and model"
+              aria-label={t("ai.select.choices")}
               className="flex min-w-0 flex-col gap-4"
             >
               {groups.map(({ id, name }) => (
@@ -384,7 +394,7 @@ export function SelectModelDialog({
           )}
         </div>
         <span role="status" className="sr-only">
-          {saving ? "Saving…" : ""}
+          {saving ? t("ai.policy.saving") : ""}
         </span>
         <div
           className="
@@ -415,7 +425,7 @@ export function SelectModelDialog({
           >
             <DialogClose asChild>
               <Button variant="secondary" disabled={saving}>
-                Cancel
+                {t("ai.cancel")}
               </Button>
             </DialogClose>
             <Button
@@ -438,7 +448,7 @@ export function SelectModelDialog({
                   className="size-4 sign-in-spinner"
                 />
               ) : null}
-              Set default
+              {t("ai.select.save")}
             </Button>
           </DialogFooter>
         </div>

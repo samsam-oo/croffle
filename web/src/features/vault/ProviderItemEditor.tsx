@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import { Button, Checkbox } from "../../ui";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { HttpNote } from "../settings/HttpNote";
@@ -12,6 +13,7 @@ import {
   vaultOverview,
   type CatalogEntry,
   type CatalogField,
+  type Field,
   type Provider,
   type VaultOverview,
 } from "./api";
@@ -47,39 +49,47 @@ function validate(
   title: string,
   website: string,
   values: Record<string, string>,
-) {
-  if (title && !validTitle(title))
-    return "Use a nonblank title up to 512 bytes without control characters.";
-  if (website && !validWebsite(website))
-    return "Use an HTTPS website up to 2 KB without credentials, a query or a fragment.";
+): PlainKey | null {
+  if (title && !validTitle(title)) return "vault.live.edit.badTitle";
+  if (website && !validWebsite(website)) return "vault.live.edit.badWebsite";
   if (Object.hasOwn(values, "username") && !validUsername(values["username"]))
-    return "Use a nonblank username up to 512 bytes, not a URL or token.";
+    return "vault.live.edit.badUsername";
   const replacements = Object.values(values);
   if (
     replacements.length > 16 ||
     (replacements.length > 0 && new Blob(replacements).size > 64 * 1024)
   )
-    return "Replace up to 16 fields at a time, up to 64 KB total.";
+    return "vault.live.edit.tooMuch";
   return null;
 }
 
 function replacementRows(fields: CatalogField[]) {
-  const editable = fields.filter(
-    (field) => field.editable === true && editableKinds.includes(field.kind),
+  return rowsFor(
+    fields.filter(
+      (field) => field.editable === true && editableKinds.includes(field.kind),
+    ),
   );
+}
+
+function replacementLabels(fields: Field[]) {
   // A label can recur across sections. Identify the exact replacement target.
   const labels = new Set<string>();
-  const duplicates = new Set(["title", "primary website"]);
-  for (const { label } of editable) {
+  const duplicates = new Set([
+    t("vault.live.edit.title"),
+    t("vault.live.edit.website"),
+  ]);
+  const shown = fields.map(({ label }) =>
+    t("vault.live.edit.field", { label }),
+  );
+  for (const label of shown) {
     if (labels.has(label)) duplicates.add(label);
     labels.add(label);
   }
-  return rowsFor(
-    editable.map(({ id, kind, label }) => ({
-      id,
-      kind,
-      label: duplicates.has(label) ? `New ${label} (${id})` : `New ${label}`,
-    })),
+  return new Map(
+    fields.map(({ id }, index) => {
+      const label = shown[index] ?? "";
+      return [id, duplicates.has(label) ? `${label} (${id})` : label];
+    }),
   );
 }
 
@@ -104,7 +114,7 @@ export function ProviderItemEditor(props: Props) {
           setOpen(true);
         }}
       >
-        Edit item
+        {t("vault.live.edit")}
       </Button>
       {open && (
         <EditDialog
@@ -142,7 +152,7 @@ function EditDialog({
   const [website, setWebsite] = useState("");
   const [rows, setRows] = useState(() => replacementRows(fields));
   const [confirmed, setConfirmed] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const active = useRef<AbortController | null>(null);
@@ -197,8 +207,8 @@ function EditDialog({
       setFailed(true);
       setProblem(
         error instanceof VaultError && [400, 413, 415].includes(error.status)
-          ? "Edit rejected. Close this editor and refresh before making changes."
-          : "Save not confirmed. Check the item in 1Password.",
+          ? "vault.live.edit.rejected"
+          : "vault.live.edit.unconfirmed",
       );
       return;
     }
@@ -207,14 +217,15 @@ function EditDialog({
       onSaved(next);
     }
   };
+  const labels = replacementLabels(rows.map(({ field }) => field));
   return (
     <ConnectionDialog
       instant
-      title="Edit item"
-      description="Changes apply to the original item in 1Password."
+      title={t("vault.live.edit")}
+      description={t("vault.live.edit.hint")}
       action={
         <Button size="sm" variant="ghost" onClick={onLock}>
-          Lock now
+          {t("vault.lockNow")}
         </Button>
       }
       returnFocus={returnFocus}
@@ -227,7 +238,7 @@ function EditDialog({
         </p>
         {item.username && (
           <p>
-            Username: <bdi>{item.username}</bdi>
+            {tx("vault.username", { username: <bdi>{item.username}</bdi> })}
           </p>
         )}
       </div>
@@ -238,14 +249,22 @@ function EditDialog({
         className="flex min-w-0 flex-col gap-3 vault-fields"
       >
         <SecretValueInput
-          field={{ id: "title", kind: "text", label: "New title" }}
+          field={{
+            id: "title",
+            kind: "text",
+            label: t("vault.live.edit.title"),
+          }}
           value={title}
           onChange={setTitle}
           maxLength={512}
         />
         {item.website_editable && (
           <SecretValueInput
-            field={{ id: "website", kind: "url", label: "New primary website" }}
+            field={{
+              id: "website",
+              kind: "url",
+              label: t("vault.live.edit.website"),
+            }}
             value={website}
             onChange={setWebsite}
             placeholder="https://example.com"
@@ -254,13 +273,13 @@ function EditDialog({
         )}
         {website && (
           <p role="status" className="text-sm text-warning">
-            Bots with access may sign in there without asking.
+            {t("vault.live.edit.websiteWarning")}
           </p>
         )}
         {rows.map(({ field, value, key }) => (
           <SecretValueInput
             key={key}
-            field={field}
+            field={{ ...field, label: labels.get(field.id) ?? field.label }}
             requested={field.id !== "username" && field.kind !== "password"}
             maxLength={64 * 1024}
             value={value}
@@ -274,21 +293,21 @@ function EditDialog({
           />
         ))}
         <Checkbox
-          label="I verified this item has no passkey"
+          label={t("vault.live.edit.noPasskey")}
           checked={confirmed}
           disabled={disabled}
           onCheckedChange={setConfirmed}
         />
       </fieldset>
-      <Problem>{problem}</Problem>
+      <Problem>{problem && t(problem)}</Problem>
       {busy && (
         <p role="status" className="text-sm text-muted-foreground">
-          Saving…
+          {t("vault.saving")}
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={onClose}>
-          Cancel
+          {t("vault.cancel")}
         </Button>
         <Button
           size="sm"
@@ -297,7 +316,7 @@ function EditDialog({
             void save();
           }}
         >
-          Save to 1Password
+          {t("vault.live.edit.save")}
         </Button>
       </div>
     </ConnectionDialog>

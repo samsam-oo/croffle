@@ -9,6 +9,7 @@
  * next reply for direct web access under `computer`.
  * Loaded and saved by policyAutosave.ts.
  */
+import { t, type PlainKey } from "../../i18n";
 import { invalid, record, type Json } from "../connection/http";
 import type { PolicyRoute } from "./policyAutosave";
 
@@ -30,19 +31,23 @@ export const APPROVAL_KINDS = [
 
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
-/** What the app calls each kind. */
-export const APPROVAL_LABELS: Readonly<Record<ApprovalKind, string>> = {
-  commands: "Commands and files",
-  mcp: "MCP tools",
-  mcp_setup: "MCP setup",
-  computer: "Computer use",
-  channels: "Channel messages",
-  soul: "SOUL changes",
-  skills: "Skills",
-  schedules: "Schedules",
-  bots: "Bot handoffs",
-  manage: "Croffle settings",
+const LABELS: Readonly<Record<ApprovalKind, PlainKey>> = {
+  commands: "policies.approvals.commands",
+  mcp: "policies.approvals.mcp",
+  mcp_setup: "policies.approvals.mcpSetup",
+  computer: "policies.approvals.computer",
+  channels: "policies.approvals.channels",
+  soul: "policies.approvals.soul",
+  skills: "policies.approvals.skills",
+  schedules: "policies.approvals.schedules",
+  bots: "policies.approvals.bots",
+  manage: "policies.approvals.manage",
 };
+
+/** What the app calls `kind`: the name itself for one it does not know. */
+export function approvalLabel(kind: string): string {
+  return Object.hasOwn(LABELS, kind) ? t(LABELS[kind as ApprovalKind]) : kind;
+}
 
 /** Every kind's mode; the engine requires all of them in every write. */
 export type ApprovalPolicy = Readonly<Record<ApprovalKind, ApprovalMode>>;

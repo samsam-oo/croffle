@@ -1,3 +1,4 @@
+import { t, type PlainKey } from "../../i18n";
 import {
   RequestError,
   type AccountProvider,
@@ -16,17 +17,25 @@ export const SIGN_IN_NAMES: Readonly<Record<AccountProvider, string>> = {
   codex: "ChatGPT",
 };
 
-/** The button that signs in a new account of the provider. */
-export const SIGN_IN_ACTIONS: Readonly<Record<AccountProvider, string>> = {
-  claude: "Sign in with Claude",
-  codex: "Sign in with ChatGPT (Codex)",
+const SIGN_IN_ACTIONS: Readonly<Record<AccountProvider, PlainKey>> = {
+  claude: "ai.signIn.claude",
+  codex: "ai.signIn.codex",
 };
 
-export const STATUS_NAMES: Readonly<Record<AccountStatus, string>> = {
-  unknown: "Not checked",
-  signed_in: "Signed in",
-  signed_out: "Signed out",
+/** The button that signs in a new account of the provider. */
+export function signInAction(provider: AccountProvider): string {
+  return t(SIGN_IN_ACTIONS[provider]);
+}
+
+const STATUS_NAMES: Readonly<Record<AccountStatus, PlainKey>> = {
+  unknown: "ai.status.unknown",
+  signed_in: "ai.status.signedIn",
+  signed_out: "ai.status.signedOut",
 };
+
+export function statusName(status: AccountStatus): string {
+  return t(STATUS_NAMES[status]);
+}
 
 /** The engine's error code of a failed request, or "unavailable". */
 export function errorCode(error: unknown): string {

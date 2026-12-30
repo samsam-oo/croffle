@@ -1,4 +1,5 @@
 /** What the app says about when a schedule runs, and in what order. */
+import { dateFormat, t, type PlainKey } from "../../i18n";
 import type { Schedule } from "./api";
 
 /** This device's time zone. */
@@ -6,44 +7,46 @@ export const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const DAY_MS = 86_400_000;
 
-/** By ISO number, 1 for Monday. */
-export const WEEKDAYS = [
-  [1, "Monday"],
-  [2, "Tuesday"],
-  [3, "Wednesday"],
-  [4, "Thursday"],
-  [5, "Friday"],
-  [6, "Saturday"],
-  [7, "Sunday"],
-] as const;
+/** The ISO weekdays, 1 for Monday. */
+export const WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 
-const weekdayNames: ReadonlyMap<number, string> = new Map(WEEKDAYS);
+/** From Monday, what each is called among several. */
+const LISTED = [
+  "schedules.listed.monday",
+  "schedules.listed.tuesday",
+  "schedules.listed.wednesday",
+  "schedules.listed.thursday",
+  "schedules.listed.friday",
+  "schedules.listed.saturday",
+  "schedules.listed.sunday",
+] as const satisfies readonly PlainKey[];
 
-const clock = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-});
-const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-const date = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-});
-const fullDate = new Intl.DateTimeFormat(undefined, {
+const clock = dateFormat({ hour: "numeric", minute: "2-digit" });
+const weekday = dateFormat({ weekday: "short" });
+const date = dateFormat({ month: "short", day: "numeric" });
+const fullDate = dateFormat({
   weekday: "short",
   month: "short",
   day: "numeric",
 });
 /* Local times of a schedule's zone, read as if they were UTC. */
-const wallClock = new Intl.DateTimeFormat(undefined, {
+const wallClock = dateFormat({
   hour: "numeric",
   minute: "2-digit",
   timeZone: "UTC",
 });
-const wallDate = new Intl.DateTimeFormat(undefined, {
+const wallDate = dateFormat({
   month: "short",
   day: "numeric",
   timeZone: "UTC",
 });
+const wallWeekday = dateFormat({ weekday: "long", timeZone: "UTC" });
+
+/** The name of an ISO weekday by itself, such as "Monday". */
+export function weekdayName(day: number): string {
+  // January 2024 began on a Monday.
+  return wallWeekday(Date.UTC(2024, 0, day));
+}
 
 /** Counts this device's days, also over a change to daylight saving time. */
 function dayOf(time: number): number {
@@ -51,21 +54,21 @@ function dayOf(time: number): number {
   return Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) / DAY_MS;
 }
 
-export const GROUPS = [
-  "Today",
-  "Tomorrow",
-  "This week",
-  "Later",
-  "Paused",
-] as const;
+const GROUPS = [
+  { id: "today", title: "schedules.group.today" },
+  { id: "tomorrow", title: "schedules.group.tomorrow" },
+  { id: "week", title: "schedules.group.week" },
+  { id: "later", title: "schedules.group.later" },
+  { id: "paused", title: "schedules.paused" },
+] as const satisfies readonly { id: string; title: PlainKey }[];
 
 /** The part of the list a due time is in. A week ends on Sunday. */
-function groupOf(time: number, now: number): (typeof GROUPS)[number] {
+function groupOf(time: number, now: number): (typeof GROUPS)[number]["id"] {
   const days = dayOf(time) - dayOf(now);
   // Overdue while its chat is busy or the engine was off.
-  if (days <= 0) return "Today";
-  if (days === 1) return "Tomorrow";
-  return days <= (7 - new Date(now).getDay()) % 7 ? "This week" : "Later";
+  if (days <= 0) return "today";
+  if (days === 1) return "tomorrow";
+  return days <= (7 - new Date(now).getDay()) % 7 ? "week" : "later";
 }
 
 /** The parts of the list that are not empty, each soonest first. */
@@ -73,25 +76,26 @@ export function grouped(schedules: readonly Schedule[], now: number) {
   const sorted = schedules.toSorted(
     (a, b) => a.due_at_ms - b.due_at_ms || a.id - b.id,
   );
-  return GROUPS.map((title) => ({
-    title,
+  return GROUPS.map(({ id, title }) => ({
+    id,
+    title: t(title),
     members: sorted.filter(
       ({ paused, due_at_ms }) =>
-        (paused ? "Paused" : groupOf(due_at_ms, now)) === title,
+        (paused ? "paused" : groupOf(due_at_ms, now)) === id,
     ),
   })).filter(({ members }) => members.length > 0);
 }
 
 /** A due time as briefly as its group allows, or `alone` without one. */
 export function briefTime(time: number, now: number, alone: boolean): string {
-  const at = clock.format(time);
+  const at = clock(time);
   switch (groupOf(time, now)) {
-    case "Tomorrow":
-      return alone ? `Tomorrow ${at}` : at;
-    case "This week":
-      return `${weekday.format(time)} ${at}`;
-    case "Later":
-      return `${date.format(time)}, ${at}`;
+    case "tomorrow":
+      return alone ? t("schedules.brief.tomorrow", { time: at }) : at;
+    case "week":
+      return t("schedules.brief.week", { day: weekday(time), time: at });
+    case "later":
+      return t("schedules.brief.later", { day: date(time), time: at });
     default:
       return at;
   }
@@ -99,18 +103,30 @@ export function briefTime(time: number, now: number, alone: boolean): string {
 
 /** A moment by itself, such as "Tomorrow at 09:00". */
 export function fullTime(time: number, now: number): string {
-  const near = new Map([
-    [-1, "Yesterday"],
-    [0, "Today"],
-    [1, "Tomorrow"],
-  ]).get(dayOf(time) - dayOf(now));
-  return `${near ?? fullDate.format(time)} at ${clock.format(time)}`;
+  const at = clock(time);
+  switch (dayOf(time) - dayOf(now)) {
+    case -1:
+      return t("schedules.time.yesterday", { time: at });
+    case 0:
+      return t("schedules.time.today", { time: at });
+    case 1:
+      return t("schedules.time.tomorrow", { time: at });
+    default:
+      return t("schedules.time.day", { day: fullDate(time), time: at });
+  }
 }
 
-function listed(words: readonly string[]): string {
-  return words.length < 2
-    ? words.join("")
-    : `${words.slice(0, -1).join(", ")} and ${words.at(-1) ?? ""}`;
+/** One or more ISO weekdays, such as "Monday, Wednesday and Friday". */
+function weekdayWords(days: readonly number[]): string {
+  const [first = 0, ...others] = days;
+  if (others.length === 0) return weekdayName(first);
+  const names = LISTED.filter((_, index) => days.includes(index + 1)).map(
+    (name) => t(name),
+  );
+  return t("schedules.listed", {
+    days: names.slice(0, -1).join(", "),
+    last: names.at(-1) ?? "",
+  });
 }
 
 const CRON_DAYS = "SUN MON TUE WED THU FRI SAT".split(" ");
@@ -147,31 +163,35 @@ function cronWords(expression: string): string | null {
   ) {
     return null;
   }
-  const time = wallClock.format(Date.UTC(2000, 0, 1, +hour, +minute));
+  const time = wallClock(Date.UTC(2000, 0, 1, +hour, +minute));
   if (day === "*") {
-    if (week === "*") return `Every day at ${time}`;
+    if (week === "*") return t("schedules.rule.daily", { time });
     const days = cronWeekdays(week);
     if (days === null) return null;
-    if (days.length === 7) return `Every day at ${time}`;
-    if (days.join() === "1,2,3,4,5") return `Weekdays at ${time}`;
-    return `Every ${listed(days.map((at) => weekdayNames.get(at) ?? ""))} at ${time}`;
+    if (days.length === 7) return t("schedules.rule.daily", { time });
+    if (days.join() === "1,2,3,4,5") {
+      return t("schedules.rule.weekdays", { time });
+    }
+    return t("schedules.rule.weekly", { day: weekdayWords(days), time });
   }
   if (week !== "*") return null;
-  if (day.toUpperCase() === "L") return `Last day of the month at ${time}`;
-  return /^\d{1,2}$/.test(day) ? `Day ${day} of the month at ${time}` : null;
+  if (day.toUpperCase() === "L") return t("schedules.rule.monthEnd", { time });
+  return /^\d{1,2}$/.test(day)
+    ? t("schedules.rule.monthly", { day, time })
+    : null;
 }
 
 /** An interval in the largest unit that divides it. */
 function intervalWords(seconds: number): string {
-  const [size, name] = (
+  const [size, rule] = (
     [
-      [86_400, "day"],
-      [3600, "hour"],
-      [60, "minute"],
+      [86_400, "schedules.rule.days"],
+      [3600, "schedules.rule.hours"],
+      [60, "schedules.rule.minutes"],
     ] as const
-  ).find(([unit]) => seconds % unit === 0) ?? [1, "second"];
-  const times = seconds / size;
-  return times === 1 ? `Every ${name}` : `Every ${String(times)} ${name}s`;
+  ).find(([unit]) => seconds % unit === 0) ?? [1, "schedules.rule.seconds"];
+  const count = seconds / size;
+  return t(rule, { count, times: String(count) });
 }
 
 /** The place a time zone is named after. */
@@ -191,15 +211,20 @@ export function ruleWords(
   const { at, zone, repeat, every_seconds, cron } = rule;
   if (repeat === "interval") return intervalWords(every_seconds ?? 0);
   const start = Date.parse(`${at}Z`);
-  const time = wallClock.format(start);
+  const time = wallClock(start);
   const words = {
-    once: () => `Once on ${wallDate.format(start)} at ${time}`,
-    daily: () => `Every day at ${time}`,
-    weekdays: () => `Weekdays at ${time}`,
-    weekly: () => `Every ${weekdayNames.get(weekdayOf(at)) ?? ""} at ${time}`,
-    cron: () => cronWords(cron ?? "") ?? `Cron ${cron ?? ""}`,
+    once: () => t("schedules.rule.once", { day: wallDate(start), time }),
+    daily: () => t("schedules.rule.daily", { time }),
+    weekdays: () => t("schedules.rule.weekdays", { time }),
+    weekly: () =>
+      t("schedules.rule.weekly", { day: weekdayName(weekdayOf(at)), time }),
+    cron: () =>
+      cronWords(cron ?? "") ??
+      t("schedules.rule.cron", { expression: cron ?? "" }),
   }[repeat]();
-  return zone === HERE ? words : `${words} in ${zonePlace(zone)}`;
+  return zone === HERE
+    ? words
+    : t("schedules.rule.zone", { rule: words, place: zonePlace(zone) });
 }
 
 /** The date tomorrow on this device, `YYYY-MM-DD`. */

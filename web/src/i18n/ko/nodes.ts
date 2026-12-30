@@ -1,3 +1,60 @@
 import type { Area } from "../messages";
 
-export default {} satisfies Area<"nodes">;
+export default {
+  "nodes.title": "노드",
+  "nodes.offline": "노드를 바꾸려면 엔진에 연결해 주세요.",
+  "nodes.loading": "노드 목록을 불러오고 있어요.",
+  "nodes.empty": "아직 노드가 없어요",
+  "nodes.empty.paired": "연결된 노드가 없어요",
+  "nodes.cancel": "취소",
+
+  "nodes.details": "상세 정보",
+  "nodes.details.open": "노드 상세 정보",
+  "nodes.details.description": "이름, 연결 정보, 연결 해제",
+  "nodes.state": "연결 상태",
+  "nodes.state.unknown": "알 수 없음",
+  "nodes.state.online": "온라인",
+  "nodes.state.offline": "오프라인",
+  "nodes.startThere": "그 컴퓨터의 Croffle 메뉴에서 시작해 주세요.",
+  "nodes.name": "이름",
+  "nodes.hostname": "호스트 이름",
+  "nodes.device": "기기",
+  "nodes.pairedFrom": "연결한 주소",
+  "nodes.address": "주소",
+  "nodes.lastConnected": "마지막 접속",
+  "nodes.lastConnected.never": "접속 기록 없음",
+  "nodes.paired": "연결한 날",
+
+  "nodes.permissions": "권한",
+  "nodes.permissions.allowed": "허용한 권한",
+  "nodes.permissions.chosen": "{total}개 중 {selected}개",
+  "nodes.permissions.missing": "권한을 하나 이상 골라 주세요.",
+  "nodes.pending": "승인 대기 중",
+  "nodes.bots": "봇",
+  "nodes.bots.all": "모든 봇",
+  "nodes.bots.allowed": "허용한 봇",
+  "nodes.bots.access": "봇 접근 권한",
+  "nodes.absent": "사용할 수 없음: {names}",
+  "nodes.absent.here": "이 컴퓨터에서 사용할 수 없는 권한: {names}",
+  "nodes.absent.there": "그 컴퓨터에서 사용할 수 없는 권한: {names}",
+  "nodes.absent.mcp":
+    "이 노드가 MCP를 제공하지 않아요. 노드를 업데이트하거나 그 컴퓨터의 CROFFLE_NODE_SCOPES에 mcp를 추가해 주세요.",
+
+  "nodes.access.review": "확인",
+  "nodes.access.review.title": "접근 권한 확인",
+  "nodes.access.edit": "접근 권한 편집",
+  "nodes.access.description": "권한과 봇 접근 권한",
+  "nodes.access.offline": "접근 권한을 바꾸려면 엔진에 연결해 주세요.",
+  "nodes.access.approve": "노드 승인",
+  "nodes.access.save": "접근 권한 저장",
+
+  "nodes.withdraw": "권한 회수",
+  "nodes.withdraw.question": "모든 권한을 회수할까요?",
+  "nodes.withdraw.confirm": "모두 회수",
+  "nodes.revoke": "연결 해제",
+  "nodes.revoke.question": "{label} 노드의 연결을 해제할까요?",
+
+  "nodes.server": "서버",
+  "nodes.server.current": "현재 서버",
+  "nodes.server.change": "서버 변경…",
+} satisfies Area<"nodes">;

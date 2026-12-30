@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { useServerSetup } from "../../server";
 import {
   Button,
@@ -18,18 +19,18 @@ export const SERVER_ID = "server";
 export function ServerPage() {
   const { open, problem } = useServerSetup();
   return (
-    <SettingsPage title="Server">
+    <SettingsPage title={t("nodes.server")}>
       <SettingsSection>
         <SettingsGroup>
           <SettingsRow
             id={SERVER_ID}
-            label="Current server"
+            label={t("nodes.server.current")}
             description={
               <p className="wrap-break-word">{window.location.origin}</p>
             }
             control={
               <Button variant="outline" size="sm" onClick={open}>
-                Change server…
+                {t("nodes.server.change")}
               </Button>
             }
           />

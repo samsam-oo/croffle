@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { useMemo } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import { DetailList } from "../chat/ChatDetails";
 import type { Engine } from "../connection";
@@ -34,8 +35,8 @@ export function ChatSchedules({
   };
   return (
     <DetailList
-      title="Schedules"
-      label="Schedules"
+      title={t("schedules.title")}
+      label={t("schedules.title")}
       footer={
         <Button
           variant="secondary"
@@ -44,7 +45,7 @@ export function ChatSchedules({
             show(SCHEDULES_ID);
           }}
         >
-          All schedules
+          {t("schedules.all")}
           <ChevronRight aria-hidden="true" className="size-4" />
         </Button>
       }
@@ -52,10 +53,10 @@ export function ChatSchedules({
       {rows.length === 0 ? (
         <li className="py-3 text-base text-muted-foreground">
           {schedules !== null
-            ? "No schedules in this chat."
+            ? t("schedules.empty.chat")
             : failed
-              ? "Could not load the schedules."
-              : "Loading…"}
+              ? t("schedules.failed")
+              : t("common.loading")}
         </li>
       ) : (
         rows.map((schedule) => (

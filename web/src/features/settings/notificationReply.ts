@@ -1,10 +1,10 @@
 /**
  * Replies and answers given right in a notification. Each goes to the one
  * chat, and the one question, the notification names, and only while this
- * device is still paired as it was then. Every failure is an `Error` to show
- * as it is, never holding what the user wrote, and nothing is sent again by
- * itself.
+ * device is still paired as it was then. Every failure is a
+ * `NotificationProblem`, and nothing is sent again by itself.
  */
+import { t, type PlainKey } from "../../i18n";
 import {
   CHANNEL_APPROVALS,
   type NotificationTarget,
@@ -52,20 +52,34 @@ export interface NotificationChoice {
   readonly label: string;
 }
 
-const NOT_SENT = "Not sent. Check the connection and try again.";
-const OLD_PAIRING =
-  "This notification is from an earlier connection. Nothing was sent.";
-const NEEDS_CHAT = "Open the chat to answer this question.";
+/**
+ * Why nothing was sent or loaded, for the user: `text` says it in the language
+ * of the app now, also after a change of it. It never tells what the user
+ * wrote.
+ */
+export class NotificationProblem extends Error {
+  readonly text: () => string;
+
+  constructor(reason: PlainKey | (() => string)) {
+    const text = typeof reason === "string" ? () => t(reason) : reason;
+    super(text());
+    this.text = text;
+  }
+}
+
+const NOT_SENT = "notifications.problem.notSent";
+const OLD_PAIRING = "notifications.problem.oldPairing";
+const NEEDS_CHAT = "notifications.problem.needsChat";
 
 async function checkPairing(
   key: string,
   { binding }: NotificationTarget,
-  failure: string,
+  failure: PlainKey,
 ): Promise<void> {
   const current = await notificationBinding(key).catch(() => {
-    throw new Error(failure);
+    throw new NotificationProblem(failure);
   });
-  if (current !== binding) throw new Error(OLD_PAIRING);
+  if (current !== binding) throw new NotificationProblem(OLD_PAIRING);
 }
 
 /** The question a notification asks, if it can be answered outside its form. */
@@ -73,11 +87,11 @@ async function openQuestion(
   key: string,
   target: NotificationTarget,
   requestId: string,
-  failure: string,
+  failure: PlainKey,
 ): Promise<Question> {
   const [requests] = await Promise.all([
     getAsking(key).catch(() => {
-      throw new Error(failure);
+      throw new NotificationProblem(failure);
     }),
     checkPairing(key, target, failure),
   ]);
@@ -86,7 +100,7 @@ async function openQuestion(
     ({ request_id, session_id }) =>
       request_id === requestId && session_id === target.session_id,
   );
-  if (request === undefined) throw new Error(CLOSED);
+  if (request === undefined) throw new NotificationProblem(() => CLOSED);
   const [question, ...others] = request.prompt.questions;
   if (
     question === undefined ||
@@ -96,7 +110,7 @@ async function openQuestion(
     // Its answer follows a step in the bot's browser, which the card opens.
     question.take_control === true
   ) {
-    throw new Error(NEEDS_CHAT);
+    throw new NotificationProblem(NEEDS_CHAT);
   }
   return question;
 }
@@ -117,7 +131,7 @@ function choicesOf({
         reveal(label).some(({ hidden }) => hidden),
     )
   ) {
-    throw new Error(NEEDS_CHAT);
+    throw new NotificationProblem(NEEDS_CHAT);
   }
   return options.map(({ id, label }) => ({ id, label }));
 }
@@ -125,12 +139,15 @@ function choicesOf({
 function textAnswer(question: Question, text: string): Answer {
   const answer: Answer = { state: "answered", value: text };
   // Also for an optional question: sending nothing is not skipping it.
-  const problem = isBlank(answer)
-    ? "Write an answer."
-    : question.type === "text" && /[\n\r\u2028\u2029]/u.test(text)
-      ? "Write your answer on one line."
-      : answerProblem(question, answer);
-  if (problem !== null) throw new Error(problem);
+  if (isBlank(answer)) {
+    throw new NotificationProblem("notifications.problem.noAnswer");
+  }
+  if (question.type === "text" && /[\n\r\u2028\u2029]/u.test(text)) {
+    throw new NotificationProblem("notifications.problem.oneLine");
+  }
+  if (answerProblem(question, answer) !== null) {
+    throw new NotificationProblem(() => answerProblem(question, answer) ?? "");
+  }
   return answer;
 }
 
@@ -147,7 +164,7 @@ function answerTo(question: Question, response: AnswerResponse): Answer {
   } else if (choicesOf(question).some(({ id }) => id === response.option)) {
     return { state: "answered", option: response.option };
   }
-  throw new Error(NEEDS_CHAT);
+  throw new NotificationProblem(NEEDS_CHAT);
 }
 
 /**
@@ -166,21 +183,30 @@ function mayBeCommand(text: string): boolean {
 }
 
 /** What keeps a reply from being sent, or null. */
-function replyProblem(text: string): string | null {
-  if (text.trim() === "") return "Write a message.";
+function replyProblem(text: string): NotificationProblem | null {
+  if (text.trim() === "") {
+    return new NotificationProblem("notifications.problem.noMessage");
+  }
   if (text.includes("\0")) {
-    return "Remove the NUL character (U+0000) to send.";
+    return new NotificationProblem("notifications.problem.nul");
   }
   const bytes = byteLength(text);
   if (bytes > MAX_MESSAGE_BYTES) {
-    return `Too long: ${String(bytes)} of ${String(MAX_MESSAGE_BYTES)} bytes.`;
+    return new NotificationProblem(() =>
+      t("notifications.problem.tooLong", {
+        size: String(bytes),
+        max: String(MAX_MESSAGE_BYTES),
+      }),
+    );
   }
-  return mayBeCommand(text) ? "Open the chat to send a command." : null;
+  return mayBeCommand(text)
+    ? new NotificationProblem("notifications.problem.command")
+    : null;
 }
 
 /**
- * The options to choose from, in the question's order. Rejects with an error
- * to show when it was closed, or needs its form to be answered.
+ * The options to choose from, in the question's order. Rejects when it was
+ * closed, or needs its form to be answered.
  */
 export async function loadNotificationChoices(
   key: string,
@@ -188,12 +214,7 @@ export async function loadNotificationChoices(
   requestId: string,
 ): Promise<readonly NotificationChoice[]> {
   return choicesOf(
-    await openQuestion(
-      key,
-      target,
-      requestId,
-      "Could not load the choices. Try again.",
-    ),
+    await openQuestion(key, target, requestId, "notifications.problem.choices"),
   );
 }
 
@@ -213,29 +234,31 @@ export async function sendNotificationResponse(
     target.session_id === CHANNEL_APPROVALS ||
     target.session_id === "inbox"
   ) {
-    throw new Error("Open Croffle to review this request.");
+    throw new NotificationProblem("notifications.problem.review");
   }
-  if (key === "" || engine.status !== "online") throw new Error(NOT_SENT);
+  if (key === "" || engine.status !== "online") {
+    throw new NotificationProblem(NOT_SENT);
+  }
   if (response.type === "reply") {
     const { text } = response;
     const problem = replyProblem(text);
-    if (problem !== null) throw new Error(problem);
+    if (problem !== null) throw problem;
     await checkPairing(key, target, NOT_SENT);
-    if (!current()) throw new Error(OLD_PAIRING);
+    if (!current()) throw new NotificationProblem(OLD_PAIRING);
     if (!engine.send(BigInt(target.session_id), text)) {
-      throw new Error(NOT_SENT);
+      throw new NotificationProblem(NOT_SENT);
     }
     return;
   }
   const { request_id } = response;
   const question = await openQuestion(key, target, request_id, NOT_SENT);
   const answer = answerTo(question, response);
-  if (!current()) throw new Error(OLD_PAIRING);
+  if (!current()) throw new NotificationProblem(OLD_PAIRING);
   await sendSubmission(key, {
     request_id,
     status: "answered",
     answers: { [question.id]: answer },
   }).catch((error: unknown) => {
-    throw new Error(submitProblem(error));
+    throw new NotificationProblem(() => submitProblem(error));
   });
 }

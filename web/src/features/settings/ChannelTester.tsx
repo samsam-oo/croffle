@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, Checkbox, cn, Textarea } from "../../ui";
 import { ChoiceRow, type Choices } from "./ChannelRows";
 import {
@@ -12,60 +13,63 @@ import {
 import { Problem } from "./Problem";
 
 /** What the engine's decision codes mean. */
-const REASONS: Readonly<Record<string, string>> = {
-  dm: "It is a direct message.",
-  mention: "It mentions the bot.",
-  reply: "It replies to the bot.",
-  keyword: "It matches a keyword.",
-  all: "Every message here is answered.",
-  follow: "It goes on with a conversation.",
-  receive_only: "Automatic answers are off.",
-  disabled: "The connection is off.",
-  invalid: "The message is not complete.",
-  self: "The bot sent it.",
-  unauthorized: "This person or place is not allowed.",
-  threads_off: "Threads are never answered.",
-  other_mention: "It is meant for someone else.",
-  other_bot: "Another bot is in this conversation.",
-  unmatched: "Nothing in it starts an answer.",
-  bot: "Bots and webhooks are only read here.",
-  bots_off: "Other bots are not read here.",
-  webhooks_off: "Webhooks are not read here.",
-  edits_off: "Edits are not followed here.",
+const REASONS: Readonly<Record<string, PlainKey>> = {
+  dm: "channelRules.reason.dm",
+  mention: "channelRules.reason.mention",
+  reply: "channelRules.reason.reply",
+  keyword: "channelRules.reason.keyword",
+  all: "channelRules.reason.all",
+  follow: "channelRules.reason.follow",
+  receive_only: "channelRules.reason.receiveOnly",
+  disabled: "channelRules.reason.disabled",
+  invalid: "channelRules.reason.invalid",
+  self: "channelRules.reason.self",
+  unauthorized: "channelRules.reason.unauthorized",
+  threads_off: "channelRules.reason.threadsOff",
+  other_mention: "channelRules.reason.otherMention",
+  other_bot: "channelRules.reason.otherBot",
+  unmatched: "channelRules.reason.unmatched",
+  bot: "channelRules.reason.bot",
+  bots_off: "channelRules.reason.botsOff",
+  webhooks_off: "channelRules.reason.webhooksOff",
+  edits_off: "channelRules.reason.editsOff",
 };
 
-/** The decision in words; a code unknown here is left out, never shown. */
-function outcome({ action, reason, thread }: Decision, sent: Incoming): string {
-  const known = REASONS[reason];
-  const why = known === undefined ? "" : ` ${known}`;
-  if (action === "ignore") return `No answer.${why}`;
-  if (reason === "edited") {
-    return "No answer. An edit only corrects the message if it was kept.";
+/** What the bot does with the message. */
+function outcomeKey(
+  { action, reason, thread }: Decision,
+  sent: Incoming,
+): PlainKey {
+  if (action === "ignore") return "channelRules.outcome.ignored";
+  if (reason === "edited") return "channelRules.outcome.edited";
+  if (action === "store") return "channelRules.outcome.kept";
+  if (thread === null) {
+    return sent.dm
+      ? "channelRules.outcome.direct"
+      : "channelRules.outcome.channel";
   }
-  if (action === "store") {
-    return `No answer, but the message is kept as context.${why}`;
-  }
-  const place =
-    thread === null
-      ? sent.dm
-        ? "in the direct message"
-        : "in the channel"
-      : thread === sent.id
-        ? "in a new thread"
-        : "in the same thread";
-  return `The bot answers ${place}.${why}`;
+  return thread === sent.id
+    ? "channelRules.outcome.newThread"
+    : "channelRules.outcome.sameThread";
 }
 
-function testFailure(error: unknown): string {
+/** The decision in sentences; a code unknown here is left out, never shown. */
+function outcome(decision: Decision, sent: Incoming): readonly PlainKey[] {
+  const why = REASONS[decision.reason];
+  const what = outcomeKey(decision, sent);
+  return why === undefined ? [what] : [what, why];
+}
+
+function testFailure(error: unknown): PlainKey {
   switch (error instanceof RequestError ? error.code : "") {
     case "unauthorized":
-      return "This device can no longer use this connection.";
+      return "channelRules.testFailed.access";
     case "conflict":
-      return "The connection just changed. Try again.";
+      return "channelRules.testFailed.changed";
     case "limited":
-      return "Too many requests. Wait a moment and try again.";
+      return "channelRules.testFailed.limited";
     default:
-      return "The message could not be checked. Try again.";
+      return "channelRules.testFailed.other";
   }
 }
 
@@ -95,15 +99,18 @@ const ANYWHERE = "anywhere";
 const NOBODY = "nobody";
 
 type Writer = "person" | "bot" | "webhook";
-const WRITERS: Choices<Writer> = [
-  ["person", "A person"],
-  ["bot", "Another bot"],
-  ["webhook", "A webhook"],
+const WRITERS: readonly (readonly [Writer, PlainKey])[] = [
+  ["person", "channelRules.test.writer.person"],
+  ["bot", "channelRules.test.writer.bot"],
+  ["webhook", "channelRules.test.writer.webhook"],
 ];
 
 /** IDs as choices; the blocked ones say so. */
 function idChoices(ids: readonly string[], blocked: boolean): Choices<string> {
-  return ids.map((id) => [id, blocked ? `${id} (blocked)` : id] as const);
+  return ids.map(
+    (id) =>
+      [id, blocked ? t("channelRules.test.blocked", { id }) : id] as const,
+  );
 }
 
 /** What the bot would do with a made-up message, asked of the engine. */
@@ -121,18 +128,27 @@ export function ChannelTester({
   const { all_rooms: anywhere, all_users: everyone } = config;
   const places: Choices<string> = anywhere
     ? [
-        [ANYWHERE, "Any channel"],
+        [ANYWHERE, t("channelRules.test.place.any")],
         ...idChoices(
           Object.keys(config.overrides).filter((id) => allowsRoom(config, id)),
           false,
         ),
         ...idChoices(config.blocked_rooms, true),
-        [DIRECT, "Direct message"],
+        [DIRECT, t("channelRules.test.place.direct")],
       ]
-    : [...idChoices(config.rooms, false), [DIRECT, "Direct message"]];
+    : [
+        ...idChoices(config.rooms, false),
+        [DIRECT, t("channelRules.test.place.direct")],
+      ];
   const people: Choices<string> = everyone
-    ? [[NOBODY, "Anyone"], ...idChoices(config.blocked_users, true)]
-    : [...idChoices(config.users, false), [NOBODY, "Someone not listed"]];
+    ? [
+        [NOBODY, t("channelRules.test.sender.anyone")],
+        ...idChoices(config.blocked_users, true),
+      ]
+    : [
+        ...idChoices(config.users, false),
+        [NOBODY, t("channelRules.test.sender.notListed")],
+      ];
   const roles = everyone ? config.blocked_roles : config.roles;
   const [text, setText] = useState("");
   const [room, setRoom] = useState<string | null>(null);
@@ -148,7 +164,7 @@ export function ChannelTester({
   /** The last answer, with all it depended on. */
   const [answer, setAnswer] = useState<{
     readonly asked: string;
-    readonly text: string;
+    readonly sentences: readonly PlainKey[];
     readonly failed: boolean;
   } | null>(null);
 
@@ -180,6 +196,7 @@ export function ChannelTester({
   };
   const asked = JSON.stringify([config, message]);
   const shown = !busy && answer?.asked === asked ? answer : null;
+  const shownText = shown?.sentences.map((key) => t(key)).join(" ");
 
   const check = () => {
     if (test === undefined || busy) return;
@@ -187,11 +204,15 @@ export function ChannelTester({
     test(message).then(
       (decision) => {
         setBusy(false);
-        setAnswer({ asked, text: outcome(decision, message), failed: false });
+        setAnswer({
+          asked,
+          sentences: outcome(decision, message),
+          failed: false,
+        });
       },
       (error: unknown) => {
         setBusy(false);
-        setAnswer({ asked, text: testFailure(error), failed: true });
+        setAnswer({ asked, sentences: [testFailure(error)], failed: true });
       },
     );
   };
@@ -203,28 +224,28 @@ export function ChannelTester({
           htmlFor={textId}
           className="text-base font-medium text-foreground"
         >
-          Message
+          {t("channelRules.test.message")}
         </label>
         <Textarea
           id={textId}
           value={text}
           rows={2}
           maxLength={2000}
-          placeholder="What someone writes"
+          placeholder={t("channelRules.test.message.placeholder")}
           onChange={(event) => {
             setText(event.target.value);
           }}
         />
       </div>
       <ChoiceRow
-        label="Sent in"
+        label={t("channelRules.test.place")}
         value={place}
         choices={places}
         disabled={false}
         onChange={setRoom}
       />
       <ChoiceRow
-        label="Sent by"
+        label={t("channelRules.test.sender")}
         value={sender}
         choices={people}
         disabled={false}
@@ -232,19 +253,26 @@ export function ChannelTester({
       />
       {dm ? null : (
         <ChoiceRow
-          label="Written by"
+          label={t("channelRules.test.writer")}
           value={writer}
-          choices={WRITERS}
+          choices={WRITERS.map(([id, label]) => [id, t(label)] as const)}
           disabled={false}
           onChange={setWriter}
         />
       )}
       {roles.length === 0 || dm ? null : (
         <ChoiceRow
-          label="Their role"
+          label={t("channelRules.test.role")}
           value={held}
           choices={[
-            [NOBODY, everyone ? "No blocked role" : "No listed role"],
+            [
+              NOBODY,
+              t(
+                everyone
+                  ? "channelRules.test.role.noneBlocked"
+                  : "channelRules.test.role.noneListed",
+              ),
+            ],
             ...idChoices(roles, everyone),
           ]}
           disabled={false}
@@ -253,28 +281,28 @@ export function ChannelTester({
       )}
       <div className="flex flex-wrap gap-x-5 px-3 py-1">
         <Checkbox
-          label="Mentions the bot"
+          label={t("channelRules.test.mentions")}
           checked={mentioned}
           onCheckedChange={setMentioned}
         />
         <Checkbox
-          label="Replies to the bot"
+          label={t("channelRules.test.replies")}
           checked={replied}
           onCheckedChange={setReplied}
         />
         <Checkbox
-          label="Mentions someone else"
+          label={t("channelRules.test.other")}
           checked={other}
           onCheckedChange={setOther}
         />
         <Checkbox
-          label="Edited later"
+          label={t("channelRules.test.edited")}
           checked={edited}
           onCheckedChange={setEdited}
         />
         {dm ? null : (
           <Checkbox
-            label="In a new thread"
+            label={t("channelRules.test.thread")}
             checked={thread}
             onCheckedChange={setThread}
           />
@@ -288,10 +316,10 @@ export function ChannelTester({
           aria-busy={busy}
           onClick={check}
         >
-          Check message
+          {t("channelRules.test.check")}
         </Button>
         {shown?.failed === true ? (
-          <Problem>{shown.text}</Problem>
+          <Problem>{shownText ?? null}</Problem>
         ) : (
           <p
             role="status"
@@ -303,10 +331,10 @@ export function ChannelTester({
             )}
           >
             {test === undefined
-              ? "Available once the channel is on and saved."
+              ? t("channelRules.test.unavailable")
               : busy
-                ? "Checking…"
-                : shown?.text}
+                ? t("channelRules.test.checking")
+                : shownText}
           </p>
         )}
       </div>

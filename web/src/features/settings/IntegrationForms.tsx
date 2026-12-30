@@ -7,6 +7,7 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
@@ -38,17 +39,34 @@ function codeOf(error: unknown): string {
   return error instanceof api.RequestError ? error.code : "";
 }
 
+/** Why something failed, for `failureText` when it shows. */
+type FailureKey =
+  | PlainKey
+  | "integrations.failure.accountsFull"
+  | "integrations.failure.providersFull";
+
+function failureText(key: FailureKey): string {
+  switch (key) {
+    case "integrations.failure.accountsFull":
+      return t(key, { max: api.MAX_ACCOUNTS });
+    case "integrations.failure.providersFull":
+      return t(key, { max: api.MAX_PROFILES });
+    default:
+      return t(key);
+  }
+}
+
 /** Why a request of any kind failed, when its own meaning does not matter. */
-export function commonFailure(error: unknown): string {
+export function commonFailureKey(error: unknown): PlainKey {
   switch (codeOf(error)) {
     case "unauthorized":
-      return "This device can no longer change integrations.";
+      return "integrations.failure.access";
     case "limited":
-      return "Too many requests. Wait a moment and try again.";
+      return "integrations.failure.limited";
     case "unavailable":
-      return "Composio or the engine could not be reached. Try again.";
+      return "integrations.failure.unavailable";
     default:
-      return "Something went wrong. Try again.";
+      return "integrations.failure.unknown";
   }
 }
 
@@ -57,69 +75,98 @@ function profileFailure(
   error: unknown,
   personal: boolean,
   chosen: boolean,
-): string {
+): FailureKey {
   switch (codeOf(error)) {
     case "invalid":
       if (chosen) {
-        return "Composio refused this key or organization. Check the key and try again.";
+        return "integrations.failure.newKey.organization";
       }
       return personal
-        ? "Composio refused this key. Copy it again, or run “composio login”."
-        : "Composio refused this key. Copy a project API key from dashboard.composio.dev.";
+        ? "integrations.failure.newKey.personal"
+        : "integrations.failure.newKey.project";
     case "conflict":
-      return "Another provider already has this name.";
+      return "integrations.provider.name.taken";
     case "limited":
-      return `Too many requests, or all ${String(api.MAX_PROFILES)} providers are in use.`;
+      return "integrations.failure.providersFull";
     default:
-      return commonFailure(error);
+      return commonFailureKey(error);
   }
 }
 
-function replaceFailure(error: unknown, personal: boolean): string {
+function replaceFailure(error: unknown, personal: boolean): PlainKey {
   switch (codeOf(error)) {
     case "invalid":
-      return "Composio refused this key.";
+      return "integrations.failure.newKey";
     case "conflict":
       return personal
-        ? "Use a key of the same Composio user and organization."
-        : "Use a key of the same Composio project.";
+        ? "integrations.failure.otherUser"
+        : "integrations.failure.otherProject";
     default:
-      return commonFailure(error);
+      return commonFailureKey(error);
   }
 }
 
 /** Why the apps or a sign-in could not be asked for. */
-function providerFailure(error: unknown): string {
+function providerFailure(error: unknown): PlainKey {
   return codeOf(error) === "forbidden"
-    ? "Composio no longer accepts this provider's key. Replace the key."
-    : commonFailure(error);
+    ? "integrations.failure.key"
+    : commonFailureKey(error);
 }
 
-function finishFailure(error: unknown): string {
+function finishFailure(error: unknown): FailureKey {
   switch (codeOf(error)) {
     case "conflict":
-      return "Another account has this label or sign-in. Try another label.";
+      return "integrations.failure.duplicate";
     case "invalid":
-      return "This sign-in ended or changed. Close this and connect the app again.";
+      return "integrations.failure.signInEnded";
     case "limited":
-      return `Too many requests, or all ${String(api.MAX_ACCOUNTS)} app accounts are in use.`;
+      return "integrations.failure.accountsFull";
     default:
       return providerFailure(error);
   }
 }
 
 /** Why an existing connection was not added; `asked` for its user ID. */
-function importFailure(error: unknown, asked: boolean): string {
+function importFailure(error: unknown, asked: boolean): FailureKey {
   switch (codeOf(error)) {
     case "conflict":
-      return "Another account has this label, or something changed. Try another label.";
+      return "integrations.failure.import.duplicate";
     case "invalid":
       return asked
-        ? "Composio did not confirm this User ID. Check it."
-        : "Composio did not confirm this connection. Go back and choose again.";
+        ? "integrations.failure.import.userId"
+        : "integrations.failure.import.refused";
     default:
       return finishFailure(error);
   }
+}
+
+/** Why an account cannot have a label, for `labelProblemText`. */
+export type LabelProblem = PlainKey | "integrations.label.taken";
+
+/** What is wrong with a (trimmed) label, or null; see `api.labelTaken`. */
+export function labelProblem(
+  accounts: readonly api.Account[],
+  app: string,
+  label: string,
+  exceptId: string | null,
+): LabelProblem | null {
+  return (
+    api.nameProblemKey(label) ??
+    (api.labelTaken(accounts, app, label, exceptId)
+      ? "integrations.label.taken"
+      : null)
+  );
+}
+
+/** `problem` in words; `app` is the app's display name. */
+export function labelProblemText(
+  problem: LabelProblem | null,
+  app: string,
+): string | null {
+  if (problem === null) return null;
+  return problem === "integrations.label.taken"
+    ? t(problem, { app })
+    : t(problem);
 }
 
 /**
@@ -145,7 +192,7 @@ function KeyField({
     <>
       <HttpNote />
       <Field
-        label="API key"
+        label={t("integrations.key")}
         problem={problem}
         type="password"
         placeholder={placeholder}
@@ -170,18 +217,21 @@ function KeyGuide({ personal }: { readonly personal: boolean }) {
   return (
     <div className="flex flex-col gap-1">
       <p className="text-sm font-medium text-foreground">
-        {personal ? "Composio For You" : "Developer project"}
+        {personal
+          ? api.providerName(api.COMPOSIO_PERSONAL)
+          : t("integrations.key.project")}
       </p>
       {personal ? (
         <p className="text-xs wrap-break-word text-muted-foreground">
-          Run “composio login”, then copy the key from
-          ~/.composio/user_data.json.
+          {t("integrations.key.personal.hint")}
         </p>
       ) : null}
       <ComposioLink
         url={personal ? api.COMPOSIO_USER_KEY_URL : api.COMPOSIO_KEYS_URL}
         label={
-          personal ? "How to get a user API key" : "Get a key from Composio"
+          personal
+            ? t("integrations.key.personal.link")
+            : t("integrations.key.project.link")
         }
       />
     </div>
@@ -208,7 +258,7 @@ function OrganizationField({
   return (
     <div className="flex flex-col items-start gap-1">
       <label htmlFor={id} className="text-sm font-medium text-foreground">
-        Organization
+        {t("integrations.organization")}
       </label>
       <SettingsSelect
         id={id}
@@ -218,7 +268,11 @@ function OrganizationField({
         aria-invalid={problem !== null}
         aria-describedby={problem === null ? undefined : noteId}
         options={[
-          { value: "", label: "Choose an organization", disabled: true },
+          {
+            value: "",
+            label: t("integrations.organization.choose"),
+            disabled: true,
+          },
           ...organizations.map((entry) => ({
             value: entry.id,
             label: organizations.some(
@@ -274,31 +328,32 @@ export function ProfileForm({
   >(null);
   const [orgId, setOrgId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<{
-    readonly field: "key" | "org" | "name" | null;
-    readonly text: string;
-  } | null>(null);
+  const [problem, setProblem] = useState<
+    | { readonly field: "key" | "org" }
+    | { readonly field: "name"; readonly text: PlainKey }
+    | { readonly field: null; readonly failure: FailureKey }
+    | null
+  >(null);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const secret = key.trim();
     const trimmed = name.trim();
-    const keyText = api.keyProblem(secret);
-    if (keyText !== null) {
-      setProblem({ field: "key", text: keyText });
+    if (api.keyProblem(secret) !== null) {
+      setProblem({ field: "key" });
       return;
     }
     const chosen = organizations !== null;
     if (chosen && orgId === "") {
-      setProblem({ field: "org", text: "Choose an organization." });
+      setProblem({ field: "org" });
       return;
     }
     const lower = trimmed.toLowerCase();
     const nameText =
-      api.nameProblem(trimmed) ??
+      api.nameProblemKey(trimmed) ??
       (profiles.some((profile) => profile.name.toLowerCase() === lower)
-        ? "Another provider already has this name."
+        ? "integrations.provider.name.taken"
         : null);
     if (nameText !== null) {
       setProblem({ field: "name", text: nameText });
@@ -327,7 +382,7 @@ export function ProfileForm({
         if (codeOf(error) === "invalid") setOrganizations(null);
         setProblem({
           field: null,
-          text: profileFailure(error, api.isUserKey(secret), chosen),
+          failure: profileFailure(error, api.isUserKey(secret), chosen),
         });
         settle();
       },
@@ -337,7 +392,7 @@ export function ProfileForm({
   return (
     <form
       noValidate
-      aria-label="Connect Composio"
+      aria-label={t("integrations.provider.connect")}
       aria-busy={busy}
       onSubmit={submit}
       className="flex flex-col gap-3"
@@ -346,8 +401,8 @@ export function ProfileForm({
       <KeyGuide personal={false} />
       <KeyField
         value={key}
-        placeholder="uak_… or ak_…"
-        problem={problem?.field === "key" ? problem.text : null}
+        placeholder={t("integrations.key.placeholder")}
+        problem={problem?.field === "key" ? api.keyProblem(key.trim()) : null}
         busy={busy}
         autoFocus={cancel}
         onChange={(value) => {
@@ -361,7 +416,11 @@ export function ProfileForm({
         <OrganizationField
           organizations={organizations}
           value={orgId}
-          problem={problem?.field === "org" ? problem.text : null}
+          problem={
+            problem?.field === "org"
+              ? t("integrations.organization.missing")
+              : null
+          }
           busy={busy}
           onChange={(id) => {
             setOrgId(id);
@@ -370,8 +429,8 @@ export function ProfileForm({
         />
       )}
       <Field
-        label="Provider name"
-        problem={problem?.field === "name" ? problem.text : null}
+        label={t("integrations.provider.name")}
+        problem={problem?.field === "name" ? t(problem.text) : null}
         value={name}
         autoComplete="off"
         enterKeyHint="go"
@@ -381,17 +440,21 @@ export function ProfileForm({
           setProblem(null);
         }}
       />
-      <Problem>{problem?.field === null ? problem.text : null}</Problem>
+      <Problem>
+        {problem?.field === null ? failureText(problem.failure) : null}
+      </Problem>
       <DialogFooter className="flex-row justify-end">
         {cancel ? (
           <DialogClose asChild>
             <Button variant="secondary" size="sm" disabled={busy}>
-              Cancel
+              {t("integrations.cancel")}
             </Button>
           </DialogClose>
         ) : null}
         <Button type="submit" size="sm" disabled={busy}>
-          {busy ? "Checking the key…" : "Connect Composio"}
+          {busy
+            ? t("integrations.key.checking")
+            : t("integrations.provider.connect")}
         </Button>
       </DialogFooter>
     </form>
@@ -415,18 +478,19 @@ export function ReplaceKey({
 }) {
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  /** The key as typed cannot be sent. */
+  const [refused, setRefused] = useState(false);
+  const [failure, setFailure] = useState<PlainKey | null>(null);
   const personal = profile.provider === api.COMPOSIO_PERSONAL;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const secret = key.trim();
-    const text = api.keyProblem(secret, profile.provider);
-    setProblem(text);
+    const unusable = api.keyProblem(secret, profile.provider) !== null;
+    setRefused(unusable);
     setFailure(null);
-    if (text !== null) return;
+    if (unusable) return;
     setBusy(true);
     onBusy(true);
     api.replaceKey(engineKey, profile.id, secret).then(
@@ -446,7 +510,9 @@ export function ReplaceKey({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{`Replace the key of ${profile.name}`}</DialogTitle>
+        <DialogTitle>
+          {t("integrations.key.replace.title", { name: profile.name })}
+        </DialogTitle>
       </DialogHeader>
       <form
         noValidate
@@ -458,23 +524,27 @@ export function ReplaceKey({
         <KeyField
           value={key}
           placeholder={personal ? "uak_…" : "ak_…"}
-          problem={problem}
+          problem={
+            refused ? api.keyProblem(key.trim(), profile.provider) : null
+          }
           busy={busy}
           autoFocus
           onChange={(value) => {
             setKey(value);
-            setProblem(null);
+            setRefused(false);
           }}
         />
-        <Problem>{failure}</Problem>
+        <Problem>{failure === null ? null : t(failure)}</Problem>
         <DialogFooter className="flex-row justify-end">
           <DialogClose asChild>
             <Button variant="secondary" size="sm" disabled={busy}>
-              Cancel
+              {t("integrations.cancel")}
             </Button>
           </DialogClose>
           <Button type="submit" size="sm" disabled={busy}>
-            {busy ? "Checking the key…" : "Replace key"}
+            {busy
+              ? t("integrations.key.checking")
+              : t("integrations.key.replace")}
           </Button>
         </DialogFooter>
       </form>
@@ -487,7 +557,7 @@ interface Found extends api.Apps {
   readonly profileId: string;
   readonly query: string;
   readonly round: number;
-  readonly failure: string | null;
+  readonly failure: PlainKey | null;
 }
 
 /** The apps of a profile, searched as you type; picking one goes on. */
@@ -518,7 +588,7 @@ function AppPicker({
 
   useEffect(() => {
     let wanted = true;
-    const answer = (apps: api.Apps, failure: string | null) => {
+    const answer = (apps: api.Apps, failure: PlainKey | null) => {
       if (!wanted) return;
       setFound({ ...apps, profileId, query, round, failure });
       setMore("idle");
@@ -570,18 +640,18 @@ function AppPicker({
 
   const apps = listed?.apps ?? [];
   let status = "";
-  if (!current) status = "Loading apps…";
+  if (!current) status = t("integrations.app.loading");
   else if (found.failure === null && found.apps.length === 0) {
-    status = "No apps found.";
+    status = t("integrations.app.none");
   }
 
   return (
     <div className="flex flex-col gap-2">
       <Field
-        label="App"
+        label={t("integrations.app")}
         problem={null}
         type="search"
-        placeholder="Search, for example Gmail"
+        placeholder={t("integrations.app.search")}
         value={search}
         autoComplete="off"
         spellCheck={false}
@@ -610,12 +680,12 @@ function AppPicker({
             setRound((count) => count + 1);
           }}
         >
-          {found.failure}
+          {t(found.failure)}
         </Problem>
       ) : null}
       {apps.length > 0 ? (
         <ul
-          aria-label="Apps"
+          aria-label={t("integrations.app.list")}
           aria-busy={!current}
           className="
             flex bot-access-list flex-col overflow-y-auto rounded-lg bg-input
@@ -649,7 +719,9 @@ function AppPicker({
           }}
           className="self-start"
         >
-          {more === "failed" ? "Could not load more. Try again" : "More apps"}
+          {more === "failed"
+            ? t("integrations.app.moreFailed")
+            : t("integrations.app.more")}
         </Button>
       ) : null}
     </div>
@@ -693,39 +765,35 @@ function AccountForm({
     userId: string | null,
   ) => void;
 }) {
-  const [label, setLabel] = useState(() =>
-    api.nextName(
-      "Account",
-      accounts
-        .filter((account) => account.app === app.slug)
-        .map((account) => account.label),
-    ),
+  /** The labels in use at first, so that the suggested one stays. */
+  const [used] = useState(() =>
+    accounts
+      .filter((account) => account.app === app.slug)
+      .map((account) => account.label),
   );
+  /** Null until something is typed over the suggested label. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const label = typed ?? api.nextName(t("integrations.account"), used);
   const [access, setAccess] = useState<api.Access>(() =>
     assignable && botId !== undefined && bots.some((bot) => bot.id === botId)
       ? [botId]
       : [],
   );
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<LabelProblem | null>(null);
   const [userId, setUserId] = useState("");
-  const [userProblem, setUserProblem] = useState<string | null>(null);
+  const [userMissing, setUserMissing] = useState(false);
   const needsUserId = existing?.needsUserId === true;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const trimmed = label.trim();
-    const text =
-      api.nameProblem(trimmed) ??
-      (api.labelTaken(accounts, app.slug, trimmed, null)
-        ? `Another ${app.name} account already has this label.`
-        : null);
+    const refused = labelProblem(accounts, app.slug, trimmed, null);
     const user = userId.trim();
-    const userText =
-      needsUserId && user === "" ? "Enter the Composio User ID." : null;
-    setProblem(text);
-    setUserProblem(userText);
-    if (text === null && userText === null) {
+    const missing = needsUserId && user === "";
+    setProblem(refused);
+    setUserMissing(missing);
+    if (refused === null && !missing) {
       onSubmit(
         trimmed,
         // Without bots removed meanwhile.
@@ -738,16 +806,16 @@ function AccountForm({
   return (
     <form
       noValidate
-      aria-label="New account"
+      aria-label={t("integrations.new")}
       aria-busy={busy}
       onSubmit={submit}
       className="flex flex-col gap-3"
     >
       {needsUserId ? (
         <Field
-          label="Composio User ID"
-          help="Shown in the connection's details in Composio."
-          problem={userProblem}
+          label={t("integrations.new.userId")}
+          help={t("integrations.new.userId.hint")}
+          problem={userMissing ? t("integrations.new.userId.missing") : null}
           value={userId}
           autoComplete="off"
           autoCapitalize="none"
@@ -758,13 +826,13 @@ function AccountForm({
           autoFocus
           onChange={(event) => {
             setUserId(event.target.value);
-            setUserProblem(null);
+            setUserMissing(false);
           }}
         />
       ) : null}
       <Field
-        label="Label"
-        problem={problem}
+        label={t("integrations.label")}
+        problem={labelProblemText(problem, app.name)}
         value={label}
         autoComplete="off"
         enterKeyHint="go"
@@ -774,18 +842,18 @@ function AccountForm({
           event.target.select();
         }}
         onChange={(event) => {
-          setLabel(event.target.value);
+          setTyped(event.target.value);
           setProblem(null);
         }}
       />
       {assignable ? (
         <div className="flex flex-col gap-1">
           <span className="text-sm font-medium text-foreground">
-            Bot access
+            {t("integrations.access.title")}
           </span>
           <AccessFields
-            selectLabel="Access"
-            listLabel="Bots"
+            selectLabel={t("integrations.access")}
+            listLabel={t("integrations.bots")}
             access={access}
             bots={bots}
             labels={labels}
@@ -799,7 +867,7 @@ function AccountForm({
         {existing === null ? (
           <DialogClose asChild>
             <Button variant="secondary" size="sm" disabled={busy}>
-              Cancel
+              {t("integrations.cancel")}
             </Button>
           </DialogClose>
         ) : (
@@ -809,11 +877,13 @@ function AccountForm({
             disabled={busy}
             onClick={existing.onBack}
           >
-            Back
+            {t("integrations.back")}
           </Button>
         )}
         <Button type="submit" size="sm" disabled={busy}>
-          {busy && existing !== null ? "Checking…" : "Add account"}
+          {busy && existing !== null
+            ? t("integrations.new.checking")
+            : t("integrations.new.submit")}
         </Button>
       </DialogFooter>
     </form>
@@ -830,16 +900,25 @@ type Step =
       readonly account: api.ExistingAccount;
       readonly detail: string;
     }
-  | { readonly kind: "working"; readonly text: string }
+  | { readonly kind: "working"; readonly text: PlainKey }
   | { readonly kind: "waiting"; readonly link: api.Attempt }
   | {
       readonly kind: "ready";
       readonly attempt: string;
       readonly identity: string | null;
     }
-  | { readonly kind: "failed"; readonly text: string };
+  | { readonly kind: "failed"; readonly failure: FailureKey };
 
-const STARTING: Step = { kind: "working", text: "Preparing the sign-in…" };
+const STARTING: Step = {
+  kind: "working",
+  text: "integrations.signIn.preparing",
+};
+
+/** What connecting an app did, to say with the account's `name`. */
+export interface Done {
+  readonly key: "integrations.added" | "integrations.reconnected";
+  readonly name: string;
+}
 
 /**
  * Connects an app. The connections the profile already has come first: one of
@@ -880,8 +959,8 @@ export function ConnectApp({
   /** Goes to the form for a new profile instead. */
   readonly onAddProfile: () => void;
   readonly onBusy: (busy: boolean) => void;
-  /** It is stored; `leftover` is what stayed at the provider, if anything. */
-  readonly onDone: (note: string, leftover: string | null) => void;
+  /** It is stored; `oldKept` if the provider still holds the old sign-in. */
+  readonly onDone: (done: Done, oldKept: boolean) => void;
 }) {
   const profileField = useId();
   /** The newest sign-in asked for; answers to older ones are dropped. */
@@ -900,7 +979,7 @@ export function ConnectApp({
   /** Polls without a result yet; each one schedules the next. */
   const [polls, setPolls] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<FailureKey | null>(null);
   /** What the user chose; until then it depends on what the profile has. */
   const [chosen, setChosen] = useState<Source | null>(null);
   /** Off once the profile changed, so its field keeps the focus. */
@@ -949,7 +1028,7 @@ export function ConnectApp({
         },
         (error: unknown) => {
           if (mine === run.current) {
-            setStep({ kind: "failed", text: providerFailure(error) });
+            setStep({ kind: "failed", failure: providerFailure(error) });
           }
         },
       );
@@ -978,8 +1057,8 @@ export function ConnectApp({
       attempt: string,
       label: string,
       access: api.Access,
-      note: string,
-      failed: (text: string) => void,
+      done: Done,
+      failed: (failure: FailureKey) => void,
     ) => {
       // From here on leaving must not drop it: the engine may be done.
       live.current = null;
@@ -988,12 +1067,7 @@ export function ConnectApp({
       api.finishConnect(engineKey, attempt, label, access).then(
         (oldKept) => {
           onBusy(false);
-          onDone(
-            note,
-            oldKept
-              ? `${note} Composio still holds the earlier sign-in; delete it there.`
-              : null,
-          );
+          onDone(done, oldKept);
         },
         (error: unknown) => {
           live.current = attempt;
@@ -1013,7 +1087,7 @@ export function ConnectApp({
     userId: string | null,
   ) => {
     if (!profiles.some((entry) => entry.id === from.profileId)) {
-      setFailure("This provider was removed. Go back and choose another one.");
+      setFailure("integrations.new.provider.back");
       return;
     }
     setFailure(null);
@@ -1032,8 +1106,11 @@ export function ConnectApp({
         () => {
           onBusy(false);
           onDone(
-            `Added ${api.accountName({ app: from.account.app, label })}.`,
-            null,
+            {
+              key: "integrations.added",
+              name: api.accountName({ app: from.account.app, label }),
+            },
+            false,
           );
         },
         (error: unknown) => {
@@ -1058,17 +1135,23 @@ export function ConnectApp({
             live.current = null;
             setStep({
               kind: "failed",
-              text: "The sign-in did not finish, or took too long.",
+              failure: "integrations.signIn.failed",
             });
           } else if (reconnect !== null && progress.sameAccount) {
-            setStep({ kind: "working", text: "Reconnecting…" });
+            setStep({
+              kind: "working",
+              text: "integrations.signIn.reconnecting",
+            });
             finish(
               waiting,
               reconnect.label,
               reconnect.botIds,
-              `Reconnected ${api.accountName(reconnect)}.`,
-              (text) => {
-                setStep({ kind: "failed", text });
+              {
+                key: "integrations.reconnected",
+                name: api.accountName(reconnect),
+              },
+              (reason) => {
+                setStep({ kind: "failed", failure: reason });
               },
             );
           } else {
@@ -1083,7 +1166,7 @@ export function ConnectApp({
           if (mine !== run.current) return;
           const code = codeOf(error);
           if (code === "forbidden" || code === "unauthorized") {
-            setStep({ kind: "failed", text: providerFailure(error) });
+            setStep({ kind: "failed", failure: providerFailure(error) });
           } else {
             // The engine or the network is away for now.
             setPolls((count) => count + 1);
@@ -1120,19 +1203,23 @@ export function ConnectApp({
         )
       : undefined;
 
-  let title = "Connect an app";
+  const failureNote = failure === null ? null : failureText(failure);
+
+  let title = t("integrations.new.title");
   let description: string | null = null;
   if (reconnect !== null) {
-    title = `Reconnect ${api.accountName(reconnect)}`;
+    title = t("integrations.reconnect.named", {
+      name: api.accountName(reconnect),
+    });
     if (signInAs !== null) {
-      description = `Sign in as ${signInAs}.`;
+      description = t("integrations.signIn.as", { identity: signInAs });
     }
   } else if (step.kind === "import") {
-    title = `Add ${api.appName(step.account.app)}`;
+    title = t("integrations.new.add", { app: api.appName(step.account.app) });
   } else if (step.kind !== "choose") {
-    title = `Connect ${name}`;
+    title = t("integrations.new.connect", { app: name });
   } else if (full) {
-    description = `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`;
+    description = t("integrations.full", { max: api.MAX_ACCOUNTS });
   }
 
   return (
@@ -1149,8 +1236,8 @@ export function ConnectApp({
           {gone ? (
             <Problem>
               {profiles.length > 0
-                ? "This provider was removed. Choose another one."
-                : "This provider was removed. Close this and add a provider."}
+                ? t("integrations.new.provider.gone")
+                : t("integrations.new.provider.none")}
             </Problem>
           ) : null}
           {profiles.length > (gone ? 0 : 1) ? (
@@ -1159,7 +1246,7 @@ export function ConnectApp({
                 htmlFor={profileField}
                 className="text-sm font-medium text-foreground"
               >
-                Provider
+                {t("integrations.provider")}
               </label>
               <SettingsSelect
                 id={profileField}
@@ -1169,7 +1256,7 @@ export function ConnectApp({
                     ? [
                         {
                           value: "",
-                          label: "Choose a provider",
+                          label: t("integrations.new.provider.choose"),
                           disabled: true,
                         },
                       ]
@@ -1209,7 +1296,7 @@ export function ConnectApp({
                   failure={
                     connections.error === null
                       ? null
-                      : providerFailure(connections.error)
+                      : t(providerFailure(connections.error))
                   }
                   onPick={(account, detail) => {
                     setFailure(null);
@@ -1238,7 +1325,7 @@ export function ConnectApp({
                   onClick={onAddProfile}
                   className="self-start"
                 >
-                  Add Composio For You
+                  {t("integrations.new.addPersonal")}
                 </Button>
               ) : null}
             </>
@@ -1250,12 +1337,14 @@ export function ConnectApp({
         <>
           <p role="status" className="text-sm wrap-break-word">
             {step.account.identity === null
-              ? `Composio connection ${step.detail}, owner unknown. Add it only if you know it.`
-              : `Connected in Composio as ${step.detail}`}
+              ? t("integrations.new.found.unknown", { detail: step.detail })
+              : t("integrations.new.found", { detail: step.detail })}
           </p>
           {twin === undefined ? null : (
             <p className="text-sm wrap-break-word text-muted-foreground">
-              {`${api.accountName(twin)} has the same sign-in name.`}
+              {t("integrations.new.found.twin", {
+                name: api.accountName(twin),
+              })}
             </p>
           )}
           <AccountForm
@@ -1277,7 +1366,7 @@ export function ConnectApp({
               },
             }}
             busy={saving}
-            failure={failure}
+            failure={failureNote}
             onSubmit={(label, access, userId) => {
               addExisting(step, label, access, userId);
             }}
@@ -1287,21 +1376,21 @@ export function ConnectApp({
 
       {step.kind === "working" ? (
         <p role="status" className="text-sm text-muted-foreground">
-          {step.text}
+          {t(step.text)}
         </p>
       ) : null}
 
       {step.kind === "waiting" ? (
         <ComposioLink
           url={step.link.url}
-          label={`Sign in to ${name}`}
+          label={t("integrations.signIn", { app: name })}
           primary
         />
       ) : null}
 
       {step.kind === "failed" ? (
         <>
-          <Problem>{step.text}</Problem>
+          <Problem>{failureText(step.failure)}</Problem>
           <DialogFooter className="flex-row justify-end">
             {reconnect === null ? (
               <Button
@@ -1313,7 +1402,7 @@ export function ConnectApp({
                   setStep({ kind: "choose" });
                 }}
               >
-                Choose another app
+                {t("integrations.signIn.otherApp")}
               </Button>
             ) : null}
             {app === null ? null : (
@@ -1323,7 +1412,7 @@ export function ConnectApp({
                   begin(app);
                 }}
               >
-                Try again
+                {t("common.tryAgain")}
               </Button>
             )}
           </DialogFooter>
@@ -1334,12 +1423,15 @@ export function ConnectApp({
         known !== undefined ? (
           <>
             <p role="status" className="text-sm wrap-break-word">
-              {`${identity ?? ""} is already connected as ${api.accountName(known)}. Delete the extra sign-in in Composio.`}
+              {t("integrations.signIn.known", {
+                identity: identity ?? "",
+                name: api.accountName(known),
+              })}
             </p>
             <DialogFooter className="flex-row justify-end">
               <DialogClose asChild>
                 <Button variant="secondary" size="sm">
-                  Close
+                  {t("common.close")}
                 </Button>
               </DialogClose>
               <Button
@@ -1348,7 +1440,7 @@ export function ConnectApp({
                   begin(app);
                 }}
               >
-                Use another account
+                {t("integrations.signIn.otherAccount")}
               </Button>
             </DialogFooter>
           </>
@@ -1356,13 +1448,12 @@ export function ConnectApp({
           <>
             <p role="status" className="text-sm wrap-break-word">
               {identity === null
-                ? `Signed in to ${name}, account unknown. Add it only if you just signed in yourself.`
-                : `Connected as ${identity}`}
+                ? t("integrations.signIn.done.unknown", { app: name })
+                : t("integrations.signIn.done", { identity })}
             </p>
             {reconnect === null ? null : (
               <p className="text-sm wrap-break-word text-warning">
-                Not confirmed as the same account. It becomes a new account
-                without bots.
+                {t("integrations.signIn.unconfirmed")}
               </p>
             )}
             <AccountForm
@@ -1374,14 +1465,17 @@ export function ConnectApp({
               assignable={reconnect === null}
               existing={null}
               busy={saving}
-              failure={failure}
+              failure={failureNote}
               onSubmit={(label, access) => {
                 setFailure(null);
                 finish(
                   step.attempt,
                   label,
                   access,
-                  `Added ${api.accountName({ app: app.slug, label })}.`,
+                  {
+                    key: "integrations.added",
+                    name: api.accountName({ app: app.slug, label }),
+                  },
                   setFailure,
                 );
               }}

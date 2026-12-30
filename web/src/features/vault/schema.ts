@@ -1,51 +1,74 @@
+import { t, type PlainKey } from "../../i18n";
 import type { Field, Item } from "./api";
 
-export const kinds: Record<Field["kind"], string> = {
-  text: "Text",
-  email: "Email",
-  url: "URL",
-  password: "Password",
-  concealed: "Concealed text",
-  otp: "One-time password",
-  api_key: "API key",
-  ssh_key: "SSH key",
-  file: "File",
-  custom: "Custom",
+export const kindTexts: Record<Field["kind"], PlainKey> = {
+  text: "vault.kind.text",
+  email: "vault.kind.email",
+  url: "vault.kind.url",
+  password: "vault.kind.password",
+  concealed: "vault.kind.concealed",
+  otp: "vault.kind.otp",
+  api_key: "vault.kind.apiKey",
+  ssh_key: "vault.kind.sshKey",
+  file: "vault.kind.file",
+  custom: "vault.kind.custom",
 };
 
-export const starters: { name: string; fields: Field[] }[] = [
+/**
+ * The field labels are saved with the item and compared to saved ones, so
+ * they are the same in every language; `fieldLabel` shows them.
+ */
+export const starters: { name: PlainKey; fields: Field[] }[] = [
   {
-    name: "Login",
+    name: "vault.type.login",
     fields: [
       { id: "username", label: "Username", kind: "text" },
       { id: "password", label: "Password", kind: "password" },
     ],
   },
   {
-    name: "API key",
+    name: "vault.kind.apiKey",
     fields: [{ id: "api_key", label: "API key", kind: "api_key" }],
   },
   {
-    name: "SSH key",
+    name: "vault.kind.sshKey",
     fields: [{ id: "private_key", label: "Private key", kind: "ssh_key" }],
   },
   {
-    name: "File",
+    name: "vault.kind.file",
     fields: [{ id: "file", label: "File", kind: "file" }],
   },
   {
-    name: "Secure note",
+    name: "vault.type.note",
     fields: [{ id: "note", label: "Note", kind: "concealed" }],
   },
   {
-    name: "One-time password",
+    name: "vault.kind.otp",
     fields: [{ id: "otp", label: "Authenticator secret", kind: "otp" }],
   },
   {
-    name: "Custom",
+    name: "vault.kind.custom",
     fields: [{ id: "field1", label: "", kind: "custom" }],
   },
 ];
+
+/** The labels that croffle itself gives to the fields of an item. */
+const labelTexts: ReadonlyMap<string, PlainKey> = new Map([
+  ["Username", "vault.label.username"],
+  ["Password", "vault.label.password"],
+  ["API key", "vault.kind.apiKey"],
+  ["Private key", "vault.label.privateKey"],
+  ["File", "vault.kind.file"],
+  ["Note", "vault.label.note"],
+  ["Authenticator secret", "vault.label.otp"],
+  ["One-time code", "vault.label.code"],
+]);
+
+/** How the label of an item's field is shown. Never save or compare it. */
+export function fieldLabel({ label }: Pick<Field, "label">) {
+  const text = labelTexts.get(label);
+  return text ? t(text) : label;
+}
 
 /** Live catalogs are never sources for new saved links. */
 export const liveKinds: readonly string[] = ["op", "dcli"];
@@ -72,15 +95,15 @@ export function providerName(kind: string) {
 export function referenceHelp(kind: string) {
   switch (kind) {
     case "bw":
-      return "Use the item UUID followed by /username, /password or /totp.";
+      return t("vault.reference.bw");
     case "bws":
-      return "Use the secret UUID.";
+      return t("vault.reference.bws");
     case "vault":
-      return "Use mount/path#field for a KV v2 secret.";
+      return t("vault.reference.vault");
     case "keychain":
-      return "Use a service/account allowed by the node operator.";
+      return t("vault.reference.keychain");
     default:
-      return "Use the reference format specified by the provider operator.";
+      return t("vault.reference.other");
   }
 }
 

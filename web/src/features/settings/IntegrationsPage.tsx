@@ -12,6 +12,7 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
@@ -35,10 +36,14 @@ import {
 } from "./ConnectionRow";
 import { useSettingsSheet } from "./detailRoute";
 import {
-  commonFailure,
+  commonFailureKey,
   ConnectApp,
+  labelProblem,
+  labelProblemText,
   ProfileForm,
   ReplaceKey,
+  type Done,
+  type LabelProblem,
 } from "./IntegrationForms";
 import * as api from "./integrations";
 import { LoadingRows } from "./LoadingRows";
@@ -76,16 +81,42 @@ type Open =
       readonly reconnect: api.Account | null;
     };
 
-function accountFailure(error: unknown): string {
+/** What a change left behind for the user to remove. */
+type Leftover =
+  /** Composio may still be allowed in the settings of the `app` itself. */
+  | { readonly kind: "app"; readonly name: string; readonly app: string }
+  /** Composio still holds the sign-in that a new one replaced. */
+  | { readonly kind: "signIn"; readonly done: Done };
+
+function leftoverText(leftover: Leftover): string {
+  if (leftover.kind === "app") {
+    const { name, app } = leftover;
+    return t("integrations.leftover.app", { name, app });
+  }
+  const { key, name } = leftover.done;
+  return t("integrations.leftover.signIn", { done: t(key, { name }) });
+}
+
+/** What the bin does to an account, and its name with the account's. */
+const REMOVALS = {
+  disconnect: {
+    word: "integrations.disconnect",
+    named: "integrations.disconnect.named",
+  },
+  forget: { word: "integrations.forget", named: "integrations.forget.named" },
+  remove: { word: "integrations.remove", named: "integrations.remove.named" },
+} as const;
+
+function accountFailure(error: unknown): PlainKey {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "conflict":
-      return "Something changed first. Try again.";
+      return "integrations.failure.changed";
     case "invalid":
-      return "The engine refused this change. The account or a bot may have changed.";
+      return "integrations.failure.refused";
     case "forbidden":
-      return "Composio no longer accepts this provider's key. Replace the key.";
+      return "integrations.failure.key";
     default:
-      return commonFailure(error);
+      return commonFailureKey(error);
   }
 }
 
@@ -122,24 +153,20 @@ function LabelForm({
   readonly onSave: (label: string) => void;
 }) {
   const [label, setLabel] = useState(account.label);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<LabelProblem | null>(null);
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     const trimmed = label.trim();
-    const text =
-      api.nameProblem(trimmed) ??
-      (api.labelTaken(accounts, account.app, trimmed, account.id)
-        ? `Another ${api.appName(account.app)} account already has this label.`
-        : null);
-    setProblem(text);
-    if (text === null) onSave(trimmed);
+    const refused = labelProblem(accounts, account.app, trimmed, account.id);
+    setProblem(refused);
+    if (refused === null) onSave(trimmed);
   };
   return (
     <form noValidate onSubmit={submit} className="flex flex-col gap-2">
       <Field
-        label="Label"
-        problem={problem}
+        label={t("integrations.label")}
+        problem={labelProblemText(problem, api.appName(account.app))}
         value={label}
         autoComplete="off"
         enterKeyHint="done"
@@ -158,7 +185,7 @@ function LabelForm({
         disabled={busy}
         className={cn(phone ? "w-full" : "self-start")}
       >
-        Save label
+        {t("integrations.label.save")}
       </Button>
     </form>
   );
@@ -186,11 +213,12 @@ function Disconnect({
   }, []);
   const held = account.status === "revocation_failed";
   const imported = account.imported === true;
-  let question = `Disconnect ${api.accountName(account)}?`;
+  const name = api.accountName(account);
+  let question = t("integrations.disconnect.question", { name });
   if (held) {
-    question = `Forget ${api.accountName(account)}? Delete its sign-in in Composio.`;
+    question = t("integrations.forget.question", { name });
   } else if (imported) {
-    question = `Remove ${api.accountName(account)} from Croffle?`;
+    question = t("integrations.remove.question", { name });
   }
   return (
     <div
@@ -211,7 +239,7 @@ function Disconnect({
               onDisconnect(true);
             }}
           >
-            Remove and revoke access
+            {t("integrations.disconnect.revoke")}
           </Button>
         )}
         <Button
@@ -222,10 +250,10 @@ function Disconnect({
             onDisconnect(false);
           }}
         >
-          Remove from Croffle
+          {t("integrations.disconnect.keepSignIn")}
         </Button>
         <Button ref={keep} variant="outline" size="sm" onClick={onKeep}>
-          Keep
+          {t("integrations.keep")}
         </Button>
       </div>
     </div>
@@ -338,56 +366,56 @@ function AccountRow({
   };
 
   let status = "";
-  if (saving) status = "Saving…";
-  else if (saved) status = "Saved.";
+  if (saving) status = t("integrations.saving");
+  else if (saved) status = t("integrations.saved");
 
+  const via = t("integrations.account.via", { provider: profile });
   const identity =
-    account.identity === null
-      ? `via ${profile}`
-      : `${account.identity} · via ${profile}`;
+    account.identity === null ? via : `${account.identity} · ${via}`;
   let trouble: string | null = null;
   if (held) {
-    trouble = "Still connected at Composio. No bot can use it.";
+    trouble = t("integrations.account.held");
   } else if (account.status === "reconnect") {
     trouble = imported
-      ? "Stopped working. Repair it in Composio, then remove and add it again."
-      : "Sign-in expired. Reconnect needed.";
+      ? t("integrations.account.broken")
+      : t("integrations.account.expired");
   }
-  let removeWord = "Disconnect";
-  if (held) removeWord = "Forget";
-  else if (imported) removeWord = "Remove";
+  let removal: keyof typeof REMOVALS = "disconnect";
+  if (held) removal = "forget";
+  else if (imported) removal = "remove";
+  const removeName = t(REMOVALS[removal].named, { name });
 
   const retryButton = (
     <Button
       variant="outline"
       size="sm"
-      aria-label={`Try again to revoke ${name}`}
+      aria-label={t("integrations.disconnect.retry", { name })}
       disabled={busy}
       onClick={() => {
         onDisconnect(true);
       }}
     >
-      Try again
+      {t("common.tryAgain")}
     </Button>
   );
   const reconnectButton =
     account.status === "reconnect" && !imported ? (
       <Button
         size="sm"
-        aria-label={`Reconnect ${name}`}
+        aria-label={t("integrations.reconnect.named", { name })}
         disabled={!connectable}
         onClick={(event) => {
           onReconnect(event.currentTarget);
         }}
       >
-        Reconnect
+        {t("integrations.reconnect")}
       </Button>
     ) : null;
   const accessFields = (
     <>
       <AccessFields
-        selectLabel={`Access for ${name}`}
-        listLabel={`Bots for ${name}`}
+        selectLabel={t("integrations.access.named", { name })}
+        listLabel={t("integrations.bots.named", { name })}
         access={access}
         bots={bots}
         labels={labels}
@@ -427,7 +455,7 @@ function AccountRow({
           }}
           className={cn(phone ? "self-end" : "self-start")}
         >
-          Sign in again
+          {t("integrations.account.signInAgain")}
         </Button>
       ) : null}
     </>
@@ -444,12 +472,12 @@ function AccountRow({
   if (phone) {
     const users =
       access === null
-        ? "All bots"
+        ? t("integrations.bots.all")
         : botCount(bots.filter((bot) => access.includes(bot.id)).length);
     return (
       <div
         role="group"
-        aria-label={`Account ${name}`}
+        aria-label={t("integrations.account.named", { name })}
         aria-busy={saving}
         className="flex flex-col"
       >
@@ -462,7 +490,7 @@ function AccountRow({
           status={null}
           warning={
             imported && trouble !== null
-              ? "Stopped working. Repair it in Composio."
+              ? t("integrations.account.broken.short")
               : trouble
           }
           onOpen={() => {
@@ -481,7 +509,7 @@ function AccountRow({
           {sheet ? (
             <DetailSheet
               title={name}
-              description="Bots, label, and sign-in"
+              description={t("integrations.account.sheet")}
               onClose={onClose}
               returnFocus={returnFocus}
               action={
@@ -490,8 +518,8 @@ function AccountRow({
                     ref={removeButton}
                     actions={[
                       {
-                        label: removeWord,
-                        name: `${removeWord} ${name}`,
+                        label: t(REMOVALS[removal].word),
+                        name: removeName,
                         icon: Trash2,
                         disabled: busy,
                         onSelect: () => {
@@ -554,7 +582,7 @@ function AccountRow({
     <div
       ref={row}
       role="group"
-      aria-label={`Account ${name}`}
+      aria-label={t("integrations.account.named", { name })}
       aria-busy={saving}
       data-settings-escape={view === null ? undefined : ""}
       onKeyDown={(event) => {
@@ -602,14 +630,14 @@ function AccountRow({
               ref={editButton}
               variant={view === "edit" ? "secondary" : "ghost"}
               size="sm"
-              aria-label={`Edit ${name}`}
+              aria-label={t("integrations.account.edit", { name })}
               aria-expanded={view === "edit"}
               aria-controls={view === "edit" ? panelId : undefined}
               onClick={() => {
                 show(view === "edit" ? null : "edit");
               }}
             >
-              Edit
+              {t("integrations.edit")}
             </Button>
           </>
         )}
@@ -617,7 +645,7 @@ function AccountRow({
           ref={removeButton}
           variant="ghost"
           size="icon"
-          aria-label={`${removeWord} ${name}`}
+          aria-label={removeName}
           disabled={busy}
           onClick={() => {
             show("disconnect");
@@ -674,9 +702,10 @@ function ProfileRow({
   const removeButton = useRef<HTMLButtonElement>(null);
   const count = accounts.length;
   const personal = profile.provider === api.COMPOSIO_PERSONAL;
+  const provider = api.providerName(profile.provider);
   const kind = personal
-    ? api.providerName(profile.provider)
-    : `${api.providerName(profile.provider)} project`;
+    ? provider
+    : t("integrations.provider.project", { provider });
   const keep = () => {
     removeButton.current?.focus();
     onConfirming(false);
@@ -685,7 +714,7 @@ function ProfileRow({
   return (
     <div
       role="group"
-      aria-label={`Provider ${profile.name}`}
+      aria-label={t("integrations.provider.named", { name: profile.name })}
       data-settings-escape={confirming ? "" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape" && confirming) {
@@ -706,7 +735,7 @@ function ProfileRow({
             {profile.name}
           </span>
           <span className="text-xs text-muted-foreground">
-            {`${kind} · ${count === 1 ? "1 app account" : `${String(count)} app accounts`}`}
+            {`${kind} · ${t("integrations.provider.accounts", { count })}`}
           </span>
         </div>
         {/* On a phone these take their own line, below the name and the bin. */}
@@ -720,26 +749,30 @@ function ProfileRow({
           <Button
             variant="outline"
             size="sm"
-            aria-label={`View connections for ${profile.name}`}
+            aria-label={t("integrations.provider.connections.named", {
+              name: profile.name,
+            })}
             disabled={!connectable}
             onClick={(event) => {
               onView(event.currentTarget);
             }}
           >
-            View connections
+            {t("integrations.provider.connections")}
           </Button>
           {/* Only an existing account can prove a new project key's project. */}
           {count === 0 && !personal ? null : (
             <Button
               variant="ghost"
               size="sm"
-              aria-label={`Replace key of ${profile.name}`}
+              aria-label={t("integrations.key.replace.named", {
+                name: profile.name,
+              })}
               disabled={!connectable}
               onClick={(event) => {
                 onReplace(event.currentTarget);
               }}
             >
-              Replace key
+              {t("integrations.key.replace")}
             </Button>
           )}
         </div>
@@ -747,7 +780,9 @@ function ProfileRow({
           ref={removeButton}
           variant="ghost"
           size="icon"
-          aria-label={`Remove provider ${profile.name}`}
+          aria-label={t("integrations.provider.remove.named", {
+            name: profile.name,
+          })}
           disabled={busy}
           onClick={() => {
             onConfirming(true);
@@ -761,11 +796,16 @@ function ProfileRow({
           <Confirm
             question={
               count === 0
-                ? `Remove ${profile.name}? This deletes its key.`
-                : `Remove ${profile.name}? This deletes its key and removes these accounts: ${names}.`
+                ? t("integrations.provider.remove.question", {
+                    name: profile.name,
+                  })
+                : t("integrations.provider.remove.questionAccounts", {
+                    name: profile.name,
+                    accounts: names,
+                  })
             }
-            confirm="Remove provider"
-            keep="Keep"
+            confirm={t("integrations.provider.remove")}
+            keep={t("integrations.keep")}
             destructive
             busy={busy}
             onConfirm={onRemove}
@@ -845,12 +885,13 @@ export function IntegrationsPage({
   const [asking, setAsking] = useState<string | null>(null);
   /** The profile whose removal is asked about. */
   const [removing, setRemoving] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ id: string; text: string } | null>(
-    null,
-  );
+  const [failure, setFailure] = useState<{
+    readonly id: string;
+    readonly text: PlainKey;
+  } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   /** What a change left behind at the provider, for the user to finish. */
-  const [leftover, setLeftover] = useState<string | null>(null);
+  const [leftover, setLeftover] = useState<Leftover | null>(null);
   const [dialog, setDialog] = useState<Open | null>(null);
   /** Also of the one that has just closed. */
   const dialogKind = useHeld(dialog?.kind, dialog === null);
@@ -1060,21 +1101,19 @@ export function IntegrationsPage({
           });
         }
         if (!revoke) {
-          setNote(`Removed ${name} from Croffle.`);
+          setNote(t("integrations.removed", { name }));
         } else if (!deleted) {
           patch(account.id, { status: "revocation_failed", botIds: [] });
           setFailure({
             id: account.id,
             text: revoked
-              ? "Composio did not delete the sign-in. Try again."
-              : "Composio did not revoke or delete the sign-in. Try again.",
+              ? "integrations.failure.notDeleted"
+              : "integrations.failure.notRevoked",
           });
         } else if (revoked) {
-          setNote(`Removed ${name} and revoked its access.`);
+          setNote(t("integrations.revoked", { name }));
         } else {
-          setLeftover(
-            `Removed ${name}. Remove Composio in your ${app} security settings, too.`,
-          );
+          setLeftover({ kind: "app", name, app });
         }
       },
       () => {
@@ -1097,7 +1136,7 @@ export function IntegrationsPage({
 
   const added = async (profileId: string, name: string) => {
     const next = await load();
-    setNote(`Added ${name}.`);
+    setNote(t("integrations.provider.added", { name }));
     // On to its first app, unless the profile is gone again.
     setDialog(
       next?.profiles.some((profile) => profile.id === profileId) === true
@@ -1114,8 +1153,8 @@ export function IntegrationsPage({
         }}
       >
         {state === null
-          ? "Check the connection to the engine."
-          : "Could not refresh the integrations."}
+          ? t("integrations.checkConnection")
+          : t("integrations.refreshFailed")}
       </Problem>
     );
   const loading = state === null && loadFailure === null;
@@ -1125,7 +1164,7 @@ export function IntegrationsPage({
     <>
       <SettingsSection
         id={INTEGRATIONS_TARGET}
-        title="Apps"
+        title={t("integrations.title")}
         busy={loading}
         action={
           loading ? (
@@ -1156,14 +1195,14 @@ export function IntegrationsPage({
               }}
             >
               <Plus aria-hidden="true" className="size-4" />
-              Connect app
+              {t("integrations.connect")}
             </Button>
           )
         }
         description={
           full ? (
             <span id={limitId}>
-              {`All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`}
+              {t("integrations.full", { max: api.MAX_ACCOUNTS })}
             </span>
           ) : undefined
         }
@@ -1172,22 +1211,25 @@ export function IntegrationsPage({
         <SettingsGroup>
           {state === null ? (
             loading ? (
-              <LoadingRows>Loading the integrations…</LoadingRows>
+              <LoadingRows>{t("integrations.loading")}</LoadingRows>
             ) : (
               <p className="px-3 py-2 text-sm text-muted-foreground">
-                Could not load the integrations.
+                {t("integrations.loadFailed")}
               </p>
             )
           ) : !hasProfiles && connectable ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
-              Set up Composio under App provider below.
+              {t("integrations.setup")}
             </p>
           ) : accounts.length === 0 ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
-              No app accounts yet.
+              {t("integrations.empty")}
             </p>
           ) : (
-            <ul aria-label="App accounts" className="flex flex-col">
+            <ul
+              aria-label={t("integrations.accounts")}
+              className="flex flex-col"
+            >
               {accounts.map((account) => (
                 <li key={account.id}>
                   <AccountRow
@@ -1212,7 +1254,9 @@ export function IntegrationsPage({
                     }
                     busy={busy}
                     connectable={connectable}
-                    failure={failure?.id === account.id ? failure.text : null}
+                    failure={
+                      failure?.id === account.id ? t(failure.text) : null
+                    }
                     phone={phone}
                     sheet={sheetId === account.id}
                     note={note}
@@ -1238,7 +1282,9 @@ export function IntegrationsPage({
                           patch(account.id, { label });
                           closeAccount(account.id);
                           setNote(
-                            `Renamed to ${api.accountName({ ...account, label })}.`,
+                            t("integrations.renamed", {
+                              name: api.accountName({ ...account, label }),
+                            }),
                           );
                         },
                       );
@@ -1267,7 +1313,7 @@ export function IntegrationsPage({
               role="alert"
               className="px-3 py-2 text-sm wrap-break-word text-warning"
             >
-              {leftover}
+              {leftoverText(leftover)}
             </p>
           )}
         </SettingsGroup>
@@ -1275,7 +1321,7 @@ export function IntegrationsPage({
       </SettingsSection>
       <SettingsSection
         id="app-provider"
-        title="App provider"
+        title={t("integrations.provider.title")}
         busy={loading}
         action={
           !hasProfiles || profiles.length >= api.MAX_PROFILES ? undefined : (
@@ -1288,7 +1334,7 @@ export function IntegrationsPage({
               }}
             >
               <Plus aria-hidden="true" className="size-4" />
-              Add provider
+              {t("integrations.provider.add")}
             </Button>
           )
         }
@@ -1297,13 +1343,12 @@ export function IntegrationsPage({
           {state === null ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
               {loading
-                ? "Loading the provider…"
-                : "Could not load the provider."}
+                ? t("integrations.provider.loading")
+                : t("integrations.provider.loadFailed")}
             </p>
           ) : !connectable ? (
             <p className="px-3 py-2 text-sm wrap-break-word text-foreground">
-              Integrations are off. Ask the operator to check the engine’s
-              encryption key.
+              {t("integrations.provider.off")}
             </p>
           ) : !hasProfiles ? (
             <div className="px-3 py-2">
@@ -1317,7 +1362,10 @@ export function IntegrationsPage({
             </div>
           ) : null}
           {hasProfiles ? (
-            <ul aria-label="Providers" className="flex flex-col">
+            <ul
+              aria-label={t("integrations.provider.list")}
+              className="flex flex-col"
+            >
               {profiles.map((profile) => (
                 <li key={profile.id}>
                   <ProfileRow
@@ -1328,7 +1376,9 @@ export function IntegrationsPage({
                     confirming={removing === profile.id}
                     busy={busy}
                     connectable={connectable}
-                    failure={failure?.id === profile.id ? failure.text : null}
+                    failure={
+                      failure?.id === profile.id ? t(failure.text) : null
+                    }
                     onConfirming={(confirming) => {
                       setRemoving(confirming ? profile.id : null);
                     }}
@@ -1351,7 +1401,11 @@ export function IntegrationsPage({
                         () => api.removeProfile(engineKey, profile.id),
                         () => {
                           setRemoving(null);
-                          setNote(`Removed ${profile.name}.`);
+                          setNote(
+                            t("integrations.provider.removed", {
+                              name: profile.name,
+                            }),
+                          );
                           connectButton.current?.focus();
                         },
                       );
@@ -1395,7 +1449,7 @@ export function IntegrationsPage({
             {dialog.kind === "profile" ? (
               <>
                 <DialogHeader>
-                  <DialogTitle>Add provider</DialogTitle>
+                  <DialogTitle>{t("integrations.provider.add")}</DialogTitle>
                 </DialogHeader>
                 <ProfileForm
                   engineKey={engineKey}
@@ -1412,7 +1466,11 @@ export function IntegrationsPage({
                 onBusy={setHeld}
                 onReplaced={() => {
                   setDialog(null);
-                  setNote(`Replaced the key of ${dialog.profile.name}.`);
+                  setNote(
+                    t("integrations.key.replaced", {
+                      name: dialog.profile.name,
+                    }),
+                  );
                   void load();
                 }}
               />
@@ -1431,15 +1489,15 @@ export function IntegrationsPage({
                   setDialog({ kind: "profile" });
                 }}
                 onBusy={setHeld}
-                onDone={(text, left) => {
+                onDone={(done, oldKept) => {
                   const closeDialog = () => {
                     setDialog(null);
                   };
                   // The sheet below must not show again on its way out.
                   if (dialog.reconnect === null) closeDialog();
                   else closeAccount(dialog.reconnect.id, closeDialog);
-                  setNote(text);
-                  setLeftover(left);
+                  setNote(t(done.key, { name: done.name }));
+                  setLeftover(oldKept ? { kind: "signIn", done } : null);
                   void load();
                 }}
               />

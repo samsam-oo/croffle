@@ -1,3 +1,5 @@
+import { t } from "../../i18n";
+
 /**
  * Beside the fields for a key or token: a reminder that plain HTTP does not
  * protect it on the way to the engine. Browsers treat this computer's own
@@ -9,7 +11,7 @@ export function HttpNote() {
   }
   return (
     <p role="note" className="text-xs text-warning">
-      HTTP sends credentials unencrypted. Use a trusted network or HTTPS.
+      {t("channels.http")}
     </p>
   );
 }
