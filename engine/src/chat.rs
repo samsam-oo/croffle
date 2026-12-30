@@ -317,6 +317,7 @@ mod connected;
 mod delete;
 mod drain;
 pub(crate) mod handoff;
+pub(crate) mod hidden;
 pub mod job;
 mod lifecycle;
 pub(crate) mod notice;
@@ -817,6 +818,9 @@ impl Chat {
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(Fault::Invalid)?;
+            if connection.is_none() {
+                hidden::show(&mut tx, session, device).await?;
+            }
             if connection.is_none() && !steers {
                 asking::dismiss(&mut tx, device, session).await?;
             }
@@ -980,6 +984,9 @@ impl Chat {
         // Locks the session row before the event log, like every writer of
         // a turn's ending.
         close_open(&mut tx, session).await?;
+        if connection.is_none() && asked.is_none() {
+            hidden::show(&mut tx, session, device).await?;
+        }
         hold_guests(&mut tx, &guests).await?;
         let approval_id = if risky {
             sqlx::query_scalar(

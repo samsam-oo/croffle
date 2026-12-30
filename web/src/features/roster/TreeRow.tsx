@@ -207,6 +207,7 @@ export function TreeRow({
   selectedRef,
   description,
   details,
+  tag,
   unread = 0,
   jobs = 0,
   busy,
@@ -243,6 +244,8 @@ export function TreeRow({
   readonly description?: string | undefined;
   /** What the second line shows, and the time; absent for a one-line row. */
   readonly details?: Latest | undefined;
+  /** A word about where it is, before its state. */
+  readonly tag?: string | undefined;
   /** How many messages came unseen. */
   readonly unread?: number | undefined;
   /** How many background commands run in it, or in a closed folder. */
@@ -296,6 +299,16 @@ export function TreeRow({
   const dropping = mark === "into";
   const status = (
     <>
+      {tag === undefined ? null : (
+        <span
+          className="
+            shrink-0 text-xs font-normal text-muted-foreground
+            max-lg:text-base
+          "
+        >
+          {tag}
+        </span>
+      )}
       {unread > 0 ? <UnreadBadge count={unread} /> : null}
       {shown !== null ? (
         <StateIcon state={shown} />

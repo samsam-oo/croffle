@@ -609,7 +609,7 @@ describe("Roster", () => {
     const menu = await menuOf(user, "Standup");
     expect(
       menu.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Open chat", "Rename", "Pin", "Archive"]);
+    ).toEqual(["Open chat", "Rename", "Pin", "Hide", "Archive"]);
     await user.click(menu.getByRole("menuitem", { name: "Pin" }));
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({
       op: "pin",
@@ -796,6 +796,80 @@ describe("Roster Compact Mode", () => {
     expect(search()).toHaveValue("scout");
     expect(keysOf("Search results")).toEqual(found);
     expect(notes()).toHaveAccessibleDescription("No messages yet. In Work");
+  });
+});
+
+describe("Roster hiding", () => {
+  it("hides from the row's actions, and undoes it", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(30));
+    const { update } = show(changeTree);
+
+    const menu = await menuOf(user, "Standup");
+    await user.click(menu.getByRole("menuitem", { name: "Hide" }));
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "hide",
+      id: 30,
+      hidden: true,
+    });
+    expect(await screen.findByText("Hid Standup")).toBeInTheDocument();
+    update({
+      ...tree,
+      chats: tree.chats.map((each) =>
+        each.id === 30 ? { ...each, hidden: true } : each,
+      ),
+    });
+    expect(screen.queryByRole("button", { name: /^Standup/u })).toBeNull();
+
+    await user.click(row("Undo"));
+    expect(changeTree).toHaveBeenLastCalledWith({
+      op: "hide",
+      id: 30,
+      hidden: false,
+    });
+  });
+
+  it("leaves a hidden chat out of the list and its unread totals, but not of a search", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(50));
+    const shown: ChatTree = {
+      ...tree,
+      chats: [
+        ...tree.chats,
+        chat(50, "Nightly", { folderId: 5, hidden: true }),
+        chat(51, "Backups", { folderId: 5, hidden: true, pinned: true }),
+      ],
+    };
+    const { onSelect, update } = show(changeTree, shown);
+    const replies = [50n, 51n].map((sessionId) =>
+      create(EventSchema, {
+        cursor: sessionId,
+        kind: "assistant",
+        botId: 1n,
+        sessionId,
+        text: "All fine",
+      }),
+    );
+    update(shown, replies);
+    expect(work()).not.toHaveAccessibleDescription(/unread/u);
+    expect(screen.queryByRole("button", { name: /^Nightly/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Backups/u })).toBeNull();
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search chats" }),
+      "nightly",
+    );
+    const found = screen.getByRole("button", { name: /^Nightly.*Hidden$/u });
+    await user.click(found);
+    expect(onSelect).toHaveBeenCalledWith(50, true);
+
+    const menu = await menuOf(user, "Nightly");
+    await user.click(menu.getByRole("menuitem", { name: "Show in chat list" }));
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "hide",
+      id: 50,
+      hidden: false,
+    });
   });
 });
 

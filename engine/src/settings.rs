@@ -12,6 +12,7 @@
 //! | `bot.<id>.permissions` | [`Permissions`]: what the bot may ask for; absent means [`Permissions::default`] | any active device |
 //! | `ai.helper`    | [`Helper`]: the account and model of helper runs; absent means Automatic | any active device |
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
+//! | `chats.hidden` | `bool`: whether chats that apps and bots start are hidden by default (`chat/hidden.rs`); absent means `false` | any active device |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
 //! | `mcp`          | [`McpServers`]: the registered MCP servers and their bots     | any active device³     |
 //!
@@ -102,6 +103,7 @@ use crate::Fault;
 use crate::ai::catalog::invisible;
 use crate::ai::data::Provider;
 use crate::ai::tools::manage;
+use crate::chat::hidden;
 use crate::config::ApprovalMode;
 use crate::documents::idle::learning::learnable;
 use crate::events;
@@ -739,6 +741,7 @@ pub fn permissions_key(bot: i64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
     Telemetry,
+    HiddenChats,
     AiDefault,
     AiHelper,
     FirstSignIn,
@@ -756,6 +759,7 @@ impl Key {
     fn parse(name: &str) -> Result<Self, Fault> {
         match name {
             "telemetry" => Ok(Self::Telemetry),
+            hidden::KEY => Ok(Self::HiddenChats),
             "ai.default" => Ok(Self::AiDefault),
             HELPER => Ok(Self::AiHelper),
             FIRST_SIGN_IN => Ok(Self::FirstSignIn),
@@ -795,9 +799,11 @@ impl Key {
 
     fn max_bytes(self) -> usize {
         match self {
-            Self::Telemetry | Self::AiDefault | Self::FirstSignIn | Self::BotAsking(_) => {
-                MAX_SMALL_BYTES
-            }
+            Self::Telemetry
+            | Self::HiddenChats
+            | Self::AiDefault
+            | Self::FirstSignIn
+            | Self::BotAsking(_) => MAX_SMALL_BYTES,
             Self::AiHelper => MAX_HELPER_BYTES,
             Self::BotAi(_) => MAX_BOT_AI_BYTES,
             Self::BotApprovals(_) => MAX_APPROVALS_BYTES,
@@ -816,7 +822,9 @@ impl Key {
         }
         guard::check(&text)?;
         let canonical = match self {
-            Self::Telemetry => Value::Bool(value.as_bool().ok_or(Fault::Invalid)?),
+            Self::Telemetry | Self::HiddenChats => {
+                Value::Bool(value.as_bool().ok_or(Fault::Invalid)?)
+            }
             Self::AiDefault => canonical(&typed::<Option<Provider>>(value)?)?,
             Self::AiHelper => {
                 let helper: Helper = typed(value)?;

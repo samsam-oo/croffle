@@ -5,6 +5,7 @@
  * to a device that reviews it, and goes nowhere else. A change that ran
  * without one tells there what it changed (toolDetail.ts).
  */
+import { t } from "../../i18n";
 import type { Json } from "../connection/http";
 
 /** One kind of request, by the fixed name the engine logs. */
@@ -96,6 +97,9 @@ const OPERATIONS = {
       move: "Move a chat",
       pin: "Pin or unpin a chat",
       archive: "Archive or restore a chat or folder",
+      get hide() {
+        return t("chat.manage.hide");
+      },
       organize: "Sort chats into folders",
       undo_organize: "Undo sorting chats into folders",
     },

@@ -67,7 +67,7 @@ function room(
   botId: number,
   title: string,
   fields: Partial<
-    Pick<ChatRoom, "members" | "folderId" | "pinned" | "archived">
+    Pick<ChatRoom, "members" | "folderId" | "pinned" | "archived" | "hidden">
   > = {},
 ): ChatRoom {
   return {
@@ -107,8 +107,8 @@ const FOLDERS: readonly ChatFolder[] = [
 ];
 /**
  * Every bot's primary chat, Sage's still unused, then the rest: two pinned
- * ones, an archived one, one titled by its first message, those with several
- * bots, loose ones for Organize to file, and one per change of `MANAGED`.
+ * ones, an archived one, a hidden one, one titled by its first message, those
+ * with several bots, loose ones for Organize to file, and one per change of `MANAGED`.
  */
 const CHATS: readonly ChatRoom[] = [
   ...[1, 2, 3, 4, 5].map((id) => room(id, id, PRIMARY_TITLE)),
@@ -127,6 +127,7 @@ const CHATS: readonly ChatRoom[] = [
   ...MANAGED.map(({ id, title }) => room(id, MANAGER, title)),
   room(22, 1, "Release week", { folderId: 2 }),
   room(JOBS_CHAT, JOBS_BOT, JOBS_TITLE, { folderId: 2 }),
+  room(24, 4, "Nightly link check", { folderId: 1, hidden: true }),
 ];
 
 /** Every chat and folder as last arranged. */
@@ -144,6 +145,7 @@ const ORDER: readonly ChatRoot[] = [
   { kind: "folder", id: 4 },
   { kind: "chat", id: 22 },
   { kind: "chat", id: JOBS_CHAT },
+  { kind: "chat", id: 24 },
 ];
 
 /** Where Organize files each chat that is still loose, by folder title. */
@@ -308,7 +310,7 @@ function foldersFirst(
       parent = room.folderId ?? null;
     } else {
       const chat = byChat.get(item.id);
-      if (!chat || chat.archived || chat.pinned) continue;
+      if (!chat || chat.archived || chat.hidden || chat.pinned) continue;
       parent = chat.folderId;
     }
     if (!visible(byId, parent)) continue;
@@ -351,6 +353,7 @@ function organize(demo: Demo): Applied {
         chat.folderId === null &&
         !chat.pinned &&
         !chat.archived &&
+        !chat.hidden &&
         !demo.placed.includes(chat.id),
     );
     if (loose.length === 0) continue;
@@ -486,7 +489,14 @@ function applyChange(
         change.op === "rename"
           ? { title: change.title }
           : { archived: change.archived };
-      if (change.kind === "chat") return edit(id, fields);
+      if (change.kind === "chat") {
+        return edit(id, {
+          ...fields,
+          ...(change.op === "archive" && change.archived
+            ? { hidden: false }
+            : {}),
+        });
+      }
       return isFolder(id)
         ? {
             demo: {
@@ -501,6 +511,11 @@ function applyChange(
     }
     case "pin":
       return edit(change.id, { pinned: change.pinned });
+    case "hide":
+      return edit(change.id, {
+        hidden: change.hidden,
+        ...(change.hidden ? { archived: false } : {}),
+      });
     case "move": {
       if (change.kind === "folder") {
         if (!validFolderMoves(folders, [change])) return "invalid";
@@ -678,6 +693,14 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["user", "Rotate the old app logs."],
       ["ai_started"],
       ["assistant", "Rotated and compressed 12 log files."],
+    ],
+  ],
+  [
+    23n,
+    [
+      ["user", "Check every link of the site and list the broken ones."],
+      ["ai_started"],
+      ["assistant", "All 212 links work."],
     ],
   ],
   [
@@ -1309,6 +1332,14 @@ function createDemo() {
     const botId = to?.[0];
     if (to === null || botId === undefined) {
       return false;
+    }
+    // Like the engine, a message brings a hidden chat back.
+    if (chat?.hidden === true) {
+      const shown = { ...chat, hidden: false };
+      update({
+        ...state,
+        chats: state.chats.map((each) => (each === chat ? shown : each)),
+      });
     }
     // Like the engine, a follow-up to an open turn waits for it to end.
     const cursor = (state.events.at(-1)?.cursor ?? 0n) + 1n;

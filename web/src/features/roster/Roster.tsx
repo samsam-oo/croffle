@@ -2,6 +2,8 @@ import {
   Archive,
   BotPlus,
   CircleAlert,
+  Eye,
+  EyeOff,
   Folder,
   FolderPlus,
   MessageSquare,
@@ -114,7 +116,7 @@ import type { SearchPlace } from "./WorkspaceSearch";
 const BRIEF_MS = 3000;
 /** How long the one of Organize stays, with "Undo". */
 const ORGANIZED_MS = 6000;
-/** How long the one of an archived chat or folder stays, with "Undo". */
+/** How long the one of a chat or folder put away stays, with "Undo". */
 const ARCHIVED_MS = 2500;
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
@@ -266,6 +268,12 @@ function treeKeys(
   next?.focus();
 }
 
+/** A chat that was hidden from the list or shown in it again. */
+export interface Relisted {
+  readonly id: number;
+  readonly hidden: boolean;
+}
+
 interface RosterRooms {
   readonly threads: readonly SharedThread[];
   readonly selected: string | null;
@@ -303,6 +311,8 @@ interface RosterProps {
   };
   /** Whether a reload would lose something written here; by default not. */
   readonly unsent?: Unsent | undefined;
+  /** What a chat's own page just did, to say so here; new each time. */
+  readonly relisted?: Relisted | undefined;
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
   /** Opens a chat at one of its messages. */
   readonly onSelectMessage: (id: number, cursor: bigint) => void;
@@ -360,14 +370,15 @@ function Slot({ name }: { readonly name: keyof Slots }) {
  * one hand-made order with optional folders among them. Each chat shows
  * the bots it talks to and its own session's state; it is in one place
  * only. Archived chats and folders, and primary chats nobody used, stay out.
+ * So do hidden chats, but a search finds them, marked as hidden.
  *
  * "New chat", also by its shortcut, asks the caller to open a draft, and
  * "New bot" to create a bot; nothing is created here.
  * "Organize", pressed again to confirm, lets the engine sort loose chats into
- * folders by topic and put folders first at every level. It and archiving
- * can be undone from the notice they leave at the bottom of the list;
+ * folders by topic and put folders first at every level. It, archiving and
+ * hiding can be undone from the notice they leave at the bottom of the list;
  * that no chats were related goes away by itself.
- * Rows open chats; their actions rename, pin, and archive.
+ * Rows open chats; their actions rename, pin, hide, and archive.
  * Dragging reorders rows and moves chats, shared rooms and folders.
  * Only private chats can be pinned or unpinned. See `useTreeDrag`.
  * A line, shown during a chat's drag, ends the pinned chats: a chat
@@ -605,6 +616,7 @@ const ChatRow = memo(function ChatRow({
       aside={label.aside}
       state={state}
       details={compact ? undefined : summary}
+      tag={chat.hidden ? t("chat.hidden") : undefined}
       unread={unread}
       jobs={jobs}
       icon={
@@ -681,6 +693,7 @@ const RosterList = memo(function RosterList({
   navigationBar,
   optionsBar,
   drafts,
+  relisted,
   onSelect,
   onSelectMessage,
   onNewChat,
@@ -813,6 +826,31 @@ const RosterList = memo(function RosterList({
     () => new Map(bots.map((bot) => [bot.id, bot.name])),
     [bots],
   );
+
+  /** What to say once `chat` was hidden or shown again. */
+  const relistedOutcome = (chat: ChatRoom, hidden: boolean): Outcome => {
+    const title = chatTitle(chat, names);
+    const shown = t("roster.shown", { title });
+    return hidden
+      ? {
+          text: t("roster.hidden", { title }),
+          undo: {
+            change: { op: "hide", id: chat.id, hidden: false },
+            shownMs: ARCHIVED_MS,
+            done: shown,
+            problem: changeProblem,
+          },
+        }
+      : { text: shown };
+  };
+  const [told, setTold] = useState(relisted);
+  if (told !== relisted) {
+    setTold(relisted);
+    const chat = tree.chats.find(({ id }) => id === relisted?.id);
+    if (relisted !== undefined && chat !== undefined) {
+      notify(relistedOutcome(chat, relisted.hidden));
+    }
+  }
 
   const toggle = (folderId: number, open: boolean) => {
     setClosed((now) => {
@@ -985,13 +1023,8 @@ const RosterList = memo(function RosterList({
     );
   };
 
-  /** Archives an item shown at row `key`, `title`, offering to undo it. */
-  const archive = (
-    kind: "chat" | "folder",
-    id: number,
-    title: string,
-    key: RowKey,
-  ) => {
+  /** Row `key` is about to leave the list; the focus goes to the next one. */
+  const leave = (key: RowKey) => {
     const rows = scroller.current === null ? [] : rowsIn(scroller.current);
     const at = rows.findIndex((row) => row.dataset["treeRow"] === key);
     // The folder's list item contains its entire subtree.
@@ -1000,6 +1033,16 @@ const RosterList = memo(function RosterList({
     while (branch?.contains(rows[after] ?? null)) after += 1;
     const next = rows[after] ?? rows[at - 1];
     leaving.current = { key, next: next?.dataset["treeRow"] };
+  };
+
+  /** Archives an item shown at row `key`, `title`, offering to undo it. */
+  const archive = (
+    kind: "chat" | "folder",
+    id: number,
+    title: string,
+    key: RowKey,
+  ) => {
+    leave(key);
     const change = { op: "archive", kind, id } as const;
     run([{ ...change, archived: true }], {
       text: `Archived ${title}`,
@@ -1010,6 +1053,13 @@ const RosterList = memo(function RosterList({
         problem: changeProblem,
       },
     });
+  };
+
+  /** Hides the chat at row `key`, offering to undo it, or shows it again. */
+  const relist = (chat: ChatRoom, hidden: boolean, key: RowKey) => {
+    // A search still finds it, so its row there stays.
+    if (hidden && key === chatKey(chat.id)) leave(key);
+    run([{ op: "hide", id: chat.id, hidden }], relistedOutcome(chat, hidden));
   };
 
   const rename = (kind: "chat" | "folder", id: number) => {
@@ -1056,6 +1106,7 @@ const RosterList = memo(function RosterList({
         },
       };
       if (!canChange) return [open];
+      const hidden = chat.hidden === true;
       return [
         open,
         {
@@ -1065,11 +1116,23 @@ const RosterList = memo(function RosterList({
             rename("chat", chat.id);
           },
         },
+        // Pinning a hidden chat would show nowhere.
+        ...(hidden
+          ? []
+          : [
+              {
+                label: t(chat.pinned ? "menu.unpin" : "menu.pin"),
+                icon: chat.pinned ? PinOff : Pin,
+                onSelect: () => {
+                  togglePin(chat);
+                },
+              },
+            ]),
         {
-          label: t(chat.pinned ? "menu.unpin" : "menu.pin"),
-          icon: chat.pinned ? PinOff : Pin,
+          label: t(hidden ? "menu.showInList" : "menu.hide"),
+          icon: hidden ? Eye : EyeOff,
           onSelect: () => {
-            togglePin(chat);
+            relist(chat, !hidden, key);
           },
         },
         {
@@ -1196,7 +1259,7 @@ const RosterList = memo(function RosterList({
         summary={summaries.get(chat.id)}
         state={states.get(chat.id)}
         asking={asking.get(chat.id)}
-        unread={unread.get(chat.id)}
+        unread={chat.hidden ? undefined : unread.get(chat.id)}
         jobs={jobs.get(BigInt(chat.id))}
         current={chat.id === selectedId}
         mark={listed && drag.over?.key === key ? drag.over.mark : undefined}
@@ -1456,8 +1519,9 @@ const RosterList = memo(function RosterList({
         kind: chat.members.length === 0 ? "chat" : "group",
         title: heading,
         ...(detail === "" ? {} : { detail }),
-        unread: unread.get(chat.id) ?? 0,
+        unread: chat.hidden ? 0 : (unread.get(chat.id) ?? 0),
         draft: drafts?.has(chat.id) ?? false,
+        hidden: chat.hidden === true,
         open: (mouseClick) => {
           if (chat.id === selectedId && folder !== undefined && !chat.pinned)
             toggle(folder.id, true);
@@ -1468,15 +1532,17 @@ const RosterList = memo(function RosterList({
     return places;
   };
 
-  /** A found message, or null when its chat is not in this list. */
+  /** A found message, or null when its chat cannot be opened from here. */
   const messageOf = (hit: MessageHit): FoundMessage | null => {
-    const chat = explorer.chats.get(hit.sessionId);
+    const chat =
+      explorer.chats.get(hit.sessionId) ?? explorer.hidden.get(hit.sessionId);
     if (chat === undefined) return null;
     return {
       key: `message:${String(hit.cursor)}`,
       title: chatTitle(chat, names),
       speaker:
         hit.role === "user" ? "You" : (names.get(hit.botId) ?? "Unknown bot"),
+      hidden: chat.hidden === true,
       createdAtMs: hit.createdAtMs,
       snippet: hit.snippet,
       open: () => {

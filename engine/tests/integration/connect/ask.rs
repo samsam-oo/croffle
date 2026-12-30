@@ -519,6 +519,51 @@ async fn each_connection_goes_on_in_a_chat_of_its_own() {
         .await;
 }
 
+/// `hidden` counts for the message that starts the chat, over the user's
+/// default. Later on only the user changes it, by writing there for one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_may_start_its_chat_hidden_and_the_user_brings_it_back() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.fakes.plan("claude", TOKEN_A, "echo");
+    let hidden = async |session: i64| {
+        let chats = env.chats().await;
+        let chat = chats.iter().find(|chat| chat["id"] == session);
+        chat.expect("listed")["hidden"] == json!(true)
+    };
+    let ask = async |access: &str, text: &str, hidden: bool| {
+        let args = json!({"text": text, "hidden": hidden});
+        env.tool(access, "ask", args).await["session_id"]
+            .as_i64()
+            .expect("chat ID")
+    };
+
+    let quiet = env.connect(env.alpha, &CHAT).await;
+    let chat = ask(&quiet.access, "Hello. [[one]]", true).await;
+    assert!(hidden(chat).await);
+    env.ask(&quiet.access, "Go on. [[two]]").await;
+    assert!(hidden(chat).await, "what the app writes shows nothing");
+    let mut app = App::open(&env).await;
+    app.say(chat, "I am here. [[three]]").await;
+    assert_eq!(app.shown("assistant").await.session_id, chat);
+    assert!(!hidden(chat).await);
+    assert_eq!(ask(&quiet.access, "Again. [[four]]", true).await, chat);
+    assert!(!hidden(chat).await, "the user's choice stays");
+
+    let choice = env
+        .post("/api/chat/hidden", &json!({"by_default": true}))
+        .await;
+    assert_eq!(choice.status, 200, "{choice:?}");
+    let plain = env.connect(env.alpha, &CHAT).await;
+    let session = env.ask(&plain.access, "Hello. [[five]]").await.session;
+    assert!(hidden(session).await);
+    let open = env.connect(env.alpha, &CHAT).await;
+    assert!(!hidden(ask(&open.access, "Hello. [[six]]", false).await).await);
+    drop(app);
+    env.finish(&[&quiet.access, &plain.access, &open.access, TOKEN_A])
+        .await;
+}
+
 /// Messages sent at the same time wait for each other as in any chat, and
 /// each is given the answer to itself. A client that hangs up loses its
 /// answer, not its turn: it ends in the chat and runs once.

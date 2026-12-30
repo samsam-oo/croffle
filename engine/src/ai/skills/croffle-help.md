@@ -63,6 +63,10 @@ selecting the bot's name at the top of its direct chat.
 - **AI accounts and models**: Settings > AI Accounts. A bot's models are "Model
   order" on its page > General; the helper model is in Settings > General.
   `ai`, `models`, `set_ai`, `helper`.
+- **Hidden chats**: Settings > Hidden chats lists chats that go on out of the chat
+  list, also those of apps and between bots, and brings them back. Only the user
+  can change "Hide chats of apps and bots" there. Their approvals, questions and
+  failures still reach the user. `chats` marks them `hidden`; `chat` `hide`.
 - **Bot import**: **New bot** > **Import a bot**. Only the user can do it. It
   makes a copy as a new bot.
 

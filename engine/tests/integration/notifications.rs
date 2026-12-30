@@ -2034,6 +2034,45 @@ async fn questions_notify_only_while_they_wait_for_an_answer() {
     .await;
 }
 
+/// A hidden chat is quiet about its replies, not about what waits for the
+/// user or went wrong, work of another bot included.
+#[tokio::test]
+async fn a_hidden_chat_alerts_only_when_it_needs_the_user() {
+    isolated("a_hidden_chat_alerts_only_when_it_needs_the_user", async {
+        let mut fx = Fixture::start().await;
+        let phone = fx.register(&token('a')).await;
+        sqlx::query("UPDATE croffle.sessions SET hidden = true WHERE id = $1")
+            .bind(fx.session)
+            .execute(&fx.pool)
+            .await
+            .expect("hide the chat");
+        fx.watch().await;
+        fx.event("user", "question").await;
+        fx.event("ai_started", "").await;
+        let reply = fx.event("assistant", "answer").await;
+        fx.no_call(QUIET).await;
+        fx.preview(&phone, reply)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+
+        fx.ask('1', "pending", 15).await;
+        assert_eq!(fx.call().await.kind, "answer_needed");
+        fx.resolve('1').await;
+        let turn = fx.turn(fx.session, "").await;
+        fx.approval(fx.session, Some(turn)).await;
+        let asked = fx.call().await;
+        assert_eq!(asked.kind, "answer_needed");
+        let brief = fx.event("bot_message", "brief").await;
+        fx.event("ai_started", &brief.to_string()).await;
+        fx.event("ai_failed", "unavailable").await;
+        let failed = fx.call().await;
+        assert_eq!(failed.kind, "answer_needed");
+        assert_ne!(failed.id, asked.id);
+        fx.finish().await;
+    })
+    .await;
+}
+
 /// Any turn may wait for an answer, and only a device can give it. One of a
 /// channel's session names neither that chat nor what is asked.
 #[tokio::test]

@@ -22,7 +22,7 @@ const FOLDERS: &str = concat!(
          JOIN visible v ON f.parent_id = v.id WHERE NOT f.archived AND cardinality(v.ids) < 8 \
      ), members AS MATERIALIZED ( \
          SELECT s.id, s.folder_id, s.title, \
-             NOT s.archived AND NOT s.pinned AND NOT s.connected_app \
+             NOT s.archived AND NOT s.hidden AND NOT s.pinned AND NOT s.connected_app \
                  AND lower(s.title) <> ALL ($1) AS eligible, ",
     tree::activity!(),
     " AS activity FROM croffle.sessions s JOIN visible f ON f.id = s.folder_id \

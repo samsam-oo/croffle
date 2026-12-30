@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { chatTime, useToday } from "./chatTime";
 import {
@@ -24,7 +25,7 @@ export function MessageResult({
   readonly message: FoundMessage;
   readonly words: readonly string[];
 }) {
-  const { title, speaker, createdAtMs, snippet } = message;
+  const { title, speaker, hidden, createdAtMs, snippet } = message;
   const time = chatTime(createdAtMs, useToday());
   return (
     <span className="flex min-w-0 flex-1 flex-col whitespace-normal">
@@ -39,6 +40,12 @@ export function MessageResult({
           <span className="sr-only">, </span>
           {speaker}
         </span>
+        {hidden ? (
+          <span className="shrink-0 text-xs font-normal text-muted-foreground">
+            <span className="sr-only">, </span>
+            {t("chat.hidden")}
+          </span>
+        ) : null}
         {time === null ? null : (
           <time
             dateTime={new Date(createdAtMs).toISOString()}

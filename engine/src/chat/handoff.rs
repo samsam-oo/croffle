@@ -5,7 +5,8 @@
 //! A handoff belongs to its source chat and the AI turn that asked for it,
 //! and has one to [`MAX_JOBS`] jobs, each an explicit brief of at most
 //! [`MAX_BRIEF_BYTES`] for another bot, all distinct, run in that bot's
-//! primary chat. [`enqueue`] stores it once its exact briefs are approved,
+//! primary chat, or of a hidden handoff in the chat it has for the hidden work
+//! of the source bot ([`tree::work_chat`]). [`enqueue`] stores it once its exact briefs are approved,
 //! by a device or by the bot's approval policy; the approving device is the
 //! sponsor, the actor of every turn the handoff starts. A source chat has
 //! at most [`MAX_OPEN`] open handoffs.
@@ -93,7 +94,7 @@ use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
-use super::{INTERRUPTED, chain};
+use super::{INTERRUPTED, chain, hidden, tree};
 use crate::Fault;
 
 /// Most jobs of one `delegate`; a `send` has exactly one.
@@ -327,14 +328,28 @@ pub(crate) struct Request<'a> {
     pub(crate) mode: &'static str,
     /// The place [`place`] gave a `delegate` of a job's turn.
     pub(crate) parent: Option<Parent>,
+    /// Whether the jobs run in hidden chats, not the targets' primary ones.
+    pub(crate) hidden: bool,
     /// Target bot ID, its name as shown for approval, and its brief, in
     /// order.
     pub(crate) jobs: &'a [(i64, String, String)],
 }
 
+/// Whether what the chat `session` hands on is hidden when its bot says
+/// nothing: work of a hidden chat stays out of the list, and any other
+/// follows the user's default.
+pub(crate) async fn hides(pool: &PgPool, session: i64) -> Result<bool, Fault> {
+    let source: Option<bool> =
+        sqlx::query_scalar("SELECT hidden FROM croffle.sessions WHERE id = $1")
+            .bind(session)
+            .fetch_optional(pool)
+            .await?;
+    Ok(source.unwrap_or_default() || hidden::by_default(pool).await?)
+}
+
 /// Stores the handoff `request`. The caller holds the source session row
-/// lock and has checked the turn, both devices, the approval, and the
-/// briefs. `Invalid` for another mode, a wrong number of jobs, a repeated
+/// lock, for a hidden one after [`tree::lock`], and has checked the turn, both
+/// devices, the approval, and the briefs. `Invalid` for another mode, a wrong number of jobs, a repeated
 /// target, or a target that is the source bot, has no primary chat, or
 /// is no longer named as approved; `Limited` at [`MAX_OPEN`]; for a nested
 /// one also what [`place`] refuses, checked again under the tree's lock, and
@@ -352,6 +367,7 @@ pub(crate) async fn enqueue(
         approval,
         mode,
         parent,
+        hidden,
         jobs,
     } = *request;
     let most = match mode {
@@ -373,7 +389,7 @@ pub(crate) async fn enqueue(
         return Err(Fault::Limited);
     }
     // Before the tree: a deletion holds its bot while it waits for trees.
-    let chats: Vec<(i64, String, i64)> = sqlx::query_as(
+    let mut chats: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT b.id, b.name, s.id FROM croffle.bots b \
          JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary \
          WHERE b.id = ANY ($1) FOR KEY SHARE OF b, s",
@@ -381,6 +397,15 @@ pub(crate) async fn enqueue(
     .bind(&targets)
     .fetch_all(&mut **tx)
     .await?;
+    if hidden {
+        let source: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+            .bind(bot)
+            .fetch_one(&mut **tx)
+            .await?;
+        for (target, _, chat) in &mut chats {
+            *chat = tree::work_chat(tx, *target, bot, &source, sponsor).await?;
+        }
+    }
     chain::extend(tx, turn, jobs.len()).await?;
     if let Some(Parent { job, root, .. }) = parent {
         if !lock_tree(tx, root, true).await? {
@@ -932,7 +957,7 @@ async fn claim_job(
     pending: &Pending,
     id: i64,
 ) -> Result<Option<Launch>, Fault> {
-    // Run by the target in its primary chat, as `enqueue` stored it.
+    // Run by the target in the chat that `enqueue` stored.
     let job: Option<Assigned> = sqlx::query_as(
         "SELECT h.mode, h.bot_id AS source, b.name, h.source_turn, h.depth, j.bot_id AS bot, \
                 j.brief, j.cut_turn IS NOT NULL AS resumed \

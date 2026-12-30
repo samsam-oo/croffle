@@ -15,7 +15,12 @@
 //! includes its `parent_id` in the response; roots omit it.
 //! `archived` marks only the item itself: clients hide what lies in an
 //! archived folder, and an archived chat stays usable. Nothing is deleted.
-//! A schedule that runs in a hidden chat brings it back ([`unhide`]). One that
+//! `hidden` marks a chat that goes on out of the list (module
+//! [`super::hidden`]); it is never archived as well: the later of the two
+//! changes counts. Its folder, pin and place in the order stay, but shown
+//! again it leaves an archived folder for the root.
+//! A schedule that runs in an archived chat brings it back ([`unarchive`]), and
+//! leaves a hidden one hidden. One that
 //! opens a chat for each run ([`scheduled_chat`]) leaves [`RESERVED_CHATS`]
 //! places for the chats people make.
 //!
@@ -28,7 +33,7 @@
 //!
 //! - `GET /api/chat/tree` answers `{"folders":[{"id":n,"title":"…",
 //!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
-//!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,
+//!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,"hidden":bool,
 //!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
 //!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n,
 //!   "file_count":n}}],
@@ -69,6 +74,9 @@
 //!     the whole order. It moves nothing into or out of a folder;
 //!   - `{"op":"pin","id":n,"pinned":bool}` pins a chat;
 //!   - `{"op":"archive","kind":"chat"|"folder","id":n,"archived":bool}`;
+//!     archiving a hidden chat ends its hiding;
+//!   - `{"op":"hide","id":n,"hidden":bool}` hides a chat or shows it again;
+//!     hiding an archived chat takes it out of the archive;
 //!   - `{"op":"organize"}` files loose chats and puts folders first at
 //!     each level. It answers the undo ID, or 0 when it changed nothing;
 //!     `{"op":"undo_organize","id":n}` undoes it (module `organize`).
@@ -99,6 +107,7 @@ use croffle_proto::v1;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{PgExecutor, Postgres, Transaction};
 
+use super::hidden;
 use crate::ai::catalog::invisible;
 use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
@@ -165,7 +174,7 @@ const TREE_LOCK: i64 = i64::from_be_bytes(*b"crofltre");
 const CHATS: &str = concat!(
     "SELECT s.id, s.bot_id, s.members, ",
     displayed_title!(),
-    " AS title, s.folder_id, s.pinned, s.archived, ",
+    " AS title, s.folder_id, s.pinned, s.archived, s.hidden, ",
     activity!(),
     " AS activity FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
 );
@@ -232,6 +241,7 @@ struct Chat {
     folder_id: Option<i64>,
     pinned: bool,
     archived: bool,
+    hidden: bool,
     activity: i64,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -286,6 +296,10 @@ enum Change {
         id: i64,
         archived: bool,
     },
+    Hide {
+        id: i64,
+        hidden: bool,
+    },
     // Braces: serde ignores unknown fields of a unit variant.
     Organize {},
     UndoOrganize {
@@ -325,7 +339,8 @@ impl Editable {
     fn archive(self) -> &'static str {
         match self {
             Self::Chat => {
-                "UPDATE croffle.sessions SET archived = $2 WHERE id = $1 AND NOT channel_only"
+                "UPDATE croffle.sessions SET archived = $2, hidden = hidden AND NOT $2 \
+                 WHERE id = $1 AND NOT channel_only"
             }
             Self::Folder => "UPDATE croffle.chat_folders SET archived = $2 WHERE id = $1",
         }
@@ -337,6 +352,14 @@ const MOVE_CHAT: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_h
 /// Updating the view excludes closed rooms and worker copies just as on read.
 const MOVE_ROOM: &str = "UPDATE croffle.roster_rooms SET folder_id = $2 WHERE roster_id = $1";
 const PIN: &str = "UPDATE croffle.sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
+/// Shown again, a chat leaves an archived folder for the root, as
+/// [`UNARCHIVE`] does, or it would go from one hidden place to another.
+const HIDE: &str = "\
+    UPDATE croffle.sessions s SET hidden = $2, archived = s.archived AND NOT $2, \
+        folder_id = CASE WHEN s.hidden AND NOT $2 AND EXISTS ( \
+            SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id \
+        ) THEN NULL ELSE s.folder_id END \
+    WHERE s.id = $1 AND NOT s.channel_only";
 
 /// Under the tree lock, a non-root move must reach a root from the proposed
 /// parent without crossing the moving folder. Count the whole subtree, not
@@ -437,7 +460,9 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
     // A move may take chats into an archived folder.
     let hides = matches!(
         change,
-        Change::Move { .. } | Change::Archive { archived: true, .. }
+        Change::Move { .. }
+            | Change::Archive { archived: true, .. }
+            | Change::Hide { hidden: true, .. }
     );
     let id = match change {
         Change::Chat {
@@ -483,6 +508,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
         Change::Archive { kind, id, archived } => {
             update(&mut tx, kind.archive(), id, archived).await?
         }
+        Change::Hide { id, hidden } => update(&mut tx, HIDE, id, hidden).await?,
         // `post` runs these itself.
         Change::Organize {} | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
     };
@@ -497,13 +523,16 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
 
 /// The device that approved connection `grant` of an external app to `bot`,
 /// and the connection's own direct chat, created with its `chat_tree` event
-/// if this is the first use and marked `connected_app` for good.
+/// if this is the first use and marked `connected_app` for good. A new chat
+/// starts hidden as `hidden` says, or by the user's default without it; for
+/// one that exists it means nothing.
 /// `Unauthorized` when the connection is gone, `Forbidden` when it may not
 /// chat, and `Limited` past [`MAX_CHATS`].
 pub(crate) async fn connected_session(
     state: &AppState,
     grant: i64,
     bot: i64,
+    hidden: Option<bool>,
 ) -> Result<(i64, i64), Fault> {
     let known = connection(&state.pool, CONNECTION, grant, bot).await?;
     if let Some(session) = known.session_id {
@@ -519,9 +548,14 @@ pub(crate) async fn connected_session(
         return Ok((held.device_id, session));
     }
     let title = connected_title(&held.client_name);
+    let hidden = match hidden {
+        Some(hidden) => hidden,
+        None => hidden::by_default(&mut *tx).await?,
+    };
     let session = create_chat(&mut tx, bot, &[], &title, None).await?;
-    sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
+    sqlx::query("UPDATE croffle.sessions SET connected_app = true, hidden = $2 WHERE id = $1")
         .bind(session)
+        .bind(hidden)
         .execute(&mut *tx)
         .await?;
     sqlx::query("UPDATE croffle.connect_grants SET session_id = $2 WHERE id = $1")
@@ -573,11 +607,48 @@ async fn connection(
     }
 }
 
+/// The direct chat in which `bot` does the hidden work of the bot `peer`,
+/// created hidden, named after `name`, that of `peer`, with its `chat_tree`
+/// event stored as `device`, on first use. Later on the user may have shown
+/// or archived it, which stays. `Limited` past [`MAX_CHATS`]. The caller holds
+/// [`lock`], taken before any row, and commits and notifies.
+pub(super) async fn work_chat(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    peer: i64,
+    name: &str,
+    device: i64,
+) -> Result<i64, Fault> {
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM croffle.sessions WHERE bot_id = $1 AND peer_bot = $2 FOR KEY SHARE",
+    )
+    .bind(bot)
+    .bind(peer)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(chat) = known {
+        return Ok(chat);
+    }
+    let chat = create_chat(tx, bot, &[], &marked_title("Bot", name), None).await?;
+    sqlx::query("UPDATE croffle.sessions SET peer_bot = $2, hidden = true WHERE id = $1")
+        .bind(chat)
+        .bind(peer)
+        .execute(&mut **tx)
+        .await?;
+    events::append_in(tx, device, notice()).await?;
+    Ok(chat)
+}
+
 /// Title of the chat of the external app `app`, whose name is its own
-/// claim: always marked as MCP, and cut to [`MAX_TITLE_CHARS`]. A name that
-/// makes no valid title is left out.
+/// claim: always marked as MCP.
 fn connected_title(app: &str) -> String {
-    let mut title = format!("MCP · {}", app.trim());
+    marked_title("MCP", app)
+}
+
+/// `mark · name`, cut to [`MAX_TITLE_CHARS`]. A name that makes no valid
+/// title is left out.
+fn marked_title(mark: &str, name: &str) -> String {
+    let mut title = format!("{mark} · {}", name.trim());
     if title.chars().count() > MAX_TITLE_CHARS {
         title = title
             .chars()
@@ -586,14 +657,14 @@ fn connected_title(app: &str) -> String {
             .collect();
     }
     if title.chars().any(invisible) || checked(&title).is_err() {
-        return "MCP".to_owned();
+        return mark.to_owned();
     }
     title
 }
 
 /// Opens the chat for one run of a schedule of chat `home`, with the same bots
 /// and in the same folder, or at the root when that one or a folder around it
-/// is archived, and with the `chat_tree` event stored as `device`. `title` is
+/// is archived, hidden like `home`, and with the `chat_tree` event stored as `device`. `title` is
 /// a [`scheduled_title`]; `schedule` is the schedule while it goes on
 /// repeating. The caller holds [`lock`], found at least [`RESERVED_CHATS`]
 /// [`places`], and commits and notifies.
@@ -604,19 +675,20 @@ pub(super) async fn scheduled_chat(
     title: &str,
     device: i64,
 ) -> Result<i64, Fault> {
-    let (bot, members, folder): (i64, Vec<i64>, Option<i64>) = sqlx::query_as(
+    let (bot, members, folder, hidden): (i64, Vec<i64>, Option<i64>, bool) = sqlx::query_as(
         "SELECT s.bot_id, s.members, CASE WHEN NOT EXISTS ( \
              SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id \
-         ) THEN s.folder_id END FROM croffle.sessions s WHERE s.id = $1",
+         ) THEN s.folder_id END, s.hidden FROM croffle.sessions s WHERE s.id = $1",
     )
     .bind(home)
     .fetch_one(&mut **tx)
     .await?;
     let chat = create_chat(tx, bot, &members, title, folder).await?;
-    if let Some(schedule) = schedule {
-        sqlx::query("UPDATE croffle.sessions SET schedule_id = $2 WHERE id = $1")
+    if schedule.is_some() || hidden {
+        sqlx::query("UPDATE croffle.sessions SET schedule_id = $2, hidden = $3 WHERE id = $1")
             .bind(chat)
             .bind(schedule)
+            .bind(hidden)
             .execute(&mut **tx)
             .await?;
     }
@@ -646,26 +718,27 @@ pub(super) fn scheduled_title(prompt: &str, due: &str) -> String {
 /// its own flag is not enough in an archived folder, so it leaves that one
 /// for the root; the folder and everything else in it stay hidden. Its pin,
 /// title and place in the order stay, and `placed_by_hand` too, as nobody
-/// moved it.
-const UNHIDE: &str = "\
+/// moved it. A chat that is hidden goes on so.
+const UNARCHIVE: &str = "\
     UPDATE croffle.sessions s SET archived = false, \
-        folder_id = CASE WHEN folder.hidden THEN NULL ELSE s.folder_id END \
+        folder_id = CASE WHEN folder.archived THEN NULL ELSE s.folder_id END \
     FROM (SELECT EXISTS ( \
         SELECT 1 FROM croffle.archived_chat_folders f \
         JOIN croffle.sessions c ON c.folder_id = f.id WHERE c.id = $1 \
-    ) AS hidden) folder \
-    WHERE s.id = $1 AND NOT s.channel_only AND (s.archived OR folder.hidden)";
+    ) AS archived) folder \
+    WHERE s.id = $1 AND NOT s.channel_only AND NOT s.hidden \
+        AND (s.archived OR folder.archived)";
 
-/// Brings chat `session` back into the list if archiving hides it, with the
-/// `chat_tree` event stored as `device`; a visible or channel-only chat is
+/// Brings chat `session` back into the list if it is archived, with the
+/// `chat_tree` event stored as `device`; any other chat is
 /// left alone, without an event. The caller holds [`lock`], taken before
 /// any row, and the session row, and commits and notifies.
-pub(super) async fn unhide(
+pub(super) async fn unarchive(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     device: i64,
 ) -> Result<(), Fault> {
-    let shown = sqlx::query(UNHIDE)
+    let shown = sqlx::query(UNARCHIVE)
         .bind(session)
         .execute(&mut **tx)
         .await?
@@ -677,7 +750,7 @@ pub(super) async fn unhide(
 }
 
 /// Makes `tx` the only one changing the tree until it ends.
-pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(TREE_LOCK)
         .execute(&mut **tx)

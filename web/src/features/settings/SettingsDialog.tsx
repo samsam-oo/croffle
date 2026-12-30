@@ -5,6 +5,7 @@ import {
   Cable,
   CalendarClock,
   ChartColumn,
+  EyeOff,
   Globe,
   Keyboard,
   KeyRound,
@@ -107,6 +108,7 @@ import {
 } from "./detailRoute";
 import { DevicesPage } from "./DevicesPage";
 import { FEDERATION_ID, FederationPage } from "./FederationPage";
+import { HIDDEN_BY_DEFAULT_ID, HIDDEN_ID, HiddenPage } from "./HiddenPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
 import { MEMBERS_ID, MembersPage } from "./MembersPage";
@@ -437,6 +439,25 @@ const PAGES: readonly {
       },
     ],
   },
+  {
+    id: HIDDEN_ID,
+    title: "settings.page.hidden",
+    group: "settings.group.other",
+    icon: EyeOff,
+    items: [
+      {
+        id: HIDDEN_ID,
+        title: "settings.page.hidden",
+        keywords: "hide hidden show again unhide chat list",
+      },
+      {
+        id: HIDDEN_BY_DEFAULT_ID,
+        title: "settings.item.hiddenByDefault",
+        keywords:
+          "hide hidden automatically connected apps agents mcp bots work handoffs new chats list",
+      },
+    ],
+  },
 ];
 
 /**
@@ -736,10 +757,10 @@ export function SettingsDialog({
   readonly onChooseTheme: (theme: ThemeChoice) => void;
   readonly nodesEngine: NodesEngine;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
-  /** The engine's chat tree, for Archived chats; undefined until loaded. */
+  /** The engine's chat tree, for the chats put away; undefined until loaded. */
   readonly tree: ChatTree | undefined;
   readonly changeTree: ((change: TreeChange) => Promise<number>) | undefined;
-  /** Whether the engine is reachable, so an archived chat can be restored. */
+  /** Whether the engine is reachable, so a chat can be brought back. */
   readonly online: boolean;
 }) {
   const t = useT();
@@ -1183,6 +1204,18 @@ export function SettingsDialog({
         return (
           <ArchivePage
             bots={bots}
+            tree={tree}
+            changeTree={changeTree}
+            online={online}
+          />
+        );
+      case HIDDEN_ID:
+        return (
+          <HiddenPage
+            key={engineKey}
+            engineKey={engineKey}
+            bots={bots}
+            events={events}
             tree={tree}
             changeTree={changeTree}
             online={online}

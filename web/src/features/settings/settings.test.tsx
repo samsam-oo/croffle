@@ -1177,6 +1177,7 @@ describe("settings pages", () => {
         "Devices",
         "Channels",
         "Archived chats",
+        "Hidden chats",
       ].map((name) => nav.getByRole("button", { name })),
     );
 

@@ -72,6 +72,7 @@ import {
   useChatDetails,
 } from "./ChatDetails";
 import { ChatHeader, HeadingPill, LogEdges } from "./ChatHeader";
+import { ListingDetails, listingActions, useChatListing } from "./ChatListing";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DropOverlay } from "./DropOverlay";
 import { DayDivider } from "./DayDivider";
@@ -1078,6 +1079,7 @@ export function Conversation({
   prefills = 0,
   unsent = false,
   visible = true,
+  onListed,
 }: {
   readonly engine: Engine;
   /** The direct chat's bot, or the group's lead, with the chat's session. */
@@ -1116,6 +1118,8 @@ export function Conversation({
   readonly unsent?: boolean;
   /** Whether the chat is in sight, not behind the list of a narrow screen. */
   readonly visible?: boolean;
+  /** Called once this hid the chat from the chat list or showed it again. */
+  readonly onListed?: (hidden: boolean) => void;
 }) {
   const engine = useLive(settledEngine);
   const headingId = useId();
@@ -1134,6 +1138,7 @@ export function Conversation({
   const wide = useWide();
   const profiles = useContext(ProfileContext);
   const { open: openBotMenu, menu: botMenu } = useBotMenu();
+  const listing = useChatListing(settledEngine, room, onListed);
   const [seen] = useState(() => new Seen());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
@@ -1228,7 +1233,7 @@ export function Conversation({
     if (tree === undefined) {
       return kept.places.of(null);
     }
-    const { hiddenChat } = archiveIndex(tree.folders);
+    const { archivedChat } = archiveIndex(tree.folders);
     return kept.places.of(
       new Map(
         tree.chats.map((chat) => [
@@ -1236,7 +1241,7 @@ export function Conversation({
           {
             title:
               chat.members.length === 0 ? ownTitle(chat.title) : chat.title,
-            open: !hiddenChat(chat),
+            open: !archivedChat(chat),
           },
         ]),
       ),
@@ -1914,7 +1919,7 @@ export function Conversation({
     profiles?.show(bot.id);
   };
   const onBotMenu = (event: MenuEvent) => {
-    openBotMenu(event, bot.id);
+    openBotMenu(event, bot.id, listingActions(listing));
   };
   const pillStatus = status ? (
     <span className="flex shrink-0 text-xs font-normal text-muted-foreground">
@@ -1924,6 +1929,9 @@ export function Conversation({
   // A chat goes by its own title, then its bot, as in the chat list. What the
   // button does is said before the bot's name alone, but after a title.
   const { heading, aside } = directLabel(bot.name, room?.title);
+  const underHeading = listing.hidden
+    ? [aside, t("chat.hidden")].filter(Boolean).join(" · ")
+    : aside;
   const profileHint =
     aside === undefined
       ? { hint: t("chat.profile.openFor") }
@@ -1966,7 +1974,7 @@ export function Conversation({
                 onMenu={onBotMenu}
                 avatar={headingAvatar}
                 title={heading}
-                detail={aside}
+                detail={underHeading}
                 status={pillStatus}
               />
             ) : (
@@ -2013,8 +2021,8 @@ export function Conversation({
                   </span>
                 }
                 subtitle={
-                  aside === undefined ? null : (
-                    <span className="truncate">{aside}</span>
+                  underHeading === undefined ? null : (
+                    <span className="truncate">{underHeading}</span>
                   )
                 }
                 status={status}
@@ -2290,6 +2298,22 @@ export function Conversation({
           ) : null}
         </LogArea>
 
+        {/* A chat with one bot has no details, which else say so. */}
+        {listing.problem !== null && !group ? (
+          <div
+            className="
+              shrink-0 px-3 py-1
+              sm:px-6
+            "
+          >
+            <p
+              role="alert"
+              className="mx-auto thread-width text-sm text-destructive"
+            >
+              {listing.problem}
+            </p>
+          </div>
+        ) : null}
         {/* The question itself is not known, so it has no place in the log. */}
         {asking?.missed.has(bot.sessionId) === true ? (
           <div
@@ -2395,6 +2419,7 @@ export function Conversation({
         >
           <GroupParticipants participants={participants} status={status} />
           <ChatSchedules engine={engine} sessionId={bot.sessionId} />
+          <ListingDetails listing={listing} />
         </ChatDetails>
       ) : null}
     </div>

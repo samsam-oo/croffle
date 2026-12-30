@@ -34,6 +34,11 @@
 //! Any turn may do all of it, whatever started it. What automatic turns hand
 //! on is bounded by [`chain`]: `Limited` beyond, before anyone is asked. The
 //! report of what a guest delegated is that guest's turn in the same chat.
+//! With `hidden` the recipients work in hidden chats of their own for this bot
+//! ([`crate::chat::hidden`]) instead of their primary ones. Without it, work of
+//! a hidden chat is hidden too, and any other follows the user's default. The
+//! approval names it.
+//!
 //! A request is an object with an `op` and no unknown fields;
 //! JSON `null` counts as an omitted field.
 
@@ -43,17 +48,17 @@ use serde_json::{Value, json};
 use super::parse;
 use crate::Fault;
 use crate::auth::Auth;
-use crate::chat::{chain, handoff};
+use crate::chat::{chain, handoff, tree};
 use crate::guard;
 
 /// How the agent's `croffle` tool uses `/bots`.
 pub(super) const HELP: &str = "/bots <JSON object> works with the other bots of this account; \
 never add bot_id or session_id. op is one of: \
 {\"op\":\"list\"} answers {\"bots\":[{\"id\":n,\"name\":s}]}, every other bot; \
-{\"op\":\"send\",\"target\":id,\"text\":\"…\"} queues a one-way message to that bot, after the \
+{\"op\":\"send\",\"target\":id,\"text\":\"…\",\"hidden\"?:bool} queues a one-way message to that bot, after the \
 user's approval where the engine requires one; the bot handles it as a turn of its own chat and \
 never reports back; answers a Receipt; \
-{\"op\":\"delegate\",\"jobs\":[{\"target\":id,\"text\":\"…\"}]} queues 1 to 4 briefs for \
+{\"op\":\"delegate\",\"jobs\":[{\"target\":id,\"text\":\"…\"}],\"hidden\"?:bool} queues 1 to 4 briefs for \
 distinct bots, after one approval of all of them where the engine requires one; they work on \
 them in their own chats; answers a Receipt; once \
 every one has finished, failed, or was cancelled, this chat takes one automatic turn with their \
@@ -69,6 +74,10 @@ A Receipt is {\"id\":n,\"mode\":\"send\"|\"delegate\",\"state\":\"open\",\"jobs\
 the report started), or cancelled; a job state j is pending, running, waiting (for work the \
 target handed on itself), done, failed, or cancelled. result is the start of a done target's reply (at most 1024 bytes), fault the code of \
 a failed one. A chat has at most 4 open handoffs. \
+hidden true has the targets work in chats that are not in the user's chat list, for work the \
+user need not follow, false in their usual ones; leave it out unless the user said which. It \
+hides nothing from the user, who can open and search such a chat and still gets its approvals, \
+questions, and failures. \
 A target is the id of another bot from list, never this bot, and at most once per request. \
 text is a self-contained brief of 1 to 2048 bytes without credentials: the target sees only \
 that text, nothing else of this chat. Send or delegate when the user, or the prompt, note, or \
@@ -93,8 +102,23 @@ struct Job {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Send {
+    target: i64,
+    text: String,
+    hidden: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Delegate {
     jobs: Vec<Job>,
+    hidden: Option<bool>,
+}
+
+/// What a `send` or `delegate` asks for, not checked yet.
+struct Asked {
+    jobs: Vec<Job>,
+    hidden: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +133,8 @@ struct Plan {
     mode: &'static str,
     /// Where it belongs when a job's turn asks.
     parent: Option<handoff::Parent>,
+    /// Whether the recipients work in hidden chats.
+    hidden: bool,
     jobs: Vec<(i64, String, String)>,
 }
 
@@ -129,12 +155,21 @@ pub(super) async fn execute(
             list(context).await
         }
         "send" => {
-            let jobs = parse::<Job>(body).map(|job| vec![job]);
-            dispatch(context, "send", jobs).await
+            let asked = parse(body).map(
+                |Send {
+                     target,
+                     text,
+                     hidden,
+                 }| Asked {
+                    jobs: vec![Job { target, text }],
+                    hidden,
+                },
+            );
+            dispatch(context, "send", asked).await
         }
         "delegate" => {
-            let jobs = parse::<Delegate>(body).map(|request| request.jobs);
-            dispatch(context, "delegate", jobs).await
+            let asked = parse(body).map(|Delegate { jobs, hidden }| Asked { jobs, hidden });
+            dispatch(context, "delegate", asked).await
         }
         "status" => {
             let Handoff { id } = parse(body)?;
@@ -177,13 +212,13 @@ async fn list(context: &super::Context<'_>) -> Result<Value, Fault> {
 async fn dispatch(
     context: &super::Context<'_>,
     mode: &'static str,
-    jobs: Result<Vec<Job>, Fault>,
+    asked: Result<Asked, Fault>,
 ) -> Result<Value, Fault> {
     if !context.manual() {
-        let plan = prepare(context, mode, jobs).await?;
+        let plan = prepare(context, mode, asked).await?;
         return enqueue(context, None, &plan).await;
     }
-    let plan = match prepare(context, mode, jobs).await {
+    let plan = match prepare(context, mode, asked).await {
         Ok(plan) => plan,
         Err(fault) => {
             super::record(context, context.device, 0, Err(fault)).await?;
@@ -222,9 +257,9 @@ async fn dispatch(
 async fn prepare(
     context: &super::Context<'_>,
     mode: &'static str,
-    jobs: Result<Vec<Job>, Fault>,
+    asked: Result<Asked, Fault>,
 ) -> Result<Plan, Fault> {
-    let jobs = jobs?;
+    let Asked { jobs, hidden } = asked?;
     if jobs.is_empty() || jobs.len() > handoff::MAX_JOBS {
         return Err(Fault::Invalid);
     }
@@ -276,7 +311,16 @@ async fn prepare(
         Some(job) => Some(handoff::place(context.pool, job, context.turn, &targets).await?),
         None => None,
     };
-    Ok(Plan { mode, parent, jobs })
+    let hidden = match hidden {
+        Some(hidden) => hidden,
+        None => handoff::hides(context.pool, context.session).await?,
+    };
+    Ok(Plan {
+        mode,
+        parent,
+        hidden,
+        jobs,
+    })
 }
 
 impl Plan {
@@ -308,13 +352,19 @@ impl Plan {
                  results in this chat and reports to that bot."
             }
         };
+        let place = if self.hidden {
+            " They work in hidden chats, which are not in the chat list but under Settings > \
+             Hidden chats."
+        } else {
+            ""
+        };
         let sponsor = if self.parent.is_some() {
             "Revoking the device that approved the first delegation"
         } else {
             "Revoking the approving device"
         };
         let mut text = format!(
-            "/bots {mode} from this chat. Approve only this exact handoff. {effect}{report} \
+            "/bots {mode} from this chat. Approve only this exact handoff. {effect}{report}{place} \
              Recipients see only their text, nothing else of this chat. {sponsor} cancels what \
              has not started.\nrecipients: {count}",
             mode = self.mode,
@@ -346,6 +396,10 @@ async fn enqueue(
 ) -> Result<Value, Fault> {
     let decider = decision.map_or(context.device, |(decider, _)| decider);
     let mut tx = context.pool.begin().await?;
+    if plan.hidden {
+        // A target may need a new chat; the chat list comes before any row.
+        tree::lock(&mut tx).await?;
+    }
     // Before the share lock of `running`, so two handoffs never both hold a
     // share lock while waiting for this one.
     sqlx::query("SELECT 1 FROM croffle.sessions WHERE id = $1 FOR NO KEY UPDATE")
@@ -373,6 +427,7 @@ async fn enqueue(
         approval,
         mode: plan.mode,
         parent: plan.parent,
+        hidden: plan.hidden,
         jobs: &plan.jobs,
     };
     let receipt = handoff::enqueue(&mut tx, &request).await?;
@@ -390,6 +445,7 @@ mod tests {
         let plan = Plan {
             mode: "delegate",
             parent: None,
+            hidden: true,
             jobs: (1..=4)
                 .map(|target| {
                     (
@@ -403,6 +459,7 @@ mod tests {
         let text = plan.approval_text();
         assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
         assert!(text.contains("\nrecipients: 4\n"), "{text}");
+        assert!(text.contains("They work in hidden chats"), "{text}");
         assert!(text.contains(&format!(
             "\n\nto: bot {} \"{}\"\ntext (2048 bytes):\n",
             i64::MAX - 1,
