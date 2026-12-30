@@ -1014,6 +1014,7 @@ impl Browser {
         }
         #[cfg(target_os = "linux")]
         release(&profile);
+        #[cfg(unix)]
         forget_tabs(&profile);
 
         let mut child = self
@@ -1107,6 +1108,15 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
+/// The process that the lock in `profile` names, a link to
+/// `<host name>-<process id>`. `None` without a lock.
+#[cfg(unix)]
+fn owner(profile: &Path) -> Option<Option<u32>> {
+    let owner = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+    let process = owner.to_str().and_then(|owner| owner.rsplit_once('-'));
+    Some(process.and_then(|(_, process)| process.parse().ok()))
+}
+
 /// Removes the lock a Chrome left in `profile` when it was killed, for
 /// example with its container. Chrome would otherwise refuse the profile or
 /// mistake an unrelated process for its owner.
@@ -1114,14 +1124,9 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 fn release(profile: &Path) {
     use std::os::unix::ffi::OsStrExt;
 
-    // The lock is a link to `<host name>-<process id>`.
-    let Ok(owner) = std::fs::read_link(profile.join("SingletonLock")) else {
+    let Some(process) = owner(profile) else {
         return;
     };
-    let process = owner
-        .to_str()
-        .and_then(|owner| owner.rsplit_once('-'))
-        .and_then(|(_, process)| process.parse::<u32>().ok());
     let wanted = profile.as_os_str().as_bytes();
     let alive = process
         .and_then(|process| std::fs::read(format!("/proc/{process}/cmdline")).ok())
@@ -1138,8 +1143,20 @@ fn release(profile: &Path) {
 /// Removes the tabs that the last Chrome left in `profile`, unless one runs:
 /// Chrome holds the lock before it reads or writes them. The next Chrome would
 /// otherwise load all of them again, see [`CHROME_ARGS`].
+///
+/// A killed Chrome leaves its lock. Only Linux has [`release`]d it by now, so
+/// the process counts too; one that got its number since keeps the tabs.
+#[cfg(unix)]
 fn forget_tabs(profile: &Path) {
-    if profile.join("SingletonLock").symlink_metadata().is_err() {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
+
+    let running = owner(profile).is_some_and(|process| {
+        process
+            .and_then(|process| Pid::from_raw(process.try_into().ok()?))
+            .is_some_and(|process| test_kill_process(process) != Err(Errno::SRCH))
+    });
+    if !running {
         // Usually there are none. What cannot be removed only comes back.
         let _removed = std::fs::remove_dir_all(profile.join("Default/Sessions"));
     }
@@ -1546,20 +1563,30 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary directory");
         let tabs = dir.path().join("Default/Sessions/Tabs_1");
         let cookies = dir.path().join("Default/Cookies");
-        std::fs::create_dir_all(tabs.parent().expect("directory")).expect("directory");
-        for file in [&tabs, &cookies] {
-            std::fs::write(file, "x").expect("file");
-        }
-        // As Chrome does it: a link that leads nowhere.
         let lock = dir.path().join("SingletonLock");
-        std::os::unix::fs::symlink("host-1", &lock).expect("lock");
-        forget_tabs(dir.path());
-        assert!(tabs.exists(), "a running Chrome still uses them");
-
-        std::fs::remove_file(&lock).expect("unlocked");
-        forget_tabs(dir.path());
-        assert!(!tabs.exists());
-        assert!(cookies.exists());
+        let mut killed = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("process");
+        killed.wait().expect("wait");
+        // Closed, killed with its lock left behind, and still running.
+        for (process, kept) in [
+            (None, false),
+            (Some(killed.id()), false),
+            (Some(std::process::id()), true),
+        ] {
+            std::fs::create_dir_all(tabs.parent().expect("directory")).expect("directory");
+            for file in [&tabs, &cookies] {
+                std::fs::write(file, "x").expect("file");
+            }
+            let _none = std::fs::remove_file(&lock);
+            if let Some(process) = process {
+                std::os::unix::fs::symlink(format!("a-host-{process}"), &lock).expect("lock");
+            }
+            forget_tabs(dir.path());
+            assert_eq!(tabs.exists(), kept, "{process:?}");
+            assert!(cookies.exists());
+        }
     }
 
     #[cfg(unix)]
