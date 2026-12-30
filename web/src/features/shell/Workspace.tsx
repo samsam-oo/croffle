@@ -69,7 +69,7 @@ import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
 import { canAdminister, settingsPageTitle } from "../settings/SettingsDialog";
-import { useT } from "../../i18n";
+import { t, useLocale, useT, type Locale, type PlainKey } from "../../i18n";
 import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
@@ -448,7 +448,7 @@ function EmptyConversation({
           id="empty-heading"
           className="text-lg font-semibold text-foreground"
         >
-          No bots yet
+          {t("shell.empty.title")}
         </h2>
         <Button
           variant="outline"
@@ -457,7 +457,7 @@ function EmptyConversation({
           onClick={onCreateBot}
         >
           <Plus aria-hidden="true" className="size-4" />
-          Create a bot
+          {t("shell.empty.create")}
         </Button>
       </section>
     </PaneContent>
@@ -496,15 +496,14 @@ function Unavailable({
   );
 }
 
-const ARCHIVED_FOLDER =
-  "This chat is in an archived folder. Restore the folder first.";
+const ARCHIVED_FOLDER: PlainKey = "shell.archived.folder";
 
 /** Settings lists an archived folder before any archived chat inside it. */
 function archiveExplanation(
   tree: ChatTree,
   bots: readonly Bot[],
   linked: number | null,
-): string | null {
+): PlainKey | null {
   const chat = tree.chats.find(({ id }) => id === linked);
   if (chat === undefined || !bots.some(({ id }) => id === chat.botId)) {
     return null;
@@ -512,11 +511,9 @@ function archiveExplanation(
   const archive = archiveIndex(tree.folders);
   if (!archive.archivedChat(chat)) return null;
   if (archive.hiddenFolder(chat.folderId)) {
-    return chat.archived
-      ? "This chat and its folder are archived. Restore the folder first."
-      : ARCHIVED_FOLDER;
+    return chat.archived ? "shell.archived.chatAndFolder" : ARCHIVED_FOLDER;
   }
-  return "This chat is archived. Restore it to open it.";
+  return "shell.archived.chat";
 }
 
 /** Focuses the search field, with its text selected to type over. */
@@ -777,12 +774,13 @@ function unsentIn(
 ): string {
   const chat = tree?.chats.find((entry) => BigInt(entry.id) === id);
   if (chat === undefined) {
-    return "A message was not sent.";
+    return t("shell.unsent");
   }
   const bot =
     chat.members.length > 0 ? undefined : botLabels(bots).get(chat.botId);
-  const to = bot === undefined ? "" : ` to ${bot}`;
-  return `A message${to} in “${chat.title}” was not sent.`;
+  return bot === undefined
+    ? t("shell.unsent.in", { chat: chat.title })
+    : t("shell.unsent.to", { bot, chat: chat.title });
 }
 
 /** Dismissing a report here must not clear the error for other consumers. */
@@ -799,15 +797,23 @@ function useWorkspaceProblem(
     error: string;
     errorId: number;
     warning: boolean;
+    language: Locale;
   } | null>(null);
-  if (
-    dismissed !== null &&
-    (dismissed.key !== key ||
-      dismissed.error !== error ||
+  const language = useLocale();
+  if (dismissed !== null) {
+    const translated = dismissed.language !== language;
+    if (
+      dismissed.key !== key ||
+      error === null ||
+      (dismissed.error !== error && !translated) ||
       dismissed.errorId !== errorId ||
-      dismissed.warning !== warning)
-  ) {
-    setDismissed(null);
+      dismissed.warning !== warning
+    ) {
+      setDismissed(null);
+    } else if (translated) {
+      // The same report in another language stays dismissed.
+      setDismissed({ ...dismissed, error, language });
+    }
   }
   // Routine reconnection has its own progress indicator.
   const report =
@@ -820,7 +826,7 @@ function useWorkspaceProblem(
     showServer: server.visible,
     dismiss: () => {
       if (report !== null) {
-        setDismissed({ key, error: report, errorId, warning });
+        setDismissed({ key, error: report, errorId, warning, language });
       } else {
         unsent.dismiss();
       }
@@ -1243,8 +1249,9 @@ export function Workspace({
   // The chat behind a list or overlay stays mounted but doesn't name the tab.
   const t = useT();
   const overlayTitle = useMemo(() => {
-    if (profileBot !== null) return `Profile · ${profileBot.name}`;
-    if (detailsOpen) return "Chat details";
+    if (profileBot !== null)
+      return t("shell.title.profile", { name: profileBot.name });
+    if (detailsOpen) return t("shell.title.details");
     return settings === null
       ? null
       : settingsPageTitle(settings, bots, admin, t);
@@ -1252,18 +1259,19 @@ export function Workspace({
   const pageTitle =
     overlayTitle ??
     (!chatVisible
-      ? "Chats"
+      ? t("shell.title.chats")
       : directReview
-        ? "Private requests"
+        ? t("shell.title.requests")
         : selectedId !== null && active !== null
           ? chatTitle(
               active.room,
               new Map([[active.room.botId, active.bot.name]]),
             )
           : chatPageLabel(page, people.threads));
+  const documentTitle = t("shell.title", { page: pageTitle });
   useLayoutEffect(() => {
-    document.title = `${pageTitle} — Croffle`;
-  }, [pageTitle]);
+    document.title = documentTitle;
+  }, [documentTitle]);
   useLayoutEffect(
     () => () => {
       document.title = "Croffle";
@@ -1470,7 +1478,11 @@ export function Workspace({
       inboxRail
       ? null
       : {
-          label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
+          label: t(
+            reviewSource === "inbox"
+              ? "shell.back.inbox"
+              : "shell.back.friends",
+          ),
           open: () => {
             navigate("chat", reviewSource, "replace");
           },
@@ -1760,7 +1772,7 @@ export function Workspace({
   const showable = (id: number): ActiveRoom => {
     const found = pickRoom(tree, engine.changeTree !== undefined, bots, id);
     if (found?.room.id !== id) {
-      throw new Error("That chat is archived or gone.");
+      throw new Error(t("shell.act.archivedChat"));
     }
     return found;
   };
@@ -1785,7 +1797,7 @@ export function Workspace({
       node?.online !== true ||
       ((node.effective ?? node.scopes) & SCREEN) === 0
     ) {
-      throw new Error("That node offers no screen now.");
+      throw new Error(t("shell.act.noScreen"));
     }
     showPage(
       viewerPage(
@@ -1804,7 +1816,7 @@ export function Workspace({
         ? engine.defaultBrowser
         : ((node?.effective ?? 0) & BROWSER) !== 0;
     if (!offered) {
-      throw new Error("That browser is not available now.");
+      throw new Error(t("shell.act.noBrowser"));
     }
     const botId = action.bot_id ?? leader.id;
     const sessionId = BigInt(room.id);
@@ -1815,23 +1827,23 @@ export function Workspace({
       !drafts.guests.get(sessionId).includes(botId) &&
       !answering(buildTimeline(engine.events, sessionId)).has(botId)
     ) {
-      throw new Error("That bot is not in this chat.");
+      throw new Error(t("shell.act.botNotHere"));
     }
     if (node !== undefined && !openTo(node, botId)) {
-      throw new Error("That bot may not use that node.");
+      throw new Error(t("shell.act.botWithoutNode"));
     }
     showPage(viewerPage(sessionId, { nodeId, botId }, leader.id));
   });
   useLocalAction("new_chat", (action) => {
     const wanted = action.bot_ids;
     if (!canStart) {
-      throw new Error("No chat can be started now.");
+      throw new Error(t("shell.act.noStart"));
     }
     if (wanted !== undefined && present(wanted, bots) !== wanted) {
-      throw new Error("A bot this chat would be to is gone.");
+      throw new Error(t("shell.act.botGone"));
     }
     if (wanted !== undefined && newChat.sending) {
-      throw new Error("Another new chat is still being sent.");
+      throw new Error(t("shell.act.sending"));
     }
     newBot.forget();
     navigate("settings", null, "replace");
@@ -1853,11 +1865,11 @@ export function Workspace({
     }
     const leaderId = recipients?.[0];
     if (recipients === null || leaderId === undefined) {
-      throw new Error("No new chat can be drafted now.");
+      throw new Error(t("shell.act.noDraft"));
     }
     const sessionId = room === null ? NEW_SESSION : BigInt(room.id);
     if (drafts.texts.has(sessionId)) {
-      throw new Error("Your unsent message there was kept. Send or clear it.");
+      throw new Error(t("shell.act.keptDraft"));
     }
     const participants = participantsOf(leaderId, recipients, bots);
     const said = unmentioned(
@@ -1866,10 +1878,10 @@ export function Workspace({
     );
     // Sent by the user it would run as theirs, without an approval.
     if (said.trimStart().startsWith("/")) {
-      throw new Error("A bot cannot draft a command for you.");
+      throw new Error(t("shell.act.command"));
     }
     if (reveal(action.text).some((segment) => segment.hidden)) {
-      throw new Error("The draft has hidden characters, so it was left out.");
+      throw new Error(t("shell.act.hiddenCharacters"));
     }
     drafts.texts.set(sessionId, action.text);
     if (room === null) {
@@ -1898,7 +1910,7 @@ export function Workspace({
     if (action.chat_id !== undefined) {
       const { room, bot: answering } = showable(action.chat_id);
       if (room.members.length > 0) {
-        throw new Error("Bots in a group chat answer with their saved models.");
+        throw new Error(t("shell.act.groupModel"));
       }
       models.set(
         { ...answering, sessionId: BigInt(room.id) },
@@ -1909,15 +1921,15 @@ export function Workspace({
     const kept = newChat.sending ? null : present(newChat.to, bots);
     const answering = bots.find((entry) => entry.id === kept?.[0]);
     if (kept === null || kept !== newChat.to || answering === undefined) {
-      throw new Error("There is no new chat to choose a model for.");
+      throw new Error(t("shell.act.noNewChat"));
     }
     if (kept.length > 1) {
-      throw new Error("Bots in a group chat answer with their saved models.");
+      throw new Error(t("shell.act.groupModel"));
     }
     const pick = await pickFor(engine.key, ai.state, answering.id, wanted);
     // Meanwhile it may have been sent, or be to someone else.
     if (!sameRecipients(kept, unsentTo.current)) {
-      throw new Error("The new chat changed before its model was chosen.");
+      throw new Error(t("shell.act.newChatChanged"));
     }
     models.set({ ...answering, sessionId: NEW_SESSION }, pick);
     showPage(newChatPage(kept));
@@ -1928,7 +1940,8 @@ export function Workspace({
       variant="ghost"
       size="icon"
       aria-label={
-        backTo?.label ?? (backToInbox ? "Back to Inbox" : "Back to chats")
+        backTo?.label ??
+        t(backToInbox ? "shell.back.inbox" : "shell.back.chats")
       }
       onClick={goBack}
       className={cn(
@@ -1951,7 +1964,7 @@ export function Workspace({
     <div
       ref={setNavigationBar}
       role="group"
-      aria-label="Workspace navigation"
+      aria-label={t("shell.nav.workspace")}
       data-slot={macWindow ? "window-strip" : undefined}
       data-tauri-drag-region={macWindow ? "" : undefined}
       className={cn(
@@ -2131,7 +2144,7 @@ export function Workspace({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Dismiss banner"
+            aria-label={t("shell.banner.dismiss")}
             className="mr-1 justify-self-end text-foreground"
             onClick={problem.dismiss}
           >
@@ -2246,8 +2259,8 @@ export function Workspace({
                   offer.needsConsent ? (
                     <div className="px-3 pb-2">
                       <Notice
-                        label="Pairing link"
-                        lead="This page came with a pairing link."
+                        label={t("shell.pairing.label")}
+                        lead={t("shell.pairing.lead")}
                         actions={
                           <>
                             <Button
@@ -2255,16 +2268,19 @@ export function Workspace({
                               size="sm"
                               onClick={offer.dismiss}
                             >
-                              Ignore
+                              {t("shell.pairing.ignore")}
                             </Button>
                             <Button size="sm" onClick={offer.accept}>
-                              Pair again
+                              {t("shell.pairing.accept")}
                             </Button>
                           </>
                         }
                       >
-                        {canChangeServer() ? "This app" : "This browser"} is
-                        already paired. Pairing again clears unsent drafts.
+                        {t(
+                          canChangeServer()
+                            ? "shell.pairing.app"
+                            : "shell.pairing.browser",
+                        )}
                       </Notice>
                     </div>
                   ) : null
@@ -2319,7 +2335,7 @@ export function Workspace({
           >
             <div
               role={wide ? "group" : "navigation"}
-              aria-label={wide ? "App controls" : "Main"}
+              aria-label={t(wide ? "shell.nav.app" : "shell.nav.main")}
               inert={coveredBar}
               aria-hidden={coveredBar || undefined}
               className={cn(
@@ -2341,7 +2357,7 @@ export function Workspace({
                 ) : (
                   <NavigationButton
                     icon={MessageCircle}
-                    label="Chats"
+                    label={t("shell.nav.chats")}
                     current={
                       focusView === "list" ||
                       (underChat && !revealInbox && !friends)
@@ -2520,18 +2536,18 @@ export function Workspace({
                   )}
                   {missing ? (
                     <Unavailable
-                      title={
+                      title={t(
                         people.archived
-                          ? "Chat unavailable"
+                          ? "shell.unavailable.chat"
                           : decision
-                            ? "Request unavailable"
+                            ? "shell.unavailable.request"
                             : viewer !== null
-                              ? "Screen unavailable"
-                              : "Message unavailable"
-                      }
+                              ? "shell.unavailable.screen"
+                              : "shell.unavailable.message",
+                      )}
                     >
                       <p className="text-center text-sm text-muted-foreground">
-                        {explanation ?? "We can’t find this chat."}
+                        {t(explanation ?? "shell.unavailable.notFound")}
                       </p>
                       {explanation !== null && (
                         <Button
@@ -2539,23 +2555,23 @@ export function Workspace({
                             navigate("settings", ARCHIVE_ID);
                           }}
                         >
-                          Open archived chats
+                          {t("shell.archived.open")}
                         </Button>
                       )}
                     </Unavailable>
                   ) : leftChat && !empty ? (
-                    <Unavailable title="Chat unavailable">
+                    <Unavailable title={t("shell.unavailable.chat")}>
                       <p className="text-center text-sm text-muted-foreground">
-                        A bot in this chat was deleted.
+                        {t("shell.unavailable.chat.why")}
                       </p>
                     </Unavailable>
                   ) : nobody ? (
-                    <Unavailable title="Bot unavailable">
+                    <Unavailable title={t("shell.unavailable.bot")}>
                       <p className="text-center text-sm text-muted-foreground">
-                        A bot in this draft is no longer available.
+                        {t("shell.unavailable.bot.why")}
                       </p>
                       <Button disabled={newChat.sending} onClick={startNew}>
-                        Choose another bot
+                        {t("shell.unavailable.bot.choose")}
                       </Button>
                     </Unavailable>
                   ) : (

@@ -1,7 +1,14 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Fragment, memo, useId, useState, type ReactNode } from "react";
 
-import { useLocale } from "../../i18n";
+import {
+  dateFormat,
+  formatNumber,
+  t,
+  tx,
+  useLocale,
+  type PlainKey,
+} from "../../i18n";
 import { Button, Checkbox, cn, Input, Textarea } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { byteLength, reveal } from "../chat/text";
@@ -9,11 +16,13 @@ import { MAX_DOCUMENT_BYTES, MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { Problem } from "../settings/Problem";
 import type { ImportedMessage, ImportItem } from "./botImport";
 
+type EntryProblem = PlainKey | "bots.review.problem.long";
+
 export interface Entry {
   readonly index: number;
   readonly item: ImportItem;
   readonly included: boolean;
-  readonly problem: string | null;
+  readonly problem: EntryProblem | null;
   readonly longSkill: boolean;
 }
 
@@ -23,30 +32,33 @@ export function entry(
   item: ImportItem,
   included: boolean,
 ): Entry {
-  let problem: string | null = null;
+  let problem: EntryProblem | null = null;
   let longSkill = false;
   if (item.kind === "chat") {
     if (!/^[^\p{Cc}]{1,80}$/u.test(item.title.trim())) {
-      problem = "Use a one-line chat title of 1 to 80 characters.";
+      problem = "bots.review.problem.chatTitle";
     } else if (item.messages.length > 50_000) {
-      problem = "This chat exceeds 50,000 messages. Deselect it to continue.";
+      problem = "bots.review.problem.chatLong";
     }
   } else {
     if (item.kind === "skill" || item.kind === "note") {
       if (!/^[^\p{Cc}]{1,180}$/u.test(item.title.trim())) {
-        problem = `Use a one-line ${item.kind} title of 1 to 180 characters.`;
+        problem =
+          item.kind === "note"
+            ? "bots.review.problem.noteTitle"
+            : "bots.review.problem.skillTitle";
       } else if (item.kind === "skill") {
-        if (!item.summary.trim()) problem = "Enter a skill summary.";
+        if (!item.summary.trim()) problem = "bots.review.problem.noSummary";
         else if (byteLength(item.summary) > 512) {
-          problem = "Shorten the skill summary to 512 bytes or less.";
+          problem = "bots.review.problem.summaryLong";
         }
       }
     }
     const bytes = byteLength(item.content);
     if (!item.content.trim()) {
-      problem = "Enter some text or deselect this item.";
+      problem = "bots.review.problem.empty";
     } else if (bytes > MAX_DOCUMENT_BYTES) {
-      problem = `Shorten the text to ${MAX_DOCUMENT_BYTES.toLocaleString()} bytes or less, or deselect this item.`;
+      problem = "bots.review.problem.long";
     } else if (item.kind === "skill" && bytes > MAX_ENABLED_SKILL_BYTES) {
       longSkill = true;
     }
@@ -54,14 +66,21 @@ export function entry(
   return { index, item, problem, included, longSkill };
 }
 
+function problemText(problem: EntryProblem): string {
+  return problem === "bots.review.problem.long"
+    ? t(problem, { size: MAX_DOCUMENT_BYTES })
+    : t(problem);
+}
+
 /** Page the preview, never the data being imported. */
 export function ReviewPages({
-  label,
+  items,
   count,
   pageSize = 10,
   children,
 }: {
-  readonly label: string;
+  /** What the pages are of, as the buttons name it. */
+  readonly items: PlainKey;
   readonly count: number;
   readonly pageSize?: number;
   readonly children: (start: number, end: number) => ReactNode;
@@ -75,7 +94,7 @@ export function ReviewPages({
           <Button
             size="icon"
             variant="ghost"
-            aria-label={`Previous ${label}`}
+            aria-label={t("bots.pages.previous", { items: t(items) })}
             disabled={!start}
             onClick={() => {
               setStart(start - pageSize);
@@ -87,13 +106,22 @@ export function ReviewPages({
             className="text-center text-xs text-muted-foreground tabular-nums"
             aria-live="polite"
           >
-            {pageSize > 1 ? `${String(start + 1)}–` : null}
-            {end} <span className="inline-block">of {count}</span>
+            {tx("bots.pages.range", {
+              range:
+                pageSize > 1
+                  ? `${formatNumber(start + 1)}–${formatNumber(end)}`
+                  : end,
+              total: (
+                <span className="inline-block">
+                  {t("bots.pages.total", { total: count })}
+                </span>
+              ),
+            })}
           </span>
           <Button
             size="icon"
             variant="ghost"
-            aria-label={`Next ${label}`}
+            aria-label={t("bots.pages.next", { items: t(items) })}
             disabled={end === count}
             onClick={() => {
               setStart(end);
@@ -108,10 +136,7 @@ export function ReviewPages({
   );
 }
 
-const date = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "medium",
-});
+const date = dateFormat({ dateStyle: "medium", timeStyle: "medium" });
 
 // A single message can be a MiB, and each hidden control can yield a span.
 // Move page breaks before, rather than through, UTF-16 surrogate pairs.
@@ -127,12 +152,12 @@ const Transcript = memo(function Transcript({
 }) {
   useLocale();
   return (
-    <ReviewPages label="messages" count={messages.length}>
+    <ReviewPages items="bots.items.messages" count={messages.length}>
       {(start, end) => (
         <ol
           key={start}
           start={start + 1}
-          aria-label="Messages"
+          aria-label={t("bots.review.messages")}
           tabIndex={0}
           className="
             flex exact-request min-w-0 flex-col gap-4 overflow-y-auto text-sm
@@ -144,24 +169,26 @@ const Transcript = memo(function Transcript({
               <li key={index} className="flex min-w-0 flex-col gap-1">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <span className="font-medium">
-                    {role === "user" ? "User" : "Assistant"}
+                    {role === "user"
+                      ? t("bots.review.user")
+                      : t("bots.review.assistant")}
                   </span>
                   {at ? (
                     <time
                       dateTime={new Date(at).toISOString()}
                       className="text-xs wrap-anywhere text-muted-foreground"
                     >
-                      {date.format(at)}
+                      {date(at)}
                     </time>
                   ) : (
                     <span className="text-xs text-muted-foreground">
-                      Date unknown
+                      {t("bots.review.undated")}
                     </span>
                   )}
                 </div>
                 {text ? (
                   <ReviewPages
-                    label="message part"
+                    items="bots.items.messageParts"
                     count={text.length}
                     pageSize={4096}
                   >
@@ -179,12 +206,19 @@ const Transcript = memo(function Transcript({
                   </ReviewPages>
                 ) : null}
                 {images?.length ? (
-                  <ReviewPages label="image" count={images.length} pageSize={1}>
+                  <ReviewPages
+                    items="bots.items.images"
+                    count={images.length}
+                    pageSize={1}
+                  >
                     {(position) => {
                       const image = images[position];
                       return image ? (
                         <img
-                          alt={`Image ${String(position + 1)} of ${String(images.length)}`}
+                          alt={t("bots.review.image", {
+                            number: position + 1,
+                            total: images.length,
+                          })}
                           className="
                             image-alone max-w-full rounded-lg object-contain
                           "
@@ -205,11 +239,23 @@ const Transcript = memo(function Transcript({
 });
 
 const labels = {
-  soul: "Personality",
-  memory: "Memory",
-  skill: "Skill content",
-  note: "Note content",
-};
+  soul: "bots.review.soul",
+  memory: "bots.review.memory",
+  skill: "bots.review.skill",
+  note: "bots.review.note",
+} as const satisfies Record<string, PlainKey>;
+
+const titleLabels = {
+  chat: "bots.review.chatTitle",
+  note: "bots.review.noteTitle",
+  skill: "bots.review.skillTitle",
+} as const satisfies Record<string, PlainKey>;
+
+const includeLabels = {
+  chat: "bots.review.includeChat",
+  note: "bots.review.includeNote",
+  skill: "bots.review.includeSkill",
+} as const;
 
 // Bound the preview of invalid titles, not the editable value. Every valid
 // title (up to 180 code points) fits even if it consists of surrogate pairs.
@@ -238,13 +284,13 @@ export const ReviewItem = memo(function ReviewItem({
   const title =
     "title" in item
       ? reviewTitle(item.title || item.source)
-      : labels[item.kind];
+      : t(labels[item.kind]);
   const label =
     "title" in item
-      ? `Include ${item.kind}: ${title}`
+      ? t(includeLabels[item.kind], { title })
       : item.kind === "soul"
-        ? "Include personality"
-        : "Include memory";
+        ? t("bots.review.includeSoul")
+        : t("bots.review.includeMemory");
   return (
     <div
       role="group"
@@ -273,8 +319,7 @@ export const ReviewItem = memo(function ReviewItem({
           >
             {item.kind === "chat" ? (
               <span className="shrink-0 font-medium">
-                {item.messages.length}{" "}
-                {item.messages.length === 1 ? "message" : "messages"}
+                {t("bots.review.messageCount", { count: item.messages.length })}
               </span>
             ) : null}
             <span
@@ -304,18 +349,14 @@ export const ReviewItem = memo(function ReviewItem({
             onReview(open ? null : index);
           }}
         >
-          {open ? "Hide" : "Review"}
+          {open ? t("bots.review.hide") : t("bots.review.open")}
         </Button>
       </div>
       {open ? (
         <>
           {"title" in item ? (
             <label className="flex flex-col gap-1 text-sm">
-              {item.kind === "chat"
-                ? "Chat title"
-                : item.kind === "note"
-                  ? "Note title"
-                  : "Skill title"}
+              {t(titleLabels[item.kind])}
               <Input
                 value={item.title}
                 autoComplete="off"
@@ -333,7 +374,7 @@ export const ReviewItem = memo(function ReviewItem({
           ) : null}
           {item.kind === "skill" ? (
             <label className="flex flex-col gap-1 text-sm">
-              Skill summary
+              {t("bots.review.skillSummary")}
               <Textarea
                 value={item.summary}
                 autoComplete="off"
@@ -354,7 +395,7 @@ export const ReviewItem = memo(function ReviewItem({
             <Transcript messages={item.messages} />
           ) : (
             <label className="flex flex-col gap-1 text-sm">
-              {labels[item.kind]}
+              {t(labels[item.kind])}
               <Textarea
                 rows={4}
                 className="composer-field-large"
@@ -377,11 +418,12 @@ export const ReviewItem = memo(function ReviewItem({
       ) : null}
       {included && row.longSkill && row.problem === null && (
         <p className="text-xs text-muted-foreground">
-          This skill will be off. Shorten it to{" "}
-          {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes or less.
+          {t("bots.review.skillOff", { size: MAX_ENABLED_SKILL_BYTES })}
         </p>
       )}
-      <Problem>{included ? row.problem : null}</Problem>
+      <Problem>
+        {included ? row.problem && problemText(row.problem) : null}
+      </Problem>
     </div>
   );
 });

@@ -1,6 +1,7 @@
 import { Brain, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 
+import { dateFormat, t, type PlainKey } from "../../i18n";
 import { Button, Input } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { displayLabels } from "../labels";
@@ -14,10 +15,14 @@ import {
 } from "./api";
 import { MemoryMap } from "./MemoryMap";
 
-const VIEWS = ["Recent", "By topic", "Memory map"] as const;
+const VIEWS = [
+  "profile.memories.recent",
+  "profile.memories.topics",
+  "profile.memories.map",
+] as const satisfies readonly PlainKey[];
 type View = (typeof VIEWS)[number];
 const PAGE = 50;
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const date = dateFormat({ dateStyle: "medium" });
 
 interface Batch extends Page<Entry> {
   readonly profile: Profile;
@@ -58,7 +63,7 @@ async function loadRange(
 }
 
 export function MemoryBrowser(props: BrowseProps) {
-  const [view, setView] = useState<View>("Recent");
+  const [view, setView] = useState<View>("profile.memories.recent");
   const [q, setQuery] = useState("");
 
   return (
@@ -66,7 +71,7 @@ export function MemoryBrowser(props: BrowseProps) {
       <SearchField onSearch={setQuery} />
       <div
         role="group"
-        aria-label="Memory view"
+        aria-label={t("profile.memories.view")}
         className="flex rounded-lg bg-muted p-1"
       >
         {VIEWS.map((label) => (
@@ -80,13 +85,13 @@ export function MemoryBrowser(props: BrowseProps) {
               setView(label);
             }}
           >
-            {label}
+            {t(label)}
           </Button>
         ))}
       </div>
       {!/^.{0,512}$/su.test(q) ? (
         <p role="alert" className="text-sm text-destructive">
-          Use 512 characters or fewer.
+          {t("profile.memories.tooLong")}
         </p>
       ) : (
         <Results key={q} {...props} q={q} view={view} />
@@ -130,8 +135,8 @@ function SearchField({
       </span>
       <Input
         type="search"
-        aria-label="Search memories"
-        placeholder="Search memories"
+        aria-label={t("profile.memories.search")}
+        placeholder={t("profile.memories.search")}
         autoComplete="off"
         className="pl-10"
         value={text}
@@ -166,7 +171,7 @@ function Results({
     request: Request;
     profile: Profile;
     batch: Batch | undefined;
-    problem: string | null;
+    problem: PlainKey | null;
   }>();
   const online = status === "online";
   const previous = useEffectEvent(() => {
@@ -213,7 +218,7 @@ function Results({
   const batch = result?.batch;
   const busy = result?.profile !== profile || result.request !== request;
   const problem = busy ? null : result.problem;
-  const recent = q === "" && view === "Recent";
+  const recent = q === "" && view === "profile.memories.recent";
   const memory = profile.memory;
   return (
     <>
@@ -225,7 +230,8 @@ function Results({
             onOpen(memory.id);
           }}
         >
-          <Brain aria-hidden="true" className="size-4" /> Core memory
+          <Brain aria-hidden="true" className="size-4" />{" "}
+          {t("profile.coreMemory")}
           <ChevronRight aria-hidden="true" className="ml-auto size-4" />
         </Button>
       )}
@@ -235,16 +241,21 @@ function Results({
             role="status"
             className="py-6 text-center text-sm text-muted-foreground"
           >
-            {q === "" ? "No memories yet." : "No matching memories."}
+            {t(
+              q === "" ? "profile.memories.empty" : "profile.memories.noMatch",
+            )}
           </p>
         ) : (
           <>
             {batch.offset < batch.total && (
               <p className="px-2 text-xs text-muted-foreground">
-                Showing {batch.items.length} of {batch.total} memories
+                {t("profile.memories.shown", {
+                  shown: batch.items.length,
+                  total: batch.total,
+                })}
               </p>
             )}
-            {view === "Memory map" ? (
+            {view === "profile.memories.map" ? (
               <MemoryMap
                 engineKey={key}
                 botId={id}
@@ -253,7 +264,7 @@ function Results({
                 searching={q !== ""}
                 onOpen={onOpen}
               />
-            ) : view === "By topic" ? (
+            ) : view === "profile.memories.topics" ? (
               <Topics items={batch.items} onOpen={onOpen} />
             ) : (
               <Rows items={batch.items} onOpen={onOpen} recent={recent} />
@@ -266,12 +277,16 @@ function Results({
             role="status"
             className="py-3 text-center text-sm text-muted-foreground"
           >
-            {q === "" ? "Loading memories…" : "Searching memories…"}
+            {t(
+              q === ""
+                ? "profile.memories.loading"
+                : "profile.memories.searching",
+            )}
           </p>
         ) : problem !== null ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p role="alert" className="text-sm text-destructive">
-              {problem}
+              {t(problem)}
             </p>
             <Button
               variant="secondary"
@@ -280,13 +295,13 @@ function Results({
                 setRequest({ ...request });
               }}
             >
-              Try again
+              {t("common.tryAgain")}
             </Button>
           </div>
         ) : batch !== undefined && batch.offset < batch.total ? (
           batch.offset > 10_000 ? (
             <p className="text-sm text-muted-foreground">
-              Narrow your search to see more memories.
+              {t("profile.memories.narrow")}
             </p>
           ) : (
             <Button
@@ -295,7 +310,7 @@ function Results({
                 setRequest({ count: batch.offset + PAGE, append: true });
               }}
             >
-              Load more memories
+              {t("profile.memories.more")}
             </Button>
           )
         ) : null)}
@@ -344,7 +359,11 @@ function Topic({ tag, items, onOpen }: ListProps & { readonly tag: string }) {
           className="size-4 shrink-0 text-muted-foreground"
         />
         <bdi className="truncate text-base">
-          {tag === "" ? "Untagged" : <PlainText text={`#${tag}`} />}
+          {tag === "" ? (
+            t("profile.memories.untagged")
+          ) : (
+            <PlainText text={`#${tag}`} />
+          )}
         </bdi>
         <span className="ml-auto text-xs text-muted-foreground">
           {items.length}
@@ -365,9 +384,9 @@ function Rows({
   recent = false,
 }: ListProps & { readonly recent?: boolean }) {
   const labels = displayLabels(items, (entry) =>
-    entry.role === "memory" ? "Core memory" : entry.title,
+    entry.role === "memory" ? t("profile.coreMemory") : entry.title,
   );
-  const days = items.map((entry) => date.format(new Date(entry.updated_at)));
+  const days = items.map((entry) => date(new Date(entry.updated_at)));
   return (
     <ul>
       {items.map((entry, index) => {

@@ -10,18 +10,22 @@
  */
 
 import { readQrPhoto, scanQr } from "./scan.js";
+import { t, translatePage } from "./text.js";
 
+translatePage();
+
+/** Names of texts for `t`, as those from `describe` and for `offerPhoto`. */
 const TEXT = {
   setup: { title: "Connect to your server" },
   edit: { title: "Change server" },
   failed: { title: "Couldn’t connect" },
   pair: {
     title: "Connect to your server",
-    lead: (name) => `Scan a QR code or paste a pairing link for ${name}.`,
+    lead: "Scan a QR code or paste a pairing link for {name}.",
   },
   pair_failed: {
     title: "Couldn’t pair",
-    lead: (name) => `Scan a new QR code or paste a new link for ${name}.`,
+    lead: "Scan a new QR code or paste a new link for {name}.",
   },
 };
 
@@ -163,7 +167,7 @@ function describe(code, entered) {
 
 function showError(code, entered = null) {
   byId("hint").textContent = "";
-  byId("error").textContent = describe(code, entered);
+  byId("error").textContent = t(describe(code, entered));
   if (FIELD_ERRORS.includes(code)) {
     field.setAttribute("aria-invalid", "true");
     focusField();
@@ -184,14 +188,14 @@ function readField() {
   const entered = parse(typed);
   let hint = "";
   if (entered?.link) {
-    hint = `Pairs with ${shortName(entered.origin)}`;
+    hint = t("Pairs with {name}", { name: shortName(entered.origin) });
   } else if (
     entered?.assumed &&
     // Not while a scheme is still being typed.
     !"https://".startsWith(typed) &&
     !"http://".startsWith(typed)
   ) {
-    hint = `Connects to ${entered.origin}`;
+    hint = t("Connects to {name}", { name: entered.origin });
   }
   byId("error").textContent = "";
   field.removeAttribute("aria-invalid");
@@ -214,11 +218,15 @@ function showForm(nextMode, address) {
     savedUnpaired ||= address === saved;
   }
   field.value = address;
-  byId("title").textContent = TEXT[mode].title;
-  byId("lead").textContent = TEXT[mode].lead?.(shortName(address)) ?? "";
+  byId("title").textContent = t(TEXT[mode].title);
+  byId("lead").textContent = t(TEXT[mode].lead ?? "", {
+    name: shortName(address),
+  });
   backButton.hidden = saved === null || savedUnpaired;
   if (saved !== null) {
-    byId("back-label").textContent = `Back to ${shortName(saved)}`;
+    byId("back-label").textContent = t("Back to {name}", {
+      name: shortName(saved),
+    });
   }
   byId("resume").hidden = true;
   byId("setup").hidden = false;
@@ -232,9 +240,9 @@ function setPending(next, origin) {
   for (const button of [connectButton, backButton, pasteButton, scanButton]) {
     button.setAttribute("aria-disabled", String(next));
   }
-  byId("connect-label").textContent = next ? "Connecting…" : "Connect";
+  byId("connect-label").textContent = t(next ? "Connecting…" : "Connect");
   byId("status").textContent = next
-    ? `Connecting to ${shortName(origin)}…`
+    ? t("Connecting to {name}…", { name: shortName(origin) })
     : "";
 }
 
@@ -288,8 +296,9 @@ async function start() {
   if (info.mode === "resume") {
     mode = "resume";
     byId("resume").hidden = false;
-    byId("resume-status").textContent =
-      `Connecting to ${shortName(info.address)}…`;
+    byId("resume-status").textContent = t("Connecting to {name}…", {
+      name: shortName(info.address),
+    });
     await connect(info.address);
     return;
   }
@@ -320,7 +329,7 @@ function reviewCode(text) {
   field.value = entered.origin;
   readField();
   scanned = { link: text, origin: entered.origin };
-  byId("hint").textContent = `Pairs with ${entered.origin}`;
+  byId("hint").textContent = t("Pairs with {name}", { name: entered.origin });
   connectButton.setAttribute("aria-describedby", "hint");
   connectButton.focus();
 }
@@ -329,7 +338,7 @@ function offerPhoto(message) {
   stopCamera?.();
   stopCamera = null;
   preview.hidden = true;
-  byId("scan-status").textContent = message;
+  byId("scan-status").textContent = t(message);
 }
 
 scanButton.addEventListener("click", () => {
@@ -371,7 +380,7 @@ photo.addEventListener("change", async () => {
   if (!file || scanner.hidden) return;
   photo.value = "";
   photoButton.hidden = true;
-  byId("scan-status").textContent = "Reading QR code…";
+  byId("scan-status").textContent = t("Reading QR code…");
   const request = readQrPhoto(file);
   photoRequest = request;
   const text = await request;

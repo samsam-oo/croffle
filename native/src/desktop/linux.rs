@@ -15,7 +15,7 @@ use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tokio::sync::{Mutex, oneshot};
 
-use crate::{EngineCaller, FORBIDDEN, MAIN, UNAVAILABLE};
+use crate::{EngineCaller, FORBIDDEN, MAIN, UNAVAILABLE, language};
 use question::Question;
 
 const CANCELLED: &str = "cancelled";
@@ -72,7 +72,8 @@ impl Desktop {
                     question.title,
                 );
                 dialog.set_secondary_text(Some(&text));
-                let cancel = dialog.add_button("Cancel", ResponseType::Cancel);
+                let cancel =
+                    dialog.add_button(language::text("Cancel", "취소"), ResponseType::Cancel);
                 dialog.add_button(accept, ResponseType::Accept);
                 dialog.set_default_response(ResponseType::Cancel);
                 cancel.grab_focus();

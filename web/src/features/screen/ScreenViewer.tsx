@@ -196,16 +196,16 @@ export function ScreenViewer({
   // Only a press of the user's own takes control.
   useLocalAction("offer_takeover", () => {
     if (!live || interactive) {
-      throw new Error("There is no screen to take control of now.");
+      throw new Error(t("screen.act.none"));
     }
     if (!expanded) {
-      throw new Error("Make the screen large first.");
+      throw new Error(t("screen.act.small"));
     }
     toggle.current?.focus({ preventScroll: true });
   });
   useLocalAction("return_control", () => {
     if (!interactive) {
-      throw new Error("You do not have control of a screen.");
+      throw new Error(t("screen.act.notControlled"));
     }
     exit();
   });

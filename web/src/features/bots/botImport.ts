@@ -1,5 +1,7 @@
+import type { PlainKey } from "../../i18n";
 import { readChatImport } from "./chatImport";
-import { LARGE_HERMES_HINT, readHermesHistory } from "./hermesHistory";
+import { readHermesHistory } from "./hermesHistory";
+import type { ImportWarning } from "./importWarning";
 import { readManusPrompts } from "./openManus";
 import { isMausNote } from "./openMausBot";
 
@@ -153,9 +155,23 @@ export type ImportFiles = readonly File[] & {
   readonly importRoot?: { readonly offset: number; readonly skipped: number };
 };
 
+const EMPTY = {
+  soul: "bots.warning.emptySoul",
+  identity: "bots.warning.emptyIdentity",
+  memory: "bots.warning.emptyMemory",
+  note: "bots.warning.emptyNote",
+  skill: "bots.warning.emptySkill",
+} as const satisfies Record<string, PlainKey>;
+
+const DUPLICATE = {
+  soul: "bots.warning.duplicateSoul",
+  memory: "bots.warning.duplicateMemory",
+  skill: "bots.warning.duplicateSkill",
+} as const satisfies Record<string, PlainKey>;
+
 /** Keep independent budgets so a bundle of installed skills can't crowd
  * out a profile or its conversations. Only metadata is inspected here. */
-function previewFiles(files: ImportFiles, warnings: string[]) {
+function previewFiles(files: ImportFiles, warnings: ImportWarning[]) {
   const offset = files.importRoot?.offset ?? 0;
   const sourceOf = (file: File) =>
     offset
@@ -168,20 +184,12 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
   let largeDocuments = 0;
   let largeHistories = 0;
 
-  function budget(
-    label: string,
-    count: number,
-    mib: number,
-    hint = "Choose fewer files.",
-  ) {
+  function budget(key: PlainKey, count: number, mib: number) {
     let remaining = mib * MIB;
     let warned = false;
     return (file: File, source: string, kind: InputKind) => {
       if (count <= 0 || file.size > remaining) {
-        if (!warned)
-          warnings.push(
-            `Skipped files beyond the ${label} preview limit. ${hint}`,
-          );
+        if (!warned) warnings.push({ key });
         warned = true;
         return;
       }
@@ -191,10 +199,10 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
     };
   }
 
-  const documents = budget("512 document / 8 MiB", 512, 8);
-  const notes = budget("512 daily note / 32 MiB", 512, 32);
-  const history = budget("512 history file / 64 MiB", 512, 64);
-  const database = budget("one state.db / 64 MiB", 1, 64, LARGE_HERMES_HINT);
+  const documents = budget("bots.warning.documentLimit", 512, 8);
+  const notes = budget("bots.warning.noteLimit", 512, 32);
+  const history = budget("bots.warning.historyLimit", 512, 64);
+  const database = budget("bots.warning.databaseLimit", 1, 64);
   for (const file of files) {
     const source = sourceOf(file);
     const kind = fileKind(source, !file.webkitRelativePath);
@@ -220,19 +228,19 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
   }
   for (const file of skills) documents(file, sourceOf(file), "skill");
   if (largeHistories)
-    warnings.push(
-      `Skipped history files over 10 MiB: ${String(largeHistories)}.`,
-    );
+    warnings.push({
+      key: "bots.warning.largeHistories",
+      count: largeHistories,
+    });
   if (largeDocuments)
-    warnings.push(`Skipped documents over 128 KiB: ${String(largeDocuments)}.`);
+    warnings.push({
+      key: "bots.warning.largeDocuments",
+      count: largeDocuments,
+    });
   if (!inputs.length && !warnings.length) {
-    warnings.push(
-      "No matching files. Choose an agent folder, SOUL.md, MEMORY.md, SKILL.md, state.db or a JSON chat.",
-    );
+    warnings.push({ key: "bots.warning.noMatch" });
   } else if (skipped > 0) {
-    warnings.push(
-      `Skipped ${String(skipped)} other ${skipped === 1 ? "file" : "files"}.`,
-    );
+    warnings.push({ key: "bots.warning.otherFiles", count: skipped });
   }
   return { inputs, journals };
 }
@@ -299,17 +307,12 @@ function readSkill(text: string): ImportedSkill | null {
 
 export async function readBotImport(
   files: ImportFiles,
-): Promise<{ items: ImportItem[]; warnings: string[] }> {
+): Promise<{ items: ImportItem[]; warnings: ImportWarning[] }> {
   if (files.length > MAX_PATHS) {
-    return {
-      items: [],
-      warnings: [
-        "More than 100,000 files. Choose individual files or a smaller folder.",
-      ],
-    };
+    return { items: [], warnings: [{ key: "bots.warning.tooMany" }] };
   }
   const items: ImportItem[] = [];
-  const warnings: string[] = [];
+  const warnings: ImportWarning[] = [];
   const { inputs, journals } = previewFiles(files, warnings);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const seen = new Set<string>();
@@ -326,9 +329,7 @@ export async function readBotImport(
     for (const chat of entries) {
       if (chats >= 1024 || messages + chat.messages.length > 100_000) {
         if (!warnedAboutOverflow) {
-          warnings.push(
-            "Skipped chats beyond the limit of 1,024 chats or 100,000 messages. Choose fewer files.",
-          );
+          warnings.push({ key: "bots.warning.chatLimit" });
           warnedAboutOverflow = true;
         }
         continue;
@@ -341,7 +342,7 @@ export async function readBotImport(
 
   function add(item: Exclude<ImportItem, { kind: "chat" }>) {
     if (!item.content.trim()) {
-      warnings.push(`${item.source}: skipped empty ${item.kind}.`);
+      warnings.push({ source: item.source, key: EMPTY[item.kind] });
       return;
     }
     items.push(item);
@@ -351,19 +352,14 @@ export async function readBotImport(
     if (kind === "database") {
       const journal = journals.get(source);
       if (journal) {
-        warnings.push(
-          `${source}: skipped because of ${journal}. Use a consistent SQLite backup.`,
-        );
+        warnings.push({ source, key: "bots.warning.journal", file: journal });
         continue;
       }
       if (!file.webkitRelativePath) {
-        warnings.push(
-          `${source}: may be missing recent messages. Use a consistent SQLite backup.`,
-        );
+        warnings.push({ source, key: "bots.warning.noJournal" });
       }
       const history = await readHermesHistory(file);
-      for (const warning of history.warnings)
-        warnings.push(`${source}: ${warning}`);
+      for (const key of history.warnings) warnings.push({ source, key });
       addChats(source, history.chats);
       continue;
     }
@@ -371,11 +367,11 @@ export async function readBotImport(
     try {
       text = decoder.decode(await file.arrayBuffer());
     } catch {
-      warnings.push(`${source}: could not read as UTF-8 text.`);
+      warnings.push({ source, key: "bots.warning.notText" });
       continue;
     }
     if (text.includes("\0")) {
-      warnings.push(`${source}: skipped binary data.`);
+      warnings.push({ source, key: "bots.warning.binary" });
       continue;
     }
     if (kind === "history") {
@@ -390,16 +386,14 @@ export async function readBotImport(
     if (kind === "skill") {
       const skill = readSkill(text);
       if (skill === null) {
-        warnings.push(`${source}: invalid or unsupported skill front matter.`);
+        warnings.push({ source, key: "bots.warning.frontMatter" });
       } else {
         add({ kind, source, ...skill });
       }
     } else if (kind === "manus") {
       const prompts = readManusPrompts(text);
       if (prompts === null) {
-        warnings.push(
-          `${source}: expected only literal SYSTEM_PROMPT or NEXT_STEP_PROMPT assignments.`,
-        );
+        warnings.push({ source, key: "bots.warning.prompts" });
         continue;
       }
       if (prompts.system !== undefined) {
@@ -419,7 +413,7 @@ export async function readBotImport(
     } else if (kind === "memory") {
       add({ kind, source, content: text });
     } else if (!text.trim()) {
-      warnings.push(`${source}: skipped empty ${kind}.`);
+      warnings.push({ source, key: EMPTY[kind] });
     } else {
       const folder = source.slice(0, source.lastIndexOf("/") + 1);
       const group = personalities.get(folder) ?? [];
@@ -448,16 +442,12 @@ export async function readBotImport(
     if (item.kind === "chat" || item.kind === "note") continue;
     const key = item.kind === "skill" ? `skill:${item.title}` : item.kind;
     if (seen.has(key)) {
-      const reason =
-        item.kind === "skill"
-          ? "Duplicate skill title. Rename one or select only one."
-          : `Duplicate ${item.kind.toUpperCase()}. Select only one.`;
-      warnings.push(`${item.source}: ${reason}`);
+      warnings.push({ source: item.source, key: DUPLICATE[item.kind] });
     }
     seen.add(key);
   }
   if (otherAgent) {
-    warnings.push("Check the OpenClaw agent in each chat's source path.");
+    warnings.push({ key: "bots.warning.otherAgent" });
   }
   return { items, warnings };
 }

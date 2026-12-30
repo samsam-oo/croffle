@@ -1,7 +1,19 @@
+import { t, type PlainKey } from "../../i18n";
+
 interface NodeState {
+  /** What it is called, in the language of the app now. */
   readonly text: string;
   /** The color of its dot. */
   readonly dot: string;
+}
+
+function state(name: PlainKey, dot: string): NodeState {
+  return {
+    get text() {
+      return t(name);
+    },
+    dot,
+  };
 }
 
 /**
@@ -9,15 +21,15 @@ interface NodeState {
  * `native/src/managed.rs`.
  */
 export const NODE_STATES: Readonly<Record<string, NodeState>> = {
-  off: { text: "Off", dot: "bg-idle" },
-  stopped: { text: "Stopped", dot: "bg-idle" },
-  connecting: { text: "Connecting…", dot: "bg-muted-foreground" },
-  ready: { text: "Running", dot: "bg-success" },
-  busy: { text: "Running, in use", dot: "bg-success" },
-  waiting: { text: "Waiting for approval", dot: "bg-warning" },
-  denied: { text: "No shared access", dot: "bg-warning" },
-  error: { text: "Needs attention", dot: "bg-destructive" },
-  removed: { text: "Removed", dot: "bg-warning" },
-  orphan: { text: "Setup not finished", dot: "bg-warning" },
-  unsupported: { text: "Needs macOS 14 or later", dot: "bg-idle" },
+  off: state("shell.node.off", "bg-idle"),
+  stopped: state("shell.node.stopped", "bg-idle"),
+  connecting: state("shell.node.connecting", "bg-muted-foreground"),
+  ready: state("shell.node.ready", "bg-success"),
+  busy: state("shell.node.busy", "bg-success"),
+  waiting: state("shell.node.waiting", "bg-warning"),
+  denied: state("shell.node.denied", "bg-warning"),
+  error: state("shell.node.error", "bg-destructive"),
+  removed: state("shell.node.removed", "bg-warning"),
+  orphan: state("shell.node.orphan", "bg-warning"),
+  unsupported: state("shell.node.unsupported", "bg-idle"),
 };

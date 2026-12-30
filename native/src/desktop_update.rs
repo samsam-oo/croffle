@@ -19,8 +19,7 @@ use tauri_plugin_updater::UpdaterExt;
 use url::Url;
 
 use crate::desktop;
-
-const INSTALL: &str = "Install and Restart";
+use crate::language::{korean, text};
 
 enum Failure {
     Check,
@@ -31,10 +30,15 @@ impl Failure {
     fn message(self, manual: bool) -> Option<&'static str> {
         match self {
             Self::Check if !manual => None,
-            Self::Check => Some("Could not check for updates. Try again later."),
-            Self::Install => {
-                Some("Could not download, verify or install the update. Try again later.")
-            }
+            Self::Check => Some(text(
+                "Could not check for updates. Try again later.",
+                "업데이트를 확인하지 못했어요. 나중에 다시 시도해 주세요.",
+            )),
+            Self::Install => Some(text(
+                "Could not download, verify or install the update. Try again later.",
+                "업데이트를 다운로드하거나 검증하거나 설치하지 못했어요. 나중에 다시 시도해 \
+                 주세요.",
+            )),
         }
     }
 }
@@ -323,13 +327,15 @@ fn start_check(app: &AppHandle, manual: bool) {
         if channel.cleaned_up.load(Ordering::Relaxed) {
             // Successful NSIS handoff never returns. If Windows refused to
             // start setup the tray and window have already been torn down.
-            AsyncMessageDialog::new()
-                .set_title("Croffle Update")
-                .set_description(
+            notice(
+                text("Croffle Update", "Croffle 업데이트"),
+                text(
                     "Windows could not start setup. Croffle will reopen without updating.",
-                )
-                .show()
-                .await;
+                    "Windows에서 설치 프로그램을 시작하지 못했어요. 업데이트하지 않고 Croffle을 \
+                     다시 열어요.",
+                ),
+            )
+            .await;
             app.request_restart();
             return;
         }
@@ -350,13 +356,20 @@ fn start_check(app: &AppHandle, manual: bool) {
         if let Err(error) = result
             && let Some(message) = error.message(manual)
         {
-            AsyncMessageDialog::new()
-                .set_title("Croffle Update")
-                .set_description(message)
-                .show()
-                .await;
+            notice(text("Croffle Update", "Croffle 업데이트"), message).await;
         }
     });
+}
+
+/// Says something with one button, whose name rfd itself has only in English
+/// on a Mac.
+async fn notice(title: &str, message: &str) {
+    AsyncMessageDialog::new()
+        .set_title(title)
+        .set_description(message)
+        .set_buttons(MessageButtons::OkCustom(text("OK", "확인").into()))
+        .show()
+        .await;
 }
 
 /// True only after a signed bundle was installed. No release notes or
@@ -406,11 +419,17 @@ async fn run(app: &AppHandle, channel: &Channel, manual: bool) -> Result<bool, F
         .map_err(|_| Failure::Check)?
     else {
         if manual {
-            AsyncMessageDialog::new()
-                .set_title("Croffle is up to date")
-                .set_description(format!("You have Croffle {}.", app.package_info().version))
-                .show()
-                .await;
+            let version = &app.package_info().version;
+            let message = if korean() {
+                format!("Croffle {version} 버전을 쓰고 있어요.")
+            } else {
+                format!("You have Croffle {version}.")
+            };
+            notice(
+                text("Croffle is up to date", "Croffle이 최신 버전이에요"),
+                &message,
+            )
+            .await;
         }
         return Ok(false);
     };
@@ -426,21 +445,29 @@ async fn run(app: &AppHandle, channel: &Channel, manual: bool) -> Result<bool, F
     }
     // On Windows the first custom button is the default. An unexpected
     // prompt at launch must not treat Enter as permission to install.
+    let install = text("Install and Restart", "설치하고 다시 시작");
     let buttons = if cfg!(windows) {
-        MessageButtons::OkCancelCustom("Not Now".into(), INSTALL.into())
+        MessageButtons::OkCancelCustom(text("Not Now", "나중에").into(), install.into())
     } else {
-        MessageButtons::OkCancelCustom(INSTALL.into(), "Cancel".into())
+        MessageButtons::OkCancelCustom(install.into(), text("Cancel", "취소").into())
+    };
+    let title = if korean() {
+        format!("Croffle 앱을 {} 버전으로 업데이트할까요?", update.version)
+    } else {
+        format!("Update Croffle to {}?", update.version)
     };
     let answer = AsyncMessageDialog::new()
-        .set_title(format!("Update Croffle to {}?", update.version))
-        .set_description(
+        .set_title(title)
+        .set_description(text(
             "Croffle will download the update and restart. This interrupts work on this \
              computer’s node. A node set to start with the app will start again.",
-        )
+            "업데이트를 다운로드한 다음 Croffle을 다시 시작해요. 이 컴퓨터의 노드에서 진행 중인 \
+             작업은 중단돼요. 앱과 함께 시작하도록 설정한 노드는 다시 시작돼요.",
+        ))
         .set_buttons(buttons)
         .show()
         .await;
-    if !matches!(answer, MessageDialogResult::Custom(button) if button == INSTALL)
+    if !matches!(answer, MessageDialogResult::Custom(button) if button == install)
         || !channel.advance(Step::Checking, Step::Downloading)
     {
         return Ok(false);

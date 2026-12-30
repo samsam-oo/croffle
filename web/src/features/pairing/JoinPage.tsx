@@ -1,16 +1,16 @@
 import { useId, useState, type SubmitEvent } from "react";
 
+import { t } from "../../i18n";
 import { Button, Input } from "../../ui";
 import { byteLength } from "../chat/text";
 import type { Invitation, JoinProfile } from "../connection/types";
 import { CroffleMark } from "../shell/CroffleMark";
 
 const serverProblems = {
-  limited: "Too many pairing attempts. Wait a minute and try again.",
-  unavailable:
-    "The server couldn’t confirm account creation. Check your connection and try again.",
-  setup: "Ask the server operator to enable member accounts, then try again.",
-};
+  limited: "pairing.join.limited",
+  unavailable: "pairing.join.unavailable",
+  setup: "pairing.join.setup",
+} as const;
 
 /** The engine requests the same profile for the first owner and invited members. */
 export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
@@ -30,13 +30,13 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
   const retry = problem === "unavailable" || problem === "setup";
   let message = null;
   if (taken) {
-    message = "That username is taken. Choose another username.";
+    message = t("pairing.join.taken");
   } else if (problem === "profile") {
     if (submitted?.username === username && submitted.name === name) {
-      message = "Check your display name and username and try again.";
+      message = t("pairing.join.profile");
     }
   } else if (problem !== null && problem !== "username") {
-    message = serverProblems[problem];
+    message = t(serverProblems[problem]);
   }
   const disabled = busy || !valid || !name || invalidName || taken;
 
@@ -59,7 +59,7 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
         <CroffleMark />
         <div className="flex flex-col gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">
-            Create your account
+            {t("pairing.join.title")}
           </h1>
           <p className="text-base wrap-anywhere text-muted-foreground">
             {window.location.host}
@@ -67,7 +67,7 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
         </div>
         <form className="flex flex-col gap-4" onSubmit={submit}>
           <label className="flex flex-col gap-2 text-sm font-medium">
-            Display name
+            {t("pairing.join.name")}
             <Input
               value={displayName}
               required
@@ -82,17 +82,16 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
           </label>
           {invalidName ? (
             <p id={nameError} role="alert" className="text-sm text-destructive">
-              Use at most 80 bytes for the display name, without control
-              characters.
+              {t("pairing.join.nameInvalid")}
             </p>
           ) : null}
           <div className="flex flex-col gap-2">
             <label className="flex flex-col gap-2 text-sm font-medium">
-              Username
+              {t("pairing.join.username")}
               <Input
                 value={handle}
                 required
-                placeholder="@username"
+                placeholder={t("pairing.join.usernameExample")}
                 autoComplete="off"
                 autoCapitalize="none"
                 autoCorrect="off"
@@ -106,7 +105,7 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
               />
             </label>
             <p id={hint} className="text-sm text-muted-foreground">
-              3–32 letters (a–z), digits or underscores
+              {t("pairing.join.usernameHint")}
             </p>
           </div>
           {message === null ? null : (
@@ -122,10 +121,10 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
               aria-live="polite"
             >
               {busy
-                ? "Creating account…"
+                ? t("pairing.join.creating")
                 : retry
-                  ? "Try again"
-                  : "Create account"}
+                  ? t("common.tryAgain")
+                  : t("pairing.join.create")}
             </Button>
             <Button
               type="button"
@@ -133,7 +132,7 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
               disabled={busy}
               onClick={invitation.cancel}
             >
-              Cancel
+              {t("pairing.cancel")}
             </Button>
           </div>
         </form>

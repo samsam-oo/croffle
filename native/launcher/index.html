@@ -24,12 +24,14 @@
     <main id="startup" class="setup windows" hidden>
       <div class="recovery">
         <span class="mark" aria-hidden="true"></span>
-        <h1>Croffle couldn’t start</h1>
-        <p class="lead" role="alert">
+        <h1 data-t>Croffle couldn’t start</h1>
+        <p class="lead" role="alert" data-t>
           If it keeps failing, repair Microsoft Edge WebView2 Runtime in Windows
           Settings → Apps.
         </p>
-        <button id="retry" class="connect" type="button">Try again</button>
+        <button id="retry" class="connect" type="button" data-t>
+          Try again
+        </button>
       </div>
     </main>
 
@@ -38,13 +40,13 @@
         <div class="identity">
           <span class="mark" aria-hidden="true"></span>
           <span class="windows wordmark">Croffle</span>
-          <span class="windows platform">for Windows</span>
+          <span class="windows platform" data-t>for Windows</span>
         </div>
 
         <form id="form" novalidate>
           <h1 id="title"></h1>
           <p id="lead" class="lead"></p>
-          <label for="address">Server address</label>
+          <label for="address" data-t>Server address</label>
           <div class="address-row">
             <input
               id="address"
@@ -75,7 +77,7 @@
                   d="M5 3H4a1.5 1.5 0 0 0-1.5 1.5V13A1.5 1.5 0 0 0 4 14.5h8a1.5 1.5 0 0 0 1.5-1.5V4.5A1.5 1.5 0 0 0 12 3h-1M6 8h4m-4 3h3"
                 />
               </svg>
-              Paste link
+              <span data-t>Paste link</span>
             </button>
           </div>
           <div class="help">
@@ -83,7 +85,7 @@
             <p id="hint" class="hint"></p>
           </div>
           <button id="connect" class="connect" type="submit">
-            <span id="connect-label">Connect</span>
+            <span id="connect-label" data-t>Connect</span>
             <svg
               class="arrow"
               aria-hidden="true"
@@ -113,7 +115,7 @@
                 d="M2 2h4v4H2zM10 2h4v4h-4zM2 10h4v4H2zM10 9v3h4v3M14 9v1M10 14v1"
               />
             </svg>
-            Scan QR code
+            <span data-t>Scan QR code</span>
           </button>
           <button id="back" class="back" type="button" hidden>
             <span id="back-label"></span>
@@ -172,8 +174,8 @@
               <path d="M62 146h17m-11 5h11" opacity=".55" />
             </g>
           </svg>
-          <h2 id="guide-title">Need a pairing link?</h2>
-          <p>
+          <h2 id="guide-title" data-t>Need a pairing link?</h2>
+          <p data-t>
             On a paired device, choose <strong>Pair another device</strong>.
           </p>
         </aside>
@@ -182,8 +184,8 @@
 
     <main id="scanner" class="setup" hidden>
       <div class="scan-panel">
-        <h1>Scan QR code</h1>
-        <p class="lead">
+        <h1 data-t>Scan QR code</h1>
+        <p class="lead" data-t>
           On your paired device, choose <strong>Pair another device</strong>.
         </p>
         <video
@@ -191,6 +193,7 @@
           muted
           playsinline
           aria-label="Camera preview"
+          data-t
         ></video>
         <p id="scan-status" class="lead" role="status"></p>
         <input
@@ -200,10 +203,12 @@
           capture="environment"
           hidden
         />
-        <button id="take-photo" class="secondary" type="button">
+        <button id="take-photo" class="secondary" type="button" data-t>
           Use a photo
         </button>
-        <button id="cancel-scan" class="back" type="button">Cancel</button>
+        <button id="cancel-scan" class="back" type="button" data-t>
+          Cancel
+        </button>
       </div>
     </main>
   </body>

@@ -368,10 +368,7 @@ function ChatScreen({
     ),
   ];
   // Told apart among all of them, so each has the name Settings gives it.
-  const nodeNames = useMemo(
-    () => displayLabels(engine.nodes, nodeLabel),
-    [engine.nodes],
-  );
+  const nodeNames = displayLabels(engine.nodes, nodeLabel);
   const botNames = useMemo(() => botLabels(engine.bots), [engine.bots]);
   const placeName = (place: Place) =>
     place === null
@@ -588,13 +585,13 @@ function ChatScreen({
   };
   useLocalAction("close_screen", () => {
     if (viewing === null && !choosing) {
-      throw new Error("No screen is open in this chat.");
+      throw new Error(t("screen.act.notOpen"));
     }
     leave();
   });
   useLocalAction("reconnect_screen", () => {
     if (viewing === null) {
-      throw new Error("No screen is open in this chat.");
+      throw new Error(t("screen.act.notOpen"));
     }
     reconnect();
   });

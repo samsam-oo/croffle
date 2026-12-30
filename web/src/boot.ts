@@ -1,4 +1,5 @@
 import { prepareTheme } from "./features/theme/theme";
+import { loadLanguage } from "./preferences";
 
 const loading = document.querySelector("#root > .boot");
 
@@ -6,6 +7,23 @@ const loading = document.querySelector("#root > .boot");
 // must not replace the running app with the startup problem screen.
 function showProblem(): void {
   loading?.parentElement?.replaceChildren();
+}
+
+/**
+ * Picks the texts of the static screens as i18n/locale.ts does those of the
+ * app, which would bring them all into this download.
+ */
+function showLanguage(): void {
+  const chosen = loadLanguage();
+  const korean =
+    chosen === "system"
+      ? /^ko(?:-|$)/iu.test(navigator.language)
+      : chosen === "ko";
+  if (!korean) return;
+  document.documentElement.lang = "ko";
+  loading
+    ?.querySelector("[role=progressbar]")
+    ?.setAttribute("aria-label", "불러오는 중");
 }
 
 window.addEventListener(
@@ -41,7 +59,7 @@ if ("isTauri" in window) {
 
 // Keep React and the app in a separate download even in production. The
 // saved theme can then reach both static screens if that download fails.
-void prepareTheme();
+void prepareTheme().then(showLanguage);
 void import("./main")
   .then(({ started }) => started)
   .catch((error: unknown) => {

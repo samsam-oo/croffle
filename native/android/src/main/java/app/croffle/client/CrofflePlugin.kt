@@ -46,9 +46,9 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
         if (webView !is RustWebView || !webView.isDocumentStartScriptEnabled) {
             webView.settings.javaScriptEnabled = false
             AlertDialog.Builder(host)
-                .setMessage("Update Android System WebView to use Croffle, then reopen the app.")
+                .setMessage(R.string.croffle_webview_outdated)
                 .setCancelable(false)
-                .setPositiveButton("Close") { _, _ -> host.finish() }
+                .setPositiveButton(R.string.croffle_close) { _, _ -> host.finish() }
                 .show()
             return
         }

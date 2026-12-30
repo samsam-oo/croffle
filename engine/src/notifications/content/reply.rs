@@ -9,6 +9,7 @@ use sqlx::{PgPool, Row as _};
 
 use super::{Source, text};
 use crate::Fault;
+use crate::notifications::Language;
 
 /// Whether event `$e` says where a reply splits, as the app's chat does: at a
 /// boundary with a step after it, and at a steering message. Event order puts
@@ -61,7 +62,11 @@ const REPLY: &str = concat!(
     ") ORDER BY e.cursor"
 );
 
-pub(super) async fn body(pool: &PgPool, source: &Source) -> Result<String, Fault> {
+pub(super) async fn body(
+    pool: &PgPool,
+    source: &Source,
+    language: Language,
+) -> Result<String, Fault> {
     let mut rows = sqlx::query(REPLY)
         .bind(source.session_id)
         .bind(source.bot_id)
@@ -72,7 +77,7 @@ pub(super) async fn body(pool: &PgPool, source: &Source) -> Result<String, Fault
     while let Some(row) = rows.try_next().await? {
         reply.event(row.try_get("kind")?, row.try_get("text")?);
     }
-    Ok(reply.body(source.caption.as_deref()))
+    Ok(reply.body(source.caption.as_deref(), language))
 }
 
 /// Finds the last message of a reply from its markers and then its canonical
@@ -166,13 +171,13 @@ impl Reply {
         &self.excerpt
     }
 
-    pub(crate) fn body(&self, caption: Option<&str>) -> String {
+    pub(crate) fn body(&self, caption: Option<&str>, language: Language) -> String {
         if let Some(caption) = caption
             && self.excerpt.trim().is_empty()
         {
-            return text::body(caption, "Image");
+            return text::body(caption, language.texts().image);
         }
-        text::body(&self.excerpt, "Reply finished")
+        text::body(&self.excerpt, language.texts().reply_finished)
     }
 }
 
@@ -188,7 +193,7 @@ mod tests {
         reply.event("assistant_part", "가\u{1f600}");
         reply.event("assistant_part", "!**Ready");
         reply.event("assistant", "** now");
-        assert_eq!(reply.body(None), "Ready now");
+        assert_eq!(reply.body(None, Language::En), "Ready now");
     }
 
     #[test]
@@ -199,7 +204,7 @@ mod tests {
         reply.event("ai_boundary", "10");
         reply.event("ai_tool", "");
         reply.event("assistant", "oldChanged\n  ");
-        assert_eq!(reply.body(None), "Changed");
+        assert_eq!(reply.body(None, Language::En), "Changed");
     }
 
     #[test]
@@ -211,13 +216,13 @@ mod tests {
         reply.event("assistant_part", &"a".repeat(size));
         reply.event("assistant_part", ".\nThe");
         reply.event("assistant", " answer.");
-        assert_eq!(reply.body(None), "The answer.");
+        assert_eq!(reply.body(None, Language::En), "The answer.");
     }
 
     #[test]
     fn an_image_only_turn_shows_its_caption_or_an_image_notice() {
         let reply = Reply::default();
-        assert_eq!(reply.body(Some("**A cat**")), "A cat");
-        assert_eq!(reply.body(Some("")), "Image");
+        assert_eq!(reply.body(Some("**A cat**"), Language::En), "A cat");
+        assert_eq!(reply.body(Some(""), Language::En), "Image");
     }
 }

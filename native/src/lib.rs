@@ -51,6 +51,8 @@ mod file;
 #[cfg(target_os = "ios")]
 pub mod ios;
 pub mod keystore;
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+mod language;
 mod links;
 #[cfg(target_os = "macos")]
 mod macos;

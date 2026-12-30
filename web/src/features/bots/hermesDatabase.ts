@@ -1,4 +1,6 @@
 import initSqlJs, { type Database } from "sql.js/dist/sql-asm.js";
+
+import type { PlainKey } from "../../i18n";
 import { MAX_TIME_MS } from "../connection/protocol";
 import type { ImportedMessage } from "./botImport";
 import { readChatContent, readChatTitle } from "./chatImport";
@@ -76,7 +78,7 @@ interface DisplayRow {
   message: ImportedMessage;
 }
 
-function history(db: Database, warnings: Set<string>): HermesHistory {
+function history(db: Database, warnings: Set<PlainKey>): HermesHistory {
   db.run(
     "PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA cache_size = -512",
   );
@@ -89,30 +91,26 @@ function history(db: Database, warnings: Set<string>): HermesHistory {
     db.exec(`SELECT 1 FROM sqlite_schema WHERE type = 'table'
       AND name = 'croffle_preview_truncated' LIMIT 1`).length
   ) {
-    warnings.add(
-      "Not all Hermes chats are included in this preview. Export missing chats separately.",
-    );
+    warnings.add("bots.hermes.partial");
   }
   const sessionFields = columns(db, "sessions");
   const messages = db.prepare(messageQuery(columns(db, "messages")));
   const sessions = new Map<string, Map<number, DisplayRow>>();
-  const warn = (reason: string) => {
+  const warn = (reason: PlainKey) => {
     warnings.add(reason);
   };
   let count = 0;
   while (messages.step()) {
     const [session, slot, active, role, timestamp, content] = messages.get();
     if (content === -1) {
-      warn(
-        "Skipped message data over 12 MiB including media. Export the chat separately.",
-      );
+      warn("bots.hermes.largeMessages");
       continue;
     }
     if (
       !(content instanceof Uint8Array) ||
       (role !== "user" && role !== "assistant")
     ) {
-      warn("Skipped hidden, superseded, system, tool or non-text messages.");
+      warn("bots.hermes.hiddenMessages");
       continue;
     }
     if (
@@ -121,12 +119,12 @@ function history(db: Database, warnings: Set<string>): HermesHistory {
       typeof slot !== "number" ||
       !Number.isSafeInteger(slot)
     ) {
-      warn("Skipped messages without a valid session or position.");
+      warn("bots.hermes.position");
       continue;
     }
     const rows = sessions.get(session);
     if (!rows && sessions.size >= 512) {
-      warn("Only the 512 most recently written chats are shown.");
+      warn("bots.hermes.chatLimit");
       continue;
     }
     // Compaction may leave multiple copies in a display slot. Prefer the
@@ -137,20 +135,20 @@ function history(db: Database, warnings: Set<string>): HermesHistory {
     try {
       value = decodeContent(content);
     } catch {
-      warn("Skipped malformed Hermes message data.");
+      warn("bots.hermes.malformed");
       continue;
     }
     const parsed = readChatContent(value, role, warn);
     if (parsed === null) continue;
     const ms = typeof timestamp === "number" ? Math.round(timestamp * 1000) : 0;
     const dated = ms > 0 && ms <= Number(MAX_TIME_MS);
-    if (!dated) warn("Messages with missing or invalid dates are undated.");
+    if (!dated) warn("bots.hermes.undated");
     const row: DisplayRow = {
       active: active === 1,
       message: { role, ...parsed, created_at_ms: dated ? ms : 0 },
     };
     if (!existing && ++count > 50_000) {
-      warn("More than 50,000 messages. Export fewer chats instead.");
+      warn("bots.hermes.messageLimit");
       return { chats: [], warnings: [...warnings] };
     }
     if (rows) rows.set(slot, row);
@@ -172,7 +170,7 @@ function history(db: Database, warnings: Set<string>): HermesHistory {
   for (const [id, rows] of sessions) {
     lookup.bind([id]);
     if (!lookup.step()) {
-      warn("Skipped hidden, tool or missing sessions.");
+      warn("bots.hermes.sessions");
       continue;
     }
     const transcript = [...rows]
@@ -183,21 +181,19 @@ function history(db: Database, warnings: Set<string>): HermesHistory {
       messages: transcript,
     });
   }
-  if (!chats.length) warn("No readable Hermes chats found.");
+  if (!chats.length) warn("bots.hermes.none");
   return { chats, warnings: [...warnings] };
 }
 
 export async function readHermesSnapshot(file: File): Promise<HermesHistory> {
-  const warnings = new Set<string>();
+  const warnings = new Set<PlainKey>();
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (bytes[18] === 2 && bytes[19] === 2) {
       // Open the checkpoint alone in rollback mode. This array is private to
       // the worker; the original file and its journal are never modified.
       bytes[18] = bytes[19] = 1;
-      warnings.add(
-        "Only checkpointed data is shown. If recent messages are missing, use a consistent SQLite backup.",
-      );
+      warnings.add("bots.hermes.checkpoint");
     }
     const SQL = await initSqlJs({ useOldExtensionFunctions: false });
     const db = new SQL.Database(bytes);
@@ -208,9 +204,7 @@ export async function readHermesSnapshot(file: File): Promise<HermesHistory> {
     }
   } catch {
     // SQLite errors can quote data or schema text from an untrusted file.
-    warnings.add(
-      "Could not read this Hermes database. Use a consistent SQLite backup.",
-    );
+    warnings.add("bots.hermes.unreadable");
     return { chats: [], warnings: [...warnings] };
   }
 }

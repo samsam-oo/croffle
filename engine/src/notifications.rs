@@ -22,6 +22,13 @@
 //! devices, and a fixed body: it is decided or answered among the app's
 //! channel approvals.
 //!
+//! An alert's title is `Chat · Bot`, and `Chat · Bot · Label` for one that is
+//! no ordinary reply. A direct chat without a title of its own goes by the bot
+//! alone, and a channel's hidden session is never named. Labels and fixed
+//! bodies are in the language of the receiving device (module `language`),
+//! read again for each attempt. Web Push also has `"language":"ko"` beside the
+//! ID, for the browser's own buttons; it is left out for English.
+//!
 //! Routes, for active devices only and about the calling device alone (see
 //! [`crate::api`] for the shared body and error rules):
 //!
@@ -39,7 +46,8 @@
 //!   ineligible or suppressed event.
 //! - `GET` and `POST /api/inbox/alerts` read and change this pairing's
 //!   categories, chat overrides and short-lived foreground views, and the
-//!   workspace's `phone_after`; devices also report input there (module `policy`).
+//!   workspace's `phone_after`; devices also report input and the language of
+//!   the app there (module `policy`).
 //! - `GET /api/notifications/web` answers `{"public_key":"…"|null,"enabled":bool}`.
 //!   Only over HTTPS does the engine offer its VAPID public key or accept a
 //!   subscription. No gateway or additional secret is needed.
@@ -148,11 +156,13 @@ mod apple;
 mod content;
 mod extras;
 mod hold;
+mod language;
 pub(crate) mod live;
 pub(crate) mod policy;
 mod web_push;
 pub(crate) use content::reply::{Reply, splitting};
-pub(crate) use content::text::{body, title};
+pub(crate) use content::text::{body, named, title};
+pub(crate) use language::Language;
 pub use web_push::SUBJECT as WEB_PUSH_SUBJECT;
 use web_push::Subscription;
 
@@ -352,16 +362,28 @@ impl Due {
 }
 
 /// Sent only inside Web Push encryption, never to the Apple gateway.
-fn web_payload(id: &str, alert: &content::Alert) -> Result<Zeroizing<Vec<u8>>, Fault> {
+fn web_payload(
+    id: &str,
+    alert: &content::Alert,
+    language: Language,
+) -> Result<Zeroizing<Vec<u8>>, Fault> {
     #[derive(Serialize)]
     struct Payload<'a> {
         id: &'a str,
+        /// For the worker's own buttons, which are English without it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        language: Option<Language>,
         #[serde(flatten)]
         alert: &'a content::Alert,
     }
 
     let mut payload = Zeroizing::new(Vec::with_capacity(PADDED_BYTES));
-    serde_json::to_writer(&mut *payload, &Payload { id, alert }).map_err(|_| Fault::Unavailable)?;
+    let message = Payload {
+        id,
+        language: (language != Language::En).then_some(language),
+        alert,
+    };
+    serde_json::to_writer(&mut *payload, &message).map_err(|_| Fault::Unavailable)?;
     Ok(payload)
 }
 
@@ -762,8 +784,8 @@ impl Service {
         };
         // A replacement has another generation; disabling or revoking
         // removes the row. Recheck before every send.
-        let Some(binding) = sqlx::query_scalar::<_, String>(
-            "SELECT d.notification_binding \
+        let Some((binding, language)) = sqlx::query_as::<_, (String, Language)>(
+            "SELECT d.notification_binding, d.language \
              FROM croffle.notifications n JOIN croffle.devices d ON d.id = n.device_id \
              WHERE n.device_id = $1 AND n.web_push = $2 AND n.generation = $3 AND n.scope = $4",
         )
@@ -801,7 +823,10 @@ impl Service {
                 if due.push_only && hold::withheld(pool, due, cause, &source.topic()).await? {
                     return Ok(None);
                 }
-                (source.kind(), Either::Left(source.alert(pool, binding)))
+                (
+                    source.kind(),
+                    Either::Left(source.alert(pool, binding, language)),
+                )
             }
             Cause::Inbox(item) => {
                 if !item.eligible(state, due.device_id).await?
@@ -811,7 +836,7 @@ impl Service {
                 }
                 (
                     extras::KIND,
-                    Either::Right(async move { Ok(extras::alert(binding)) }),
+                    Either::Right(async move { Ok(extras::alert(binding, language)) }),
                 )
             }
         };
@@ -823,7 +848,7 @@ impl Service {
             }
             Credential::Web(subscription) => {
                 let alert = alert.await?;
-                let payload = web_payload(id, &alert)?;
+                let payload = web_payload(id, &alert, language)?;
                 return self.web.send(subscription, &payload).await.map(Some);
             }
         };

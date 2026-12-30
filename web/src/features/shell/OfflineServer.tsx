@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { t } from "../../i18n";
 import { useServerSetup } from "../../server";
 import { Button } from "../../ui";
 import { Problem } from "../settings/Problem";
@@ -33,13 +34,13 @@ export function OfflineServer() {
   return (
     <div
       role="group"
-      aria-label="Server connection"
+      aria-label={t("shell.offline.label")}
       className="flex flex-col items-center text-foreground"
     >
       <div className="flex flex-wrap items-center justify-center gap-x-2">
         <p role="status" className="min-w-0 wrap-anywhere">
-          <span className="font-medium">Cannot reach the server.</span> Retrying{" "}
-          {window.location.origin}
+          <span className="font-medium">{t("shell.offline.unreachable")}</span>{" "}
+          {t("shell.offline.retrying", { server: window.location.origin })}
         </p>
         <Button
           variant="ghost"
@@ -47,7 +48,7 @@ export function OfflineServer() {
           className="px-2 text-foreground underline underline-offset-2"
           onClick={open}
         >
-          Change server…
+          {t("shell.offline.change")}
         </Button>
       </div>
       <Problem>{problem}</Problem>

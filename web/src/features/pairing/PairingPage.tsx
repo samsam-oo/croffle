@@ -3,6 +3,7 @@ import { useId, useState, type ReactNode, type SubmitEvent } from "react";
 
 import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
+import { t, tx } from "../../i18n";
 import { canChangeServer, useServerSetup } from "../../server";
 import { Button, Input } from "../../ui";
 import { Problem } from "../settings/Problem";
@@ -17,16 +18,22 @@ import { PairingScanner } from "./PairingScanner";
 function CurrentServer({ pairing }: { readonly pairing: boolean }) {
   const { open, problem } = useServerSetup();
   return (
-    <div role="group" aria-label="Server" className="flex flex-col gap-2">
+    <div
+      role="group"
+      aria-label={t("pairing.server")}
+      className="flex flex-col gap-2"
+    >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-1 basis-1/2 flex-col gap-1 text-sm">
-          <p className="font-medium text-foreground">Current server</p>
+          <p className="font-medium text-foreground">
+            {t("pairing.server.current")}
+          </p>
           <p className="wrap-break-word text-muted-foreground">
             {window.location.origin}
           </p>
         </div>
         <Button variant="outline" size="sm" disabled={pairing} onClick={open}>
-          Change server…
+          {t("pairing.server.change")}
         </Button>
       </div>
       {problem === null ? null : (
@@ -82,7 +89,7 @@ export function PairingPage({
             <CroffleMark />
             <div className="flex flex-col gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">
-                Sign in to Croffle
+                {t("pairing.title")}
               </h1>
               {changeable ? null : (
                 <p className="text-sm wrap-anywhere text-muted-foreground">
@@ -93,12 +100,13 @@ export function PairingPage({
             <div className="flex flex-col gap-2">
               {connecting ? (
                 <p className="text-base text-muted-foreground">
-                  An app wants to connect to one of your bots.
+                  {t("pairing.appWaits")}
                 </p>
               ) : null}
               <p className="text-sm text-muted-foreground">
-                On your signed-in device, choose{" "}
-                <strong>Settings → Devices → Pair another device</strong>.
+                {tx("pairing.choose", {
+                  path: <strong>{t("pairing.choose.path")}</strong>,
+                })}
               </p>
             </div>
             {showForm ? null : <Problem>{error}</Problem>}
@@ -113,7 +121,7 @@ export function PairingPage({
                       setPaste("open");
                     }}
                   >
-                    Paste a link
+                    {t("pairing.pasteLink")}
                   </Button>
                 )}
               </PairingScanner>
@@ -162,10 +170,10 @@ function ServerSetup({ manual }: { readonly manual: boolean }) {
             group-open:rotate-0
           "
         />
-        Server setup
+        {t("pairing.setup")}
       </summary>
       <div className="flex flex-col gap-3 pt-2">
-        <p>Run this on the engine host:</p>
+        <p>{t("pairing.setup.run")}</p>
         <code
           className="
             rounded-xl bg-surface-sunken px-4 py-3 font-mono text-sm
@@ -178,13 +186,12 @@ function ServerSetup({ manual }: { readonly manual: boolean }) {
         <p>
           {android ? null : (
             <>
-              Replace <code>{"<engine-origin>"}</code> with the server address
-              shown here.{" "}
+              {tx("pairing.setup.address", {
+                placeholder: <code>{"<engine-origin>"}</code>,
+              })}{" "}
             </>
           )}
-          {manual
-            ? "Then paste the printed link above."
-            : "Then open the printed link in this browser."}
+          {manual ? t("pairing.setup.paste") : t("pairing.setup.open")}
         </p>
       </div>
     </details>
@@ -205,7 +212,7 @@ function LinkForm({
   const [missing, setMissing] = useState(false);
   const fieldId = useId();
   const errorId = useId();
-  const problem = missing ? "Paste a pairing link or token first." : error;
+  const problem = missing ? t("pairing.form.missing") : error;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -226,7 +233,7 @@ function LinkForm({
           htmlFor={fieldId}
           className="text-sm font-medium text-foreground"
         >
-          Pairing link or token
+          {t("pairing.form.link")}
         </label>
         <Input
           id={fieldId}
@@ -247,11 +254,11 @@ function LinkForm({
       </div>
       <div className="flex flex-wrap gap-3">
         <Button type="submit" className="flex-1">
-          Pair device
+          {t("pairing.pair")}
         </Button>
         {close === null ? null : (
           <Button variant="outline" onClick={close}>
-            Cancel
+            {t("pairing.cancel")}
           </Button>
         )}
       </div>

@@ -1,7 +1,9 @@
 import { useId, useRef, type Dispatch, type SetStateAction } from "react";
 
+import { t } from "../../i18n";
 import type { Engine, NodeInfo } from "../connection";
-import { MESSAGES } from "../connection/client";
+import { problemOf, problemText } from "../connection/problems";
+import type { ProblemKey } from "../connection/types";
 import { Input } from "../../ui";
 import { Problem } from "../settings/Problem";
 
@@ -22,7 +24,7 @@ export interface NameEdit {
   /** The unsaved text; null while the field shows the saved name. */
   readonly text: string | null;
   readonly saving: boolean;
-  readonly failure: string | null;
+  readonly failure: ProblemKey | null;
 }
 
 export const NO_NAME_EDIT: NameEdit = {
@@ -66,7 +68,8 @@ export function NodeNameField({
     }
     onEdit({ text, saving: true, failure: null });
     void onRename(id, next === "" ? null : next, (message) => {
-      onEdit({ text, saving: true, failure: message });
+      const problem = problemOf(message) ?? "connection.unavailable";
+      onEdit({ text, saving: true, failure: problem });
       return isShown(field.current);
     }).then((saved) => {
       onEdit((current) =>
@@ -79,13 +82,13 @@ export function NodeNameField({
     <div className="flex flex-col gap-2 text-left">
       <Input
         ref={field}
-        aria-label="Node name"
+        aria-label={t("screen.nodeName")}
         aria-busy={saving}
         aria-invalid={failure === null ? undefined : true}
         aria-describedby={failure === null ? undefined : problemId}
         data-settings-escape={text === null ? undefined : ""}
         value={text ?? name}
-        placeholder={hostname ?? "Unnamed node"}
+        placeholder={hostname ?? t("screen.unnamedNode")}
         autoComplete="off"
         enterKeyHint="done"
         disabled={disabled}
@@ -110,7 +113,7 @@ export function NodeNameField({
       <Problem
         id={problemId}
         onRetry={
-          disabled || failure === MESSAGES.nodeName
+          disabled || failure === "connection.nodeName"
             ? undefined
             : () => {
                 // The button leaves with the failure: keep focus here.
@@ -119,7 +122,7 @@ export function NodeNameField({
               }
         }
       >
-        {failure}
+        {failure && problemText(failure)}
       </Problem>
     </div>
   );

@@ -12,7 +12,14 @@
  * when no other message or decision could have caused it.
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
-import type { ModelOverride, PendingSend, SentFile, SentImage } from "./types";
+import { problemText } from "./problems";
+import type {
+  ModelOverride,
+  PendingSend,
+  ProblemKey,
+  SentFile,
+  SentImage,
+} from "./types";
 
 /**
  * Where the IDs of pending messages start. They stand in for the cursor of a
@@ -55,7 +62,7 @@ export interface Outgoing {
    */
   state: "uploading" | "sending" | "failed";
   /** Why it failed; null while it did not. */
-  problem: string | null;
+  problem: ProblemKey | null;
   /** Sent on the connection open now, the only one to tell of a refusal. */
   live: boolean;
   /** Its event's cursor, once received; it still shows until published. */
@@ -67,7 +74,7 @@ type Suspect = Outgoing | bigint;
 
 export interface Refusal {
   readonly suspects: Set<Suspect>;
-  readonly problem: string;
+  readonly problem: ProblemKey;
   /**
    * The user need not be told of it apart from the messages: the one it is
    * about says so itself, or one has been sent since.
@@ -102,7 +109,7 @@ export class Outbox {
 
   /** For the snapshot; the same array until something in it changes. */
   get shown(): readonly PendingSend[] {
-    this.#shown ??= this.#sends.map((sent) => ({
+    this.#shown ??= this.#sends.map(({ problem, ...sent }) => ({
       id: sent.id,
       sessionId: sent.sessionId,
       text: sent.text,
@@ -112,7 +119,9 @@ export class Outbox {
       replyTo: sent.replyTo,
       sentAtMs: sent.sentAtMs,
       state: sent.state === "failed" ? "failed" : "sending",
-      problem: sent.problem,
+      get problem() {
+        return problem && problemText(problem);
+      },
     }));
     return this.#shown;
   }
@@ -181,7 +190,7 @@ export class Outbox {
     sent.live = true;
   }
 
-  fail(sent: Outgoing, problem: string): void {
+  fail(sent: Outgoing, problem: ProblemKey): void {
     sent.state = "failed";
     sent.problem = problem;
     sent.live = false;
@@ -259,7 +268,7 @@ export class Outbox {
   }
 
   /** The engine refused something this connection sent; `told` may follow. */
-  refused(code: string, problem: string): Refusal {
+  refused(code: string, problem: ProblemKey): Refusal {
     const suspects = new Set<Suspect>(this.#decisions);
     for (const sent of this.#sends) {
       if (sent.live && sent.cursor === null) suspects.add(sent);
@@ -289,7 +298,10 @@ export class Outbox {
    * A new connection replayed what was missed. A message it did not hold is
    * lost, unless it may be a command waiting for the open reply to end.
    */
-  replayed(replying: (sessionId: bigint) => boolean, problem: string): void {
+  replayed(
+    replying: (sessionId: bigint) => boolean,
+    problem: ProblemKey,
+  ): void {
     for (const sent of this.#sends) {
       if (
         sent.state === "sending" &&

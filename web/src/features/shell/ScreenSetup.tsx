@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useId, type ReactNode, type Ref } from "react";
 
+import { listFormat, t, type PlainKey } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { Problem } from "../settings/Problem";
 import {
@@ -20,9 +21,9 @@ import {
 /** Where the app's own "Get Cua Driver" leads, to type in without it. */
 const DRIVER_PAGE = "cua.ai/docs/cua-driver/quickstart";
 
-const RESTART = "Restart the node so that bots can use Cua Driver.";
+const RESTART: PlainKey = "shell.screen.driver.restart";
 
-const list = new Intl.ListFormat("en", { type: "conjunction" });
+const list = listFormat({ type: "conjunction" });
 
 const TONES = {
   ready: { icon: CircleCheck, color: "text-success" },
@@ -33,81 +34,89 @@ const TONES = {
 type Tone = keyof typeof TONES;
 
 /** What to do where the app could not open it. */
-const REFUSED: Readonly<Record<SetupAction, string>> = {
-  recording:
-    "Couldn't open it. Go to System Settings → Privacy & Security → Screen Recording.",
-  accessibility:
-    "Couldn't open it. Go to System Settings → Privacy & Security → Accessibility.",
-  driver:
-    "Couldn't open Cua Driver. Open it from Applications, then come back.",
-  install: `Couldn't open the page. Go to ${DRIVER_PAGE} in your browser.`,
-};
+function refusal(action: SetupAction): string {
+  switch (action) {
+    case "recording":
+      return t("shell.screen.refused.recording");
+    case "accessibility":
+      return t("shell.screen.refused.accessibility");
+    case "driver":
+      return t("shell.screen.refused.driver");
+    case "install":
+      return t("shell.screen.refused.install", { page: DRIVER_PAGE });
+  }
+}
 
 interface DriverRow {
   readonly tone: Tone;
-  readonly detail: string;
-  /** What to do; for `install`, what comes before going on. */
-  readonly hint?: string;
-  readonly button?: { readonly label: string; readonly action: SetupAction };
+  readonly detail: PlainKey;
+  /** What to do. */
+  readonly hint?: PlainKey;
+  /** The same while the node runs, which then has to restart. */
+  readonly runningHint?: PlainKey;
+  readonly button?: { readonly label: PlainKey; readonly action: SetupAction };
 }
 
 const DRIVER_ROWS: Readonly<Record<DriverState, DriverRow>> = {
   missing: {
     tone: "missing",
-    detail: "Cua Driver isn’t installed",
-    hint: "Put CuaDriver in Applications",
-    button: { label: "Get Cua Driver", action: "install" },
+    detail: "shell.screen.driver.missing",
+    hint: "shell.screen.driver.missing.back",
+    runningHint: "shell.screen.driver.missing.restart",
+    button: { label: "shell.screen.driver.get", action: "install" },
   },
   invalid: {
     tone: "missing",
-    detail: "Cua Driver couldn’t be verified",
-    hint: "Replace CuaDriver in Applications with the official app",
-    button: { label: "Get Cua Driver", action: "install" },
+    detail: "shell.screen.driver.invalid",
+    hint: "shell.screen.driver.invalid.back",
+    runningHint: "shell.screen.driver.invalid.restart",
+    button: { label: "shell.screen.driver.get", action: "install" },
   },
   outdated: {
     tone: "missing",
-    detail: "Cua Driver is out of date",
-    hint: "Update it to 0.78.0 or later",
-    button: { label: "Update Cua Driver", action: "install" },
+    detail: "shell.screen.driver.outdated",
+    hint: "shell.screen.driver.outdated.back",
+    runningHint: "shell.screen.driver.outdated.restart",
+    button: { label: "shell.screen.driver.update", action: "install" },
   },
   custom: {
     tone: "open",
-    detail: "Custom driver · CROFFLE_CUA_DRIVER",
+    detail: "shell.screen.driver.custom",
   },
   available: {
     tone: "open",
-    detail: "Cua Driver installed · Permissions not checked",
-    button: { label: "Check access", action: "driver" },
+    detail: "shell.screen.driver.available",
+    button: { label: "shell.screen.checkAccess", action: "driver" },
   },
   needs_permissions: {
     tone: "missing",
-    detail: "Off · Screen Recording and Accessibility for Cua Driver",
-    button: { label: "Allow", action: "driver" },
+    detail: "shell.screen.driver.needsPermissions",
+    button: { label: "shell.screen.allow", action: "driver" },
   },
   granted: {
     tone: "open",
-    detail: "Cua Driver permissions granted · Screen capture not verified",
+    detail: "shell.screen.driver.granted",
   },
   ready: {
     tone: "ready",
-    detail: "Ready · Screen Recording and Accessibility for Cua Driver",
+    detail: "shell.screen.driver.ready",
   },
   included: {
     tone: "ready",
-    detail: "Ready · Screen Recording and Accessibility for Croffle",
+    detail: "shell.screen.driver.included",
   },
   damaged: {
     tone: "missing",
-    detail: "Off · Part of Croffle is damaged",
-    hint: "Reinstall Croffle.",
+    detail: "shell.screen.driver.damaged",
+    hint: "shell.screen.driver.damaged.hint",
   },
-  unknown: { tone: "open", detail: "Cua Driver could not be checked" },
+  unknown: { tone: "open", detail: "shell.screen.driver.unknown" },
 };
 
 /** The driver inside croffle, until croffle has both permissions. */
 const LACKS_ACCESS: DriverRow = {
   tone: "missing",
-  detail: "Off · Needs both permissions above",
+  detail: "shell.screen.driver.lacksAccess",
 };
 
 /** One thing the screen is for: whether it works, and what it needs. */
@@ -119,10 +128,10 @@ function Row({
   problem,
   button,
 }: {
-  readonly name: string;
+  readonly name: PlainKey;
   readonly tone: Tone;
-  readonly detail: string;
-  readonly hint: string | null;
+  readonly detail: PlainKey;
+  readonly hint: PlainKey | null;
   readonly problem: string | null;
   readonly button: ReactNode;
 }) {
@@ -136,12 +145,12 @@ function Row({
       <div className="flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <div className="min-w-0 grow basis-1/2">
-            <p className="font-medium">{name}</p>
-            <p className="text-xs text-muted-foreground">{detail}</p>
+            <p className="font-medium">{t(name)}</p>
+            <p className="text-xs text-muted-foreground">{t(detail)}</p>
           </div>
           {button}
         </div>
-        {hint === null ? null : <p className="text-xs">{hint}</p>}
+        {hint === null ? null : <p className="text-xs">{t(hint)}</p>}
         <Problem>{problem}</Problem>
       </div>
     </li>
@@ -159,16 +168,13 @@ function ManualSteps() {
       "
     >
       <li className="wrap-anywhere">
-        Install CuaDriver 0.78.0 or later in Applications.
+        {t("shell.screen.manual.install")}
         <span className="block text-xs text-muted-foreground select-all">
           {DRIVER_PAGE}
         </span>
       </li>
-      <li>
-        In System Settings → Privacy &amp; Security, turn on Croffle and
-        CuaDriver under Screen Recording and Accessibility.
-      </li>
-      <li>Quit and reopen Croffle.</li>
+      <li>{t("shell.screen.manual.allow")}</li>
+      <li>{t("shell.screen.manual.reopen")}</li>
     </ol>
   );
 }
@@ -186,22 +192,26 @@ function Rows({
   if (status === null) {
     return (
       <p className="rounded-lg bg-input p-3 text-sm text-muted-foreground">
-        Checking what macOS allows…
+        {t("shell.screen.checking")}
       </p>
     );
   }
 
   const button = (
-    name: string,
-    label: string,
+    name: PlainKey,
+    label: PlainKey,
     action: SetupAction | "status",
   ) => {
     const busy = pending === action;
+    const text = t(busy ? "shell.screen.opening" : label);
     return (
       <Button
         variant="secondary"
         size="sm"
-        aria-label={`${busy ? "Opening…" : label}: ${name}`}
+        aria-label={t("shell.screen.buttonOf", {
+          action: text,
+          name: t(name),
+        })}
         // Stays enabled meanwhile to keep the focus.
         aria-busy={busy}
         disabled={disabled || (pending !== null && !busy)}
@@ -210,34 +220,29 @@ function Rows({
           else act(action);
         }}
       >
-        {busy ? "Opening…" : label}
+        {text}
       </Button>
     );
   };
   const grant = (
-    name: string,
+    name: PlainKey,
     allowed: boolean,
-    access: string,
     action: "recording" | "accessibility",
   ) => {
     const waiting = opened.includes(action);
     let next: ReactNode = null;
     if (!allowed) {
       next = waiting
-        ? button(name, "Check again", "status")
-        : button(name, "Allow", action);
+        ? button(name, "shell.screen.checkAgain", "status")
+        : button(name, "shell.screen.allow", action);
     }
     return (
       <Row
         name={name}
         tone={allowed ? "ready" : "missing"}
-        detail={`${allowed ? "Ready" : "Off"} · ${access} for Croffle`}
-        hint={
-          waiting
-            ? "Turn on Croffle in System Settings. Already on? Quit and reopen Croffle."
-            : null
-        }
-        problem={refused === action ? REFUSED[action] : null}
+        detail={`shell.screen.${action}.${allowed ? "ready" : "off"}`}
+        hint={waiting ? "shell.screen.turnOn" : null}
+        problem={refused === action ? refusal(action) : null}
         button={next}
       />
     );
@@ -247,41 +252,40 @@ function Rows({
     ? LACKS_ACCESS
     : DRIVER_ROWS[status.driver];
   const step = driver.button;
-  let hint = driver.hint ?? null;
-  if (step?.action === "install") {
-    hint = `${hint ?? ""}, then ${running ? "restart the node" : "come back"}.`;
-  } else if (step !== undefined && opened.includes(step.action)) {
-    hint = "Turn on CuaDriver under Screen Recording and Accessibility.";
-  } else if (restart) {
-    hint = RESTART;
+  let hint = (running ? driver.runningHint : undefined) ?? driver.hint ?? null;
+  if (step?.action !== "install") {
+    if (step !== undefined && opened.includes(step.action)) {
+      hint = "shell.screen.driver.turnOn";
+    } else if (restart) {
+      hint = RESTART;
+    }
   }
   let driverButton: ReactNode = null;
   if (step !== undefined) {
-    driverButton = button("Computer Use", step.label, step.action);
+    driverButton = button("shell.screen.computerUse", step.label, step.action);
   } else if (status.driver === "unknown") {
-    driverButton = button("Computer Use", "Check again", "status");
+    driverButton = button(
+      "shell.screen.computerUse",
+      "shell.screen.checkAgain",
+      "status",
+    );
   }
 
   return (
     <ul
-      aria-label="Screen on this Mac"
+      aria-label={t("shell.screen.title")}
       aria-live="polite"
       className="flex min-w-0 flex-col rounded-lg bg-input p-1"
     >
-      {grant("Live view", status.recording, "Screen Recording", "recording")}
-      {grant(
-        "Take over",
-        status.accessibility,
-        "Accessibility",
-        "accessibility",
-      )}
+      {grant("shell.screen.liveView", status.recording, "recording")}
+      {grant("shell.screen.takeOver", status.accessibility, "accessibility")}
       <Row
-        name="Computer Use"
+        name="shell.screen.computerUse"
         tone={driver.tone}
         detail={driver.detail}
         hint={hint}
         problem={
-          refused !== null && refused === step?.action ? REFUSED[refused] : null
+          refused !== null && refused === step?.action ? refusal(refused) : null
         }
         button={driverButton}
       />
@@ -330,14 +334,12 @@ export function ScreenSetup({
           aria-hidden="true"
           className="size-4 text-muted-foreground"
         />
-        Screen on this Mac
+        {t("shell.screen.title")}
       </h3>
       {support === "manual" || failed ? (
         <>
           {failed ? (
-            <Problem onRetry={check}>
-              Could not check what macOS allows.
-            </Problem>
+            <Problem onRetry={check}>{t("shell.screen.macFailed")}</Problem>
           ) : null}
           <ManualSteps />
         </>
@@ -364,11 +366,13 @@ export function ScreenNotice({
   const names = status === null ? [] : unsettled(status);
   let text: string;
   if (failed) {
-    text = "Could not check the screen setup.";
+    text = t("shell.screen.checkFailed");
   } else if (names.length > 0) {
-    text = `Check the screen setup: ${list.format(names)}.`;
+    text = t("shell.screen.check", {
+      names: list(names.map((name) => t(name))),
+    });
   } else if (restart) {
-    text = RESTART;
+    text = t(RESTART);
   } else {
     return null;
   }
@@ -393,7 +397,7 @@ export function ScreenNotice({
         disabled={disabled}
         onClick={onReview}
       >
-        Set up screen
+        {t("shell.screen.setUp")}
       </Button>
     </div>
   );

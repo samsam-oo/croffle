@@ -1,5 +1,6 @@
 import type { Catalog } from "../messages";
 import ai from "./ai";
+import app from "./app";
 import bots from "./bots";
 import browser from "./browser";
 import channels from "./channels";
@@ -20,14 +21,17 @@ import roster from "./roster";
 import schedules from "./schedules";
 import screen from "./screen";
 import settings from "./settings";
+import shell from "./shell";
 import shortcuts from "./shortcuts";
 import skills from "./skills";
+import ui from "./ui";
 import usage from "./usage";
 import vault from "./vault";
 
 /** Loaded only for Korean; see ../locale.ts. */
 export const ko = {
   ...ai,
+  ...app,
   ...bots,
   ...browser,
   ...channels,
@@ -48,8 +52,10 @@ export const ko = {
   ...schedules,
   ...screen,
   ...settings,
+  ...shell,
   ...shortcuts,
   ...skills,
+  ...ui,
   ...usage,
   ...vault,
 } satisfies Catalog;

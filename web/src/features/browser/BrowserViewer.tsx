@@ -411,18 +411,16 @@ export function BrowserViewer({
   // Only a press of the user's own takes control.
   useLocalAction("offer_takeover", () => {
     if (phase !== "live" || wanted) {
-      throw new Error("There is no browser to take control of now.");
+      throw new Error(t("browser.act.none"));
     }
     if (!expanded) {
-      throw new Error(
-        "Control is only in the large view. Make the screen large first.",
-      );
+      throw new Error(t("browser.act.small"));
     }
     toggle.current?.focus({ preventScroll: true });
   });
   useLocalAction("return_control", () => {
     if (!wanted) {
-      throw new Error("You do not have control of a browser.");
+      throw new Error(t("browser.act.notControlled"));
     }
     giveBack();
   });

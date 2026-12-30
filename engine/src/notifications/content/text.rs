@@ -5,12 +5,14 @@ use std::sync::LazyLock;
 use pulldown_cmark::{Event, Options, Parser, TagEnd};
 use regex::Regex;
 
+use crate::chat::tree::NEW_CHAT;
+
 const TITLE: usize = 96;
 const BODY: usize = 120;
 const SEPARATOR: &str = " · ";
 
-/// Preserve the answering bot and the type of alert even for a long group
-/// name. Chat titles and names are labels, not Markdown.
+/// Preserve the answering bot and the type of alert even for a long chat
+/// title. Chat titles and names are labels, not Markdown.
 pub(crate) fn title(bot: &str, room: Option<&str>, label: Option<&str>) -> String {
     let suffix = label.map_or_else(String::new, |label| format!("{SEPARATOR}{label}"));
     let mut name = Line::new(TITLE - suffix.chars().count());
@@ -29,6 +31,13 @@ pub(crate) fn title(bot: &str, room: Option<&str>, label: Option<&str>) -> Strin
         }
     }
     name.text
+}
+
+/// A chat's displayed title, unless it has none of its own to show. An
+/// unnamed chat may display its first message, even a typed action.
+pub(crate) fn named(title: &str) -> Option<&str> {
+    let action = title.starts_with('/') || (title.starts_with('@') && title.contains(" /"));
+    (title != NEW_CHAT && !action).then_some(title)
 }
 
 /// Keep link labels, image alt text, inline code and code block contents,

@@ -1,3 +1,4 @@
+import { t, type PlainKey } from "../../i18n";
 import { byteLength } from "../chat/text";
 import { displayLabels } from "../labels";
 import {
@@ -11,33 +12,29 @@ import {
   type Json,
 } from "../connection/http";
 import { isBotImportPath } from "./botImport";
-import {
-  HERMES_JOURNAL_PROBLEM,
-  INVALID_HERMES_DATABASE,
-} from "./hermesHistory";
 import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
 const MIB = 1024 * 1024;
 const REQUEST_MS = 185_000;
 
-export function nodeImportProblem(error: unknown): string {
+export function nodeImportProblem(error: unknown): PlainKey {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return HERMES_JOURNAL_PROBLEM;
+        return "bots.load.journal";
       case 410:
-        return "The Hermes preview expired. Choose Load from node again.";
+        return "bots.load.expired";
       case 413:
-        return "This bot is too large. Turn off chat history or choose a smaller export.";
+        return "bots.load.large";
       case 422:
-        return INVALID_HERMES_DATABASE;
+        return "bots.load.database";
       case 403:
-        return "Check the node’s Files access or copy the export to a visible folder.";
+        return "bots.load.forbidden";
       case 503:
-        return "The node could not load this bot. Check its connection or update it.";
+        return "bots.load.unavailable";
     }
   }
-  return "Could not read the node files. Check the connection and try again.";
+  return "bots.load.nodeFailed";
 }
 
 const EXCLUDED =
@@ -48,18 +45,18 @@ const DEVICE =
 
 // These exact home folders are valid selections, never path components
 // within another export or a file path in a manifest.
-function hiddenBotName(folder: string): string | null {
+const HIDDEN_FOLDERS: readonly string[] = [
+  ".hermes",
+  ".openclaw",
+  ".openmanus",
+];
+
+function folderLabel(folder: string): string {
+  if (folder === "") return t("bots.source.homeFolder");
   if (folder === ".hermes") return "Hermes Agent";
   if (folder === ".openclaw") return "OpenClaw";
-  if (folder === ".openmanus") return "OpenManus (hidden install)";
-  return null;
-}
-
-function botName(folder: string): string {
-  return (
-    hiddenBotName(folder) ??
-    (folder.slice(folder.lastIndexOf("/") + 1) || "Home folder")
-  );
+  if (folder === ".openmanus") return t("bots.source.openManusHidden");
+  return folder.slice(folder.lastIndexOf("/") + 1);
 }
 
 export function validPath(path: string, prefixBytes = 0, prefixDepth = 0) {
@@ -87,7 +84,7 @@ export function validPath(path: string, prefixBytes = 0, prefixDepth = 0) {
 function validFolder(folder: string): boolean {
   return (
     folder === "" ||
-    hiddenBotName(folder) !== null ||
+    HIDDEN_FOLDERS.includes(folder) ||
     isMausBot(folder) ||
     validPath(folder)
   );
@@ -96,7 +93,15 @@ function validFolder(folder: string): boolean {
 export interface NodeBot {
   /** Its import folder. */
   readonly id: string;
-  readonly label: string;
+  /** Its own name if the node told one, else it goes by its folder. */
+  readonly name?: string;
+}
+
+/** What each bot is called in a list, by its ID. */
+export function nodeBotLabels(
+  bots: readonly NodeBot[],
+): ReadonlyMap<string, string> {
+  return displayLabels(bots, ({ id, name }) => name ?? folderLabel(id));
 }
 
 /** A discovery reply names bots only and is never a file manifest. */
@@ -137,18 +142,14 @@ export async function discoverNodeBots(
     )
       throw invalid();
     seen.add(id);
-    if (!isMausBot(id)) return { id, label: botName(id) };
-    const label = mausLabel(names[id]);
-    if (label === null) throw invalid();
+    if (!isMausBot(id)) return { id };
+    const name = mausLabel(names[id]);
+    if (name === null) throw invalid();
     unnamed--;
-    return { id, label };
+    return { id, name };
   });
   if (unnamed !== 0) throw invalid();
-  const labels = displayLabels(bots, (bot) => bot.label);
-  return {
-    bots: bots.map(({ id, label }) => ({ id, label: labels.get(id) ?? label })),
-    truncated,
-  };
+  return { bots, truncated };
 }
 
 /** Validate the complete plan before asking for any file, even its first one. */

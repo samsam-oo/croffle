@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="croffle_reply_finished">Reply finished.</string>
+    <string name="croffle_answer_needed">Answer needed.</string>
+    <string name="croffle_review_inbox">Review your Inbox.</string>
+    <string name="croffle_alerts_channel">Chat alerts</string>
+    <string name="croffle_unread_channel">Unread messages</string>
+    <!-- No plurals: Android would pick one by the rules of the system's
+         language, which can be neither English nor Korean. -->
+    <string name="croffle_unread_one">1 unread message</string>
+    <string name="croffle_unread_many">%s unread messages</string>
+    <string name="croffle_update_title">Update Croffle?</string>
+    <string name="croffle_update_message">Your server needs a newer version of Croffle. Check Google Play for an update.</string>
+    <string name="croffle_update_later">Not now</string>
+    <string name="croffle_update_open">Open Google Play</string>
+    <string name="croffle_update_failed">Couldn’t open Google Play.</string>
+    <string name="croffle_webview_outdated">Update Android System WebView to use Croffle, then reopen the app.</string>
+    <string name="croffle_close">Close</string>
+</resources>

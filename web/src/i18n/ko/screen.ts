@@ -1,6 +1,11 @@
 import type { Area } from "../messages";
 
 export default {
+  "screen.act.none": "지금은 직접 조작할 화면이 없어요.",
+  "screen.act.notControlled": "직접 조작 중인 화면이 없어요.",
+  "screen.act.notLive": "바꿀 수 있는 실시간 화면이 열려 있지 않아요.",
+  "screen.act.notOpen": "이 채팅에 열린 화면이 없어요.",
+  "screen.act.small": "먼저 화면을 크게 해 주세요.",
   "screen.addNode": "설정의 노드에서 추가해 주세요.",
   "screen.anotherDevice": "다른 기기에서 이 화면을 보고 있어요.",
   "screen.bot": "봇",
@@ -64,7 +69,7 @@ export default {
   "screen.preview": "화면 미리보기",
   "screen.reason.closed": "엔진이 화면 연결을 닫았어요.",
   "screen.reason.forbidden": "이 노드는 화면 보기를 허용하지 않아요.",
-  "screen.reason.limited": "시도가 너무 많아요. 잠시 후 다시 시도해 주세요.",
+  "screen.reason.limited": "시도가 너무 많아요. 잠시 뒤에 다시 시도해 주세요.",
   "screen.reason.login": "Croffle이 지원하지 않는 VNC 로그인이에요.",
   "screen.reason.loginRefused": "VNC 서버가 로그인을 거부했어요.",
   "screen.reason.lost": "화면 연결이 중간에 끊겼어요.",
@@ -103,4 +108,66 @@ export default {
     "{place} 노드가 화면을 다시 공유하기를 기다리고 있어요.",
   "screen.waitingLabel": "기다리는 중",
   "screen.working": "{who} 조작하는 중",
+
+  "screen.nodeName": "노드 이름",
+  "screen.unnamedNode": "이름 없는 노드",
+  "screen.scope.shell": "셸",
+  "screen.scope.files": "파일",
+  "screen.scope.screen": "화면",
+  "screen.scope.browser": "브라우저",
+  "screen.scope.mcp": "MCP",
+
+  "screen.add": "노드 추가",
+  "screen.add.setup": "컴퓨터 설정",
+  "screen.add.os": "운영체제",
+  "screen.add.ai": "AI 화면 조작",
+  "screen.add.ai.off": "끔",
+  "screen.add.ai.on": "AI가 이 Mac을 보고 조작하도록 허용",
+  "screen.add.method": "노드가 링크를 읽는 방법",
+  "screen.add.method.clipboard": "클립보드",
+  "screen.add.method.clipboard.needs":
+    "클립보드를 쓰려면 wl-paste, xclip, xsel 중 하나가 있어야 해요.",
+  "screen.add.method.prompt": "터미널에 입력",
+  "screen.add.pair": "터미널에서 연결",
+  "screen.add.open.mac":
+    "연결할 Mac에서 직접 Mac 번들 폴더의 터미널을 열어 주세요.",
+  "screen.add.open.checkout":
+    "Rust의 cargo를 설치하고 Croffle 소스 폴더에서 터미널을 열어 주세요.",
+  "screen.add.paste.button":
+    "명령을 붙여넣고 ‘링크 복사’를 선택한 다음 Enter를 눌러 주세요.",
+  "screen.add.paste": "명령을 붙여넣고 링크를 복사한 다음 Enter를 눌러 주세요.",
+  "screen.add.run": "명령을 실행한 다음 링크를 붙여넣어 주세요.",
+  "screen.add.command.first": "연결(처음 한 번만)",
+  "screen.add.command.paired": "이미 연결됨(링크 필요 없음)",
+  "screen.add.command.install": "설치하고 연결",
+  "screen.add.command.pair": "연결만(이미 설치됨)",
+  "screen.add.command.copy": "명령 복사",
+  "screen.add.command.copied": "명령을 복사했어요.",
+  "screen.add.command.notCopied":
+    "복사하지 못했어요. 명령을 직접 선택해 복사해 주세요.",
+  "screen.add.approve": "접근 권한 승인",
+  "screen.add.approve.mac":
+    "Mac에서 Cua Driver에 손쉬운 사용과 화면 및 시스템 오디오 기록을 허용해 주세요.",
+  "screen.add.approve.review": "노드에서 ‘확인’을 선택해 주세요.",
+  "screen.add.approve.windows":
+    "화면을 공유하려면 {variable} 값에 screen을 넣고 같은 터미널에서 {command} 명령을 실행해 주세요.",
+  "screen.add.link": "연결 링크",
+  "screen.add.link.loopback": "이 링크는 이 컴퓨터에서만 쓸 수 있어요.",
+  "screen.add.link.creating": "일회용 링크를 만드는 중…",
+  "screen.add.link.expires": "일회용 링크 만료까지 {time}",
+  "screen.add.link.expired": "링크가 만료됐어요.",
+  "screen.add.link.paired": "노드를 연결했어요. 이제 승인해 주세요.",
+  "screen.add.link.copy": "링크 복사",
+  "screen.add.link.copied": "링크를 복사했어요.",
+  "screen.add.link.notCopied":
+    "복사하지 못했어요. ‘링크 보기’를 눌러 직접 복사해 주세요.",
+  "screen.add.link.show": "링크 보기",
+  "screen.add.link.hide": "링크 숨기기",
+  "screen.add.link.new": "새 링크",
+  "screen.add.problem.access":
+    "이 기기에서는 노드를 추가할 수 없어요. 기기를 다시 연결하고 시도해 주세요.",
+  "screen.add.problem.limited":
+    "링크를 너무 많이 요청했어요. 1분 뒤에 다시 시도해 주세요.",
+  "screen.add.problem.failed":
+    "링크를 만들지 못했어요. 연결을 확인하고 다시 시도해 주세요.",
 } satisfies Area<"screen">;

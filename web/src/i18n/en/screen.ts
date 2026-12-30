@@ -1,6 +1,11 @@
 import type { Area } from "../messages";
 
 export default {
+  "screen.act.none": "There is no screen to take control of now.",
+  "screen.act.notControlled": "You do not have control of a screen.",
+  "screen.act.notLive": "No live screen is open to change.",
+  "screen.act.notOpen": "No screen is open in this chat.",
+  "screen.act.small": "Make the screen large first.",
   "screen.addNode": "Add one in Settings, under Nodes.",
   "screen.anotherDevice": "Another device is viewing this screen.",
   "screen.bot": "Bot",
@@ -104,4 +109,65 @@ export default {
   "screen.waiting.screen": "Waiting for {place} to share its screen again.",
   "screen.waitingLabel": "Waiting",
   "screen.working": "{who} is working",
+
+  "screen.nodeName": "Node name",
+  "screen.unnamedNode": "Unnamed node",
+  "screen.scope.shell": "Shell",
+  "screen.scope.files": "Files",
+  "screen.scope.screen": "Screen",
+  "screen.scope.browser": "Browser",
+  "screen.scope.mcp": "MCP",
+
+  "screen.add": "Add node",
+  "screen.add.setup": "Computer setup",
+  "screen.add.os": "Operating system",
+  "screen.add.ai": "AI screen control",
+  "screen.add.ai.off": "Off",
+  "screen.add.ai.on": "Let AI see and control this Mac",
+  "screen.add.method": "How the node reads the link",
+  "screen.add.method.clipboard": "Clipboard",
+  "screen.add.method.clipboard.needs":
+    "Clipboard needs wl-paste, xclip, or xsel.",
+  "screen.add.method.prompt": "Terminal prompt",
+  "screen.add.pair": "Pair in the terminal",
+  "screen.add.open.mac":
+    "On the Mac itself, open Terminal in the Mac bundle folder.",
+  "screen.add.open.checkout":
+    "Open a terminal in a Croffle checkout, with Rust’s cargo installed.",
+  "screen.add.paste.button":
+    "Paste the command, choose Copy link, then press Enter.",
+  "screen.add.paste": "Paste the command, copy the link, then press Enter.",
+  "screen.add.run": "Run the command, then paste the link.",
+  "screen.add.command.first": "Pair (first time only)",
+  "screen.add.command.paired": "Already paired (no link needed)",
+  "screen.add.command.install": "Install and pair",
+  "screen.add.command.pair": "Pair only (already installed)",
+  "screen.add.command.copy": "Copy command",
+  "screen.add.command.copied": "Command copied.",
+  "screen.add.command.notCopied":
+    "Couldn’t copy. Select the command and copy it.",
+  "screen.add.approve": "Approve access",
+  "screen.add.approve.mac":
+    "On the Mac, allow Accessibility and Screen & System Audio Recording for Cua Driver.",
+  "screen.add.approve.review": "Choose Review under Nodes.",
+  "screen.add.approve.windows":
+    "To share the screen, include screen in {variable} and run {command} in the same terminal.",
+  "screen.add.link": "Pairing link",
+  "screen.add.link.loopback": "This link only works on this computer.",
+  "screen.add.link.creating": "Creating a one-time link…",
+  "screen.add.link.expires": "One-time link expires in {time}",
+  "screen.add.link.expired": "This link expired.",
+  "screen.add.link.paired": "The node is paired and waits for approval.",
+  "screen.add.link.copy": "Copy link",
+  "screen.add.link.copied": "Link copied.",
+  "screen.add.link.notCopied": "Couldn’t copy. Use Show link and copy it.",
+  "screen.add.link.show": "Show link",
+  "screen.add.link.hide": "Hide link",
+  "screen.add.link.new": "New link",
+  "screen.add.problem.access":
+    "This device may not add nodes. Pair it again and retry.",
+  "screen.add.problem.limited":
+    "Too many links were requested. Wait a minute and try again.",
+  "screen.add.problem.failed":
+    "Could not create a link. Check the connection and try again.",
 } as const satisfies Area<"screen">;

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { isBotImportPath, readBotImport } from "./botImport";
+import { warningText } from "./importWarning";
 
 function file(path: string, content: BlobPart): File {
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -71,7 +72,7 @@ Compare headings.`,
         content: "# Procedure\nCompare headings.",
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/skipped/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/skipped/iu);
     for (const read of reads) expect(read).not.toHaveBeenCalled();
   });
 
@@ -154,7 +155,7 @@ Compare headings.`,
     expect(items).toMatchObject(
       ["A", "B", "C", "D", "E"].map((content) => ({ kind: "soul", content })),
     );
-    expect(warnings.join(" ")).toMatch(/duplicate soul/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/duplicate soul/iu);
   });
 
   it("retains separate OpenClaw agent paths without reading indexes, unrelated sessions or credentials", async () => {
@@ -206,7 +207,7 @@ Compare headings.`,
         messages: [{ role: "user", text: " Hello! " }],
       })),
     );
-    expect(warnings.join(" ")).toMatch(/OpenClaw agent/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/OpenClaw agent/iu);
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 
@@ -258,8 +259,10 @@ Compare headings.`,
       expect(items).toEqual([
         { kind: "soul", source: ".hermes/SOUL.md", content: "Hello" },
       ]);
-      expect(warnings.join(" ")).toContain(name);
-      expect(warnings.join(" ")).toContain("consistent SQLite backup");
+      expect(warnings.map(warningText).join(" ")).toContain(name);
+      expect(warnings.map(warningText).join(" ")).toContain(
+        "consistent SQLite backup",
+      );
       for (const read of reads) expect(read).not.toHaveBeenCalled();
     },
   );
@@ -284,7 +287,7 @@ Compare headings.`,
     expect(items.find((item) => item.kind === "chat")).toMatchObject({
       messages: [{ role: "user", text: "Last question" }],
     });
-    expect(warnings.join(" ")).toMatch(/512.*preview/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/512.*preview/iu);
   });
 
   it("joins OpenManus literals without evaluating or substituting them", async () => {
@@ -341,7 +344,7 @@ Choose a tool.
   ])("rejects nonliteral or malformed Python: %s", async (input) => {
     const { items, warnings } = await readBotImport([file("manus.py", input)]);
     expect(items).toEqual([]);
-    expect(warnings.join(" ")).toMatch(/literal/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/literal/iu);
   });
 
   it("leaves duplicate roles and skill names available to resolve", async () => {
@@ -356,8 +359,8 @@ Choose a tool.
         item.kind === "chat" ? item.messages : item.content,
       ),
     ).toEqual(["First", "Second", "A", "B"]);
-    expect(warnings.join(" ")).toMatch(/duplicate soul/iu);
-    expect(warnings.join(" ")).toMatch(/duplicate skill/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/duplicate soul/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/duplicate skill/iu);
   });
 
   it.each<[string, BlobPart, RegExp]>([
@@ -373,7 +376,7 @@ Choose a tool.
     async (name, text, reason) => {
       const { items, warnings } = await readBotImport([file(name, text)]);
       expect(items).toEqual([]);
-      expect(warnings.join(" ")).toMatch(reason);
+      expect(warnings.map(warningText).join(" ")).toMatch(reason);
     },
   );
 
@@ -396,7 +399,7 @@ Choose a tool.
     });
     const { warnings } = await readBotImport(selects);
     for (const read of reads) expect(read).not.toHaveBeenCalled();
-    expect(warnings.join(" ")).toMatch(/64 MiB.*10 MiB/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/64 MiB.*10 MiB/u);
   });
 
   it("allows editing long items but never reads an oversized file", async () => {
@@ -409,7 +412,7 @@ Choose a tool.
     ]);
     expect(read).not.toHaveBeenCalled();
     expect(items).toMatchObject([{ kind: "memory", content: long }]);
-    expect(warnings.join(" ")).toMatch(/128 KiB/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/128 KiB/u);
   });
 });
 

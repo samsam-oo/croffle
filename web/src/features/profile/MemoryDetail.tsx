@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { t, tx, type PlainKey } from "../../i18n";
+import { t, tx, useT, type PlainKey } from "../../i18n";
 import { Badge, Button } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { displayLabels } from "../labels";
@@ -44,6 +44,13 @@ const VIEWS = {
   history: "profile.view.history",
 } as const satisfies Readonly<Record<string, PlainKey>>;
 type View = keyof typeof VIEWS;
+/** The states of a document as the engine names them, but for "active". */
+const STATUSES: Readonly<Partial<Record<string, PlainKey>>> = {
+  proposed: "profile.status.proposed",
+  accepted: "profile.status.accepted",
+  superseded: "profile.status.superseded",
+  archived: "profile.status.archived",
+};
 const ALL_VIEWS = ["read", "sources", "history"] as const;
 const USER_VIEWS = ["read", "history"] as const;
 
@@ -74,7 +81,9 @@ function Sources({ engine, bot, id, onSource }: Props) {
   if (data === undefined) return <Pending {...result} />;
   if (data.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">No linked chat messages.</p>
+      <p className="text-sm text-muted-foreground">
+        {t("profile.document.sources.empty")}
+      </p>
     );
   }
   return (
@@ -98,7 +107,7 @@ function Sources({ engine, bot, id, onSource }: Props) {
               </span>
             )}
             <bdi className="line-clamp-3 wrap-anywhere">
-              <PlainText text={preview || "Open message"} />
+              <PlainText text={preview || t("profile.document.sources.open")} />
             </bdi>
           </span>
           <ChevronRight
@@ -152,17 +161,20 @@ function Related({
   readonly memoryId: number;
   readonly onOpen: BrowseProps["onOpen"];
 }) {
+  const t = useT();
   const [count, setCount] = useState(PAGE);
   const names = useMemo(
     () =>
       displayLabels(doc.related, ({ id, title }) =>
-        id === memoryId ? "Core memory" : title,
+        id === memoryId ? t("profile.coreMemory") : title,
       ),
-    [doc.related, memoryId],
+    [doc.related, memoryId, t],
   );
   return (
     <section className="flex flex-col gap-1">
-      <h4 className="mb-1 text-sm font-semibold">Related memories</h4>
+      <h4 className="mb-1 text-sm font-semibold">
+        {t("profile.document.related")}
+      </h4>
       {doc.related.slice(0, count).map(({ id, title }) => (
         <Button
           key={id}
@@ -192,7 +204,7 @@ function Related({
             setCount(count + PAGE);
           }}
         >
-          Show more related memories
+          {t("profile.document.related.more")}
         </Button>
       )}
     </section>
@@ -226,10 +238,13 @@ function Reading({
         <Related doc={doc} memoryId={memoryId} onOpen={onOpen} />
       )}
       <p className="text-xs text-muted-foreground">
-        Created{" "}
-        <time dateTime={doc.created_at}>
-          {documentDate(new Date(doc.created_at))}
-        </time>
+        {tx("profile.document.created", {
+          time: (
+            <time dateTime={doc.created_at}>
+              {documentDate(new Date(doc.created_at))}
+            </time>
+          ),
+        })}
       </p>
     </>
   );
@@ -259,6 +274,7 @@ function DocumentPage(
   const result = useProfileRead(key, botId, read, version);
   const { data: doc, error, refresh, accept } = result;
   const skill = version === undefined ? skillOf(doc) : null;
+  const status = STATUSES[doc?.status ?? ""];
   // Of a skill it may: its form keeps what it is an edit of.
   const live = skill !== null;
   const seen = useRef(profile);
@@ -317,9 +333,9 @@ function DocumentPage(
               "
             >
               {doc.role === "user" ? (
-                "About you"
+                t("profile.aboutYou")
               ) : doc.role === "memory" ? (
-                "Core memory"
+                t("profile.coreMemory")
               ) : (
                 <PlainText text={doc.title} />
               )}
@@ -357,7 +373,9 @@ function DocumentPage(
                 )
               )}
               {doc.status !== "active" && (
-                <Badge variant="secondary">{doc.status}</Badge>
+                <Badge variant="secondary">
+                  {status === undefined ? doc.status : t(status)}
+                </Badge>
               )}
             </div>
           </header>
@@ -391,7 +409,7 @@ function DocumentPage(
           )}
           <ChannelTabs<View>
             base={base}
-            label="Memory views"
+            label={t("profile.document.views")}
             tabs={(doc.role === "user" ? USER_VIEWS : ALL_VIEWS).map((id) => ({
               id,
               label: t(VIEWS[id]),

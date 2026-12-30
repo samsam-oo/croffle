@@ -1,6 +1,6 @@
 import { memo, useId, useState } from "react";
 
-import { useLocale } from "../../i18n";
+import { t, useLocale, type PlainKey } from "../../i18n";
 import { PictureChoice } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PARTS, choose, chosen, type Slot } from "../bots/look";
@@ -8,16 +8,16 @@ import { ChannelPanel, ChannelTabs, tabId } from "../settings/ChannelTabs";
 
 const GROUPS: readonly {
   readonly id: Slot;
-  readonly label: string;
+  readonly label: PlainKey;
   /** What a look without a part in the slot is called. */
-  readonly empty: "Auto" | "None";
+  readonly empty: "profile.look.auto" | "profile.look.none";
 }[] = [
-  { id: "shape", label: "Shape", empty: "Auto" },
-  { id: "glaze", label: "Color", empty: "Auto" },
-  { id: "temper", label: "Personality", empty: "Auto" },
-  { id: "eyes", label: "Eyes", empty: "None" },
-  { id: "head", label: "Head", empty: "None" },
-  { id: "neck", label: "Neck", empty: "None" },
+  { id: "shape", label: "profile.look.shape", empty: "profile.look.auto" },
+  { id: "glaze", label: "profile.look.glaze", empty: "profile.look.auto" },
+  { id: "temper", label: "profile.look.temper", empty: "profile.look.auto" },
+  { id: "eyes", label: "profile.look.eyes", empty: "profile.look.none" },
+  { id: "head", label: "profile.look.head", empty: "profile.look.none" },
+  { id: "neck", label: "profile.look.neck", empty: "profile.look.none" },
 ];
 
 /** As `grid-cols-6`: wide enough to press at 320 px. */
@@ -42,22 +42,22 @@ export const LookPicker = memo(function LookPicker({
   const base = useId();
   const headingId = `${base}-heading`;
   const [shown, setShown] = useState<Slot>("shape");
+  const none = GROUPS.find(({ id }) => id === shown)?.empty;
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-2">
         <h3 id={headingId} className="text-sm font-medium">
-          Look
+          {t("profile.look")}
         </h3>
         {/* Touch has no tooltips. The checked radio says it already. */}
         <span aria-hidden="true" className="text-xs text-muted-foreground">
-          {chosen(look, shown)?.label ??
-            GROUPS.find(({ id }) => id === shown)?.empty}
+          {chosen(look, shown)?.label ?? (none && t(none))}
         </span>
       </div>
       <ChannelTabs
         base={base}
-        label="Parts of the look"
-        tabs={GROUPS}
+        label={t("profile.look.parts")}
+        tabs={GROUPS.map(({ id, label }) => ({ id, label: t(label) }))}
         active={shown}
         wraps
         onChange={setShown}
@@ -72,11 +72,11 @@ export const LookPicker = memo(function LookPicker({
               className="grid grid-cols-6 grid-rows-2 gap-0.5"
             >
               {[
-                { id: null, label: empty },
+                { id: null, label: t(empty) },
                 ...PARTS.filter((part) => part.slot === slot),
               ].map(({ id, label }, index) => {
                 const column = index % COLUMNS;
-                const auto = id === null && empty === "Auto";
+                const auto = id === null && empty === "profile.look.auto";
                 const avatar = (
                   <BotAvatar
                     name={name}

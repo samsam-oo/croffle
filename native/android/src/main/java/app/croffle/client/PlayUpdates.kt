@@ -137,10 +137,10 @@ internal class PlayUpdates(context: Context, private val main: Handler) {
         val activity = host ?: return
         if (activity.isFinishing || activity.isDestroyed) return
         dialog = AlertDialog.Builder(activity)
-            .setTitle("Update Croffle?")
-            .setMessage("Your server needs a newer version of Croffle. Check Google Play for an update.")
-            .setNegativeButton("Not now", null)
-            .setPositiveButton("Open Google Play") { _, _ ->
+            .setTitle(R.string.croffle_update_title)
+            .setMessage(R.string.croffle_update_message)
+            .setNegativeButton(R.string.croffle_update_later, null)
+            .setPositiveButton(R.string.croffle_update_open) { _, _ ->
                 if (host === activity) openListing(activity)
             }
             .setOnDismissListener { if (dialog === it) dialog = null }
@@ -157,6 +157,6 @@ internal class PlayUpdates(context: Context, private val main: Handler) {
         } catch (_: SecurityException) {
             // Opening external links is restricted.
         }
-        Toast.makeText(activity, "Couldn’t open Google Play.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(activity, R.string.croffle_update_failed, Toast.LENGTH_SHORT).show()
     }
 }

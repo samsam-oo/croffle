@@ -1,6 +1,15 @@
+import { t, type PlainKey } from "../../i18n";
 import { fileKind, MAX_PATHS, safeImportPath } from "./botImport";
 
-export class DropImportError extends Error {}
+export class DropImportError extends Error {
+  /** What to show. The message stays in the language of the moment. */
+  readonly key: PlainKey;
+
+  constructor(key: PlainKey) {
+    super(t(key));
+    this.key = key;
+  }
+}
 
 const IGNORED =
   /^(?:appdata|applications|assets|bin|cache|examples|library|node_modules|references|scripts|vimfiles|.*\.app)$/iu;
@@ -13,15 +22,13 @@ const LAYOUT =
 
 function checkCount(count: number) {
   if (count > MAX_PATHS) {
-    throw new DropImportError(
-      "More than 100,000 files and folders. Drop fewer files or a smaller folder.",
-    );
+    throw new DropImportError("bots.drop.tooMany");
   }
 }
 
 function checkName(name: string) {
   if (!name || /[/\\:\p{Cc}\p{Bidi_Control}]|^\.{1,2}$/u.test(name)) {
-    throw new DropImportError("A dropped name isn't safe to import.");
+    throw new DropImportError("bots.drop.unsafeName");
   }
 }
 
@@ -42,10 +49,7 @@ function capture(transfer: DropData): (FileSystemEntry | File)[] {
     if (item.kind !== "file") continue;
     checkCount(roots.length + 1);
     const root = item.webkitGetAsEntry?.() ?? item.getAsFile();
-    if (!root)
-      throw new DropImportError(
-        "Couldn't open that drop. Choose files instead.",
-      );
+    if (!root) throw new DropImportError("bots.drop.unopened");
     roots.push(root);
   }
   if (roots.length) return roots;
@@ -57,7 +61,7 @@ async function entryFile(entry: FileSystemEntry): Promise<File> {
   const source = entry as FileSystemFileEntry;
   const file = await new Promise<File>(source.file.bind(source));
   if (file.name !== entry.name) {
-    throw new DropImportError("A dropped file changed. Drop it again.");
+    throw new DropImportError("bots.drop.changed");
   }
   return file;
 }
@@ -78,9 +82,7 @@ export async function droppedImportFiles(
     section: string,
   ) {
     if (depth > 16) {
-      throw new DropImportError(
-        "Too many nested folders. Drop a smaller folder.",
-      );
+      throw new DropImportError("bots.drop.nested");
     }
     const reader = directory.createReader();
     for (;;) {
@@ -124,15 +126,12 @@ export async function droppedImportFiles(
     checkName(root.name);
     if ("isDirectory" in root && root.isDirectory) {
       const key = root.name.normalize().toLowerCase();
-      if (folders.has(key))
-        throw new DropImportError(
-          "Drop folders with the same name separately.",
-        );
+      if (folders.has(key)) throw new DropImportError("bots.drop.sameName");
       folders.add(key);
     }
   }
   if (folders.size && folders.size !== roots.length) {
-    throw new DropImportError("Drop individual files and folders separately.");
+    throw new DropImportError("bots.drop.mixed");
   }
   for (const root of roots) {
     if ("isDirectory" in root && root.isDirectory) {
@@ -150,9 +149,6 @@ export async function droppedImportFiles(
       files.push("isFile" in root ? await entryFile(root) : root);
     }
   }
-  if (!files.length)
-    throw new DropImportError(
-      "No supported files found. Drop an agent export or choose files.",
-    );
+  if (!files.length) throw new DropImportError("bots.drop.empty");
   return files;
 }

@@ -19,6 +19,7 @@ use url::Url;
 
 use super::question::{Detail, Question};
 use super::{Desktop, UNSUPPORTED};
+use crate::language::text;
 use crate::macos::Permission;
 use crate::managed::{Driver, DriverStep};
 use crate::{EngineCaller, FORBIDDEN, UNAVAILABLE, open_page};
@@ -163,48 +164,92 @@ async fn open(app: &AppHandle, page: &str) -> Result<(), &'static str> {
 
 fn recording_question(origin: &str) -> Question {
     Question {
-        title: "Let Croffle show this screen?",
-        accept: Some("Continue"),
+        title: text(
+            "Let Croffle show this screen?",
+            "Croffle이 이 화면을 보여 주도록 허용할까요?",
+        ),
+        accept: Some(text("Continue", "계속")),
         details: vec![Detail::server(origin)],
         paragraphs: vec![
-            "System Settings opens. Turn on Croffle under Screen & System Audio Recording.".into(),
-            "While the node runs, whoever may use Screen can then watch this screen live, and \
-             commands that bots run through Shell can capture it."
-                .into(),
-            "Bots that may use Screen can see it too. Their Computer Use also needs Accessibility."
-                .into(),
+            text(
+                "System Settings opens. Turn on Croffle under Screen & System Audio Recording.",
+                "시스템 설정이 열려요. “화면 및 시스템 오디오 기록”에서 Croffle을 켜 주세요.",
+            )
+            .into(),
+            text(
+                "While the node runs, whoever may use Screen can then watch this screen live, and \
+                 commands that bots run through Shell can capture it.",
+                "그러면 노드가 실행되는 동안 화면 권한이 있는 누구나 이 화면을 실시간으로 볼 수 \
+                 있고, 봇이 셸로 실행하는 명령이 화면을 캡처할 수 있어요.",
+            )
+            .into(),
+            text(
+                "Bots that may use Screen can see it too. Their Computer Use also needs \
+                 Accessibility.",
+                "화면 권한이 있는 봇도 화면을 볼 수 있어요. 봇의 컴퓨터 사용에는 손쉬운 사용 권한도 \
+                 필요해요.",
+            )
+            .into(),
         ],
     }
 }
 
 fn accessibility_question(origin: &str) -> Question {
     Question {
-        title: "Let Croffle control this computer?",
-        accept: Some("Continue"),
+        title: text(
+            "Let Croffle control this computer?",
+            "Croffle이 이 컴퓨터를 조작하도록 허용할까요?",
+        ),
+        accept: Some(text("Continue", "계속")),
         details: vec![Detail::server(origin)],
         paragraphs: vec![
-            "System Settings opens. Turn on Croffle under Accessibility.".into(),
-            "While the node runs, whoever may use Screen can then take over the pointer and \
-             keyboard, and commands that bots run through Shell can control other apps."
-                .into(),
-            "Bots that may use Screen can control this computer too. Their Computer Use also \
-             needs Screen Recording."
-                .into(),
+            text(
+                "System Settings opens. Turn on Croffle under Accessibility.",
+                "시스템 설정이 열려요. “손쉬운 사용”에서 Croffle을 켜 주세요.",
+            )
+            .into(),
+            text(
+                "While the node runs, whoever may use Screen can then take over the pointer and \
+                 keyboard, and commands that bots run through Shell can control other apps.",
+                "그러면 노드가 실행되는 동안 화면 권한이 있는 누구나 포인터와 키보드를 넘겨받아 \
+                 조작할 수 있고, 봇이 셸로 실행하는 명령이 다른 앱을 조작할 수 있어요.",
+            )
+            .into(),
+            text(
+                "Bots that may use Screen can control this computer too. Their Computer Use also \
+                 needs Screen Recording.",
+                "화면 권한이 있는 봇도 이 컴퓨터를 조작할 수 있어요. 봇의 컴퓨터 사용에는 화면 \
+                 기록 권한도 필요해요.",
+            )
+            .into(),
         ],
     }
 }
 
 fn driver_question(origin: &str) -> Question {
     Question {
-        title: "Open Cua Driver to allow Computer Use?",
-        accept: Some("Open Cua Driver"),
+        title: text(
+            "Open Cua Driver to allow Computer Use?",
+            "Cua Driver를 열어 컴퓨터 사용을 허용할까요?",
+        ),
+        accept: Some(text("Open Cua Driver", "Cua Driver 열기")),
         details: vec![Detail::server(origin)],
         paragraphs: vec![
-            "Cua Driver, a separate app by Cua AI, opens and asks for Accessibility and Screen \
-             Recording. Turn on CuaDriver for both in System Settings. It then takes one test \
-             screenshot, which Croffle does not get, and stays open in the background."
-                .into(),
-            "Bots that may use Screen can then see and control this computer through it.".into(),
+            text(
+                "Cua Driver, a separate app by Cua AI, opens and asks for Accessibility and Screen \
+                 Recording. Turn on CuaDriver for both in System Settings. It then takes one test \
+                 screenshot, which Croffle does not get, and stays open in the background.",
+                "Cua AI가 만든 별도의 앱인 Cua Driver가 열리고 손쉬운 사용과 화면 기록 권한을 \
+                 요청해요. 시스템 설정의 두 항목에서 모두 CuaDriver를 켜 주세요. 그러면 시험 \
+                 삼아 스크린샷을 한 장 찍고 백그라운드에 계속 열려 있어요. 이 스크린샷은 \
+                 Croffle에 전달되지 않아요.",
+            )
+            .into(),
+            text(
+                "Bots that may use Screen can then see and control this computer through it.",
+                "그러면 화면 권한이 있는 봇이 이 앱으로 이 컴퓨터를 보고 조작할 수 있어요.",
+            )
+            .into(),
         ],
     }
 }

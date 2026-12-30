@@ -1,6 +1,8 @@
 //! An account's Inbox is projected from its activity. Reading an
 //! occurrence on any device is permanent for that occurrence only. It is
-//! never a decision on a question, approval, or request.
+//! never a decision on a question, approval, or request. What the engine
+//! writes itself is in the language of the asking device; IDs and what counts
+//! as new do not depend on it.
 
 macro_rules! cutoff {
     () => {
@@ -23,6 +25,7 @@ use sqlx::{Postgres, Transaction};
 
 use crate::auth::Kind;
 use crate::http::{self, AppState};
+use crate::notifications::Language;
 use crate::{Fault, api};
 
 /// Space for 100 occurrence IDs of up to 128 ASCII bytes each.
@@ -73,15 +76,19 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 // projection will thus invalidate the next poll, even across engines. The
 // source stamps include time-based transitions without new events.
 async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
-    api::device(state, headers).await?;
+    let device = api::device(state, headers).await?;
+    let language = Language::of(&state.pool, device).await?;
     let (stamp, cutoff) = stamp(state, false).await?;
-    let digest = stamp.chain_update(chats::stamp(state).await?).finalize();
+    let digest = stamp
+        .chain_update(chats::stamp(state).await?)
+        .chain_update([language as u8])
+        .finalize();
     let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(digest)))
         .map_err(|_| Fault::Unavailable)?;
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut items = items(state).await?;
+        let mut items = items(state, language).await?;
         apply_reads(state, &mut items).await?;
         // The failure source cannot know about an explicit resolution.
         items.retain(|item| item.pending || item.at >= cutoff);
@@ -135,22 +142,28 @@ pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
     Ok(stamp.finalize().into())
 }
 
+/// Its callers use no text of these items, so the language does not matter.
 pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
-    let mut items = chats::failures(state).await?;
-    items.extend(social::items(state).await?);
+    let mut items = chats::failures(state, Language::En).await?;
+    items.extend(social::items(state, Language::En).await?);
     apply_reads(state, &mut items).await?;
     items.retain(|item| item.kind != "failure" || item.pending);
     Ok(items)
 }
 
-async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
-    let mut items = chats::items(state).await?;
-    items.extend(social::items(state).await?);
-    dispatches(state, &mut items).await?;
+async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+    let mut items = chats::items(state, language).await?;
+    items.extend(social::items(state, language).await?);
+    dispatches(state, language, &mut items).await?;
     Ok(items)
 }
 
-async fn dispatches(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
+async fn dispatches(
+    state: &AppState,
+    language: Language,
+    items: &mut Vec<Item>,
+) -> Result<(), Fault> {
+    let texts = language.texts();
     // No conversation, bot, site, account or credential identifiers. Only
     // the secure Vault endpoint can supply the details behind these rows.
     let mut rows = sqlx::query_as::<_, (i64, i64, bool, bool)>(concat!(
@@ -161,19 +174,10 @@ async fn dispatches(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault
     .bind(crate::vault::DESKTOP)
     .fetch(&state.pool);
     while let Some((position, at, automatic, desktop)) = rows.try_next().await? {
-        let (title, body) = match (desktop, automatic) {
-            (true, _) => (
-                "A bot typed a saved value on a node's desktop",
-                "Sent to the node. Review Vault activity for details.",
-            ),
-            (false, true) => (
-                "A bot used a secure form automatically",
-                "Sent to the browser. Review Vault activity for details.",
-            ),
-            (false, false) => (
-                "A bot used a secure form",
-                "Sent to the browser. Review Vault activity for details.",
-            ),
+        let [title, body] = match (desktop, automatic) {
+            (true, _) => texts.vault_desktop,
+            (false, true) => texts.vault_automatic,
+            (false, false) => texts.vault_form,
         };
         items.push(Item {
             id: format!("vault:{position}"),
@@ -289,7 +293,7 @@ async fn record(state: &AppState, device: i64, change: Change) -> Result<(), Fau
     // Never persist arbitrary strings or acknowledge a guessed future ID.
     // A superseded occurrence is a successful no-op, not a read of its group.
     let requested: HashSet<_> = ids.iter().map(String::as_str).collect();
-    let current = items(state).await?;
+    let current = items(state, Language::En).await?;
     let visible: Vec<_> = current.iter().map(|item| item.id.as_str()).collect();
     let selected: Vec<_> = visible
         .iter()

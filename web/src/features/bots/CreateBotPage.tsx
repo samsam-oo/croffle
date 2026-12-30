@@ -10,8 +10,11 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, cn, composes, Input, modalOpen } from "../../ui";
 import type { AiView } from "../ai/ChatAi";
+import { problemOf, problemText } from "../connection/problems";
+import type { ProblemKey } from "../connection/types";
 import { Problem } from "../settings/Problem";
 import { useWide } from "../shell/useWide";
 import type { BotImport } from "./botImport";
@@ -25,12 +28,30 @@ const MAX_NAME_CHARS = 64;
 /** Control characters are rejected by the engine; reject them here first. */
 const CONTROL = /\p{Cc}/u;
 
-function nameProblem(name: string): string | null {
-  if (name.length === 0) return "Enter a name.";
-  if (Array.from(name).length > MAX_NAME_CHARS)
-    return `Use at most ${String(MAX_NAME_CHARS)} characters.`;
-  if (CONTROL.test(name)) return "Use letters, digits, and punctuation only.";
+type NameProblem = PlainKey | "bots.create.name.long";
+
+function nameProblem(name: string): NameProblem | null {
+  if (name.length === 0) return "bots.create.name.missing";
+  if (Array.from(name).length > MAX_NAME_CHARS) return "bots.create.name.long";
+  if (CONTROL.test(name)) return "bots.create.name.characters";
   return null;
+}
+
+function nameProblemText(problem: NameProblem): string {
+  return problem === "bots.create.name.long"
+    ? t(problem, { max: MAX_NAME_CHARS })
+    : t(problem);
+}
+
+/** Why no bot was made: what the engine connection said, or a key. */
+type Failure =
+  | { readonly problem: ProblemKey }
+  | { readonly message: string }
+  | { readonly key: PlainKey };
+
+function failureText(failure: Failure): string {
+  if ("problem" in failure) return problemText(failure.problem);
+  return "key" in failure ? t(failure.key) : failure.message;
 }
 
 /** A trusted selection is still a draft until the user applies it. */
@@ -45,7 +66,7 @@ function summary(selection: BotImport): string {
     (selection.notes?.length ?? 0) +
     (selection.skills?.length ?? 0) +
     (selection.chats?.length ?? 0);
-  return items === 1 ? "1 item selected" : `${String(items)} items selected`;
+  return t("bots.create.import.selected", { count: items });
 }
 
 interface CreateBotPageProps {
@@ -75,8 +96,8 @@ function SetupPage({
     selection: undefined,
   });
   const [name, setName] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [problem, setProblem] = useState<NameProblem | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const [saving, setSaving] = useState(false);
   const model = useBotModelChoice(engineKey, ai);
   const page = useRef<HTMLElement>(null);
@@ -166,23 +187,31 @@ function SetupPage({
     }
     setSaving(true);
     setFailure(null);
-    function finish(error: string | null) {
+    function finish(error: Failure | null) {
       if (!form.isConnected) return;
       setSaving(false);
       if (error === null) onDone();
       else setFailure(error);
     }
-    void result.then(finish, () => {
-      finish(
-        "Could not confirm creation. Check your bots before trying again.",
-      );
-    });
+    void result.then(
+      (message) => {
+        if (message === null) {
+          finish(null);
+          return;
+        }
+        const problem = problemOf(message);
+        finish(problem === null ? { message } : { problem });
+      },
+      () => {
+        finish({ key: "bots.create.unconfirmed" });
+      },
+    );
   };
 
   return (
     <section
       ref={page}
-      aria-label="New bot"
+      aria-label={t("bots.create.title")}
       aria-busy={saving}
       className="
         min-h-0 min-w-0 flex-1 scroll-pb-24 overflow-y-auto bg-background px-5
@@ -206,7 +235,7 @@ function SetupPage({
             focus:outline-none
           "
         >
-          {importing ? "Import a bot" : "New bot"}
+          {importing ? t("bots.create.import") : t("bots.create.title")}
         </h1>
         {importing ? null : (
           <form noValidate onSubmit={submit}>
@@ -219,7 +248,7 @@ function SetupPage({
                     max-lg:text-base
                   "
                 >
-                  Bot name
+                  {t("bots.create.name")}
                 </label>
                 <Input
                   ref={nameField}
@@ -235,7 +264,9 @@ function SetupPage({
                     setFailure(null);
                   }}
                 />
-                <Problem id={errorId}>{problem}</Problem>
+                <Problem id={errorId}>
+                  {problem && nameProblemText(problem)}
+                </Problem>
               </div>
               <BotModelFields value={model} />
               <div
@@ -245,7 +276,11 @@ function SetupPage({
               >
                 <Button
                   variant="ghost"
-                  aria-label={fromScratch ? "Import a bot" : "Edit import"}
+                  aria-label={
+                    fromScratch
+                      ? t("bots.create.import")
+                      : t("bots.create.import.edit")
+                  }
                   aria-describedby={fromScratch ? undefined : importDetailId}
                   className="
                     -mx-2 min-w-0 flex-1 justify-start gap-3 px-2 py-3 text-left
@@ -258,14 +293,16 @@ function SetupPage({
                 >
                   <Import aria-hidden="true" className="size-5 shrink-0" />
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
-                    {fromScratch ? "Import a bot" : "Edit import"}
+                    {fromScratch
+                      ? t("bots.create.import")
+                      : t("bots.create.import.edit")}
                     {imported === undefined ? null : (
                       <span
                         id={importDetailId}
                         className="text-sm font-normal text-muted-foreground"
                       >
                         {imported === null
-                          ? "Finish or remove this import to create your bot."
+                          ? t("bots.create.import.unfinished")
                           : summary(imported)}
                       </span>
                     )}
@@ -279,8 +316,8 @@ function SetupPage({
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label="Remove import"
-                    title="Remove import"
+                    aria-label={t("bots.create.import.remove")}
+                    title={t("bots.create.import.remove")}
                     onClick={() => {
                       setFailure(null);
                       setSetup({ step: "ready", selection: undefined });
@@ -293,7 +330,7 @@ function SetupPage({
             </fieldset>
             <Actions failure={failure} onBack={back} saving={saving}>
               <Button type="submit" disabled={blocked || imported === null}>
-                {saving ? "Creating…" : "Create bot"}
+                {saving ? t("bots.create.creating") : t("bots.create.submit")}
               </Button>
             </Actions>
           </form>
@@ -315,7 +352,7 @@ function SetupPage({
                 if (selection !== null) setSetup({ step: "ready", selection });
               }}
             >
-              Use selection
+              {t("bots.create.import.use")}
             </Button>
           </Actions>
         ) : null}
@@ -331,7 +368,7 @@ function Actions({
   importing = false,
   children,
 }: {
-  readonly failure?: string | null;
+  readonly failure?: Failure | null;
   readonly onBack: () => void;
   readonly saving?: boolean;
   readonly importing?: boolean;
@@ -344,7 +381,7 @@ function Actions({
         importing ? "-mt-4" : "mt-4",
       )}
     >
-      <Problem>{failure}</Problem>
+      <Problem>{failure && failureText(failure)}</Problem>
       <div
         className="
           flex items-center justify-end gap-2
@@ -356,10 +393,10 @@ function Actions({
           {importing ? (
             <>
               <ArrowLeft aria-hidden="true" className="size-4" />
-              Back to setup
+              {t("bots.create.back")}
             </>
           ) : (
-            "Cancel"
+            t("bots.create.cancel")
           )}
         </Button>
         {children}

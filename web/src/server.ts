@@ -7,6 +7,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { t } from "./i18n";
+
 /** Whether the app around this page can change its server. */
 export function canChangeServer(): boolean {
   return document.documentElement.dataset["croffleServer"] === "true";
@@ -55,8 +57,7 @@ export function useServerSetup(): {
 } {
   const [state, setState] = useState<"opening" | "failed" | null>(null);
   return {
-    problem:
-      state === "failed" ? "Could not open the server setup. Try again." : null,
+    problem: state === "failed" ? t("app.serverSetupFailed") : null,
     open: () => {
       if (state === "opening") return;
       setState("opening");

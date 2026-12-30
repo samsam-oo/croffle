@@ -9,6 +9,7 @@ import {
   type ChangeEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, Checkbox, cn, Input } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { useTransferDrop } from "../chat/useFileDrop";
@@ -29,6 +30,7 @@ import {
 import { DesktopImportSource, type DesktopChoice } from "./DesktopImportSource";
 import { DropImportError, droppedImportFiles } from "./droppedImport";
 import { entry, ReviewItem, ReviewPages, type Entry } from "./ImportReview";
+import { warningText, type ImportWarning } from "./importWarning";
 import { discoverLocalImports, type LocalImport } from "./localImport";
 import { NodeImportSource } from "./NodeImportSource";
 
@@ -37,6 +39,35 @@ interface ImportProps {
   readonly value: BotImport | null;
   readonly onChange: (value: BotImport | null) => void;
 }
+
+const FIX = {
+  profile: "bots.select.fixProfile",
+  chat: "bots.select.fixChat",
+  note: "bots.select.fixNote",
+  skill: "bots.select.fixSkill",
+} as const;
+
+/** Why the selection cannot be used yet. */
+type SelectionProblem =
+  | { readonly key: PlainKey }
+  | { readonly key: (typeof FIX)[keyof typeof FIX]; readonly number: number };
+
+function problemText(problem: SelectionProblem): string {
+  return "number" in problem
+    ? t(problem.key, { number: String(problem.number) })
+    : t(problem.key);
+}
+
+/** The heading of each group, and how its buttons name what is in it. */
+const GROUPS = {
+  profile: { label: "bots.import.profile", items: "bots.items.profile" },
+  chat: { label: "bots.import.chats", items: "bots.items.chats" },
+  note: { label: "bots.import.notes", items: "bots.items.notes" },
+  skill: { label: "bots.import.skills", items: "bots.items.skills" },
+} as const satisfies Record<
+  string,
+  { readonly label: PlainKey; readonly items: PlainKey }
+>;
 
 /** Only the checked text goes to the engine, never paths or file metadata. */
 function selection(entries: readonly Entry[]) {
@@ -54,7 +85,7 @@ function selection(entries: readonly Entry[]) {
   };
   let profileSelected = 0;
   let messages = 0;
-  let problem: string | null = null;
+  let problem: SelectionProblem | null = null;
   for (const row of entries) {
     const { item } = row;
     const group =
@@ -65,8 +96,9 @@ function selection(entries: readonly Entry[]) {
     if (!row.included) continue;
     if (group === profile) profileSelected++;
     if (row.problem !== null) {
-      const kind = group === profile ? "profile item" : item.kind;
-      problem = `Fix or deselect ${kind} ${String(group.length)}.`;
+      const kind =
+        item.kind === "soul" || item.kind === "memory" ? "profile" : item.kind;
+      problem = { key: FIX[kind], number: group.length };
     }
     if (item.kind === "chat") {
       chats.push({ title: item.title.trim(), messages: item.messages });
@@ -75,22 +107,21 @@ function selection(entries: readonly Entry[]) {
       notes.push({ title: item.title.trim(), content: item.content });
     } else if (item.kind === "skill") {
       const title = item.title.trim();
-      if (titles.has(title)) problem = "Rename or deselect duplicate skills.";
+      if (titles.has(title)) problem = { key: "bots.select.duplicateSkills" };
       titles.add(title);
       skills.push({ title, summary: item.summary, content: item.content });
     } else if (item.kind === "soul") {
-      if (soul !== undefined) problem = "Select just one personality.";
+      if (soul !== undefined) problem = { key: "bots.select.oneSoul" };
       soul = item.content;
     } else {
-      if (memory !== undefined) problem = "Select just one memory.";
+      if (memory !== undefined) problem = { key: "bots.select.oneMemory" };
       memory = item.content;
     }
   }
-  if (skills.length > 64) problem = "Select at most 64 skills.";
-  if (notes.length > 512) problem = "Select at most 512 notes.";
-  if (chats.length > 512) problem = "Select at most 512 chats.";
-  if (messages > 50_000)
-    problem = "Select chats with at most 50,000 messages in total.";
+  if (skills.length > 64) problem = { key: "bots.select.skills" };
+  if (notes.length > 512) problem = { key: "bots.select.notes" };
+  if (chats.length > 512) problem = { key: "bots.select.chats" };
+  if (messages > 50_000) problem = { key: "bots.select.messages" };
   if (
     soul === undefined &&
     memory === undefined &&
@@ -98,37 +129,17 @@ function selection(entries: readonly Entry[]) {
     !notes.length &&
     !chats.length
   ) {
-    problem = "Select at least one item to import.";
+    problem = { key: "bots.select.none" };
   }
   return {
     problem,
     selected: profileSelected + chats.length + notes.length + skills.length,
     groups: [
-      {
-        kind: "profile",
-        label: "Profile",
-        rows: profile,
-        selected: profileSelected,
-      },
-      {
-        kind: "chat",
-        label: "Chats",
-        rows: groups.chat,
-        selected: chats.length,
-      },
-      {
-        kind: "note",
-        label: "Notes",
-        rows: groups.note,
-        selected: notes.length,
-      },
-      {
-        kind: "skill",
-        label: "Skills",
-        rows: groups.skill,
-        selected: skills.length,
-      },
-    ],
+      { kind: "profile", rows: profile, selected: profileSelected },
+      { kind: "chat", rows: groups.chat, selected: chats.length },
+      { kind: "note", rows: groups.note, selected: notes.length },
+      { kind: "skill", rows: groups.skill, selected: skills.length },
+    ] as const,
     data: {
       ...(soul === undefined ? {} : { soul }),
       ...(memory === undefined ? {} : { memory }),
@@ -152,13 +163,13 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
   const latest = useRef(0);
   const [nodeKey, setNodeKey] = useState(0);
   const [local, setLocal] = useState<readonly LocalImport[] | null>(null);
-  const [dropProblem, setDropProblem] = useState<string | null>(null);
+  const [dropProblem, setDropProblem] = useState<PlainKey | null>(null);
   const [desktop, setDesktop] = useState<DesktopChoice | null>(null);
   const [pending, setPending] = useState<
     "node" | "finding" | "loading" | "reading" | null
   >(null);
   const [entries, setEntries] = useState<readonly Entry[]>([]);
-  const [warnings, setWarnings] = useState<readonly string[]>([]);
+  const [warnings, setWarnings] = useState<readonly ImportWarning[]>([]);
 
   useLayoutEffect(() => {
     if (!showSource) selectionStatus.current?.focus();
@@ -218,10 +229,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
         },
         () => {
           if (id !== latest.current) return;
-          setWarnings((previous) => [
-            ...previous,
-            "Could not read the selection. Choose other files.",
-          ]);
+          setWarnings((previous) => [...previous, { key: "bots.pick.failed" }]);
           setPending(null);
         },
       );
@@ -236,7 +244,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
     setDesktop(null);
     setPending("finding");
 
-    function finish(bots: readonly DesktopBot[], problem: string | null) {
+    function finish(bots: readonly DesktopBot[], problem: PlainKey | null) {
       if (id !== latest.current) return;
       setPending(null);
       setDesktop({
@@ -267,7 +275,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
     setDesktop({ ...choice, problem: null });
     setLocal(null);
 
-    function finish(problem: string | null) {
+    function finish(problem: PlainKey | null) {
       if (id !== latest.current) return;
       setPending(null);
       setDesktop({ ...choice, problem });
@@ -278,8 +286,8 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
       (picked) => {
         if (id !== latest.current) return;
         if (picked.length) load(picked);
-        else if (choice.history) finish("No supported files found.");
-        else finish("No profile files found. Turn on Include chat history.");
+        else if (choice.history) finish("bots.load.empty");
+        else finish("bots.load.noProfile");
       },
       (reason: unknown) => {
         finish(desktopImportProblem(reason));
@@ -330,9 +338,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
         if (id !== latest.current) return;
         setPending(null);
         setDropProblem(
-          reason instanceof DropImportError
-            ? reason.message
-            : "Could not read that drop. Choose files instead.",
+          reason instanceof DropImportError ? reason.key : "bots.drop.failed",
         );
       },
     );
@@ -347,11 +353,11 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
   );
   const picked = useMemo(() => selection(entries), [entries]);
 
-  function rows(items: readonly Entry[], label: string) {
+  function rows(entries: readonly Entry[], items: PlainKey) {
     return (
-      <ReviewPages label={label} count={items.length}>
+      <ReviewPages items={items} count={entries.length}>
         {(start, end) =>
-          items
+          entries
             .slice(start, end)
             .map((row) => (
               <ReviewItem
@@ -378,8 +384,11 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
             className="text-base font-medium tabular-nums outline-none"
           >
             {entries.length
-              ? `${String(picked.selected)} of ${String(entries.length)} selected`
-              : "No items found"}
+              ? t("bots.import.selected", {
+                  selected: picked.selected,
+                  total: entries.length,
+                })
+              : t("bots.import.none")}
           </p>
           <div className="flex flex-wrap items-center gap-1">
             {entries.length ? (
@@ -396,7 +405,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                 {showSource ? null : (
                   <Plus aria-hidden="true" className="size-4" />
                 )}
-                {showSource ? "Done adding" : "Add more"}
+                {showSource ? t("bots.import.added") : t("bots.import.add")}
               </Button>
             ) : null}
             <Button
@@ -414,7 +423,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                 setShowSource(true);
               }}
             >
-              Clear selection
+              {t("bots.import.clear")}
             </Button>
           </div>
         </div>
@@ -428,7 +437,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
           ref={folder}
           type="file"
           hidden
-          aria-label="Choose folder"
+          aria-label={t("bots.pick.folder")}
           webkitdirectory=""
           multiple
           onChange={choose}
@@ -437,7 +446,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
           ref={files}
           type="file"
           hidden
-          aria-label="Choose files"
+          aria-label={t("bots.pick.files")}
           multiple
           onChange={choose}
         />
@@ -458,7 +467,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
         />
         {pending === "finding" ? (
           <p role="status" className="text-sm text-muted-foreground">
-            Finding local bots…
+            {t("bots.detect.findingLocal")}
           </p>
         ) : null}
         {desktop !== null ? (
@@ -500,7 +509,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                 className="size-6 text-muted-foreground"
               />
               <p id={dropId} className="text-base font-medium">
-                Drop files or folders here
+                {t("bots.pick.drop")}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
@@ -508,7 +517,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                     pick(files.current);
                   }}
                 >
-                  Choose files
+                  {t("bots.pick.files")}
                 </Button>
                 <Button
                   variant="ghost"
@@ -516,15 +525,17 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                     pick(folder.current);
                   }}
                 >
-                  Choose folder
+                  {t("bots.pick.folder")}
                 </Button>
               </div>
             </div>
-            <Problem>{dropProblem}</Problem>
+            <Problem>{dropProblem && t(dropProblem)}</Problem>
             {local.length ? (
               <>
-                <h3 className="text-sm font-medium">Choose a bot folder</h3>
-                <ReviewPages label="bot folders" count={local.length}>
+                <h3 className="text-sm font-medium">
+                  {t("bots.pick.botFolder")}
+                </h3>
+                <ReviewPages items="bots.items.folders" count={local.length}>
                   {(start, end) =>
                     local.slice(start, end).map((match) => (
                       <Button
@@ -550,7 +561,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
         ) : null}
         {pending === "reading" ? (
           <p role="status" className="text-sm text-muted-foreground">
-            Reading files&hellip;
+            {t("bots.pick.reading")}
           </p>
         ) : null}
       </div>
@@ -562,9 +573,9 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
         >
           <h3 className="flex items-center gap-2 font-medium">
             <TriangleAlert aria-hidden="true" className="size-4 text-warning" />
-            {warnings.length === 1 ? "Warning" : "Warnings"}
+            {t("bots.import.warnings", { count: warnings.length })}
           </h3>
-          <ReviewPages label="warnings" count={warnings.length}>
+          <ReviewPages items="bots.items.warnings" count={warnings.length}>
             {(start, end) => (
               <ul
                 key={start}
@@ -576,7 +587,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
               >
                 {warnings.slice(start, end).map((warning, index) => (
                   <li key={index}>
-                    <PlainText text={warning} strict />
+                    <PlainText text={warningText(warning)} strict />
                   </li>
                 ))}
               </ul>
@@ -586,12 +597,11 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
       ) : null}
       {entries.length ? (
         <>
-          {picked.groups.map(({ kind, label, rows: items, selected }) => {
+          {picked.groups.map(({ kind, rows: items, selected }) => {
             if (!items.length) return null;
             const all = selected === items.length;
-            const action = all ? "Deselect all" : "Select all";
-            const name =
-              kind === "profile" ? "profile items" : label.toLowerCase();
+            const names = GROUPS[kind];
+            const group = t(names.label);
             return (
               <div key={kind} className="flex min-w-0 flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
@@ -599,9 +609,13 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                     className="
                       flex items-baseline gap-2 text-base font-semibold
                     "
-                    aria-label={`${label} selected: ${String(selected)} of ${String(items.length)}`}
+                    aria-label={t("bots.import.groupSelected", {
+                      group,
+                      selected,
+                      total: items.length,
+                    })}
                   >
-                    {label}
+                    {group}
                     <span
                       className="
                         text-xs font-normal text-muted-foreground tabular-nums
@@ -614,7 +628,12 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                     variant="ghost"
                     size="sm"
                     className="px-2"
-                    aria-label={`${action} ${name}`}
+                    aria-label={t(
+                      all
+                        ? "bots.import.deselectAllOf"
+                        : "bots.import.selectAllOf",
+                      { items: t(names.items) },
+                    )}
                     onClick={() => {
                       onChange(null);
                       const next = entries.slice();
@@ -625,7 +644,9 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                       setEntries(next);
                     }}
                   >
-                    {action}
+                    {all
+                      ? t("bots.import.deselectAll")
+                      : t("bots.import.selectAll")}
                   </Button>
                 </div>
                 <div
@@ -634,7 +655,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                     border-foreground/10
                   "
                 >
-                  {rows(items, name)}
+                  {rows(items, names.items)}
                 </div>
               </div>
             );
@@ -644,9 +665,11 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
               flex min-w-0 flex-col gap-1 border-t border-foreground/10 pt-4
             "
           >
-            <Problem id={problemId}>{picked.problem}</Problem>
+            <Problem id={problemId}>
+              {picked.problem && problemText(picked.problem)}
+            </Problem>
             <Checkbox
-              label="I reviewed and trust the selected content"
+              label={t("bots.import.trust")}
               checked={value !== null}
               aria-describedby={picked.problem === null ? undefined : problemId}
               disabled={pending !== null || picked.problem !== null}

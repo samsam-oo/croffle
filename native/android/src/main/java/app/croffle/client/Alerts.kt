@@ -26,17 +26,29 @@ internal object Alerts {
     private fun manager(context: Context) =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    /** For a changed system language. Creating a channel again with its own
+     * values only renames it; what the user chose for it stays. */
+    private fun rename(manager: NotificationManager, channel: NotificationChannel, name: String) {
+        if (Build.VERSION.SDK_INT < 26 || channel.name.toString() == name) return
+        channel.name = name
+        manager.createNotificationChannel(channel)
+    }
+
     fun ensureChannel(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 26) return true
         val manager = manager(context)
+        val name = context.getString(R.string.croffle_alerts_channel)
         val existing = manager.getNotificationChannel(CHANNEL)
-        if (existing != null) return existing.importance != NotificationManager.IMPORTANCE_NONE
+        if (existing != null) {
+            rename(manager, existing, name)
+            return existing.importance != NotificationManager.IMPORTANCE_NONE
+        }
         // Android won't change showBadge on an existing channel. Keep old
         // alerts and their taps intact, and carry forward mute/sound choices.
         val old = manager.getNotificationChannel(LEGACY_CHANNEL)
         if (old?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val alerts = NotificationChannel(
-            CHANNEL, "Chat alerts", old?.importance ?: NotificationManager.IMPORTANCE_HIGH
+            CHANNEL, name, old?.importance ?: NotificationManager.IMPORTANCE_HIGH
         )
         if (old != null) {
             alerts.setSound(old.sound, old.audioAttributes)
@@ -108,9 +120,12 @@ internal object Alerts {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
+        val name = context.getString(R.string.croffle_unread_channel)
         var channel = manager.getNotificationChannel(UNREAD)
-        if (channel == null) {
-            val unread = NotificationChannel(UNREAD, "Unread messages", NotificationManager.IMPORTANCE_LOW)
+        if (channel != null) {
+            rename(manager, channel, name)
+        } else {
+            val unread = NotificationChannel(UNREAD, name, NotificationManager.IMPORTANCE_LOW)
             unread.setShowBadge(manager.getNotificationChannel(LEGACY_CHANNEL)?.canShowBadge() != false)
             unread.setSound(null, null)
             unread.enableVibration(false)
@@ -127,7 +142,10 @@ internal object Alerts {
         val number = count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val summary = NotificationCompat.Builder(context, UNREAD)
             .setSmallIcon(R.drawable.croffle_mark)
-            .setContentTitle(if (number == 1) "1 unread message" else "$number unread messages")
+            .setContentTitle(
+                if (number == 1) context.getString(R.string.croffle_unread_one)
+                else context.getString(R.string.croffle_unread_many, number)
+            )
             .setNumber(number)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(click)
@@ -169,7 +187,8 @@ internal object Alerts {
             val click = PendingIntent.getActivity(context, 0, intent,
                 PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
             val inbox = alert?.session == "inbox"
-            val body = alert?.body ?: if (inbox) "Review your Inbox." else notice.genericBody
+            val body = alert?.body
+                ?: context.getString(if (inbox) R.string.croffle_review_inbox else notice.genericBody)
             val notification = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.croffle_mark)
                 .setContentTitle(alert?.title ?: "Croffle")

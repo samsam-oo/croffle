@@ -3027,6 +3027,12 @@
     }
   }
 
+  /* Korean wraps between its words. By default it wraps after any syllable. */
+  html:lang(ko) {
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
+
   /* Safari can pan by the keyboard's full height, and Android can resize
    * the page. In both cases the keyboard covers the home indicator even
    * though its overlap with the layout viewport is zero. */

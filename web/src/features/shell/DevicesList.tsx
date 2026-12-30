@@ -16,6 +16,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { dateFormat, t } from "../../i18n";
 import type { Device, Engine } from "../connection";
 import { displayLabels } from "../labels";
 import { NO_NAME_EDIT, NodeNameField } from "../screen/NodeNameField";
@@ -37,20 +38,18 @@ import {
   cn,
 } from "../../ui";
 
-/** The full date and time, for a device's details. */
-const exact = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
+/** The full date and time, for a device's details; it ends in `clock`. */
+const exact = dateFormat({ dateStyle: "medium", timeStyle: "short" });
+const clock = dateFormat({ timeStyle: "short" });
 /** Month, day and time, for the one-line summary of a device. */
-const brief = new Intl.DateTimeFormat(undefined, {
+const brief = dateFormat({
   month: "short",
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
 });
 /** The summary's format for a time outside the current year. */
-const briefWithYear = new Intl.DateTimeFormat(undefined, {
+const briefWithYear = dateFormat({
   year: "numeric",
   month: "short",
   day: "numeric",
@@ -75,7 +74,7 @@ const PLATFORM_SHAPES: Readonly<
 export function deviceName(device: Device): string {
   return device.kind === "node"
     ? nodeLabel(device)
-    : (device.client ?? "Unnamed device");
+    : (device.client ?? t("shell.device.unnamed"));
 }
 
 /**
@@ -149,14 +148,14 @@ function When({
   format,
 }: {
   readonly time: number;
-  readonly format: Intl.DateTimeFormat;
+  readonly format: (time: number) => string;
 }) {
   return (
     <time
       dateTime={new Date(time).toISOString()}
       className="break-keep tabular-nums"
     >
-      {format.format(time)}
+      {format(time)}
     </time>
   );
 }
@@ -167,26 +166,14 @@ function When({
  * not lose its AM or PM to the next line.
  */
 export function Exact({ time }: { readonly time: number }) {
-  const parts = exact.formatToParts(time);
-  const at = parts.findIndex(
-    (part) => part.type === "hour" || part.type === "dayPeriod",
-  );
-  const text = (from: number, to?: number) =>
-    parts
-      .slice(from, to)
-      .map((part) => part.value)
-      .join("");
+  const hour = clock(time);
+  const before = exact(time).slice(0, -hour.length);
+  const date = before.replace(/[\s,]+$/u, "");
   return (
     <time dateTime={new Date(time).toISOString()} className="tabular-nums">
-      {at < 1 ? (
-        text(0)
-      ) : (
-        <>
-          <span className="whitespace-nowrap">{text(0, at - 1)}</span>
-          {text(at - 1, at)}
-          <span className="whitespace-nowrap">{text(at)}</span>
-        </>
-      )}
+      <span className="whitespace-nowrap">{date}</span>
+      {before.slice(date.length)}
+      <span className="whitespace-nowrap">{hour}</span>
     </time>
   );
 }
@@ -245,7 +232,7 @@ function Seen({
 }) {
   const { last_ip: ip, last_connected_at: connected } = device;
   const clip = view === "closed";
-  let content: ReactNode = "No connection recorded";
+  let content: ReactNode = t("shell.device.neverConnected");
   if (connected !== null) {
     const year = new Date(connected).getFullYear() === new Date().getFullYear();
     content = (
@@ -266,7 +253,11 @@ function Seen({
               `,
           )}
         >
-          <Clock role="img" aria-label="Last connected" className="size-4" />{" "}
+          <Clock
+            role="img"
+            aria-label={t("shell.device.lastConnected")}
+            className="size-4"
+          />{" "}
           <When time={connected} format={year ? brief : briefWithYear} />
         </span>
       </>
@@ -274,7 +265,9 @@ function Seen({
   } else if (ip !== null) {
     content = (
       <>
-        <span className="shrink-0 whitespace-nowrap">Paired from</span>{" "}
+        <span className="shrink-0 whitespace-nowrap">
+          {t("shell.device.pairedFrom")}
+        </span>{" "}
         <Address ip={ip} clip={clip} />
       </>
     );
@@ -367,7 +360,7 @@ function Heading({
                 variant="success"
                 className="max-sm:bg-transparent max-sm:p-0"
               >
-                This device
+                {t("shell.device.current")}
               </Badge>{" "}
             </>
           ) : null}
@@ -514,7 +507,7 @@ function DeviceRow({
             "
           >
             {device.kind === "node" && onRename !== undefined ? (
-              <Fact label="Name">
+              <Fact label={t("shell.device.name")}>
                 <NodeNameField
                   node={device}
                   disabled={disabled}
@@ -524,13 +517,15 @@ function DeviceRow({
                 />
               </Fact>
             ) : null}
-            {owner === null ? null : <Fact label="Device">{owner}</Fact>}
+            {owner === null ? null : (
+              <Fact label={t("shell.device.device")}>{owner}</Fact>
+            )}
             {device.last_connected_at === null ? null : (
-              <Fact label="Last connected">
+              <Fact label={t("shell.device.lastConnected")}>
                 <Exact time={device.last_connected_at} />
               </Fact>
             )}
-            <Fact label="Paired">
+            <Fact label={t("shell.device.paired")}>
               <Exact time={device.paired_at} />
             </Fact>
           </dl>
@@ -542,7 +537,7 @@ function DeviceRow({
               "
             >
               <span className="shrink-0 text-muted-foreground">
-                Node on this device
+                {t("shell.device.node")}
               </span>
               <EntryLink section="nodes" id={node.id} name={node.name} />
             </div>
@@ -555,11 +550,11 @@ function DeviceRow({
               sm:self-end
             "
             disabled={disabled}
-            aria-label={`Revoke ${label}`}
+            aria-label={t("shell.device.revokeOf", { name: label })}
             data-device={device.id}
             onClick={onRevoke}
           >
-            Revoke
+            {t("shell.device.revoke")}
           </Button>
         </div>
       ) : null}
@@ -611,10 +606,12 @@ function ConfirmRevoke({
           }}
         >
           <DialogHeader>
-            <DialogTitle>{`Revoke ${target.label}?`}</DialogTitle>
+            <DialogTitle>
+              {t("shell.device.revoke.title", { name: target.label })}
+            </DialogTitle>
             {node === null ? null : (
               <DialogDescription>
-                Its node {node} is removed too.
+                {t("shell.device.revoke.node", { node })}
               </DialogDescription>
             )}
           </DialogHeader>
@@ -633,14 +630,14 @@ function ConfirmRevoke({
                 sm:ml-10 sm:pl-3
               "
             >
-              <Fact label="Paired">
+              <Fact label={t("shell.device.paired")}>
                 <Exact time={target.device.paired_at} />
               </Fact>
             </dl>
           </div>
           <DialogFooter>
             <DialogClose asChild>
-              <Button variant="secondary">Cancel</Button>
+              <Button variant="secondary">{t("shell.cancel")}</Button>
             </DialogClose>
             <Button
               variant="destructive"
@@ -648,7 +645,7 @@ function ConfirmRevoke({
                 onConfirm(target.device.id);
               }}
             >
-              Revoke
+              {t("shell.device.revoke")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -754,7 +751,7 @@ export function DevicesList({
           text-sm text-muted-foreground
         "
       >
-        The device list is loading.
+        {t("shell.device.loading")}
       </p>
     );
   } else {
@@ -762,7 +759,7 @@ export function DevicesList({
       <ul
         ref={list}
         tabIndex={-1}
-        aria-label="Paired devices"
+        aria-label={t("shell.device.list")}
         className="flex flex-col gap-2 outline-none"
       >
         {ordered.map((device) => {

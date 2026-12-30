@@ -104,8 +104,8 @@ internal class Preview private constructor(private val record: JSONObject) {
 /** The outer envelope selects fixed wording only. Even a plaintext copy of
  * session_id, binding, title or body has no effect on the alert or its tap. */
 internal class Notice private constructor(val id: String, private val kind: String, private val sealed: String?) {
-    val genericBody: String
-        get() = if (kind == "answer_needed") "Answer needed." else "Reply finished."
+    val genericBody: Int
+        get() = if (kind == "answer_needed") R.string.croffle_answer_needed else R.string.croffle_reply_finished
 
     class Alert(val session: String, val title: String?, val body: String?, val reply: Boolean)
 

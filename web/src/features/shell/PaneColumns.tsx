@@ -347,7 +347,7 @@ export function PaneColumns({
     if (width === null) {
       save(undefined);
     } else if (box === null || room === null) {
-      throw new Error("The chat list has no width to set in a narrow window.");
+      throw new Error(t("shell.act.noWidth"));
     } else {
       // Of the chat list, also while the Inbox stands in its place.
       save(rosterBox(width, room.width, room.rem).width);
@@ -372,7 +372,7 @@ export function PaneColumns({
       {/* Widen toward the chat, not over the roster scrollbar. */}
       {wide ? (
         <Divider
-          aria-label={inbox ? "Resize Inbox" : "Resize bot list"}
+          aria-label={t(inbox ? "shell.resize.inbox" : "shell.resize.list")}
           aria-controls={rosterId}
           className="col-start-2 -ml-1 w-3 justify-self-start"
           {...rosterDivider.handlers(box, preferred !== undefined, save)}

@@ -85,9 +85,12 @@ extension PushNotifications {
     let content = UNMutableNotificationContent()
     content.title = "Croffle"
     if alert.kind == "answer_needed" {
-      content.body = alert.approval == true ? "Approval needed." : "Answer needed."
+      content.body =
+        alert.approval == true
+        ? localized("Approval needed.", "승인이 필요해요.")
+        : localized("Answer needed.", "답변이 필요해요.")
     } else {
-      content.body = "Reply finished."
+      content.body = localized("Reply finished.", "답장이 완료됐어요.")
     }
     alert.show(in: content)
     content.userInfo = ["binding": alert.binding, "session_id": alert.sessionID]

@@ -2,6 +2,7 @@ import { Pencil, Settings, X } from "lucide-react";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -34,11 +35,14 @@ import { useProfileRead } from "./useProfileRead";
 import { travelShown, usePageShown } from "../shell/navigation";
 
 const TABS = [
-  { id: "about", label: "About" },
-  { id: "memories", label: "Memories" },
-  { id: "skills", label: "Skills" },
-  { id: "activity", label: "Activity" },
-] as const;
+  { id: "about", label: "profile.tab.about" },
+  { id: "memories", label: "profile.tab.memories" },
+  { id: "skills", label: "profile.tab.skills" },
+  { id: "activity", label: "profile.tab.activity" },
+] as const satisfies readonly {
+  readonly id: string;
+  readonly label: PlainKey;
+}[];
 type Tab = (typeof TABS)[number]["id"];
 type Props = PanelProps & {
   readonly canStart?: boolean;
@@ -137,7 +141,7 @@ function ProfileSheet(props: Props) {
       >
         <div className="flex shrink-0 items-center gap-1 py-2 pr-3 pl-5">
           <DialogTitle className="mr-auto min-w-0 truncate">
-            {editing ? "Edit profile" : "Bot profile"}
+            {t(editing ? "profile.edit" : "profile.title")}
           </DialogTitle>
           {browsing && profile !== undefined && (
             <>
@@ -150,9 +154,14 @@ function ProfileSheet(props: Props) {
                   setEditing(true);
                 }}
               >
-                <Pencil aria-hidden="true" className="size-4" /> Edit profile
+                <Pencil aria-hidden="true" className="size-4" />{" "}
+                {t("profile.edit")}
               </Button>
-              <Tooltip label="Bot settings" placement="below" align="end">
+              <Tooltip
+                label={t("profile.settings")}
+                placement="below"
+                align="end"
+              >
                 {(label) => (
                   <Button
                     {...label}
@@ -169,15 +178,16 @@ function ProfileSheet(props: Props) {
           <Button
             variant="ghost"
             size="icon"
-            aria-label={editing ? "Cancel editing" : "Close profile"}
+            aria-label={t(editing ? "profile.stopEditing" : "profile.close")}
             onClick={dismiss}
           >
             <X aria-hidden="true" className="size-5" />
           </Button>
         </div>
         <DialogDescription className="sr-only">
-          Profile, memories, skills and activity for{" "}
-          <PlainText text={profile?.name ?? bot.name} strict />.
+          {tx("profile.description", {
+            name: <PlainText text={profile?.name ?? bot.name} strict />,
+          })}
         </DialogDescription>
         {error !== null && browsing && (
           <div className="px-5 py-2">
@@ -190,7 +200,7 @@ function ProfileSheet(props: Props) {
               role="status"
               className="px-5 py-4 text-sm text-muted-foreground"
             >
-              Loading profile…
+              {t("profile.loading")}
             </p>
           )
         ) : (
@@ -475,8 +485,8 @@ function ProfileHome({
       <div className="sticky top-0 z-sticky bg-background px-5 py-1">
         <ChannelTabs<Tab>
           base={base}
-          label="Profile sections"
-          tabs={TABS}
+          label={t("profile.sections")}
+          tabs={TABS.map(({ id, label }) => ({ id, label: t(label) }))}
           active={tab}
           onChange={(next) => {
             if (scroll.current !== null) scroll.current.scrollTop = 0;

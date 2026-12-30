@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use serde::Serialize;
 
 use super::Desktop;
+use crate::language::text;
 use crate::{EngineCaller, FORBIDDEN};
 
 const MAX_NAME_CHARS: usize = 40;
@@ -18,7 +19,7 @@ pub(super) struct Detail {
 impl Detail {
     pub(super) fn server(origin: &str) -> Self {
         Self {
-            label: "Server",
+            label: text("Server", "서버"),
             value: origin.to_owned(),
         }
     }
@@ -59,7 +60,7 @@ pub(super) fn clean(name: &str) -> String {
         .collect();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
-        return "a bot without a name".to_owned();
+        return text("a bot without a name", "이름 없는 봇").to_owned();
     }
     let mut short: String = line.chars().take(MAX_NAME_CHARS).collect();
     if short.len() < line.len() {

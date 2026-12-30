@@ -7,6 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { PlainKey } from "../../i18n";
 import { inMacApp } from "../../nativeNotifications";
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
 
@@ -96,7 +97,7 @@ export function lacksAccess({
 }
 
 /** The parts that need the user, as the rows of the setup call them. */
-export function unsettled(status: ScreenStatus): string[] {
+export function unsettled(status: ScreenStatus): PlainKey[] {
   const { recording, accessibility, driver } = status;
   // A driver of the user's own is theirs to check.
   const needsDriver =
@@ -106,9 +107,9 @@ export function unsettled(status: ScreenStatus): string[] {
     driver === "unknown" ||
     lacksAccess(status);
   return [
-    ...(recording ? [] : ["Live view"]),
-    ...(accessibility ? [] : ["Take over"]),
-    ...(needsDriver ? ["Computer Use"] : []),
+    ...(recording ? [] : ["shell.screen.liveView" as const]),
+    ...(accessibility ? [] : ["shell.screen.takeOver" as const]),
+    ...(needsDriver ? ["shell.screen.computerUse" as const] : []),
   ];
 }
 

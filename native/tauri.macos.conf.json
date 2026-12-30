@@ -5,7 +5,10 @@
   "bundle": {
     "macOS": {
       "minimumSystemVersion": "12.0",
-      "entitlements": "macos/Camera.entitlements"
+      "entitlements": "macos/Camera.entitlements",
+      "files": {
+        "Resources/ko.lproj/InfoPlist.strings": "ko.lproj/InfoPlist.strings"
+      }
     }
   },
   "app": {

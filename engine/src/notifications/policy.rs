@@ -11,9 +11,11 @@
 //! - `{"tab","view"}`, a foreground view, renewed while it lasts;
 //! - `{"input_ms_ago":0..=60000,"view":…|null,"computer":bool}`, real input
 //!   that long ago, in `view` if it was made there. `computer` is only for one
-//!   whose own notifications are on. See module `hold` for its effect.
+//!   whose own notifications are on. See module `hold` for its effect;
+//! - `{"language":"en"|"ko"}`, the language of the app on this device, in
+//!   which its alerts and Inbox are written. English until it is reported.
 //!
-//! The last two answer `{"ok":true}`, the others and `GET` the preferences
+//! The last three answer `{"ok":true}`, the others and `GET` the preferences
 //! with `phone_after`.
 
 use axum::extract::{Request, State};
@@ -22,7 +24,7 @@ use axum::response::Response;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::PgPool;
 
-use super::hold;
+use super::{Language, hold};
 use crate::Fault;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
@@ -60,6 +62,9 @@ enum Change {
     },
     Phones {
         phone_after: i16,
+    },
+    Language {
+        language: Language,
     },
     Categories {
         #[serde(default, deserialize_with = "boolean")]
@@ -211,6 +216,10 @@ async fn apply(pool: &PgPool, device: i64, change: Change) -> Result<Response, F
                 return Err(Fault::Invalid);
             }
             hold::input(pool, device, input_ms_ago, view.as_deref(), computer).await?;
+            return Ok(http::json(StatusCode::OK, r#"{"ok":true}"#));
+        }
+        Change::Language { language } => {
+            language.set(pool, device).await?;
             return Ok(http::json(StatusCode::OK, r#"{"ok":true}"#));
         }
         Change::Phones { phone_after } => {

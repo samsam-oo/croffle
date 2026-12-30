@@ -5,7 +5,8 @@ use serde::Deserialize;
 
 use super::{Item, Sender};
 use crate::http::AppState;
-use crate::{Fault, notifications, people};
+use crate::notifications::{self, Language};
+use crate::{Fault, people};
 
 #[derive(sqlx::FromRow)]
 struct Viewer {
@@ -149,7 +150,8 @@ struct Post {
     body: String,
 }
 
-pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
+pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+    let texts = language.texts();
     let viewer = viewer(state).await?;
     let friends: Vec<Friend> =
         serde_json::from_str(&viewer.friends).map_err(|_| Fault::Unavailable)?;
@@ -165,11 +167,11 @@ pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
             id: format!("friend:{}", friend.request),
             kind: "friend",
             title: name.clone(),
-            body: format!(
-                "{}{} sent you a friend request.",
+            body: (texts.friend_request)(&format!(
+                "{}{}",
                 crate::accounts::social::handle_prefix(&friend.username),
                 friend.username
-            ),
+            )),
             at: friend.at,
             count: 1,
             read: false,
@@ -190,10 +192,10 @@ pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
     }
     for post in posts {
         let (kind, body) = match post.activity.as_str() {
-            "request" => ("request", "Asked your bot to check with you.".into()),
-            "offer" => ("offer", "Ask the bot’s owner for a follow-up?".into()),
-            "mention" => ("mention", notifications::body(&post.body, "Mentioned you.")),
-            "reply" => ("reply", notifications::body(&post.body, "Sent a message.")),
+            "request" => ("request", texts.bot_request.into()),
+            "offer" => ("offer", texts.bot_offer.into()),
+            "mention" => ("mention", notifications::body(&post.body, texts.mentioned)),
+            "reply" => ("reply", notifications::body(&post.body, texts.message_sent)),
             _ => return Err(Fault::Unavailable),
         };
         items.push(Item {

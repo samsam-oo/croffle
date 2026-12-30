@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { readChatImport } from "./chatImport";
+import { warningText } from "./importWarning";
 
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
@@ -88,8 +89,8 @@ describe("readChatImport", () => {
         ],
       },
     ]);
-    expect(warnings.join(" ")).toContain(source);
-    expect(warnings.join(" ")).not.toContain("private");
+    expect(warnings.map(warningText).join(" ")).toContain(source);
+    expect(warnings.map(warningText).join(" ")).not.toContain("private");
   });
 
   it("keeps the edited OpenClaw message, not older versions, internal inputs or hidden sessions", () => {
@@ -136,7 +137,7 @@ describe("readChatImport", () => {
         messages: [{ role: "assistant", text: "New reply", created_at_ms: 0 }],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/replaced/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/replaced/u);
   });
 
   it("keeps Hermes exported sessions separate, including compacted but not undone turns or model context", () => {
@@ -210,7 +211,7 @@ describe("readChatImport", () => {
         messages: [{ role: "user", text: "Next", created_at_ms: 0 }],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/skipped/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/skipped/iu);
   });
 
   it("groups interleaved prompt exports by session and recovers good JSONL records around damage", () => {
@@ -246,7 +247,7 @@ describe("readChatImport", () => {
         messages: [{ role: "user", text: "Other", created_at_ms: 350 }],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/malformed JSON/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/malformed JSON/u);
   });
 
   it("reads saved OpenManus memory, not the prompts, tools, or base64 from tool output", () => {
@@ -286,7 +287,7 @@ describe("readChatImport", () => {
         ],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/tool/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/tool/iu);
   });
 
   it("accepts inline data URLs and rejects external references, unsupported, mismatched, hidden and malformed images", () => {
@@ -321,7 +322,7 @@ describe("readChatImport", () => {
         created_at_ms: 0,
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/media/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(/media/iu);
   });
 
   it("warns rather than silently losing surplus images or changing a caption", () => {
@@ -337,7 +338,7 @@ describe("readChatImport", () => {
       text: "Caption",
       images: Array.from({ length: 6 }, () => imported),
     });
-    expect(warnings.join(" ")).toMatch(/6 per message/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/6 per message/u);
   });
 
   it("limits Unicode titles without shortening valid long text, including literal tags typed by a user", () => {
@@ -387,8 +388,8 @@ describe("readChatImport", () => {
         ],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/1 MiB/u);
-    expect(warnings.join(" ")).toMatch(/invalid dates/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/1 MiB/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(/invalid dates/u);
   });
 
   it.each([
@@ -401,6 +402,6 @@ describe("readChatImport", () => {
   ])("reports an unreadable history (%#)", (text) => {
     const { chats, warnings } = readChatImport(text, "history.json");
     expect(chats).toEqual([]);
-    expect(warnings.join(" ")).toContain("history.json:");
+    expect(warnings.map(warningText).join(" ")).toContain("history.json:");
   });
 });

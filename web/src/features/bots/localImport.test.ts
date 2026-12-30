@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { readBotImport } from "./botImport";
+import { warningText } from "./importWarning";
 import { discoverLocalImports } from "./localImport";
 
 function picked(path: string, text = "Sample"): File {
@@ -119,7 +120,9 @@ describe("discoverLocalImports", () => {
     ]);
     expect(groups.map((group) => group.folder)).toEqual(["Exports/agent"]);
     const { warnings } = await readBotImport(groups[0]?.files ?? []);
-    expect(warnings.join(" ")).toMatch(/skipped .* other files/iu);
+    expect(warnings.map(warningText).join(" ")).toMatch(
+      /skipped .* other files/iu,
+    );
     for (const read of reads) expect(read).not.toHaveBeenCalled();
   });
 
@@ -139,7 +142,9 @@ describe("discoverLocalImports", () => {
     ]);
     const { items, warnings } = await readBotImport(groups[1]?.files ?? []);
     expect(items).toMatchObject([{ kind: "soul", source: "bot/SOUL.md" }]);
-    expect(warnings.join(" ")).toMatch(/state\.db-journal.*SQLite backup/u);
+    expect(warnings.map(warningText).join(" ")).toMatch(
+      /state\.db-journal.*SQLite backup/u,
+    );
   });
 
   it("does not bypass the full picker limit or reinterpret individual files", () => {

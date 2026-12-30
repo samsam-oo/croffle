@@ -14,6 +14,7 @@ import {
   type RefObject,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, cn, SettingsGroup, SettingsSection } from "../../ui";
 import type { NodeInfo } from "../connection";
 import { botLabels } from "../labels";
@@ -39,17 +40,20 @@ import { ScreenNotice, ScreenSetup } from "./ScreenSetup";
 const EVERY_SCOPE = SHELL | FILES | SCREEN | BROWSER | MCP;
 
 /** What to know or do about a state, where its name does not say it all. */
-function lead(state: string | undefined, problem: string | null): string {
+function lead(
+  state: string | undefined,
+  problem: string | null,
+): PlainKey | null {
   switch (state) {
     case "removed":
-      return "The server no longer accepts this node. Set it up again.";
+      return "shell.problem.removed";
     case "error":
-      if (problem === "folder") return "Your home folder could not be used.";
+      if (problem === "folder") return "shell.problem.folderFailed";
       return problem === "unsupported"
-        ? "The node does not run on this system."
-        : "The node stopped unexpectedly.";
+        ? "shell.problem.system"
+        : "shell.problem.stopped";
     default:
-      return "";
+      return null;
   }
 }
 
@@ -65,6 +69,7 @@ function Problems({
   const home =
     starts && computer?.home_available === false ? HOME_PROBLEM : null;
   if (home === null && problem === null && failure === null) return null;
+  const text = (key: PlainKey | null) => (key === null ? null : t(key));
   return (
     <div className="flex min-w-0 gap-2 wrap-anywhere">
       <CircleAlert
@@ -73,10 +78,12 @@ function Problems({
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <Problem>
-          {problem === failure || problem === home ? null : problem}
+          {text(problem === failure || problem === home ? null : problem)}
         </Problem>
-        <Problem>{failure !== null && home !== failure ? home : null}</Problem>
-        <Problem onRetry={retry}>{failure ?? home}</Problem>
+        <Problem>
+          {text(failure !== null && home !== failure ? home : null)}
+        </Problem>
+        <Problem onRetry={retry}>{text(failure ?? home)}</Problem>
       </div>
     </div>
   );
@@ -108,8 +115,8 @@ function AccessForm({
             className="mt-0.5 size-4 shrink-0 text-warning"
           />
           <div className="text-sm">
-            <p className="font-semibold">Review access before starting</p>
-            <p>This node now works in your home folder.</p>
+            <p className="font-semibold">{t("shell.computer.reviewFirst")}</p>
+            <p>{t("shell.computer.reviewFirst.why")}</p>
           </div>
         </div>
       ) : null}
@@ -157,9 +164,9 @@ function AccessActions({
   const { scopes, access } = choices;
   const locked = pending !== null || stopping;
   const submitting = pending === "allow" || pending === "apply";
-  let missing: string | null = null;
-  if (scopes === 0) missing = "Select at least one permission.";
-  else if (access?.length === 0) missing = "Select at least one bot.";
+  let missing: PlainKey | null = null;
+  if (scopes === 0) missing = "shell.computer.missing.permission";
+  else if (access?.length === 0) missing = "shell.computer.missing.bot";
 
   const running = isRunning(state);
   let back: ReactNode;
@@ -172,7 +179,11 @@ function AccessActions({
         disabled={locked && pending !== "cancel"}
         onClick={node.cancel}
       >
-        {pending === "cancel" ? "Cancelling…" : "Cancel setup"}
+        {t(
+          pending === "cancel"
+            ? "shell.computer.cancelling"
+            : "shell.computer.cancelSetup",
+        )}
       </Button>
     );
   } else if (editing) {
@@ -185,17 +196,17 @@ function AccessActions({
           node.edit(false);
         }}
       >
-        Cancel
+        {t("shell.cancel")}
       </Button>
     );
   }
   const disabled =
     missing !== null || !computer.home_available || change === "none";
-  let action = "Apply changes";
-  if (pending === "apply") action = "Applying…";
-  else if (pending === "allow") action = "Starting…";
+  let action: PlainKey = "shell.computer.apply";
+  if (pending === "apply") action = "shell.computer.applying";
+  else if (pending === "allow") action = "shell.computer.starting";
   else if (change === "setup") {
-    action = running ? "Allow and restart" : "Allow and start";
+    action = running ? "shell.computer.restart" : "shell.computer.start";
   }
 
   return (
@@ -213,7 +224,7 @@ function AccessActions({
               aria-hidden="true"
               className="mt-0.5 size-4 shrink-0 text-warning"
             />
-            <p>{missing}</p>
+            <p>{t(missing)}</p>
           </>
         )}
       </div>
@@ -225,7 +236,7 @@ function AccessActions({
           disabled={disabled || (locked && !submitting)}
           onClick={node.submit}
         >
-          {action}
+          {t(action)}
         </Button>
       </div>
     </div>
@@ -256,7 +267,7 @@ function AllowedBots({
       ...bots,
       ...access
         .filter((id) => !labels.has(id))
-        .map((id) => ({ id, name: "Unknown bot" })),
+        .map((id) => ({ id, name: t("shell.computer.unknownBot") })),
     ]);
   }
   return (
@@ -269,7 +280,7 @@ function AllowedBots({
             marker:text-muted-foreground
           `,
       )}
-      aria-label="Allowed bots"
+      aria-label={t("shell.computer.allowedBots")}
     >
       {access.map((id) => (
         <li
@@ -294,7 +305,11 @@ export function NodeApproval({ pending }: { readonly pending: boolean }) {
       )}
     >
       <Icon aria-hidden="true" className="size-4 shrink-0" />
-      {pending ? "Pending approval" : "Approved"}
+      {t(
+        pending
+          ? "shell.computer.approval.pending"
+          : "shell.computer.approval.done",
+      )}
     </span>
   );
 }
@@ -353,7 +368,7 @@ function AccessSummary({
 }
 
 function Permissions({ scopes }: { readonly scopes: number }) {
-  if (scopes === 0) return "None";
+  if (scopes === 0) return t("shell.computer.access.none");
   return (
     <span>
       {scopeNames(scopes).map((name, index) => (
@@ -397,11 +412,17 @@ function Shared({
           sm:grid-cols-2 sm:pl-8
         "
       >
-        <AccessSummary label={known ? "Current access" : "Saved access"}>
+        <AccessSummary
+          label={t(
+            known
+              ? "shell.computer.access.current"
+              : "shell.computer.access.saved",
+          )}
+        >
           <Permissions scopes={usable} />
         </AccessSummary>
         {allowed === 0 ? null : (
-          <AccessSummary label="Bot access">
+          <AccessSummary label={t("shell.computer.access.bots")}>
             <AllowedBots access={access} bots={bots} />
           </AccessSummary>
         )}
@@ -418,17 +439,17 @@ function Shared({
           />
           <div className="flex min-w-0 flex-wrap gap-x-6 gap-y-3">
             {unavailable === 0 ? null : (
-              <AccessSummary label="Unavailable now">
+              <AccessSummary label={t("shell.computer.access.unavailable")}>
                 <Permissions scopes={unavailable} />
               </AccessSummary>
             )}
             {withheld === 0 ? null : (
-              <AccessSummary label="Off on the server">
+              <AccessSummary label={t("shell.computer.access.offOnServer")}>
                 <Permissions scopes={withheld} />
               </AccessSummary>
             )}
             {local === 0 ? null : (
-              <AccessSummary label="Off on this computer">
+              <AccessSummary label={t("shell.computer.access.offHere")}>
                 <Permissions scopes={local} />
               </AccessSummary>
             )}
@@ -556,10 +577,11 @@ export function ThisComputer({
   const approval = entries?.details !== undefined;
   const status =
     state === "waiting" && approval
-      ? "Connected"
-      : (shown?.text ?? (checking ? "Checking…" : "Status unknown"));
-  let text = "";
-  if (checking && shown !== undefined) text = "Checking access…";
+      ? t("shell.node.connected")
+      : (shown?.text ??
+        t(checking ? "shell.node.checking" : "shell.node.unknown"));
+  let text: PlainKey | null = null;
+  if (checking && shown !== undefined) text = "shell.computer.access.checking";
   else if (computer?.problem !== "folder" || computer.home_available) {
     text = lead(state, computer?.problem ?? null);
   }
@@ -576,7 +598,7 @@ export function ThisComputer({
         aria-busy={stopping}
         onClick={node.stop}
       >
-        {stopping ? "Stopping…" : "Stop node"}
+        {t(stopping ? "shell.computer.stopping" : "shell.computer.stopNode")}
       </Button>
     );
   } else if (overview) {
@@ -589,7 +611,7 @@ export function ThisComputer({
         disabled={!computer.home_available || (locked && !starting)}
         onClick={node.start}
       >
-        {starting ? "Starting…" : "Start node"}
+        {t(starting ? "shell.computer.starting" : "shell.computer.startNode")}
       </Button>
     );
   } else if (loaded && !form) {
@@ -603,7 +625,7 @@ export function ThisComputer({
           node.edit(true);
         }}
       >
-        Set up node
+        {t("shell.computer.setUp")}
       </Button>
     );
   }
@@ -614,7 +636,7 @@ export function ThisComputer({
         <SettingsGroup>
           <div
             role="region"
-            aria-label="This computer"
+            aria-label={t("shell.computer")}
             data-settings-escape={editing ? "" : undefined}
             onKeyDown={(event) => {
               if (
@@ -646,7 +668,7 @@ export function ThisComputer({
                 <div className="min-w-0 flex-1 wrap-anywhere">
                   <div className="flex flex-wrap items-center gap-x-2">
                     <p className="min-w-0 text-lg font-semibold text-foreground">
-                      <bdi>{name ?? "This computer"}</bdi>
+                      <bdi>{name ?? t("shell.computer")}</bdi>
                     </p>
                     {entries?.details}
                   </div>
@@ -657,7 +679,9 @@ export function ThisComputer({
                       text-muted-foreground
                     "
                   >
-                    {name === undefined ? null : <span>This computer</span>}
+                    {name === undefined ? null : (
+                      <span>{t("shell.computer")}</span>
+                    )}
                     <span className="flex items-center gap-1 text-foreground">
                       <span
                         aria-hidden="true"
@@ -677,14 +701,14 @@ export function ThisComputer({
                   </div>
                 </div>
               </div>
-              {text === "" ? null : (
+              {text === null ? null : (
                 <p
                   className="
                     basis-full text-sm text-muted-foreground
                     sm:order-last sm:pl-8
                   "
                 >
-                  {text}
+                  {t(text)}
                 </p>
               )}
               {action === undefined ? null : (
@@ -704,7 +728,11 @@ export function ThisComputer({
                       disabled={locked}
                       onClick={openAccess}
                     >
-                      {review ? "Review access" : "Change access"}
+                      {t(
+                        review
+                          ? "shell.computer.access.review"
+                          : "shell.computer.access.change",
+                      )}
                     </Button>
                   ) : null}
                 </div>

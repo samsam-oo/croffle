@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { MAX_PATHS, readBotImport } from "./botImport";
 import { droppedImportFiles } from "./droppedImport";
+import { warningText } from "./importWarning";
 import { discoverLocalImports } from "./localImport";
 
 function leaf(file: File): FileSystemEntry {
@@ -53,7 +54,7 @@ describe("droppedImportFiles", () => {
     );
     const [group] = discoverLocalImports(files);
     const { warnings } = await readBotImport(group?.files ?? []);
-    expect(warnings.join(" ")).toContain("state.db-journal");
+    expect(warnings.map(warningText).join(" ")).toContain("state.db-journal");
   });
 
   it("captures the whole drop before it expires and groups files across batches without reading them", async () => {

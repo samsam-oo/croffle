@@ -928,7 +928,7 @@ export function ViewerFrame({
       live === null &&
       (action.size !== undefined || action.pinned !== undefined)
     ) {
-      throw new Error("No live screen is open to change.");
+      throw new Error(t("screen.act.notLive"));
     }
     if (action.corner !== undefined) {
       move(action.corner);

@@ -2898,8 +2898,12 @@ when the system asks for the local network permission (iOS, and macOS 15
 or later). If you refused that permission, allow Croffle under System
 Settings → Privacy & Security → Local Network. Plain HTTP to other hosts
 stays blocked. A program started with `cargo run` is not a bundle and does
-not carry these settings. Anyone on that LAN can read and change plain
-HTTP traffic. The generated `native/gen/` and `native/.tauri/` stay untracked. See
+not carry these settings. The file also names the app's languages, English
+and Korean, for the system's menus and dialogs. The Korean reasons for
+permissions are in `native/ko.lproj/`; on iPhone only
+[`setup-push.rb`](native/ios/setup-push.rb) adds them. Anyone on that LAN
+can read and change plain HTTP traffic. The generated `native/gen/` and
+`native/.tauri/` stay untracked. See
 [docs/security.md](docs/security.md#m4-app-and-device-keys).
 
 #### Android
@@ -3538,7 +3542,9 @@ There is no separate preview
 switch in croffle. To keep text off the lock screen, use your system's
 notification settings or turn off **Notify this device** on that device.
 
-A finished reply shows the bot's name, or “Chat title · Bot” in a group.
+A finished reply shows “Chat title · Bot”, or only the bot's name in a
+one-to-one chat without a title. The engine's own words are in the
+**Language** of the app on that device, English until the app has reported it.
 “Scheduled” marks a scheduled reply, not the text of the prompt.
 “Answer needed” shows a [question waiting for you](#questions-from-a-bot), or
 that a bot wants to know which connected account to use.
@@ -3567,6 +3573,13 @@ rooms and failures use a generic message and lead to Inbox instead.
 Rebuild native apps for the Inbox destination. You still need the same
 pairing and access to the engine. Older alerts can show generic text.
 An alert without a destination can only bring you back to croffle.
+
+On iPhone, Mac and Android the apps' own words around an alert (its buttons,
+Android's notification categories) and their update questions follow the
+language of the system, Korean or else English, not the **Language** setting.
+After changing the system's language, restart the Mac app for new buttons.
+The server setup screen and the desktop apps' own menus and dialogs also
+follow the system's language, from the next time you open the app.
 
 | Where you use croffle | What to expect |
 |---|---|

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { dateFormat, t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { loadIdeas } from "../ai/learningPolicy";
 import { BotAvatar } from "../bots/BotAvatar";
@@ -21,6 +22,8 @@ import {
 import { Problem } from "../settings/Problem";
 import { navigate } from "../shell/navigation";
 import { useProfileRead, type ProfileRead } from "./useProfileRead";
+
+const date = dateFormat({});
 
 export function recentMemories(key: string, id: number) {
   return listEntries(key, id, "memories", "", 0, 3);
@@ -73,23 +76,16 @@ export function ProfileHero({
           text-muted-foreground
         "
       >
-        <time dateTime={profile.created_at} title={since.toLocaleDateString()}>
+        <time dateTime={profile.created_at} title={date(since)}>
           {days <= 0
-            ? "First day together"
-            : days === 1
-              ? "1 day together"
-              : `${days.toLocaleString()} days together`}
+            ? t("profile.days.first")
+            : t("profile.days", { count: days })}
         </time>
         {memories !== undefined && (
-          <span>
-            · {memories.toLocaleString()}{" "}
-            {memories === 1 ? "memory document" : "memory documents"}
-          </span>
+          <span>· {t("profile.memoryCount", { count: memories })}</span>
         )}
         {skills !== undefined && (
-          <span>
-            · {skills.toLocaleString()} {skills === 1 ? "skill" : "skills"}
-          </span>
+          <span>· {t("profile.skillCount", { count: skills })}</span>
         )}
       </div>
       <Button
@@ -98,7 +94,7 @@ export function ProfileHero({
         disabled={!canStart}
       >
         <MessageCirclePlus aria-hidden="true" className="size-4" />
-        New chat
+        {t("profile.newChat")}
       </Button>
     </div>
   );
@@ -109,7 +105,7 @@ function Personality({ content }: { readonly content: string }) {
   const long = content.length > 280 || content.split("\n", 5).length === 5;
   return (
     <section className="flex flex-col items-start gap-2">
-      <h3 className="text-base font-semibold">Role and personality</h3>
+      <h3 className="text-base font-semibold">{t("profile.soul")}</h3>
       <p
         className={cn(
           "w-full text-base leading-normal wrap-anywhere whitespace-pre-wrap",
@@ -120,7 +116,7 @@ function Personality({ content }: { readonly content: string }) {
         {content.trim() ? (
           <PlainText text={content} />
         ) : (
-          "No role or personality set yet."
+          t("profile.soul.empty")
         )}
       </p>
       {long && (
@@ -133,7 +129,7 @@ function Personality({ content }: { readonly content: string }) {
             setExpanded(!expanded);
           }}
         >
-          {expanded ? "Show less" : "Show more"}
+          {t(expanded ? "profile.showLess" : "profile.showMore")}
         </Button>
       )}
     </section>
@@ -164,14 +160,14 @@ function DreamIdeas({ engine, bot, profile }: BrowseProps) {
   return (
     <section className="flex flex-col gap-2 rounded-xl bg-surface p-4 text-sm">
       <h3 className="flex items-center gap-2 text-base font-semibold">
-        <Moon aria-hidden="true" className="size-4" /> Dream ideas
+        <Moon aria-hidden="true" className="size-4" /> {t("profile.ideas")}
       </h3>
       {error !== null ? (
         <Problem onRetry={refresh}>{error}</Problem>
       ) : data === undefined ? (
-        <p role="status">Loading ideas…</p>
+        <p role="status">{t("profile.ideas.loading")}</p>
       ) : data === null || expired === expires ? (
-        <p className="text-muted-foreground">No ideas in the last 24 hours.</p>
+        <p className="text-muted-foreground">{t("profile.ideas.empty")}</p>
       ) : (
         <ul className="flex flex-col gap-2 wrap-anywhere">
           {data.ideas.map((idea) => (
@@ -211,7 +207,7 @@ export function Overview({
           className="size-5 shrink-0 text-muted-foreground"
         />
         <span className="min-w-0 flex-1 text-base font-semibold">
-          About you
+          {t("profile.aboutYou")}
         </span>
         <ChevronRight
           aria-hidden="true"
@@ -234,7 +230,7 @@ export function Overview({
           className="size-5 shrink-0 text-muted-foreground"
         />
         <span className="min-w-0 flex-1 text-base font-semibold">
-          Schedules
+          {t("profile.schedules")}
         </span>
         <ChevronRight
           aria-hidden="true"
@@ -242,12 +238,16 @@ export function Overview({
         />
       </Button>
       <section>
-        <h3 className="mb-2 text-base font-semibold">Recently learned</h3>
+        <h3 className="mb-2 text-base font-semibold">{t("profile.recent")}</h3>
         <Problem onRetry={recent.refresh}>{recent.error}</Problem>
         {recent.data === undefined ? (
-          recent.error === null && <p role="status">Loading memories…</p>
+          recent.error === null && (
+            <p role="status">{t("profile.memories.loading")}</p>
+          )
         ) : recent.data.total === 0 ? (
-          <p className="text-sm text-muted-foreground">No memories yet.</p>
+          <p className="text-sm text-muted-foreground">
+            {t("profile.memories.empty")}
+          </p>
         ) : (
           <ul>
             {recent.data.items.map((item) => (
@@ -270,7 +270,7 @@ export function Overview({
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     <bdi className="block text-base">
                       {item.role === "memory" ? (
-                        "Core memory"
+                        t("profile.coreMemory")
                       ) : (
                         <PlainText text={item.title} />
                       )}

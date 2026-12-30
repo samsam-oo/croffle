@@ -296,12 +296,14 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
     guard let presenter = uncovered() else { return }
 
     let alert = UIAlertController(
-      title: "Update Croffle?",
-      message: "This server needs a newer version of Croffle.",
+      title: localized("Update Croffle?", "Croffle 앱을 업데이트할까요?"),
+      message: localized(
+        "This server needs a newer version of Croffle.",
+        "이 서버를 쓰려면 더 새로운 버전의 Croffle 앱이 필요해요."),
       preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    alert.addAction(UIAlertAction(title: localized("Cancel", "취소"), style: .cancel))
     alert.addAction(
-      UIAlertAction(title: "Open App Store", style: .default) { _ in
+      UIAlertAction(title: localized("Open App Store", "App Store 열기"), style: .default) { _ in
         UIApplication.shared.open(listing)
       })
     presenter.present(alert, animated: true)
@@ -332,13 +334,16 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
     case .app:
       let address = url.absoluteString
       let shown = address.count > 200 ? String(address.prefix(200)) + "…" : address
+      let warning = localized(
+        "Cancel if you don’t trust where this link came from.",
+        "링크의 출처를 믿을 수 없다면 취소해 주세요.")
       let alert = UIAlertController(
-        title: "Open another app?",
-        message: "\(shown)\n\nCancel if you don’t trust where this link came from.",
+        title: localized("Open another app?", "다른 앱을 열까요?"),
+        message: "\(shown)\n\n\(warning)",
         preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+      alert.addAction(UIAlertAction(title: localized("Cancel", "취소"), style: .cancel))
       alert.addAction(
-        UIAlertAction(title: "Open", style: .default) { [weak self] _ in
+        UIAlertAction(title: localized("Open", "열기"), style: .default) { [weak self] _ in
           self?.leave(to: url)
         })
       presenter.present(alert, animated: true)
@@ -353,10 +358,11 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
       self.isLeaving = false
       guard !opened, let presenter = self.uncovered() else { return }
       let alert = UIAlertController(
-        title: "Couldn’t open the link",
-        message: "No app on this device opened it.",
+        title: localized("Couldn’t open the link", "링크를 열지 못했어요"),
+        message: localized(
+          "No app on this device opened it.", "이 기기에는 이 링크를 여는 앱이 없어요."),
         preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "OK", style: .default))
+      alert.addAction(UIAlertAction(title: localized("OK", "확인"), style: .default))
       presenter.present(alert, animated: true)
     }
   }

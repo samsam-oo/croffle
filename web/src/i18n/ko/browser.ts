@@ -1,6 +1,10 @@
 import type { Area } from "../messages";
 
 export default {
+  "browser.act.none": "지금은 직접 조작할 브라우저가 없어요.",
+  "browser.act.notControlled": "직접 조작 중인 브라우저가 없어요.",
+  "browser.act.small":
+    "크게 볼 때만 직접 조작할 수 있어요. 먼저 화면을 크게 해 주세요.",
   "browser.address": "주소",
   "browser.addressForTab": "새 탭에서 열 주소",
   "browser.addressRefused":
@@ -48,16 +52,15 @@ export default {
     "노드가 오프라인이거나 브라우저를 제공하지 않아요.",
   "browser.reason.notRunning": "브라우저 서비스가 실행 중이 아니에요.",
   "browser.reason.picture": "브라우저 화면을 표시하지 못했어요.",
-  "browser.reason.refused": "엔진이 브라우저 요청을 거절했어요.",
+  "browser.reason.refused": "엔진이 브라우저 요청을 거부했어요.",
   "browser.reason.returned": "연결을 끊어서 조작을 돌려줬어요.",
   "browser.reason.silent": "브라우저가 응답하지 않아요.",
-  "browser.reason.tooMany":
-    "시도가 너무 많았어요. 잠시 뒤에 다시 시도해 주세요.",
+  "browser.reason.tooMany": "시도가 너무 많아요. 잠시 뒤에 다시 시도해 주세요.",
   "browser.reason.unexpected": "엔진이 예상하지 못한 답을 보냈어요.",
   "browser.reason.unpaired": "이 기기는 더 이상 연결되어 있지 않아요.",
   "browser.reload": "새로고침",
   "browser.return": "{who}에게 돌려주기",
-  "browser.returnHint": "Shift+Esc로도 돌려줘요",
+  "browser.returnHint": "Shift+Esc로도 돌려줄 수 있어요",
   "browser.secure": "안전한 연결",
   "browser.status.control": "직접 조작 중 · {who} 기다려요",
   "browser.status.elsewhere": "{who} 다른 탭에서 조작하는 중",

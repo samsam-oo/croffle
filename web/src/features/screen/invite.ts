@@ -4,6 +4,7 @@
  * link on stdin, from the clipboard when the line runs or at its own prompt,
  * so it stays out of shell history and the process list.
  */
+import type { PlainKey } from "../../i18n";
 import {
   RequestError,
   invalid,
@@ -132,14 +133,14 @@ export async function issueInvite(key: string): Promise<string> {
 }
 
 /** A short reason for a refused or failed link request. */
-export function inviteError(error: unknown): string {
+export function inviteError(error: unknown): PlainKey {
   if (error instanceof RequestError) {
     if (error.status === 401 || error.status === 403) {
-      return "This device may not add nodes. Pair it again and retry.";
+      return "screen.add.problem.access";
     }
     if (error.status === 429) {
-      return "Too many links were requested. Wait a minute and try again.";
+      return "screen.add.problem.limited";
     }
   }
-  return "Could not create a link. Check the connection and try again.";
+  return "screen.add.problem.failed";
 }

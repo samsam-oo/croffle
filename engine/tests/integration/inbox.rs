@@ -286,6 +286,22 @@ async fn marking_a_failure_read_never_resolves_it_and_a_repeat_read_cannot_reope
     assert_eq!(handled["id"], pending["id"]);
     assert_eq!(handled["read"], true);
     assert_eq!(handled["pending"], false);
+
+    // Another language is another feed, of the same occurrences.
+    let english = device.read(INBOX).await;
+    device
+        .post("/api/inbox/alerts", &json!({"language":"ko"}))
+        .await;
+    let translated = poll(&device, english.header("etag").expect("etag")).await;
+    let mut korean = only(&translated);
+    assert_eq!(
+        korean["body"],
+        "답장을 끝내지 못했어요. 채팅을 열어 작업을 확인해 주세요."
+    );
+    korean["body"] = handled["body"].clone();
+    assert_eq!(korean, handled);
+    let tag = translated.header("etag").expect("etag");
+    assert_eq!(poll(&device, tag).await.status, 304);
     harness.finish().await;
 }
 

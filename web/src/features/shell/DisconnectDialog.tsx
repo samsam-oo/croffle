@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
+import { t } from "../../i18n";
 import { canChangeServer } from "../../server";
 import {
   Button,
@@ -65,14 +66,18 @@ export function useDisconnect({
       "
     >
       <LogOut aria-hidden="true" className="size-4" />
-      Disconnect
+      {t("shell.disconnect")}
     </Button>
   ) : null;
   const dialog = (
     <Dialog open={open} onOpenChange={setOpen}>
       {mobile ? null : (
         <DialogTrigger asChild>
-          <Button variant="ghost" size="icon" aria-label="Disconnect">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t("shell.disconnect")}
+          >
             <LogOut aria-hidden="true" className="size-4" />
           </Button>
         </DialogTrigger>
@@ -88,20 +93,20 @@ export function useDisconnect({
       >
         <DialogHeader>
           <DialogTitle>
-            {inApp ? "Disconnect this app?" : "Disconnect this browser?"}
+            {t(inApp ? "shell.disconnect.app" : "shell.disconnect.browser")}
           </DialogTitle>
           {node === null ? null : (
             <DialogDescription>
-              You must set up the node {node} again.
+              {t("shell.disconnect.node", { node })}
             </DialogDescription>
           )}
         </DialogHeader>
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="secondary">Cancel</Button>
+            <Button variant="secondary">{t("shell.cancel")}</Button>
           </DialogClose>
           <Button variant="destructive" onClick={onDisconnect}>
-            Disconnect
+            {t("shell.disconnect")}
           </Button>
         </DialogFooter>
       </DialogContent>
