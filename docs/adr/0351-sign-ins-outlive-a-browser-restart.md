@@ -3,10 +3,12 @@
 - Status: proposed
 - Date: 2026-12-30
 - Deciders: project owner (details pending review)
-- Owner direction in chat, 2026-12-30 (summarized from Korean): opening a new
-  tab from a website in the browser loses the sign-in.
-- Drafted, not approved individually: everything below, including that this is
-  what the owner saw.
+- **Not what the owner reported.** On 2026-12-30 (summarized from Korean) the
+  owner reported that a sign-in is lost when a page in tab 1 opens tab 2, later
+  that it happens in Gabia's console, and that a restart of the browser is not
+  the cause. This record fixes a separate defect found while looking for that
+  one. The report stays open; see "Still open: the new tab".
+- Drafted, not approved individually: everything below.
 - Amends in part [0079](0079-browser-for-bots-on-a-node.md) (proposed), item 2:
   the profile that stays now includes session cookies.
 
@@ -17,7 +19,7 @@ Chromium and agent-browser 0.45.0, against a local HTTPS site with seven
 cookies: session cookies (`HttpOnly`, `Lax`, `Strict`, `None`, `__Host-`,
 partitioned) and one with a lifetime.
 
-**While Chromium runs, a new tab keeps the sign-in.** All tabs are in one
+**While Chromium runs, a new tab has the same cookies.** All tabs are in one
 browser context, and all seven cookies and `localStorage` arrived in each:
 
 | New tab from | Cookies, `localStorage` | `sessionStorage` | `opener` |
@@ -35,18 +37,19 @@ rule of the web for a tab without an opener, in a desktop browser too.
 
 **After Chromium was closed, all session cookies were gone**, while the cookie
 with a lifetime was still there. agent-browser closes Chromium after 10
-minutes without a command. The next page, often one opened from the app's empty
-"New tab", then found the user signed out of every site that signs in with a
-session cookie. Chromium writes these cookies to the profile, but deletes them
-at the next start unless it also restores the last session.
+minutes without a command. The next page then found the user signed out of every
+site that signs in with a session cookie. Chromium writes these cookies to the
+profile, but deletes them at the next start unless it also restores the last
+session.
 
 ## Decision
 
 1. **Session cookies stay.** Every bot's Chrome, in the default browser and on a
    node, starts with Chromium's own `--restore-last-session`.
 2. **The old tabs don't come back.** Before Chrome starts, its record of the
-   last tabs (`Default/Sessions` in the profile) is removed. A running Chrome,
-   known by the lock in its profile, keeps it.
+   last tabs (`Default/Sessions` in the profile) is removed, also after a kill or
+   crash. A running Chrome, known by the process that the lock in its profile
+   names, keeps it.
 3. **Nothing else changes.** One profile per bot, the Vault's lock, approvals,
    control and the 10 minutes are as before.
 
@@ -72,18 +75,44 @@ at the next start unless it also restores the last session.
   newest ones can be missing, with a lifetime or not.
 - The default browser needs a new browser image, a node a new `croffle-node`.
   Engine and app don't change. Sign-ins already lost need one more sign-in.
-- **Found, not changed:** in a tab opened by a link without an opener, the first
-  request has empty detailed client hints (processor, full version) for sites
-  that ask for them, with `linux` too. It is the gap that
-  [0262](0262-one-desktop-identity-for-the-browser.md) (proposed) describes for
-  the platform of `windows` and `macos`, and closing it is its open question:
-  it means intercepting that request with the form data in it. No cookie is
-  missing there, and no site was seen to sign out because of it.
-- Not tried: the owner's site, which the report doesn't name, a node's browser
-  on macOS, and `linux/arm64`.
+- On macOS a killed Chrome's lock stays until the next start. If another
+  process has got its number by then, the old tabs load again once.
+- Not tried: a node's browser on macOS, and `linux/arm64`.
+
+## Still open: the new tab
+
+Compared on 2026-12-30 with an ordinary Chromium of the same version in a window,
+without agent-browser, at local sites:
+
+- **A sign-in bound to the client hints ends in the first request of a tab
+  without an opener**, only in our image. With `linux` it takes a site that asks
+  for detailed hints (`Accept-CH`), which are then empty. With `windows` and
+  `macos` any HTTPS site gets `Sec-CH-UA-Platform: "Linux"`. A node's own Chrome
+  without `CROFFLE_BROWSER_PLATFORM` is not affected. This is the gap that
+  [0262](0262-one-desktop-identity-for-the-browser.md) (proposed) leaves open.
+- **It doesn't explain Gabia with `linux`.** None of its public pages asked for
+  such hints. Its way of keeping the session and opening tabs, read from its
+  public scripts and copied to a local site, behaved the same in both browsers.
+- A site that keeps its token only in `sessionStorage`, and signs out where it is
+  missing, ends the session in both browsers.
+
+Ways to close the gap, tried and not adopted:
+
+- An override on the waiting tab, for its session, its tab or the whole browser
+  comes too late or doesn't exist.
+- `Network.setExtraHTTPHeaders`, set while the tab waits and removed right after,
+  corrects the platform of that one request. It needs the network events at that
+  moment, and a form's content then reaches this service, which 0262 rules out.
+  It can't know whether a site asked for the detailed hints.
+- Without our `--user-agent`, Chromium fills in every hint, but requests for
+  service worker scripts say "HeadlessChrome".
+- Without headless mode (`--ozone-platform=headless`) all values are right, but
+  `window.print()` blocks the page for good.
 
 ## Open questions
 
-- Whether this is what the owner saw. If a site still signs out in a new tab
-  while the other tab stays signed in, its address is needed.
+- What ends the session at Gabia, which only somebody signed in there can see.
+- Whether a form's content may pass through the service for `windows` and
+  `macos`, or whether those two should go
+  ([0299](0299-the-default-browser-says-linux-everywhere.md), proposed).
 - Whether some sites or bots should sign out when the browser closes.
