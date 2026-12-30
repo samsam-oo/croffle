@@ -200,6 +200,7 @@ impl App {
             model_override: None,
             image_ids: Vec::new(),
             file_ids: Vec::new(),
+            reply_to: 0,
         }))
         .await;
     }

@@ -13,6 +13,8 @@ failed, and only finished replies.
   0 to 5). Read a long message on with `"offset"` set to `message.next`.
   An `id` may come from a result, a `reply_to`, or a `(#123)` note citation
   in MEMORY.
+- `reply_to` of a reply is the user message it answered. A user message has it
+  only when the user sent it as an answer to that earlier message.
 - `images` is how many pictures a message has, whose text may then be empty.
   Pictures you showed are a message of their own. You get only their number
   here: never say what they show unless the text around them does.

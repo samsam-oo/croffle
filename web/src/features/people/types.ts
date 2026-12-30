@@ -230,6 +230,12 @@ export interface Local {
   bot_id: number | null;
   revision: number;
   room: Timeline;
+  /** When each of the messages came, in ms; 0, or none here, is unknown. */
+  sent_at?: readonly number[];
+  /** By the ID of a message, that of the one it answers by name. */
+  quotes?: ReadonlyMap<string, string>;
+  /** Whether a post may name another one now. */
+  replies?: boolean;
 }
 
 /** The bot owner gets a pending review, never the requester's chat. */
@@ -272,6 +278,8 @@ export type Action =
       target_bot?: number;
       author_bot?: number;
       targets?: readonly { user: string; bot_id?: number }[];
+      /** The ID of the post it answers, never with `via_bot`. */
+      quote?: string;
       text: string;
       via_bot: boolean;
     }

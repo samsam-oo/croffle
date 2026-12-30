@@ -17,7 +17,7 @@ export function sameElements(
 }
 
 /** Whether two values read the same: primitives, or plain data of them. */
-function same(a: unknown, b: unknown): boolean {
+export function same(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) {
     return true;
   }

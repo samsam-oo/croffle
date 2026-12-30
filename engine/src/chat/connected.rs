@@ -141,6 +141,7 @@ async fn answer(
     let message = Message {
         text,
         uploads: Uploads::default(),
+        reply_to: 0,
         model: None,
     };
     let (id, answered) = state

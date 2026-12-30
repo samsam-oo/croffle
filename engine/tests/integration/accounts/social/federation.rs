@@ -441,6 +441,60 @@ async fn a_peer_checks_its_own_members_before_admitting_a_group_and_its_posts() 
 }
 
 #[tokio::test]
+async fn history_admitted_elsewhere_has_no_times_and_a_remote_member_suspends_quotes() {
+    let (a, b) = connected().await;
+    let (alice, bob) = (&a.owner, &b.owner);
+    let carol = alice.invite("carol").await;
+    friends(alice, &carol, "carol").await;
+    carol
+        .post(SOCIAL, &request(&format!("bob@{}", bob.addr)))
+        .await;
+    exchange(&a, &b).await;
+    bob.post(SOCIAL, &action("accept", &carol)).await;
+    exchange(&b, &a).await;
+    let id = &alice.post(SOCIAL, &fresh(&carol)).await["room"];
+    alice.post(PEOPLE, &send(id, None, "Ready?", false)).await;
+    let first = alice.get(PEOPLE).await;
+    let asked = &room(&first, id)["messages"][0]["id"];
+    carol.post(PEOPLE, &quoting(id, "Almost", asked)).await;
+    let before = alice.get(PEOPLE).await;
+    let dated = times(&before, id);
+    assert_eq!(copy(&before, id)["replies"], true);
+
+    let seat = |person: &Device| json!({"user":person.user, "bot_ids":[]});
+    let expand = json!({"op":"expand", "room":id, "history":true,
+        "known":[seat(alice),seat(&carol)], "members":[seat(alice),seat(&carol),seat(bob)]});
+    alice.post(SOCIAL, &expand).await;
+    exchange(&a, &b).await;
+    let admitted = bob.get(PEOPLE).await;
+    assert_eq!(times(&admitted, id), [0, 0]);
+    assert_eq!(copy(&admitted, id)["quotes"], json!({}));
+    assert_eq!(copy(&admitted, id)["replies"], false);
+    let shared = alice.get(PEOPLE).await;
+    assert_eq!(times(&shared, id), dated);
+    assert_eq!(copy(&shared, id)["quotes"], copy(&before, id)["quotes"]);
+    assert_eq!(copy(&shared, id)["replies"], false);
+    for sender in [alice, bob] {
+        let post = quoting(id, "Bob would miss this", asked);
+        assert_eq!(sender.write(PEOPLE, &post).await.status, 403);
+    }
+
+    let start = now();
+    alice.post(PEOPLE, &send(id, None, "Hi Bob", false)).await;
+    exchange(&a, &b).await;
+    let live = times(&bob.get(PEOPLE).await, id);
+    assert_eq!(live[..2], [0, 0]);
+    assert!(start <= live[2] && live[2] <= now());
+
+    bob.post(PEOPLE, &json!({"op":"close", "room":id})).await;
+    exchange(&b, &a).await;
+    assert_eq!(copy(&alice.get(PEOPLE).await, id)["replies"], true);
+    carol.post(PEOPLE, &quoting(id, "Now I am", asked)).await;
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
 async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back() {
     let (a, b) = connected().await;
     let (alice, bob) = (&a.owner, &b.owner);

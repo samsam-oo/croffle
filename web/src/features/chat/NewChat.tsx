@@ -404,9 +404,8 @@ function FirstThread({
           command={command}
           participants={participants}
           onQuickActions={ignore}
-        >
-          <Sending since={sentAtMs} />
-        </UserMessage>
+          state={<Sending since={sentAtMs} />}
+        />
       </ol>
     </div>
   );

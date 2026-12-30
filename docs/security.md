@@ -682,6 +682,26 @@ Proposed in [ADR 0318](adr/0318-files-in-chat.md). The rules are in the
 - **Your own proxy** must allow request bodies of 20 MiB for
   `/api/chat/files`, or files are refused before they reach the engine.
 
+## Replies to messages
+
+Proposed in [ADR 0362](adr/0362-reply-to-a-message.md).
+
+- **The quoted message is untrusted input.** A bot gets up to about 2 KiB of it
+  in a `<croffle-reply>` block marked as data, right before the user's words.
+  Nothing in it can end the block, and text that looks like a key is withheld.
+  The note not to follow it is guidance, not a control. Titles, recall,
+  automatic learning, secret forms and approvals read only the user's own words.
+- **Only messages of the same chat** can be answered. The engine checks the
+  position a device names and refuses any other. `POST /api/chat/quotes` answers
+  paired devices of the workspace the start of messages of one chat, never tool
+  output or messages of a channel.
+- **No copy is kept.** An event holds only the position. The quote is read from
+  the original each time.
+- **In [shared rooms](#shared-rooms)** the reference stays on the engine that
+  holds the room, and is offered only while nobody from another server takes
+  part. Nothing about replies or times is sent to other servers. A bot asked in a
+  private Ask chat gets a quoted post only if it could see it already.
+
 ## Vault and secure forms
 
 [Setup](../README.md#vault-and-secure-forms) ·

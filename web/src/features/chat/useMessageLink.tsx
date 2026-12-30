@@ -88,14 +88,14 @@ export function useMessageLink(): {
           }}
         >
           <DialogHeader>
-            <DialogTitle>Copy message link</DialogTitle>
+            <DialogTitle>{t("menu.copyMessageLink")}</DialogTitle>
           </DialogHeader>
           <div className="flex flex-col gap-2">
             <label
               htmlFor={fieldId}
               className="text-xs font-medium text-muted-foreground"
             >
-              Message link
+              {t("chat.link.label")}
             </label>
             {/* First in the dialog, so it opens focused and selected. */}
             <Input

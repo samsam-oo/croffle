@@ -3,6 +3,7 @@ import {
   useId,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -10,7 +11,6 @@ import {
 } from "react";
 
 import { Button } from "../../ui";
-import { blockquote } from "../chat/format";
 import {
   carryMentions,
   completeMention,
@@ -28,6 +28,7 @@ import {
   FormattingButton,
   SendButton,
 } from "../chat/MessageField";
+import { ReplyQuote, type Quoted } from "../chat/ReplyQuote";
 import { useMessageField } from "../chat/useMessageField";
 import type { RoomDrafts } from "./drafts";
 import { roomQuestion, type RoomParticipant } from "./roomMentions";
@@ -58,8 +59,6 @@ function hitsMention(input: HTMLTextAreaElement, x: number, y: number) {
 export interface RoomFieldHandle {
   /** Addresses the draft to that bot too. */
   readonly mention: (participant: RoomParticipant) => void;
-  /** Quotes `text` in the draft, which still goes to whom it names. */
-  readonly quote: (text: string) => void;
   readonly focus: () => void;
 }
 
@@ -83,7 +82,8 @@ export interface RoomMentions {
 /**
  * The message field of a room (see useMessageField), with whom a post asks:
  * a plain one no bot, one with leading mentions those bots. Pressing a single
- * mention offers to ask through a bot of one's own instead.
+ * mention offers to ask through a bot of one's own instead. The post that the
+ * draft answers shows above its text.
  */
 export function RoomField({
   ref,
@@ -92,6 +92,7 @@ export function RoomField({
   busy,
   label,
   mentions,
+  quotedOf,
   send,
 }: {
   readonly ref?: Ref<RoomFieldHandle>;
@@ -100,9 +101,13 @@ export function RoomField({
   readonly busy: boolean;
   readonly label: string;
   readonly mentions?: RoomMentions | undefined;
+  /** The post with that ID, stable; left out while none can be answered. */
+  readonly quotedOf?: ((id: string) => Quoted) | undefined;
   readonly send: (
     text: string,
     targets: readonly RoomParticipant[],
+    /** The ID of the post it answers. */
+    quote: string | undefined,
   ) => Promise<unknown>;
 }) {
   const hintId = useId();
@@ -110,8 +115,13 @@ export function RoomField({
   const bots = mentions?.bots;
   const text =
     draft === undefined ? "" : carryMentions(draft.text, draft.bots, bots);
+  const quote = draft?.quote;
+  const quoted = useMemo(
+    () => (quote === undefined ? undefined : quotedOf?.(quote)),
+    [quote, quotedOf],
+  );
   const write = (next: string) => {
-    drafts.set(room, { text: next, bots });
+    drafts.set(room, { text: next, bots, quote });
   };
   const [sending, setSending] = useState(false);
   const locked = busy || sending;
@@ -145,11 +155,12 @@ export function RoomField({
     if (disabled) return;
     setSending(true);
     // The room shows the message at once; its draft comes back if it fails.
-    write("");
+    drafts.set(room, { text: "", bots });
     try {
       await send(
         body,
         question?.targets ?? (mentions?.direct ? mentions.bots : []),
+        quoted?.state === "shown" ? quote : undefined,
       );
     } catch {
       // The shell reports failures. Keep the draft for editing or retry.
@@ -203,21 +214,6 @@ export function RoomField({
         : `${mentionOf(bot, bots)} ${text}`;
       field.edit(next, next.length, true);
     },
-    quote(quoted) {
-      if (locked) return;
-      // Past the mentions, or they would no longer address the message; past
-      // everything where they name no single bot, which is still to be fixed.
-      const at = question === null ? text.length : (question?.end ?? 0);
-      const before = `${text.slice(0, at)}${at === 0 ? "" : "\n"}${
-        question === null ? "\n" : ""
-      }${blockquote(quoted)}`;
-      const rest = text.slice(at);
-      field.edit(
-        before + (at === 0 ? rest : rest.trimStart()),
-        before.length,
-        true,
-      );
-    },
   }));
 
   useLayoutEffect(() => {
@@ -260,7 +256,22 @@ export function RoomField({
         composer-narrow:composer-stacked
       "
     >
-      <FieldBox>
+      <FieldBox
+        quote={
+          quoted === undefined ? undefined : (
+            <ReplyQuote
+              to
+              quoted={quoted}
+              className="rounded-xl"
+              onRemove={() => {
+                drafts.set(room, { text, bots });
+                // The button goes away, and may have the keyboard's focus.
+                if (document.activeElement !== document.body) field.focus();
+              }}
+            />
+          )
+        }
+      >
         <div className="flex flex-wrap items-end gap-x-1">
           <FieldInput
             field={field}

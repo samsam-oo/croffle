@@ -5,10 +5,10 @@ import { cn } from "../../ui";
 import { actorName } from "./actors";
 import { bubble } from "./bubble";
 import type { Participant } from "./mention";
+import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { usePacedLength } from "./paced";
-import { ReceiptTime } from "./ReceiptTime";
 import { RowAvatar } from "./RowAvatar";
 import { providerNames, replyErrorMessage } from "./text";
 import type { Reply as ReplyData } from "./timeline";
@@ -125,14 +125,16 @@ export function Reply({
   engine,
   start,
   end,
+  last = end,
   prompted = false,
-  time,
   named = false,
   participants,
   live = false,
   arriving = false,
   linked = false,
   onQuickActions,
+  barOf,
+  onSwipe,
 }: {
   readonly reply: ReplyData;
   /** The bot that speaks. */
@@ -148,8 +150,8 @@ export function Reply({
   readonly end: boolean;
   /** Answers the automation note right above it, so it sits close to it. */
   readonly prompted?: boolean;
-  /** Local receipt time to show below, when it arrived live. */
-  readonly time: number | undefined;
+  /** No other message of the bot follows before someone else's: has the time. */
+  readonly last?: boolean;
   /** Shows the bot's name over its messages, not to assistive technology only. */
   readonly named?: boolean;
   /** The group's bots; left out in a direct chat, whose replies name none. */
@@ -165,6 +167,9 @@ export function Reply({
   readonly linked?: boolean;
   /** Opens the Quick actions of the reply's text. */
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
+  /** See MessageRow; neither for a reply without a word. */
+  readonly barOf?: (() => MessageBar) | undefined;
+  readonly onSwipe?: (() => void) | undefined;
 }) {
   const streaming = reply.state === "streaming";
   // Of a reply that failed, all that arrived shows.
@@ -179,6 +184,13 @@ export function Reply({
       avatar={<RowAvatar bot={bot} />}
       arriving={arriving}
       effect="fade"
+      state={
+        last && reply.endedAtMs !== 0 ? (
+          <MessageTime time={reply.endedAtMs} mine={false} />
+        ) : null
+      }
+      barOf={wordless ? undefined : barOf}
+      onSwipe={wordless ? undefined : onSwipe}
     >
       {start ? (
         <Sender mine={false} shown={named}>
@@ -232,7 +244,6 @@ export function Reply({
           </span>
         </p>
       ) : null}
-      {time === undefined ? null : <ReceiptTime time={time} />}
     </MessageRow>
   );
 }

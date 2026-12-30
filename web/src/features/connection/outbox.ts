@@ -7,8 +7,8 @@
  * The engine stores a message's text exactly as sent, under this device as
  * actor, and one session's messages in the order they arrived, except a node
  * command, which it stores only once the replies before it ended. So the
- * oldest message on its way with the same session, text and number of images
- * and files is the one a `user` event is about. A refusal is attributed only
+ * oldest message on its way with the same session, text, number of images and
+ * files, and message answered is the one a `user` event is about. A refusal is attributed only
  * when no other message or decision could have caused it.
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
@@ -46,6 +46,8 @@ export interface Outgoing {
   readonly images: readonly SentImage[];
   readonly imageCount: number;
   readonly files: readonly SentFile[];
+  /** The cursor of the message it answers, or 0. */
+  readonly replyTo: bigint;
   sentAtMs: number;
   /**
    * `uploading`: the images and files of a retry are on their way. `failed`: the engine
@@ -107,6 +109,7 @@ export class Outbox {
       images: sent.images,
       imageCount: sent.imageCount,
       files: sent.files,
+      replyTo: sent.replyTo,
       sentAtMs: sent.sentAtMs,
       state: sent.state === "failed" ? "failed" : "sending",
       problem: sent.problem,
@@ -126,6 +129,7 @@ export class Outbox {
     images: readonly SentImage[],
     imageCount: number,
     files: readonly SentFile[],
+    replyTo: bigint,
   ): void {
     this.#lastId += 1n;
     this.#sends.push({
@@ -137,6 +141,7 @@ export class Outbox {
       images,
       imageCount,
       files,
+      replyTo,
       sentAtMs: Date.now(),
       state: "sending",
       problem: null,
@@ -196,13 +201,14 @@ export class Outbox {
 
   /** Matches a `user` event of this device with the message it stores. */
   store(event: Event): void {
-    const { sessionId, text, imageCount, fileCount, cursor } = event;
+    const { sessionId, text, imageCount, fileCount, replyTo, cursor } = event;
     const same = this.#sends.filter(
       (sent) =>
         sent.cursor === null &&
         sent.sessionId === sessionId &&
         sent.imageCount === imageCount &&
         sent.files.length === fileCount &&
+        sent.replyTo === replyTo &&
         sent.text === text,
     );
     // One given up on may turn up late, but never instead of one on its way.

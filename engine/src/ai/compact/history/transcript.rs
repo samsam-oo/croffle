@@ -6,6 +6,8 @@ use std::borrow::Cow;
 
 use sqlx::PgPool;
 
+use super::super::json_line;
+use crate::chat::quote;
 use crate::{Fault, guard};
 
 pub(super) const TAIL: usize = 6;
@@ -21,6 +23,11 @@ pub(super) struct Message {
     pub text: String,
     pub images: i64,
     pub files: i64,
+    /// The `reply_to` of its `user` event, or zero.
+    pub reply_to: i64,
+    /// The message it answers, as JSON; empty for none that still shows.
+    #[sqlx(default)]
+    pub answers: String,
 }
 
 /// Imported messages have no account or pairing. Give each its own
@@ -35,7 +42,7 @@ pub(super) async fn imports(
 ) -> Result<Vec<Message>, Fault> {
     Ok(sqlx::query_as(concat!(
         "SELECT id AS turn, id AS event, role, right(text, $3) AS text, images::bigint AS images, \
-             0::bigint AS files \
+             0::bigint AS files, 0::bigint AS reply_to \
          FROM (",
         private_chat!(imports),
         ") imported ORDER BY id DESC LIMIT $4",
@@ -57,7 +64,7 @@ pub(super) async fn imports(
 /// non-final chunks together exceed 16 KiB (chat::chunks), so nine cover
 /// more than even a 64 KiB prompt. Bound corrections per turn by their
 /// combined size, newest first. Images and files are counts, never bytes,
-/// names or uploads.
+/// names or uploads. [`load`] adds the start of a message that one answers.
 /// On a checkpoint, also sample the first request since the last one if
 /// it would fall outside the bounded page. Use the same eligibility test in
 /// both index directions; don't materialize the whole chat to find its start.
@@ -65,13 +72,13 @@ const TRANSCRIPT: &str = concat!(
     r#"
 WITH eligible AS NOT MATERIALIZED (
     SELECT c.turn_id AS turn, t.bot_id, t.actor_id, u.cursor AS question,
-           u.text AS request, u.image_count, u.file_count, a.cursor AS answer, a.text AS reply
+           u.text AS request, u.image_count, u.file_count, u.reply_to, a.cursor AS answer, a.text AS reply
     FROM croffle.ai_context_turns c
     JOIN croffle.sessions s ON s.id = c.session_id
     JOIN croffle.events t ON t.cursor = c.turn_id AND t.session_id = s.id
         AND t.bot_id = s.bot_id AND t.kind = 'ai_started'
     JOIN LATERAL (
-        SELECT e.cursor, e.text, e.image_count, e.file_count FROM croffle.events e
+        SELECT e.cursor, e.text, e.image_count, e.file_count, e.reply_to FROM croffle.events e
         WHERE e.session_id = s.id AND e.bot_id = t.bot_id AND e.actor_id = t.actor_id
           AND e.kind = 'user' AND e.cursor < t.cursor
           AND (t.text = '' OR t.text = e.cursor::text)
@@ -91,14 +98,15 @@ WITH eligible AS NOT MATERIALIZED (
 ), pairs AS (
     SELECT * FROM eligible ORDER BY turn DESC LIMIT $5 OFFSET $6
 )
-SELECT p.turn, m.position AS event, m.role, m.text, m.images, m.files FROM pairs p
+SELECT p.turn, m.position AS event, m.role, m.text, m.images, m.files, m.reply_to FROM pairs p
 CROSS JOIN LATERAL (
     SELECT p.question AS position, 'user' AS role, p.request AS text, p.image_count::bigint AS images,
-           p.file_count::bigint AS files
+           p.file_count::bigint AS files, p.reply_to
     UNION ALL
-    SELECT steer.cursor, 'steered', steer.text, steer.image_count::bigint, steer.file_count::bigint
+    SELECT steer.cursor, 'steered', steer.text, steer.image_count::bigint, steer.file_count::bigint,
+           steer.reply_to
     FROM (
-        SELECT u.cursor, u.text, u.image_count, u.file_count,
+        SELECT u.cursor, u.text, u.image_count, u.file_count, u.reply_to,
                sum(octet_length(u.text) + 32) OVER (ORDER BY e.cursor DESC) AS bytes
         FROM croffle.events e JOIN croffle.events u
           ON u.cursor = split_part(e.text, ':', 1)::bigint AND u.kind = 'user'
@@ -119,10 +127,10 @@ CROSS JOIN LATERAL (
         SELECT sum(e.image_count) FROM croffle.events e
         WHERE e.session_id = $1 AND e.bot_id = p.bot_id AND e.kind = 'assistant_images'
           AND e.cursor > p.turn AND e.cursor < p.answer
-    ), 0), 0
+    ), 0), 0, 0
 ) m
 UNION ALL
-(SELECT turn, question, 'opening_user', request, image_count::bigint, file_count::bigint
+(SELECT turn, question, 'opening_user', request, image_count::bigint, file_count::bigint, reply_to
  FROM eligible WHERE $4 IS NULL AND turn < (SELECT min(turn) FROM pairs)
  ORDER BY turn LIMIT 1)
 ORDER BY turn DESC, event DESC
@@ -142,7 +150,7 @@ pub(super) async fn load(
         Some(_) if through < 0 => (TAIL, 0),
         Some(_) => (EARLIER + TAIL, 0),
     };
-    Ok(sqlx::query_as(TRANSCRIPT)
+    let mut messages: Vec<Message> = sqlx::query_as(TRANSCRIPT)
         .bind(session)
         .bind(account)
         .bind(through.max(0))
@@ -150,7 +158,15 @@ pub(super) async fn load(
         .bind(limit as i64)
         .bind(skip as i64)
         .fetch_all(pool)
-        .await?)
+        .await?;
+    let answered = quote::answered(pool, session, messages.iter().map(|m| m.reply_to)).await?;
+    for quote in &answered {
+        let line = json_line(&quote.mark());
+        for message in messages.iter_mut().filter(|m| m.reply_to == quote.cursor) {
+            message.answers.clone_from(&line);
+        }
+    }
+    Ok(messages)
 }
 
 pub(super) fn split(messages: &[Message]) -> (&[Message], &[Message]) {
@@ -183,7 +199,8 @@ fn suffix(text: &str, budget: usize) -> Cow<'_, str> {
     Cow::Borrowed(text)
 }
 
-/// One JSON line. Role names are constants from the query or the engine.
+/// One JSON line. Role names are constants from the query or the engine, and
+/// the message it answers is JSON already.
 struct Line<'a> {
     prefix: String,
     text: &'a str,
@@ -191,13 +208,21 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
-    fn new(role: &str, text: &'a str, images: i64, files: i64) -> Self {
+    fn of(message: &'a Message) -> Self {
         let mut prefix = "{".to_owned();
+        let Message { images, files, .. } = *message;
         for (what, count) in [("images", images), ("files", files)] {
             if count > 0 {
                 prefix.push_str(&format!("\"{what}\":{count},"));
             }
         }
+        if !message.answers.is_empty() {
+            prefix.push_str(&format!("\"reply_to\":{},", message.answers));
+        }
+        Self::new(prefix, &message.role, &message.text)
+    }
+
+    fn new(mut prefix: String, role: &str, text: &'a str) -> Self {
         prefix.push_str(&format!("\"{role}\":"));
         // Check before cutting. Also covers credentials spanning reply parts.
         let text = if guard::check(text).is_ok() {
@@ -240,7 +265,7 @@ impl<'a> Line<'a> {
 pub(super) fn summary(text: &str, budget: usize) -> String {
     let mut out = String::new();
     if !text.is_empty() {
-        let line = Line::new("summary", text, 0, 0);
+        let line = Line::new("{".to_owned(), "summary", text);
         let share = budget.saturating_sub(line.overhead());
         if share >= '…'.len_utf8() {
             line.push(&mut out, share);
@@ -260,19 +285,14 @@ pub(super) fn render(messages: &[Message], budget: usize) -> String {
         // the latest correction, if any. Never leave out that correction
         // while showing the answer it changed.
         let (question, rest) = turn.split_last().expect("nonempty turn");
-        let question = Line::new(
-            &question.role,
-            &question.text,
-            question.images,
-            question.files,
-        );
+        let question = Line::of(question);
         let Some(left) = remaining.checked_sub(question.minimum()) else {
             break;
         };
         remaining = left;
         let start = lines.len();
         for msg in rest {
-            let line = Line::new(&msg.role, &msg.text, msg.images, msg.files);
+            let line = Line::of(msg);
             let Some(left) = remaining.checked_sub(line.minimum()) else {
                 break;
             };

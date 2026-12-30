@@ -271,6 +271,8 @@ const posts = [
   text,
   via_bot: false,
 }));
+/** The mention came as the Inbox has it, the others the day before. */
+const SENT_AT = [DAY + 9 * MINUTE, DAY, 31 * MINUTE].map((ago) => LOADED - ago);
 
 const user = (id: string, name: string, username: string) => ({
   id,
@@ -350,6 +352,9 @@ export function inbox(
               members: [seat(ME, "Alex"), seat(NOOR, "Noor")],
               messages: posts,
             },
+            sent_at: SENT_AT,
+            quotes: { [posts[1]?.id ?? ""]: posts[0]?.id },
+            replies: true,
           },
         ],
         pending: [],

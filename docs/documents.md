@@ -1457,7 +1457,9 @@ message that finished while this one waited in the queue is visible.
   case-insensitive substring (Korean included, without particle
   stripping, typo matching, or semantic search), newest first; `next`
   is the `before` for older results. `role` is `user` or `assistant`;
-  `reply_to`, for a reply, is the user message it answered (or `null`);
+  `reply_to`, for a reply, is the user message it answered (or `null`), and
+  for a user's message the message they answered with
+  [Reply](adr/0362-reply-to-a-message.md), if any;
   `bytes` is the whole message's length. A snippet holds at most 200
   characters from 60 characters before the first match, with whitespace
   collapsed and `…` where text is left out.
@@ -3911,7 +3913,7 @@ Some last steps are yours, and the AI can only bring you to them: approving
 anything, sending a message in your name, taking control of a screen and
 typing there, disconnecting the browser you hold, and pairing a device.
 It cannot copy to your clipboard
-either: use "Copy message" on its reply.
+either: use "Copy" on its reply.
 
 ## Embedding service
 

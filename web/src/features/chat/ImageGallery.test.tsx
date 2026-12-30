@@ -554,7 +554,7 @@ describe("images in a conversation", () => {
   /** The text bubbles of an entry. */
   const bubbles = (entry: HTMLElement | undefined) =>
     Array.from(
-      entry?.querySelectorAll('[aria-keyshortcuts="Shift+F10"]') ?? [],
+      entry?.querySelectorAll('[data-slot="bubble"]') ?? [],
       (bubble) => bubble.textContent,
     );
 

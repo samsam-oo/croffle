@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode, type Ref } from "react";
 
 import { cn } from "../../ui";
 
@@ -15,11 +15,13 @@ const EFFECTS = {
  * `arriving` starts nothing.
  */
 export function Arrival({
+  ref,
   arriving,
   effect = "rise",
   className,
   children,
 }: {
+  readonly ref?: Ref<HTMLDivElement>;
   readonly arriving: boolean;
   readonly effect?: keyof typeof EFFECTS;
   readonly className?: string;
@@ -48,6 +50,7 @@ export function Arrival({
   }
   return (
     <div
+      ref={ref}
       className={cn(className, playing && EFFECTS[effect])}
       onAnimationEnd={(event) => {
         // Animations of what is inside bubble up here too.

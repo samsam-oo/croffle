@@ -79,6 +79,11 @@ export interface Reply {
    * there: words still arriving for it belong before that step.
    */
   readonly beforeStep: boolean;
+  /**
+   * When its words ended, in Unix ms: at the step or message after them, or
+   * with the turn. 0 while they are written, or if unknown.
+   */
+  readonly endedAtMs: number;
 }
 
 /** A fact one chat's bot told another chat; never a message of the user. */
@@ -122,6 +127,10 @@ export type Item =
       /** How many images and files it has; with any, `text` may be empty. */
       readonly images: number;
       readonly files: number;
+      /** The cursor of the message it answers, 0 for none. */
+      readonly replyTo: bigint;
+      /** When it was logged, in Unix ms, or 0 if unknown. */
+      readonly createdAtMs: number;
     }
   | {
       /** Images a bot sent, a message of its own among its words and steps. */
@@ -133,6 +142,8 @@ export type Item =
       readonly text: string;
       /** How many there are, at least one. */
       readonly images: number;
+      /** When they were logged, in Unix ms, or 0 if unknown. */
+      readonly createdAtMs: number;
     }
   | {
       readonly type: "note";
@@ -169,6 +180,8 @@ export type Item =
       readonly text: string;
       /** Reveal the trigger when its automatic reply failed. */
       readonly replyFailed: boolean;
+      /** When it was logged, in Unix ms, or 0 if unknown. */
+      readonly createdAtMs: number;
     }
   | {
       /** A node action the AI ran without needing approval. */
@@ -220,12 +233,14 @@ type Tool = Extract<Item, { type: "tool" }>;
 
 /**
  * One message of a turn being built. Offsets count UTF-16 code units into
- * the turn's whole reply; `end` is null for the latest message.
+ * the turn's whole reply; `end` is null for the latest message, and `endedAt`
+ * when it was set, in Unix ms, else 0.
  */
 interface Segment {
   index: number;
   start: number;
   end: number | null;
+  endedAt: number;
 }
 
 /**
@@ -413,6 +428,8 @@ function readLog(
   // Imported chunks are consecutive within a session. Nothing shows until
   // the final event, even if a history page ends in the middle of a message.
   let imported = "";
+  // When the event being read was logged, in Unix ms, or 0.
+  let now = 0;
   // An outcome without an approval or tool call answers the session's latest
   // command. Before M6 a device could type `/say` and `/react` itself; such
   // logged commands still word their outcomes for the room. Today they are
@@ -475,6 +492,7 @@ function readLog(
     code: "",
     fallbacks: [],
     beforeStep: false,
+    endedAtMs: 0,
   });
   /** Marks the call at `index` as one no outcome is coming for. */
   const rest = (index: number, interrupted: Tool["interrupted"]) => {
@@ -497,7 +515,12 @@ function readLog(
     }
     loose.delete(botId);
     items.push(reply(key, { turn: started, botId }));
-    const first: Segment = { index: items.length - 1, start: 0, end: null };
+    const first: Segment = {
+      index: items.length - 1,
+      start: 0,
+      end: null,
+      endedAt: 0,
+    };
     const current: Turn = {
       turn: started,
       botId,
@@ -843,6 +866,7 @@ function readLog(
     const before = current.last;
     if (!split.separated) {
       before.end = null;
+      before.endedAt = 0;
       return;
     }
     // The key must not repeat one of the turn's: a turn cut at the front
@@ -866,6 +890,7 @@ function readLog(
       index: free === -1 ? items.length - 1 : free,
       start: split.start,
       end: null,
+      endedAt: 0,
     };
     current.segments.push(current.last);
   };
@@ -889,6 +914,7 @@ function readLog(
       if (arrived(current) > segment.start) {
         // Logged before `ai_boundary`: the words split where pieces stopped.
         segment.end = arrived(current);
+        segment.endedAt = now;
         current.split = {
           key: current.lastDelta,
           start: segment.end,
@@ -948,9 +974,27 @@ function readLog(
       // Every message but the latest ends at a step; the latest does once a
       // step follows its split.
       const beforeStep = !final || current.split?.separated === true;
+      const { endedAt } = segment;
       items[segment.index] = final
-        ? { ...item, key, text, beforeStep, ...last }
-        : { ...item, key, text, beforeStep, state: "done" };
+        ? {
+            ...item,
+            key,
+            text,
+            beforeStep,
+            ...last,
+            endedAtMs:
+              endedAt === 0 || last.state === undefined
+                ? (last.endedAtMs ?? 0)
+                : endedAt,
+          }
+        : {
+            ...item,
+            key,
+            text,
+            beforeStep,
+            state: "done",
+            endedAtMs: endedAt,
+          };
     });
   };
   /** Ends the open turn; `stored` is the text of its `assistant` event. */
@@ -1019,6 +1063,7 @@ function readLog(
     const batched = previous === "ai_started";
     const prior = previous;
     previous = kind;
+    now = Number(event.createdAtMs);
     switch (kind) {
       case "import_user_part":
       case "import_assistant_part":
@@ -1033,7 +1078,7 @@ function readLog(
           actorId,
           text: prior === `${kind}_part` ? imported + text : text,
           images: event.imageCount,
-          createdAtMs: Number(event.createdAtMs),
+          createdAtMs: now,
         });
         imported = "";
         break;
@@ -1055,6 +1100,8 @@ function readLog(
           command,
           images: event.imageCount,
           files: event.fileCount,
+          replyTo: event.replyTo,
+          createdAtMs: now,
         });
         if (!command) {
           items.push(null);
@@ -1069,7 +1116,14 @@ function readLog(
       case "bot_message":
       case "report":
       case "job_done":
-        items.push({ type: "automation", key, kind, text, replyFailed: false });
+        items.push({
+          type: "automation",
+          key,
+          kind,
+          text,
+          replyFailed: false,
+          createdAtMs: now,
+        });
         break;
       case "notice":
       case "notice_sent": {
@@ -1146,6 +1200,7 @@ function readLog(
         const segment = current.last;
         if (current.split === null && offset > segment.start) {
           segment.end = offset;
+          segment.endedAt = now;
           current.split = { key, start: offset, separated: false };
           current.splitBefore = true;
         }
@@ -1188,7 +1243,13 @@ function readLog(
         const segment = current.last;
         if (offset > segment.start) {
           segment.end = offset;
-          current.last = { index: place.index, start: offset, end: null };
+          segment.endedAt = now;
+          current.last = {
+            index: place.index,
+            start: offset,
+            end: null,
+            endedAt: 0,
+          };
           current.segments.push(current.last);
           items[place.index] = reply(key, current);
         } else {
@@ -1198,6 +1259,7 @@ function readLog(
           items[segment.index] = null;
           segment.index = place.index;
           segment.end = null;
+          segment.endedAt = 0;
         }
         break;
       }
@@ -1226,10 +1288,10 @@ function readLog(
         open(key, botId).parts += text;
         break;
       case "assistant":
-        end(key, botId, { state: "done" }, text);
+        end(key, botId, { state: "done", endedAtMs: now }, text);
         break;
       case "ai_cancelled":
-        end(key, botId, { state: "stopped", actorId });
+        end(key, botId, { state: "stopped", actorId, endedAtMs: now });
         break;
       case "ai_failed": {
         const cause = turns.get(botId)?.trigger ?? -1;
@@ -1237,7 +1299,7 @@ function readLog(
         if (note?.type === "automation" || note?.type === "notice") {
           items[cause] = { ...note, replyFailed: true };
         }
-        end(key, botId, { state: "failed", code: text });
+        end(key, botId, { state: "failed", code: text, endedAtMs: now });
         break;
       }
       case "assistant_images": {
@@ -1247,6 +1309,7 @@ function readLog(
           botId,
           text,
           images: event.imageCount,
+          createdAtMs: now,
         };
         const current = turns.get(botId);
         if (current === undefined) {

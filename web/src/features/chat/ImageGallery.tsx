@@ -4,6 +4,7 @@ import { Button, cn } from "../../ui";
 import { isPendingId, type Engine, type SentImage } from "../connection";
 import { useMessageImages } from "./images";
 import { ImageViewer, Missing } from "./ImageViewer";
+import type { MessageMenuEvent } from "./MessageText";
 import { imagesLabel } from "./text";
 import { useNear } from "./useNear";
 
@@ -21,6 +22,7 @@ export function ImageGallery({
   count,
   previews,
   linked = false,
+  onQuickActions,
 }: {
   readonly engine: Pick<Engine, "key" | "log">;
   /** The event the images were logged with, or the pending message's ID. */
@@ -31,6 +33,8 @@ export function ImageGallery({
   readonly previews?: readonly SentImage[] | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
+  /** For a message of images alone, whose menu each of them opens. */
+  readonly onQuickActions?: ((event: MessageMenuEvent) => void) | undefined;
 }) {
   const group = useRef<HTMLDivElement>(null);
   const tiles = useRef<(HTMLButtonElement | null)[]>([]);
@@ -88,6 +92,13 @@ export function ImageGallery({
               aria-label={
                 image === null ? `Retry image ${label}` : `Open image ${label}`
               }
+              aria-keyshortcuts={
+                onQuickActions === undefined ? undefined : "Shift+F10"
+              }
+              onPointerDown={onQuickActions}
+              onTouchStart={onQuickActions}
+              onContextMenu={onQuickActions}
+              onKeyDown={onQuickActions}
               onClick={() => {
                 if (image === null) {
                   retry(index);

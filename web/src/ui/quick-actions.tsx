@@ -47,7 +47,15 @@ export type QuickAction = {
   | { readonly copy: string | (() => Promise<boolean>) }
 );
 
-interface Session {
+/** What a menu has besides its actions. */
+export interface QuickActionsOptions {
+  /** A line over the actions, such as when the message was sent. */
+  readonly heading?: string | undefined;
+  /** Called once the menu that opened is closed, whichever way. */
+  readonly onClose?: (() => void) | undefined;
+}
+
+interface Session extends QuickActionsOptions {
   readonly actions: readonly QuickAction[];
   /** Gets the focus back from the menu. */
   readonly trigger: HTMLElement;
@@ -216,7 +224,7 @@ function Popup({
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
-  const { trigger, layer } = session;
+  const { trigger, layer, heading } = session;
 
   const dismiss = useCallback(() => {
     if (ref.current?.contains(document.activeElement) === true) {
@@ -356,6 +364,7 @@ function Popup({
       ref={ref}
       role="menu"
       aria-label={t("menu.quickActions")}
+      aria-describedby={heading === undefined ? undefined : `${id}-heading`}
       tabIndex={-1}
       data-slot="quick-actions"
       className="
@@ -372,6 +381,15 @@ function Popup({
         event.preventDefault();
       }}
     >
+      {heading === undefined ? null : (
+        <p
+          id={`${id}-heading`}
+          role="presentation"
+          className="px-3 pt-2 pb-1 text-xs text-muted-foreground"
+        >
+          {heading}
+        </p>
+      )}
       {session.actions.map((action, index) => {
         const Icon = action.icon;
         const shortcutId = `${id}-${String(index)}`;
@@ -442,6 +460,8 @@ export function useMenu(): {
 } {
   const [session, setSession] = useState<Session | null>(null);
   const [notice, setNotice] = useState<PlainKey | null>(null);
+  /** What to tell once the open menu is closed. */
+  const closing = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (notice === null) {
@@ -457,7 +477,19 @@ export function useMenu(): {
 
   const close = useCallback(() => {
     setSession(null);
+    const closed = closing.current;
+    closing.current = undefined;
+    closed?.();
   }, []);
+
+  const show = useCallback(
+    (next: Session) => {
+      close();
+      closing.current = next.onClose;
+      setSession(next);
+    },
+    [close],
+  );
 
   const copy = useCallback((what: string | (() => Promise<boolean>)) => {
     void (typeof what === "string" ? copyText(what) : what()).then((copied) => {
@@ -496,7 +528,7 @@ export function useMenu(): {
     </>
   );
 
-  return { show: setSession, notify: setNotice, menu };
+  return { show, notify: setNotice, menu };
 }
 
 /**
@@ -535,6 +567,8 @@ export function useLongPress(): (
  * text, a link, a picture, code, or a table; a click has none of that. A
  * field inside is left to the menu of the page (`ContextMenu`), and so is all
  * for which there are no actions; a right click with Shift is the browser's.
+ * `getActions` hears whether there is any of it, so that what it adds can tell
+ * its own copy from that of the text, link or picture above.
  * A secondary press counts the selection from before it began, since macOS
  * selects the word under it ahead of `contextmenu`; `pointerdown` itself
  * never opens the menu. Called from `onTouchStart` too, `open` also opens the
@@ -547,14 +581,22 @@ export function useLongPress(): (
  * actions report "Copied." or "Copy failed." in a status message.
  */
 export function useQuickActions(): {
-  open: (event: MenuEvent, getActions: () => readonly QuickAction[]) => void;
+  open: (
+    event: MenuEvent,
+    getActions: (beside: boolean) => readonly QuickAction[],
+    options?: QuickActionsOptions,
+  ) => void;
   menu: ReactNode;
 } {
   const { show, menu } = useMenu();
   const followTouch = useLongPress();
 
   const open = useCallback(
-    (event: MenuEvent, getActions: () => readonly QuickAction[]) => {
+    (
+      event: MenuEvent,
+      getActions: (beside: boolean) => readonly QuickAction[],
+      { heading, onClose }: QuickActionsOptions = {},
+    ) => {
       const trigger = event.currentTarget;
       const { nativeEvent } = event;
       const target = event.target instanceof Element ? event.target : trigger;
@@ -569,17 +611,19 @@ export function useQuickActions(): {
         selected = "",
         focus = trigger,
       ): boolean => {
-        const actions = joined([
-          ...(event.type === "click"
+        const under =
+          event.type === "click"
             ? []
-            : targetSections(target, trigger, selected)),
-          getActions(),
+            : targetSections(target, trigger, selected);
+        const actions = joined([
+          ...under,
+          getActions(under.some((section) => section.length > 0)),
         ]);
         if (actions.length === 0) {
           return false;
         }
         const layer = dialogAt(trigger) ?? document.body;
-        show({ actions, trigger: focus, layer, anchor, by });
+        show({ actions, heading, onClose, trigger: focus, layer, anchor, by });
         // For a tap on a menu button or a long press, not a right click.
         if (by === "touch" || event.type === "click") {
           haptic("selection");

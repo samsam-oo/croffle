@@ -166,6 +166,20 @@ async fn a_room_key_is_not_a_device_and_cannot_speak_for_another_member() {
         let timeline = parsed(post(addr, EXCHANGE, &room_auth, &send).await, 200);
         assert_eq!(timeline["messages"], json!([send["message"]]));
     }
+    // A repeated post keeps its first time. The exchange cannot carry a
+    // quote, so the host refuses one instead of dropping it.
+    let listing = host.get(PEOPLE).await;
+    let local = &listing["rooms"][0];
+    let [time] = local["sent_at"].as_array().expect("times").as_slice() else {
+        panic!("one time for the one post")
+    };
+    assert!(time.as_i64().expect("Unix milliseconds") > 0);
+    assert_eq!(local["replies"], false);
+    host.deny(
+        json!({"op":"send", "room":room, "target":null, "text":"Hi", "via_bot":false,
+                     "quote":send["message"]["id"]}),
+    )
+    .await;
     send["message"]["text"] = json!("Changed");
     refused(post(addr, EXCHANGE, &room_auth, &send).await);
     host.change(json!({"op":"close", "room":room})).await;

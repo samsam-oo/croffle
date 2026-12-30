@@ -201,6 +201,12 @@ impl Room {
         };
         assert_eq!(message["author"], bob.id);
         assert_eq!(message["text"], "Hello Alice");
+        for owner in [&self.host.owner, bob] {
+            let listing = owner.get(PEOPLE).await;
+            let times = listing["rooms"][0]["sent_at"].as_array().expect("times");
+            assert_eq!(times.len(), 1);
+            assert!(times[0].as_i64().expect("arrival on this engine") > 0);
+        }
         for engine in [&self.host, &self.guest] {
             assert!(engine.fakes.tuning("codex").is_empty());
         }

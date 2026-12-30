@@ -316,7 +316,7 @@ describe("files of a message", () => {
     const write = vi.spyOn(navigator.clipboard, "writeText");
     const copy = async (target: Element) => {
       fireEvent.contextMenu(target);
-      await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
+      await user.click(screen.getByRole("menuitem", { name: "Copy" }));
     };
     const [alone, beside] = await screen.findAllByRole("button", {
       name: /a\.csv/u,

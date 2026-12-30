@@ -30,8 +30,6 @@ export default {
   "menu.viewHistory": "기록 보기",
   "menu.copyMessage": "메시지 복사",
   "menu.copyMessageLink": "메시지 링크 복사",
-  "menu.selectText": "텍스트 선택",
-  "menu.quoteReply": "인용해 답장",
   "menu.openChat": "채팅 열기",
   "menu.rename": "이름 바꾸기",
   "menu.pin": "고정",

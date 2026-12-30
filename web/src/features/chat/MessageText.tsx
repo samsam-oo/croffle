@@ -3,6 +3,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
   type TouchEvent,
 } from "react";
 
@@ -24,6 +25,25 @@ export type MessageMenuEvent =
   | TouchEvent<HTMLElement>;
 
 /**
+ * The place of a ReplyQuote in a bubble (see `bubble`): nearer to its edges
+ * than the text, as wide as the bubble, and wide enough to be read where that
+ * holds only a word.
+ */
+export function BubbleQuote({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      className="
+        -mx-2 -mt-1
+        only:-mb-1
+        lg:-mx-3
+      "
+    >
+      <div className="quote-width max-w-full min-w-full">{children}</div>
+    </div>
+  );
+}
+
+/**
  * A chat message's text bubble, as selectable Markdown, or as plain text
  * when `literal` (a node command, shown exactly as the engine reads it but
  * for the mentions before it, which name who they are to). It takes focus so
@@ -37,7 +57,8 @@ export type MessageMenuEvent =
  * `writing` tells that more of the text may still come.
  * Each mention that starts the text and names one of `participants`, or all
  * of a group, shows by name, highlighted. The message a
- * link just opened (`linked`) has a ring around its bubble.
+ * link just opened (`linked`) has a ring around its bubble. The `quote` of
+ * the message it answers stands at the top of the bubble.
  */
 export function MessageText({
   text,
@@ -46,6 +67,7 @@ export function MessageText({
   writing,
   participants,
   linked = false,
+  quote,
   className,
   onQuickActions,
 }: {
@@ -59,6 +81,8 @@ export function MessageText({
   readonly participants?: readonly Participant[] | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
+  /** A ReplyQuote. */
+  readonly quote?: ReactNode;
   readonly className?: string;
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
 }) {
@@ -84,6 +108,7 @@ export function MessageText({
   const revealing = length !== undefined && length < text.length;
   return (
     <div
+      data-slot="bubble"
       tabIndex={0}
       aria-keyshortcuts="Shift+F10"
       aria-current={linked || undefined}
@@ -106,12 +131,15 @@ export function MessageText({
             ring-2 ring-primary ring-offset-2 ring-offset-background
             focus-visible:outline-primary
           `,
-        literal ? null : "flex flex-col gap-2",
+        literal && quote === undefined ? null : "flex flex-col gap-2",
         className,
       )}
     >
+      {quote === undefined ? null : <BubbleQuote>{quote}</BubbleQuote>}
       {literal ? (
-        <PlainText text={shownMentions(text, participants)} />
+        <span>
+          <PlainText text={shownMentions(text, participants)} />
+        </span>
       ) : (
         <Markdown
           text={text}

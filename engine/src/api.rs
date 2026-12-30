@@ -69,8 +69,8 @@
 //!   which a fresh `/ws` replay leaves out beyond its newest ones. It
 //!   answers `{"events":[{"cursor":n,"actor_id":n,"kind":"…","bot_id":n,
 //!   "session_id":n,"approval_id":n,"text":"…","created_at_ms":ms,
-//!   "image_count":n,"call_id":n,"file_count":n}],"more":bool}` with up to 40 of the
-//!   session's events with a cursor below `before` (positive) or above `after` (not
+//!   "image_count":n,"call_id":n,"file_count":n,"reply_to":n}],"more":bool}`
+//!   with up to 40 of the session's events with a cursor below `before` (positive) or above `after` (not
 //!   negative), the ones closest to it, oldest first;
 //!   `more` tells whether the session has further events in that
 //!   direction. `created_at_ms` is when the engine stored the event or
@@ -78,7 +78,9 @@
 //!   when unknown. `image_count` and
 //!   `file_count` are how many images and files the event has. `call_id`
 //!   is the cursor of the `ai_tool` event a `result` or `error` answers, or 0
-//!   where it names none. Exactly one of `before` and `after` is given; an unknown session is `invalid`.
+//!   where it names none. `reply_to` names the message a `user` event
+//!   answers, as `SendChat.reply_to` does, or is 0. Exactly one of `before`
+//!   and `after` is given; an unknown session is `invalid`.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
 //! `respond` from here.
@@ -246,6 +248,7 @@ struct HistoryEvent {
     image_count: u32,
     call_id: i64,
     file_count: u32,
+    reply_to: i64,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -262,6 +265,7 @@ impl From<v1::Event> for HistoryEvent {
             image_count: event.image_count,
             call_id: event.call_id,
             file_count: event.file_count,
+            reply_to: event.reply_to,
         }
     }
 }

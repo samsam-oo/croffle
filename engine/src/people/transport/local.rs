@@ -1,10 +1,12 @@
-//! The control database owns the audience and the public log. A
-//! workspace pulls only its own deliveries. Only it sees its private
-//! requests and drafts. There are no credentials or HTTP exchanges between
-//! workspaces.
+//! The control database owns the audience and the public log, with the times
+//! and quotes of its posts. A workspace pulls only its own deliveries. Only
+//! it sees its private requests and drafts. There are no credentials or HTTP
+//! exchanges between workspaces.
 
 mod expand;
 mod federated;
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use sqlx::types::Json;
@@ -445,6 +447,10 @@ struct Delivery {
     members: Vec<Membership>,
     #[sqlx(json)]
     timeline: Timeline,
+    sent_at: Vec<i64>,
+    #[sqlx(json)]
+    quotes: BTreeMap<String, String>,
+    replies: bool,
 }
 
 /// A scalar bot gaining a sibling now has an explicit address, including
@@ -480,15 +486,22 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
                 coalesce(m.departure, r.timeline) AS timeline, \
                 CASE WHEN m.departed THEN '[]'::jsonb ELSE (SELECT jsonb_agg(jsonb_build_object( \
                     'user_id', p.user_id, 'bot_ids', p.bot_ids)) \
-                    FROM croffle.local_members p WHERE p.room = m.room) END AS members \
+                    FROM croffle.local_members p WHERE p.room = m.room) END AS members, \
+                r.sent_at, r.quotes, NOT m.departed AND croffle.room_quotable(r.id) AS replies \
          FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
          WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
     )
     .bind(&me)
     .fetch_all(state.accounts.control())
     .await?;
-    for item in deliveries {
-        if !item.members.is_empty() {
+    for mut item in deliveries {
+        let messages = &item.timeline.messages;
+        if item.members.is_empty() {
+            // The room may have gone on since this member's frozen copy.
+            item.sent_at.truncate(messages.len());
+            item.quotes
+                .retain(|id, _| messages.iter().any(|m| m.id == *id));
+        } else {
             check_members(&item.timeline, &item.members)?;
         }
         let owner = item
@@ -499,9 +512,11 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             .ok_or(Fault::Conflict)?;
         let upsert = sqlx::query(
             "INSERT INTO croffle.people_rooms AS p \
-             (id, me, bot_id, timeline, local_version, local_policy, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7)) \
+             (id, me, bot_id, timeline, local_version, local_policy, created_at, \
+              sent_at, quotes, replies) \
+             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9, $10) \
              ON CONFLICT (id) DO UPDATE SET timeline = excluded.timeline, \
+               sent_at = excluded.sent_at, quotes = excluded.quotes, replies = excluded.replies, \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
                bot_id = excluded.bot_id, \
                revision = p.revision + (p.local_policy <> excluded.local_policy)::int \
@@ -513,7 +528,10 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         .bind(Json(&item.timeline))
         .bind(item.version)
         .bind(item.policy)
-        .bind(item.created);
+        .bind(item.created)
+        .bind(&item.sent_at)
+        .bind(Json(&item.quotes))
+        .bind(item.replies);
         let history = item.delivered < 0 && owner.joined_after != 0;
         let addresses = item.bot_id.is_some()
             && item.policy > 0
@@ -616,6 +634,7 @@ pub(super) async fn publish(
     tx: &mut PgConnection,
     local: &Local,
     publication: Publication,
+    quote: Option<&str>,
 ) -> Result<(), Fault> {
     if state.accounts.is_primary() {
         return append_as(
@@ -624,6 +643,7 @@ pub(super) async fn publish(
             &local.me,
             Authority::Workspace(local),
             publication,
+            quote,
         )
         .await;
     }
@@ -634,6 +654,7 @@ pub(super) async fn publish(
         &local.me,
         Authority::Workspace(local),
         publication,
+        quote,
     )
     .await?;
     control.commit().await?;
@@ -671,6 +692,7 @@ pub(crate) async fn post_question(
         author,
         Authority::Proposal,
         Publication::Single(message),
+        None,
     )
     .await?;
     Ok(id)
@@ -690,15 +712,18 @@ async fn append_remote(
     author: &str,
     publication: Publication,
 ) -> Result<(), Fault> {
-    append_as(db, room, author, Authority::Peer, publication).await
+    append_as(db, room, author, Authority::Peer, publication, None).await
 }
 
+/// The quote covers every question of a batch, which is one post to its
+/// author. The database dates the posts (see `room_times` in 0166).
 async fn append_as(
     db: &mut PgConnection,
     room: &str,
     author: &str,
     authority: Authority<'_>,
     publication: Publication,
+    quote: Option<&str>,
 ) -> Result<(), Fault> {
     let (Json(mut timeline), origin) = current(db, room).await?;
     let local = match authority {
@@ -734,6 +759,18 @@ async fn append_as(
     .fetch_all(&mut *db)
     .await?;
     check_members(&timeline, &members)?;
+    if let Some(quote) = quote {
+        let allowed: bool = sqlx::query_scalar("SELECT croffle.room_quotable($1)")
+            .bind(room)
+            .fetch_one(&mut *db)
+            .await?;
+        if !allowed {
+            return Err(Fault::Forbidden);
+        }
+        if !timeline.messages.iter().any(|m| m.id == quote) {
+            return Err(Fault::Invalid);
+        }
+    }
     let before = timeline.messages.len();
     match publication {
         Publication::Single(msg) => {
@@ -753,11 +790,22 @@ async fn append_as(
         if let Some(origin) = origin {
             return federated::submit(db, &origin, &timeline, before).await;
         }
-        sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1")
-            .bind(&timeline.id)
-            .bind(Json(&timeline))
-            .execute(&mut *db)
-            .await?;
+        let quotes: BTreeMap<&str, &str> = quote
+            .into_iter()
+            .flat_map(|quote| {
+                timeline.messages[before..]
+                    .iter()
+                    .map(move |m| (m.id.as_str(), quote))
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE croffle.local_rooms SET timeline = $2, quotes = quotes || $3 WHERE id = $1",
+        )
+        .bind(&timeline.id)
+        .bind(Json(&timeline))
+        .bind(Json(&quotes))
+        .execute(&mut *db)
+        .await?;
         federated::broadcast(db, room).await?;
     }
     Ok(())

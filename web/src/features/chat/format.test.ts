@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { blockquote, format, type Draft, type Format } from "./format";
+import { format, type Draft, type Format } from "./format";
 
 /** `text` with the selection between the first two `|`, or at a single one. */
 function draft(marked: string): Draft {
@@ -90,11 +90,5 @@ describe("format", () => {
   it("keeps the next line out of the quote with a blank line", () => {
     expect(marked("quote", "|one\ntwo")).toBe("> |one\n\ntwo");
     expect(marked("quote", "|one|\n\ntwo")).toBe("|> one|\n\ntwo");
-  });
-});
-
-describe("blockquote", () => {
-  it("quotes every line and ends with a blank line for the reply", () => {
-    expect(blockquote("one\ntwo")).toBe("> one\n> two\n\n");
   });
 });

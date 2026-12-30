@@ -509,6 +509,7 @@ async fn store(pool: &PgPool, mut event: Value) -> Value {
     event["image_count"] = json!(image_count);
     event["call_id"] = json!(call_id);
     event["file_count"] = json!(file_count);
+    event["reply_to"] = json!(0);
     event
 }
 
@@ -526,6 +527,7 @@ fn answered(event: &v1::Event) -> Value {
         "image_count": event.image_count,
         "call_id": event.call_id,
         "file_count": event.file_count,
+        "reply_to": event.reply_to,
     })
 }
 

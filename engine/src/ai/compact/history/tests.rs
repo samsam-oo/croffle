@@ -13,6 +13,8 @@ fn message(turn: i64, role: &str, text: &str) -> Message {
         text: text.to_owned(),
         images: 0,
         files: 0,
+        reply_to: 0,
+        answers: String::new(),
     }
 }
 
@@ -249,7 +251,17 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
             .cursor
     };
     let question = event("user", "which one?", 2).await;
-    let correction = event("user", "actually the first", 1).await;
+    let correction = v1::Event {
+        bot_id: bot,
+        session_id: session,
+        kind: "user".to_owned(),
+        text: "actually the first".to_owned(),
+        image_count: 1,
+        reply_to: question,
+        ..v1::Event::default()
+    };
+    let correction = state.events.append(device, correction).await;
+    let correction = correction.expect("append a reply").cursor;
     let turn = event("ai_started", &question.to_string(), 0).await;
     event("user", "still queued", 0).await;
     event("ai_steered", &format!("{correction}:0"), 0).await;
@@ -285,7 +297,8 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
         rows,
         [
             serde_json::json!({"user":"which one?", "images":2, "files":1}),
-            serde_json::json!({"steered":"actually the first", "images":1}),
+            serde_json::json!({"steered":"actually the first", "images":1, "reply_to":{
+                "id":question, "speaker":"user", "text":"which one?", "images":2, "files":1}}),
             serde_json::json!({"assistant":"blue sky", "images":3}),
         ]
     );

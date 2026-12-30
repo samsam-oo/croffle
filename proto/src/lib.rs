@@ -116,7 +116,8 @@ pub enum WireError {
     /// The named schema field breaks its rule: a non-positive required ID, a
     /// negative optional ID or cursor, an event time out of range, or a
     /// malformed key, kind, code, provider, model, effort, saved-model flag,
-    /// fast mode, account, image or file ID list, or image or file count.
+    /// fast mode, account, image or file ID list, image or file count, or
+    /// reply mark.
     InvalidField(&'static str),
 }
 
@@ -198,6 +199,7 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
                     && send.image_ids.len() + send.file_ids.len() <= MAX_CHAT_ATTACHMENTS,
                 "file_ids",
             )?;
+            check(send.reply_to >= 0, "reply_to")?;
             if send.image_ids.is_empty() && send.file_ids.is_empty() {
                 required_text(&send.text)?;
             } else {
@@ -277,6 +279,10 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
                 "file_count",
             )?;
             check(event.call_id >= 0, "call_id")?;
+            check(
+                event.reply_to == 0 || (event.reply_to > 0 && event.kind == "user"),
+                "reply_to",
+            )?;
             bounded_text(&event.text)
         }
         Some(Payload::Error(error)) => check(is_name(&error.code), "code"),
@@ -399,6 +405,7 @@ mod tests {
             model_override: Some(choice),
             image_ids: Vec::new(),
             file_ids: Vec::new(),
+            reply_to: 0,
         }))
     }
 
@@ -413,6 +420,7 @@ mod tests {
             model_override: None,
             image_ids,
             file_ids,
+            reply_to: 0,
         }))
     }
 
@@ -444,6 +452,23 @@ mod tests {
         envelope(Payload::Event(Event {
             kind: "result".to_owned(),
             call_id,
+            ..event()
+        }))
+    }
+
+    fn send_reply(reply_to: i64) -> Envelope {
+        envelope(Payload::SendChat(SendChat {
+            session_id: 1,
+            text: "hi".to_owned(),
+            reply_to,
+            ..SendChat::default()
+        }))
+    }
+
+    fn event_reply(kind: &str, reply_to: i64) -> Envelope {
+        envelope(Payload::Event(Event {
+            kind: kind.to_owned(),
+            reply_to,
             ..event()
         }))
     }
@@ -495,6 +520,7 @@ mod tests {
             image_count: 0,
             call_id: 0,
             file_count: 0,
+            reply_to: 0,
         }
     }
 
@@ -640,6 +666,7 @@ mod tests {
                     model_override: None,
                     image_ids: Vec::new(),
                     file_ids: Vec::new(),
+                    reply_to: 0,
                 })),
                 invalid("session_id"),
             ),
@@ -889,6 +916,12 @@ mod tests {
             (event_files("assistant", 0, 1), invalid("file_count")),
             (event_call(i64::MAX), Ok(())),
             (event_call(-1), invalid("call_id")),
+            (send_reply(i64::MAX), Ok(())),
+            (send_reply(-1), invalid("reply_to")),
+            (event_reply("user", i64::MAX), Ok(())),
+            (event_reply("user", -1), invalid("reply_to")),
+            (event_reply("assistant", 1), invalid("reply_to")),
+            (event_reply("import_user", 1), invalid("reply_to")),
             (
                 envelope(Payload::Error(Error {
                     code: "unauthorized".to_owned(),
@@ -908,6 +941,7 @@ mod tests {
                     chat_account_override: true,
                     chat_images: true,
                     chat_files: true,
+                    chat_replies: true,
                 })),
                 Ok(()),
             ),
@@ -918,6 +952,7 @@ mod tests {
                     chat_account_override: false,
                     chat_images: false,
                     chat_files: false,
+                    chat_replies: false,
                 })),
                 Ok(()),
             ),
@@ -928,6 +963,7 @@ mod tests {
                     chat_account_override: true,
                     chat_images: true,
                     chat_files: true,
+                    chat_replies: true,
                 })),
                 invalid("device_id"),
             ),
@@ -938,6 +974,7 @@ mod tests {
                     chat_account_override: true,
                     chat_images: true,
                     chat_files: true,
+                    chat_replies: true,
                 })),
                 invalid("cursor"),
             ),
@@ -966,6 +1003,7 @@ mod tests {
             image_count: u32::MAX,
             call_id: -1,
             file_count: u32::MAX,
+            reply_to: -1,
         }));
         // Negative IDs and times and these counts are invalid but encode to
         // the longest varints, so this bounds the size of every valid event.
@@ -996,6 +1034,7 @@ mod tests {
             }),
             image_ids: upload_ids(MAX_CHAT_ATTACHMENTS),
             file_ids: Vec::new(),
+            reply_to: i64::MAX,
         }));
         let bytes = encode_envelope(&largest).expect("largest send chat encodes");
         assert!(bytes.len() < MAX_ENVELOPE_BYTES);

@@ -795,7 +795,7 @@ describe("Conversation history", () => {
     rerender(view(bot.sessionId));
     scrollTo(10 * ROW);
     expect(notice()).toBeNull();
-    expect(within(log()).getByRole("alert")).toHaveTextContent("Not sent.");
+    expect(within(log()).getByRole("alert")).toHaveTextContent("Not sent");
     scrollTo(0);
     expect(notice()).toBeVisible();
   });
@@ -1347,7 +1347,7 @@ describe("Following a reply being written", () => {
   });
 
   it("moves for a message sent as for what follows it, in one motion", () => {
-    const { events } = history({ events: messages(101, 110) });
+    const { events } = history({ events: messages(101, 110), older: true });
     const engine = engineWith(events);
     const view = (change: Partial<Engine>) => (
       <Conversation engine={{ ...engine, ...change }} bot={bot} />
@@ -1849,7 +1849,8 @@ describe("Conversation opened by a link to a message", () => {
     ];
     visit(linkTo(104));
     history({ events: cut });
-    render(<Conversation engine={engineWith(cut)} bot={bot} />);
+    const quotes = () => Promise.resolve([]);
+    render(<Conversation engine={{ ...engineWith(cut), quotes }} bot={bot} />);
     expect(marked()).toEqual(["It is noon."]);
 
     const menuOf = (text: string) => {
@@ -1864,8 +1865,7 @@ describe("Conversation opened by a link to a message", () => {
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       return items;
     };
-    expect(menuOf("It is noon.")).toContain("Copy message link");
-    expect(menuOf("Checking.")).toContain("Quote reply");
-    expect(menuOf("Checking.")).not.toContain("Copy message link");
+    expect(menuOf("It is noon.")).toEqual(["Reply", "Copy", "Copy link"]);
+    expect(menuOf("Checking.")).toEqual(["Copy"]);
   });
 });

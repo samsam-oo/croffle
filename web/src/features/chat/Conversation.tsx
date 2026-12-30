@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -31,6 +32,7 @@ import { ChatAvatar } from "../roster/ChatAvatar";
 import { archiveIndex } from "../roster/explorer";
 import { useScreenshots, type Shot } from "../screen/shots";
 import {
+  messagePage,
   messageUrl,
   navigate,
   ProfileContext,
@@ -93,6 +95,7 @@ import {
   MessageLog,
 } from "./MessageLog";
 import { FieldDock } from "./MessageField";
+import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
@@ -100,14 +103,15 @@ import { FaceContext, facesOf, RESTING, type Face } from "./moods";
 import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
-import { ReceiptTime } from "./ReceiptTime";
-import { Receipts } from "./receipts";
+import { repliesOf } from "./replies";
 import { Reply } from "./Reply";
+import { ReplyQuote } from "./ReplyQuote";
 import { RowAvatar } from "./RowAvatar";
 import type { ChatHistories } from "./histories";
 import { ImageGallery } from "./ImageGallery";
 import { GroupLeads, RowGroups, rowsOf, type RowView } from "./rows";
-import { NotSent, Sending } from "./SendState";
+import { Seen } from "./seen";
+import { NotSent, Sending, SendProblem } from "./SendState";
 import { sentEvents } from "./sentEvents";
 import {
   activityOf,
@@ -124,8 +128,9 @@ import { useChatDrop } from "./useFileDrop";
 import { useLatestRows } from "./useLatestRows";
 import { useLogPages } from "./useLogPages";
 import { askKey, useMessageLog } from "./useMessageLog";
-import { useMessageActions } from "./useMessageActions";
+import { useMessageActions, type MessageTarget } from "./useMessageActions";
 import { useMoods } from "./useMoods";
+import { useQuotes } from "./useQuotes";
 import { UserMessage } from "./UserMessage";
 
 /**
@@ -159,6 +164,8 @@ interface Visit {
   readonly opened: boolean;
   /** `done` once the message is no longer marked, or was given up on. */
   readonly stage: "seeking" | "found" | "done";
+  /** How often a quote led to it again since. */
+  readonly again: number;
 }
 
 /**
@@ -277,6 +284,26 @@ function sameAuthor(
       return by !== null && botOf(other, chat) === by;
     }
   }
+}
+
+/** Whether an item is a message, not a step or a card. */
+function isMessage({ type }: Item): boolean {
+  return (
+    type === "user" ||
+    type === "reply" ||
+    type === "images" ||
+    type === "import_user" ||
+    type === "import_assistant"
+  );
+}
+
+/** When a message or note was logged, or its words ended; 0 for unknown. */
+function timeOf(item: Item): number {
+  return item.type === "reply"
+    ? item.endedAtMs
+    : "createdAtMs" in item
+      ? item.createdAtMs
+      : 0;
 }
 
 /** Whether a message with images or files has a caption to show. */
@@ -504,19 +531,24 @@ interface LogProps {
   readonly arrivals: bigint | null;
   /** Report only the mount of a fresh message from this device. */
   readonly onSendMount: (entry: HTMLLIElement | null) => void;
-  /** When entries that arrived live came in. */
-  readonly receipts: Receipts;
+  /** The entries that arrived live, which do so once. */
+  readonly seen: Seen;
   /**
    * Keys of the items whose end may lie past the loaded older messages: no
    * progress, no decision.
    */
   readonly clipped: ReadonlySet<string>;
-  /** Opens the Quick actions of the message with that key, `text` as shown. */
+  /** Opens the Quick actions of a message. */
   readonly onQuickActions: (
     event: MessageMenuEvent,
-    text: string,
-    key: string,
+    target: MessageTarget,
   ) => void;
+  /** The bar below it. */
+  readonly barOf: (target: MessageTarget) => MessageBar;
+  /** Has the draft answer it; undefined where the engine takes no answers. */
+  readonly onReply: ((target: MessageTarget) => void) | undefined;
+  /** Goes to the message at that cursor. */
+  readonly onOpenQuote: (cursor: bigint) => void;
 }
 
 interface EntryProps extends LogProps, Omit<RowView, "key" | "day"> {
@@ -550,18 +582,23 @@ const Entry = memo(function Entry({
   engine,
   approving,
   pending,
+  quoted,
   resending,
   start,
   end,
+  last,
   prompted,
   cutoff,
   arrivals,
   onSendMount,
-  receipts,
+  seen,
   clipped,
   shots,
   linked,
   onQuickActions,
+  barOf,
+  onReply,
+  onOpenQuote,
 }: EntryProps) {
   useLocale();
   // What its leading mentions are read with; text to or from an import and a
@@ -570,40 +607,57 @@ const Entry = memo(function Entry({
     item.type === "user"
       ? readersOf(item.text, item.botId, mentionable)
       : participants;
+  const time = timeOf(item);
+  const failed = pending?.state === "failed" ? resending : null;
+  const targetOf = (text: string): MessageTarget => ({
+    // One on its way has no cursor yet to answer or link to.
+    ...(pending === undefined ? { key: item.key } : {}),
+    text: shownMentions(text, readers),
+    at: time === 0 ? undefined : time,
+    unsent:
+      failed === null || pending === undefined
+        ? undefined
+        : {
+            edit: () => {
+              failed.edit(pending);
+            },
+            discard: () => {
+              failed.discard(pending);
+            },
+          },
+  });
   const openActions = (event: MessageMenuEvent, text: string) => {
-    onQuickActions(event, shownMentions(text, readers), item.key);
+    onQuickActions(event, targetOf(text));
   };
+  const swipe = (text: string) =>
+    onReply === undefined || pending !== undefined
+      ? undefined
+      : () => {
+          onReply(targetOf(text));
+        };
   // Paging may bring an entry back, and a background tab would play all it
   // missed at once: neither arrives.
   const arrives = (key: string) =>
     arrivals !== null &&
     BigInt(key) > arrivals &&
-    receipts.at(key, false) === undefined &&
+    !seen.has(key) &&
     document.visibilityState !== "hidden";
   const original =
     item.type === "import_user" || item.type === "import_assistant";
-  // Before the receipt below, which marks the entry as seen.
+  // Before the effect below, which marks the entry as seen.
   const [fresh] = useState(() => !original && arrives(item.key));
   const arriving = fresh && arrivals !== null;
-  // An import did not arrive live. Keep each source time, even for two
-  // consecutive messages of one speaker, and never guess a missing time.
-  const [time, setTime] = useState(() =>
-    original
-      ? item.createdAtMs === 0
-        ? undefined
-        : item.createdAtMs
-      : receipts.at(item.key, cutoff !== null && BigInt(item.key) > cutoff),
+  // A message sent from here is no news either once it has its event.
+  const [live] = useState(
+    () =>
+      !original &&
+      (pending !== undefined || (cutoff !== null && BigInt(item.key) > cutoff)),
   );
-  // A message sent from here keeps the time it was sent at, last retry
-  // included, and is no news once it has its event.
-  if (pending !== undefined && time !== pending.sentAtMs) {
-    setTime(pending.sentAtMs);
-  }
   useLayoutEffect(() => {
-    if (!original && time !== undefined) {
-      receipts.at(item.key, true, time);
+    if (live) {
+      seen.add(item.key);
     }
-  }, [receipts, original, item.key, time]);
+  }, [seen, live, item.key]);
   switch (item.type) {
     case "import_user":
     case "user": {
@@ -638,29 +692,42 @@ const Entry = memo(function Entry({
           command={command}
           participants={readers}
           linked={linked}
+          quote={
+            item.type !== "user" || quoted === undefined ? undefined : (
+              <ReplyQuote
+                quoted={quoted}
+                onOpen={() => {
+                  onOpenQuote(item.replyTo);
+                }}
+              />
+            )
+          }
+          state={
+            pending === undefined ? (
+              last && time !== 0 ? (
+                <MessageTime time={time} mine />
+              ) : null
+            ) : failed !== null ? (
+              <NotSent
+                problem={pending.problem}
+                online={failed.online}
+                onRetry={() => {
+                  failed.retry(pending);
+                }}
+              />
+            ) : last ? (
+              <Sending since={pending.sentAtMs} />
+            ) : null
+          }
+          note={
+            failed === null || (pending?.problem ?? null) === null ? null : (
+              <SendProblem text={pending?.problem ?? ""} />
+            )
+          }
           onQuickActions={openActions}
-        >
-          {pending?.state === "failed" && resending !== null ? (
-            <NotSent
-              problem={pending.problem}
-              online={resending.online}
-              onRetry={() => {
-                resending.retry(pending);
-              }}
-              onEdit={() => {
-                resending.edit(pending);
-              }}
-              onDiscard={() => {
-                resending.discard(pending);
-              }}
-            />
-          ) : (!original && !end) || time === undefined ? null : pending ===
-            undefined ? (
-            <ReceiptTime time={time} original={original} />
-          ) : (
-            <Sending since={pending.sentAtMs} />
-          )}
-        </UserMessage>
+          barOf={() => barOf(targetOf(caption ? item.text : ""))}
+          onSwipe={swipe(item.text)}
+        />
       );
     }
     case "reply": {
@@ -674,14 +741,16 @@ const Entry = memo(function Entry({
           engine={engine}
           start={start}
           end={end}
+          last={last}
           prompted={prompted}
-          time={end ? time : undefined}
           named={group || by !== bot}
           participants={participants}
           live={cutoff !== null && BigInt(item.key) > cutoff}
           arriving={arriving}
           linked={linked}
           onQuickActions={openActions}
+          barOf={() => barOf(targetOf(item.text))}
+          onSwipe={swipe(item.text)}
         />
       );
     }
@@ -699,6 +768,11 @@ const Entry = memo(function Entry({
           avatar={<RowAvatar bot={by} />}
           arriving={arriving}
           effect="rise"
+          state={
+            last && time !== 0 ? <MessageTime time={time} mine={false} /> : null
+          }
+          barOf={() => barOf(targetOf(caption ? item.text : ""))}
+          onSwipe={swipe(item.text)}
         >
           {start ? (
             <Sender mine={false} shown={named}>
@@ -711,6 +785,13 @@ const Entry = memo(function Entry({
               cursor={BigInt(item.key)}
               count={item.images}
               linked={linked && !caption}
+              onQuickActions={
+                caption
+                  ? undefined
+                  : (event) => {
+                      openActions(event, "");
+                    }
+              }
             />
           )}
           {caption ? (
@@ -722,9 +803,6 @@ const Entry = memo(function Entry({
               onQuickActions={openActions}
               className={cn(bubble(false, end))}
             />
-          ) : null}
-          {(original || end) && time !== undefined ? (
-            <ReceiptTime time={time} original={original} />
           ) : null}
         </MessageRow>
       );
@@ -1044,7 +1122,7 @@ export function Conversation({
   const wide = useWide();
   const profiles = useContext(ProfileContext);
   const { open: openBotMenu, menu: botMenu } = useBotMenu();
-  const [receipts] = useState(() => new Receipts());
+  const [seen] = useState(() => new Seen());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
   const [kept] = useState(() => ({
@@ -1249,6 +1327,31 @@ export function Conversation({
       dated: [...history.events, ...events],
     };
   }, [kept, logged, history.events, sent, deviceId, bot, mentionable]);
+  // What the draft answers. An engine that takes no answers shows none.
+  const [ownDrafts] = useState(() => new Map<bigint, string>());
+  const answers = repliesOf(drafts ?? ownDrafts);
+  const chosen = useSyncExternalStore(answers.subscribe, () =>
+    answers.get(bot.sessionId),
+  );
+  const takesReplies = engine.quotes !== undefined;
+  const replyTo = takesReplies ? chosen : 0n;
+  const setReply = useCallback(
+    (cursor: bigint) => {
+      answers.set(bot.sessionId, cursor);
+    },
+    [answers, bot.sessionId],
+  );
+  const quotes = useQuotes({
+    engine,
+    sessionId: bot.sessionId,
+    items,
+    events: history.events,
+    draft: replyTo,
+    visible,
+    nameOf,
+    participants,
+    mentionable,
+  });
   // Each opening of a link goes to its message and marks it once, updated
   // during render like the stretch above.
   const [visit, setVisit] = useState<Visit>(() => ({
@@ -1256,6 +1359,7 @@ export function Conversation({
     cursor: linkCursor,
     opened: false,
     stage: "seeking",
+    again: 0,
   }));
   const sought = history.seeking ?? null;
   const linked = useMemo(
@@ -1273,6 +1377,7 @@ export function Conversation({
         visit.sessionId === bot.sessionId &&
         (visit.opened || visit.cursor === null || visit.stage !== "seeking"),
       stage: "seeking",
+      again: 0,
     });
   } else if (linked !== null && visit.stage === "seeking") {
     setVisit({ ...visit, stage: "found" });
@@ -1298,11 +1403,17 @@ export function Conversation({
       ? askKey(destination.target)
       : null;
   const linkedKey = linked?.key ?? question;
-  const goal = linkCursor ?? question;
-  // Where a new local day starts, dated by each entry's event.
+  // Another one each time it is asked for, or the log would stay where it is.
+  const goal =
+    linkCursor !== null && visit.again > 0
+      ? `${String(linkCursor)}:${String(visit.again)}`
+      : (linkCursor ?? question);
+  // Where a new local day starts, dated by each entry's event; the first one
+  // of all has its date as well.
+  const whole = engine.tail !== null && !history.older && !history.newer;
   const breaks = useMemo(
-    () => kept.breaks.of(dayBreaks(items, dated)),
-    [kept, items, dated],
+    () => kept.breaks.of(dayBreaks(items, dated, whole)),
+    [kept, items, dated, whole],
   );
   const loadedRows = useMemo(
     () => rowsOf(items, breaks, leads),
@@ -1471,31 +1582,80 @@ export function Conversation({
   useLayoutEffect(() => {
     pressed.current = { items, events: history.events };
   }, [items, history.events]);
-  const urlOf = useCallback(
-    (entry: string) => {
-      // Of two parts of a cut reply that read as the same cursor, the link
-      // would open the later one: the other has none.
-      const cursor = BigInt(entry);
-      const { items: all, events } = pressed.current;
-      return !isPendingId(cursor) &&
-        messageAt(all, events, cursor)?.key === entry
-        ? messageUrl(bot.sessionId, cursor)
-        : null;
-    },
-    [bot.sessionId],
-  );
-  const onQuote = useCallback((text: string) => {
-    composer.current?.quote(text);
+  const { seekAgain } = history;
+  const names = useCallback((entry: string) => {
+    // Of two parts of a cut reply that read as the same cursor, it names the
+    // later one: the other has no link and cannot be answered.
+    const cursor = BigInt(entry);
+    const { items: all, events } = pressed.current;
+    return (
+      !isPendingId(cursor) && messageAt(all, events, cursor)?.key === entry
+    );
   }, []);
+  const urlOf = useCallback(
+    (entry: string) =>
+      names(entry) ? messageUrl(bot.sessionId, BigInt(entry)) : null,
+    [names, bot.sessionId],
+  );
+  const answer = useCallback(
+    ({ key: entry }: MessageTarget) => {
+      if (entry !== undefined && names(entry)) {
+        composer.current?.answer(BigInt(entry));
+      }
+    },
+    [names],
+  );
+  const onReply = takesReplies ? answer : undefined;
   const {
     open: openMessageActions,
+    barOf,
     copy: copyMessage,
     overlays,
-  } = useMessageActions({ urlOf, onQuote });
+  } = useMessageActions({
+    urlOf,
+    answers: names,
+    onReply,
+  });
+  const onOpenQuote = useCallback(
+    (cursor: bigint) => {
+      if (cursor === linkCursor) {
+        // The address stays as it is, so nothing else would go there again.
+        seekAgain?.();
+        setVisit((now) => ({
+          ...now,
+          opened: true,
+          stage: "seeking",
+          again: now.again + 1,
+        }));
+      } else {
+        navigate("chat", messagePage(bot.sessionId, cursor), "replace");
+      }
+    },
+    [bot.sessionId, linkCursor, seekAgain],
+  );
 
   const { confirmed } = engine;
   const groups = useMemo(() => {
     const chat = { group, speaker, bot };
+    // The last message of each run of one author's, which has their time.
+    const closing = new Set<string>();
+    let followed = false;
+    for (let at = items.length - 1; at >= 0; at -= 1) {
+      const item = items[at];
+      const next = items[at + 1];
+      if (item === undefined) continue;
+      if (
+        next === undefined ||
+        breaks.has(next.key) ||
+        !sameAuthor(item, next, chat)
+      ) {
+        followed = false;
+      }
+      if (isMessage(item) && !followed) {
+        closing.add(item.key);
+        followed = true;
+      }
+    }
     return kept.groups.of(
       rows.map(({ item, index, tools, notices, id }) => {
         const before = items[index - 1];
@@ -1513,16 +1673,21 @@ export function Conversation({
             after === undefined ||
             breaks.has(after.key) ||
             !sameAuthor(item, after, chat),
+          last: closing.has(item.key),
           // A plain reminder only notifies, as most notices do; the others
           // start the turn that follows them.
           prompted:
             (before?.type === "automation" && before.kind !== "reminder") ||
             (before?.type === "notice" && before.woke),
           pending: sent.find((message) => String(message.id) === item.key),
+          quoted:
+            item.type === "user"
+              ? quotes.get(item.replyTo.toString())
+              : undefined,
         };
       }),
     );
-  }, [kept, rows, items, breaks, confirmed, sent, group, speaker, bot]);
+  }, [kept, rows, items, breaks, confirmed, sent, quotes, group, speaker, bot]);
   // Older messages, shown without the latest ones, are none of a turn now.
   const faces = useMemo(
     () => kept.faces.of(history.newer ? NO_FACES : facesOf(groups, turns)),
@@ -1622,9 +1787,12 @@ export function Conversation({
       cutoff,
       arrivals,
       onSendMount,
-      receipts,
+      seen,
       clipped,
       onQuickActions: openMessageActions,
+      barOf,
+      onReply,
+      onOpenQuote,
     }),
     [
       bot,
@@ -1640,9 +1808,12 @@ export function Conversation({
       cutoff,
       arrivals,
       onSendMount,
-      receipts,
+      seen,
       clipped,
       openMessageActions,
+      barOf,
+      onReply,
+      onOpenQuote,
     ],
   );
 
@@ -2166,6 +2337,9 @@ export function Conversation({
           name={group ? title : bot.name}
           participants={mentionable}
           drafts={drafts}
+          replyTo={replyTo}
+          quoted={quotes.get(replyTo.toString())}
+          onReply={setReply}
           turn={reply?.turn ?? 0n}
           replies={replies.length}
           model={wide ? null : chatAi.model}

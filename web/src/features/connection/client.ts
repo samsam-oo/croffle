@@ -24,6 +24,7 @@ import type {
   ModelOverride,
   NodeInfo,
   PendingSend,
+  Quote,
   ReadMark,
   SentFile,
   TreeChange,
@@ -231,6 +232,8 @@ export interface Snapshot {
   chatImages: boolean;
   /** Whether it takes files. */
   chatFiles: boolean;
+  /** Whether a message can answer another one. */
+  chatReplies: boolean;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
@@ -421,6 +424,8 @@ export class EngineClient {
   #chatImages = false;
   /** Whether it announced that it takes files. */
   #chatFiles = false;
+  /** Whether it announced that a message can answer another one. */
+  #chatReplies = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   /** The log is stale (engine `conflict` on resume); replay from zero. */
@@ -527,9 +532,19 @@ export class EngineClient {
     text: string,
     modelOverride?: ModelOverride,
     attached: Attachments = NOTHING_ATTACHED,
+    replyTo = 0n,
   ): boolean => {
     const { imageIds, images, fileIds, files } = attached;
-    if (!this.#sendChat(sessionId, text, modelOverride, imageIds, fileIds)) {
+    if (
+      !this.#sendChat(
+        sessionId,
+        text,
+        modelOverride,
+        imageIds,
+        fileIds,
+        replyTo,
+      )
+    ) {
       return false;
     }
     this.#outbox.add(
@@ -539,6 +554,7 @@ export class EngineClient {
       images,
       imageIds.length,
       files,
+      replyTo,
     );
     this.#emit();
     return true;
@@ -551,6 +567,7 @@ export class EngineClient {
     modelOverride: ModelOverride | undefined,
     imageIds: readonly string[],
     fileIds: readonly string[],
+    replyTo: bigint,
   ): boolean {
     const images = imageIds.length > 0;
     const files = fileIds.length > 0;
@@ -563,6 +580,8 @@ export class EngineClient {
       !areUploadIds(imageIds, fileIds) ||
       (images && !this.#chatImages) ||
       (files && !this.#chatFiles) ||
+      replyTo < 0n ||
+      (replyTo > 0n && !this.#chatReplies) ||
       (modelOverride !== undefined &&
         (!isModelOverride(modelOverride) ||
           (modelOverride.accountId !== undefined && !this.#accountOverride)))
@@ -570,7 +589,7 @@ export class EngineClient {
       return false;
     }
     socket.send(
-      sendChatFrame(sessionId, text, modelOverride, imageIds, fileIds),
+      sendChatFrame(sessionId, text, modelOverride, imageIds, fileIds, replyTo),
     );
     return true;
   }
@@ -610,6 +629,7 @@ export class EngineClient {
       sent.override,
       imageIds,
       fileIds,
+      sent.replyTo,
     );
     if (taken) {
       this.#outbox.resent(sent);
@@ -1106,6 +1126,32 @@ export class EngineClient {
     }
   };
 
+  readonly quotes = async (
+    sessionId: bigint,
+    cursors: readonly bigint[],
+  ): Promise<readonly Quote[]> => {
+    const key = this.#key;
+    const log = this.#log;
+    const fresh = () => key !== "" && key === this.#key && log === this.#log;
+    if (!fresh()) {
+      throw new api.RequestError(0, "stale");
+    }
+    try {
+      const quotes = await api.loadQuotes(key, sessionId, cursors);
+      if (fresh()) {
+        return quotes;
+      }
+    } catch (error) {
+      if (fresh()) {
+        if (error instanceof api.RequestError && error.status === 401) {
+          this.#forget(MESSAGES.unauthorized);
+        }
+        throw error;
+      }
+    }
+    throw new api.RequestError(0, "stale");
+  };
+
   readonly searchMessages = async (
     query: string,
     before: bigint | null,
@@ -1164,6 +1210,7 @@ export class EngineClient {
       log: this.#log,
       chatImages: this.#chatImages,
       chatFiles: this.#chatFiles,
+      chatReplies: this.#chatReplies,
       roomReads: this.#roomReads,
     };
   }
@@ -1614,6 +1661,7 @@ export class EngineClient {
     this.#deviceId = 0n;
     this.#chatImages = false;
     this.#chatFiles = false;
+    this.#chatReplies = false;
     this.#bots = [];
     this.#botsRead = false;
     this.#nodes = [];
@@ -1824,6 +1872,7 @@ export class EngineClient {
         this.#accountOverride = payload.value.chatAccountOverride;
         this.#chatImages = payload.value.chatImages;
         this.#chatFiles = payload.value.chatFiles;
+        this.#chatReplies = payload.value.chatReplies;
         this.#failures = 0;
         this.#error = null;
         this.#deviceId = payload.value.deviceId;

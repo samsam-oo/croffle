@@ -272,6 +272,51 @@ async fn imported_messages_join_only_their_own_parts_and_have_no_inferred_reply_
     setup.finish().await;
 }
 
+/// A message sent as an answer leads to the message it answers, for a part of
+/// a reply to the whole reply, unless there is nothing to read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_message_names_the_message_it_answers() {
+    let mut setup = Setup::start().await;
+    let question = setup.add("user", "plan?").await;
+    setup.add("ai_started", "").await;
+    setup.add("ai_delta", "Blue.").await;
+    let part = setup.add("ai_boundary", "5").await;
+    setup.add("ai_tool", "/run ls").await;
+    let whole = setup.add("assistant", "Blue. Red.").await;
+    let failed = setup.add("ai_started", &question.to_string()).await;
+    setup.add("ai_failed", "unavailable").await;
+    let answer = async |reply_to: i64| {
+        let event = v1::Event {
+            kind: "user".to_owned(),
+            bot_id: setup.bot,
+            session_id: setup.session,
+            text: "why?".to_owned(),
+            reply_to,
+            ..v1::Event::default()
+        };
+        let stored = setup.events.append(setup.device, event).await;
+        stored.expect("append a reply").cursor
+    };
+    let red = answer(part).await;
+    let ending = answer(whole).await;
+    let own = answer(question).await;
+    let lost = answer(failed).await;
+    setup.add("user", "now").await;
+    setup.run("").await;
+    for (id, reply_to) in [
+        (red, Some(json!(whole))),
+        (ending, Some(json!(whole))),
+        (own, Some(json!(question))),
+        (lost, None),
+        (question, None),
+        (whole, Some(json!(question))),
+    ] {
+        let read = setup.search(json!({"op": "read", "id": id})).await;
+        assert_eq!(read["message"].get("reply_to"), reply_to.as_ref(), "{read}");
+    }
+    setup.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn recall_finds_only_other_chats_of_this_bot_and_logs_no_content() {
     let mut setup = Setup::start().await;

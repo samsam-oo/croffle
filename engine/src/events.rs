@@ -26,7 +26,9 @@
 //! the connected pages only (see `screenshots.rs`) and stores nothing.
 //! Images a user sends or the AI shows are stored next to the log (see
 //! `images.rs`); their event carries only their number, `image_count`. So
-//! are files a user sends (see `files.rs`), counted by `file_count`.
+//! are files a user sends (see `files.rs`), counted by `file_count`. A `user`
+//! event names the message it answers, if any, in `reply_to`, and holds
+//! nothing of its text (see `chat/quote.rs`).
 //!
 //! Calls of one AI turn may run at the same time, so the `result` or `error`
 //! of one that needed no approval names its `ai_tool` event in `call_id`.
@@ -68,8 +70,22 @@ const HISTORY_LIMIT: i64 = 40;
 const WAKE_CAPACITY: usize = 16;
 
 /// A stored event: `cursor, actor_id, kind, bot_id, session_id,
-/// approval_id, text, created_at_ms, image_count, call_id, file_count`.
-type Row = (i64, i64, String, i64, i64, i64, String, i64, i32, i64, i32);
+/// approval_id, text, created_at_ms, image_count, call_id, file_count,
+/// reply_to`.
+type Row = (
+    i64,
+    i64,
+    String,
+    i64,
+    i64,
+    i64,
+    String,
+    i64,
+    i32,
+    i64,
+    i32,
+    i64,
+);
 
 /// [`Events::recent`] in one statement, so one snapshot: the newest
 /// [`RECENT_LIMIT`] visible events (`$1`) by the primary key, plus, older
@@ -91,7 +107,7 @@ const RECENT: &str = "\
     WITH tail AS ( \
         SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
             CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-            e.created_at_ms, e.image_count, e.call_id, e.file_count \
+            e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
         FROM croffle.events e \
         LEFT JOIN croffle.sessions s ON s.id = e.session_id \
         WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') AND (e.session_id = 0 OR NOT s.channel_only \
@@ -121,18 +137,18 @@ const RECENT: &str = "\
         WHERE t.cursor < edge.cursor AND t.assignment IS NULL \
     ) \
     SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
-        image_count, call_id, file_count \
+        image_count, call_id, file_count, reply_to \
     FROM tail \
     UNION ALL \
     SELECT e.cursor, e.actor_id, e.kind, e.bot_id, e.session_id, e.approval_id, e.text, \
-        e.created_at_ms, e.image_count, e.call_id, e.file_count \
+        e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
     FROM markers m JOIN croffle.events e ON e.cursor = m.cursor \
     CROSS JOIN edge WHERE e.cursor < edge.cursor \
     UNION ALL \
     SELECT * FROM ( \
         SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
             CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-            e.created_at_ms, e.image_count, e.call_id, e.file_count \
+            e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
         FROM croffle.approvals a \
         JOIN croffle.events e \
             ON e.approval_id = a.id AND e.kind = 'approval_requested' \
@@ -149,7 +165,7 @@ const RECENT: &str = "\
 const VISIBLE: &str = "\
     SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
         CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-        e.created_at_ms, e.image_count, e.call_id, e.file_count \
+        e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
     FROM croffle.events e \
     LEFT JOIN croffle.sessions s ON s.id = e.session_id \
     WHERE e.cursor > $1 AND e.kind <> 'channel' \
@@ -161,7 +177,7 @@ const VISIBLE: &str = "\
 /// `events_session_cursor`.
 const OLDER: &str = "\
     SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
-        image_count, call_id, file_count \
+        image_count, call_id, file_count, reply_to \
     FROM croffle.events \
     WHERE session_id = $1 AND cursor < $2 AND kind <> 'channel' AND EXISTS ( \
         SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
@@ -172,7 +188,7 @@ const OLDER: &str = "\
 /// `events_session_cursor`.
 const NEWER: &str = "\
     SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
-        image_count, call_id, file_count \
+        image_count, call_id, file_count, reply_to \
     FROM croffle.events \
     WHERE session_id = $1 AND cursor > $2 AND kind <> 'channel' AND EXISTS ( \
         SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
@@ -231,7 +247,7 @@ impl Events {
         }
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, \
-                 created_at_ms, image_count, call_id, file_count \
+                 created_at_ms, image_count, call_id, file_count, reply_to \
              FROM croffle.events WHERE cursor > $1 ORDER BY cursor LIMIT $2",
         )
         .bind(after)
@@ -450,7 +466,9 @@ pub(crate) async fn imported_notes(
 /// `tx` ends: take other locks first, keep the rest of `tx` short, and call
 /// [`Events::notify`] after commit. Credential-shaped text is `Invalid`. An
 /// event with an `image_count` or `file_count` gets exactly that many images
-/// and files inside `tx` (see `images.rs` and `files.rs`).
+/// and files inside `tx` (see `images.rs` and `files.rs`), and one with a
+/// `reply_to` names a message that shows in its session (see
+/// `chat/quote.rs`), which the caller checked.
 pub async fn append_in(
     tx: &mut Transaction<'_, Postgres>,
     actor_id: i64,
@@ -470,8 +488,8 @@ pub async fn append_in(
     (event.cursor, event.created_at_ms) = sqlx::query_as::<_, (i64, i64)>(
         "INSERT INTO croffle.events \
              (actor_id, kind, bot_id, session_id, approval_id, text, image_count, call_id, \
-              file_count) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING cursor, created_at_ms",
+              file_count, reply_to) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING cursor, created_at_ms",
     )
     .bind(event.actor_id)
     .bind(&event.kind)
@@ -482,6 +500,7 @@ pub async fn append_in(
     .bind(event.image_count.cast_signed())
     .bind(event.call_id)
     .bind(event.file_count.cast_signed())
+    .bind(event.reply_to)
     .fetch_one(&mut **tx)
     .await?;
     Ok(event)
@@ -501,6 +520,7 @@ fn event(
         image_count,
         call_id,
         file_count,
+        reply_to,
     ): Row,
 ) -> v1::Event {
     v1::Event {
@@ -515,6 +535,7 @@ fn event(
         image_count: image_count.cast_unsigned(),
         call_id,
         file_count: file_count.cast_unsigned(),
+        reply_to,
     }
 }
 

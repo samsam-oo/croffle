@@ -1,14 +1,26 @@
-import type { ReactNode, Ref } from "react";
+import {
+  useRef,
+  useState,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 
 import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Lane } from "./Lane";
+import { MessageFoot, type MessageBar } from "./MessageFoot";
+import { useSwipeReply } from "./useSwipeReply";
 
 /**
  * One message of a log, in every kind of chat, with all that belongs to it:
  * the user's own (`mine`) at the right, anyone else's, a person's or a
  * bot's, at the left past the column of avatars. Its `children`, one below
- * the other, are its Sender, bubbles, and state.
+ * the other, are its Sender and bubbles, with its `state` on the line below
+ * (see MessageFoot). While a mouse, a pen or the keyboard is on it, and while
+ * the menu of its bar is open, it has the bar that `barOf` makes; only this
+ * row renders for that.
  */
 export function MessageRow({
   ref,
@@ -21,6 +33,10 @@ export function MessageRow({
   effect,
   label,
   sought = false,
+  state = null,
+  note,
+  barOf,
+  onSwipe,
   children,
 }: {
   readonly ref?: Ref<HTMLLIElement> | undefined;
@@ -39,11 +55,49 @@ export function MessageRow({
   readonly label?: string;
   /** The message a link asked for: the article takes the focus. */
   readonly sought?: boolean;
+  /** Its time, or what became of sending it; null for none. */
+  readonly state?: ReactNode;
+  /** More about that, on a line of its own. */
+  readonly note?: ReactNode;
+  /** Called only while the pointer or the keyboard is on the row. */
+  readonly barOf?: (() => MessageBar) | undefined;
+  /** Answers it as a finger pulls it to the left. */
+  readonly onSwipe?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const pointed = barOf !== undefined && (hovered || focused || menu);
+  const body = useRef<HTMLDivElement>(null);
+  const sign = useSwipeReply(body, onSwipe);
+  const pointing =
+    barOf === undefined
+      ? undefined
+      : {
+          onPointerEnter: (event: PointerEvent) => {
+            // A finger has the menu instead.
+            if (event.pointerType !== "touch") setHovered(true);
+          },
+          onPointerLeave: () => {
+            setHovered(false);
+          },
+          onFocus: (event: FocusEvent) => {
+            if (event.target.matches(":focus-visible")) setFocused(true);
+          },
+          onBlur: (event: FocusEvent) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+              setFocused(false);
+            }
+          },
+        };
   const space = cn(
     start && (prompted ? "mt-1" : "mt-4"),
     start && !prompted && "sm:max-lg:mt-6",
+    // Its bar and tooltips lie over the messages below.
+    pointed && "relative z-sticky",
+    // A finger that pulls sideways is no scroll of the page.
+    onSwipe !== undefined && "touch-pan-y touch-pinch-zoom",
   );
   const sides = mine
     ? `
@@ -71,23 +125,32 @@ export function MessageRow({
         </Lane>
       )}
       <Arrival
+        ref={body}
         arriving={arriving}
         effect={effect}
         className={cn(
-          "flex flex-col gap-1",
+          "relative flex flex-col gap-1",
           mine ? "items-end" : "min-w-0 flex-1 items-start",
         )}
       >
         {children}
+        <MessageFoot
+          mine={mine}
+          state={state}
+          bar={pointed ? barOf() : null}
+          onMenu={setMenu}
+        />
+        {note}
       </Arrival>
+      {sign}
     </>
   );
   return label === undefined ? (
-    <li ref={ref} className={cn(sides, space)}>
+    <li ref={ref} {...pointing} className={cn(sides, space)}>
       {content}
     </li>
   ) : (
-    <li ref={ref} className={cn(space)}>
+    <li ref={ref} {...pointing} className={cn(space)}>
       <article
         aria-label={label}
         tabIndex={sought ? -1 : undefined}

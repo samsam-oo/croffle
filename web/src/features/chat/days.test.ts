@@ -31,7 +31,7 @@ function event(
 }
 
 function breaksOf(events: readonly ChatEvent[]): ReadonlyMap<string, number> {
-  return dayBreaks(buildTimeline(events, SESSION), events);
+  return dayBreaks(buildTimeline(events, SESSION), events, false);
 }
 
 describe("dayBreaks", () => {
@@ -51,6 +51,17 @@ describe("dayBreaks", () => {
       ]),
     );
     expect(breaksOf(events.slice(3, 4)).size).toBe(0);
+  });
+
+  it("dates the first dated entry too once nothing comes before it", () => {
+    const events = [
+      event(1n, "user", 0, "legacy"),
+      event(2n, "user", at(19, 10), "first dated"),
+      event(3n, "user", at(19, 11), "same day"),
+    ];
+    expect(dayBreaks(buildTimeline(events, SESSION), events, true)).toEqual(
+      new Map([["2", at(19, 10)]]),
+    );
   });
 
   it("dates the first entry shown, not a channel message before it", () => {
@@ -89,7 +100,9 @@ describe("dayBreaks", () => {
     // The reply, keyed by its start on the day before, sits below the call.
     expect(items.map((item) => item.key)).toEqual(["1", "3", "2", "6"]);
 
-    expect(dayBreaks(items, events)).toEqual(new Map([["3", at(20, 0, 1)]]));
+    expect(dayBreaks(items, events, false)).toEqual(
+      new Map([["3", at(20, 0, 1)]]),
+    );
   });
 
   it("keeps the dates in place while a reply waits below a call, then speaks", () => {

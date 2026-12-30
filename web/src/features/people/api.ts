@@ -1,5 +1,6 @@
 import {
   RequestError,
+  count,
   flag,
   id,
   invalid,
@@ -10,6 +11,7 @@ import {
   text,
   type Json,
 } from "../connection/http";
+import { MAX_TIME_MS } from "../connection/protocol";
 import type {
   AccountAction,
   Accounts,
@@ -212,6 +214,13 @@ function validateDirect({ local, me, bot_id, room }: Local) {
   }
 }
 
+/** A Unix millisecond time a `Date` can hold; 0 is unknown. */
+function sentAt(value: Json): number {
+  const time = count(value);
+  if (time > MAX_TIME_MS) throw invalid();
+  return time;
+}
+
 function local(value: Json): Local {
   const fields = record(value);
   const room = record(fields["room"] ?? null);
@@ -229,7 +238,7 @@ function local(value: Json): Local {
   )
     throw invalid();
   const members = list(room["members"] ?? null, 8).map(member);
-  let count = 0;
+  let seats = 0;
   for (const person of members) {
     if (
       person.joined_after !== undefined &&
@@ -251,9 +260,9 @@ function local(value: Json): Local {
       (!friends || (person.bots.length === 1 && !(direct && botId !== null)))
     )
       throw invalid();
-    count += person.bots?.length ?? (person.bot === null ? 0 : 1);
+    seats += person.bots?.length ?? (person.bot === null ? 0 : 1);
   }
-  if (count > MAX_ROOM_BOTS) throw invalid();
+  if (seats > MAX_ROOM_BOTS) throw invalid();
   const result: Local = {
     local: friends,
     me: identifier(fields["me"]),
@@ -272,6 +281,21 @@ function local(value: Json): Local {
     result.room.direct = true;
     validateDirect(result);
   }
+  // All three are absent from older engines.
+  if (fields["sent_at"] !== undefined) {
+    const times = list(fields["sent_at"], messages.length);
+    if (times.length !== messages.length) throw invalid();
+    result.sent_at = times.map(sentAt);
+  }
+  if (fields["quotes"] !== undefined) {
+    result.quotes = new Map(
+      Object.entries(record(fields["quotes"])).map(([post, quoted]) => [
+        identifier(post),
+        identifier(quoted),
+      ]),
+    );
+  }
+  if (fields["replies"] !== undefined) result.replies = flag(fields["replies"]);
   return result;
 }
 

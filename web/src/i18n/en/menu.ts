@@ -30,8 +30,6 @@ export default {
   "menu.viewHistory": "View history",
   "menu.copyMessage": "Copy message",
   "menu.copyMessageLink": "Copy message link",
-  "menu.selectText": "Select text",
-  "menu.quoteReply": "Quote reply",
   "menu.openChat": "Open chat",
   "menu.rename": "Rename",
   "menu.pin": "Pin",

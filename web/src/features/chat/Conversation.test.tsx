@@ -277,6 +277,13 @@ function bubble(text: string | RegExp): HTMLElement {
   return found;
 }
 
+/** Goes to the message with the keyboard, which shows the bar below it. */
+function pointAt(text: string) {
+  act(() => {
+    bubble(text).focus();
+  });
+}
+
 /** Opens the Quick actions of `target` from the keyboard and picks `name`. */
 async function pickFromKeyboard(
   user: UserEvent,
@@ -372,15 +379,13 @@ describe("Conversation", () => {
       ]);
       expect(bubbles[0]?.closest("li")).toHaveTextContent("Scout");
       expect(bubbles[2]?.closest("li")).toHaveTextContent("You");
-      expect(dayDates()).toEqual(["2026-12-03"]);
+      expect(dayDates()).toEqual(["2026-12-02", "2026-12-03"]);
       expect(
         Array.from(log().querySelectorAll("span > time"), (stamp) =>
           stamp.getAttribute("datetime"),
         ),
-      ).toEqual(
-        [first, second, last].map((time) => new Date(time).toISOString()),
-      );
-      expect(log()).not.toHaveTextContent(/Received|From another device/u);
+      ).toEqual([second, last].map((time) => new Date(time).toISOString()));
+      expect(log()).not.toHaveTextContent("From another device");
       expect(log()).toHaveAttribute("aria-busy", "false");
       expect(screen.queryByText("Running")).toBeNull();
     };
@@ -681,7 +686,7 @@ describe("Conversation", () => {
     expect(log()).not.toHaveTextContent("*");
 
     // The source, markers included, is what gets copied.
-    await pickFromKeyboard(user, bubble("Codex(코덱스)"), "Copy message");
+    await pickFromKeyboard(user, bubble("Codex(코덱스)"), "Copy");
     await expect(navigator.clipboard.readText()).resolves.toBe(reply);
   });
 
@@ -808,7 +813,7 @@ describe("Conversation", () => {
     expect(log().querySelector("strong, em, a, b, blockquote")).toBeNull();
   });
 
-  it("spells out hidden characters in Markdown, and copies and quotes its source", async () => {
+  it("spells out hidden characters in Markdown, and copies its source", async () => {
     const user = userEvent.setup();
     const source =
       "**bold\u202Etxt** `co\u200Bde` x&#x200B;y [li\u200Bnk](https://example.com)";
@@ -829,7 +834,7 @@ describe("Conversation", () => {
       within(message).getByRole("link", { name: "liU+200Bnk" }),
     ).toBeInTheDocument();
 
-    await pickFromKeyboard(user, message, "Copy message");
+    await pickFromKeyboard(user, message, "Copy");
     await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
 
     // The same by the shortcut.
@@ -837,15 +842,6 @@ describe("Conversation", () => {
     await user.click(screen.getByRole("textbox", { name: "Message" }));
     await user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
     await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
-
-    await user.pointer({
-      keys: "[MouseRight]",
-      target: within(message).getByText(/^bold/u),
-    });
-    await user.click(screen.getByRole("menuitem", { name: "Quote reply" }));
-    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
-      `> ${spelled}\n\n`,
-    );
   });
 
   it("streams the open reply in place and replaces it with the full stored reply", async () => {
@@ -1640,42 +1636,6 @@ describe("Conversation", () => {
     expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
   });
 
-  it("quotes the chosen message ahead of the draft, without sending or making a command", async () => {
-    const user = userEvent.setup();
-    const engine = engineWith({
-      events: [
-        event("user", { text: "/run make\ntest" }),
-        event("assistant", { text: "first answer" }),
-        event("user", { text: "thanks" }),
-        event("assistant", { text: "second\nanswer" }),
-      ],
-    });
-    render(<Conversation engine={engine} bot={bot} />);
-    const field = screen.getByRole("textbox", { name: "Message" });
-    await user.type(field, "/read notes.txt");
-
-    await pickFromKeyboard(user, bubble("second answer"), "Quote reply");
-
-    // A blank line ends the quote, so the reply never continues it.
-    const quote = "> second\n> answer\n\n";
-    expect(field).toHaveValue(`${quote}/read notes.txt`);
-    expect(field).toHaveFocus();
-    expect(field).toHaveProperty("selectionStart", quote.length);
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-
-    await user.pointer({
-      keys: "[MouseRight]",
-      target: within(log()).getByText("/run make test"),
-    });
-    await user.click(screen.getByRole("menuitem", { name: "Quote reply" }));
-
-    expect(field).toHaveValue(`> /run make\n> test\n\n${quote}/read notes.txt`);
-    expect(engine.send).not.toHaveBeenCalled();
-    expect(field).toHaveAccessibleDescription(
-      "Enter to send, Shift+Enter for a new line.",
-    );
-  });
-
   it("copies a message as shown, hidden characters spelled out", async () => {
     const user = userEvent.setup();
     render(
@@ -1692,7 +1652,7 @@ describe("Conversation", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     await user.pointer({ keys: "[MouseRight]", target: bubble });
-    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    await user.click(screen.getByRole("menuitem", { name: "Copy" }));
 
     await expect(navigator.clipboard.readText()).resolves.toBe(
       "hiU+200Bthere\nbye",
@@ -1732,7 +1692,7 @@ describe("Conversation", () => {
     const items = () =>
       screen.getAllByRole("menuitem").map((item) => item.textContent);
     await user.pointer({ keys: "[MouseRight]", target: first });
-    expect(items()[0]).toBe("Copy message");
+    expect(items()[0]).toBe("Copy");
     await user.keyboard("{Escape}");
 
     await user.keyboard("{Control>}");
@@ -1741,40 +1701,17 @@ describe("Conversation", () => {
     fireEvent.contextMenu(second);
     await user.pointer({ keys: "[/MouseLeft]", target: second });
     await user.keyboard("{/Control}");
-    expect(items()[0]).toBe("Copy message");
+    expect(items()[0]).toBe("Copy");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     select(first);
     fireEvent.pointerDown(first, { button: 2 });
     fireEvent.contextMenu(first, { button: 2 });
+    // Two copies, so each says of what.
     expect(items().slice(0, 2)).toEqual(["Copy", "Copy message"]);
     await user.click(screen.getByRole("menuitem", { name: "Copy" }));
     await expect(navigator.clipboard.readText()).resolves.toBe("first answer");
-  });
-
-  it("quotes a long message in full and leaves it to the size limit", async () => {
-    const user = userEvent.setup();
-    const text = "é".repeat(8192);
-    render(
-      <Conversation
-        engine={engineWith({ events: [event("user", { text })] })}
-        bot={bot}
-      />,
-    );
-
-    await user.pointer({
-      keys: "[MouseRight]",
-      target: within(log()).getByText(text),
-    });
-    await user.click(screen.getByRole("menuitem", { name: "Quote reply" }));
-
-    const field = screen.getByRole("textbox", { name: "Message" });
-    expect(field).toHaveValue(`> ${text}\n\n`);
-    expect(field).toHaveAccessibleDescription(
-      "Too long: 16388 of 16384 bytes.",
-    );
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
   });
 
   it("shows a chat without its channel messages", () => {
@@ -2008,8 +1945,8 @@ describe("Conversation", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
 
-    // Only where the day changes: never above the first message or for 1970.
-    expect(dayDates()).toEqual(["2026-12-20"]);
+    // Above the first dated message and where the day changes, never for 1970.
+    expect(dayDates()).toEqual(["2026-12-19", "2026-12-20"]);
     const divider = within(log()).getByText(
       new Intl.DateTimeFormat(undefined, { dateStyle: "full" }).format(
         december(20, 0, 1),
@@ -2023,7 +1960,7 @@ describe("Conversation", () => {
     expect(items[index + 1]?.querySelector(".sr-only")).toHaveTextContent(
       "You",
     );
-    expect(within(log()).getAllByText("You")).toHaveLength(2);
+    expect(within(log()).getAllByText("You")).toHaveLength(3);
   });
 
   it("shows no dates for a log written before events had times", () => {
@@ -2040,23 +1977,47 @@ describe("Conversation", () => {
     expect(log()).not.toHaveTextContent("1970");
   });
 
-  it("dates a live message that starts a new day, keeping its receipt time", () => {
-    const events = [event("user", { text: "late", at: december(19, 23, 59) })];
-    const { rerender } = render(
-      <Conversation engine={engineWith({ events })} bot={bot} />,
+  it("gives each run of messages the time of its last one, also after a reload", () => {
+    vi.useFakeTimers({ now: december(20, 12), toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    render(
+      <Conversation
+        engine={engineWith({
+          events: [
+            event("user", { text: "one", at: december(20, 9, 1) }),
+            event("user", { text: "two", at: december(20, 9, 2) }),
+            event("ai_started", { at: december(20, 9, 3) }),
+            event("ai_delta", { text: "Let me see.", at: december(20, 9, 4) }),
+            event("ai_boundary", { text: "11", at: december(20, 9, 5) }),
+            ...ran("/schedule now", { at: december(20, 9, 5) }),
+            event("assistant", {
+              text: "Let me see.All done.",
+              at: december(20, 9, 8),
+            }),
+            event("user", { text: "undated" }),
+            event("ai_started", { at: december(20, 9, 9) }),
+            event("ai_delta", { text: "Still", at: december(20, 9, 10) }),
+          ],
+        })}
+        bot={bot}
+      />,
     );
-    expect(dayDates()).toEqual([]);
-
-    const next = [
-      ...events,
-      event("user", { text: "early", at: december(20, 0, 1) }),
-    ];
-    rerender(<Conversation engine={engineWith({ events: next })} bot={bot} />);
-
-    expect(dayDates()).toEqual(["2026-12-20"]);
-    const items = within(log()).getAllByRole("listitem");
-    expect(items).toHaveLength(3);
-    expect(items[2]).toHaveTextContent(/early.*Received/);
+    const stamps = (text: string) =>
+      Array.from(
+        bubble(text).closest("li")?.querySelectorAll("time") ?? [],
+        (time) => time.getAttribute("datetime"),
+      );
+    const iso = (minute: number) => new Date(december(20, 9, minute));
+    expect(stamps("one")).toEqual([]);
+    expect(stamps("two")).toEqual([iso(2).toISOString()]);
+    expect(stamps("Let me see.")).toEqual([]);
+    expect(stamps("All done.")).toEqual([iso(8).toISOString()]);
+    expect(stamps("undated")).toEqual([]);
+    // Nothing while it is written.
+    expect(stamps("Still")).toEqual([]);
+    expect(within(log()).getByText("Today")).toBeVisible();
   });
 
   it("keeps an unsent draft per chat across switches until it is sent", async () => {
@@ -2116,7 +2077,7 @@ describe("Conversation with images in several messages", () => {
     expect(bubble("Photo caption").closest("li")).toHaveTextContent("You");
     const galleries = within(log()).getAllByRole("group", { name: "1 image" });
     expect(galleries[1]?.closest("li")).toHaveTextContent("Scout");
-    expect(log().querySelectorAll("[aria-keyshortcuts]")).toHaveLength(1);
+    expect(log().querySelectorAll('[data-slot="bubble"]')).toHaveLength(1);
   });
 
   it("keeps the arrow keys to the message whose image is open", async () => {
@@ -2199,9 +2160,7 @@ describe("Conversation message links", () => {
     const message = bubble("What time is it?");
 
     await user.pointer({ keys: "[MouseRight]", target: message });
-    await user.click(
-      screen.getByRole("menuitem", { name: "Copy message link" }),
-    );
+    await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
     expect(await screen.findByText("Copied.")).toBeInTheDocument();
     await expect(navigator.clipboard.readText()).resolves.toBe(
       linkTo(10n, sent.cursor),
@@ -2210,7 +2169,7 @@ describe("Conversation message links", () => {
     await navigator.clipboard.writeText("");
     message.focus();
     await user.keyboard("{Shift>}{F10}{/Shift}");
-    screen.getByRole("menuitem", { name: "Copy message link" }).focus();
+    screen.getByRole("menuitem", { name: "Copy link" }).focus();
     await user.keyboard("{Enter}");
     await expect(navigator.clipboard.readText()).resolves.toBe(
       linkTo(10n, sent.cursor),
@@ -2236,14 +2195,12 @@ describe("Conversation message links", () => {
       keys: "[MouseRight]",
       target: bubble("Checking."),
     });
-    await user.click(
-      screen.getByRole("menuitem", { name: "Copy message link" }),
-    );
+    await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
     await expect(navigator.clipboard.readText()).resolves.toBe(
       linkTo(10n, started.cursor),
     );
 
-    await pickFromKeyboard(user, bubble("It is noon."), "Copy message link");
+    await pickFromKeyboard(user, bubble("It is noon."), "Copy link");
     await expect(navigator.clipboard.readText()).resolves.toBe(
       linkTo(10n, split.cursor),
     );
@@ -2268,7 +2225,7 @@ describe("Conversation message links", () => {
 
     message.focus();
     await user.keyboard("{Shift>}{F10}{/Shift}");
-    screen.getByRole("menuitem", { name: "Copy message link" }).focus();
+    screen.getByRole("menuitem", { name: "Copy link" }).focus();
     // Unlike browsers, jsdom drops the selection on every focus change, the
     // last one being the menu's return to the message right before the copy.
     message.addEventListener(
@@ -2333,7 +2290,7 @@ describe("Conversation message links", () => {
     await user.type(field, "my draft");
     const message = bubble("It is noon.");
 
-    await pickFromKeyboard(user, message, "Copy message link");
+    await pickFromKeyboard(user, message, "Copy link");
 
     const dialog = await screen.findByRole("dialog", {
       name: "Copy message link",
@@ -2491,11 +2448,7 @@ describe("Stopping a reply with Escape", () => {
   it("closes an open dialog first", async () => {
     const { engine, user } = replying();
     withoutClipboard();
-    await pickFromKeyboard(
-      user,
-      bubble("Earlier answer."),
-      "Copy message link",
-    );
+    await pickFromKeyboard(user, bubble("Earlier answer."), "Copy link");
     await screen.findByRole("dialog", { name: "Copy message link" });
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -3547,7 +3500,7 @@ describe("Conversation with tool calls in a row", () => {
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
-    expect(dayDates()).toEqual(["2026-12-20"]);
+    expect(dayDates()).toEqual(["2026-12-19", "2026-12-20"]);
     // The calls before midnight and those after it are counted apart.
     expect(runTexts()).toEqual(["3 tool calls", "2 tool calls"]);
     await openRuns(user);
@@ -3559,7 +3512,7 @@ describe("Conversation with tool calls in a row", () => {
       "Listed nodes",
     ]);
     // The bot shows again below the date, on the second run.
-    expect(avatars()).toEqual([null, "Scout", null, "Scout", null]);
+    expect(avatars()).toEqual([null, null, "Scout", null, "Scout", null]);
   });
 
   it("lists what each call was about and tells that an MCP tool failed last", async () => {
@@ -4203,12 +4156,8 @@ describe("Conversation in a group", () => {
       throw new Error("the text is not in a message bubble");
     }
     const written = '@"Ann" @Ada check **issue #3** for @#3';
-    await pickFromKeyboard(user, message, "Copy message");
+    await pickFromKeyboard(user, message, "Copy");
     await expect(navigator.clipboard.readText()).resolves.toBe(written);
-    await pickFromKeyboard(user, message, "Quote reply");
-    expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
-      `> ${written}\n\n`,
-    );
   });
 
   it("links a member's message in the group's own chat", async () => {
@@ -4230,9 +4179,7 @@ describe("Conversation in a group", () => {
       keys: "[MouseRight]",
       target: within(groupLog()).getByText("Checked."),
     });
-    await user.click(
-      screen.getByRole("menuitem", { name: "Copy message link" }),
-    );
+    await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
     await expect(navigator.clipboard.readText()).resolves.toBe(
       linkTo(50n, started.cursor),
     );
@@ -4528,12 +4475,12 @@ describe("Conversation in a group", () => {
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
     const items = within(groupLog()).getAllByRole("listitem");
-    expect(items).toHaveLength(4);
-    expect(items[1]).toHaveTextContent("ScoutAll green.");
-    expect(items[2]?.querySelector("time")?.getAttribute("datetime")).toBe(
+    expect(items).toHaveLength(5);
+    expect(items[2]).toHaveTextContent("ScoutAll green.");
+    expect(items[3]?.querySelector("time")?.getAttribute("datetime")).toBe(
       "2026-12-20",
     );
-    expect(items[3]).toHaveTextContent("ScoutStill green.");
+    expect(items[4]).toHaveTextContent("ScoutStill green.");
   });
 
   it("reads a typed command after the mention, with its approval, as in a direct chat", async () => {
@@ -5021,7 +4968,7 @@ describe("Conversation with a guest", () => {
     };
     const engine = engineWith({ bots, cancel, pending: [sent] });
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
-    expect(entries()[0]).toHaveTextContent("YouTo Ada@Ada look");
+    expect(entries()[1]).toHaveTextContent("YouTo Ada@Ada look");
 
     const started = event("ai_started", { botId: 2n });
     rerender(
@@ -5062,7 +5009,10 @@ describe("Long press on a message", () => {
   const show = () =>
     render(
       <Conversation
-        engine={engineWith({ events: [question, answer] })}
+        engine={engineWith({
+          events: [question, answer],
+          quotes: () => Promise.resolve([]),
+        })}
         bot={bot}
       />,
     );
@@ -5104,12 +5054,7 @@ describe("Long press on a message", () => {
       expect(opened?.style.getPropertyValue("--popup-y")).toBe("90px");
       expect(
         screen.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual([
-        "Copy message",
-        "Copy message link",
-        "Select text",
-        "Quote reply",
-      ]);
+      ).toEqual(["Reply", "Copy", "Select text", "Copy link"]);
 
       // The rest of the touch does nothing more, and the menu stays.
       expect(touch("touchMove", target, [120, 130])).toBe(false);
@@ -5163,10 +5108,10 @@ describe("Long press on a message", () => {
     ).toEqual([
       "Open link",
       "Copy link address",
+      "Reply",
       "Copy message",
-      "Copy message link",
       "Select text",
-      "Quote reply",
+      "Copy message link",
     ]);
     // Lifting the finger does not follow the link.
     expect(touch("touchEnd", link)).toBe(false);
@@ -5292,15 +5237,13 @@ describe("Long press on a message", () => {
     touch("touchStart", target, [120, 90]);
     wait(400);
     touch("touchEnd", target);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
     fireEvent.contextMenu(target);
-    fireEvent.click(
-      screen.getByRole("menuitem", { name: "Copy message link" }),
-    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy link" }));
 
     expect(selected).toEqual(["a question", linkTo(10n, question.cursor)]);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getAllByText("Copied.")).toHaveLength(2);
+    expect(screen.getByText("Copied.")).toBeInTheDocument();
     expect(menu()).toBeNull();
   });
 });
@@ -5325,7 +5268,7 @@ describe("Conversation with messages on their way", () => {
   /** A chat whose engine then changes as `next` says. */
   function chat(overrides: Partial<Engine> = {}) {
     let engine = engineWith({
-      events: [event("user", { text: "before" })],
+      events: [event("user", { text: "before", at: Date.now() })],
       retrySend: vi.fn(() => Promise.resolve(true)),
       discardSend: vi.fn(),
       ...overrides,
@@ -5354,7 +5297,7 @@ describe("Conversation with messages on their way", () => {
     const before = bubble("hello");
     const box = moving("hello");
     expect(box).toHaveClass("motion-safe:animate-send-in");
-    expect(entries()).toHaveLength(2);
+    expect(entries()).toHaveLength(3);
     const { className } = before;
     const motion = box?.className ?? "";
     document.getSelection()?.selectAllChildren(before);
@@ -5367,7 +5310,7 @@ describe("Conversation with messages on their way", () => {
     });
     expect(bubble("hello")).toBe(before);
     expect(before).toHaveClass(className, { exact: true });
-    expect(entries()).toHaveLength(2);
+    expect(entries()).toHaveLength(3);
     // An animation starts over only with a new element or class.
     expect(moving("hello")).toBe(box);
     expect(box).toHaveClass(motion, { exact: true });
@@ -5381,11 +5324,11 @@ describe("Conversation with messages on their way", () => {
     });
     const { next } = chat();
     next({ pending: [message(1n)] });
-    expect(within(log()).queryByText("Sending…")).toBeNull();
+    expect(within(log()).getByText("Sending")).toHaveClass("sr-only");
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    expect(within(log()).getByText("Sending…")).toBeVisible();
+    expect(within(log()).getByText("Sending")).not.toHaveClass("sr-only");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -5397,9 +5340,11 @@ describe("Conversation with messages on their way", () => {
     expect(within(log()).getByRole("alert")).toHaveTextContent(
       "Not sent. It broke.",
     );
-    const press = (name: string) =>
-      user.click(within(log()).getByRole("button", { name }));
-    await press("Retry");
+    const press = async (name: string) => {
+      pointAt("hello");
+      await user.click(within(log()).getByRole("button", { name }));
+    };
+    await press("Send again");
     expect(engine.retrySend).toHaveBeenCalledExactlyOnceWith(failed.id);
     expect(log()).toHaveFocus();
     await press("Discard");
@@ -5414,7 +5359,9 @@ describe("Conversation with messages on their way", () => {
     expect(engine.send).not.toHaveBeenCalled();
 
     next({ status: "offline" });
-    expect(within(log()).getByRole("button", { name: "Retry" })).toBeDisabled();
+    expect(
+      within(log()).getByRole("button", { name: "Send again" }),
+    ).toBeDisabled();
   });
 
   it("stays with its chat, and does not arrive again on the way back", () => {
@@ -5453,5 +5400,241 @@ describe("Conversation with messages on their way", () => {
         String(path).startsWith("/api/chat/images"),
       ),
     ).toEqual([]);
+  });
+});
+
+describe("Answering a message", () => {
+  /** A chat whose engine takes answers, and changes as `next` says. */
+  function chat(overrides: Partial<Engine> = {}) {
+    let engine = engineWith({
+      quotes: vi.fn(() => Promise.resolve([])),
+      retrySend: vi.fn(() => Promise.resolve(true)),
+      discardSend: vi.fn(),
+      ...overrides,
+    });
+    const drafts = new Map<bigint, string>();
+    let shown = bot;
+    const view = () => (
+      <Conversation engine={engine} bot={shown} drafts={drafts} />
+    );
+    const { rerender } = render(view());
+    return {
+      engine,
+      next: (patch: Partial<Engine>, to: Bot = shown) => {
+        engine = { ...engine, ...patch };
+        shown = to;
+        rerender(view());
+      },
+    };
+  }
+
+  const field = () => screen.getByRole("textbox", { name: "Message" });
+  const quoteIn = (element: Element | null | undefined) =>
+    element?.querySelector<HTMLElement>('[data-slot="reply-quote"]') ?? null;
+  const draftQuote = () => quoteIn(field().closest("form"));
+
+  /** Fires a touch event with one finger there, or none. */
+  function touch(
+    kind: "touchStart" | "touchMove" | "touchEnd",
+    target: Element,
+    ...fingers: readonly (readonly [x: number, y: number])[]
+  ): boolean {
+    const touched = createEvent[kind](target);
+    Object.defineProperty(touched, "touches", {
+      value: fingers.map(([clientX, clientY]) => ({ clientX, clientY })),
+    });
+    return fireEvent(target, touched);
+  }
+
+  it("sends the message chosen in the bar along, and shows it once it has its event", async () => {
+    const user = userEvent.setup();
+    const asked = event("user", { text: "Which one?" });
+    const started = event("ai_started");
+    const answer = event("assistant", { text: "The **blue** one." });
+    const { engine, next } = chat({ events: [asked, started, answer] });
+    expect(within(log()).queryByRole("button", { name: "Reply" })).toBeNull();
+    pointAt("blue");
+    await user.click(within(log()).getByRole("button", { name: "Reply" }));
+    expect(field()).toHaveFocus();
+    expect(draftQuote()).toHaveTextContent("Reply to ScoutThe blue one.");
+
+    await user.keyboard("Why?{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "Why?",
+      undefined,
+      undefined,
+      started.cursor,
+    );
+    expect(draftQuote()).toBeNull();
+
+    const sent = create(EventSchema, {
+      ...event("user", { text: "Why?" }),
+      replyTo: started.cursor,
+    });
+    next({ events: [asked, started, answer, sent] });
+    const quote = quoteIn(bubble("Why?"));
+    expect(quote).toHaveTextContent("ScoutThe blue one.");
+    await user.click(quote ?? document.body);
+    expect(window.location.pathname).toBe(
+      `/chats/10/messages/${String(started.cursor)}`,
+    );
+  });
+
+  it("keeps what each draft answers, until Escape or its button lets go", async () => {
+    const user = userEvent.setup();
+    const { engine, next } = chat({ events: [event("user", { text: "hi" })] });
+    await pickFromKeyboard(user, bubble("hi"), "Reply");
+    expect(draftQuote()).toHaveTextContent("Reply to your messagehi");
+    next({}, { ...bot, sessionId: 77n });
+    expect(draftQuote()).toBeNull();
+    next({}, bot);
+    expect(draftQuote()).toHaveTextContent("hi");
+
+    // Escape stops a reply first.
+    next({ events: [...engine.events, event("ai_started")] });
+    field().focus();
+    await user.keyboard("{Escape}");
+    expect(engine.cancel).toHaveBeenCalledOnce();
+    expect(draftQuote()).not.toBeNull();
+    next({ events: engine.events });
+    await user.keyboard("{Escape}");
+    expect(draftQuote()).toBeNull();
+
+    await pickFromKeyboard(user, bubble("hi"), "Reply");
+    await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+    expect(draftQuote()).toBeNull();
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("gives a message that was not sent back with what it answers", async () => {
+    const user = userEvent.setup();
+    const first = event("user", { text: "first" });
+    chat({
+      events: [first],
+      pending: [
+        {
+          id: 2n ** 62n + 1n,
+          sessionId: bot.sessionId,
+          text: "second",
+          images: [],
+          imageCount: 0,
+          replyTo: first.cursor,
+          sentAtMs: Date.now(),
+          state: "failed",
+          problem: null,
+        },
+      ],
+    });
+    expect(quoteIn(bubble("second"))).toHaveTextContent("Youfirst");
+    pointAt("second");
+    expect(within(log()).queryByRole("button", { name: "Reply" })).toBeNull();
+    await user.click(
+      within(log()).getByRole("button", { name: "Edit in the message field" }),
+    );
+    expect(field()).toHaveValue("second");
+    expect(draftQuote()).toHaveTextContent("first");
+  });
+
+  it("offers nothing to answer with an engine that takes no answers", async () => {
+    const user = userEvent.setup();
+    render(
+      <Conversation
+        engine={engineWith({ events: [event("user", { text: "hi" })] })}
+        bot={bot}
+      />,
+    );
+    await user.hover(bubble("hi"));
+    expect(within(log()).getByRole("button", { name: "Copy" })).toBeVisible();
+    expect(within(log()).queryByRole("button", { name: "Reply" })).toBeNull();
+    bubble("hi").focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(screen.queryByRole("menuitem", { name: "Reply" })).toBeNull();
+  });
+
+  it("reads a message that is not loaded once, and tells of a deleted one", async () => {
+    const quotes = vi.fn(() =>
+      Promise.resolve([
+        {
+          cursor: 1n,
+          role: "assistant" as const,
+          botId: 1n,
+          text: "Long *ago*",
+          imageCount: 0,
+          fileCount: 0,
+        },
+      ]),
+    );
+    cursor = 10n;
+    const answering = (text: string, replyTo: bigint) =>
+      create(EventSchema, { ...event("user", { text }), replyTo });
+    const events = [
+      answering("old", 1n),
+      answering("again", 1n),
+      answering("lost", 2n),
+    ];
+    const { next } = chat({ events, quotes });
+    expect(quoteIn(bubble("old"))).toHaveTextContent("Loading…");
+    await waitFor(() => {
+      expect(quoteIn(bubble("old"))).toHaveTextContent("ScoutLong ago");
+    });
+    expect(quoteIn(bubble("again"))).toHaveTextContent("ScoutLong ago");
+    const lost = quoteIn(bubble("lost"));
+    expect(lost).toHaveTextContent("Deleted message");
+    expect(lost?.tagName).not.toBe("BUTTON");
+    next({ events: [...events, event("user", { text: "more" })] });
+    expect(quotes).toHaveBeenCalledExactlyOnceWith(bot.sessionId, [1n, 2n]);
+  });
+
+  it("asks again for a message it could not read once the engine is back", async () => {
+    const quotes = vi.fn(() => Promise.reject(new Error("offline")));
+    cursor = 10n;
+    const sent = create(EventSchema, {
+      ...event("user", { text: "old" }),
+      replyTo: 1n,
+    });
+    const { next } = chat({ events: [sent], quotes });
+    await act(() => Promise.resolve());
+    next({ events: [sent, event("user", { text: "more" })] });
+    expect(quotes).toHaveBeenCalledOnce();
+    expect(quoteIn(bubble("old"))).toHaveTextContent("Loading…");
+    next({ status: "offline" });
+    next({ status: "online" });
+    expect(quotes).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers a message pulled far enough to the left, and nothing else", () => {
+    chat({
+      events: [event("assistant", { text: "Look:\n\n```\nwide code\n```" })],
+    });
+    const words = within(log()).getByText("Look:");
+    const pull = (target: Element, ...to: readonly [number, number][]) => {
+      touch("touchStart", target, [200, 100]);
+      for (const at of to) touch("touchMove", target, at);
+      touch("touchEnd", target);
+    };
+    const row = words.closest("li");
+
+    pull(words, [170, 100]);
+    pull(words, [230, 100], [300, 100]);
+    pull(words, [190, 130], [100, 130]);
+    expect(draftQuote()).toBeNull();
+    const code = within(log()).getByText(/wide code/u);
+    const box = code.closest("pre") ?? code;
+    vi.spyOn(box, "scrollWidth", "get").mockReturnValue(500);
+    vi.spyOn(box, "clientWidth", "get").mockReturnValue(200);
+    box.setAttribute("style", "overflow-x: auto");
+    pull(code, [180, 100], [100, 100]);
+    expect(draftQuote()).toBeNull();
+    expect(row?.style.transform).toBe("");
+
+    touch("touchStart", words, [200, 100]);
+    touch("touchMove", words, [180, 100]);
+    touch("touchMove", words, [100, 102]);
+    expect(row?.style.transform).toMatch(/^translateX\(-/u);
+    expect(touch("touchEnd", words)).toBe(false);
+    expect(row?.style.transform).toBe("");
+    expect(draftQuote()).toHaveTextContent("Reply to Scout");
+    expect(field()).toHaveFocus();
   });
 });

@@ -1,4 +1,5 @@
-import type { Action, Message } from "./types";
+import { dayStarts } from "../chat/days";
+import type { Action, Local, Message } from "./types";
 
 /** Each chain has one question. Follow immutable reply links, not the latest offer. */
 export function threads(messages: readonly Message[]) {
@@ -80,17 +81,23 @@ function provisional({ key, action }: Sent, me: string): Message[] {
 }
 
 /**
- * The room's posts with those `sent` it does not have yet at the end. The
- * first post of mine with the same text after it was sent takes its place,
- * and its key, so it shows once and stays the same element.
+ * The room's posts with those `sent` it does not have yet at the end, and
+ * when each came, as far as is known, and which it answers. The first post of
+ * mine with the same text after it was sent takes its place, and its key, so
+ * it shows once and stays the same element.
  */
-export function withSent(
-  messages: readonly Message[],
+function withSent(
+  { me, room: { messages }, sent_at, quotes }: Local,
   sent: readonly Sent[],
-  me: string,
 ) {
   const keys = new Map<string, string>();
   const shown = [...messages];
+  const times = new Map<string, number>();
+  sent_at?.forEach((time, index) => {
+    const message = messages[index];
+    if (message !== undefined && time > 0) times.set(message.id, time);
+  });
+  const answers = new Map(quotes);
   for (const entry of sent) {
     const post = messages.find(
       (message, index) =>
@@ -99,16 +106,23 @@ export function withSent(
         isMine(message, me, entry.action.text),
     );
     if (post === undefined) {
-      shown.push(...provisional(entry, me));
+      const { quote } = entry.action;
+      for (const own of provisional(entry, me)) {
+        shown.push(own);
+        times.set(own.id, entry.atMs);
+        if (quote !== undefined) answers.set(own.id, quote);
+      }
       continue;
     }
     keys.set(post.id, entry.key);
+    // An engine that tells no times leaves it the one it was sent at.
+    if (!times.has(post.id)) times.set(post.id, entry.atMs);
     // The rest of a question to several is part of the same post.
     if (post.batch !== undefined)
       for (const { id, batch } of messages)
         if (batch === post.batch && id !== post.id) keys.set(id, id);
   }
-  return { messages: shown, keys };
+  return { messages: shown, keys, times, answers };
 }
 
 /** One entry of the room's log. */
@@ -120,23 +134,43 @@ export interface RoomRow {
    * anchor separate replies and Inbox links.
    */
   readonly posts: readonly [Message, ...Message[]];
-  /** Opens a run of posts of one author. */
+  /** Opens a run of posts of one author on one day. */
   readonly start: boolean;
   readonly end: boolean;
+  /** When it came, in ms; undefined where that is not known. */
+  readonly at: number | undefined;
+  /** That time where a new day starts with it, whose date shows above it. */
+  readonly day: number | undefined;
+  /** The post it answers by name; null for one that is gone. */
+  readonly quoted: Message | null | undefined;
   /** The question that it asks, answers or follows. */
   readonly question: Message | undefined;
+  /** When that came, likewise. */
+  readonly askedAt: number | undefined;
   /** That question is right above it. */
   readonly adjacent: boolean;
   /** Which of the posts have an answer or a follow-up. */
   readonly answered: ReadonlySet<string>;
 }
 
-/** The rows `messages` show as, each by its key among `keys` or its ID. */
-export function roomRows({
-  messages,
-  keys,
-}: ReturnType<typeof withSent>): readonly RoomRow[] {
+/**
+ * The rows the posts of a room show as, with those `sent` from here: each by
+ * its key among them or its ID.
+ */
+export function roomRows(
+  local: Local,
+  sent: readonly Sent[],
+): readonly RoomRow[] {
+  const { messages, keys, times, answers } = withSent(local, sent);
   const { questions, answered } = threads(messages);
+  // A room is always there from its start.
+  const days = dayStarts(
+    messages.map(({ id }) => ({ key: id, time: times.get(id) })),
+    true,
+  );
+  const byId = new Map(
+    answers.size === 0 ? [] : messages.map((message) => [message.id, message]),
+  );
   const rows: RoomRow[] = [];
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
@@ -151,12 +185,20 @@ export function roomRows({
       index++;
     }
     const question = questions.get(message.id);
+    const quote = answers.get(message.id);
+    const day = days.get(message.id);
+    const after = messages[index + 1];
     rows.push({
       id: keys.get(message.id) ?? message.id,
       posts,
-      start: !sameRun(message, before),
-      end: !sameRun(message, messages[index + 1]),
+      start: day !== undefined || !sameRun(message, before),
+      end:
+        after === undefined || days.has(after.id) || !sameRun(message, after),
+      at: times.get(message.id),
+      day,
+      quoted: quote === undefined ? undefined : (byId.get(quote) ?? null),
       question,
+      askedAt: question && times.get(question.id),
       adjacent: question !== undefined && question === before,
       answered,
     });
