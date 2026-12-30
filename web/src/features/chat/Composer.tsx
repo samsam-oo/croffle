@@ -403,10 +403,8 @@ export function Composer({
   const local =
     contextAccounts !== undefined && isLocalCommand(trimmed) ? trimmed : null;
   // A node command runs once, by one bot: the lead when it names none.
-  const command =
-    (several || hasAttachments) &&
-    (local !== null ||
-      parseAction(unmentioned(message, participants)) !== null);
+  const action = parseAction(unmentioned(message, participants)) !== null;
+  const command = (several || hasAttachments) && (local !== null || action);
   const sharedCommand = several && command;
   const attachedCommand = hasAttachments && command;
   const refused =
@@ -454,7 +452,6 @@ export function Composer({
   const alerting = hint === attached.problem;
   const field = useMessageField<MentionTarget | Command>({
     chat: bot.sessionId,
-    text,
     onText: (next) => {
       write(next);
       clearProblem();
@@ -841,6 +838,7 @@ export function Composer({
             field={field}
             text={handed ? "" : text}
             participants={participants}
+            literal={action}
             large={large}
             aria-label="Message"
             aria-describedby={hintId}

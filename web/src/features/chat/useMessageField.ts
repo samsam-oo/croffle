@@ -10,8 +10,10 @@ import {
 import { flushSync } from "react-dom";
 
 import { composes, modalOpen, type Anchor } from "../../ui";
+import { applyDraft, draftOf } from "./fieldEdit";
 import { format, type Format } from "./format";
 import { shortcutFormat } from "./FormatTools";
+import { shiftItems } from "./list";
 
 /**
  * Whether the user agent is desktop macOS, not iOS or iPadOS.
@@ -89,6 +91,9 @@ export interface MessageFieldView<T> {
  * has its looks. The text belongs to the chat, which decides what it may be
  * and where it goes. Enter sends and Shift+Enter adds a line. An Enter that
  * confirms an input method's composition only confirms it, Safari's included.
+ * In a list, a new line starts the next item (fieldEdit.ts), and Tab and
+ * Shift+Tab move an item under the one before it and back out; where neither
+ * can, and after Escape, Tab keeps what it does elsewhere.
  * Ctrl or Command with B or I, and the formatting tools, put Markdown into
  * the text. The tools open just above the field: at the pointer on a
  * right-click in the field, which keeps its selection, and at its start on
@@ -101,7 +106,6 @@ export interface MessageFieldView<T> {
  */
 export function useMessageField<T>({
   chat,
-  text,
   onText,
   busy,
   suggest,
@@ -115,7 +119,6 @@ export function useMessageField<T>({
 }: {
   /** Whose draft it is; what is open for another one's is let go. */
   readonly chat: bigint | string;
-  readonly text: string;
   /** Told each edit, whatever makes it. */
   readonly onText: (text: string) => void;
   /** The text can be neither edited nor sent. */
@@ -136,7 +139,10 @@ export function useMessageField<T>({
   /** Tells an option from the others. */
   readonly nameOf: (target: T) => string;
   readonly onEnter: () => void;
-  /** What Tab does (1), and Shift+Tab (-1), instead of moving focus. */
+  /**
+   * What Tab does (1), and Shift+Tab (-1), instead of moving focus, except in
+   * a list.
+   */
   readonly onStep?: ((by: 1 | -1) => void) | undefined;
 }): MessageFieldView<T> {
   const fieldId = useId();
@@ -242,25 +248,25 @@ export function useMessageField<T>({
     edit(next.text, next.caret);
   };
 
-  // The text and selection change together, so the caret lands in the new
-  // text and the field keeps focus. The tools close, as after any edit.
+  // The field keeps focus. The tools close, as after any edit.
   const applyFormat = (kind: Format) => {
     setTools(null);
     const field = input.current;
     if (field === null || busy) {
       return;
     }
-    const next = format(
-      { text, start: field.selectionStart, end: field.selectionEnd },
-      kind,
-    );
-    if (next.text !== text) {
-      flushSync(() => {
-        onText(next.text);
-      });
-    }
     field.focus();
-    field.setSelectionRange(next.start, next.end);
+    applyDraft(field, format(draftOf(field), kind));
+  };
+  // Tab moves the item of a list the caret is in, and else is the chat's.
+  const step = (by: 1 | -1) => {
+    const field = input.current;
+    const next = field === null ? null : shiftItems(draftOf(field), by);
+    if (field !== null && next !== null) {
+      applyDraft(field, next);
+    } else {
+      onStep?.(by);
+    }
   };
   const activateEnter = () => {
     if (activeOption !== undefined) {
@@ -318,7 +324,6 @@ export function useMessageField<T>({
     const steps =
       // An input method can hide the key's name.
       (event.key === "Tab" || event.code === "Tab") &&
-      onStep !== undefined &&
       options === null &&
       !leaving.current &&
       !event.altKey &&
@@ -326,7 +331,10 @@ export function useMessageField<T>({
       !event.metaKey &&
       !toolsOpen &&
       !busy &&
-      !modalOpen();
+      !modalOpen() &&
+      (onStep !== undefined ||
+        shiftItems(draftOf(event.currentTarget), event.shiftKey ? -1 : 1) !==
+          null);
     // Never take a key from an input method's composition. Only keep Tab from
     // moving focus: once it has finished the text, it steps.
     if (imeKey || ime.active) {
@@ -375,7 +383,7 @@ export function useMessageField<T>({
     } else if (steps) {
       event.preventDefault();
       if (!confirming && !event.repeat) {
-        onStep(event.shiftKey ? -1 : 1);
+        step(event.shiftKey ? -1 : 1);
       }
       return;
     }
@@ -438,7 +446,7 @@ export function useMessageField<T>({
         ime.pendingStep = null;
         // Still composing, the input method used it for itself.
         if (!ime.active && pendingStep !== null) {
-          onStep?.(pendingStep);
+          step(pendingStep);
         }
       }
     },

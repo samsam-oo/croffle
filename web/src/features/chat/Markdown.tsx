@@ -3,17 +3,12 @@ import { Square, SquareCheck } from "lucide-react";
 import type {
   Code,
   Definition,
-  Link,
   Nodes,
   Parents,
   RootContent,
   Table,
 } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
-import { gfmStrikethroughCjkFriendly } from "micromark-extension-cjk-friendly-gfm-strikethrough";
-import { gfm } from "micromark-extension-gfm";
 import {
   Fragment,
   lazy,
@@ -30,6 +25,7 @@ import { cn } from "../../ui";
 import { followOwn } from "../shell/navigation";
 import { CodeBlock, Writing } from "./CodeBlock";
 import { sameElements } from "./kept";
+import { looksLikeCode, MARKDOWN, PLACEHOLDER } from "./markdownOptions";
 import { PlainText } from "./PlainText";
 import { safeHref } from "./safeHref";
 import { reveal } from "./text";
@@ -55,13 +51,6 @@ interface Context {
   /** Up to where `source` shows; past its end when all of it does. */
   readonly cut: number;
 }
-
-/**
- * What a mention is parsed as, one per UTF-16 code unit: a letter, so no
- * character of a name, `*`, `_`, `|`, or `<` among them, reads as Markdown,
- * and the mention stays one run of text that marks around it cannot enter.
- */
-const PLACEHOLDER = "a";
 
 const NO_MENTIONS: readonly Mention[] = [];
 
@@ -185,19 +174,6 @@ function literal(node: Nodes, context: Context): ReactNode {
     return <PlainText text={source} />;
   }
   return "children" in node ? children(node, context, true) : null;
-}
-
-/**
- * Whether `node` is in angle brackets as code often is outside of code, such
- * as `<std::string>` or `<xs:element>`, which reads as an address too.
- */
-function looksLikeCode(node: Link, { source }: Context): boolean {
-  const start = node.position?.start.offset;
-  return (
-    start !== undefined &&
-    source[start] === "<" &&
-    !/^(?:mailto|tel):|:\/\//iu.test(node.url)
-  );
 }
 
 function link(href: string, content: ReactNode): ReactNode {
@@ -334,7 +310,13 @@ function render(
     case "break":
       return <br />;
     case "link": {
-      const href = looksLikeCode(node, context) ? null : safeHref(node.url);
+      const href = looksLikeCode(
+        node.url,
+        context.source,
+        node.position?.start.offset,
+      )
+        ? null
+        : safeHref(node.url);
       return href === null
         ? literal(node, context)
         : link(href, children(node, context, true));
@@ -452,25 +434,6 @@ function children(
   );
 }
 
-/**
- * CommonMark with GFM, strikethrough only as `~~`, and `*` and `_` emphasis
- * and `~~` strikethrough that also open and close between punctuation and
- * adjacent Korean, Japanese, or Chinese text, as in `**Codex(코덱스)**야` and
- * `~~취소(cancel)~~했다`, which plain CommonMark and GFM leave as literal
- * marks. A later extension's constructs are tried first, so the CJK-friendly
- * strikethrough takes every `~~` before the one in `gfm`, and both refuse a
- * single `~`. The extensions hold no state of their own, so every message
- * shares them.
- */
-const OPTIONS = {
-  extensions: [
-    gfm({ singleTilde: false }),
-    cjkFriendlyExtension(),
-    gfmStrikethroughCjkFriendly({ singleTilde: false }),
-  ],
-  mdastExtensions: [gfmFromMarkdown()],
-};
-
 /** A top-level block as React, and where it stands in the message. */
 interface Block {
   readonly start: number;
@@ -516,7 +479,7 @@ function parse(
       PLACEHOLDER.repeat(mention.end - mention.start);
     at = mention.end;
   }
-  const tree = fromMarkdown(masked + text.slice(at), OPTIONS);
+  const tree = fromMarkdown(masked + text.slice(at), MARKDOWN);
   const definitions = new Map<string, Definition>();
   let defines = false;
   const collect = (node: Nodes) => {
