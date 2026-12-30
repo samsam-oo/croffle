@@ -1,5 +1,11 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { RotateCcw, X } from "lucide-react";
+import {
+  Keyboard,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -7,10 +13,11 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from "react";
 
 import { onComputer } from "../../computer";
-import { listFormat, useT } from "../../i18n";
+import { formatNumber, listFormat, useT } from "../../i18n";
 import {
   apple,
   bindingLabel,
@@ -27,10 +34,10 @@ import {
   DialogTitle,
   DialogTrigger,
   isShortcutChanged,
+  LiveSearchInput,
   resetShortcuts,
   SettingsGroup,
   SettingsPage,
-  SettingsRow,
   SettingsSection,
   SHORTCUT_GROUPS,
   shortcutBindings,
@@ -93,6 +100,45 @@ function keysOf(name: Shortcut): Keys {
   return { bindings: shortcutBindings(name), digits: hasDigits(name) };
 }
 
+/** Compare the whole effective list, not whether an override was stored. */
+function hasDefaultKeys(
+  name: Shortcut,
+  bindings: readonly Binding[] = shortcutBindings(name),
+): boolean {
+  const defaults = defaultBindings(name);
+  if (bindings.length !== defaults.length) return false;
+  const mac = apple();
+  const digits = hasDigits(name);
+  return defaults.every((usual, index) => {
+    const binding = bindings[index];
+    if (binding === undefined) return false;
+    // `either` also accepts Control on Apple and Meta elsewhere. Its label
+    // alone therefore cannot establish that two combinations act alike.
+    const modifiers =
+      binding.either === true || usual.either === true
+        ? binding.either === usual.either
+        : mac
+          ? (binding.mod === true) === (usual.mod === true) &&
+            (binding.ctrl === true) === (usual.ctrl === true)
+          : (binding.mod === true || binding.ctrl === true) ===
+            (usual.mod === true || usual.ctrl === true);
+    return (
+      (digits || (binding.key === usual.key && binding.code === usual.code)) &&
+      (binding.alt === true) === (usual.alt === true) &&
+      (binding.shift === true) === (usual.shift === true) &&
+      modifiers
+    );
+  });
+}
+
+function changed(name: Shortcut): boolean {
+  return !hasDefaultKeys(name);
+}
+
+function searchText(value: string): string {
+  return value.toLocaleLowerCase().replace(/\s+/gu, "");
+}
+
 /** What the last action on a command led to, shown under it. */
 type Note = { readonly name: Shortcut } & (
   | { readonly kind: "refused"; readonly refusal: Refusal }
@@ -136,11 +182,13 @@ function BindingKeys({ name }: { readonly name: Shortcut }) {
       <kbd
         key={label}
         className="
-          rounded-md bg-secondary px-2 py-1 font-sans text-xs whitespace-nowrap
-          text-secondary-foreground
+          rounded-sm border border-border bg-background px-2 py-1 font-sans
+          text-xs font-medium whitespace-nowrap text-foreground
         "
       >
-        <span aria-hidden="true">{label}</span>
+        <span aria-hidden="true">
+          {apple() ? label : label.replaceAll("+", " + ")}
+        </span>
         <span className="sr-only">{spoken(binding, digits)}</span>
       </kbd>
     );
@@ -154,20 +202,6 @@ function RefusalText({ refusal }: { readonly refusal: Refusal }) {
         keys: modifierList(apple() ? ["⌘", "⌃"] : ["Ctrl", "Alt"]),
       })
     : t(`shortcuts.refused.${refusal}`);
-}
-
-/** Keeps the row's buttons in line without the one that does nothing now. */
-function NoButton() {
-  return (
-    <span
-      aria-hidden="true"
-      className="
-        w-8 shrink-0
-        max-sm:hidden
-        pointer-coarse:w-12
-      "
-    />
-  );
 }
 
 /** One command: its keys, and what changes them. */
@@ -199,6 +233,7 @@ function ShortcutRow({
   const t = useT();
   const change = useRef<HTMLButtonElement>(null);
   const title = t(shortcutCommand(name).title);
+  const modified = changed(name);
   const taken = note?.kind === "taken" ? note : null;
   // The buttons that act here go away with it.
   const focusRow = () => {
@@ -218,98 +253,120 @@ function ShortcutRow({
   const clearLabel = t("shortcuts.clearOf", { command: title });
   const resetLabel = t("shortcuts.resetOf", { command: title });
   return (
-    <>
-      <SettingsRow
-        label={title}
-        control={
-          <>
-            <span
-              role="status"
-              className="flex min-w-0 flex-wrap items-center justify-end gap-1"
-            >
-              {recording ? (
-                <span className="text-sm">{t("shortcuts.press")}</span>
-              ) : (
-                <BindingKeys name={name} />
-              )}
+    <div
+      data-slot="shortcut-row"
+      data-shortcut={name}
+      className="
+        px-5 py-4
+        not-first:border-t not-first:border-background
+        max-lg:px-4
+      "
+    >
+      <div
+        className="
+          flex items-center gap-4
+          max-lg:flex-col max-lg:items-stretch max-lg:gap-2
+        "
+      >
+        <div
+          className="
+            flex min-w-0 flex-1 flex-col gap-1
+            max-lg:flex-row max-lg:items-center max-lg:justify-between
+          "
+        >
+          <span className="text-sm font-medium">{title}</span>
+          {modified ? (
+            <span className="text-xs text-muted-foreground">
+              {t("shortcuts.changed")}
             </span>
+          ) : null}
+        </div>
+        <div
+          className="
+            flex min-w-0 flex-wrap items-center justify-end gap-2
+            max-lg:justify-start
+          "
+        >
+          <span
+            role="status"
+            className="flex min-w-0 flex-wrap items-center justify-end gap-1"
+          >
+            {recording ? (
+              <span className="text-sm">{t("shortcuts.press")}</span>
+            ) : (
+              <BindingKeys name={name} />
+            )}
+          </span>
+          {!recording && modified ? (
             <Button
-              ref={change}
-              variant="outline"
+              variant="ghost"
               size="sm"
-              aria-label={
-                recording
-                  ? undefined
-                  : t("shortcuts.changeOf", { command: title })
-              }
-              {...escape}
-              onMouseDown={(event) => {
-                // Its press cancels; losing the focus before would, too, and
-                // the press then start again.
-                if (recording) event.preventDefault();
-              }}
-              onClick={(event) => {
-                if (recording) {
-                  onDismiss();
-                } else {
-                  // Safari gives a pressed button no focus.
-                  event.currentTarget.focus();
-                  onRecord();
-                }
-              }}
-              onBlur={() => {
-                if (recording) onStop();
+              aria-label={resetLabel}
+              className="gap-1 px-1"
+              onClick={() => {
+                focusRow();
+                onAsk(null);
               }}
             >
-              {recording ? t("shortcuts.cancel") : t("shortcuts.change")}
+              <RotateCcw aria-hidden="true" className="size-4" />
+              {t("shortcuts.reset")}
             </Button>
-            {recording || shortcutBindings(name).length === 0 ? (
-              <NoButton />
-            ) : (
-              <Tooltip label={clearLabel} align="end">
-                {(trigger) => (
-                  <Button
-                    {...trigger}
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => {
-                      focusRow();
-                      onAsk([]);
-                    }}
-                  >
-                    <X aria-hidden="true" className="size-4" />
-                  </Button>
-                )}
-              </Tooltip>
-            )}
-            {recording || !isShortcutChanged(name) ? (
-              <NoButton />
-            ) : (
-              <Tooltip label={resetLabel} align="end">
-                {(trigger) => (
-                  <Button
-                    {...trigger}
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => {
-                      focusRow();
-                      onAsk(null);
-                    }}
-                  >
-                    <RotateCcw aria-hidden="true" className="size-4" />
-                  </Button>
-                )}
-              </Tooltip>
-            )}
-          </>
-        }
-      />
+          ) : null}
+          <Button
+            ref={change}
+            variant="outline"
+            size="sm"
+            aria-label={
+              recording
+                ? undefined
+                : t("shortcuts.changeOf", { command: title })
+            }
+            {...escape}
+            onMouseDown={(event) => {
+              // Its press cancels; losing the focus before would, too, and
+              // the press then start again.
+              if (recording) event.preventDefault();
+            }}
+            onClick={(event) => {
+              if (recording) {
+                onDismiss();
+              } else {
+                // Safari gives a pressed button no focus.
+                event.currentTarget.focus();
+                onRecord();
+              }
+            }}
+            onBlur={() => {
+              if (recording) onStop();
+            }}
+          >
+            {recording ? t("shortcuts.cancel") : t("shortcuts.change")}
+          </Button>
+          {recording || shortcutBindings(name).length === 0 ? null : (
+            <Tooltip label={clearLabel} align="end">
+              {(trigger) => (
+                <Button
+                  {...trigger}
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    focusRow();
+                    onAsk([]);
+                  }}
+                >
+                  <X aria-hidden="true" className="size-4" />
+                </Button>
+              )}
+            </Tooltip>
+          )}
+        </div>
+      </div>
       {note === null ? null : note.kind === "refused" ? (
-        <p role="alert" className="px-3 pb-2 text-sm text-destructive">
+        <p role="alert" className="pt-2 text-sm text-destructive">
           <RefusalText refusal={note.refusal} />
         </p>
       ) : note.kind === "shared" ? (
-        <p role="status" className="px-3 pb-2 text-sm text-muted-foreground">
+        <p role="status" className="pt-2 text-sm text-muted-foreground">
           {t("shortcuts.browserUses")}
         </p>
       ) : (
@@ -317,7 +374,7 @@ function ShortcutRow({
           role="group"
           aria-label={title}
           {...escape}
-          className="flex flex-wrap items-center gap-2 px-3 pb-2"
+          className="flex flex-wrap items-center gap-2 pt-2"
         >
           <p role="alert" className="text-sm text-destructive">
             {t("shortcuts.taken", {
@@ -348,11 +405,17 @@ function ShortcutRow({
           </Button>
         </div>
       )}
-    </>
+    </div>
   );
 }
 
-function ResetAll({ onReset }: { readonly onReset: () => void }) {
+function ResetAll({
+  onReset,
+  onReturnFocus,
+}: {
+  readonly onReset: () => void;
+  readonly onReturnFocus: () => void;
+}) {
   const t = useT();
   return (
     <Dialog>
@@ -362,6 +425,7 @@ function ResetAll({ onReset }: { readonly onReset: () => void }) {
           size="sm"
           disabled={!SHORTCUTS.some(isShortcutChanged)}
         >
+          <RotateCcw aria-hidden="true" className="size-4" />
           {t("shortcuts.resetAll")}
         </Button>
       </DialogTrigger>
@@ -374,9 +438,7 @@ function ResetAll({ onReset }: { readonly onReset: () => void }) {
           // The button that opened it has nothing left to do.
           if (SHORTCUTS.some(isShortcutChanged)) return;
           event.preventDefault();
-          document
-            .querySelector<HTMLElement>('[data-slot="settings-page-title"]')
-            ?.focus();
+          onReturnFocus();
         }}
       >
         <DialogHeader>
@@ -398,6 +460,93 @@ function ResetAll({ onReset }: { readonly onReset: () => void }) {
   );
 }
 
+function ShortcutFilters({
+  search,
+  query,
+  onlyChanged,
+  count,
+  onQuery,
+  onFilter,
+}: {
+  readonly search: RefObject<HTMLInputElement | null>;
+  readonly query: string;
+  readonly onlyChanged: boolean;
+  readonly count: number;
+  readonly onQuery: (value: string) => void;
+  readonly onFilter: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div
+          className="
+            relative min-w-0 flex-1
+            max-lg:basis-full
+          "
+        >
+          <Search
+            aria-hidden="true"
+            className="
+              pointer-events-none absolute inset-y-0 left-3 my-auto size-4
+              text-muted-foreground
+            "
+          />
+          <LiveSearchInput
+            ref={search}
+            aria-label={t("shortcuts.search")}
+            placeholder={t("shortcuts.search.placeholder")}
+            value={query}
+            onChange={(event) => {
+              onQuery(event.target.value);
+            }}
+            className="rounded-full pl-10"
+          />
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-pressed={onlyChanged}
+          onClick={onFilter}
+          className="gap-2 rounded-full"
+        >
+          <SlidersHorizontal aria-hidden="true" className="size-4" />
+          {t("shortcuts.onlyChanged")} <span>{formatNumber(count)}</span>
+        </Button>
+      </div>
+      <p className="flex items-start gap-2 text-xs text-muted-foreground">
+        <Keyboard aria-hidden="true" className="size-4 shrink-0" />
+        {t("shortcuts.deviceHint")}
+      </p>
+    </div>
+  );
+}
+
+function ShortcutEmpty({ onClear }: { readonly onClear: () => void }) {
+  const t = useT();
+  return (
+    <div className="flex flex-col items-center gap-3 px-4 py-10 text-center">
+      <Search aria-hidden="true" className="size-6 text-muted-foreground" />
+      <p className="font-medium">{t("shortcuts.empty")}</p>
+      <p className="text-sm text-muted-foreground">
+        {t("shortcuts.empty.hint")}
+      </p>
+      <Button variant="secondary" size="sm" onClick={onClear}>
+        {t("shortcuts.clearFilters")}
+      </Button>
+    </div>
+  );
+}
+
+function ShortcutFootnote() {
+  const t = useT();
+  return (
+    <p className="text-xs leading-normal text-muted-foreground">
+      {t("shortcuts.keyboardHint")}
+    </p>
+  );
+}
+
 /**
  * Every command with its keys, which this device keeps. After Change the next
  * keys pressed become the command's only ones; nothing else acts on them.
@@ -408,6 +557,23 @@ export function ShortcutsPage() {
   useShortcuts();
   const [recording, setRecording] = useState<Shortcut | null>(null);
   const [note, setNote] = useState<Note | null>(null);
+  const [query, setQuery] = useState("");
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const count = SHORTCUTS.filter(changed).length;
+  const needle = searchText(query.trim());
+  const visible = SHORTCUTS.filter((name) => {
+    if (onlyChanged && !changed(name)) return false;
+    const keys = keysOf(name);
+    const text = [
+      t(shortcutCommand(name).title),
+      ...keys.bindings.flatMap((binding) => [
+        bindingLabel(binding, keys.digits),
+        spoken(binding, keys.digits),
+      ]),
+    ].join(" ");
+    return needle === "" || searchText(text).includes(needle);
+  });
 
   const save = (
     name: Shortcut,
@@ -417,7 +583,10 @@ export function ShortcutsPage() {
     const digits = hasDigits(name);
     const wanted = { bindings: bindings ?? defaultBindings(name), digits };
     const changes: Partial<Record<Shortcut, readonly Binding[] | null>> = {};
-    changes[name] = bindings;
+    changes[name] =
+      bindings !== null && hasDefaultKeys(name, bindings) ? null : bindings;
+    // Returning to the default removes this row from the changed-only list.
+    if (onlyChanged && changes[name] === null) search.current?.focus();
     for (const other of by) {
       changes[other] = bindingsLeft(keysOf(other), wanted, apple());
     }
@@ -478,52 +647,90 @@ export function ShortcutsPage() {
   return (
     <SettingsPage
       title={t("shortcuts.title")}
+      description={t("shortcuts.hint")}
       action={
         <ResetAll
+          onReturnFocus={() => {
+            search.current?.focus();
+          }}
           onReset={() => {
             resetShortcuts();
+            setRecording(null);
             setNote(null);
           }}
         />
       }
     >
-      {SHORTCUT_GROUPS.map((group, index) => (
-        <SettingsSection
-          key={group.id}
-          id={index === 0 ? SHORTCUTS_ID : undefined}
-          title={t(group.title)}
-        >
-          <SettingsGroup>
-            {SHORTCUTS.filter(
-              (name) => shortcutCommand(name).group === group.id,
-            ).map((name) => (
-              <ShortcutRow
-                key={name}
-                name={name}
-                recording={recording === name}
-                note={note?.name === name ? note : null}
-                onRecord={() => {
-                  setNote(null);
-                  setRecording(name);
-                }}
-                onStop={() => {
-                  setRecording(null);
-                }}
-                onDismiss={() => {
-                  setRecording(null);
-                  setNote(null);
-                }}
-                onAsk={(bindings) => {
-                  ask(name, bindings);
-                }}
-                onSave={(bindings, by) => {
-                  save(name, bindings, by);
-                }}
-              />
-            ))}
-          </SettingsGroup>
+      <SettingsSection id={SHORTCUTS_ID}>
+        <ShortcutFilters
+          search={search}
+          query={query}
+          onlyChanged={onlyChanged}
+          count={count}
+          onQuery={(value) => {
+            setRecording(null);
+            setNote(null);
+            setQuery(value);
+          }}
+          onFilter={() => {
+            setRecording(null);
+            setNote(null);
+            setOnlyChanged(!onlyChanged);
+          }}
+        />
+      </SettingsSection>
+      {visible.length === 0 ? (
+        <SettingsSection>
+          <ShortcutEmpty
+            onClear={() => {
+              setQuery("");
+              setOnlyChanged(false);
+              search.current?.focus();
+            }}
+          />
         </SettingsSection>
-      ))}
+      ) : null}
+      {SHORTCUT_GROUPS.map((group) => {
+        const commands = visible.filter(
+          (name) => shortcutCommand(name).group === group.id,
+        );
+        if (commands.length === 0) return null;
+        return (
+          <SettingsSection
+            key={group.id}
+            title={`${t(group.title)} ${formatNumber(commands.length)}`}
+          >
+            <SettingsGroup>
+              {commands.map((name) => (
+                <ShortcutRow
+                  key={name}
+                  name={name}
+                  recording={recording === name}
+                  note={note?.name === name ? note : null}
+                  onRecord={() => {
+                    setNote(null);
+                    setRecording(name);
+                  }}
+                  onStop={() => {
+                    setRecording(null);
+                  }}
+                  onDismiss={() => {
+                    setRecording(null);
+                    setNote(null);
+                  }}
+                  onAsk={(bindings) => {
+                    ask(name, bindings);
+                  }}
+                  onSave={(bindings, by) => {
+                    save(name, bindings, by);
+                  }}
+                />
+              ))}
+            </SettingsGroup>
+          </SettingsSection>
+        );
+      })}
+      <ShortcutFootnote />
     </SettingsPage>
   );
 }

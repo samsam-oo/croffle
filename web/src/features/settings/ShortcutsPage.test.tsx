@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  changeShortcuts,
+  defaultBindings,
   matchesShortcut,
   resetShortcuts,
   shortcutBindings,
@@ -62,6 +64,7 @@ function Harness() {
 function showPage() {
   window.history.replaceState(null, "", "/settings/shortcuts");
   render(<Harness />);
+  expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
   return screen.findByRole("region", { name: "Keyboard shortcuts" });
 }
 
@@ -130,7 +133,7 @@ describe("recording", () => {
 
     expect(screen.queryByText("Press the new keys…")).toBeNull();
     expect(change("Stop the reply")).toHaveFocus();
-    expect(screen.getAllByText("Ctrl+Alt+K")[0]).toBeVisible();
+    expect(screen.getByText("Ctrl + Alt + K")).toBeVisible();
     const held = { ctrlKey: true, altKey: true };
     expect(matches("stop", { code: "KeyK", key: "ㅏ", ...held })).toBe(true);
     expect(matches("stop", { code: "KeyK", key: "k", ...held })).toBe(true);
@@ -280,6 +283,141 @@ it("clears one, resets one, and resets all after a question", async () => {
   await user.click(within(question).getByRole("button", { name: "Reset all" }));
   expect(shortcutLabel("inbox")).toBe("Ctrl+Shift+A");
   expect(shortcutLabel("newChat")).toBe("Ctrl+N / Ctrl+Shift+O");
+});
+
+describe("search and changed shortcuts", () => {
+  it("searches command names and current keys, ignoring case and key spacing", async () => {
+    const user = userEvent.setup();
+    await showPage();
+    const search = screen.getByRole("searchbox", { name: "Search shortcuts" });
+
+    await user.type(search, "INBOX");
+    expect(change("Open Inbox")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Change keys for New chat" }),
+    ).toBeNull();
+
+    await user.clear(search);
+    await user.type(search, "ctrl + shift + a");
+    expect(change("Open Inbox")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Change keys for New chat" }),
+    ).toBeNull();
+
+    await user.clear(search);
+    await user.type(search, "not a command");
+    expect(screen.getByText("No matching shortcuts")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "Clear search and filter" }),
+    );
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    expect(change("New chat")).toBeVisible();
+  });
+
+  it("counts effective differences, including a removed alternate default", async () => {
+    changeShortcuts({
+      stop: defaultBindings("stop"),
+      newChat: defaultBindings("newChat").slice(0, 1),
+    });
+    const user = userEvent.setup();
+    await showPage();
+    const filter = screen.getByRole("button", { name: "Changed 1" });
+    await user.click(filter);
+    expect(filter).toHaveAttribute("aria-pressed", "true");
+    expect(change("New chat")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Change keys for Stop the reply" }),
+    ).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Reset keys for New chat" }),
+    );
+    expect(screen.getByRole("button", { name: "Changed 0" })).toBeVisible();
+    expect(screen.getByText("No matching shortcuts")).toBeVisible();
+    expect(
+      screen.getByRole("searchbox", { name: "Search shortcuts" }),
+    ).toHaveFocus();
+
+    // A legacy explicit default still remains reachable through Reset all.
+    const reset = screen.getByRole("button", { name: "Reset all" });
+    expect(reset).toBeEnabled();
+    await user.click(reset);
+    const question = screen.getByRole("dialog", {
+      name: "Reset all shortcuts?",
+    });
+    await user.click(
+      within(question).getByRole("button", { name: "Reset all" }),
+    );
+    expect(reset).toBeDisabled();
+  });
+
+  it("distinguishes combinations that look alike but accept different modifiers", async () => {
+    changeShortcuts({
+      searchSettings: defaultBindings("searchSettings").map((binding) => ({
+        ...binding,
+        either: false,
+        mod: true,
+      })),
+    });
+    const user = userEvent.setup();
+    await showPage();
+    await user.click(screen.getByRole("button", { name: "Changed 1" }));
+    expect(change("Search Settings")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Reset keys for Search Settings" }),
+    ).toHaveTextContent("Reset");
+  });
+
+  it("removes the override when recording the complete default again", async () => {
+    const user = userEvent.setup();
+    await showPage();
+    await user.click(change("Stop the reply"));
+    press("KeyJ", "j", { ctrlKey: true, altKey: true });
+    expect(screen.getByRole("button", { name: "Changed 1" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Reset keys for Stop the reply" }),
+    ).toHaveTextContent("Reset");
+
+    await user.click(change("Stop the reply"));
+    press("Period", ".", { ctrlKey: true });
+    expect(screen.getByRole("button", { name: "Changed 0" })).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Reset keys for Stop the reply" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Reset all" })).toBeDisabled();
+    expect(shortcutLabel("stop")).toBe("Ctrl+.");
+  });
+
+  it("keeps cleared shortcuts in the changed-only list until reset is confirmed", async () => {
+    const user = userEvent.setup();
+    await showPage();
+    await user.click(
+      screen.getByRole("button", { name: "Clear keys for Open Inbox" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Changed 1" }));
+    expect(change("Open Inbox")).toBeVisible();
+    expect(screen.getByText("Not set")).toBeVisible();
+
+    const reset = screen.getByRole("button", { name: "Reset all" });
+    await user.click(reset);
+    const question = screen.getByRole("dialog", {
+      name: "Reset all shortcuts?",
+    });
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(shortcutBindings("inbox")).toEqual([]);
+    expect(change("Open Inbox")).toBeVisible();
+
+    await user.click(reset);
+    await user.click(
+      within(
+        screen.getByRole("dialog", { name: "Reset all shortcuts?" }),
+      ).getByRole("button", { name: "Reset all" }),
+    );
+    expect(shortcutLabel("inbox")).toBe("Ctrl+Shift+A");
+    expect(screen.getByRole("button", { name: "Changed 0" })).toBeVisible();
+    expect(screen.getByText("No matching shortcuts")).toBeVisible();
+  });
 });
 
 it("shows a changed key on the Settings button at once", async () => {
