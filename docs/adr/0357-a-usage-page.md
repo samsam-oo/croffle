@@ -58,7 +58,9 @@ included.
    from those of 5 minutes. The counts in `croffle.ai_usage` are their sums.
 4. **Unknown stays unknown.** `complete` tells whether every call is in a run's
    counts. It is false for a run that was stopped before it reported, or whose
-   log could not be read. Runs from before have none, and keep their counts.
+   log could not be read. Runs from before have none and keep their
+   counts. The page says how many runs are not known to be complete, these
+   included, and that the real numbers may be higher.
 5. **Logs are read after the run**, by the task that writes the row, from where
    the run began, and only for counts, model names and IDs. Nothing else from
    them is kept, shown or logged.
@@ -108,7 +110,8 @@ included.
 ## Consequences
 
 - Long turns, `/compact` and web reading now show their full use. Runs from
-  before the upgrade stay lower, and nothing marks them on the page.
+  before the upgrade stay lower. The page counts all of them as incomplete, so it
+  shows that notice for periods that reach back so far.
 - The estimate is off where a CLI doesn't say enough. Older rows are priced at
   standard speed, with cache writes of 5 minutes. For calls beside the
   conversation the speed is that of the conversation, and their prompts count as
