@@ -1,6 +1,9 @@
 # 0335 — The same tools and prompt for every run of a session
 
 - Status: proposed
+- Amended in part by [0358](0358-images-from-nodes-and-every-bot.md)
+  (proposed): items 2 and 4, Codex's image generation follows the bot's choice
+  of accounts for pictures and the account that answers.
 - Date: 2026-12-30
 - Deciders: project owner (details pending)
 - Owner direction in chat, 2026-12-30: find and fix two causes of wasted

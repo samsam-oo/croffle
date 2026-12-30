@@ -519,14 +519,16 @@ impl Completion {
         if keep
             && !imminent
             && let Ok(web) = web::enabled(pool, bot, fallback).await
+            && let Ok(painting) = data::painting(pool, bot).await
         {
+            let account = self.profile.id;
             ai.prepare_next(
                 &self.profile,
                 bot,
                 session,
                 &self.attempt,
                 &self.remote,
-                web,
+                (web, painting.native(account).then_some(account)),
             );
         }
     }

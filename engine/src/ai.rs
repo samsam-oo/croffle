@@ -21,7 +21,8 @@
 //! - stderr is discarded (it may quote credentials or the prompt) and
 //!   stdout is read as JSON lines of at most [`MAX_LINE`] bytes, or
 //!   [`MAX_IMAGE_LINE`] once the turn has given the CLI an image, which the
-//!   CLI echoes back, or the CLI announced one of its own;
+//!   CLI echoes back, or the CLI announced one of its own; a picture Codex
+//!   makes in a longer line is skipped and counts as too large;
 //! - the CLI is a process group leader and the whole group is killed when
 //!   the run ends, fails, times out, or is dropped (cancelled).
 //!
@@ -116,13 +117,20 @@
 //! text. The block on its files (module `files`) stands right before the
 //! text, the one on the message it answers (`crate::chat::quote`) before
 //! that, and neither is ever taken for the user's words. In every turn of a
-//! chat or channel, pictures the model itself produces are handed on
-//! with [`Piece::Images`]: images Codex generated and image blocks of
-//! Claude Code's own messages, never what the CLI echoes of the user's
-//! pictures or of tool results. An attempt hands on at most
-//! [`MAX_PICTURES`] pictures and [`MAX_PICTURE_BYTES`]; one that is no PNG
-//! or JPEG within the limits of a chat is left out. A one-shot run
-//! drops them all, and lets Codex generate none.
+//! chat or channel, image blocks of Claude Code's own messages are handed on
+//! with [`Piece::Images`], never what a CLI echoes of the user's
+//! pictures or of tool results; one that is no PNG or JPEG within the limits
+//! of a chat is left out, and a one-shot run drops them all.
+//!
+//! Codex can make pictures with a tool of its own. A turn has it only when the
+//! account that answers is the one that makes the bot's pictures
+//! ([`data::Painting::native`]); every other run switches it off. Such a
+//! picture is announced with [`Piece::Drawing`] when it is begun and ends with
+//! a [`Piece::Drawn`], which holds the picture, made smaller if a chat could
+//! not take it, or why there is none. Every bot can also ask for a picture,
+//! which a run of its own on one of those accounts makes ([`Ai::draw`]).
+//! An attempt hands on at most [`MAX_PICTURES`] pictures and
+//! [`MAX_PICTURE_BYTES`].
 //!
 //! Provider web search and source reading are available in every chat turn,
 //! whatever started it, with automatic Computer use at launch. The CLI does not
@@ -181,7 +189,7 @@ use crate::ai::lookup::Lookup;
 use crate::chat::notice;
 use crate::config::ApprovalMode;
 use crate::guard;
-use crate::images::{MAX_BYTES, MAX_IMAGES, MAX_TOTAL, Picture};
+use crate::images::{MAX_BYTES, MAX_IMAGES, MAX_INPUT, MAX_TOTAL, Picture};
 use crate::nodes::ToolOutput;
 
 pub(crate) mod assist;
@@ -191,6 +199,7 @@ mod codex;
 pub(crate) mod compact;
 mod context;
 pub mod data;
+pub(crate) mod draw;
 mod group;
 pub mod helper;
 pub(crate) mod ledger;
@@ -215,7 +224,7 @@ pub const MAX_LINE: usize = 2 * 1024 * 1024;
 /// Code twice in one `user` line (its message and `tool_use_result`), Codex
 /// once in `item/completed`, and either echoes the user's message with all
 /// its pictures once in a line.
-pub const MAX_IMAGE_LINE: usize = 12 * 1024 * 1024;
+pub const MAX_IMAGE_LINE: usize = 13 * 1024 * 1024;
 const _: () = assert!(
     MAX_IMAGE_LINE >= 2 * crate::node_wire::MAX_IMAGE.div_ceil(3) * 4 + 256 * 1024,
     "two base64 copies of the largest image and their text must fit an echo line"
@@ -224,6 +233,13 @@ const _: () = assert!(
     MAX_IMAGE_LINE >= MAX_TOTAL.div_ceil(3) * 4 + 4 * MAX_IMAGES + 1024 * 1024,
     "the pictures of a message in base64 and its text must fit an echo line"
 );
+const _: () = assert!(
+    MAX_IMAGE_LINE >= MAX_INPUT.div_ceil(3) * 4 + 256 * 1024,
+    "the largest picture that is made to fit must arrive in a line of its own"
+);
+/// How much of the start of a skipped line is kept, in bytes: it names the
+/// item, whose picture comes later.
+const LINE_HEAD: usize = 4 * 1024;
 /// Most pictures of its own one attempt hands on, so that a CLI cannot
 /// flood the chat.
 const MAX_PICTURES: usize = 4 * MAX_IMAGES;
@@ -252,7 +268,8 @@ browser guide. Emails, names and other values that are no secrets you enter your
 JSON with op: /doc, /thread, /history, /files, /task, /schedule, /bots, /notify, /friends, /skill, \
 /nodes, /job, \
 /mcp, /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with \
-type: /computer, /browser; neither: /images. Also /run # <purpose> (a short sentence in the user's \
+type: /computer, /browser; neither: /images, whose op generate makes a picture. \
+Also /run # <purpose> (a short sentence in the user's \
 language, shown in chat, no secrets), newline, <shell command>, 10 s at most, longer ones \
 with /job (guide nodes); /read <path>; /write <path> then \
 newline and contents; \
@@ -297,7 +314,7 @@ manage for /manage, every change to Croffle itself. @<node-id> right after /run,
 /computer, or /browser picks a node. \
 The guides also cover the app; where they differ, your channel instructions and this text count, \
 above all on targets and identity. /ask, in the ask guide, shows its card to your owner in the app, \
-not here: ask the sender in your reply. /images posts its pictures in a Discord or Slack \
+not here: ask the sender in your reply. /images posts its pictures (op generate makes one) in a Discord or Slack \
 conversation, any other file goes with upload; a friend's room and a webhook take neither, and /room is for group chats in the app. No form opens here either: \
 /secrets {\"op\":\"login\"}, in the browser guide, works only when a saved login fits by itself. \
 In /discord and /slack a request without channel means this conversation and the message you \
@@ -337,6 +354,11 @@ pub enum Piece {
     /// Pictures the model itself produced, 1 to [`MAX_IMAGES`] in order,
     /// shown as one gallery.
     Images(Vec<Picture>),
+    /// The CLI began to make a picture of its own, which it calls `id`. A
+    /// [`Piece::Drawn`] of the same `id` follows unless the turn ends first.
+    Drawing { id: String },
+    /// That picture is made, or why it is not.
+    Drawn { id: String, made: draw::Drawn },
     /// The turn moves on to this account, as `provider:id`.
     Fallback(String),
     /// The CLI took this user message into the running turn (module
@@ -478,6 +500,8 @@ pub struct Ai {
     assists: assist::Slots,
     warm: warm::Pool,
     compaction: compact::jobs::Jobs,
+    /// Accounts whose picture allowance is used up; see module `draw`.
+    spent: draw::Spent,
 }
 
 #[derive(Clone)]
@@ -575,6 +599,7 @@ impl Ai {
             assists: assist::Slots::default(),
             warm: warm::Pool::default(),
             compaction: compact::jobs::Jobs::default(),
+            spent: draw::Spent::default(),
         }
     }
 
@@ -839,6 +864,12 @@ impl Ai {
             }
         };
         let query = compact::recall::Query::new(&query);
+        // Read once, so that every attempt goes by the same choice.
+        let painting = if attempts.iter().any(|a| a.provider == Provider::Codex) {
+            data::painting(pool, bot).await?
+        } else {
+            data::Painting::Off
+        };
         // Claimed once, and only when a model is about to get them.
         let noticed = OnceCell::new();
         let mut last = Fault::Unauthorized;
@@ -930,6 +961,8 @@ impl Ai {
                 turn.group = matches!(source, Source::Group(_));
                 turn.channel = matches!(source, Source::Channel | Source::Private);
                 turn.web = web::enabled(pool, bot, approvals).await?;
+                turn.painter = painting.native(profile.id).then_some(profile.id);
+                turn.spent = Some(&self.spent);
                 let run = async {
                     if resume.keep_warm && !recovering {
                         self.interactive_attempt(&profile, bot, session, &turn)
@@ -1219,7 +1252,8 @@ impl Ai {
     /// Marks the account of `lock` as signing in until the mark is
     /// dropped: runs skip it and status checks are refused, so no other
     /// probe records a status the login has not settled. The models known
-    /// for the account are forgotten, as the login may change its identity.
+    /// for the account and a used-up picture allowance are forgotten, as the
+    /// login may change its identity.
     pub fn signing(&self, lock: &Exclusive) -> Signer {
         let account = lock.0.account;
         self.warm.evict(account);
@@ -1228,6 +1262,7 @@ impl Ai {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(account);
         self.catalog.forget(account);
+        self.spent.forget(account);
         Signer {
             signing: self.signing.clone(),
             account,
@@ -1418,6 +1453,11 @@ struct Turn<'a> {
     images: &'a [Picture],
     /// Allow native public web search and source reading for this launch.
     web: bool,
+    /// The Codex account of the run, only when its CLI may make pictures itself
+    /// ([`data::Painting::native`], [`Ai::draw`]); without it that tool is off.
+    painter: Option<i64>,
+    /// Where a used-up picture allowance of `painter` is remembered.
+    spent: Option<&'a draw::Spent>,
     /// Empty for the CLI's default model.
     model: &'a str,
     /// `None` for the CLI's default effort; a level as the CLI names it.
@@ -1448,9 +1488,10 @@ struct Turn<'a> {
     /// Whether the CLI was given an image or announced its own; later lines
     /// may then be up to [`MAX_IMAGE_LINE`].
     imaged: AtomicBool,
-    /// Pictures handed on, at most [`MAX_PICTURES`].
+    /// Pictures of Claude Code handed on, at most [`MAX_PICTURES`]; module
+    /// `codex` counts those Codex begins.
     pictures: AtomicUsize,
-    /// Bytes of those pictures, at most [`MAX_PICTURE_BYTES`].
+    /// Bytes of the pictures of either, at most [`MAX_PICTURE_BYTES`].
     picture_bytes: AtomicUsize,
     /// Tool requests and image generations waiting for their result.
     pending: AtomicUsize,
@@ -1487,6 +1528,8 @@ impl<'a> Turn<'a> {
             prompt,
             images: &[],
             web: false,
+            painter: None,
+            spent: None,
             model,
             effort: None,
             fast: false,
@@ -1524,12 +1567,6 @@ impl<'a> Turn<'a> {
     /// Whether app memory and channel/group guidance should be injected.
     fn app_context(&self) -> bool {
         !self.isolated && !self.channel
-    }
-
-    /// Whether the model's own pictures are handed on, and Codex may generate
-    /// some.
-    fn draws(&self) -> bool {
-        !self.isolated
     }
 
     /// Whether the CLI gets the `croffle` tool.
@@ -1571,8 +1608,8 @@ impl<'a> Turn<'a> {
         let _first = self.label.set(label.to_owned());
     }
 
-    /// Whether text or a picture was sent, a tool requested, or steering
-    /// input dispatched.
+    /// Whether text or a picture was sent or a picture begun, a tool
+    /// requested, or steering input dispatched.
     fn acted(&self) -> bool {
         self.acted.load(Ordering::Relaxed)
     }
@@ -1594,11 +1631,69 @@ impl<'a> Turn<'a> {
             .map_err(|_| Fault::Unavailable)
     }
 
-    /// The CLI announced a picture of its own: its line may be long.
+    /// The CLI announced a picture of its own: its line may be long, if this
+    /// turn hands it on.
     fn expect_image(&self) {
-        if self.draws() {
+        if !self.isolated || self.painter.is_some() {
             self.imaged.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Codex began to make the picture it calls `id`, which rules out a retry.
+    /// Fails only when nobody receives the turn any more.
+    async fn drawing(&self, id: &str) -> Result<(), Fault> {
+        self.acted.store(true, Ordering::Relaxed);
+        self.tx
+            .send(Piece::Drawing { id: id.to_owned() })
+            .await
+            .map_err(|_| Fault::Unavailable)
+    }
+
+    /// Codex made the picture `id`, given in standard base64, or did not:
+    /// hands it on, reduced if a chat could not take it, or why there is none.
+    /// Fails only when nobody receives the turn any more.
+    async fn drawn(&self, id: String, encoded: Result<&str, draw::Unmade>) -> Result<(), Fault> {
+        let Some(account) = self.painter else {
+            return Ok(());
+        };
+        let fitted = match encoded {
+            Ok(data) => draw::fitted(data).await,
+            Err(why) => Err(why),
+        };
+        let fitted = fitted.and_then(|(picture, reduced)| {
+            let bytes = picture.bytes().len();
+            if self.picture_bytes.load(Ordering::Relaxed) + bytes > MAX_PICTURE_BYTES {
+                return Err(draw::Unmade::TooLarge);
+            }
+            self.picture_bytes.fetch_add(bytes, Ordering::Relaxed);
+            Ok((picture, reduced))
+        });
+        let made = match fitted {
+            Ok((picture, reduced)) => {
+                if let Some(spent) = self.spent {
+                    spent.forget(account);
+                }
+                Ok(draw::Made {
+                    picture,
+                    account,
+                    reduced,
+                    passed: Vec::new(),
+                })
+            }
+            Err(why) => {
+                tracing::warn!(ai.account = account, reason = why.code(), "no ai picture");
+                Err(draw::Lost {
+                    why,
+                    account: Some(account),
+                    passed: Vec::new(),
+                    said: None,
+                })
+            }
+        };
+        self.tx
+            .send(Piece::Drawn { id, made })
+            .await
+            .map_err(|_| Fault::Unavailable)
     }
 
     /// Pauses the idle limit until the result is dropped.
@@ -1607,13 +1702,13 @@ impl<'a> Turn<'a> {
         Waiting(self)
     }
 
-    /// Sends the pictures the model produced, each in standard base64, in
-    /// order as one gallery, or more past [`MAX_IMAGES`] or [`MAX_TOTAL`].
-    /// One that [`picture`] refuses and those past the limits of the
-    /// attempt are left out, and all of them in a one-shot run. Fails
+    /// Sends the pictures of Claude Code's own message, each in standard
+    /// base64, in order as one gallery, or more past [`MAX_IMAGES`] or
+    /// [`MAX_TOTAL`]. One that [`picture`] refuses and those past the limits
+    /// of the attempt are left out, and all of them in a one-shot run. Fails
     /// only when nobody receives the turn any more.
     async fn pictures(&self, encoded: &[&str]) -> Result<(), Fault> {
-        if !self.draws() {
+        if self.isolated {
             return Ok(());
         }
         let mut gallery = Vec::new();
@@ -1744,10 +1839,24 @@ impl<'a> Turn<'a> {
     /// output, longer lines, malformed lines, and a [`Lookup`] called too
     /// often are [`Fault::Unavailable`].
     async fn line(&self, reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value, Fault> {
+        match self.line_or_long(reader, false).await? {
+            Line::Whole(value) => Ok(value),
+            Line::Long(_) => Err(Fault::Unavailable),
+        }
+    }
+
+    /// [`Turn::line`], but with `skip` a line past [`MAX_IMAGE_LINE`] is read
+    /// over instead of ending the turn.
+    async fn line_or_long(
+        &self,
+        reader: &mut (impl AsyncBufRead + Unpin),
+        skip: bool,
+    ) -> Result<Line, Fault> {
         if self.lookup.as_ref().is_some_and(Lookup::spent) {
             return Err(Fault::Unavailable);
         }
-        self.quiet(next_line(reader, Some(&self.imaged))).await
+        self.quiet(next_line(reader, Some(&self.imaged), skip))
+            .await
     }
 
     /// Writes `value` as one JSON line, within the idle limit.
@@ -1808,11 +1917,21 @@ ended if the calls go on."
 /// Reads the next non-empty JSON line of at most [`MAX_LINE`] bytes; a
 /// longer one is [`Fault::Unavailable`].
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Value, Fault> {
-    next_line(reader, None).await
+    match next_line(reader, None, false).await? {
+        Line::Whole(value) => Ok(value),
+        Line::Long(_) => Err(Fault::Unavailable),
+    }
+}
+
+/// A line of a CLI, as [`next_line`] reads it.
+enum Line {
+    Whole(Value),
+    /// One past the limit, skipped but for its first [`LINE_HEAD`] bytes.
+    Long(Vec<u8>),
 }
 
 /// The picture `data` holds in standard base64, or `None` unless it is a
-/// PNG or JPEG a chat may show. Its type comes from the bytes alone.
+/// PNG or JPEG a chat may show as it is. Its type comes from the bytes alone.
 async fn picture(data: &str) -> Option<Picture> {
     let data = data.trim();
     if data.len() > MAX_BYTES.div_ceil(3) * 4 {
@@ -1840,14 +1959,16 @@ fn object<const N: usize>(entries: [(&str, Value); N]) -> Value {
 
 /// Reads the next non-empty JSON line of at most [`MAX_LINE`] bytes, or
 /// [`MAX_IMAGE_LINE`] once `imaged` is set; a longer one is
-/// [`Fault::Unavailable`] as soon as it passes the limit. `imaged` is read
-/// only when the line passes [`MAX_LINE`], so it may be set while the read
-/// waits for output.
+/// [`Fault::Unavailable`] as soon as it passes the limit, or with `skip` read
+/// to its end without being kept. `imaged` is read only when the line passes
+/// [`MAX_LINE`], so it may be set while the read waits for output.
 async fn next_line(
     reader: &mut (impl AsyncBufRead + Unpin),
     imaged: Option<&AtomicBool>,
-) -> Result<Value, Fault> {
+    skip: bool,
+) -> Result<Line, Fault> {
     let mut line = Vec::new();
+    let mut long = false;
     loop {
         let buf = reader.fill_buf().await.map_err(|_| Fault::Unavailable)?;
         if buf.is_empty() {
@@ -1858,17 +1979,30 @@ async fn next_line(
             None => (buf, None),
         };
         let size = line.len() + chunk.len();
-        if size > MAX_LINE
+        if !long
+            && size > MAX_LINE
             && (size > MAX_IMAGE_LINE || !imaged.is_some_and(|set| set.load(Ordering::Relaxed)))
         {
-            return Err(Fault::Unavailable);
+            if !skip {
+                return Err(Fault::Unavailable);
+            }
+            long = true;
+            line.extend_from_slice(&chunk[..chunk.len().min(LINE_HEAD)]);
+            line.truncate(LINE_HEAD);
+            line.shrink_to_fit();
+        } else if !long {
+            line.extend_from_slice(chunk);
         }
-        line.extend_from_slice(chunk);
         let used = end.unwrap_or(chunk.len());
         reader.consume(used);
         if end.is_some() {
+            if long {
+                return Ok(Line::Long(line));
+            }
             if !line.trim_ascii().is_empty() {
-                return serde_json::from_slice(&line).map_err(|_| Fault::Unavailable);
+                return serde_json::from_slice(&line)
+                    .map(Line::Whole)
+                    .map_err(|_| Fault::Unavailable);
             }
             line.clear();
         }

@@ -151,7 +151,8 @@ const CATCH_ALLS: [&str; 14] = [
 /// The SQL condition on a session aliased `s` that Organize may file it.
 macro_rules! loose {
     () => {
-        "s.folder_id IS NULL AND NOT s.pinned AND NOT s.archived AND NOT s.placed_by_hand \
+        "s.folder_id IS NULL AND NOT s.pinned AND NOT s.archived AND NOT s.hidden \
+         AND NOT s.placed_by_hand \
          AND NOT s.channel_only"
     };
 }

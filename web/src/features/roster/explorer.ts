@@ -116,17 +116,26 @@ export function* folderChain(
   }
 }
 
-/** An archived folder hides its whole subtree until restored in Settings. */
+/**
+ * What the chat list leaves out. An archived folder takes its whole subtree
+ * with it until restored in Settings, but for chats hidden by themselves:
+ * those can still be opened and searched.
+ */
 export interface ArchiveIndex {
   /** The nearest archived folder at or above `id`, if any. */
   readonly archivedBy: (id: number | null) => number | undefined;
   /** Whether a folder is archived or lies below one that is. */
   readonly hiddenFolder: (id: number | null) => boolean;
-  /** Whether a chat is archived or lies in an archived folder. */
+  /**
+   * Whether a chat is archived or lies in an archived folder, and so cannot
+   * be opened. A hidden one can, wherever it lies.
+   */
+  readonly archivedChat: (chat: ChatRoom) => boolean;
+  /** Whether the chat list leaves a chat out: hidden or archived. */
   readonly hiddenChat: (chat: ChatRoom) => boolean;
 }
 
-/** What archiving hides among `folders` and the chats in them. */
+/** What the chat list leaves out among `folders` and the chats in them. */
 export function archiveIndex(folders: readonly ChatFolder[]): ArchiveIndex {
   const hidden = new Map<number, number>();
   if (folders.some((folder) => folder.archived)) {
@@ -144,10 +153,13 @@ export function archiveIndex(folders: readonly ChatFolder[]): ArchiveIndex {
   const archivedBy = (id: number | null) =>
     id === null ? undefined : hidden.get(id);
   const hiddenFolder = (id: number | null) => archivedBy(id) !== undefined;
+  const archivedChat = (chat: ChatRoom) =>
+    chat.archived || (chat.hidden !== true && hiddenFolder(chat.folderId));
   return {
     archivedBy,
     hiddenFolder,
-    hiddenChat: (chat) => chat.archived || hiddenFolder(chat.folderId),
+    archivedChat,
+    hiddenChat: (chat) => chat.hidden === true || archivedChat(chat),
   };
 }
 
@@ -161,6 +173,8 @@ export type Section = "pinned" | "loose" | number;
 export interface Explorer {
   readonly folders: ReadonlyMap<number, ChatFolder>;
   readonly chats: ReadonlyMap<number, ChatRoom>;
+  /** Chats that no section shows and only a search finds. */
+  readonly hidden: ReadonlyMap<number, ChatRoom>;
   /** Visible shared threads by their private IDs in the tree. */
   readonly rooms: ReadonlyMap<number, SharedThread>;
   /** What an item shown here is called, else null. */
@@ -189,10 +203,11 @@ export interface Explorer {
 const NONE: readonly ChatRoot[] = [];
 
 /**
- * Archived items and untouched primary chats are left out. Items follow the
- * tree's order; those it misses come first, newest first. A fork whose source
- * shows in the same section stands right under it, the newest first, and its
- * own forks under that one, wherever the order has them.
+ * Archived items and untouched primary chats are left out, and hidden chats
+ * stand apart. Items follow the tree's order; those it misses come first,
+ * newest first. A fork whose source shows in the same section stands right
+ * under it, the newest first, and its own forks under that one, wherever the
+ * order has them.
  */
 export function explore(
   tree: ChatTree,
@@ -203,6 +218,7 @@ export function explore(
   const { hiddenChat, hiddenFolder } = archiveIndex(tree.folders);
   const folders = new Map<number, ChatFolder>();
   const chats = new Map<number, ChatRoom>();
+  const hidden = new Map<number, ChatRoom>();
   const place = new Map<RowKey, number>();
   tree.order?.forEach((item, at) => {
     place.set(itemKey(item), at);
@@ -217,7 +233,11 @@ export function explore(
     add({ kind: "folder", id: folder.id });
   }
   for (const chat of tree.chats) {
-    if (hiddenChat(chat) || isUnusedPrimary(chat, bots)) continue;
+    if (isUnusedPrimary(chat, bots)) continue;
+    if (hiddenChat(chat)) {
+      if (chat.hidden === true) hidden.set(chat.id, chat);
+      continue;
+    }
     chats.set(chat.id, chat);
     add({ kind: "chat", id: chat.id });
   }
@@ -323,6 +343,7 @@ export function explore(
   return {
     folders,
     chats,
+    hidden,
     rooms,
     titleOf: ({ kind, id }) => {
       if (kind !== "chat")
@@ -564,9 +585,10 @@ export function landingChanges(
 }
 
 /**
- * Shown chats matching every word of `query`, by title, bot or participant
- * name, or folder; the most recent first. A null query lists all shown
- * chats for the workspace's suggestions before the user starts typing.
+ * Chats, hidden ones too, matching every word of `query`, by title, bot or
+ * participant name, or folder; the most recent first. A null query lists all
+ * shown chats, without hidden ones, for the workspace's suggestions before
+ * the user starts typing.
  */
 export function search(
   explorer: Explorer,
@@ -577,7 +599,11 @@ export function search(
     query === null ? null : searchKey(query).split(/\s+/u).filter(Boolean);
   if (words?.length === 0) return [];
   const found: ChatRoom[] = [];
-  for (const chat of explorer.chats.values()) {
+  const candidates =
+    words === null
+      ? explorer.chats.values()
+      : [...explorer.chats.values(), ...explorer.hidden.values()];
+  for (const chat of candidates) {
     if (words !== null) {
       const fields = [chat.title, ...recipients(chat, names).names];
       if (chat.folderId !== null) {

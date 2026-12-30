@@ -18,6 +18,8 @@ export interface FoundMessage {
   readonly key: string;
   readonly title: string;
   readonly speaker: string;
+  /** Its chat is not in the chat list. */
+  readonly hidden: boolean;
   /** 0 when unknown. */
   readonly createdAtMs: number;
   readonly snippet: string;

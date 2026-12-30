@@ -321,6 +321,19 @@ describe("forks", () => {
     ]);
   });
 
+  it("are rows like any other once their source is hidden, and leave it when they are", () => {
+    const chats = (hidden: number) =>
+      tree.chats.map((each) =>
+        each.id === hidden ? { ...each, hidden: true } : each,
+      );
+    const loose = (hidden: number) =>
+      view({ ...tree, chats: chats(hidden) })
+        .items("loose")
+        .map(itemKey);
+    expect(loose(40)).toEqual(["f:1", "c:54", "c:52", "c:41", "c:50", "c:51"]);
+    expect(loose(50)).toEqual(["f:1", "c:54", "c:41", "c:51", "c:40", "c:52"]);
+  });
+
   it("are not parted from it by what lands between them", () => {
     // Below any of the family is below all of it.
     expect(place(54, 40, true)).toEqual(reorder(54, 40, true));

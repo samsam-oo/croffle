@@ -1326,6 +1326,18 @@ like tabs, in an order you set and your devices share (proposed
   chat comes back each time one does. From an archived folder it moves to the
   top level; the folder's other chats stay hidden. To keep the chat archived,
   pause or delete them first under [Schedules](#schedules).
+- <a id="hidden-chats"></a>**Hide** (proposed
+  [ADR 0360](docs/adr/0360-hidden-chats.md)) is for a private chat that should go
+  on without you, such as one of a connected app or between bots. Choose it in the
+  menu of the chat's row or heading, or in a group's details. The chat leaves the list and
+  the unread counts, and its replies no longer alert you or show in the Inbox.
+  Approvals, questions and failures there still reach you.
+  Hiding is no secret: **Settings → Other → Hidden chats** lists these chats,
+  search finds them, and you can open and read them. **Show**, or a message you
+  write there, brings a chat back. Unlike archived chats they stay hidden when a
+  schedule runs. **Hide chats of apps and bots** on that page keeps new chats of
+  connected apps and work between your bots out of the list from the start. It is
+  off by default, and an app or bot can also ask for it itself.
 
 On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
@@ -1726,7 +1738,9 @@ images of up to 4 MiB go as they are; larger ones and other formats your
 browser can open, such as WebP and, on Apple devices, HEIC, become JPEG on
 your device first. More on [files](#files-in-a-message) below. A bot can show
 images in the chat too, also several at
-once; ask it to. Click any image, before or after sending, to enlarge it over
+once and image files from a node; ask it to. It can also
+[make a picture](docs/ai-engines.md#image-generation), through a connected Codex
+account. Click any image, before or after sending, to enlarge it over
 the dimmed app, at its own size or smaller to fit. Pinch, use the wheel or
 trackpad, or press "Zoom in" and "Zoom out" to zoom, and drag to move a zoomed
 image. When the message you are writing, a sent message, or a bot's gallery
@@ -1734,7 +1748,8 @@ has several, the arrow buttons or the Left, Right, Home, and End keys show the
 others of that message. Click or tap once, on the image or beside it, press
 the X, or press Escape to close it. Images are stored
 in the engine's database with the message, every paired device can see them,
-and images you send go to the AI vendor of each bot that answers.
+and images you send go to the AI vendor of each bot that answers, and to OpenAI
+when a bot uses them to make a picture.
 Continuing an imported chat doesn't resend its old images. croffle does not check
 what is in them and does not remove a photo's metadata, such as where it was
 taken, and there is no way yet to delete one. This works in the
@@ -2396,7 +2411,7 @@ to jump to a setting by name.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
 - **Administration** has [Members](#local-accounts) and
   [Federation](#hosting-a-shared-room) for the owner and admins only.
-- **Other** has Archived chats.
+- **Other** has Archived chats and [Hidden chats](#hidden-chats).
 
 Choose a bot under **Bots** to open its four tabs:
 
@@ -4654,7 +4669,8 @@ replaces the old; disconnect the one you no longer use.
   opens a chat under Chats titled "MCP ·" and the app's name, and later
   ones continue it. You can read along there, write in it yourself (your
   message waits until the running reply has ended), stop a reply, and
-  answer approval cards.
+  answer approval cards. The app may ask for the chat to start
+  [hidden](#hidden-chats).
 - **App inbox** holds messages, information, and task requests waiting for
   you, and questions from before the upgrade with their answers; press
   "Refresh" to see new ones. Nothing here runs by itself: do a task

@@ -6,6 +6,7 @@ import { setLocale } from "../../i18n";
 import type { ChatRoom, Engine } from "../connection";
 import { RequestError } from "../connection/http";
 import { Button } from "../../ui";
+import { useChatListing } from "./ChatListing";
 import { useChatMenu } from "./useChatMenu";
 
 const chat: ChatRoom = {
@@ -21,6 +22,7 @@ const chat: ChatRoom = {
 
 const onAbout = vi.fn();
 const onFork = vi.fn();
+const onListed = vi.fn();
 const branches = {
   fork: vi.fn(() => Promise.resolve(60n)),
   rewind: vi.fn(),
@@ -35,16 +37,18 @@ function Header({
   readonly room: ChatRoom;
   readonly engine: Partial<Engine>;
 }) {
+  const own = {
+    status: "online",
+    changeTree,
+    branches,
+    tree: { chats: [room], folders: [] },
+    ...engine,
+  } as const;
   const { open, overlays } = useChatMenu({
-    engine: {
-      status: "online",
-      changeTree,
-      branches,
-      tree: { chats: [room], folders: [] },
-      ...engine,
-    },
+    engine: own,
     room,
     name: "Mocha",
+    listing: useChatListing(own, room, onListed),
     onAbout,
     onFork,
   });
@@ -82,6 +86,7 @@ it("offers what the approved picture has, in Korean", async () => {
     "이름 바꾸기",
     "이 채팅 포크",
     "고정",
+    "숨기기",
     "보관",
   ]);
 });
@@ -93,7 +98,7 @@ it("leads to a group's details and offers no fork where there can be none", asyn
     connected: true,
     pinned: true,
   });
-  expect(items).toEqual(["Chat details", "Rename", "Unpin", "Archive"]);
+  expect(items).toEqual(["Chat details", "Rename", "Unpin", "Hide", "Archive"]);
   await user.click(screen.getByRole("menuitem", { name: "Chat details" }));
   expect(onAbout).toHaveBeenCalledOnce();
 });
@@ -135,4 +140,32 @@ it("renames, pins and archives the chat", async () => {
     [{ op: "archive", kind: "chat", id: 41, archived: true }],
     [{ op: "rename", kind: "chat", id: 41, title: "Trip 2" }],
   ]);
+});
+
+it("shows a hidden chat in the list again, and says once when it cannot", async () => {
+  changeTree.mockRejectedValueOnce(new RequestError(429, "limited"));
+  const { user, items } = await openMenu({ ...chat, hidden: true });
+  // Pinned, it would still show nowhere.
+  expect(items).toEqual([
+    "Mocha’s profile",
+    "Rename",
+    "Fork this chat",
+    "Show in chat list",
+    "Archive",
+  ]);
+  const show = () =>
+    user.click(screen.getByRole("menuitem", { name: "Show in chat list" }));
+  await show();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/Too many/u);
+  await user.click(screen.getByRole("button", { name: "Dismiss error" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Chat" }));
+  await show();
+  expect(changeTree).toHaveBeenLastCalledWith({
+    op: "hide",
+    id: 41,
+    hidden: false,
+  });
+  expect(onListed).toHaveBeenCalledExactlyOnceWith(false);
 });

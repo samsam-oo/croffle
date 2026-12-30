@@ -583,6 +583,7 @@ fn chat_row(id: i64, bot: i64, members: &[i64], title: &str, activity: i64) -> V
         "folder_id": null,
         "pinned": false,
         "archived": false,
+        "hidden": false,
         "activity": activity,
     })
 }
@@ -970,6 +971,8 @@ async fn tree_changes_are_strict() {
         json!({"op": "rename", "kind": "chat", "id": -chat, "title": "x"}),
         json!({"op": "archive", "kind": "group", "id": group, "archived": true}),
         json!({"op": "archive", "kind": "chat", "id": chat, "archived": null}),
+        json!({"op": "hide", "kind": "folder", "id": folder, "hidden": true}),
+        json!({"op": "hide", "id": chat, "hidden": null}),
         json!({"op": "move", "kind": "group", "id": group, "folder_id": null}),
         json!({"op": "move", "kind": "chat", "id": chat}),
         json!({"op": "move", "kind": "folder", "id": folder}),
@@ -998,6 +1001,7 @@ async fn tree_changes_are_strict() {
         json!({"op": "move", "kind": "folder", "id": folder, "folder_id": missing}),
         json!({"op": "pin", "id": missing, "pinned": true}),
         json!({"op": "archive", "kind": "folder", "id": missing, "archived": true}),
+        json!({"op": "hide", "id": missing, "hidden": true}),
     ] {
         env.refused(body).await;
     }

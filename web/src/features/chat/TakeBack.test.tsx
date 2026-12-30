@@ -311,6 +311,24 @@ describe("going back to before a message", () => {
     expect(screen.queryByText(/messages removed/u)).toBeNull();
   });
 
+  it("dims the row of a picture that goes, not of one before", async () => {
+    const { user } = setup({
+      events: [
+        event(1, "user", "Draw a cat."),
+        event(2, "ai_started"),
+        event(3, "ai_tool", "/images generate"),
+        event(4, "user", "And a dog."),
+        event(5, "assistant", "I could not."),
+        event(6, "ai_started", "4"),
+        event(7, "ai_tool", "/images generate"),
+        event(8, "ai_cancelled"),
+      ],
+    });
+    await pick(user, "And a dog.", "Go back to here");
+    expect(entryOf("Picture not finished")).not.toHaveAttribute("data-dim");
+    expect(entryOf("Picture stopped")).toHaveAttribute("data-dim", "gone");
+  });
+
   it("has its images back too, which go without another upload", async () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     vi.stubGlobal(

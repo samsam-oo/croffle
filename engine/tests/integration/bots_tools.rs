@@ -110,6 +110,7 @@ fn spawn_in(setup: &Setup, thread: Thread, request: &Value) -> JoinHandle<Result
     let action = call(request);
     tokio::spawn(async move {
         let context = Context {
+            ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
             pool: &pool,
             events: &events,
             nodes: &hub,

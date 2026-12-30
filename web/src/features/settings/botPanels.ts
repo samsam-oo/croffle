@@ -5,6 +5,7 @@
 
 /** The DOM IDs Settings search and these addresses jump to. */
 export const MODEL_ORDER_ID = "order";
+export const IMAGES_ID = "images";
 export const APPROVALS_ID = "approvals";
 export const PERMISSIONS_ID = "permissions";
 export const ASKING_ID = "asking";
@@ -19,6 +20,7 @@ export const APP_INBOX_ID = "app-inbox";
  */
 export const BOT_PANELS: ReadonlyMap<string, string> = new Map([
   ["model-order", MODEL_ORDER_ID],
+  ["images", IMAGES_ID],
   ["approvals", APPROVALS_ID],
   ["permissions", PERMISSIONS_ID],
   ["asking", ASKING_ID],

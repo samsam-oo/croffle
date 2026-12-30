@@ -126,6 +126,9 @@ impl FileError {
                 r#"{"error":"invalid_hermes_database"}"#,
             ),
             Self::Expired => http::json(StatusCode::GONE, r#"{"error":"preview_expired"}"#),
+            Self::Missing | Self::BadPath | Self::Closed | Self::Offline => {
+                http::fault(self.fault())
+            }
         }
     }
 }

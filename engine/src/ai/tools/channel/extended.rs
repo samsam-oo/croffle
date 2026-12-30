@@ -539,6 +539,25 @@ pub(super) async fn show(
     .map(drop)
 }
 
+/// Whether [`show`] may post a picture at `destination`, `Forbidden` if not. It
+/// logs nothing and asks nobody.
+pub(super) async fn postable(
+    context: &Context<'_>,
+    destination: &PlatformDestination,
+) -> Result<(), Fault> {
+    let provider = destination.provider.as_str();
+    let map = Map::new();
+    let operation = op_from(provider, "upload", &map, Some(destination))?;
+    let c = choose(context, provider, &map, "upload", Some(destination)).await?;
+    registry::current(context.pool, &c).await?;
+    let permits = |permission: &str| c.config.permits(context.bot, permission);
+    if permits(&platform::permission(provider, &operation)?) && permits("files.source.image") {
+        Ok(())
+    } else {
+        Err(Fault::Forbidden)
+    }
+}
+
 /// Runs `op` of `provider` at the destination of `bound`, once the connection
 /// there still permits it, and logs it.
 async fn answer(

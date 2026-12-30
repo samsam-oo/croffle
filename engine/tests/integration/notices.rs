@@ -125,6 +125,7 @@ fn spawn(env: &Env, thread: Thread, action: String) -> JoinHandle<Result<String,
     let (pool, events, mode, device) = (env.pool.clone(), env.events.clone(), env.mode, env.device);
     tokio::spawn(async move {
         let context = Context {
+            ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
             pool: &pool,
             events: &events,
             nodes: &Hub::default(),

@@ -367,6 +367,7 @@ function room(value: Json): ChatRoom {
     folderId: optional(fields["folder_id"], id),
     pinned: flag(fields["pinned"]),
     archived: flag(fields["archived"]),
+    ...(flag(fields["hidden"] ?? false) ? { hidden: true } : {}),
     activity: count(fields["activity"]),
     ...(last === null ? {} : { lastMessage: lastMessage(last) }),
     ...(source === null ? {} : { fork: fork(source) }),

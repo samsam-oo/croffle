@@ -6,6 +6,7 @@ import { canFork, chatActions } from "../roster/chatActions";
 import { changeProblem, forkProblem } from "../roster/TreeDialogModel";
 import { TreeDialogs } from "../roster/TreeDialogs";
 import { useWide } from "../shell/useWide";
+import type { ChatListing } from "./ChatListing";
 import { t } from "../../i18n";
 import {
   Button,
@@ -27,6 +28,7 @@ export function useChatMenu({
   engine,
   room,
   name,
+  listing,
   onAbout,
   onFork,
 }: {
@@ -34,6 +36,8 @@ export function useChatMenu({
   readonly room: ChatRoom | undefined;
   /** The bot of a direct chat. */
   readonly name: string;
+  /** From `useChatListing`; `problem` null while its details tell of it. */
+  readonly listing: ChatListing;
   /** Opens its profile, or the details of a group; absent while it cannot. */
   readonly onAbout: (() => void) | undefined;
   /** Opens the chat just forked. */
@@ -47,11 +51,16 @@ export function useChatMenu({
   const { open: openActions, menu } = useQuickActions();
   const wide = useWide();
   const [renaming, setRenaming] = useState<number | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [failure, setProblem] = useState<string | null>(null);
+  const problem = failure ?? listing.problem;
+  const clear = () => {
+    setProblem(null);
+    listing.dismiss();
+  };
   const forking = useRef(false);
 
   const change = (step: TreeChange) => {
-    setProblem(null);
+    clear();
     changeTree?.(step).catch((error: unknown) => {
       setProblem(changeProblem(error));
     });
@@ -59,7 +68,7 @@ export function useChatMenu({
   const fork = (id: number) => {
     if (branches === undefined || branches === null || forking.current) return;
     forking.current = true;
-    setProblem(null);
+    clear();
     void branches
       .fork(BigInt(id), 0n)
       .then(onFork, (error: unknown) => {
@@ -110,6 +119,13 @@ export function useChatMenu({
                 togglePin: () => {
                   change({ op: "pin", id, pinned: !pinned });
                 },
+                relist:
+                  listing.change === null
+                    ? undefined
+                    : () => {
+                        setProblem(null);
+                        listing.change?.();
+                      },
                 archive:
                   listed ??
                   (() => {
@@ -155,9 +171,7 @@ export function useChatMenu({
                 aria-label={t("chat.menu.dismiss")}
                 title={t("chat.menu.dismiss")}
                 className="rounded-full"
-                onClick={() => {
-                  setProblem(null);
-                }}
+                onClick={clear}
               >
                 <X aria-hidden="true" className="size-4" />
               </Button>

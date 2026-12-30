@@ -28,7 +28,7 @@ ids of their own.
 
 In a direct chat, whatever started the turn, `<croffle-recall>` may
 already quote this bot's notes (`note`) and its other private chats, imported
-or not, even archived ones. If that isn't enough, try
+or not, even archived and hidden ones. If that isn't enough, try
 `{"op":"recall","q":"해오름 색상"}` for those chats before giving up (notes:
 `/doc` search). Use 1 to 8 words (at most 256 characters); try a project
 name alone, Korean stems or alternate spellings. You get up to four

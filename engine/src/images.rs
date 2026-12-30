@@ -25,6 +25,9 @@
 //! waiting uploads and leaves the pictures it sent. A copy of an event has no
 //! rows of its own and shows those of the original (`original!`). Nothing here
 //! logs bytes, IDs, or names.
+//!
+//! Only a picture an AI generated is changed, when it is too large for a chat
+//! ([`Picture::fitted`], module `fit`).
 
 use std::fmt;
 use std::io::Cursor;
@@ -42,10 +45,16 @@ use zune_jpeg::{JpegDecoder, SampleRatios};
 use crate::http::{self, AppState};
 use crate::{Fault, api};
 
+pub(crate) mod fit;
+
+use fit::Unfit;
+
 /// Most pictures of one event.
 pub(crate) const MAX_IMAGES: usize = croffle_proto::MAX_CHAT_IMAGES;
 /// Largest picture, in bytes of its file.
 pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Largest file [`Picture::fitted`] takes, in bytes.
+pub(crate) const MAX_INPUT: usize = 9 * 1024 * 1024 + 512 * 1024;
 /// Most bytes of all pictures of one event.
 pub(crate) const MAX_TOTAL: usize = 8 * 1024 * 1024;
 /// Longest side of a picture in pixels, the most Claude takes.
@@ -132,6 +141,21 @@ impl Picture {
         .map_err(|_| Fault::Invalid)?
     }
 
+    /// The PNG or JPEG in `data`, made smaller when it is beyond the limits of
+    /// a chat, and whether it was. More than [`MAX_INPUT`] or 64 million pixels
+    /// is `TooLarge`. Works off the async threads, one at a time with
+    /// [`Picture::decode`].
+    pub(crate) async fn fitted(data: Vec<u8>) -> Result<(Self, bool), Unfit> {
+        let permit = DECODING.acquire().await.map_err(|_| Unfit::Broken)?;
+        tokio::task::spawn_blocking(move || {
+            // Held to the end even when the caller stops waiting.
+            let _permit = permit;
+            fit::fit(data)
+        })
+        .await
+        .map_err(|_| Unfit::Broken)?
+    }
+
     /// A row of `croffle.chat_images`, checked before it was stored.
     fn stored((mime, data): (String, Vec<u8>)) -> Result<Self, Fault> {
         let mime = known(&mime).ok_or(Fault::Unavailable)?;
@@ -183,11 +207,16 @@ fn png(data: &[u8], max_side: usize) -> Option<()> {
     reader.finish().ok()
 }
 
-/// Decodes a JPEG. The decoder forgives what browsers forgive, a missing
-/// end included, so that is looked for here; it need not come last, because
-/// phones append data of their own.
+/// Whether a JPEG has its end. The decoder forgives what browsers forgive, a
+/// missing end included, so that is looked for here; it need not come last,
+/// because phones append data of their own.
+fn ends(data: &[u8]) -> bool {
+    data.windows(2).rev().any(|pair| pair == JPEG_END)
+}
+
+/// Decodes a JPEG, a complete one only ([`ends`]).
 fn jpeg(data: &[u8], max_side: usize) -> Option<()> {
-    if !data.windows(2).rev().any(|pair| pair == JPEG_END) {
+    if !ends(data) {
         return None;
     }
     let mut decoder = JpegDecoder::new(Cursor::new(data));
@@ -294,6 +323,29 @@ async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Faul
     .fetch_optional(pool)
     .await?;
     Picture::stored(row.ok_or(Fault::Invalid)?)
+}
+
+/// Picture `index` of the event at `cursor`, if that is a message of chat
+/// `session` with pictures: one of the user's, or pictures a bot showed there.
+pub(crate) async fn of_chat(
+    pool: &PgPool,
+    session: i64,
+    cursor: i64,
+    index: i16,
+) -> Result<Option<Picture>, Fault> {
+    let row = sqlx::query_as(concat!(
+        "SELECT i.mime, i.data FROM croffle.events e \
+         JOIN croffle.chat_images i ON i.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 AND i.position = $2 AND e.session_id = $3 \
+           AND e.kind IN ('user', 'assistant_images')",
+    ))
+    .bind(cursor)
+    .bind(index)
+    .bind(session)
+    .fetch_optional(pool)
+    .await?;
+    row.map(Picture::stored).transpose()
 }
 
 /// A new random ID of an upload.
@@ -519,7 +571,7 @@ mod tests {
     /// Offset of the big-endian height, then the width, in [`GRAY`].
     const GRAY_HEIGHT: usize = 94;
 
-    fn jpeg_file() -> Vec<u8> {
+    pub(super) fn jpeg_file() -> Vec<u8> {
         STANDARD.decode(GRAY).expect("base64")
     }
 

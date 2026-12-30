@@ -3581,6 +3581,7 @@ describe("MCP servers in Settings", () => {
         approvalsRevision={0n}
         askingRevision={0n}
         learningRevision={0n}
+        imagesRevision={0n}
         permissionsRevision={0n}
         mcpRevision={0n}
         integrationsRevision={0n}

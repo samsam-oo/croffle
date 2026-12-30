@@ -22,5 +22,5 @@ CREATE OR REPLACE VIEW croffle.sessions AS
 SELECT id, bot_id, lease, lease_expires, created_at, ai_turn, cancel_requested,
        is_primary, members, title, folder_id, pinned, archived, auto_title,
        parallel_turns, placed_by_hand, channel_only, notes, notes_version, connected_app,
-       schedule_id, fork_of, fork_at, fork_end, rewound
+       schedule_id, hidden, peer_bot, fork_of, fork_at, fork_end, rewound
 FROM croffle.session_records WHERE deleted_at IS NULL;

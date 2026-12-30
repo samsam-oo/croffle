@@ -14,6 +14,13 @@ import type { Shot } from "../screen/shots";
 import { Arrival } from "./Arrival";
 import { Disclosure, StatusLine } from "./Disclosure";
 import { ErrorLine, Outcome } from "./Outcome";
+import {
+  DRAW,
+  ofImages,
+  pictureAccount,
+  pictureEnd,
+  triedAccounts,
+} from "./pictures";
 import { PlainText } from "./PlainText";
 import type { Tool } from "./rows";
 import { ShotStrip } from "./ShotStrip";
@@ -87,7 +94,7 @@ function failureOf({ action, outcome }: Tool, kind: ToolKind): string | null {
   }
   if (outcome.kind === "error") {
     if (kind.agent) {
-      return agentErrorMessage(text);
+      return agentErrorMessage(text, action);
     }
     return onDefaultBrowser(kind.action)
       ? browserErrorMessage(text)
@@ -120,8 +127,9 @@ const ACKNOWLEDGED: Readonly<Record<string, true>> = {
 };
 
 /** Whether the result of a call that did not fail tells more than its line. */
-function informs(text: string, kind: ToolKind): boolean {
-  if (kind.shell !== null) {
+function informs(text: string, action: string, kind: ToolKind): boolean {
+  // Of a picture, the facts tell it in words.
+  if (kind.shell !== null || ofImages(action)) {
     return false;
   }
   switch (kind.action?.verb) {
@@ -249,20 +257,63 @@ function Fact({
   );
 }
 
+/** Who made a picture, who did not and why, and whether it was changed. */
+function PictureFacts({
+  tool: { action, outcome },
+  accounts,
+}: {
+  readonly tool: Tool;
+  readonly accounts: ReadonlyMap<number, string>;
+}) {
+  if (action !== DRAW || outcome === null) {
+    return null;
+  }
+  const end = pictureEnd(outcome);
+  const tried = triedAccounts(end, accounts);
+  return (
+    <>
+      {end.account === null ? null : (
+        <Fact label={t("chat.picture.fact.account")}>
+          {pictureAccount(end.account, accounts)}
+        </Fact>
+      )}
+      {tried === null ? null : (
+        <Fact
+          label={t(
+            end.why === null
+              ? "chat.picture.fact.passed"
+              : "chat.picture.fact.tried",
+          )}
+        >
+          {tried}
+        </Fact>
+      )}
+      {end.reduced ? (
+        <Fact label={t("chat.picture.fact.size")}>
+          {t("chat.picture.reduced")}
+        </Fact>
+      ) : null}
+    </>
+  );
+}
+
 /** What the log safely tells of a call, one fact a line. */
 function Facts({
-  tool: { detail = {}, elapsedMs },
+  tool,
+  accounts,
   action,
   state,
 }: {
   readonly tool: Tool;
+  readonly accounts: ReadonlyMap<number, string>;
   /** What it does, as a plain request; null when the other facts say more. */
   readonly action: string | null;
   readonly state: State;
 }) {
+  const { detail = {}, elapsedMs } = tool;
   const {
     service,
-    tool,
+    tool: mcpTool,
     scope,
     host,
     query,
@@ -283,10 +334,10 @@ function Facts({
           <PlainText text={service} strict />
         </Fact>
       )}
-      {tool === undefined ? null : (
+      {mcpTool === undefined ? null : (
         <Fact label="Tool">
           <span className="font-mono">
-            <PlainText text={tool} strict />
+            <PlainText text={mcpTool} strict />
           </span>
         </Fact>
       )}
@@ -332,6 +383,7 @@ function Facts({
           </span>
         </Fact>
       )}
+      <PictureFacts tool={tool} accounts={accounts} />
       <Fact label="Status">{STATUS[state]}</Fact>
       {elapsedMs === undefined ? null : (
         <Fact label="Time">
@@ -370,8 +422,12 @@ function StateIcon({ state }: { readonly state: State }) {
   }
 }
 
+const NO_ACCOUNTS: ReadonlyMap<number, string> = new Map();
+
 interface CallProps {
   readonly tool: Tool;
+  /** What each AI account is called, by its ID; without those not known. */
+  readonly accounts?: ReadonlyMap<number, string> | undefined;
   /** Its outcome may lie past the loaded messages, so no progress shows. */
   readonly clipped: boolean;
   /** The screenshot the AI got from it, if this page has it. */
@@ -394,7 +450,12 @@ interface CallProps {
  * engine never logs read as done once the turn goes on or finishes; a turn
  * stopped or failed before any outcome says so instead.
  */
-export function ToolCall({ tool, clipped, shot }: CallProps) {
+export function ToolCall({
+  tool,
+  accounts = NO_ACCOUNTS,
+  clipped,
+  shot,
+}: CallProps) {
   const kind = toolKind(tool.action);
   const { action } = kind;
   const { outcome } = tool;
@@ -404,12 +465,17 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
   const given = givenOf(tool, kind);
   const failure = failureOf(tool, kind);
   const output =
-    outcome !== null && failure === null && informs(outcome.text, kind)
+    outcome !== null &&
+    failure === null &&
+    informs(outcome.text, tool.action, kind)
       ? outcome
       : null;
   const suffix = SUFFIX[state];
   const { detail, elapsedMs } = tool;
-  const known = detail !== undefined || elapsedMs !== undefined;
+  const known =
+    detail !== undefined ||
+    elapsedMs !== undefined ||
+    (tool.action === DRAW && outcome !== null);
   if (
     !known &&
     given === null &&
@@ -477,6 +543,7 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
           {known ? (
             <Facts
               tool={tool}
+              accounts={accounts}
               // "Run a command" adds nothing to what it was for or ran.
               action={
                 detail !== undefined && kind.phrase === COMMAND
@@ -521,6 +588,7 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
 const ToolRow = memo(function ToolRow({
   arriving,
   tool,
+  accounts,
   clipped,
   shot,
 }: CallProps & { readonly arriving: boolean }) {
@@ -532,13 +600,18 @@ const ToolRow = memo(function ToolRow({
         effect="fade"
         className="flex min-w-0 flex-col items-start"
       >
-        <ToolCall tool={tool} clipped={clipped} shot={shot} />
+        <ToolCall
+          tool={tool}
+          accounts={accounts}
+          clipped={clipped}
+          shot={shot}
+        />
       </Arrival>
     </li>
   );
 });
 
-interface GroupProps {
+interface GroupProps extends Pick<CallProps, "accounts"> {
   readonly tools: readonly Tool[];
   /** Keys of calls whose outcome may lie past the loaded messages. */
   readonly clipped: ReadonlySet<string>;
@@ -548,7 +621,7 @@ interface GroupProps {
   readonly arrives: (key: string) => boolean;
 }
 
-function ToolList({ tools, clipped, shots, arrives }: GroupProps) {
+function ToolList({ tools, accounts, clipped, shots, arrives }: GroupProps) {
   // Calls that came in while closed are just there when the list opens.
   const [through] = useState(() => tools.at(-1)?.key);
   const last = tools.findIndex((tool) => tool.key === through);
@@ -564,6 +637,7 @@ function ToolList({ tools, clipped, shots, arrives }: GroupProps) {
           key={tool.key}
           arriving={index > last && arrives(tool.key)}
           tool={tool}
+          accounts={accounts}
           clipped={clipped.has(tool.key)}
           shot={shots.get(tool.key)}
         />

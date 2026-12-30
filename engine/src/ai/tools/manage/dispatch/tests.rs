@@ -112,6 +112,7 @@ fn only_what_changes_nothing_is_a_lookup() {
             "devices",
             "chats",
             "ai",
+            "image_accounts",
             "helper",
             "approvals",
             "learning",
@@ -528,6 +529,7 @@ fn only_what_the_user_takes_part_in_is_personal() {
         json!({"op": "login", "body": {"account_id": 1, "action": "cancel"}}),
         json!({"op": "login", "body": {"account_id": 1, "action": "check"}}),
         json!({"op": "set_ai", "body": {}}),
+        json!({"op": "set_image_accounts", "body": {}}),
         json!({"op": "set_helper", "body": {}}),
         json!({"op": "set_approvals", "body": {}}),
         json!({"op": "set_learning", "body": {}}),
@@ -563,6 +565,11 @@ fn a_label_tells_what_changes_but_nothing_private() {
             "/manage node_scopes {}",
             json!({"id": 4, "scopes": 17, "bot_ids": null})
         )
+    );
+    let images = json!({"bot_id": 1, "images": {"mode": "chosen", "accounts": [5, 3]}});
+    assert_eq!(
+        label(json!({"op": "set_image_accounts", "body": images})),
+        format!("/manage set_image_accounts {images}")
     );
     let config = json!({"name": "Team", "provider": "discord", "rate": 3, "rooms": ["100"],
         "instructions": "Dana is on leave", "rules": {"reply": "thread", "keywords": ["raise"]}});

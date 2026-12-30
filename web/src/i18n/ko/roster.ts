@@ -10,4 +10,6 @@ export default {
   "roster.fork.limited":
     "채팅이나 요청이 너무 많아요. 잠시 후 다시 시도해 주세요.",
   "roster.fork.refused": "여기는 포크할 수 없어요.",
+  "roster.hidden": "‘{title}’ 채팅을 숨겼어요.",
+  "roster.shown": "‘{title}’ 채팅을 다시 표시해요.",
 } satisfies Area<"roster">;

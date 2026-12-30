@@ -71,6 +71,8 @@ pub(crate) enum Kind {
     Helper,
     /// Shortening a chat's context between turns.
     Compaction,
+    /// Making a picture a bot asked for, apart from its own turn.
+    Image,
 }
 
 impl Kind {
@@ -89,6 +91,7 @@ impl Kind {
             Self::Dream => "dream",
             Self::Helper => "helper",
             Self::Compaction => "compaction",
+            Self::Image => "image",
         }
     }
 }

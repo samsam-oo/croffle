@@ -60,9 +60,13 @@ export function sourceOf(
   if (tree === undefined || chat === undefined) {
     return { chat: null, cursor, end };
   }
-  const { hiddenChat } = archiveIndex(tree.folders);
+  const { archivedChat } = archiveIndex(tree.folders);
   return {
-    chat: { id: chat.id, title: titleOf(chat, bots), open: !hiddenChat(chat) },
+    chat: {
+      id: chat.id,
+      title: titleOf(chat, bots),
+      open: !archivedChat(chat),
+    },
     cursor,
     end,
   };
@@ -76,9 +80,9 @@ export function forksOf(
 ): readonly (ForkLink & { readonly cursor: bigint })[] {
   const forks = tree?.chats.filter(({ fork }) => fork?.chatId === id) ?? [];
   if (tree === undefined || forks.length === 0) return [];
-  const { hiddenChat } = archiveIndex(tree.folders);
+  const { archivedChat } = archiveIndex(tree.folders);
   return forks.flatMap((chat) =>
-    chat.fork === undefined || hiddenChat(chat)
+    chat.fork === undefined || archivedChat(chat)
       ? []
       : [
           {

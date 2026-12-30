@@ -32,15 +32,15 @@
 //!
 //! The transaction that delivers a schedule also brings its chat back into
 //! the list when the chat or a folder around it is archived
-//! ([`tree::unhide`]). The chat list lock puts it and a concurrent archive
+//! ([`tree::unarchive`]). The chat list lock puts it and a concurrent archive
 //! in one order, whichever comes last deciding. It comes before the device:
 //! a tree change may hold it while waiting for a device that is being
 //! revoked. An item that is not delivered, bot work, and a notice leave the
-//! list alone.
+//! list alone, and a hidden chat stays hidden whatever runs there.
 //!
 //! A prompt with `new_chat` opens a chat of its own for each run instead
 //! ([`tree::scheduled_chat`]), and its own chat, the home chat, only lends it
-//! its bots and folder: that chat gets no event, stays archived, and need not
+//! its bots, its folder and whether it is hidden: that chat gets no event, stays archived, and need not
 //! be free. The transaction locks the chat list, the acting device and the
 //! schedule, never the home session, and then creates the chat with its lease
 //! and its place in line, which nobody else can know before the commit, stores
@@ -431,7 +431,7 @@ async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
     let Some(device) = lock_approver(&mut tx, id).await? else {
         return Ok(false);
     };
-    // As strong as `unhide` needs: raising it once the schedule is locked
+    // As strong as `unarchive` needs: raising it once the schedule is locked
     // could deadlock with an upgrade, which locks the two in this order.
     let bot: Option<i64> =
         sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1 FOR NO KEY UPDATE")
@@ -462,7 +462,7 @@ async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
     } else {
         advance(&mut tx, id, once).await?;
     }
-    tree::unhide(&mut tx, session, device).await?;
+    tree::unarchive(&mut tx, session, device).await?;
     let note = event("reminder", bot, session, 0, &body);
     let cause = events::append_in(&mut tx, device, note).await?.cursor;
     record_run(&mut tx, id, device, cause, None, manual).await?;
@@ -720,7 +720,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         return Ok(None);
     };
     if matches!(job, Job::Schedule { .. }) {
-        tree::unhide(&mut tx, session, start.device).await?;
+        tree::unarchive(&mut tx, session, start.device).await?;
     }
     let (cause, turn) = store(&mut tx, &start, session).await?;
     match job {

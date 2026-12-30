@@ -1106,6 +1106,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                     }
                     Piece::Text(text) => seen.push(text),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
+                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Web { label, .. } => seen.push(label),
                     Piece::Steered(steered) => {
@@ -1461,6 +1462,7 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"termi
                         }
                     }
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
+                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Web { label, .. } => seen.push(label),
                 }

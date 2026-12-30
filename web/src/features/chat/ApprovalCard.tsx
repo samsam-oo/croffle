@@ -18,6 +18,7 @@ import { Disclosure } from "./Disclosure";
 import { manageOp } from "./manage";
 import { ManageCard } from "./ManageCard";
 import { Outcome } from "./Outcome";
+import { ofImages, pictureSources } from "./pictures";
 import { PlainText } from "./PlainText";
 import { ShotStrip } from "./ShotStrip";
 import {
@@ -74,7 +75,9 @@ export function actionWords(
       where: `${placeOf(action, nodes)}${limit}`,
     };
   }
-  const write = parseConnectionWrite(text);
+  const write =
+    parseConnectionWrite(text) ??
+    pictureSources(text, (id) => displayLabels(nodes, nodeLabel).get(id));
   if (write !== null) return write;
   const channel = parseChannelCommand(text);
   return channel
@@ -206,7 +209,8 @@ function ActionCard({
   const card = useRef<HTMLElement>(null);
   const { sent, disabled, decide } = useDecision(engine, approval.approvalId);
   const { decision, outcome } = approval;
-  const connection = parseConnectionWrite(approval.action) !== null;
+  const connection =
+    parseConnectionWrite(approval.action) !== null || ofImages(approval.action);
   const defaultBrowser = onDefaultBrowser(parseCall(approval.action));
   const title = decision
     ? decision.approve
@@ -300,7 +304,7 @@ function ActionCard({
         <Outcome
           outcome={outcome}
           actor={actorName(outcome.actorId, engine)}
-          connection={connection}
+          connection={connection ? approval.action : undefined}
           defaultBrowser={defaultBrowser}
           mcpFailure={
             outcome.kind === "result" &&

@@ -45,6 +45,15 @@ import { usage } from "./usage";
  * The model names are synthetic: real ones only ever come from the CLI.
  */
 
+/** Whether chats of apps and bots start hidden, until the frame reloads. */
+let hideByDefault = false;
+function hiddenChats(body: BodyInit | null | undefined): unknown {
+  if (typeof body === "string") {
+    hideByDefault = (JSON.parse(body) as { by_default: boolean }).by_default;
+  }
+  return { by_default: hideByDefault };
+}
+
 /** Ideas last a day. */
 const IDEAS_END = Date.now() + 20 * 60 * 60_000;
 
@@ -146,6 +155,32 @@ function saveAsking(body: BodyInit | null | undefined): unknown {
   if (mode !== undefined) {
     asking.set(id, mode);
   }
+  return { ok: true };
+}
+/** Which accounts make each bot's pictures, likewise. */
+const images = new Map<number, unknown>([
+  [2, { mode: "chosen", accounts: [4, 1] }],
+  [3, { mode: "chosen", accounts: [] }],
+  [4, { mode: "off" }],
+]);
+/** Every bot's image accounts; Automatic for one nobody changed. */
+function imageAccounts() {
+  return {
+    bots: aiState().bots.map(({ bot_id: id }) => ({
+      bot_id: id,
+      images: images.get(id) ?? { mode: "auto" },
+    })),
+  };
+}
+function saveImages(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") {
+    return undefined;
+  }
+  const { bot_id: id, images: chosen } = JSON.parse(body) as {
+    bot_id: number;
+    images: unknown;
+  };
+  images.set(id, chosen);
   return { ok: true };
 }
 /** What each bot learns, as last saved until the frame reloads. */
@@ -944,6 +979,10 @@ function ai(
       return askingModes();
     case "POST /api/ai/asking":
       return saveAsking(body);
+    case "GET /api/ai/images":
+      return imageAccounts();
+    case "POST /api/ai/images":
+      return saveImages(body);
     case "GET /api/ai/dreams":
       return {
         bots: [
@@ -1422,7 +1461,9 @@ export function installFixtureApi(): void {
                                 : method === "POST" &&
                                     url.pathname === "/api/manage"
                                   ? manage(init?.body)
-                                  : inbox(method, url.pathname, init);
+                                  : url.pathname === "/api/chat/hidden"
+                                    ? hiddenChats(init?.body)
+                                    : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

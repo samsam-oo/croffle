@@ -42,7 +42,7 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { t, useLocale } from "../../i18n";
+import { t, useLocale, useT } from "../../i18n";
 import {
   Button,
   cn,
@@ -72,6 +72,7 @@ import {
   useChatDetails,
 } from "./ChatDetails";
 import { ChatHeader, HeadingPill, LogEdges } from "./ChatHeader";
+import { ListingDetails, useChatListing } from "./ChatListing";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DropOverlay } from "./DropOverlay";
 import { DayDivider } from "./DayDivider";
@@ -117,6 +118,7 @@ import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { FaceContext, facesOf, RESTING, type Face } from "./moods";
 import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
+import { PictureNote } from "./PictureNote";
 import { PlainText } from "./PlainText";
 import { repliesOf } from "./replies";
 import { Reply } from "./Reply";
@@ -284,6 +286,7 @@ function botOf(
     case "reply":
     case "tool":
     case "images":
+    case "picture":
       return item.botId;
     case "notice":
       return signed(item, chat) ? item.by : null;
@@ -910,6 +913,7 @@ const Entry = memo(function Entry({
             ) : null}
             <ToolCallGroup
               tools={tools}
+              accounts={accounts}
               clipped={clipped}
               shots={shots}
               arrives={arrives}
@@ -918,6 +922,19 @@ const Entry = memo(function Entry({
         </LogItem>
       );
     }
+    case "picture":
+      // Right below its step, which says who makes it.
+      return (
+        <MessageRow
+          mine={false}
+          start={false}
+          named={group || speaker(item.botId) !== bot}
+          arriving={arriving}
+          effect="fade"
+        >
+          <PictureNote picture={item} accounts={accounts} />
+        </MessageRow>
+      );
     case "approval":
       return approving === null ? null : (
         <LogItem
@@ -1141,6 +1158,7 @@ export function Conversation({
   prefills = 0,
   unsent = false,
   visible = true,
+  onListed,
 }: {
   readonly engine: Engine;
   /** The direct chat's bot, or the group's lead, with the chat's session. */
@@ -1179,6 +1197,8 @@ export function Conversation({
   readonly unsent?: boolean;
   /** Whether the chat is in sight, not behind the list of a narrow screen. */
   readonly visible?: boolean;
+  /** Called once this hid the chat from the chat list or showed it again. */
+  readonly onListed?: (hidden: boolean) => void;
 }) {
   const engine = useLive(settledEngine);
   const headingId = useId();
@@ -1197,6 +1217,7 @@ export function Conversation({
   const wide = useWide();
   const profiles = useContext(ProfileContext);
   const { open: openBotMenu, menu: botMenu } = useBotMenu();
+  const listing = useChatListing(settledEngine, room, onListed);
   const [seen] = useState(() => new Seen());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
@@ -1242,17 +1263,16 @@ export function Conversation({
     [participants],
   );
   const labels = useMemo(() => botLabels(bots), [bots]);
+  const say = useT();
   const accounts = ai?.state?.accounts;
   const accountLabels = useMemo(
     () =>
       kept.accounts.of(
-        displayLabels(
-          accounts ?? [],
-          ({ provider, label }) =>
-            `${providerNames[provider]} account ${label}`,
+        displayLabels(accounts ?? [], ({ provider, label }) =>
+          say("chat.account", { provider: providerNames[provider], label }),
         ),
       ),
-    [kept, accounts],
+    [kept, accounts, say],
   );
   // The bot a message is to or from. A direct chat's own one also stands for
   // a bot that is not known.
@@ -1293,7 +1313,7 @@ export function Conversation({
     if (tree === undefined) {
       return kept.places.of(null);
     }
-    const { hiddenChat } = archiveIndex(tree.folders);
+    const { archivedChat } = archiveIndex(tree.folders);
     return kept.places.of(
       new Map(
         tree.chats.map((chat) => [
@@ -1301,7 +1321,7 @@ export function Conversation({
           {
             title:
               chat.members.length === 0 ? ownTitle(chat.title) : chat.title,
-            open: !hiddenChat(chat),
+            open: !archivedChat(chat),
           },
         ]),
       ),
@@ -1316,10 +1336,22 @@ export function Conversation({
       nodes,
       devices,
       ...(tree === undefined ? {} : { tree }),
+      accounts: accountLabels,
       decide,
       refresh,
     }),
-    [connection, deviceId, key, bots, nodes, devices, tree, decide, refresh],
+    [
+      connection,
+      deviceId,
+      key,
+      bots,
+      nodes,
+      devices,
+      tree,
+      accountLabels,
+      decide,
+      refresh,
+    ],
   );
 
   // Where this session's current online stretch began. Updated during render,
@@ -2267,6 +2299,9 @@ export function Conversation({
   // A chat goes by its own title, then its bot, as in the chat list. What the
   // button does is said before the bot's name alone, but after a title.
   const { heading, aside } = directLabel(bot.name, room?.title);
+  const underHeading = listing.hidden
+    ? [aside, t("chat.hidden")].filter(Boolean).join(" · ")
+    : aside;
   const profileHint =
     aside === undefined
       ? { hint: t("chat.profile.openFor") }
@@ -2275,6 +2310,7 @@ export function Conversation({
     engine,
     room,
     name: bot.name,
+    listing: details.open ? { ...listing, problem: null } : listing,
     onAbout:
       participants !== undefined
         ? details.show
@@ -2327,7 +2363,7 @@ export function Conversation({
                 onMenu={onBotMenu}
                 avatar={headingAvatar}
                 title={heading}
-                detail={aside}
+                detail={underHeading}
                 status={pillStatus}
               />
             ) : (
@@ -2382,8 +2418,8 @@ export function Conversation({
                   </span>
                 }
                 subtitle={
-                  aside === undefined ? null : (
-                    <span className="truncate">{aside}</span>
+                  underHeading === undefined ? null : (
+                    <span className="truncate">{underHeading}</span>
                   )
                 }
                 status={status}
@@ -2805,6 +2841,7 @@ export function Conversation({
         >
           <GroupParticipants participants={participants} status={status} />
           <ChatSchedules engine={engine} sessionId={bot.sessionId} />
+          <ListingDetails listing={listing} />
         </ChatDetails>
       ) : null}
     </div>

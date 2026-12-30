@@ -46,6 +46,7 @@ impl Setup {
     /// A `/files` call of the running turn.
     async fn files(&self, request: Value) -> Result<Value, Fault> {
         let context = Context {
+            ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
             pool: &self.pool,
             events: &self.events,
             nodes: &self.hub,

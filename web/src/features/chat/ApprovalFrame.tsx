@@ -17,7 +17,10 @@ export type ApprovalEngine = Pick<
   | "tree"
   | "decide"
   | "refresh"
->;
+> & {
+  /** What each AI account is called, by its ID, where that is known. */
+  readonly accounts?: ReadonlyMap<number, string>;
+};
 
 /**
  * Where an approval stands: `waiting` for this user, `quiet` with nothing to

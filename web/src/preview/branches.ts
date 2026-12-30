@@ -128,6 +128,7 @@ export function fork(
     title: source.title === PRIMARY_TITLE ? NEW_CHAT_TITLE : source.title,
     pinned: false,
     archived: false,
+    hidden: false,
     fork: {
       chatId: source.id,
       cursor: last.cursor,

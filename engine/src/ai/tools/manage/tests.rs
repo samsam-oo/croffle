@@ -304,6 +304,7 @@ impl Engine {
         tokio::spawn(async move {
             let context = Context {
                 pool: &state.pool,
+                ai: &state.ai,
                 events: &state.events,
                 nodes: &state.nodes,
                 channels: &state.channels,
@@ -343,6 +344,7 @@ impl Engine {
     async fn signed_in(&self, ended: oneshot::Receiver<bool>) -> Result<String, Fault> {
         let context = Context {
             pool: &self.state.pool,
+            ai: &self.state.ai,
             events: &self.state.events,
             nodes: &self.state.nodes,
             channels: &self.state.channels,
@@ -369,6 +371,7 @@ impl Engine {
         tokio::spawn(async move {
             let context = Context {
                 pool: &state.pool,
+                ai: &state.ai,
                 events: &state.events,
                 nodes: &state.nodes,
                 channels: &state.channels,

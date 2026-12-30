@@ -11,7 +11,8 @@
 use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
-use crate::ai::tools::{self, Call, Context, Focus};
+use crate::ai::draw::Drawn;
+use crate::ai::tools::{self, Call, Context, Drawing, Focus};
 use crate::auth::Kind;
 use crate::chat::chain::{self, Step};
 use crate::chat::runaway::Limits;
@@ -29,6 +30,7 @@ pub(crate) const MAX_AUTOMATIC: i64 = 60;
 /// prompts or outputs in the app event stream.
 pub(crate) struct Turn {
     pool: sqlx::PgPool,
+    ai: crate::ai::Ai,
     events: crate::events::Events,
     nodes: crate::nodes::Hub,
     channels: crate::channels::Channels,
@@ -96,6 +98,7 @@ impl Turn {
         match started {
             Ok(turn) => Ok(Self {
                 pool: state.pool.clone(),
+                ai: state.ai.clone(),
                 events: state.events.clone(),
                 nodes: state.nodes.clone(),
                 channels: state.channels.clone(),
@@ -119,6 +122,7 @@ impl Turn {
     pub(crate) fn context<'a>(&'a self, call: &'a Call) -> Context<'a> {
         Context {
             pool: &self.pool,
+            ai: &self.ai,
             events: &self.events,
             nodes: &self.nodes,
             channels: &self.channels,
@@ -166,14 +170,40 @@ impl Turn {
             Ok(()) => logged("result", "ok"),
             Err(fault) => logged("error", fault.code()),
         };
-        let mut tx = self.pool.begin().await?;
-        tools::schedule::lock_devices(&mut tx, &[self.device]).await?;
-        tools::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
+        let mut tx = self.live().await?;
         events::append_in(&mut tx, self.device, logged("ai_tool", label)).await?;
         events::append_in(&mut tx, self.device, ending).await?;
         tx.commit().await?;
         self.events.notify();
         Ok(())
+    }
+
+    /// Logs that the CLI began to make a picture with its own tool. Fails once
+    /// the turn has to stop.
+    pub(crate) async fn drawing(&self) -> Result<Drawing, Fault> {
+        let mut tx = self.live().await?;
+        let drawing = Drawing::begin(&mut tx, self.device, self.bot, self.session).await?;
+        tx.commit().await?;
+        self.events.notify();
+        Ok(drawing)
+    }
+
+    /// Logs how the picture `drawing` ended; the picture itself, for which this
+    /// session has no place, is not stored. Fails once the turn has to stop.
+    pub(crate) async fn drawn(&self, drawing: &Drawing, made: &Drawn) -> Result<(), Fault> {
+        let mut tx = self.live().await?;
+        drawing.end(&mut tx, made, None).await?;
+        tx.commit().await?;
+        self.events.notify();
+        Ok(())
+    }
+
+    /// A transaction in which the turn runs and its device is active.
+    async fn live(&self) -> Result<Transaction<'static, Postgres>, Fault> {
+        let mut tx = self.pool.begin().await?;
+        tools::schedule::lock_devices(&mut tx, &[self.device]).await?;
+        tools::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
+        Ok(tx)
     }
 
     /// Logs that the turn ends for its tool calls; answers the fault to

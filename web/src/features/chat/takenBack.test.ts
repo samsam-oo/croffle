@@ -80,6 +80,26 @@ describe("takenBack", () => {
     expect(gone(events, 1n)).toEqual({ count: 2, cursors: [1, 2, 3, 4, 5] });
   });
 
+  it("counts a reply of images alone, once with its words", () => {
+    const events = logOf([
+      [1, "user", "a"],
+      [2, "ai_started"],
+      [3, "ai_tool", "/images generate"],
+      [4, "result", '{"account":3}'],
+      [5, "assistant_images"],
+      [6, "ai_cancelled"],
+      [7, "user", "b"],
+      [8, "ai_started"],
+      [9, "assistant_images"],
+      [10, "assistant", "c"],
+    ]);
+    expect(gone(events, 7n).count).toBe(2);
+    expect(gone(events, 1n).count).toBe(4);
+    // The row of a picture goes with its step.
+    expect(takenBack(events, 1n).has("03")).toBe(true);
+    expect(takenBack(events, 7n).has("03")).toBe(false);
+  });
+
   it("takes along what a command tells with the turn that began it", () => {
     const events = logOf([
       [1, "user", "a"],

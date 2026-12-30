@@ -1845,6 +1845,32 @@ describe("useChatHistory", () => {
     expect(result.current.older).toBe(false);
   });
 
+  it("shows a reply that ended after the first message taken back whole meanwhile", () => {
+    const log = [
+      event(1, "user"),
+      event(2, "ai_started"),
+      event(3, "ai_tool"),
+      event(4, "user"),
+      event(5, "result"),
+      event(6, "assistant"),
+      create(EventSchema, { ...event(7, "ai_started"), text: "4" }),
+      event(8, "assistant"),
+    ];
+    const { history } = deferred();
+    const { result, rerender } = mount(
+      engineWith({ events: log, tail: 0n, history }),
+    );
+    const rewound = create(EventSchema, {
+      ...event(9, "chat_rewound"),
+      text: "4:2",
+    });
+    rerender({
+      engine: engineWith({ events: [rewound], tail: 0n, history }),
+      sessionId: OWN,
+    });
+    expect(cursors(result.current.events)).toEqual([1, 2, 3, 5, 6, 9]);
+  });
+
   it("keeps the older pages a reader loaded as messages after them are taken back", async () => {
     const log = Array.from({ length: 200 }, (_, index) => event(index + 1));
     const history = serve(log.slice(0, 190));

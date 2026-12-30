@@ -167,6 +167,13 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       return saveChannel(body);
     case "GET /api/ai/asking":
       return json(200, server.asking);
+    case "GET /api/ai/images":
+      return json(200, {
+        bots: server.approvals.bots.map(({ bot_id: id }) => ({
+          bot_id: id,
+          images: { mode: "auto" },
+        })),
+      });
     case "GET /api/ai/dreams":
       return json(200, { bots: [] });
     case "GET /api/ai/learning":
@@ -340,6 +347,7 @@ function Harness({
         approvalsRevision={0n}
         askingRevision={0n}
         learningRevision={0n}
+        imagesRevision={0n}
         permissionsRevision={0n}
         mcpRevision={0n}
         integrationsRevision={0n}
@@ -694,8 +702,11 @@ describe("settings", () => {
         event(23n, "settings_changed", "bot.x.permissions"),
         event(24n, "settings_changed", "bot.4.permissions.extra"),
         event(25n, "user", "bot.5.permissions"),
+        event(26n, "settings_changed", "bot.4.images"),
+        event(27n, "settings_changed", "bot.4.images.extra"),
       ]),
     ).toEqual({
+      images: 26n,
       telemetry: 1n,
       ai: 5n,
       aiRuns: 8n,
@@ -714,6 +725,7 @@ describe("settings", () => {
         event(2n, "settings_changed", "bot.2.ai"),
       ]),
     ).toEqual({
+      images: 0n,
       telemetry: 0n,
       ai: 2n,
       aiRuns: 0n,
@@ -726,6 +738,7 @@ describe("settings", () => {
       channels: 0n,
     });
     expect(settingsRevisions([])).toEqual({
+      images: 0n,
       telemetry: 0n,
       ai: 0n,
       aiRuns: 0n,
@@ -1177,6 +1190,7 @@ describe("settings pages", () => {
         "Devices",
         "Channels",
         "Archived chats",
+        "Hidden chats",
       ].map((name) => nav.getByRole("button", { name })),
     );
 
@@ -1656,7 +1670,13 @@ describe("settings pages", () => {
       ["Apps", ["Connected apps"]],
       [
         "General",
-        ["Model order", "Asking", "Automatic learning", "Delete bot"],
+        [
+          "Model order",
+          "Image generation",
+          "Asking",
+          "Automatic learning",
+          "Delete bot",
+        ],
       ],
     ];
     for (const [name, parts] of shown) {
@@ -2930,6 +2950,7 @@ describe("settings links", () => {
 
   it.each([
     ["model-order", "order", "General"],
+    ["images", "images", "General"],
     ["asking", "asking", "General"],
     ["learning", "learning", "General"],
     ["delete-bot", "delete-bot", "General"],
@@ -3104,6 +3125,7 @@ describe("settings links", () => {
 
   it.each([
     ["model order", "model-order", "General"],
+    ["generate pictures", "images", "General"],
     ["how often questions", "asking", "General"],
     ["automatic learning", "learning", "General"],
     ["delete bot", "delete-bot", "General"],

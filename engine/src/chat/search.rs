@@ -11,8 +11,9 @@
 //!
 //! Searched are what the user wrote, stored replies, whatever started their
 //! turn and however it ended, and imported messages, in every chat the app
-//! lists: not the chats that only a channel uses, those of deleted bots, or
-//! those archived themselves or by a folder around them. Shared rooms,
+//! lists, hidden ones too, wherever they are: not the chats that only a channel
+//! uses, those of deleted bots, or others archived themselves or by a folder
+//! around them. Shared rooms,
 //! captions of images, tool calls and the streamed pieces of a reply that was
 //! never stored are left out.
 //!
@@ -97,8 +98,8 @@ macro_rules! scope {
              SELECT lower(w) AS word FROM unnest($1::text[]) w \
          ), shown AS MATERIALIZED ( \
              SELECT s.id FROM croffle.sessions s \
-             WHERE NOT s.channel_only AND NOT s.archived AND NOT EXISTS ( \
-                 SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id) \
+             WHERE NOT s.channel_only AND NOT s.archived AND (s.hidden OR NOT EXISTS ( \
+                 SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)) \
          ) "
     };
 }

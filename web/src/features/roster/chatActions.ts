@@ -1,4 +1,12 @@
-import { Archive, GitFork, Pencil, Pin, PinOff } from "lucide-react";
+import {
+  Archive,
+  Eye,
+  EyeOff,
+  GitFork,
+  Pencil,
+  Pin,
+  PinOff,
+} from "lucide-react";
 
 import type { ChatRoom, Engine } from "../connection";
 import { t } from "../../i18n";
@@ -10,6 +18,8 @@ interface ChatActs {
   /** Absent where the chat cannot be forked; see `canFork`. */
   readonly fork: (() => void) | undefined;
   readonly togglePin: () => void;
+  /** Hides the chat from the list or shows it there; absent while it cannot. */
+  readonly relist: (() => void) | undefined;
   readonly archive: () => void;
 }
 
@@ -27,19 +37,33 @@ export function canFork(
 }
 
 export function chatActions(
-  { pinned }: Pick<ChatRoom, "pinned">,
-  { rename, fork, togglePin, archive }: ChatActs,
+  { pinned, hidden = false }: Pick<ChatRoom, "pinned" | "hidden">,
+  { rename, fork, togglePin, relist, archive }: ChatActs,
 ): readonly QuickAction[] {
   return [
     { label: t("menu.rename"), icon: Pencil, onSelect: rename },
     ...(fork === undefined
       ? []
       : [{ label: t("menu.forkChat"), icon: GitFork, onSelect: fork }]),
-    {
-      label: t(pinned ? "menu.unpin" : "menu.pin"),
-      icon: pinned ? PinOff : Pin,
-      onSelect: togglePin,
-    },
+    // Pinning a hidden chat would show nowhere.
+    ...(hidden
+      ? []
+      : [
+          {
+            label: t(pinned ? "menu.unpin" : "menu.pin"),
+            icon: pinned ? PinOff : Pin,
+            onSelect: togglePin,
+          },
+        ]),
+    ...(relist === undefined
+      ? []
+      : [
+          {
+            label: t(hidden ? "menu.showInList" : "menu.hide"),
+            icon: hidden ? Eye : EyeOff,
+            onSelect: relist,
+          },
+        ]),
     { label: t("menu.archive"), icon: Archive, onSelect: archive },
   ];
 }

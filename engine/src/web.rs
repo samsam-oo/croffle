@@ -150,6 +150,8 @@ const SEARCH_ITEMS: &[(&str, &str)] = &[
     ("notifications", "reply-finished"),
     ("helper-model", "helper-model"),
     ("archived-chats", "archived-chats"),
+    ("hidden-chats", "hidden-chats"),
+    ("hidden-chats", "hidden-by-default"),
 ];
 /// Largest ID in a page address: the largest integer the app holds exactly.
 const MAX_PAGE_ID: u64 = (1 << 53) - 1;
@@ -532,6 +534,7 @@ fn is_settings_item(section: &str, item: &str) -> bool {
                     view,
                     None | Some(
                         "model-order"
+                            | "images"
                             | "approvals"
                             | "permissions"
                             | "asking"
@@ -979,6 +982,7 @@ mod tests {
             format!("integrations/app_{HEX}/access"),
             format!("integrations/app_{HEX}/edit"),
             "bot-settings/2/model-order".to_owned(),
+            "bot-settings/2/images".to_owned(),
             "bot-settings/2/approvals".to_owned(),
             "bot-settings/2/permissions".to_owned(),
             "bot-settings/2/asking".to_owned(),
@@ -1013,6 +1017,8 @@ mod tests {
             "notifications/items/reply-finished".to_owned(),
             "helper-model/items/helper-model".to_owned(),
             "archived-chats/items/archived-chats".to_owned(),
+            "hidden-chats/items/hidden-chats".to_owned(),
+            "hidden-chats/items/hidden-by-default".to_owned(),
         ] {
             assert!(is_page(&format!("/settings/{page}")), "{page:?}");
         }

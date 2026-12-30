@@ -215,6 +215,11 @@ async fn only_messages_of_chats_in_the_list_are_found() {
     let inside = folder(Some(archived), false).await;
     let filed = setup.chat("folder_id", &open.to_string()).await;
     shown.push(setup.say_in(filed, "user", "harbor").await);
+    // A hidden chat is out of the list, not out of reach.
+    let aside = setup
+        .chat("hidden, folder_id", &format!("true, {inside}"))
+        .await;
+    shown.push(setup.say_in(aside, "user", "harbor").await);
     for (columns, values) in [
         ("channel_only", "true".to_owned()),
         ("archived", "true".to_owned()),
@@ -234,7 +239,8 @@ async fn only_messages_of_chats_in_the_list_are_found() {
     let archive =
         |archived: bool| json!({"op":"archive","kind":"chat","id":filed,"archived":archived});
     setup.device.post("/api/chat/tree", &archive(true)).await;
-    assert_eq!(setup.find("harbor").await, shown[1..]);
+    let rest: Vec<i64> = [&shown[..1], &shown[2..]].concat();
+    assert_eq!(setup.find("harbor").await, rest);
     setup.device.post("/api/chat/tree", &archive(false)).await;
     assert_eq!(setup.find("harbor").await, shown);
 

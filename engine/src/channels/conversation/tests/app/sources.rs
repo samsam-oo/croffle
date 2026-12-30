@@ -155,7 +155,7 @@ async fn a_bot_and_a_webhook_can_do_what_a_person_can() {
 }
 
 /// An event has the tools of the app but no place: what it tells anyone goes
-/// to a channel it names, and pictures without one are dropped.
+/// to a channel it names, and a picture without one is only mentioned.
 #[tokio::test]
 async fn a_webhook_event_is_dealt_with_by_the_tools_of_the_app() {
     let mut live = open().await;
@@ -174,6 +174,7 @@ async fn a_webhook_event_is_dealt_with_by_the_tools_of_the_app() {
         CHANNELS,
         &picture,
         r#"/slack {"op":"upload","files":[{"name":"log.txt","text":"lost"}]}"#,
+        r#"/images {"op":"generate","prompt":"A dot"}"#,
     ]);
     draw(&live);
     let event = delivery("d-1", r#"{"build":7,"state":"failed"}"#);
@@ -184,6 +185,8 @@ async fn a_webhook_event_is_dealt_with_by_the_tools_of_the_app() {
     assert!(replies[..3].iter().all(Result::is_ok), "{replies:?}");
     assert_eq!(replies[3], Err("forbidden".to_owned()));
     assert!(replies[4].is_err(), "{replies:?}");
+    let why = replies[5].as_ref().expect("a reason");
+    assert!(why.starts_with("error: forbidden. No picture"), "{why}");
     let calls = live.calls();
     let [(method, post)] = calls.as_slice() else {
         panic!("what it sent itself alone: {calls:?}");
@@ -199,7 +202,9 @@ async fn a_webhook_event_is_dealt_with_by_the_tools_of_the_app() {
         .expect("bot");
     assert_eq!(
         last_shown(&live).await,
-        format!("incoming d-1 out {bot}\nDone.")
+        format!(
+            "incoming d-1 out {bot}\nDone.\n\n(A picture was made, but it cannot be shown here.)"
+        )
     );
     assert_eq!(places(&live).await, [Some((true, 1))]);
     live.db.drop().await;

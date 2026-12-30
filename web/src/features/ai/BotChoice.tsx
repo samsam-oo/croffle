@@ -34,6 +34,7 @@ import { Approvals } from "./Approvals";
 import { Asking } from "./Asking";
 import { orderProblem, shown, type SaveState } from "./botAutosave";
 import { BotOrder } from "./BotOrder";
+import { ImageGeneration } from "./ImageGeneration";
 import { Learning } from "./Learning";
 import { Permissions } from "./Permissions";
 import type { Policy, PolicySnapshot } from "./policyAutosave";
@@ -210,8 +211,9 @@ function ModelOrder({
 /**
  * One bot's settings in four tabs. General: the models that answer it (its
  * model order, each step an account and the model it asks for, tried top to
- * bottom), how often it asks the user questions, what it learns by itself,
- * and deleting the bot. Access: its approvals and permissions. Channels:
+ * bottom), the accounts that make its pictures, how often it asks the user
+ * questions, what it learns by itself, and deleting the bot. Access: its
+ * approvals and permissions. Channels:
  * `channelPermissions`. Apps: `children`, its connected accounts and apps.
  * A tab mounts, and so loads, what only it needs when it is first shown.
  *
@@ -230,6 +232,7 @@ export function BotChoice({
   permissionsRevision,
   askingRevision,
   learningRevision,
+  imagesRevision,
   botId,
   deletion,
   channelPermissions,
@@ -251,6 +254,8 @@ export function BotChoice({
   readonly askingRevision: bigint;
   /** Cursor of the newest learning change seen; a change reloads. */
   readonly learningRevision: bigint;
+  /** Cursor of the newest image account change seen; a change reloads. */
+  readonly imagesRevision: bigint;
   /** The bot shown; the first bot when undefined or not among `bots`. */
   readonly botId?: number | undefined;
   /** The section for deleting this bot, only while its page is open. */
@@ -272,6 +277,7 @@ export function BotChoice({
   );
   const asking = usePolicies(settings.asking, askingRevision, bots);
   const learning = usePolicies(settings.learning, learningRevision, bots);
+  const images = usePolicies(settings.images, imagesRevision, bots);
   const labels = useMemo(() => botLabels(bots), [bots]);
 
   const bot = bots.find((entry) => entry.id === botId) ?? bots[0];
@@ -383,7 +389,9 @@ export function BotChoice({
   /** By tab. A failed model order shows above every tab already. */
   const problems: Readonly<Record<BotTab, boolean>> = {
     general:
-      unsaved(asking.snapshot, bot.id) || unsaved(learning.snapshot, bot.id),
+      unsaved(images.snapshot, bot.id) ||
+      unsaved(asking.snapshot, bot.id) ||
+      unsaved(learning.snapshot, bot.id),
     access:
       unsaved(approvals.snapshot, bot.id) ||
       unsaved(permissions.snapshot, bot.id),
@@ -431,6 +439,13 @@ export function BotChoice({
             <ModelOrder
               settings={settings}
               state={state}
+              failed={failed}
+              botId={bot.id}
+            />
+            <ImageGeneration
+              key={`images:${String(bot.id)}`}
+              settings={images}
+              accounts={state?.accounts ?? null}
               failed={failed}
               botId={bot.id}
             />

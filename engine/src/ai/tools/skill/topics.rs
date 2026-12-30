@@ -97,7 +97,7 @@ static TOPICS: [Topic; 17] = [
     ),
     topic!(
         "images",
-        "Show the user pictures with /images.",
+        "Show the user pictures, also files on a node, or make one with /images.",
         [images::HELP]
     ),
     topic!(

@@ -26,6 +26,7 @@
 //! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
 //! `POST /api/chat/read` (see `chat/read.rs`),
 //! `POST /api/chat/search` (see `chat/search.rs`),
+//! `GET`/`POST /api/chat/hidden` (see `chat/hidden.rs`),
 //! `POST /api/chat/quotes` (see `chat/quote.rs`), `POST /api/chat/rewind` and
 //! `POST /api/chat/rewind/undo` (see `chat/rewind.rs`), `POST /api/chat/fork`
 //! (see `chat/fork.rs`),
@@ -35,9 +36,9 @@
 //! (see [`crate::notifications`]), `GET`/`POST /api/inbox` and
 //! `/api/inbox/alerts`, `GET /api/usage` (see `usage/api.rs`), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
-//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
-//! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/dreams`,
-//! `GET`/`POST /api/ai/permissions`, and
+//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/images`,
+//! `GET`/`POST /api/ai/approvals`, `GET`/`POST /api/ai/learning`,
+//! `GET`/`POST /api/ai/dreams`, `GET`/`POST /api/ai/permissions`, and
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
@@ -319,6 +320,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/ai/rename",
     "/api/ai/settings",
     "/api/ai/helper",
+    "/api/ai/images",
     "/api/ai/approvals",
     "/api/ai/learning",
     "/api/ai/asking",
@@ -337,6 +339,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/chat/rewind",
     "/api/chat/rewind/undo",
     "/api/chat/fork",
+    "/api/chat/hidden",
     "/api/connect/consent",
 ];
 
@@ -682,6 +685,12 @@ pub fn router(state: AppState) -> Router {
             post(account(chat::fork::post)).fallback(method_not_allowed),
         )
         .route(
+            "/api/chat/hidden",
+            get(account(chat::hidden::get))
+                .post(account(chat::hidden::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
             "/api/chat/images",
             post(account(images::upload)).fallback(method_not_allowed),
         )
@@ -763,6 +772,12 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/helper",
             get(account(ai::data::get_helper))
                 .post(account(ai::data::set_helper))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/images",
+            get(account(ai::data::images))
+                .post(account(ai::data::set_images))
                 .fallback(method_not_allowed),
         )
         .route(
@@ -1724,6 +1739,7 @@ mod tests {
             ("/api/chat/rewind", MAX_JSON_BYTES),
             ("/api/chat/rewind/undo", MAX_JSON_BYTES),
             ("/api/chat/fork", MAX_JSON_BYTES),
+            ("/api/chat/hidden", MAX_JSON_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
             ("/api/chat/files", files::MAX_BODY),
             ("/mcp", MAX_CONNECT_BYTES),
@@ -1764,6 +1780,7 @@ mod tests {
             "/api/ai/accounts",
             "/api/ai/rename",
             "/api/ai/helper",
+            "/api/ai/images",
             "/api/ai/approvals",
             "/api/ai/learning",
             "/api/ai/asking",

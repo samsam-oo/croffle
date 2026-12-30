@@ -19,6 +19,8 @@ use crate::nodes::observe::classify;
 use crate::nodes::{self, ToolOutput};
 use crate::outbound;
 
+mod generated;
+
 /// A 1x1 and a 2x1 PNG file.
 const RED: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
@@ -33,8 +35,15 @@ fn inline(data: &str) -> String {
     format!("data:image/png;base64,{data}")
 }
 
+fn shows(body: &str) -> Result<Gallery, Fault> {
+    match Request::parse(body)? {
+        Request::Show(gallery) => Ok(gallery),
+        Request::Generate(_) => panic!("no picture is to be made: {body}"),
+    }
+}
+
 fn parse(body: &Value) -> Result<Gallery, Fault> {
-    Gallery::parse(&body.to_string())
+    shows(&body.to_string())
 }
 
 /// Hands `image` to the turn of `focus`, as the call at `cursor` captured it.
@@ -63,8 +72,12 @@ struct Engine {
 impl Engine {
     /// A new bot in a running turn of its own chat.
     async fn start() -> Self {
+        Self::with(AppState::new).await
+    }
+
+    async fn with(state: impl FnOnce(sqlx::PgPool) -> AppState) -> Self {
         let database = Database::create().await;
-        let state = AppState::new(database.pool.clone());
+        let state = state(database.pool.clone());
         let device = database.pair().await;
         let session = state.chat.create(device, "Bot").await.expect("add a bot");
         let bot = state.chat.session_bot(device, session).await.expect("bot");
@@ -117,6 +130,7 @@ impl Engine {
     async fn run(&self, mode: ApprovalMode, focus: &Focus, action: &str) -> Result<String, Fault> {
         let context = Context {
             pool: &self.state.pool,
+            ai: &self.state.ai,
             events: &self.state.events,
             nodes: &self.state.nodes,
             channels: &self.state.channels,
@@ -212,7 +226,7 @@ fn a_request_has_one_to_six_public_or_inline_images() {
         assert_eq!(parse(&bad).err(), Some(Fault::Invalid), "{bad}");
     }
     let twice = format!(r#"{{"images":["{url}"],"images":["{url}"]}}"#);
-    assert_eq!(Gallery::parse(&twice).err(), Some(Fault::Invalid));
+    assert_eq!(shows(&twice).err(), Some(Fault::Invalid));
 }
 
 #[test]
@@ -247,7 +261,6 @@ fn a_screenshot_is_named_by_one_positive_whole_number_alone() {
         &gallery.sources[..],
         [Source::Screenshot(123), Source::Inline(PNG, _)]
     ));
-    assert!(!gallery.remote(), "it contacts nobody");
 
     for bad in [
         json!({}),
@@ -269,11 +282,82 @@ fn a_screenshot_is_named_by_one_positive_whole_number_alone() {
         assert_eq!(parse(&body).err(), Some(Fault::Invalid), "{body}");
     }
     let twice = r#"{"images":[{"screenshot":1,"screenshot":2}]}"#;
-    assert_eq!(Gallery::parse(twice).err(), Some(Fault::Invalid));
+    assert_eq!(shows(twice).err(), Some(Fault::Invalid));
+}
+
+#[test]
+fn a_node_file_is_named_by_its_path_and_maybe_its_node() {
+    let gallery = parse(&json!({"images": [
+        {"path": " plots/a b.png "},
+        {"path": "/home/me/a.jpg", "node": 3},
+    ]}));
+    let shown: Vec<_> = gallery
+        .as_ref()
+        .expect("a gallery")
+        .sources
+        .iter()
+        .map(Source::shown)
+        .collect();
+    assert_eq!(shown, ["plots/a b.png", "node 3: /home/me/a.jpg"]);
+
+    let key = format!("a/{}.png", "Bearer fake123456789012");
+    for bad in [
+        json!({"path": ""}),
+        json!({"path": " "}),
+        json!({"path": 1}),
+        json!({"path": "a\nb.png"}),
+        json!({"path": "a\u{0}.png"}),
+        json!({"path": "a".repeat(MAX_PATH + 1)}),
+        json!({"path": key}),
+        json!({"path": "a.png", "node": 0}),
+        json!({"path": "a.png", "node": null}),
+        json!({"path": "a.png", "node": "3"}),
+        json!({"path": "a.png", "screenshot": 1}),
+        json!({"path": "a.png", "name": "b.png"}),
+        json!({"node": 3}),
+    ] {
+        let body = json!({"images": [bad]});
+        assert_eq!(parse(&body).err(), Some(Fault::Invalid), "{body}");
+    }
+}
+
+#[test]
+fn a_file_that_is_no_picture_to_show_is_called_what_it_is() {
+    for (data, name) in [
+        (b"RIFF\x10\0\0\0WEBPVP8 ".as_slice(), "WebP"),
+        (b"GIF89a\x01\0", "GIF"),
+        (b"\0\0\0\x18ftypheic\0\0\0\0", "HEIC"),
+        (b"\0\0\0\x1cftypavif\0\0\0\0", "AVIF"),
+        (b"\0\0\0\x18ftypmp42\0\0\0\0", "video"),
+        (b"<?xml version=\"1.0\"?>\n<svg xmlns=\"x\"/>", "SVG"),
+        (b"%PDF-1.7\n", "PDF"),
+        (b"", "empty"),
+        (b"RIFF", "known type"),
+        (b"date,amount\n", "known type"),
+    ] {
+        assert!(kind(data).contains(name), "{name}: {}", kind(data));
+    }
 }
 
 #[tokio::test]
 async fn pictures_that_need_no_download_are_bounded_together() {
+    // Nothing listens there: none of these is looked up in the database.
+    let pool = sqlx::PgPool::connect_lazy("postgres://croffle@127.0.0.1:1/croffle");
+    let state = AppState::new(pool.expect("lazy pool"));
+    let context = Context {
+        pool: &state.pool,
+        ai: &state.ai,
+        events: &state.events,
+        nodes: &state.nodes,
+        channels: &state.channels,
+        device: 1,
+        session: 1,
+        bot: 1,
+        turn: 1,
+        approval_mode: ApprovalMode::Auto,
+        calls: None,
+        call: None,
+    };
     let focus = Focus::default();
     // Not a whole PNG, which only shows once the size is accepted.
     let mut large = PNG_SIGNATURE.to_vec();
@@ -281,7 +365,8 @@ async fn pictures_that_need_no_download_are_bounded_together() {
     capture(&focus, 7, &large);
     let load = async |images: Value| {
         let gallery = parse(&json!({ "images": images })).expect("a gallery");
-        load(&focus, gallery.sources).await.err()
+        let loaded = load(&context, &focus, 1, gallery.sources).await;
+        loaded.err().map(|failure| failure.fault())
     };
     let shot = json!({"screenshot": 7});
     assert_eq!(load(json!([shot, shot])).await, Some(Fault::Invalid));
@@ -300,7 +385,7 @@ fn the_longest_request_fits_its_approval() {
     let caption = format!("a{}a", "\u{1}".repeat(MAX_CAPTION - 2));
     let gallery =
         parse(&json!({"images": vec![url; MAX_IMAGES], "caption": caption})).expect("a gallery");
-    let shown = gallery.shown().expect("an approval");
+    let shown = shown(LABEL, &gallery.sources, &gallery.caption).expect("an approval");
     assert!(
         shown.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES,
         "{}",

@@ -24,7 +24,9 @@
 //! # The new chat
 //!
 //! It has the same bots, notes and title and stands in the same folder,
-//! unpinned. The bots' models are settings of the bots, not of a chat. Its
+//! unpinned. It is in the chat list also when the original is hidden, as the
+//! user made it, and an ordinary chat when that is where a bot works for
+//! another (`sessions.peer_bot`). The bots' models are settings of the bots, not of a chat. Its
 //! schedules, background commands and work of other bots stay with the
 //! original. The first turn starts a new provider session with the copied
 //! conversation ([`compact::fork`]).

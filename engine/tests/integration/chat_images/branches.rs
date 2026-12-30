@@ -146,8 +146,15 @@ async fn messages_taken_back_are_gone_until_undone() {
     let rewound = env.rewind(session, user).await;
     let id = rewound["id"].as_i64().expect("event ID");
     let again = vec![rewound["images"][0]["id"].as_str().expect("ID").to_owned()];
+    // The edited message shows a hidden chat like any other of the user's.
+    env.post(
+        "/api/chat/tree",
+        &json!({"op": "hide", "id": session, "hidden": true}),
+    )
+    .await;
     let mut page = env.page(&env.key).await;
     let log = page.turn(session, "blueberry", &again).await;
+    assert_eq!(env.in_list(session).await["hidden"], json!(false));
     env.assert_pictures(&env.key, &log[0], &[RED]).await;
     let threads = env.fakes.lines("threads-codex");
     assert!(
@@ -407,7 +414,12 @@ async fn a_fork_starts_with_a_copy_and_goes_its_own_way() {
     );
     assert_eq!(said(&env.history(fork).await).len(), 6);
     assert_eq!(env.read(&env.key, cursor(users[0]), 0).await.status, 200);
-    // A fork of the fork, with everything.
+    // A fork of the fork, with everything, in the list though that is hidden.
+    env.post(
+        "/api/chat/tree",
+        &json!({"op": "hide", "id": fork, "hidden": true}),
+    )
+    .await;
     let again = env
         .post(FORK, &json!({"session_id": fork, "cursor": 0}))
         .await["id"]
@@ -415,6 +427,8 @@ async fn a_fork_starts_with_a_copy_and_goes_its_own_way() {
         .expect("chat ID");
     assert_eq!(said(&env.history(again).await).len(), 6);
     assert_eq!(env.in_list(again).await["fork"]["chat_id"], json!(fork));
+    assert_eq!(env.in_list(again).await["hidden"], json!(false));
+    assert_eq!(env.in_list(fork).await["hidden"], json!(true));
 
     for (session, cursor) in [(source, 0), (fork, i64::MAX), (i64::MAX, 0)] {
         let body = json!({"session_id": session, "cursor": cursor});

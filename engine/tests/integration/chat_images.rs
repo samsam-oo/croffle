@@ -7,7 +7,7 @@
 //! Every active device reads the stored pictures, live and replayed;
 //! nobody else does. A refused message stores nothing and spends no
 //! upload. Modules `files` and `replies` cover what else a message may come
-//! with.
+//! with, and `generated` the steps of a picture that is being made.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -43,6 +43,7 @@ use crate::support::{self, TestDb, TestServer};
 
 mod branches;
 mod files;
+mod generated;
 mod replies;
 
 /// Longest wait for a frame, a turn, or a fake to react.

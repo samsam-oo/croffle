@@ -7,6 +7,8 @@ function underWay(item: Item): boolean {
       return item.state === "streaming";
     case "tool":
       return item.outcome === null && !item.settled;
+    case "picture":
+      return item.state === "making";
     case "approval":
       return (
         item.decision === null ||
@@ -50,6 +52,10 @@ export function settleArchive(
       return item.text.trim() === "" && item.fallbacks.length === 0
         ? []
         : { ...item, state: "done" };
+    }
+    if (item.type === "picture") {
+      // Its step tells what is known; a picture there is stands below it.
+      return current?.type === "picture" ? current : [];
     }
     if (item.type === "tool" && current?.type === "tool") {
       return {

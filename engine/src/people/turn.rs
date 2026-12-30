@@ -6,13 +6,15 @@
 //! (`croffle.people_sessions`), for the owner's device that connected last.
 //! Of its events devices see only what a channel conversation shows: its
 //! approvals and questions, among the channel approvals. The room gets
-//! nothing but the final answer that [`super::ai`] checks.
+//! nothing but the final answer that [`super::ai`] checks. It has no place for a
+//! picture: one the model makes itself is only told of.
 //!
 //! Somebody else, or another bot, started it, and nobody watches it. So it is
 //! the root of a chain ([`chain`]), a command that keeps failing alike ends
 //! it, and a room gets at most [`MAX_HOURLY`] such turns an hour. The caller
 //! drops it once the question may no longer be answered.
 
+use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -22,6 +24,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use super::Timeline;
 use crate::Fault;
+use crate::ai::tools::Loss;
 use crate::ai::{Piece, tools};
 use crate::chat::channel::Turn;
 use crate::chat::runaway::{Limits, Verdict};
@@ -59,14 +62,17 @@ pub(super) async fn admit(tx: &mut Transaction<'_, Postgres>, room: &str) -> Res
     Ok(counted.rows_affected() == 1)
 }
 
-/// Runs `prompt` as a turn of `bot` in its hidden chat for `room` and answers
-/// its text after the last tool call, not yet checked.
+/// What a turn answers: its text after the last tool call, not yet checked, and
+/// why a picture its model made, or tried to make, itself is not there.
+pub(super) type Said = (String, Option<Loss>);
+
+/// Runs `prompt` as a turn of `bot` in its hidden chat for `room`.
 pub(super) async fn run(
     state: &AppState,
     room: &Timeline,
     bot: i64,
     prompt: &str,
-) -> Result<String, Fault> {
+) -> Result<Said, Fault> {
     let device = device(&state.pool).await?;
     let session = session(&state.pool, room, bot).await?;
     let turn = begin(state, device, bot, session).await?;
@@ -160,12 +166,7 @@ async fn begin(state: &AppState, device: i64, bot: i64, session: i64) -> Result<
     }
 }
 
-async fn drive(
-    state: &AppState,
-    turn: &Turn,
-    prompt: &str,
-    private: bool,
-) -> Result<String, Fault> {
+async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Result<Said, Fault> {
     let call = tools::Call::default();
     let context = turn.context(&call);
     let (pieces, mut rx) = mpsc::channel(1);
@@ -173,6 +174,10 @@ async fn drive(
     let focus = tools::Focus::guarding(tools::repeat_stop());
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();
+    // Why the latest picture of the model is missing, and those the CLI is
+    // making, by its own names.
+    let mut lost = None;
+    let mut drawings = HashMap::new();
     let mut finished = None;
     let mut poll = time::interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -211,6 +216,22 @@ async fn drive(
                     let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
                     turn.web(&label, outcome).await?;
                 }
+                Some(Piece::Drawing { id }) => {
+                    text.clear();
+                    drawings.insert(id, turn.drawing().await?);
+                }
+                Some(Piece::Drawn { id, made }) => {
+                    text.clear();
+                    let drawing = match drawings.remove(&id) {
+                        Some(drawing) => drawing,
+                        None => turn.drawing().await?,
+                    };
+                    turn.drawn(&drawing, &made).await?;
+                    lost = Some(match made {
+                        Ok(_) => Loss::Nowhere,
+                        Err(unmade) => Loss::Unmade(unmade.why),
+                    });
+                }
                 // A room holds only text.
                 Some(Piece::Images(_) | Piece::Fallback(_)) => {}
                 // Nothing steers this turn.
@@ -220,7 +241,7 @@ async fn drive(
                         Some(result) => result?,
                         None => run.await?,
                     }
-                    return Ok(text.trim().to_owned());
+                    return Ok((text.trim().to_owned(), lost));
                 }
             },
             _ = poll.tick() => turn.check().await?,

@@ -9,4 +9,6 @@ export default {
   "roster.fork.label": "Fork",
   "roster.fork.limited": "Too many chats or requests. Wait a moment and retry.",
   "roster.fork.refused": "This cannot be forked.",
+  "roster.hidden": "Hid {title}",
+  "roster.shown": "Showing {title} again",
 } as const satisfies Area<"roster">;

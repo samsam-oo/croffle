@@ -211,11 +211,12 @@ impl Chat {
             hidden.push(entry.cursor);
             if entry.kind == "user" {
                 messages += 1;
-            } else if entry.worded
-                && matches!(
-                    entry.kind.as_str(),
-                    "ai_delta" | "assistant_part" | "assistant"
-                )
+            } else if (entry.kind == "assistant_images"
+                || entry.worded
+                    && matches!(
+                        entry.kind.as_str(),
+                        "ai_delta" | "assistant_part" | "assistant"
+                    ))
                 && let Some(turn) = log.turn(at)
                 && turn.start > counted
                 && !kept_partly(&kept.cuts, turn.start)

@@ -518,7 +518,7 @@ go to the AI provider with every message. It asks by name:
 | `computer` | Seeing and controlling a node's screen, with `/computer` |
 | `browser` | Web pages with `/browser`, also with a [script](#agent-tool-browser-script), and secure forms with [`/secrets`](#agent-tool-secrets) |
 | `ask` | Asking you a question in the middle of the work, with `/ask` |
-| `images` | Showing pictures in the chat, with `/images` |
+| `images` | Showing pictures in the chat, also files from a node, and having one made, with [`/images`](#agent-tool-images) |
 | `channels` | Channels in general, with [`/discord`, `/slack`, and `/webhook`](#agent-tools-discord-slack-and-webhook): when the provider is unclear, for files and other special operations, and for rooms linked through the environment. For ordinary reading and posting the provider's guide below is enough |
 | `mcp` | Connected services, with [`/mcp`](#agent-tool-mcp) |
 | `croffle-help` | [Questions about croffle](#help-with-croffle-and-checking-a-project): how it works, where a setting is, why something failed |
@@ -2212,7 +2212,8 @@ new chat".
   of the prompt and the local time the run was due, such as
   "Sum up the news · 01-04 09:00". Afterwards it is a chat like any other:
   write in it, rename, move or archive it.
-- **The home chat** gets no event and stays archived if it was. It may be busy.
+- **The home chat** gets no event and stays archived if it was. It may be busy. If
+  it is hidden, the chat of each run is hidden too.
 - **What the bot sees.** The prompt, a note that the chat was opened for this
   run, and its usual memory, but no message of the home chat. So the text has
   to say everything the run needs.
@@ -2415,6 +2416,7 @@ such a bot never runs.
   a `chat_tree` event; from an archived folder it moves to the top level and
   the folder stays archived. An occurrence that doesn't run changes nothing
   ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed).
+  A [hidden chat](../README.md#hidden-chats) stays hidden whatever runs in it.
 - **Revocation.** Revoking the approving device deletes it and, by
   foreign key, its schedules.
 - A schedule sends no channel message or alert of its own. A reminder
@@ -2573,8 +2575,8 @@ permissions and approvals.
 | `op` | Fields | Answer |
 |---|---|---|
 | `list` | none | `{"bots":[{"id","name"}]}`, every other bot by ID |
-| `send` | `target`, `text` | a receipt; one-way, no report |
-| `delegate` | `jobs`: 1 to 4 `{"target","text"}` | a receipt; one report turn here once all jobs ended |
+| `send` | `target`, `text`, optional `hidden` | a receipt; one-way, no report |
+| `delegate` | `jobs`: 1 to 4 `{"target","text"}`, optional `hidden` | a receipt; one report turn here once all jobs ended |
 | `status` | `id` | the handoff with every job's state and result |
 | `cancel` | `id` | `{"id","cancelled":true}` |
 
@@ -2600,6 +2602,14 @@ permissions and approvals.
   and the report it starts, and revoking it deletes the handoff and all
   its jobs; turns already running then fail at their own revocation
   check.
+- **Hidden work** ([ADR 0360](adr/0360-hidden-chats.md), proposed). With
+  `hidden` `true` each target works in a
+  [hidden chat](../README.md#hidden-chats) it keeps for the source bot, titled
+  "Bot ·" and that bot's name, instead of its primary chat; `false` always means
+  the primary one. Without the field the work is hidden when the source chat is,
+  or when "Hide chats of apps and bots" is on. The approval says so. Once the
+  user has shown that chat, later hidden work goes on there and stays visible.
+  A failure in it reaches the Inbox, also of a `send`.
 - **Receipt.** `{"id","mode":"send"|"delegate","state":"open","jobs":
   [{"target","name","state":"pending"}]}`.
 - **Status** answers `{"id","mode","state","report_turn","jobs"}` with
@@ -2647,7 +2657,8 @@ follow-up queue.
 - A `send` appends a `bot_message` event (`Message from bot <name>
   (#<id>):` and the brief) and a `delegate` job an `assignment` event
   (`Assigned by bot <name> (#<id>); the result goes back to its chat.`
-  and the brief) in the target bot's primary chat, then `ai_started`
+  and the brief) in the target bot's primary chat, or its chat for hidden work,
+  then `ai_started`
   whose text is that event's cursor; there is no `user` event. The
   model reads that text after a note that it comes from another bot
   and passed this engine's approval rules (a device's approval in
@@ -2708,8 +2719,8 @@ without being asked. For work or a question to another bot there is
   providers would see private facts of a direct chat.
 - **Which are out.** Archived chats, also through their folder, and chats that
   ever had [notes of their own](#agent-tool-thread) neither send nor get any.
-  Channel-only chats and chats of [connected apps](security.md#connected-apps),
-  or with a grant for one, get none.
+  Hidden chats, channel-only chats and chats of
+  [connected apps](security.md#connected-apps), or with a grant for one, get none.
   [Recall](#recall-notes-and-other-chats) must be on for the bot that sends and
   for the target's bot. Otherwise a send is `forbidden`. An unknown chat, or
   the chat itself, is `invalid`.
@@ -2736,7 +2747,7 @@ without being asked. For work or a question to another bot there is
   chat is free. The notice appears together with that turn.
 - **Dropped.** The engine checks both chats again before the AI gets the text.
   If one no longer qualifies, the AI never gets it. The same goes for a notice
-  still unread when either chat is archived, either bot is deleted, the sender
+  still unread when either chat is archived or the target is hidden, either bot is deleted, the sender
   has left the group it sent from, or the device it was sent under is revoked.
   A notice that the chat already shows stays there.
 - **What the AI gets.** One `<croffle-notices>` block that calls the notices
@@ -2789,7 +2800,8 @@ so nothing is passed that the room does not see.
 ### Agent tool `/images`
 
 `/images` shows 1 to 6 images in the chat, in the given order
-([ADR 0113](adr/0113-images-in-chat-in-both-directions.md), proposed):
+([ADR 0113](adr/0113-images-in-chat-in-both-directions.md), proposed). It can
+also [have a picture made](#generate-a-picture).
 
 ```text
 /images {"images":["https://example.com/one.png","https://example.com/two.jpg"],"caption":"Two drafts"}
@@ -2797,8 +2809,9 @@ so nothing is passed that the room does not see.
 
 - **`images`.** Each entry is the direct public `https` address of a PNG or
   JPEG, a `data:image/png;base64,…` or `data:image/jpeg;base64,…` URL
-  small enough for the tool's text limit, or a
-  [screenshot](#show-a-screenshot). Each image is at most 4 MiB, all
+  small enough for the tool's text limit, a
+  [screenshot](#show-a-screenshot), or a
+  [file on a node](#show-a-file-from-a-node). Each image is at most 4 MiB, all
   together at most 8 MiB. A page that contains an image is refused.
   An address has at most 1024 bytes.
 - **`caption`.** Optional text of at most 2048 bytes shown with the images.
@@ -2808,7 +2821,8 @@ so nothing is passed that the room does not see.
 - **Approval.** With an address among them it follows "Commands and files".
   The approval shows the caption and the host name of each image, or "(not
   shown)" when it looks sensitive, never the address; other entries stand
-  there as `inline` or `screenshot`. Without an address it never asks.
+  there as `inline`, `screenshot`, or the node and path of a file. Without an
+  address only [some files on a node](#show-a-file-from-a-node) ask.
 - **Where.** In chats the app shows. In Discord or Slack the pictures are posted
   in the conversation instead, under the rules of `upload`. A webhook's turn has
   no place for them: `forbidden`.
@@ -2842,6 +2856,82 @@ proposed; not run with a real AI CLI):
 
 To send one to Discord or Slack instead, see
 [channels.md](channels.md#send-a-screenshot).
+
+#### Show a file from a node
+
+A PNG or JPEG file on a [node](#agent-tool-nodes), such as a chart the bot just
+made there, goes into the chat with one call
+([ADR 0358](adr/0358-images-from-nodes-and-every-bot.md), proposed):
+
+```text
+/images {"images":[{"path":"plots/result.png","node":3}],"caption":"Sales by month"}
+```
+
+- **`path`** is a path as in `/read`, of at most 1024 bytes. **`node`** is the
+  node's ID. Without it the one node that fits is used; if several fit, the answer is
+  `conflict`.
+- **Permission.** As for `/read`: the node needs the `files` permission and has to be
+  open to the bot. With "Commands and files" on Manual, a path that looks sensitive
+  waits for an approval, whose card names the node and the path. The node keeps hidden
+  files, settings, keys, program folders and links to itself: `forbidden`.
+- **Shown unchanged,** metadata included, and
+  [kept with the chat](security.md#images-in-chat).
+- **If it cannot be shown,** the bot is told why, and nothing is shown:
+
+  | Code | Meaning |
+  |---|---|
+  | `format` | Not a PNG or JPEG, whatever its name says. The answer names the type where it is known |
+  | `too_large` | Over the limits above |
+  | `broken` | The image is damaged or has too many pixels |
+  | `no_file` | There is no such file |
+  | `node_offline` | The node is not connected |
+
+- **In Discord and Slack** the file is posted in the conversation, if the bot may
+  upload files from nodes there.
+
+#### Generate a picture
+
+Every bot can have a picture made by a connected Codex account, a Claude bot too
+([ADR 0358](adr/0358-images-from-nodes-and-every-bot.md), proposed; not run with a
+real account). Which accounts, and in what order, is
+[set per bot](ai-engines.md#image-generation).
+
+```text
+/images {"op":"generate","prompt":"A paper boat on a calm lake at dawn, watercolor"}
+/images {"op":"generate","prompt":"The same boat at night","images":[{"image":2048}],"caption":"At night"}
+```
+
+| Field | Value |
+|---|---|
+| `prompt` | What to draw, 1 byte to 8 KiB |
+| `images` | Optional, up to 5 reference pictures: every kind of entry above, and `{"image":<message id>,"index":0}` for a picture already in this chat. `image` `0` is the message being answered, and `index` counts from 0 and can be left out |
+| `caption` | Optional text shown with the picture, as above |
+
+- **Answer.** One picture is shown, and the bot gets
+  `{"sent":1,"event":2050,"account":"Work"}`. `event` is the message ID by which
+  `{"image":2050}` names the picture later. `"reduced":true` means that it was too
+  large for a chat and made smaller. `passed` lists the accounts tried before, for
+  example `[{"account":"Home","why":"limited"}]`.
+- **No picture.** The answer starts with `error: <code>.` and says what happened,
+  which accounts were tried, and what the bot can do. The codes are in
+  [ai-engines.md](ai-engines.md#image-generation). Words of the provider in it are
+  quoted as untrusted data. The bot is told not to reword a prompt to get around a
+  refusal.
+- **Time.** It can take minutes, at most 10 for one account.
+- **Approval.** Drawing never asks. References follow the rules for showing them:
+  an address or a file from a node can ask.
+- **Where.** In chats the app shows. In Discord or Slack the picture is posted in the
+  conversation, if the bot may upload chat images there, and the answer has no `event`.
+  With "Channel messages" on Manual that upload asks once the picture is made.
+  For a webhook, a friend's room, or without that permission no picture is made:
+  `error: forbidden.`
+- **Codex's own tool.** When the account that answers a Codex bot is the first of
+  those chosen for its pictures, Codex draws by itself, with the same steps in the
+  chat. Otherwise it uses this request too.
+- **Log.** `ai_tool` `/images generate`, then the
+  [outcome](ai-engines.md#outcome-of-a-picture) with account IDs and codes, and the
+  `assistant_images` event with the caption. The prompt and addresses are never in it,
+  a path only in an approval.
 
 ### Agent tool `/secrets`
 
@@ -3860,7 +3950,7 @@ approval on Manual ([ADR 0331](adr/0331-lookups-without-a-card.md), proposed):
 | `bots`, `nodes`, `devices` | Names and IDs, what a node may do, when a device was last connected |
 | `mcp_node` | The names set up on a node for its own MCP servers |
 | `chats`, `history`, `schedules` `list` | The chat list, the messages of a chat, and its schedules |
-| `ai`, `models`, `helper` | AI accounts, their models, and which bot uses which |
+| `ai`, `models`, `helper`, `image_accounts` | AI accounts, their models, and which bot uses which, also for pictures |
 | `approvals`, `learning`, `telemetry` | These settings |
 | `channels`, `change_channels` `test` | The channel connections without their tokens, and what their rules would do with a message |
 | `connected_apps` `get` | The apps connected to a bot and what they sent, without the address to add in an app: that is under Settings → Bots → the bot → Apps |
@@ -3981,7 +4071,7 @@ are `invalid`, and so is a request that contains a credential.
 | `devices` | none | `GET /api/devices` |
 | `revoke_device` (`id`) | none | `POST /api/devices/{id}/revoke`, for nodes too |
 | `chats` | none | `GET /api/chat/tree` |
-| `chat` | one change: `op` `chat`, `folder`, `rename`, `move`, `reorder`, `pin`, `archive`, `organize`, `undo_organize` | `POST /api/chat/tree` |
+| `chat` | one change: `op` `chat`, `folder`, `rename`, `move`, `reorder`, `pin`, `archive`, `hide`, `organize`, `undo_organize` | `POST /api/chat/tree` |
 | `history` | `session_id` and `before` or `after` | `POST /api/chat/history` |
 | `cancel_turn` | `session_id`, `turn` | `POST /api/ai/cancel` |
 | `schedules` | `session_id`, `op` `list` or `cancel` | [`POST /api/schedules`](#post-apischedules) |
@@ -3992,6 +4082,7 @@ are `invalid`, and so is a request that contains a credential.
 | `models` | `account_id` | `POST /api/ai/models` |
 | `login` | `account_id`, `action`, optional `bot_id`; the code is typed in the card | `POST /api/ai/login` |
 | `set_ai` | `bot_id`, `steps` | `POST /api/ai/settings` |
+| `image_accounts`, `set_image_accounts` | none; `bot_id`, `images`: `{"mode":"auto"}`, `{"mode":"off"}` or `{"mode":"chosen","accounts":[3,5]}` | `GET`, `POST /api/ai/images`: who makes a bot's [pictures](ai-engines.md#image-generation) |
 | `helper`, `set_helper` | none; `account_id`, `model` | `GET`, `POST /api/ai/helper` |
 | `approvals`, `set_approvals` | none; `bot_id`, `approvals` with all ten categories | `GET`, `POST /api/ai/approvals` |
 | `learning`, `set_learning` | none; `bot_id`, `learning` with all seven [settings](#settings), not Dream ideas | `GET`, `POST /api/ai/learning` |

@@ -4978,6 +4978,66 @@ describe("archived chats", () => {
   });
 });
 
+describe("hidden chats", () => {
+  const hiding = (id: number): ChatTree => ({
+    ...TREE,
+    chats: TREE.chats.map((chat) =>
+      chat.id === id ? { ...chat, hidden: true } : chat,
+    ),
+  });
+
+  it("opens one from its link, but none by itself", () => {
+    const tree = {
+      ...TREE,
+      chats: [...TREE.chats, room(40, 2, "Nightly", { activity: 99 })].map(
+        (chat) => (chat.id === 40 ? { ...chat, hidden: true } : chat),
+      ),
+    };
+    fake.set(makeEngine({ tree }));
+    window.history.replaceState(null, "", "/chats/40");
+    const page = render(<App />);
+    expect(window.location.pathname).toBe("/chats/40");
+    expect(
+      screen.getByRole("heading", { name: "Nightly, Inbox" }),
+    ).toBeInTheDocument();
+    page.unmount();
+
+    window.history.replaceState(null, "", "/");
+    render(<App />);
+    expect(window.location.pathname).toBe("/chats/11");
+  });
+
+  it("leaves the open chat once it is hidden, and opens it again when asked", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine());
+    render(<App />);
+    await user.click(chatRow("Research", "Plans"));
+    expect(window.location.pathname).toBe("/chats/21");
+
+    update({ tree: hiding(21) });
+    expect(window.location.pathname).toBe("/chats/11");
+
+    act(() => {
+      navigate("chat", "21");
+    });
+    expect(window.location.pathname).toBe("/chats/21");
+    expect(
+      screen.getByRole("heading", { name: "Plans, Research" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a new chat when the only chat is hidden while open", async () => {
+    const user = userEvent.setup();
+    const only = room(21, 1, "Plans", { activity: 3 });
+    fake.set(makeEngine({ tree: { folders: [], chats: [only] } }));
+    render(<App />);
+    await user.click(chatRow("Research", "Plans"));
+    update({ tree: { folders: [], chats: [{ ...only, hidden: true }] } });
+    expect(newChat()).toBeInTheDocument();
+    expect(screen.queryByRole("log")).not.toBeInTheDocument();
+  });
+});
+
 describe("design preview chats", () => {
   /**
    * Puts the design preview's memory-only engine behind `useEngine`, so

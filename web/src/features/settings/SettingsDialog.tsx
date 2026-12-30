@@ -5,6 +5,7 @@ import {
   Cable,
   CalendarClock,
   ChartColumn,
+  EyeOff,
   Globe,
   Keyboard,
   KeyRound,
@@ -90,6 +91,7 @@ import {
   CHANNEL_PERMISSIONS_ID,
   CONNECTED_APPS_ID,
   DELETE_BOT_ID,
+  IMAGES_ID,
   LEARNING_ID,
   MODEL_ORDER_ID,
   PERMISSIONS_ID,
@@ -107,6 +109,7 @@ import {
 } from "./detailRoute";
 import { DevicesPage } from "./DevicesPage";
 import { FEDERATION_ID, FederationPage } from "./FederationPage";
+import { HIDDEN_BY_DEFAULT_ID, HIDDEN_ID, HiddenPage } from "./HiddenPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
 import { MEMBERS_ID, MembersPage } from "./MembersPage";
@@ -437,6 +440,25 @@ const PAGES: readonly {
       },
     ],
   },
+  {
+    id: HIDDEN_ID,
+    title: "settings.page.hidden",
+    group: "settings.group.other",
+    icon: EyeOff,
+    items: [
+      {
+        id: HIDDEN_ID,
+        title: "settings.page.hidden",
+        keywords: "hide hidden show again unhide chat list",
+      },
+      {
+        id: HIDDEN_BY_DEFAULT_ID,
+        title: "settings.item.hiddenByDefault",
+        keywords:
+          "hide hidden automatically connected apps agents mcp bots work handoffs new chats list",
+      },
+    ],
+  },
 ];
 
 /**
@@ -463,6 +485,12 @@ const BOT_ITEMS: readonly PageItem[] = [
     title: "settings.item.modelOrder",
     keywords:
       "ai provider engine default model version auto custom account fallback priority order claude codex chatgpt connect effort reasoning thinking fast mode speed",
+  },
+  {
+    id: IMAGES_ID,
+    title: "settings.item.images",
+    keywords:
+      "picture pictures image images generation generate draw drawing art openai codex account",
   },
   {
     id: APPROVALS_ID,
@@ -688,6 +716,7 @@ export function SettingsDialog({
   permissionsRevision,
   askingRevision,
   learningRevision,
+  imagesRevision,
   mcpRevision,
   integrationsRevision,
   channelsRevision,
@@ -719,6 +748,8 @@ export function SettingsDialog({
   readonly askingRevision: bigint;
   /** Cursor of the newest learning change seen; a change reloads. */
   readonly learningRevision: bigint;
+  /** Cursor of the newest image account change seen; a change reloads. */
+  readonly imagesRevision: bigint;
   /** Cursor of the newest MCP server change seen; a change reloads them. */
   readonly mcpRevision: bigint;
   /** Cursor of the newest integrations change seen; a change reloads them. */
@@ -736,10 +767,10 @@ export function SettingsDialog({
   readonly onChooseTheme: (theme: ThemeChoice) => void;
   readonly nodesEngine: NodesEngine;
   readonly deviceProps: ComponentProps<typeof DevicesList>;
-  /** The engine's chat tree, for Archived chats; undefined until loaded. */
+  /** The engine's chat tree, for the chats put away; undefined until loaded. */
   readonly tree: ChatTree | undefined;
   readonly changeTree: ((change: TreeChange) => Promise<number>) | undefined;
-  /** Whether the engine is reachable, so an archived chat can be restored. */
+  /** Whether the engine is reachable, so a chat can be brought back. */
   readonly online: boolean;
 }) {
   const t = useT();
@@ -979,6 +1010,7 @@ export function SettingsDialog({
             permissionsRevision={permissionsRevision}
             askingRevision={askingRevision}
             learningRevision={learningRevision}
+            imagesRevision={imagesRevision}
             botId={botId}
             onAccountsChanged={onAccountsChanged}
           />
@@ -1010,6 +1042,7 @@ export function SettingsDialog({
             permissionsRevision={permissionsRevision}
             askingRevision={askingRevision}
             learningRevision={learningRevision}
+            imagesRevision={imagesRevision}
             botId={subpageId}
             onAccountsChanged={onAccountsChanged}
             deletion={
@@ -1183,6 +1216,18 @@ export function SettingsDialog({
         return (
           <ArchivePage
             bots={bots}
+            tree={tree}
+            changeTree={changeTree}
+            online={online}
+          />
+        );
+      case HIDDEN_ID:
+        return (
+          <HiddenPage
+            key={engineKey}
+            engineKey={engineKey}
+            bots={bots}
+            events={events}
             tree={tree}
             changeTree={changeTree}
             online={online}

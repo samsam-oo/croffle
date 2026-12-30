@@ -31,6 +31,8 @@ use crate::fakes::{TOKEN_A, TOKEN_B};
 mod chains;
 #[path = "delegation.rs"]
 mod delegation;
+#[path = "hidden_work.rs"]
+mod hidden_work;
 
 /// Name of the first bot, the source of every handoff here.
 const SOURCE: &str = "croffle";

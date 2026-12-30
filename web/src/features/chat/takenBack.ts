@@ -47,7 +47,8 @@ const REWOUND = /^([1-9][0-9]{0,18}):([0-9]{1,15})$/u;
 interface Turn {
   /** From where on its events go: 0n for all of them, null for none. */
   gone: bigint | null;
-  worded: boolean;
+  /** It has words or images. */
+  told: boolean;
 }
 
 /** What goes as a message is taken back. */
@@ -56,7 +57,7 @@ export interface TakenBack {
   readonly has: (key: string) => boolean;
   /**
    * How many messages go, as the engine counts them: the user's, and replies
-   * with words, each once however many steps part it.
+   * with words or images, each once however many steps part it.
    */
   readonly count: number;
 }
@@ -97,7 +98,7 @@ export function takenBack(
     } else if (kind === "ai_started") {
       // Without text it answers the message right before it.
       const question = /^[0-9]+$/u.test(text) ? BigInt(text) : asked;
-      const turn = { gone: question >= first ? 0n : null, worded: false };
+      const turn = { gone: question >= first ? 0n : null, told: false };
       turns.push(turn);
       open.set(botId, turn);
       if (turn.gone !== null) gone.add(cursor);
@@ -106,12 +107,14 @@ export function takenBack(
       (open.has(botId) || OWN[kind] !== true)
     ) {
       // One whose start is not loaded is older than anything here.
-      const turn = open.get(botId) ?? { gone: null, worded: false };
+      const turn = open.get(botId) ?? { gone: null, told: false };
       if (kind === "ai_steered" && text.startsWith(`${String(first)}:`)) {
         turn.gone ??= cursor;
       }
       if (turn.gone !== null) gone.add(cursor);
-      turn.worded ||= PIECES[kind] === true && WORDS.test(text);
+      turn.told ||=
+        kind === "assistant_images" ||
+        (PIECES[kind] === true && WORDS.test(text));
       if (ENDINGS[kind] === true) {
         open.delete(botId);
       } else {
@@ -131,7 +134,7 @@ export function takenBack(
     if (from !== null && (start?.cursor ?? cursor) >= from) gone.add(cursor);
   }
   for (const turn of turns) {
-    count += turn.gone === 0n && turn.worded ? 1 : 0;
+    count += turn.gone === 0n && turn.told ? 1 : 0;
   }
   return { has: (key) => gone.has(BigInt(key)), count };
 }

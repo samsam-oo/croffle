@@ -10,6 +10,7 @@ import type {
 import { compactTurn } from "../connection";
 import type { ChatHistories, HeldHistory } from "./histories";
 import { messageAt } from "./linked";
+import { takenBack } from "./takenBack";
 import { buildTimeline } from "./timeline";
 
 /** Ordinary events in the window, apart from reply pieces and tool traffic. */
@@ -234,9 +235,9 @@ function rewrite(
 
 /**
  * The state after `change`, which `last` was built before: what that showed
- * and still shows stays until the end of the chat is loaded again. Which of
- * it goes only the engine can tell, but at most a reply that was still
- * running then shows a little less or more meanwhile.
+ * and still shows stays until the end of the chat is loaded again. A reply
+ * that ran on past the first message that goes stays whole, so that nothing of
+ * it seems under way again.
  */
 function renew(last: View, change: ChatEvent): State {
   const { state, all, floor } = last;
@@ -256,9 +257,10 @@ function renew(last: View, change: ChatEvent): State {
     return { ...state, revision: change.cursor };
   }
   if (state.newer || floor === null) return fresh;
+  const { has } = takenBack(all, first);
   return {
     ...fresh,
-    archive: all.filter(({ cursor }) => cursor < first),
+    archive: all.filter(({ cursor }) => !has(String(cursor))),
     from: floor,
     through: change.cursor - 1n,
     filled: true,

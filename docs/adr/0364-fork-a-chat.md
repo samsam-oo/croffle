@@ -42,7 +42,8 @@ the same one and lose the first direction.
 6. **What the new chat takes along:** its bots, notes, title and folder. It is not
    pinned. The models are settings of the bots and so the same. Schedules,
    background commands and work of other bots stay with the original. A fork of a
-   bot's first chat is named by its first message.
+   bot's first chat is named by its first message. The fork of a hidden chat
+   ([0360](0360-hidden-chats.md)) is in the list, as the user made it.
 7. **The bot starts a new provider session** with the copied conversation, the way
    it does after a lost session
    ([0191](0191-context-compaction-in-direct-chats.md)). It never resumes the
