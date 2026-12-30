@@ -1,6 +1,6 @@
 {
   "about": [
-    "Synthetic recall-quality set: invented people, projects, numbers and codes only. Loaded by tests/integration/recall_quality.rs.",
+    "Synthetic recall-quality set: invented people, projects, numbers and codes only. Loaded by tests/ai/recall_quality.rs.",
     "topics: documents as the idle review files them; `was` is content an edit replaced. `learned: false` is a document a person wrote.",
     "chats: earlier chats of the same bot. kind `import` writes import_* events, the others live turns. `end` other than `assistant` is how the turn failed. `origin` is the kind of the event that started the turn. `off` names why recall may never read the chat.",
     "questions: `expect` lists what a recall block should hold, best first; `text` must appear in a line of that source. An empty `expect` means no block at all. `after` must come later than `expect`, if it comes. `forbid` must never appear.",
