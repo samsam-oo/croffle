@@ -334,17 +334,19 @@ fn append(room: &mut Timeline, author: &str, msg: Message) -> Result<bool, Fault
     Ok(room.messages.len() != before)
 }
 
-enum Publication {
+pub(super) enum Publication {
     Single(Message),
     Batch(Vec<Message>),
 }
 
-pub(super) async fn post_batch(
+/// A person's own post. Nothing else can answer a post by naming it.
+pub(super) async fn post_quoting(
     state: &AppState,
     room: &str,
-    messages: Vec<Message>,
+    publication: Publication,
+    quote: Option<&str>,
 ) -> Result<(), Fault> {
-    publish(state, room, Publication::Batch(messages), None, None).await
+    publish(state, room, publication, quote, None, None).await
 }
 
 pub(super) async fn post(state: &AppState, room: &str, msg: Message) -> Result<(), Fault> {
@@ -357,7 +359,7 @@ pub(super) async fn post_at_revision(
     msg: Message,
     revision: Option<i64>,
 ) -> Result<(), Fault> {
-    publish(state, room, Publication::Single(msg), revision, None).await
+    publish(state, room, Publication::Single(msg), None, revision, None).await
 }
 
 pub(super) async fn post_delegated(
@@ -371,6 +373,7 @@ pub(super) async fn post_delegated(
         state,
         room,
         Publication::Single(msg),
+        None,
         Some(revision),
         Some(device),
     )
@@ -383,6 +386,7 @@ async fn publish(
     state: &AppState,
     room: &str,
     publication: Publication,
+    quote: Option<&str>,
     revision: Option<i64>,
     device: Option<i64>,
 ) -> Result<(), Fault> {
@@ -400,9 +404,13 @@ async fn publish(
         if revision.is_some_and(|expected| expected != local.revision) {
             return Err(Fault::Conflict);
         }
-        local::publish(state, &mut tx, &local, publication).await?;
+        local::publish(state, &mut tx, &local, publication, quote).await?;
         tx.commit().await?;
         return Ok(());
+    }
+    // The exchange has no field for a quote. Never drop one silently.
+    if quote.is_some() {
+        return Err(Fault::Forbidden);
     }
     let Publication::Single(msg) = publication else {
         return Err(Fault::Invalid);

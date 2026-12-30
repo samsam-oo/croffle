@@ -1,25 +1,19 @@
-import { CircleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { useT } from "../../i18n";
 import { Button } from "../../ui";
-import { ReceiptTime } from "./ReceiptTime";
+import { MessageTime } from "./MessageFoot";
 
 /** How long a message may wait for the engine before it says so. */
 const LATE_MS = 1000;
 
 /**
- * Under a message on its way, in place of its time and just as tall, so
- * nothing moves once it is confirmed: that time, and after a while that it is
- * still being sent.
+ * The state of a message on its way: its time, and after a while in place of
+ * it that it is still being sent. Just as tall, so nothing moves once it is
+ * confirmed.
  */
-export function Sending({
-  since,
-  timed = true,
-}: {
-  readonly since: number;
-  /** Off where messages show no time: until it is late, nothing shows. */
-  readonly timed?: boolean;
-}) {
+export function Sending({ since }: { readonly since: number }) {
+  const t = useT();
   // Which one is late: a retry starts over.
   const [late, setLate] = useState(() =>
     Date.now() - since < LATE_MS ? null : since,
@@ -36,61 +30,73 @@ export function Sending({
     };
   }, [since]);
   return late === since ? (
-    <span className="relative px-2 text-xs text-muted-foreground">
-      Sending…
+    <span className="px-2 text-xs text-muted-foreground">
+      {t("chat.send.sending")}
     </span>
-  ) : timed ? (
-    <ReceiptTime time={since} label="Sending, " />
   ) : (
-    <span className="sr-only">Sending</span>
+    <>
+      <span className="sr-only">{t("chat.send.sending")}</span>
+      <MessageTime time={since} mine />
+    </>
   );
 }
 
 /**
- * Under a message that was not sent, as far as is known: why, and the ways
- * out, none of which is ever taken without the user.
+ * The state of a message that was not sent, as far as is known, with the way
+ * to send it again, never taken without the user. The others are in its bar
+ * and menu.
  */
 export function NotSent({
   problem,
   online,
   onRetry,
-  onEdit,
-  onDiscard,
 }: {
+  /** Why, which SendProblem shows below; told here, all at once. */
   readonly problem: string | null;
   readonly online: boolean;
   readonly onRetry: () => void;
-  readonly onEdit: () => void;
-  readonly onDiscard: () => void;
 }) {
+  const t = useT();
   return (
-    <div className="flex max-w-full flex-wrap items-center justify-end gap-x-1">
-      <p
-        role="alert"
+    <span
+      className="
+        flex items-center px-2 text-xs whitespace-nowrap text-muted-foreground
+      "
+    >
+      <span role="alert" className="text-destructive">
+        {t("chat.send.failed")}
+        {problem === null ? null : <span className="sr-only">. {problem}</span>}
+      </span>{" "}
+      <span aria-hidden="true" className="pl-1">
+        ·
+      </span>{" "}
+      {/* As tall as a button for the pointer, in a line no taller than text. */}
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={!online}
+        onClick={onRetry}
         className="
-          flex min-w-0 items-center gap-1 px-2 text-xs wrap-anywhere
-          text-destructive
+          -my-2 -mr-1 px-1 font-semibold text-foreground
+          pointer-coarse:-my-4
         "
       >
-        <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
-        {problem === null ? "Not sent." : `Not sent. ${problem}`}
-      </p>
-      <span className="flex">
-        <Button variant="ghost" size="sm" disabled={!online} onClick={onRetry}>
-          Retry
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label="Edit in the message field"
-          onClick={onEdit}
-        >
-          Edit
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onDiscard}>
-          Discard
-        </Button>
-      </span>
-    </div>
+        {t("chat.send.retry")}
+      </Button>
+    </span>
+  );
+}
+
+/** Why it was not sent, below that. */
+export function SendProblem({ text }: { readonly text: string }) {
+  return (
+    <p
+      aria-hidden="true"
+      className="
+        max-w-full px-2 text-right text-xs wrap-anywhere text-muted-foreground
+      "
+    >
+      {text}
+    </p>
   );
 }

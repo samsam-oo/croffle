@@ -28,6 +28,7 @@ fn with_files(session: i64, text: &str, images: &[String], files: &[String]) -> 
         model_override: None,
         image_ids: images.to_vec(),
         file_ids: files.to_vec(),
+        reply_to: 0,
     })
 }
 

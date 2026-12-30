@@ -798,7 +798,8 @@
  * short visible viewport (a phone on its side, over its keyboard) never so
  * tall that the thread above it gets less than 2.5rem. Around the field go
  * the chat header (3.5rem on such a screen), the composer's padding and
- * model row (4.5rem), and what `composer-stacked` and `composer-images` add.
+ * model row (4.5rem), and what `composer-stacked`, `composer-images` and
+ * `composer-quoted` add.
  * Never under a touch target (2.75rem); the field scrolls beyond. Beside a
  * mouse one line is as tall as the buttons, in the size of the messages.
  * Bound to the element, so it outweighs the field's own `max-h-24` in any
@@ -809,7 +810,7 @@
     max-height: clamp(
       2.75rem,
       var(--viewport-height) - 10.5rem - var(--composer-row, 0rem) -
-        var(--composer-images, 0rem),
+        var(--composer-images, 0rem) - var(--composer-quote, 0rem),
       6rem
     );
   }
@@ -905,6 +906,26 @@
     (var(--viewport-height) - 15.5rem - var(--composer-row, 0rem)) * 1000
   );
   --composer-images: clamp(0.75rem, var(--composer-spare), 3.75rem);
+}
+
+/* Right under the box it is positioned in, whatever its height. */
+@utility place-under {
+  top: 100%;
+}
+
+/* A quote in a message is at least as wide, so it can be read over a word. */
+@utility quote-width {
+  width: 18rem;
+}
+
+/* The two lines of a quote, for what stands in for them. */
+@utility quote-lines {
+  height: 2.25rem;
+}
+
+/* The message an answer is to, in the box over the field. */
+@utility composer-quoted {
+  --composer-quote: 3.25rem;
 }
 
 /* The strip: the whole line, or beside the field room for one image. */

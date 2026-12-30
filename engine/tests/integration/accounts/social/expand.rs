@@ -113,6 +113,64 @@ async fn a_non_starter_can_add_a_friend_and_a_lower_numbered_bot_to_the_same_his
 }
 
 #[tokio::test]
+async fn times_and_quotes_reach_whoever_joins_and_stop_for_whoever_leaves() {
+    let (harness, _home) = start().await;
+    let (alice, bob, carol) = trio(&harness).await;
+    let id = &alice.post(SOCIAL, &dm(&bob)).await["room"];
+    let start = now();
+    alice
+        .post(PEOPLE, &send(id, None, "Friday or Sunday?", false))
+        .await;
+    let view = bob.get(PEOPLE).await;
+    let asked = &room(&view, id)["messages"][0]["id"];
+    assert_eq!(copy(&view, id)["replies"], true);
+    assert_eq!(copy(&view, id)["quotes"], json!({}));
+    for unknown in [json!("ab".repeat(16)), json!("first"), Value::Null] {
+        bob.deny(PEOPLE, &quoting(id, "Sunday", &unknown)).await;
+    }
+    // A post of another room is as unknown here as one that never was.
+    let elsewhere = &bob.post(SOCIAL, &dm(&carol)).await["room"];
+    bob.deny(PEOPLE, &quoting(elsewhere, "Sunday", asked)).await;
+    bob.post(PEOPLE, &quoting(id, "Sunday", asked)).await;
+    let before = alice.get(PEOPLE).await;
+    let dated = times(&before, id);
+    assert!(start <= dated[0] && dated[0] <= dated[1] && dated[1] <= now());
+    let answer = room(&before, id)["messages"][1]["id"]
+        .as_str()
+        .expect("answer");
+    let quotes = json!({(answer):asked});
+
+    // Whoever joins later sees when the posts were sent, not when they joined.
+    let known = [seat(&alice, &[]), seat(&bob, &[])];
+    let members = [seat(&alice, &[]), seat(&bob, &[]), seat(&carol, &[])];
+    alice.post(SOCIAL, &expand(id, &known, &members)).await;
+    for viewer in [&alice, &bob, &carol] {
+        let view = viewer.get(PEOPLE).await;
+        assert_eq!(times(&view, id), dated);
+        assert_eq!(copy(&view, id)["quotes"], quotes);
+        assert_eq!(copy(&view, id)["replies"], true);
+    }
+
+    // The final copy is delivered only after the room has gone on.
+    bob.post(PEOPLE, &json!({"op":"close","room":id})).await;
+    carol
+        .post(PEOPLE, &quoting(id, "Then without Bob", asked))
+        .await;
+    let left = bob.get(PEOPLE).await;
+    assert_eq!(room(&left, id)["status"], "closed");
+    assert_eq!(times(&left, id), dated);
+    assert_eq!(copy(&left, id)["quotes"], quotes);
+    assert_eq!(copy(&left, id)["replies"], false);
+    let stayed = alice.get(PEOPLE).await;
+    assert_eq!(times(&stayed, id)[..2], dated);
+    let last = room(&stayed, id)["messages"][2]["id"]
+        .as_str()
+        .expect("later post");
+    assert_eq!(copy(&stayed, id)["quotes"][last], *asked);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
     let (harness, _home) = start().await;
     let alice = Device::owner(&harness).await;

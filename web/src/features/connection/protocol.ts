@@ -24,6 +24,8 @@ export const MAX_FRAME_BYTES = 64 * 1024;
 export const MAX_TEXT_BYTES = 16384;
 /** Most images of one gallery the AI shows, and images and files of a message. */
 export const MAX_IMAGES = 6;
+/** Most messages quoted by one request for them. */
+export const MAX_QUOTES = 40;
 /** Largest image file. */
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 /** Largest size of a message's image files together. */
@@ -128,6 +130,11 @@ export function isFileCount(
     : count === 0;
 }
 
+/** Whether an event of `kind` may answer the message at `cursor`, 0 for none. */
+export function isReplyTo(kind: string, cursor: bigint): boolean {
+  return kind === "user" ? cursor >= 0n : cursor === 0n;
+}
+
 /** Whether `value` has the shape of an effort level; never Auto. */
 export function isEffort(value: string): boolean {
   return EFFORT.test(value);
@@ -181,7 +188,8 @@ export function authenticateFrame(key: string, cursor: bigint) {
  * A `SendChat` frame; without `modelOverride` the field stays absent, and
  * so do the override's `effort`, `use_saved_model`, `fast`, and
  * `account_id` when not given. `imageIds` and `fileIds` are of uploaded
- * images and files, in order.
+ * images and files, in order. `replyTo` is the cursor of the message it
+ * answers, or 0.
  */
 export function sendChatFrame(
   sessionId: bigint,
@@ -189,12 +197,14 @@ export function sendChatFrame(
   modelOverride?: ModelOverride,
   imageIds: readonly string[] = [],
   fileIds: readonly string[] = [],
+  replyTo = 0n,
 ) {
   const value = create(SendChatSchema, {
     sessionId,
     text,
     imageIds: [...imageIds],
     fileIds: [...fileIds],
+    replyTo,
   });
   if (modelOverride !== undefined) {
     value.modelOverride = create(ChatModelSchema, {
@@ -264,7 +274,8 @@ function valid(payload: Payload): boolean {
         event.createdAtMs >= 0n &&
         event.createdAtMs <= MAX_TIME_MS &&
         isImageCount(event.kind, event.imageCount) &&
-        isFileCount(event.kind, event.imageCount, event.fileCount)
+        isFileCount(event.kind, event.imageCount, event.fileCount) &&
+        isReplyTo(event.kind, event.replyTo)
       );
     }
     case "ready":

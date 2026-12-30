@@ -173,6 +173,7 @@ function event(
     text?: string;
     imageCount?: number;
     fileCount?: number;
+    replyTo?: bigint;
   } = {},
 ): Payload {
   return {
@@ -194,6 +195,7 @@ function ready(
   chatAccountOverride = false,
   chatImages = false,
   chatFiles = false,
+  chatReplies = false,
 ): Payload {
   return {
     case: "ready",
@@ -203,6 +205,7 @@ function ready(
       chatAccountOverride,
       chatImages,
       chatFiles,
+      chatReplies,
     }),
   };
 }
@@ -1572,6 +1575,77 @@ describe("event stream", () => {
     next.receive(event(2n, "user", { actorId: 2n, fileCount: 1 }));
     published();
     expect(state().pending).toEqual([]);
+  });
+
+  it("sends what a message answers only to an engine that takes it, also again", async () => {
+    const { engine, state, socket } = await online();
+    expect(engine.send(1n, "why?", undefined, undefined, 5n)).toBe(false);
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    let next = latest();
+    next.open();
+    next.receive(ready(2n, 9n, false, false, false, true));
+    await settle();
+    expect(state().chatReplies).toBe(true);
+    expect(engine.send(1n, "why?", undefined, undefined, 5n)).toBe(true);
+    const asked = { case: "sendChat", value: { text: "why?", replyTo: 5n } };
+    expect(next.sent.at(-1)).toMatchObject(asked);
+
+    // The same words that answer nothing are another message.
+    next.receive(event(10n, "user", { actorId: 2n, text: "why?" }));
+    published();
+    expect(state().pending).toMatchObject([{ replyTo: 5n }]);
+
+    next.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    next = latest();
+    next.open();
+    next.receive(ready(2n, 10n, false, false, false, true));
+    await settle();
+    expect(state().pending).toMatchObject([{ state: "failed" }]);
+    await engine.retrySend(state().pending[0]?.id ?? 0n);
+    expect(next.sent.at(-1)).toMatchObject(asked);
+    next.receive(
+      event(11n, "user", { actorId: 2n, text: "why?", replyTo: 5n }),
+    );
+    published();
+    expect(state().pending).toEqual([]);
+  });
+
+  it("refuses quotes that were not asked for or are malformed", async () => {
+    const { engine } = await online();
+    const quote = {
+      cursor: 5,
+      role: "assistant",
+      bot_id: 1,
+      actor_id: 1,
+      text: "Hello",
+      image_count: 0,
+      file_count: 2,
+    };
+    const answer = (...quotes: unknown[]) => {
+      route("POST", "/api/chat/quotes", 200, JSON.stringify({ quotes }));
+      return engine.quotes(1n, [5n, 6n]);
+    };
+    await expect(answer(quote)).resolves.toEqual([
+      {
+        cursor: 5n,
+        role: "assistant",
+        botId: 1n,
+        text: "Hello",
+        imageCount: 0,
+        fileCount: 2,
+      },
+    ]);
+    expect(calls.at(-1)?.body).toBe('{"session_id":1,"cursors":[5,6]}');
+    for (const wrong of [
+      [quote, quote],
+      [{ ...quote, cursor: 7 }],
+      [{ ...quote, role: "system" }],
+      [{ ...quote, text: "a".repeat(301) }],
+    ]) {
+      await expect(answer(...wrong)).rejects.toMatchObject({ code: "invalid" });
+    }
   });
 
   it("keeps an open turn whole past the event cap and drops ended turns whole", async () => {

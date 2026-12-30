@@ -303,11 +303,3 @@ function quote({ text, start, end }: Draft): Draft {
 export function format(draft: Draft, kind: Format): Draft {
   return kind === "quote" ? quote(draft) : inline(draft, MARKERS[kind]);
 }
-
-/**
- * `text` as a Markdown quote for a reply: each line behind `> `, then a
- * blank line, so the reply typed after it does not join the quote.
- */
-export function blockquote(text: string): string {
-  return `> ${text.replaceAll("\n", "\n> ")}\n\n`;
-}

@@ -22,6 +22,7 @@ import type {
   LastMessage,
   MessagePage,
   NodeInfo,
+  Quote,
   ReadMark,
   SentFile,
   TreeChange,
@@ -33,11 +34,13 @@ import {
   MAX_FILE_BYTES,
   MAX_FILE_NAME,
   MAX_IMAGES,
+  MAX_QUOTES,
   MAX_TEXT_BYTES,
   MAX_TIME_MS,
   isFileCount,
   isImageCount,
   isKey,
+  isReplyTo,
   isUploadId,
 } from "./protocol";
 import { isPlacement, validFolders } from "./tree";
@@ -63,6 +66,10 @@ const HISTORY_PAGE = 40;
 const SEARCH_PAGE = 20;
 /** Longest wait for a page of a search, which the engine ends much sooner. */
 const SEARCH_LIMIT_MS = 15_000;
+/** Longest start of a message in a quote, in characters. */
+const MAX_QUOTE_CHARS = 300;
+/** Longest wait for quotes, which show that they load meanwhile. */
+const QUOTES_LIMIT_MS = 15_000;
 /** Largest value of an engine id or cursor (int64). */
 const MAX_INT64 = 2n ** 63n - 1n;
 /** Engine error codes and event kinds. */
@@ -962,8 +969,8 @@ function int64(value: Json | undefined, min: bigint): bigint {
  * One logged event of `sessionId`, held to the same rules as on `/ws`. An
  * absent `created_at_ms`, from an engine before event times, is unknown (0),
  * an absent `image_count` or `file_count`, from one before images or files,
- * is none, and an absent `call_id`, from one that did not name the call an
- * outcome answers, is 0.
+ * is none, and an absent `call_id` or `reply_to`, from one that did not name
+ * the call an outcome or the message another one answers, is 0.
  */
 function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const fields = record(value);
@@ -972,8 +979,10 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const createdAtMs = fields["created_at_ms"];
   const imageCount = count(fields["image_count"] ?? 0n);
   const fileCount = count(fields["file_count"] ?? 0n);
+  const replyTo = int64(fields["reply_to"] ?? 0n, 0n);
   if (
     !CODE.test(kind) ||
+    !isReplyTo(kind, replyTo) ||
     !isImageCount(kind, imageCount) ||
     !isFileCount(kind, imageCount, fileCount) ||
     int64(fields["session_id"], 1n) !== sessionId ||
@@ -993,6 +1002,7 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
     createdAtMs: createdAtMs === undefined ? 0n : unixMs(createdAtMs),
     imageCount,
     fileCount,
+    replyTo,
   });
 }
 
@@ -1176,6 +1186,60 @@ export async function loadHistory(
     return event;
   });
   return { events, more };
+}
+
+/**
+ * `POST /api/chat/quotes`: the start of the messages of one session that
+ * `cursors` name, without those that no longer show there. One not asked for,
+ * or told twice, is refused.
+ */
+export async function loadQuotes(
+  key: string,
+  sessionId: bigint,
+  cursors: readonly bigint[],
+): Promise<readonly Quote[]> {
+  const left = new Set(cursors);
+  if (
+    sessionId <= 0n ||
+    sessionId > MAX_INT64 ||
+    left.size !== cursors.length ||
+    left.size === 0 ||
+    left.size > MAX_QUOTES ||
+    cursors.some((cursor) => cursor <= 0n || cursor > MAX_INT64)
+  ) {
+    throw invalid();
+  }
+  const fields = record(
+    await request(
+      "POST",
+      "/api/chat/quotes",
+      key,
+      { session_id: sessionId, cursors },
+      undefined,
+      QUOTES_LIMIT_MS,
+    ),
+  );
+  return list(fields["quotes"] ?? null, MAX_QUOTES).map((item) => {
+    const quote = record(item);
+    const cursor = int64(quote["cursor"], 1n);
+    const role = quote["role"];
+    const start = text(quote["text"]);
+    if (
+      !left.delete(cursor) ||
+      (role !== "user" && role !== "assistant") ||
+      Array.from(start).length > MAX_QUOTE_CHARS
+    ) {
+      throw invalid();
+    }
+    return {
+      cursor,
+      role,
+      botId: int64(quote["bot_id"], 0n),
+      text: start,
+      imageCount: count(quote["image_count"]),
+      fileCount: count(quote["file_count"]),
+    };
+  });
 }
 
 /**

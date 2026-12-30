@@ -1,13 +1,15 @@
 import type { ReactNode, Ref } from "react";
 
+import { useT } from "../../i18n";
 import { cn } from "../../ui";
 import type { Engine, SentFile, SentImage } from "../connection";
 import { bubble } from "./bubble";
 import { ImageGallery } from "./ImageGallery";
+import type { MessageBar } from "./MessageFoot";
 import type { Participant } from "./mention";
 import { MessageFiles } from "./MessageFiles";
 import { MessageRow, Sender } from "./MessageRow";
-import { MessageText, type MessageMenuEvent } from "./MessageText";
+import { BubbleQuote, MessageText, type MessageMenuEvent } from "./MessageText";
 
 /**
  * A message of the user in the log: from this device (`from` null), which
@@ -32,8 +34,12 @@ export function UserMessage({
   command,
   participants,
   linked = false,
+  quote,
+  state,
+  note,
   onQuickActions,
-  children,
+  barOf,
+  onSwipe,
 }: {
   readonly ref?: Ref<HTMLLIElement> | undefined;
   readonly engine: Pick<Engine, "key" | "log">;
@@ -59,10 +65,17 @@ export function UserMessage({
   readonly command: boolean;
   readonly participants?: readonly Participant[] | undefined;
   readonly linked?: boolean;
+  /** The ReplyQuote of the message it answers. */
+  readonly quote?: ReactNode;
+  /** Its time, or what became of sending it, and more about that. */
+  readonly state: ReactNode;
+  readonly note?: ReactNode;
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
-  /** Its time, or what became of sending it. */
-  readonly children: ReactNode;
+  /** See MessageRow. */
+  readonly barOf?: (() => MessageBar) | undefined;
+  readonly onSwipe?: (() => void) | undefined;
 }) {
+  const t = useT();
   return (
     <MessageRow
       ref={ref}
@@ -70,14 +83,25 @@ export function UserMessage({
       start={start}
       arriving={arriving}
       effect={from === null ? "send" : "rise"}
+      state={state}
+      note={note}
+      barOf={barOf}
+      onSwipe={onSwipe}
     >
-      {start && from === null ? <span className="sr-only">You</span> : null}
+      {start && from === null ? (
+        <span className="sr-only">{t("chat.reply.you")}</span>
+      ) : null}
       {start && (from !== null || to !== null) ? (
         <Sender mine>
           {from === null ? null : `From ${from}`}
           {to === null ? null : from === null ? `To ${to}` : ` to ${to}`}
         </Sender>
       ) : null}
+      {quote === undefined || text !== null ? null : (
+        <div data-slot="bubble" className={cn(bubble(true, false))}>
+          <BubbleQuote>{quote}</BubbleQuote>
+        </div>
+      )}
       {images === 0 ? null : (
         <ImageGallery
           engine={engine}
@@ -85,6 +109,13 @@ export function UserMessage({
           count={images}
           previews={previews}
           linked={linked && text === null}
+          onQuickActions={
+            text === null
+              ? (event) => {
+                  onQuickActions(event, "");
+                }
+              : undefined
+          }
         />
       )}
       {files === 0 ? null : (
@@ -103,11 +134,11 @@ export function UserMessage({
           literal={literal}
           participants={participants}
           linked={linked}
+          quote={quote}
           onQuickActions={onQuickActions}
           className={cn(bubble(true, end), command ? "font-mono" : null)}
         />
       )}
-      {children}
     </MessageRow>
   );
 }

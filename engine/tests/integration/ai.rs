@@ -2611,6 +2611,7 @@ fn send_chat(session: i64, text: &str, model: Option<v1::ChatModel>) -> Payload 
         model_override: model,
         image_ids: Vec::new(),
         file_ids: Vec::new(),
+        reply_to: 0,
     })
 }
 

@@ -18,6 +18,7 @@ import {
   type ChatRoot,
   type ChatTree,
   type Engine,
+  type PendingSend,
   type TreeChange,
 } from "../features/connection";
 import { RequestError } from "../features/connection/http";
@@ -144,7 +145,13 @@ type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
   Partial<
     Pick<
       ChatEvent,
-      "text" | "actorId" | "approvalId" | "callId" | "botId" | "createdAtMs"
+      | "text"
+      | "actorId"
+      | "approvalId"
+      | "callId"
+      | "botId"
+      | "createdAtMs"
+      | "replyTo"
     >
   >;
 
@@ -163,6 +170,7 @@ function append(
       return create(EventSchema, {
         actorId: SELF,
         botId: BigInt(lead?.botId ?? 0),
+        createdAtMs: BigInt(Date.now()),
         ...fields,
         cursor,
         sessionId,
@@ -588,7 +596,9 @@ type Line = readonly [
   /** Milliseconds after the line before; a second when left out. */
   after?: number,
   /** How many lines up the step is that this outcome names. */
-  up?: number,
+  up?: number | undefined,
+  /** How many lines up the message is that this one answers, or its cursor. */
+  answered?: number | bigint,
 ];
 
 /** A tool call the engine logged, and its result `ms` later. */
@@ -621,6 +631,14 @@ function notice(
 
 /** When the first line of every scripted chat was logged. */
 const SCRIPTED = LOADED - 10 * MINUTE;
+
+/**
+ * What the launch page chat answers besides its own messages: events of other
+ * chats, standing for a message of its own too old to be loaded and for a
+ * deleted one.
+ */
+const OLD = 1n;
+const DELETED = 2n;
 
 const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
   ...MANAGED.map(({ id, ask, request }): readonly [bigint, readonly Line[]] => [
@@ -703,9 +721,60 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
   [
     12n,
     [
-      ["user", "Check the launch page on a phone."],
+      ["user", "Check the launch page on a phone.", SELF, undefined, -DAY],
       ["ai_started"],
-      ["assistant", "It loads in 1.2 seconds and nothing overflows."],
+      ...step("/browser open", 1920, "Browser action done"),
+      ...step("/browser screenshot", 640, "Browser action done"),
+      [
+        "assistant",
+        "I checked it on a phone. Two things to fix:\n\n1. The first image is 1.8 MB, so it shows late.\n2. The “Start now” button sits below the first screen.",
+      ],
+      [
+        "user",
+        "Make the image smaller and move the button up.",
+        SELF,
+        undefined,
+        DAY,
+      ],
+      ["user", "Leave the font size as it is."],
+      ["ai_started"],
+      ...step("/shell command", 3200, "Command succeeded"),
+      ...step("/browser open", 1710, "Browser action done"),
+      [
+        "assistant",
+        "Both are done. The image is 240 KB now, and the button shows without scrolling.",
+      ],
+      [
+        "user",
+        "Keep the original for number 1 as well.",
+        SELF,
+        undefined,
+        40_000,
+        undefined,
+        9,
+      ],
+      ["ai_started"],
+      ["assistant", "It is in the “Image originals” folder."],
+      [
+        "user",
+        "Is this still the plan?",
+        SELF,
+        undefined,
+        50_000,
+        undefined,
+        OLD,
+      ],
+      [
+        "user",
+        "And forget about this.",
+        SELF,
+        undefined,
+        1000,
+        undefined,
+        DELETED,
+      ],
+      ["ai_started"],
+      ["assistant", "Yes, Thursday at 10:00. I left the other one out."],
     ],
   ],
   [
@@ -945,6 +1014,8 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
 /** The preview's whole state. */
 interface Demo
   extends Pick<Engine, "bots" | "nodes" | "devices" | "events">, ChatTree {
+  /** Messages that were not sent. */
+  readonly pending: readonly PendingSend[];
   readonly order: readonly ChatRoot[];
   /** Chats a person moved, which Organize leaves alone. */
   readonly placed: readonly number[];
@@ -977,7 +1048,9 @@ interface Demo
  * with one successful and one failed page read. "Release week" has notices
  * from and to other chats, "Newsletter outline" one whose reply failed, and
  * "Ops standup" some that two members sent.
- * Each chat of `MANAGED` waits for its change to be approved.
+ * Each chat of `MANAGED` waits for its change to be approved. "Launch page
+ * checks" goes back to yesterday, answers a message there, one too old to be
+ * loaded and a deleted one, and holds one that was not sent.
  */
 const DEMO: Demo = {
   bots: BOTS,
@@ -987,6 +1060,18 @@ const DEMO: Demo = {
   placed: [],
   organized: 0,
   undo: null,
+  pending: [
+    {
+      id: 2n ** 62n + 1n,
+      sessionId: 12n,
+      text: "Change the button to “Start for free”.",
+      images: [],
+      imageCount: 0,
+      sentAtMs: LOADED - MINUTE,
+      state: "failed",
+      problem: null,
+    },
+  ],
   nodes: [
     {
       id: 2,
@@ -1095,7 +1180,15 @@ const DEMO: Demo = {
     return append(
       events,
       lines.map((line, index) => {
-        const [kind, text = "", actorId = SELF, botId, after = 1000, up] = line;
+        const [
+          kind,
+          text = "",
+          actorId = SELF,
+          botId,
+          after = 1000,
+          up,
+          answered = 0n,
+        ] = line;
         time += after;
         return {
           kind,
@@ -1115,6 +1208,10 @@ const DEMO: Demo = {
                   ? 2n
                   : 1n,
           callId: up === undefined ? 0n : first + BigInt(index - up),
+          replyTo:
+            typeof answered === "bigint"
+              ? answered
+              : first + BigInt(index - answered),
           createdAtMs: BigInt(time),
           ...(botId === undefined ? {} : { botId }),
         };
@@ -1171,6 +1268,35 @@ function createDemo() {
         ),
       );
   };
+  const send: Engine["send"] = (
+    sessionId,
+    text,
+    _override,
+    _attached,
+    replyTo = 0n,
+  ) => {
+    const chat = state.chats.find((known) => known.id === Number(sessionId));
+    const to = chat === undefined ? null : addressees(chat, state.bots, text);
+    const botId = to?.[0];
+    if (to === null || botId === undefined) {
+      return false;
+    }
+    // Like the engine, a follow-up to an open turn waits for it to end.
+    const cursor = (state.events.at(-1)?.cursor ?? 0n) + 1n;
+    add([
+      { kind: "user", sessionId, text, botId, replyTo },
+      ...(openTurn(state.events, sessionId) === -1
+        ? answers(sessionId, cursor, to)
+        : []),
+    ]);
+    return true;
+  };
+  const discardSend = (id: bigint) => {
+    update({
+      ...state,
+      pending: state.pending.filter((message) => message.id !== id),
+    });
+  };
   const managed: ManagedChats = {
     waiting: (id) => isWaiting(state.events, BigInt(id)),
     settle: (id, error) => {
@@ -1219,26 +1345,32 @@ function createDemo() {
       refresh: () => {
         // Fixture data has nothing newer to load.
       },
-      send: (sessionId, text) => {
-        const chat = state.chats.find(
-          (known) => known.id === Number(sessionId),
+      send,
+      retrySend: (id) => {
+        const message = state.pending.find((known) => known.id === id);
+        if (message === undefined) return Promise.resolve(false);
+        discardSend(id);
+        const { sessionId, text, replyTo } = message;
+        return Promise.resolve(
+          send(sessionId, text, undefined, undefined, replyTo),
         );
-        const to =
-          chat === undefined ? null : addressees(chat, state.bots, text);
-        const botId = to?.[0];
-        if (to === null || botId === undefined) {
-          return false;
-        }
-        // Like the engine, a follow-up to an open turn waits for it to end.
-        const cursor = (state.events.at(-1)?.cursor ?? 0n) + 1n;
-        add([
-          { kind: "user", sessionId, text, botId },
-          ...(openTurn(state.events, sessionId) === -1
-            ? answers(sessionId, cursor, to)
-            : []),
-        ]);
-        return true;
       },
+      discardSend,
+      quotes: (_sessionId, cursors) =>
+        Promise.resolve(
+          cursors.includes(OLD)
+            ? [
+                {
+                  cursor: OLD,
+                  role: "assistant",
+                  botId: 4n,
+                  text: "The launch page goes live **Thursday at 10:00**.",
+                  imageCount: 0,
+                  fileCount: 0,
+                },
+              ]
+            : [],
+        ),
       decide: (approvalId, approve) => {
         if (isManaged(approvalId)) {
           // As in the engine, only `/api/manage` approves one of these.
@@ -1411,6 +1543,7 @@ export function useFixtureEngine(): Engine {
       defaultBrowser: false,
       devices: state.devices,
       events: state.events,
+      pending: state.pending,
       tree: readTree(state),
       status: "online",
       error: null,

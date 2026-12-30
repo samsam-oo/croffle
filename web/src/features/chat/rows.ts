@@ -1,5 +1,6 @@
 import type { PendingSend } from "../connection";
-import { sameElements } from "./kept";
+import { same, sameElements } from "./kept";
+import type { Quoted } from "./ReplyQuote";
 import type { Item, Notice } from "./timeline";
 
 export type Tool = Extract<Item, { type: "tool" }>;
@@ -113,10 +114,14 @@ export interface RowView extends Pick<Row, "item" | "tools" | "notices"> {
   readonly start: boolean;
   /** Last of its author's consecutive messages, or a card of its own. */
   readonly end: boolean;
+  /** Last message of its author before someone else's, whatever steps follow. */
+  readonly last: boolean;
   /** Answers the automation note or notice right above it, so it sits close. */
   readonly prompted: boolean;
   /** What `item` is of while it waits for its event, or was not sent. */
   readonly pending: PendingSend | undefined;
+  /** The message that `item` answers, if any. */
+  readonly quoted: Quoted | undefined;
 }
 
 /** Neighbouring rows that render together. */
@@ -134,8 +139,10 @@ function sameView(a: RowView, b: RowView): boolean {
     a.day === b.day &&
     a.start === b.start &&
     a.end === b.end &&
+    a.last === b.last &&
     a.prompted === b.prompted &&
     a.pending === b.pending &&
+    same(a.quoted, b.quoted) &&
     sameElements(a.tools, b.tools) &&
     sameElements(a.notices, b.notices)
   );

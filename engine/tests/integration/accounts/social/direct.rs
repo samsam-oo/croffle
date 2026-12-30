@@ -483,8 +483,10 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     fakes.review(&json!({"kind":"reply", "text":answer}).to_string());
     people::tick(&state).await.expect("answer as Guide");
 
+    let answered = bob.get(PEOPLE).await;
+    let quoted = &room(&answered, id)["messages"][1]["id"];
     let question = "When does the train leave?";
-    let mut all = send(id, None, question, false);
+    let mut all = quoting(id, question, quoted);
     all["targets"] = json!([{"user":owner.user,"bot_id":scout},{"user":owner.user,"bot_id":guide}]);
     let mut invalid = all.clone();
     invalid["targets"][1]["bot_id"] = maps;
@@ -519,6 +521,11 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     assert_eq!(reply["text"], answer);
     assert!(a["batch"].is_string());
     assert_eq!(a["batch"], b["batch"]);
+    let [first, second] = [a, b].map(|q| q["id"].as_str().expect("question ID"));
+    assert_eq!(
+        copy(&view, id)["quotes"],
+        json!({(first):quoted, (second):quoted})
+    );
     let confirm = |bot: &Value| {
         let q = [a, b]
             .into_iter()
@@ -550,6 +557,9 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
         json!([{"room":id,"bot_id":guide}])
     );
     assert_eq!(room(&review, id)["messages"], json!([]));
+    assert_eq!(review["rooms"][0]["sent_at"], json!([]));
+    assert_eq!(review["rooms"][0]["quotes"], json!({}));
+    assert_eq!(review["rooms"][0]["replies"], false);
     assert_eq!(review["rooms"][0]["bot_id"], guide);
     assert!(review["rooms"][0].get("rules").is_none());
     assert!(review["rooms"][0].get("bot_rules").is_none());
@@ -576,6 +586,16 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
         assert_ne!(is_guide, prompt.contains("Scout"));
         assert_eq!(prompt.contains(private), is_guide);
         assert_eq!(prompt.contains(answer), is_guide);
+        // Not even by quoting Guide's answer to both.
+        let lines = answers::disclosed(prompt);
+        let place = |kind: &str| lines.iter().position(|line| line.get(kind).is_some());
+        let quote = place("quoted");
+        assert_eq!(quote.is_some(), is_guide);
+        if let Some(at) = quote {
+            assert_eq!(lines[at]["quoted"]["id"], *quoted);
+            assert_eq!(lines[at]["quoted"]["text"], answer);
+            assert!(at < place("earlier").expect("earlier exchange"));
+        }
     }
 
     bob.post(PEOPLE, &confirm(&scout)).await;

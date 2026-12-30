@@ -9,12 +9,13 @@ import {
 } from "lucide-react";
 import { Fragment } from "react";
 
+import { useLocale } from "../../i18n";
 import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
 import { Lane } from "./Lane";
+import { clockTime, exactTime } from "./messageTime";
 import { PlainText } from "./PlainText";
-import { ReceiptTime } from "./ReceiptTime";
 import { isResumed, reveal } from "./text";
 import type { Item } from "./timeline";
 
@@ -59,7 +60,7 @@ function subjectOf(text: string): string | null {
  * An event that started or fed an automatic turn, in the bot's lane with the
  * same disclosure as a tool call and a rule running on to the edge: what it
  * is, the start of a reminder or scheduled prompt, that work between bots
- * started once more after a restart, and when it arrived. Opened, it shows the
+ * started once more after a restart, and when. Opened, it shows the
  * whole note as plain text. It opens by itself when its automatic reply
  * failed, and a reminder from before check-backs, which nothing answers, is
  * open from the start. How a background command ended is a line of its own,
@@ -77,8 +78,8 @@ export function AutomationNote({
   readonly linked: boolean;
   readonly kind: Kind;
   readonly text: string;
-  /** When this device received it live; most events have none. */
-  readonly time: number | undefined;
+  /** When it was logged, in Unix ms, or 0 if unknown. */
+  readonly time: number;
   /** Its automatic reply failed. */
   readonly failed: boolean;
   /** In a group chat, whose bots' lane is past an avatar column. */
@@ -86,6 +87,7 @@ export function AutomationNote({
   /** Came in in sight, so it arrives softly, once. */
   readonly arriving: boolean;
 }) {
+  useLocale();
   const { title: named, Icon, subject: quoted } = KINDS[kind];
   const title = named ?? text;
   const subject = quoted ? subjectOf(text) : null;
@@ -130,10 +132,16 @@ export function AutomationNote({
           <span className="min-w-0 truncate">{suffix}</span>
         </Fragment>
       ))}
-      {time === undefined ? null : (
+      {time === 0 ? null : (
         <span className="shrink-0 truncate">
           <span aria-hidden="true">·</span>
-          <ReceiptTime time={time} />
+          <time
+            dateTime={new Date(time).toISOString()}
+            title={exactTime(time)}
+            className="px-2"
+          >
+            {clockTime(time)}
+          </time>
         </span>
       )}
     </>

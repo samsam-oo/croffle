@@ -204,6 +204,13 @@ the sign-in prompt is unverified until the
   answers in a group chat. For files without text the engine adds a short
   request to summarize them, which the log does not show. No CLI gets the
   original. Not tried with a real CLI.
+- **Replies to a message.** When the user answers a message
+  ([ADR 0362](adr/0362-reply-to-a-message.md), proposed), a `<croffle-reply>`
+  block stands right before their words and any files, the same for both CLIs:
+  one JSON line with who wrote that message, its start up to about 2 KiB, and
+  the ID under which [`/history`](documents.md#agent-tool-history) reads the
+  rest. It also comes after a fallback, in a message that steers a running
+  reply, and for every bot that answers. Not tried with a real CLI.
 - **Image generation.** Codex can create and edit images itself. This is on
   only in turns that answer a message sent in the app, by bots brought into a
   group's answer included, and Codex is told

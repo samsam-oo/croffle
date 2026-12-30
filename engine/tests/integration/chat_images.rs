@@ -6,7 +6,8 @@
 //! generates or shows with `/images` comes back as `assistant_images`.
 //! Every active device reads the stored pictures, live and replayed;
 //! nobody else does. A refused message stores nothing and spends no
-//! upload.
+//! upload. Modules `files` and `replies` cover what else a message may come
+//! with.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -41,6 +42,7 @@ use crate::fakes::{Fakes, TOKEN_A, TOKEN_B, tag};
 use crate::support::{self, TestDb, TestServer};
 
 mod files;
+mod replies;
 
 /// Longest wait for a frame, a turn, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);
@@ -163,6 +165,31 @@ impl Env {
         let alpha = env.account(provider, TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha)]).await;
         env
+    }
+
+    /// A second bot, Bea, on `claude`'s account `bravo`, and a group of it
+    /// and the first bot, which leads: Bea's ID and the group's session.
+    async fn room(&self) -> (i64, i64) {
+        let bravo = self.account("claude", TOKEN_B).await;
+        let direct = self.post("/api/bots", &json!({"name": "Bea"})).await["session_id"]
+            .as_i64()
+            .expect("session ID");
+        let bea: i64 = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
+            .bind(direct)
+            .fetch_one(&self.pool)
+            .await
+            .expect("read the bot");
+        self.choose(bea, &[("claude", bravo)]).await;
+        let room = self
+            .post(
+                "/api/chat/tree",
+                &json!({"op": "chat", "bot_id": self.bot, "members": [self.bot, bea],
+                    "title": "Team", "folder_id": null}),
+            )
+            .await["id"]
+            .as_i64()
+            .expect("room ID");
+        (bea, room)
     }
 
     /// `POST`s JSON that must be taken; answers the JSON of the response.
@@ -417,6 +444,7 @@ fn message(session: i64, text: &str, ids: &[String]) -> Payload {
         model_override: None,
         image_ids: ids.to_vec(),
         file_ids: Vec::new(),
+        reply_to: 0,
     })
 }
 
@@ -700,25 +728,7 @@ async fn pictures_of_a_refused_steering_wait_for_their_own_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_called_group_member_sees_the_pictures_too() {
     let env = Env::on("claude").await;
-    let bravo = env.account("claude", TOKEN_B).await;
-    let direct = env.post("/api/bots", &json!({"name": "Bea"})).await["session_id"]
-        .as_i64()
-        .expect("session ID");
-    let bea: i64 = sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1")
-        .bind(direct)
-        .fetch_one(&env.pool)
-        .await
-        .expect("read the bot");
-    env.choose(bea, &[("claude", bravo)]).await;
-    let room = env
-        .post(
-            "/api/chat/tree",
-            &json!({"op": "chat", "bot_id": env.bot, "members": [env.bot, bea],
-                "title": "Team", "folder_id": null}),
-        )
-        .await["id"]
-        .as_i64()
-        .expect("room ID");
+    let (bea, room) = env.room().await;
     env.fakes.plan("claude", TOKEN_A, "deltas");
     env.fakes
         .deltas_for(TOKEN_A, &["/room call all", "Bea knows more."]);

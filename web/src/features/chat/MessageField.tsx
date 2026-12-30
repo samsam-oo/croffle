@@ -50,10 +50,13 @@ export function FieldDock({
 /** The rounded box around the text and its buttons. */
 export function FieldBox({
   bare = true,
+  quote,
   children,
 }: {
   /** No button stands before the text. */
   readonly bare?: boolean;
+  /** The ReplyQuote of the message the draft answers, over the text. */
+  readonly quote?: ReactNode;
   readonly children: ReactNode;
 }) {
   return (
@@ -65,8 +68,23 @@ export function FieldBox({
           chat-flat:min-w-0 chat-flat:flex-1
         `,
         bare && "lg:pl-3",
+        quote !== undefined && "composer-quoted",
       )}
     >
+      {quote === undefined ? null : (
+        // As far from the box's left edge as from its others.
+        <div
+          className={cn(
+            `
+              mb-1 -ml-1
+              pointer-coarse:-ml-2
+            `,
+            bare ? "lg:-ml-2" : "lg:ml-0",
+          )}
+        >
+          {quote}
+        </div>
+      )}
       {children}
     </div>
   );

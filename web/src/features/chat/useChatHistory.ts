@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   ChatEvent,
@@ -153,6 +153,8 @@ export interface ChatHistoryWindow {
    * no-op unless that failed.
    */
   readonly retryTarget?: () => void;
+  /** Goes back to the message asked for, wherever paging went since. Stable. */
+  readonly seekAgain?: () => void;
 }
 
 function initial(
@@ -1293,6 +1295,11 @@ export function useChatHistory(
         : prev,
     );
   };
+  const seekAgain = useCallback(() => {
+    setState((prev) =>
+      prev.seek === null ? prev : aim(prev, prev.seek.cursor),
+    );
+  }, []);
   const seeking = state.seek?.status ?? "done";
 
   return {
@@ -1313,5 +1320,6 @@ export function useChatHistory(
     seeking: seeking === "done" ? null : seeking,
     target: state.seek?.at ?? null,
     retryTarget,
+    seekAgain,
   };
 }

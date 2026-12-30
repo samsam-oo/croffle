@@ -446,15 +446,6 @@ describe("Composer formatting", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
-
-  it("ends a quick quote with a blank line before the draft", async () => {
-    const { ref, field, user } = setup();
-    await user.type(field, "Thanks");
-    act(() => {
-      ref.current?.quote("one\ntwo");
-    });
-    expect(marked(field)).toBe("> one\n> two\n\n|Thanks");
-  });
 });
 
 describe("Composer mentions", () => {

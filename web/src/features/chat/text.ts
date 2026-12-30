@@ -1,3 +1,5 @@
+import { t } from "../../i18n";
+
 /** Largest chat text the engine accepts, in bytes of UTF-8. */
 export const MAX_MESSAGE_BYTES = 16384;
 
@@ -352,19 +354,26 @@ export function isResumed(kind: string, text: string): boolean {
 
 /** How many images a message has: "1 image", "3 images". */
 export function imagesLabel(count: number): string {
-  return `${String(count)} ${count === 1 ? "image" : "images"}`;
+  return t("chat.images", { count });
 }
 
 /** How many files a message has: "1 file", "3 files". */
 export function filesLabel(count: number): string {
-  return `${String(count)} ${count === 1 ? "file" : "files"}`;
+  return t("chat.files", { count });
 }
 
-/** What a message has besides text: "2 images, 1 file"; empty for nothing. */
-export function attachmentsLabel(images: number, files: number): string {
+/**
+ * What a message has besides text: "2 images, 1 file"; empty for nothing.
+ * What keeps it gives its own `say`, from `useT`.
+ */
+export function attachmentsLabel(
+  images: number,
+  files: number,
+  say = t,
+): string {
   return [
-    ...(images > 0 ? [imagesLabel(images)] : []),
-    ...(files > 0 ? [filesLabel(files)] : []),
+    ...(images > 0 ? [say("chat.images", { count: images })] : []),
+    ...(files > 0 ? [say("chat.files", { count: files })] : []),
   ].join(", ");
 }
 
@@ -384,11 +393,11 @@ export function truncatedNote(
   const cut = files.filter(({ truncated }) => truncated === true);
   const [first] = cut;
   if (first === undefined) return null;
-  return `Only the first part of the text ${
-    files.length === 1
-      ? ""
-      : `of ${cut.length === 1 ? first.name : filesLabel(cut.length)} `
-  }goes to the AI.`;
+  return files.length === 1
+    ? t("chat.files.cut")
+    : cut.length === 1
+      ? t("chat.files.cutOne", { name: first.name })
+      : t("chat.files.cutSome", { count: cut.length });
 }
 
 /** Images from the web to show in the chat, which waits for approval. */

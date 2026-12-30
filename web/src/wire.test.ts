@@ -228,6 +228,12 @@ const expected: Record<string, Envelope> = {
       value: { sessionId: 7n, fileIds: [FILE_ID] },
     },
   }),
+  "send-chat-reply": create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: { sessionId: 7n, text: "hi", replyTo: 300n },
+    },
+  }),
   "decide-approve": create(EnvelopeSchema, {
     payload: { case: "decide", value: { approvalId: 3n, approve: true } },
   }),
@@ -314,6 +320,20 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "event-user-reply": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 314n,
+        kind: "user",
+        botId: 1n,
+        sessionId: 2n,
+        text: "hi",
+        actorId: 9n,
+        replyTo: 300n,
+      },
+    },
+  }),
   error: create(EnvelopeSchema, {
     payload: { case: "error", value: { code: "unauthorized" } },
   }),
@@ -352,6 +372,19 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "ready-chat-replies": create(EnvelopeSchema, {
+    payload: {
+      case: "ready",
+      value: {
+        deviceId: 5n,
+        cursor: 300n,
+        chatAccountOverride: true,
+        chatImages: true,
+        chatFiles: true,
+        chatReplies: true,
+      },
+    },
+  }),
 };
 
 function expectedFor(name: string): Envelope {
@@ -376,7 +409,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(18);
+    expect(invalid).toHaveLength(20);
     expect(
       valid.length +
         malformed.length +

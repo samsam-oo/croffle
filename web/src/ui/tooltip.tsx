@@ -22,8 +22,8 @@ export interface TooltipTriggerProps {
  * over it, and activation, Escape or another tooltip opening closes it until
  * the next hover or focus. It floats above the trigger, centered, or with
  * `align` in line with the trigger's start or end, for one beside that edge of the
- * window. `placement` can put it below the trigger. `stacked` puts the
- * shortcut under the label, for a narrower one.
+ * window. `placement` can put it below a button, or `under` a trigger of any
+ * height. `stacked` puts the shortcut under the label, for a narrower one.
  * `className` sizes the box around the trigger.
  */
 export function Tooltip({
@@ -38,7 +38,7 @@ export function Tooltip({
   readonly label: string;
   readonly shortcut?: string | undefined;
   readonly align?: "start" | "end" | undefined;
-  readonly placement?: "above" | "below" | undefined;
+  readonly placement?: "above" | "below" | "under" | undefined;
   readonly stacked?: boolean | undefined;
   readonly className?: string | undefined;
   readonly children: (trigger: TooltipTriggerProps) => ReactNode;
@@ -111,12 +111,13 @@ export function Tooltip({
         hidden={!open}
         className={cn(
           "absolute inset-x-0 z-overlay flex",
-          placement === "below"
-            ? `
+          placement === "above" && "top-0 h-0 flex-col-reverse",
+          placement === "below" &&
+            `
               top-8 flex-col
               pointer-coarse:top-12
-            `
-            : "top-0 h-0 flex-col-reverse",
+            `,
+          placement === "under" && "place-under flex-col",
           align === undefined && "items-center",
           align === "start" && "items-start",
           align === "end" && "items-end",
@@ -124,7 +125,12 @@ export function Tooltip({
       >
         <span
           role="tooltip"
-          className={cn("w-max", placement === "below" ? "pt-2" : "pb-2")}
+          className={cn(
+            "w-max",
+            placement === "above" && "pb-2",
+            placement === "below" && "pt-2",
+            placement === "under" && "pt-1",
+          )}
         >
           <span
             className={cn(

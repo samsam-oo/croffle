@@ -262,6 +262,7 @@ fn changed(actor: i64) -> v1::Event {
         image_count: 0,
         call_id: 0,
         file_count: 0,
+        reply_to: 0,
     }
 }
 

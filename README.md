@@ -1650,11 +1650,29 @@ the next item, and in an empty one ends it; Tab and Shift+Tab move an item
 under the one before it and back out. A draft over 8,000 characters and a
 command such as `/run` show as written (proposed
 [ADR 0354](docs/adr/0354-markdown-while-you-write.md)).
-The message is sent exactly as typed, and the "Copy message" and "Quote
-reply" quick actions (right-click a message, or touch and hold it) keep
-its source Markdown, with hidden characters spelled out. "Copy message
-link" in the same menu copies a link to that message, described after the
-address table below.
+The message is sent exactly as typed.
+
+**Do something with a message.** Point at it, or focus it with the keyboard,
+and a small bar below it offers "Reply", "Copy", and under "More" what else
+there is. Right-click it, or touch and hold it, for all of that in one menu.
+"Copy" keeps the source Markdown, with hidden characters spelled out. "Copy
+link" copies a link to that message, described after the address table below.
+
+**Reply to a message** (proposed
+[ADR 0362](docs/adr/0362-reply-to-a-message.md)) with "Reply", or on a touch
+screen by swiping it to the left. The message field shows what you answer; X
+lets go of it. Your message then carries the quote, and pressing that goes to
+the original, however old. The bot is told which message you mean and gets the
+start of it, so that text goes to its AI vendor again. In a group a reply still
+goes to the bots you mention, or to the lead.
+
+**When a message was sent** stands small under the last one in a row (proposed
+[ADR 0363](docs/adr/0363-when-messages-were-sent.md)). Point at it for the date
+and seconds; on a touch screen they are at the top of the message's menu.
+Messages from before croffle kept times show none. A message that did not go
+out says so there, with "Send again"; its bar and menu let you edit or discard
+it.
+
 To send images or files, press "Attach files", or paste or drop them
 anywhere in the chat: up to 6 in one message, with or without text. They are
 uploaded only when you send. Images can have 8 MiB together. PNG and JPEG
@@ -2510,7 +2528,8 @@ only while you point at it, and neither on a touch screen.
   [ADR 0354](docs/adr/0354-markdown-while-you-write.md)).
 - Esc stops the reply in the open chat from the message field, from the
   messages, or with nothing focused. If suggestions, a menu, or a dialog is
-  open, it closes that first.
+  open, it closes that first. With no reply to stop, Esc in the message field
+  lets go of the message you are answering.
 - Backspace goes to the message field of the open chat when you are not in
   a field. It deletes nothing by that press, and never goes back a page.
 - While an input method is composing text, such as Korean or Japanese,
@@ -2608,7 +2627,7 @@ typed it. A link to an archived chat does not open it: restore the chat
 first in Settings → Other → Archived chats.
 
 **Link to a message.** Right-click a message, yours or a bot's, and
-choose "Copy message link". On a touch screen, touch and hold the message
+choose "Copy link". On a touch screen, touch and hold the message
 instead (not checked on a real phone).
 With the keyboard, focus the message and press Shift+F10 or the
 context-menu key. When a reply is split into several messages, each one
@@ -2631,8 +2650,7 @@ opens only on that computer. It holds the chat's and the message's
 numbers, not the text.
 
 Over plain HTTP on a LAN address, browsers may refuse to copy. croffle
-then shows the link selected, so you can copy it yourself. "Copy message"
-is not offered there.
+then shows the link selected, so you can copy it yourself.
 
 Validate the Compose file without starting it:
 `docker compose --env-file .env.example -f deploy/compose.yaml config --quiet`.
@@ -4331,10 +4349,13 @@ in the room and asks no bot, even if there's just one.
   delegate to your own bot or to several bots. A reply doesn't start
   another exchange. In [legacy rooms](#legacy-invitation-rooms), the
   other bot must have joined accepting questions from bots.
-- **Format and quote.** Messages show Markdown and `mermaid` diagrams, with
+- **Format and reply.** Messages show Markdown and `mermaid` diagrams, with
   the same [formatting tools](#keyboard-shortcuts) as in a chat with bots.
-  Right-click a message, or touch and hold it, for "Copy message" and "Quote
-  reply". An unsent message stays with its room while the page is open.
+  You can [reply to a message](docs/adr/0362-reply-to-a-message.md) as in a
+  chat with a bot, unless someone from another server is in the room or it is a
+  [legacy room](#legacy-invitation-rooms). New messages show when they were
+  sent, those from another server when they arrived. An unsent message stays
+  with its room while the page is open.
 
 **Need something from your bot?** Mention it in the conversation.
 **Everyone in the room can read your request.**

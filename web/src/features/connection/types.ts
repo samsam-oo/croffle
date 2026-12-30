@@ -280,6 +280,18 @@ export type ReadMark =
   | { readonly chat: number; readonly cursor: bigint }
   | { readonly room: string; readonly count: number };
 
+/** The start of a message, for the one that answers it. */
+export interface Quote {
+  /** As it was asked for: how the app names the message. */
+  readonly cursor: bigint;
+  readonly role: "user" | "assistant";
+  readonly botId: bigint;
+  /** At most 300 characters, as written; may be empty with images or files. */
+  readonly text: string;
+  readonly imageCount: number;
+  readonly fileCount: number;
+}
+
 /** An image of a message being sent, as this page has it. */
 export interface SentImage {
   readonly image: Blob;
@@ -337,6 +349,8 @@ export interface PendingSend {
   readonly imageCount: number;
   /** Absent (fixtures): none. */
   readonly files?: readonly SentFile[];
+  /** The cursor of the message it answers. Absent: none. */
+  readonly replyTo?: bigint;
   readonly sentAtMs: number;
   /** `failed` until the user sends it again or lets it go. */
   readonly state: "sending" | "failed";
@@ -450,16 +464,19 @@ export interface Engine {
    * Sends chat text; `modelOverride` applies to this message only. Without
    * an `accountId` it applies to the bot's first step only, and only while
    * that step's provider matches it; with one, to that account alone.
-   * With images or files `attached`, `text` may be empty.
+   * With images or files `attached`, `text` may be empty. `replyTo` is the
+   * cursor of the message of that chat it answers, as links name it; 0 or
+   * absent for none.
    * False when not connected, the input is invalid, or `accountId`, images,
-   * or files are given and the connected engine's `Ready` did not announce
-   * support for them. Otherwise the message is in `pending` at once.
+   * files or `replyTo` are given and the connected engine's `Ready` did not
+   * announce support for them. Otherwise the message is in `pending` at once.
    */
   send: (
     sessionId: bigint,
     text: string,
     modelOverride?: ModelOverride,
     attached?: Attachments,
+    replyTo?: bigint,
   ) => boolean;
   /**
    * The messages sent from this page that wait for their event, or failed,
@@ -489,6 +506,16 @@ export interface Engine {
   uploadImage?: (image: Blob) => Promise<string>;
   /** Uploads one file as `uploadImage` does an image. */
   uploadFile?: (file: SentFile) => Promise<string>;
+  /**
+   * Reads the start of the messages of a chat at `cursors`, 1 to `MAX_QUOTES`
+   * different ones; those that no longer show there are left out. Rejects as
+   * `history` does. Absent while the engine, as last connected, takes no
+   * `replyTo`, so that nothing offers to answer a message.
+   */
+  quotes?: (
+    sessionId: bigint,
+    cursors: readonly bigint[],
+  ) => Promise<readonly Quote[]>;
   decide: (approvalId: bigint, approve: boolean) => void;
   /**
    * Asks the engine to stop the AI turn that `ai_started` event `turn`

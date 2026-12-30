@@ -1,12 +1,14 @@
 //! Shared rooms between accounts or independent engines. Only the owner's paired devices
 //! see [`Local`] and [`Pending`]. The separate machine route exchanges the
-//! public [`Timeline`], never a device key, private brief or draft.
+//! public [`Timeline`], never a device key, private brief or draft. Times and
+//! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
 mod policy;
 mod transport;
 mod workflow;
 
+use std::collections::BTreeMap;
 use std::iter::repeat_n;
 use std::time::Duration;
 
@@ -29,6 +31,7 @@ use crate::settings::present;
 use crate::{Fault, api, guard};
 
 pub(crate) use policy::{label, valid_id};
+use transport::Publication;
 pub(crate) use transport::{
     ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
     post_question, receive, rejected, roster, sever,
@@ -187,6 +190,13 @@ struct Local {
     revision: i64,
     #[sqlx(json)]
     room: Timeline,
+    /// Arrival here in Unix milliseconds, one per message; zero is unknown.
+    sent_at: Vec<i64>,
+    /// From a message to the one it answers, always an earlier one.
+    #[sqlx(json)]
+    quotes: BTreeMap<String, String>,
+    /// For the view only. Posting checks the room itself again.
+    replies: bool,
 }
 
 impl Local {
@@ -293,7 +303,7 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
 }
 
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
@@ -303,7 +313,7 @@ async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
@@ -327,6 +337,9 @@ fn review_stub(local: &mut Local, pending: &[Pending]) -> bool {
             .any(|p| p.room == local.room.id && p.target_bot == bot)
     };
     local.room.messages.clear();
+    local.sent_at.clear();
+    local.quotes.clear();
+    local.replies = false;
     local.revision = 0;
     if owner.bot.is_some() {
         return confirmed(None);
@@ -356,26 +369,28 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 /// A weak validator for the owner's view. The room version covers people,
-/// messages and status; revision also covers bot-only additions. Opening or
-/// deciding a private request may precede its visible effect in the room.
-/// Read the validator *first* so a concurrent change cannot be missed by the
-/// next poll. Unchanged polls never fetch a transcript or draft.
+/// messages and status; revision also covers bot-only additions. Times and
+/// quotes only change with a message. Opening or deciding a private request
+/// may precede its visible effect in the room. Read the validator *first* so
+/// a concurrent change cannot be missed by the next poll. Unchanged polls
+/// never fetch a transcript or draft.
 async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
     api::device(state, headers).await?;
     let profile = transport::profile(state).await?;
     transport::refresh(state).await?;
     let mut hash = Sha256::new();
     // Version the representation independently of room and worker revisions.
-    hash.update(b"people:v2\0");
+    hash.update(b"people:v3\0");
     hash.update(&profile.id);
     hash.update(&profile.name);
     hash.update([0]);
     // A bot's private worker replica is not a chat for its owner. Even
     // during review, unrelated posts must not change the owner's validator
     // or displace a visible room from the closed-room history.
-    let visible: Vec<(String, i32, i64, Option<String>)> = sqlx::query_as(
+    let visible: Vec<(String, i32, i64, bool, Option<String>)> = sqlx::query_as(
         "SELECT r.id, CASE WHEN r.direct_owner THEN (p.question ? 'target_bot')::int ELSE r.version END, \
-                CASE WHEN r.direct_owner THEN 0 ELSE r.revision END, p.confirmation \
+                CASE WHEN r.direct_owner THEN 0 ELSE r.revision END, \
+                r.replies AND NOT r.direct_owner, p.confirmation \
          FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p \
            ON r.status = 'active' AND p.room = r.id AND p.confirmation IS NOT NULL AND p.decision IS NULL \
          WHERE p.confirmation IS NOT NULL OR (NOT r.direct_owner AND (r.status <> 'closed' OR r.id IN ( \
@@ -386,12 +401,13 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     .fetch_all(&state.pool)
     .await?;
     let mut ids = Vec::with_capacity(visible.len());
-    for (room, version, revision, request) in visible {
+    for (room, version, revision, replies, request) in visible {
         if ids.last() != Some(&room) {
             hash.update([0]);
             hash.update(&room);
             hash.update(version.to_be_bytes());
             hash.update(revision.to_be_bytes());
+            hash.update([u8::from(replies)]);
             ids.push(room);
         }
         if let Some(request) = request {
@@ -404,8 +420,8 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mut rooms = sqlx::query_as(
-            "SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms \
-             WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
+            "SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies \
+             FROM croffle.people_rooms WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
         )
         .bind(&ids)
         .fetch_all(&state.pool)
@@ -466,6 +482,9 @@ struct SendRequest {
     author_bot: Option<i64>,
     #[serde(default, deserialize_with = "present")]
     targets: Option<Vec<Object<Address>>>,
+    /// The post of the same room that this one answers.
+    #[serde(default, deserialize_with = "present")]
+    quote: Option<String>,
     text: String,
     via_bot: bool,
 }
@@ -516,16 +535,18 @@ enum Change {
 
 impl Change {
     fn validate_ids(&self) -> Result<(), Fault> {
-        let (room, reference) = match self {
+        let (room, references) = match self {
             Self::Profile { .. } | Self::Create { .. } | Self::Join { .. } => return Ok(()),
-            Self::Invite { room } | Self::Start { room } | Self::Close { room } => (room, None),
-            Self::Send(send) => (&send.room, send.target.as_deref()),
-            Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
-                (room, Some(offer.as_str()))
+            Self::Invite { room } | Self::Start { room } | Self::Close { room } => {
+                (room, [None, None])
             }
-            Self::Resolve { room, request, .. } => (room, Some(request.as_str())),
+            Self::Send(send) => (&send.room, [send.target.as_deref(), send.quote.as_deref()]),
+            Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
+                (room, [Some(offer.as_str()), None])
+            }
+            Self::Resolve { room, request, .. } => (room, [Some(request.as_str()), None]),
         };
-        if !policy::valid_id(room) || !reference.is_none_or(policy::valid_id) {
+        if !policy::valid_id(room) || !references.into_iter().flatten().all(policy::valid_id) {
             return Err(Fault::Invalid);
         }
         Ok(())
@@ -664,6 +685,11 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     if owner.room.direct && owner.bot_id.is_some() {
         return Err(Fault::Forbidden);
     }
+    // Only a person answers a post by naming it.
+    if request.via_bot && request.quote.is_some() {
+        return Err(Fault::Invalid);
+    }
+    let quote = request.quote.as_deref();
     if let Some(targets) = request.targets {
         if request.target.is_some()
             || request.via_bot
@@ -673,7 +699,7 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
             return Err(Fault::Invalid);
         }
         let messages = batch(owner, targets, request.text)?;
-        return transport::post_batch(state, room, messages).await;
+        return transport::post_quoting(state, room, Publication::Batch(messages), quote).await;
     }
     let authorize = |local: &Local| {
         policy::can_address(
@@ -727,7 +753,7 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     if request.via_bot {
         transport::post_delegated(state, room, message, owner.revision, device).await
     } else {
-        transport::post(state, room, message).await
+        transport::post_quoting(state, room, Publication::Single(message), quote).await
     }
 }
 
@@ -848,7 +874,8 @@ async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
-            "SELECT me, bot_id, revision, local_policy, timeline AS room FROM croffle.people_rooms \
+            "SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies \
+             FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )
         .bind(room)

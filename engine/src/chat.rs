@@ -171,6 +171,17 @@
 //! user's words, such as the title, recalled notes, and approvals, reads the
 //! stored text alone.
 //!
+//! # Replies
+//!
+//! A socket message may answer an earlier message that shows in its chat,
+//! named by a cursor as module `quote` describes; any other cursor is
+//! `Invalid` before anything is stored. Its `user` event keeps the cursor as
+//! `reply_to`, also for a node action. Every turn that answers the message,
+//! follow-ups included, and a turn it steers get what `quote::block` says of
+//! the quoted message before the block on the files and the text, read when
+//! the turn starts or is steered. That block is data like the one on files.
+//! No other message answers one.
+//!
 //! # Chats and groups
 //!
 //! A bot may have many direct chats (sessions); its primary one is the
@@ -311,6 +322,7 @@ pub mod job;
 mod lifecycle;
 pub(crate) mod notice;
 mod queue;
+pub(crate) mod quote;
 pub(crate) mod read;
 pub(crate) mod room;
 pub(crate) mod runaway;
@@ -400,6 +412,8 @@ pub(crate) struct Message<'a> {
     /// May be blank when it has `uploads`.
     pub(crate) text: &'a str,
     pub(crate) uploads: Uploads<'a>,
+    /// Cursor of the message it answers, or zero.
+    pub(crate) reply_to: i64,
     pub(crate) model: Option<&'a ModelOverride>,
 }
 
@@ -678,6 +692,7 @@ impl Chat {
             guests,
             text,
             uploads: Uploads::default(),
+            reply_to: 0,
             command,
             request,
             model,
@@ -735,13 +750,14 @@ impl Chat {
         let message = Message {
             text,
             uploads: Uploads::default(),
+            reply_to: 0,
             model,
         };
         self.send_message(ticket, device, message, channels).await
     }
 
-    /// [`Chat::send_queued`] for a message that may carry images and files, as
-    /// the module docs describe.
+    /// [`Chat::send_queued`] for a message that may carry images and files and
+    /// answer another one, as the module docs describe.
     pub(crate) async fn send_message(
         &self,
         ticket: Ticket,
@@ -765,7 +781,12 @@ impl Chat {
         message: Message<'_>,
         channels: &Channels,
     ) -> Result<(i64, Answered), Fault> {
-        let Message { uploads, model, .. } = message;
+        let Message {
+            uploads,
+            reply_to,
+            model,
+            ..
+        } = message;
         let text = message.checked()?;
         let session = ticket.session;
         let Responder {
@@ -779,6 +800,7 @@ impl Chat {
         if request.is_some() && !uploads.is_empty() {
             return Err(Fault::Invalid);
         }
+        quote::check(&self.pool, session, reply_to).await?;
         ticket.after_recorded().await;
         let behind = ticket.behind();
         let want = match (bots.as_slice(), connection) {
@@ -800,7 +822,9 @@ impl Chat {
                 asking::dismiss(&mut tx, device, session).await?;
             }
             let user = match request {
-                None => Some(ask(&mut tx, device, bots[0], session, text, uploads).await?),
+                None => {
+                    Some(ask(&mut tx, device, bots[0], session, text, uploads, reply_to).await?)
+                }
                 Some(_) => None,
             };
             self.commit(tx).await?;
@@ -815,7 +839,7 @@ impl Chat {
             ticket.recorded();
         }
         if let (Some(user), Some(want)) = (asked, want) {
-            let mut steer = pin!(self.steer(&mut ticket, want, user, text, uploads));
+            let mut steer = pin!(self.steer(&mut ticket, want, user, text, uploads, reply_to));
             let steered = if steers {
                 let answer = time::timeout(STEER_FIRST, &mut steer).await;
                 self.dismiss(device, session).await?;
@@ -841,6 +865,7 @@ impl Chat {
             guests,
             text,
             uploads,
+            reply_to,
             command,
             request,
             model,
@@ -870,7 +895,7 @@ impl Chat {
     }
 
     /// Offers the waiting plain chat message `text`, stored as the `user`
-    /// event at cursor `user` with its `uploads`, to the running
+    /// event at cursor `user` with its `uploads` and `reply_to`, to the running
     /// turn of the message right before it in `ticket`'s line, once that
     /// turn takes `want`, as the module docs describe. `true` once the turn
     /// took it; `false` when the message waits for a turn of its own: no
@@ -884,6 +909,7 @@ impl Chat {
         user: i64,
         text: &str,
         uploads: Uploads<'_>,
+        reply_to: i64,
     ) -> Result<bool, Fault> {
         let Some(turn) = ticket.steerable(want).await else {
             return Ok(false);
@@ -901,11 +927,16 @@ impl Chat {
         if !running {
             return Ok(false);
         }
-        let (input, outcome) = if uploads.is_empty() {
+        let (input, outcome) = if uploads.is_empty() && reply_to == 0 {
             steer::Input::new(user, text)
         } else {
-            let Attached { images, files } = Attached::load(&self.pool, user, uploads).await?;
-            steer::Input::with_images(user, &format!("{files}{text}"), images)
+            let session = ticket.session;
+            let Attached {
+                images,
+                files,
+                reply,
+            } = Attached::load(&self.pool, session, user, uploads, reply_to, Some(turn)).await?;
+            steer::Input::with_images(user, &format!("{reply}{files}{text}"), images)
         };
         if ticket.offer(want, turn, input).is_err() {
             return Ok(false);
@@ -927,6 +958,7 @@ impl Chat {
             guests,
             text,
             uploads,
+            reply_to,
             command,
             request,
             model,
@@ -965,7 +997,7 @@ impl Chat {
         };
         let user = match asked {
             Some(cursor) => cursor,
-            None => ask(&mut tx, device, bot_id, session, text, uploads).await?,
+            None => ask(&mut tx, device, bot_id, session, text, uploads, reply_to).await?,
         };
         if risky {
             let requested = event("approval_requested", bot_id, session, approval_id, command);
@@ -981,7 +1013,7 @@ impl Chat {
             }
             // A guest brings in nobody, nor do several bots.
             let calls = (bots.len() == 1 && guests.is_empty()).then(tools::Calls::default);
-            let attached = Attached::load(&self.pool, user, uploads).await;
+            let attached = Attached::load(&self.pool, session, user, uploads, reply_to, None).await;
             // Each turn checks the device before its adapter starts.
             let batch: Vec<Running<'_>> = bots
                 .iter()
@@ -1183,7 +1215,11 @@ impl Chat {
         reply: &mut Reply,
         inbox: Option<steer::Inbox>,
     ) -> End {
-        let Attached { images, files } = match running.attached {
+        let Attached {
+            images,
+            files,
+            reply: answered,
+        } = match running.attached {
             Ok(attached) => attached.clone(),
             Err(fault) => return End::Failed(fault),
         };
@@ -1199,6 +1235,7 @@ impl Chat {
                 inbox,
                 images,
                 files,
+                reply: answered,
                 app_fallback: running.app_chat.then_some(self.approval_mode),
                 kind: running.kind,
                 turn: Some(running.turn),
@@ -2040,8 +2077,9 @@ async fn stopped<'e>(
     })
 }
 
-/// Stores the `user` event of a message with `text` and makes the images and
-/// files `device` uploaded as `uploads` its own; returns its cursor.
+/// Stores the `user` event of a message with `text`, which answers the one at
+/// `reply_to` if not zero, and makes the images and files `device` uploaded as
+/// `uploads` its own; returns its cursor.
 async fn ask(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -2049,10 +2087,12 @@ async fn ask(
     session: i64,
     text: &str,
     uploads: Uploads<'_>,
+    reply_to: i64,
 ) -> Result<i64, Fault> {
     let user = v1::Event {
         image_count: count(uploads.images.len())?,
         file_count: count(uploads.files.len())?,
+        reply_to,
         ..event("user", bot, session, 0, text)
     };
     let cursor = events::append_in(tx, device, user).await?.cursor;
@@ -2067,18 +2107,31 @@ struct Attached {
     images: Arc<[Picture]>,
     /// The block on its files; empty without any.
     files: Arc<str>,
+    /// The block on the message it answers; empty for none.
+    reply: Arc<str>,
 }
 
 impl Attached {
-    /// What is stored with the `user` event at cursor `user`, whose message
-    /// had `uploads`.
-    async fn load(pool: &PgPool, user: i64, uploads: Uploads<'_>) -> Result<Self, Fault> {
+    /// What is stored with the `user` event at cursor `user` of `session`,
+    /// whose message had `uploads` and `reply_to`; `running` is the turn it
+    /// steers, if any.
+    async fn load(
+        pool: &PgPool,
+        session: i64,
+        user: i64,
+        uploads: Uploads<'_>,
+        reply_to: i64,
+        running: Option<i64>,
+    ) -> Result<Self, Fault> {
         let mut attached = Self::default();
         if !uploads.images.is_empty() {
             attached.images = images::load(pool, user).await?.into();
         }
         if !uploads.files.is_empty() {
             attached.files = files::block(pool, user).await?;
+        }
+        if reply_to != 0 {
+            attached.reply = quote::block(pool, session, reply_to, running).await?;
         }
         Ok(attached)
     }
@@ -2233,6 +2286,8 @@ struct Turn<'a> {
     text: &'a str,
     /// None with a node action.
     uploads: Uploads<'a>,
+    /// Cursor of the message it answers, or zero.
+    reply_to: i64,
     /// `text` without its leading mentions: what a node action and
     /// its approval carry.
     command: &'a str,

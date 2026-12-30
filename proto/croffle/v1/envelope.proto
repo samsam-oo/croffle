@@ -100,6 +100,17 @@ message SendChat {
   // ID works once and expires. image_ids and file_ids have at most 6 IDs
   // together. Send them only after a Ready with chat_files set.
   repeated string file_ids = 5;
+  // The message this one answers, or zero for none: the cursor of a "user",
+  // "import_user", "import_assistant" or "assistant_images" event of the
+  // session, or for a part of a bot's reply that of the "ai_started",
+  // "ai_boundary", "ai_delta" or "ai_steered" event the part starts at. A
+  // client that lacks the start of the reply may name the first event of the
+  // turn it has: an "ai_delta" or "ai_fallback" then means the part around
+  // it, and an "assistant_part", "assistant", "ai_cancelled" or "ai_failed"
+  // the last part with words. Must not be negative; a cursor of anything
+  // else is refused as invalid. Send it only after a Ready with chat_replies
+  // set.
+  int64 reply_to = 6;
 }
 
 // An AI provider, model, effort, fast mode, and optionally the account.
@@ -222,6 +233,9 @@ message Event {
   // image_count and file_count are at most 6 together. 0 for every other
   // kind.
   uint32 file_count = 11;
+  // For a "user" event, the message it answers, or zero for none: the cursor
+  // the client sent, with every meaning SendChat.reply_to gives it. Must not be negative; 0 for every other kind.
+  int64 reply_to = 12;
 }
 
 // Reports a failed request.
@@ -250,4 +264,8 @@ message Ready {
   // refuses such a message, so clients send files only after a Ready with
   // this set.
   bool chat_files = 5;
+  // True when this engine takes SendChat.reply_to. An engine that does not
+  // refuses such a message, so clients send replies only after a Ready with
+  // this set.
+  bool chat_replies = 6;
 }

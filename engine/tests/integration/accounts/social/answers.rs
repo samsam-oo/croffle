@@ -44,18 +44,19 @@ fn messages(snapshot: &Value) -> &[Value] {
         .expect("timeline")
 }
 
-fn disclosure_context(turn: &str) -> Value {
+/// Every line a bot was given as data, each of them whole.
+pub(super) fn disclosed(turn: &str) -> Vec<Value> {
     let request: Value = serde_json::from_str(turn).expect("Codex request");
-    let context = request["params"]["input"][0]["text"]
+    request["params"]["input"][0]["text"]
         .as_str()
         .expect("prompt")
         .split_once("<croffle-people>\n")
         .expect("people data")
         .1
         .lines()
-        .next()
-        .expect("context");
-    serde_json::from_str(context).expect("disclosure context")
+        .take_while(|line| *line != "</croffle-people>")
+        .map(|line| serde_json::from_str(line).expect("JSON line"))
+        .collect()
 }
 
 #[tokio::test]
@@ -128,7 +129,7 @@ async fn a_room_only_bot_ignores_historical_instructions_and_honors_later_revoca
     assert_eq!(turns.len(), 2);
     for turn in &turns {
         assert!(!turn.contains(legacy_rule));
-        let context = disclosure_context(turn);
+        let context = &disclosed(turn)[0];
         for field in ["rules", "friend_rules", "owner_instruction"] {
             assert!(context.get(field).is_none());
         }
@@ -370,6 +371,7 @@ async fn delegation_and_one_time_consent_follow_the_exact_bots_without_legacy_ru
         ("via_bot", json!(false)),
         ("author_bot", omitted),
         ("target_bot", guide.clone()),
+        ("quote", json!("ab".repeat(16))),
     ] {
         let mut invalid = ask.clone();
         invalid[field] = value;

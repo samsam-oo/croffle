@@ -36,7 +36,6 @@ import {
   isLocalCommand,
   type Command,
 } from "./commands";
-import { blockquote } from "./format";
 import {
   carryMentions,
   completeMention,
@@ -66,6 +65,7 @@ import {
   parseAction,
   truncatedNote,
 } from "./text";
+import { ReplyQuote, type Quoted } from "./ReplyQuote";
 import { useMessageField } from "./useMessageField";
 
 /** Controls among the messages, which keep their own Escape. */
@@ -150,17 +150,19 @@ function textOf(
 /** What the conversation can do with the message field. */
 export interface ComposerHandle {
   /**
-   * Puts `text` as a blockquote and a blank line before the draft, in full,
-   * and focuses the field after it. Nothing is sent; a long quote shows the
-   * size limit. Does nothing while the draft's attachments are being sent.
+   * Has the draft answer the message at `cursor` instead of any other, and
+   * focuses the field. Does nothing while the draft's attachments are being
+   * sent.
    */
-  quote(text: string): void;
+  answer(cursor: bigint): void;
   /**
    * Puts a message that was not sent back before the draft, its images and
-   * files too, and focuses the field after its text. False, with nothing
+   * files and what it answers too, and focuses the field after its text. False, with nothing
    * changed, while the draft's attachments are being sent.
    */
-  restore(message: Pick<PendingSend, "text" | "images" | "files">): boolean;
+  restore(
+    message: Pick<PendingSend, "text" | "images" | "files" | "replyTo">,
+  ): boolean;
   /** Whether the draft takes images or files now. */
   canAttach(): boolean;
   /** Attaches what it can of `files` to the draft, if that takes any now. */
@@ -178,7 +180,9 @@ export interface ComposerHandle {
  * neither text nor an attachment, and Send otherwise; Enter in the field never
  * stops. Escape stops too, whatever the draft, which it keeps: from the
  * field, the messages (`log`), or with nothing focused, unless an input
- * method or something open takes it. On a phone, a group's buttons take a row
+ * method or something open takes it. With no reply to stop, Escape in the
+ * field lets go of the message the draft answers (`replyTo`), which shows over
+ * the text until it is sent, also without any. On a phone, a group's buttons take a row
  * under the field, as do a direct chat's on the smallest ones. The message is
  * sent as typed, Markdown included. On a narrow screen the chat's model,
  * effort, and Fast choices and its context sit right under the field; from
@@ -226,6 +230,9 @@ export function Composer({
   name = bot.name,
   participants,
   drafts,
+  replyTo = 0n,
+  quoted,
+  onReply,
   turn,
   replies = 1,
   model,
@@ -259,6 +266,15 @@ export function Composer({
    * with those alone is an empty text.
    */
   readonly drafts?: Map<bigint, string> | undefined;
+  /** The cursor of the message the draft answers, 0 for none. */
+  readonly replyTo?: bigint;
+  /** That message. */
+  readonly quoted?: Quoted | undefined;
+  /**
+   * Changes what the draft answers, also once it was sent from here while
+   * another chat shows. Without it, it answers none.
+   */
+  readonly onReply?: ((cursor: bigint) => void) | undefined;
   /**
    * An open AI turn of the session, or 0 when there is none to stop. Stop
    * ends it and every other reply open with it.
@@ -575,11 +591,18 @@ export function Composer({
   }, [visible]);
 
   useImperativeHandle(ref, () => ({
-    // Quoted first, so a quote never becomes part of a command in the draft.
-    quote(quoted) {
-      prepend(blockquote(quoted));
+    answer(cursor) {
+      if (!busy) {
+        onReply?.(cursor);
+        field.focus();
+      }
     },
-    restore({ text: returned, images: pictures, files: originals = [] }) {
+    restore({
+      text: returned,
+      images: pictures,
+      files: originals = [],
+      replyTo: answered = 0n,
+    }) {
       const restored = prepend(
         shownMentions(returned, participants) +
           (returned === "" || text === "" ? "" : "\n\n"),
@@ -589,6 +612,9 @@ export function Composer({
           images: pictures,
           files: originals,
         });
+      }
+      if (restored && answered !== 0n) {
+        onReply?.(answered);
       }
       return restored;
     },
@@ -629,22 +655,29 @@ export function Composer({
       setFailed(false);
       field.closeTools();
       void attachments.send(sessionId, engine, (uploaded) => {
-        const taken = engine.send(sessionId, body, choice, uploaded);
+        const taken =
+          replyTo === 0n
+            ? engine.send(sessionId, body, choice, uploaded)
+            : engine.send(sessionId, body, choice, uploaded, replyTo);
         if (taken) {
           haptic("impact");
+          onReply?.(0n);
         }
         return taken;
       });
       return;
     }
     const accepted =
-      choice === undefined
-        ? engine.send(bot.sessionId, message)
-        : engine.send(bot.sessionId, message, choice);
+      replyTo !== 0n
+        ? engine.send(bot.sessionId, message, choice, undefined, replyTo)
+        : choice === undefined
+          ? engine.send(bot.sessionId, message)
+          : engine.send(bot.sessionId, message, choice);
     setFailed(!accepted);
     if (accepted) {
       haptic("impact");
       write("");
+      onReply?.(0n);
       field.closeTools();
     }
   };
@@ -678,15 +711,21 @@ export function Composer({
       target === mainButton.current ||
       (log?.current?.contains(target) === true &&
         target.closest(CONTROL) === null);
-    if (ours && !modalOpen()) {
+    if (!ours || modalOpen()) {
+      return;
+    }
+    if (canStop) {
       event.preventDefault();
       stop();
+    } else if (target === field.input.current) {
+      event.preventDefault();
+      onReply?.(0n);
     }
   });
   // Last, on the window: whatever Escape closes or cancels handles it before.
-  const escapeStops = visible && canStop;
+  const escapes = visible && (canStop || replyTo !== 0n);
   useEffect(() => {
-    if (!escapeStops) {
+    if (!escapes) {
       return;
     }
     const listener = (event: globalThis.KeyboardEvent) => {
@@ -696,7 +735,7 @@ export function Composer({
     return () => {
       window.removeEventListener("keydown", listener);
     };
-  }, [escapeStops]);
+  }, [escapes]);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A press on Send leaves focus in the field, where an input method may
@@ -797,7 +836,25 @@ export function Composer({
       )}
     >
       {large ? problem : null}
-      <FieldBox bare={!attaches}>
+      <FieldBox
+        bare={!attaches}
+        quote={
+          replyTo === 0n || handed ? undefined : (
+            <ReplyQuote
+              to
+              quoted={quoted ?? { state: "loading" }}
+              onRemove={
+                busy
+                  ? undefined
+                  : () => {
+                      onReply?.(0n);
+                    }
+              }
+              className="rounded-xl"
+            />
+          )
+        }
+      >
         {/* On a phone, a group's buttons would leave the field narrow, as a
             direct chat's do on the smallest ones, so they take a row of
             their own under it. A group's stands in for the empty one of the

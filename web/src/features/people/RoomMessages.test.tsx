@@ -2,11 +2,20 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { clockTime, dayName } from "../chat/messageTime";
 import { Conversation } from "./Conversation";
 import { RoomDrafts } from "./drafts";
 import type { Local, Message, Result, RoomProps } from "./types";
 
-const people = (messages: readonly Message[], id = "room"): Local => ({
+/** What a room has besides its posts. */
+type Beside = Pick<Local, "sent_at" | "quotes" | "replies">;
+
+const people = (
+  messages: readonly Message[],
+  id = "room",
+  beside: Beside = {},
+): Local => ({
+  ...beside,
   local: true,
   me: "lea",
   bot_id: 1,
@@ -48,17 +57,25 @@ function post(author: string, text: string, more: Partial<Message> = {}) {
   } satisfies Message;
 }
 
-function open(messages: readonly Message[], drafts?: RoomDrafts) {
+function open(
+  messages: readonly Message[],
+  drafts?: RoomDrafts,
+  beside?: Beside,
+) {
   const run = vi.fn<RoomProps["run"]>().mockResolvedValue({});
   const props = { run, busy: false, pending: [], drafts };
-  const view = render(<Conversation {...props} local={people(messages)} />);
+  const view = render(
+    <Conversation {...props} local={people(messages, undefined, beside)} />,
+  );
   return {
     user: userEvent.setup(),
     run,
     log: screen.getByRole("log"),
     field: () => screen.getByRole<HTMLTextAreaElement>("textbox"),
-    show: (next: readonly Message[], room?: string) => {
-      view.rerender(<Conversation {...props} local={people(next, room)} />);
+    show: (next: readonly Message[], room?: string, others = beside) => {
+      view.rerender(
+        <Conversation {...props} local={people(next, room, others)} />,
+      );
     },
     leave: view.unmount,
     reopen: () => render(<Conversation {...props} local={people(messages)} />),
@@ -187,43 +204,130 @@ describe("what is written in a chat between people", () => {
     await expect(navigator.clipboard.readText()).resolves.toBe("On **Friday**");
   });
 
-  it("offers to copy it as written and to quote it, but no link to it", async () => {
+  it("offers to copy it as written, but no link to it", async () => {
     const text = "**Lunch**\n\n- at _noon_";
-    const { user, field, run } = open([post("kai", text)]);
-    fireEvent.contextMenu(bubble("Lunch"));
-    expect(
-      screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Copy message", "Quote reply"]);
-    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    const { user } = open([post("kai", text)]);
+    expect(menuOf("Lunch")).toEqual(["Copy"]);
+    await user.click(screen.getByRole("menuitem", { name: "Copy" }));
     await expect(navigator.clipboard.readText()).resolves.toBe(text);
+  });
+});
 
-    // Whom the draft asks does not change with a quote in it.
+/** The menu of the post that shows `text`, opened. */
+function menuOf(text: string) {
+  fireEvent.contextMenu(bubble(text));
+  return screen.getAllByRole("menuitem").map((item) => item.textContent);
+}
+
+describe("answering a post", () => {
+  it("sends its ID, brings it back with a message that failed, and keeps showing it", async () => {
+    const lunch = post("kai", "**Lunch** at\n\nnoon?");
+    const { user, field, run, log, show } = open([lunch], undefined, {
+      replies: true,
+    });
     await user.type(field(), "@Echo Who comes?");
-    fireEvent.contextMenu(bubble("Lunch"));
-    await user.click(screen.getByRole("menuitem", { name: "Quote reply" }));
-    expect(field()).toHaveValue(
-      "@Echo\n> **Lunch**\n> \n> - at _noon_\n\nWho comes?",
-    );
+    expect(menuOf("Lunch")).toEqual(["Reply", "Copy"]);
+    await user.click(screen.getByRole("menuitem", { name: "Reply" }));
+    const form = screen.getByRole("form");
+    expect(form).toHaveTextContent("Reply to KaiLunch at noon?");
+    expect(field()).toHaveValue("@Echo Who comes?");
     expect(field()).toHaveFocus();
-    expect(run).not.toHaveBeenCalled();
+
+    run.mockRejectedValueOnce(new Error("offline"));
     await user.keyboard("{Enter}");
-    expect(run).toHaveBeenCalledExactlyOnceWith({
+    expect(field()).toHaveValue("@Echo Who comes?");
+    expect(form).toHaveTextContent("Reply to Kai");
+    await user.keyboard("{Enter}");
+    const request = {
       op: "send",
       room: "room",
-      text: "> **Lunch**\n> \n> - at _noon_\n\nWho comes?",
+      text: "Who comes?",
       target: "kai",
       target_bot: 2,
       via_bot: false,
+      quote: lunch.id,
+    };
+    expect(run.mock.calls).toEqual([[request], [request]]);
+    expect(field()).toHaveValue("");
+    expect(form).not.toHaveTextContent("Reply to Kai");
+
+    const sent = within(log).getByRole("article", { name: "You" });
+    expect(bubble("Who comes?")).toHaveTextContent("KaiLunch at noon?");
+    const own = post("lea", "Who comes?", { target: "kai", target_bot: 2 });
+    show([lunch, own], undefined, {
+      replies: true,
+      quotes: new Map([[own.id, lunch.id]]),
     });
+    expect(within(log).getByRole("article", { name: "You" })).toBe(sent);
+    expect(bubble("Who comes?")).toHaveTextContent("KaiLunch at noon?");
   });
 
-  it("never lets a quote send a draft that names no single bot", async () => {
-    const { user, field } = open([post("kai", "Lunch?")]);
-    await user.type(field(), "@Nobody hi");
-    fireEvent.contextMenu(bubble("Lunch?"));
-    await user.click(screen.getByRole("menuitem", { name: "Quote reply" }));
-    expect(field()).toHaveValue("@Nobody hi\n\n> Lunch?\n\n");
-    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  it("keeps what is answered with its room, also without text, until it is let go", async () => {
+    const mine = post("lea", "Mine");
+    const { user, field, show, run } = open([mine], new RoomDrafts(), {
+      replies: true,
+    });
+    const form = () => screen.getByRole("form");
+    menuOf("Mine");
+    await user.click(screen.getByRole("menuitem", { name: "Reply" }));
+    expect(form()).toHaveTextContent("Reply to your message");
+    show([], "other");
+    expect(form()).not.toHaveTextContent("Reply to");
+    show([mine]);
+    expect(form()).toHaveTextContent("Reply to your message");
+    await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+    expect(form()).not.toHaveTextContent("Reply to");
+    await user.type(field(), "Hi{Enter}");
+    expect(run.mock.calls[0]?.[0]).not.toHaveProperty("quote");
+  });
+
+  it("is not offered where a room does not take it, nor for a post on its way", async () => {
+    const kept = new RoomDrafts();
+    const lunch = post("kai", "Lunch?");
+    const { user, field, show, run } = open([lunch], kept, { replies: true });
+    menuOf("Lunch?");
+    await user.click(screen.getByRole("menuitem", { name: "Reply" }));
+    for (const beside of [{ replies: false }, {}]) {
+      show([lunch], undefined, beside);
+      expect(menuOf("Lunch?")).toEqual(["Copy"]);
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("form")).not.toHaveTextContent("Reply to");
+    }
+    await user.type(field(), "Yes{Enter}");
+    expect(run.mock.calls[0]?.[0]).not.toHaveProperty("quote");
+    show([lunch], undefined, { replies: true });
+    expect(menuOf("Yes")).toEqual(["Copy"]);
+  });
+
+  it("goes to the post on a press, each time, and says where it is gone", () => {
+    vi.useFakeTimers();
+    try {
+      const first = post("kai", "First");
+      const answer = post("lea", "Answer");
+      const lost = post("lea", "Lost");
+      open([first, answer, lost], undefined, {
+        quotes: new Map([
+          [answer.id, first.id],
+          [lost.id, "deleted"],
+        ]),
+      });
+      const target = screen.getAllByRole("article")[0];
+      const quote = within(bubble("Answer")).getByRole("button");
+      for (let press = 0; press < 2; press += 1) {
+        fireEvent.click(quote);
+        expect(target?.querySelector("[aria-current]")).toHaveTextContent(
+          "First",
+        );
+        act(() => {
+          vi.advanceTimersByTime(4000);
+        });
+        expect(target?.querySelector("[aria-current]")).toBeNull();
+      }
+      expect(bubble("Lost")).toHaveTextContent("Deleted message");
+      expect(within(bubble("Lost")).queryByRole("button")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -311,7 +415,7 @@ describe("writing in a chat between people", () => {
       act(() => {
         vi.advanceTimersByTime(1000);
       });
-      expect(within(log).getByText("Sending…")).toBeVisible();
+      expect(within(log).getByText("Sending")).not.toHaveClass("sr-only");
     } finally {
       vi.useRealTimers();
     }
@@ -319,6 +423,37 @@ describe("writing in a chat between people", () => {
 });
 
 describe("the log of a chat between people", () => {
+  it("dates each day and the last post of a run, but none whose time is unknown", () => {
+    const today = new Date().setHours(12, 0, 0, 0);
+    const before = new Date(today);
+    const yesterday = before.setDate(before.getDate() - 1);
+    const { log } = open(
+      [
+        post("kai", "Old"),
+        post("kai", "One"),
+        post("kai", "Two"),
+        post("kai", "Three"),
+        post("lea", "Four"),
+      ],
+      undefined,
+      { sent_at: [0, yesterday, yesterday + 60_000, today, 0] },
+    );
+    expect(
+      Array.from(log.querySelectorAll("li"), (row) => [
+        row.querySelector("[aria-keyshortcuts]")?.textContent,
+        row.querySelector("time")?.textContent,
+      ]),
+    ).toEqual([
+      ["Old", undefined],
+      [undefined, dayName(yesterday)],
+      ["One", undefined],
+      ["Two", clockTime(yesterday + 60_000)],
+      [undefined, "Today"],
+      ["Three", clockTime(today)],
+      ["Four", undefined],
+    ]);
+  });
+
   it("offers the way back to the latest message to a reader further up", async () => {
     let top = 0;
     const isLog = (element: Element) => element.getAttribute("role") === "log";

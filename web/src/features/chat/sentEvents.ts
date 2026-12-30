@@ -16,8 +16,9 @@ export function sentEvents(
   bot: Bot,
   participants: readonly Participant[] | undefined,
 ): readonly ChatEvent[] {
-  return sent.map(({ id, sessionId, text, imageCount, files, sentAtMs }) =>
-    create(EventSchema, {
+  return sent.map((message) => {
+    const { id, sessionId, text, imageCount, files, sentAtMs } = message;
+    return create(EventSchema, {
       cursor: id,
       kind: "user",
       sessionId,
@@ -30,6 +31,7 @@ export function sentEvents(
       imageCount,
       fileCount: files?.length ?? 0,
       createdAtMs: BigInt(sentAtMs),
-    }),
-  );
+      replyTo: message.replyTo ?? 0n,
+    });
+  });
 }

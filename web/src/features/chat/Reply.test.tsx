@@ -58,6 +58,7 @@ function reply(fields: Partial<ReplyData> = {}): ReplyData {
     code: "",
     fallbacks: [],
     beforeStep: false,
+    endedAtMs: 0,
     ...fields,
   };
 }
@@ -71,7 +72,6 @@ function view(data: ReplyData, live = false) {
         engine={engine}
         start
         end
-        time={undefined}
         live={live}
         onQuickActions={() => undefined}
       />
@@ -236,7 +236,6 @@ describe("Reply text as it arrives", () => {
           engine={engine}
           start
           end
-          time={undefined}
           onQuickActions={() => undefined}
         />
       </ol>,

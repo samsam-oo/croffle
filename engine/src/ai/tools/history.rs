@@ -33,7 +33,9 @@
 //! behind it come later in the same FIFO line, and replies are only those
 //! ended before the current turn started. Each reply says which message it
 //! answered (`reply_to`), so queued messages stored between a message and
-//! its reply keep their turns apart. A scheduled reply has no user
+//! its reply keep their turns apart. A `user` message has it only when the
+//! user sent it as an answer to an earlier message, for a part of a reply the
+//! whole reply, and that message can be read. A scheduled reply has no user
 //! message: neither the schedule text nor a reminder is user speech.
 //!
 //! In a chat that ever had notes of its own ([`super::thread`]), a turn
@@ -79,8 +81,9 @@ read {\"op\":\"read\",\"id\":<id>,\"offset\":<byte offset, default 0>,\"before\"
 (default 2 each)}: one message by id (a search result, a reply_to, or a #id cited in MEMORY) with \
 its neighbouring messages, oldest first: {message:{id,role,reply_to,text,offset,bytes,next},\
 before:[{id,role,reply_to,preview,bytes}],after:[...],untrusted}; read on from offset next \
-(null at the end). role is user or assistant; reply_to (assistant only) is the id of the user \
-message the reply answered, or null.";
+(null at the end). role is user or assistant; reply_to of an assistant message is the id of the user \
+message it answered, or null; a user message has it only when the user sent it as an answer to that \
+earlier message.";
 
 /// The `untrusted` field of every answer.
 const UNTRUSTED: &str =
@@ -123,11 +126,12 @@ macro_rules! bound {
 pub(super) use bound;
 
 /// The visible messages of the turn as `messages (id, role, bot, turn,
-/// started, text, images, files)`: `bot` is the event's bot, `turn` and `started`
-/// are the cursor and text of the `ai_started` of a reply or its pictures,
-/// `NULL` for a `user` message, and `images` and `files` are the numbers of
-/// pictures and files. `$1` the bots of [`Scope`], `$2` session, `$3` turn;
-/// all come before [`bound`].
+/// started, text, images, files, answers)`: `bot` is the event's bot, `turn`
+/// and `started` are the cursor and text of the `ai_started` of a reply or its
+/// pictures, `NULL` for a `user` message, `images` and `files` are the numbers
+/// of pictures and files, and `answers` is the `reply_to` of a `user` event.
+/// `$1` the bots of [`Scope`], `$2` session, `$3` turn; all come before
+/// [`bound`].
 macro_rules! messages {
     () => {
         concat!(
@@ -136,18 +140,18 @@ macro_rules! messages {
             ", messages AS ( \
              SELECT e.cursor AS id, 'user' AS role, e.bot_id AS bot, NULL::bigint AS turn, \
                     NULL::text AS started, e.text, e.image_count AS images, \
-                    e.file_count AS files \
+                    e.file_count AS files, e.reply_to AS answers \
              FROM croffle.events e \
              WHERE e.bot_id = ANY ($1) AND e.kind = 'user' AND e.session_id = $2 \
                AND e.cursor < (SELECT message FROM bound) \
              UNION ALL \
-             SELECT i.id, i.role, i.bot, NULL::bigint, NULL::text, i.text, i.images, 0 \
+             SELECT i.id, i.role, i.bot, NULL::bigint, NULL::text, i.text, i.images, 0, 0 \
              FROM (",
             private_chat!(imports),
             ") i WHERE i.id < (SELECT message FROM bound) \
              UNION ALL \
              SELECT a.cursor, 'assistant', a.bot_id, t.cursor, t.text, \
-                    COALESCE(p.text, '') || a.text, a.image_count, 0 \
+                    COALESCE(p.text, '') || a.text, a.image_count, 0, 0 \
              FROM croffle.events a \
              JOIN LATERAL (SELECT s.cursor, s.text FROM croffle.events s \
                  WHERE s.bot_id = a.bot_id AND s.kind = 'ai_started' AND s.session_id = $2 \
@@ -165,12 +169,26 @@ macro_rules! messages {
     };
 }
 
-/// The `user` cursor a message `m` of [`messages`] answered: the one its
-/// `ai_started` names, or else the last `user` event before that turn.
-/// `NULL` for a `user` message or a reply to a scheduled prompt.
+/// The message a message `m` of [`messages`] answered. For a reply the `user`
+/// cursor its `ai_started` names, or else the last `user` event before that
+/// turn; `NULL` for one to a scheduled prompt. For a `user` message the one it
+/// was sent as an answer to, by the ID that reads it: for a part of a reply
+/// its `assistant`; `NULL` without any, or when that reply did not finish
+/// before the turn.
 macro_rules! reply_to {
     () => {
-        "CASE WHEN m.started = '' THEN ( \
+        "CASE WHEN m.answers > 0 THEN ( \
+             SELECT CASE WHEN q.kind IN ('user', 'assistant_images', 'import_user', \
+                                         'import_assistant') THEN q.cursor \
+                 ELSE (SELECT CASE WHEN n.kind = 'assistant' AND n.text <> '' \
+                                 AND n.cursor < $3 THEN n.cursor END \
+                     FROM croffle.events n \
+                     WHERE n.session_id = $2 AND n.bot_id = q.bot_id AND n.cursor >= q.cursor \
+                       AND n.kind IN ('assistant', 'ai_failed', 'ai_cancelled') \
+                     ORDER BY n.cursor LIMIT 1) END \
+             FROM croffle.events q \
+             WHERE q.cursor = m.answers AND q.bot_id = ANY ($1) AND q.session_id = $2) \
+         WHEN m.started = '' THEN ( \
              SELECT max(u.cursor) FROM croffle.events u \
              WHERE u.bot_id = ANY ($1) AND u.kind = 'user' AND u.session_id = $2 \
                AND u.cursor < m.turn) \
@@ -329,9 +347,10 @@ impl Scope {
         Ok(Self { bots, names })
     }
 
-    /// `id` and `role` of a message, `reply_to` of a reply, `images` of a
-    /// message with pictures, `files` of one with files, and with `names` its `speaker` ("user" or the
-    /// replying bot's name) and a reply's `bot_id`.
+    /// `id` and `role` of a message, `reply_to` as [`head`] has it, `images`
+    /// of a message with pictures, `files` of one with files, and with `names`
+    /// its `speaker` ("user" or the replying bot's name) and a reply's
+    /// `bot_id`.
     fn head(
         &self,
         id: i64,
@@ -545,12 +564,13 @@ async fn neighbours(
         .collect())
 }
 
-/// `id` and `role` of a message, and `reply_to` of a reply.
+/// `id` and `role` of a message, and `reply_to` of a reply, `null` where it
+/// answered no message, or of a `user` message that answers one.
 fn head(id: i64, role: &str, reply_to: Option<i64>) -> Map<String, Value> {
     let mut fields = Map::new();
     fields.insert("id".to_owned(), id.into());
     fields.insert("role".to_owned(), role.into());
-    if role == "assistant" {
+    if role == "assistant" || reply_to.is_some() {
         fields.insert("reply_to".to_owned(), reply_to.into());
     }
     fields

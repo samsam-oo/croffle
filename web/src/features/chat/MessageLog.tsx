@@ -99,7 +99,7 @@ export function MessageLog({
           <ol
             ref={list}
             data-asks={asks === true || undefined}
-            className={cn("mt-auto log-rows", veiled && "invisible")}
+            className={cn("isolate mt-auto log-rows", veiled && "invisible")}
           >
             {children}
           </ol>

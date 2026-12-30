@@ -1,9 +1,13 @@
 import type { RoomParticipant } from "./roomMentions";
 
-/** An unsent message, and the bots its mentions were written for. */
+/**
+ * An unsent message, the bots its mentions were written for, and the ID of
+ * the post it answers, which may be there before any text.
+ */
 export interface RoomDraft {
   readonly text: string;
   readonly bots: readonly RoomParticipant[] | undefined;
+  readonly quote?: string | undefined;
 }
 
 /**
@@ -27,7 +31,8 @@ export class RoomDrafts {
   }
 
   set(room: string, draft: RoomDraft): void {
-    if (draft.text === "") this.#drafts.delete(room);
+    if (draft.text === "" && draft.quote === undefined)
+      this.#drafts.delete(room);
     else this.#drafts.set(room, draft);
     for (const listener of this.#listeners) listener();
   }

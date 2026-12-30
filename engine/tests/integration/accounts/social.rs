@@ -22,13 +22,41 @@ fn contact<'a>(snapshot: &'a Value, peer: &Device) -> &'a Value {
         .expect("contact present")
 }
 
-fn room<'a>(snapshot: &'a Value, id: &Value) -> &'a Value {
-    &snapshot["rooms"]
+/// The viewer's copy: the room with what stays on this engine beside it.
+fn copy<'a>(snapshot: &'a Value, id: &Value) -> &'a Value {
+    snapshot["rooms"]
         .as_array()
         .expect("room list")
         .iter()
         .find(|local| local["room"]["id"] == *id)
-        .expect("room present")["room"]
+        .expect("room present")
+}
+
+fn room<'a>(snapshot: &'a Value, id: &Value) -> &'a Value {
+    &copy(snapshot, id)["room"]
+}
+
+fn now() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after 1970");
+    i64::try_from(now.as_millis()).expect("milliseconds")
+}
+
+/// One per message of the room, or the app would date the wrong posts.
+fn times(snapshot: &Value, id: &Value) -> Vec<i64> {
+    let copy = copy(snapshot, id);
+    let times: Vec<i64> =
+        serde_json::from_value(copy["sent_at"].clone()).expect("Unix milliseconds");
+    let messages = copy["room"]["messages"].as_array().expect("messages");
+    assert_eq!(times.len(), messages.len());
+    times
+}
+
+fn quoting(room: &Value, text: &str, quote: &Value) -> Value {
+    let mut post = send(room, None, text, false);
+    post["quote"] = quote.clone();
+    post
 }
 
 fn member<'a>(timeline: &'a Value, owner: &Device) -> &'a Value {

@@ -54,6 +54,7 @@ function forPairing(client: EngineClient, key: string): Actions {
       current() ? client.searchMessages(...args) : stale(),
     uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),
     uploadFile: (file) => (current() ? client.uploadFile(file) : stale()),
+    quotes: (...args) => (current() ? client.quotes(...args) : stale()),
     markRead: (mark) => {
       if (current()) client.markRead(mark);
     },
@@ -77,22 +78,26 @@ export function useEngine(): Engine {
 
   const { key } = snapshot;
   const actions = useMemo(() => {
-    const { uploadImage, uploadFile, ...base } = forPairing(client, key);
+    const { uploadImage, uploadFile, quotes, ...base } = forPairing(
+      client,
+      key,
+    );
     const live = {
       subscribe: client.subscribe,
       events: () => client.getSnapshot().events,
     };
-    return { base: { ...base, live }, uploadImage, uploadFile };
+    return { base: { ...base, live }, uploadImage, uploadFile, quotes };
   }, [client, key]);
 
   return useMemo(() => {
-    const { tree, chatImages, chatFiles, ...rest } = snapshot;
+    const { tree, chatImages, chatFiles, chatReplies, ...rest } = snapshot;
     return {
       ...rest,
       ...actions.base,
       ...(tree === null ? {} : { tree }),
       ...(chatImages ? { uploadImage: actions.uploadImage } : {}),
       ...(chatFiles ? { uploadFile: actions.uploadFile } : {}),
+      ...(chatReplies ? { quotes: actions.quotes } : {}),
     };
   }, [snapshot, actions]);
 }

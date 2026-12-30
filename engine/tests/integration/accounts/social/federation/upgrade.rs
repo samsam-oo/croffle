@@ -51,6 +51,18 @@ async fn upgrading_a_full_local_room_preserves_the_friend_and_accepts_post_257()
     sqlx::query(
         "INSERT INTO croffle.local_members (room, user_id, bot_ids) VALUES ($1,$2,'{}'), ($1,$3,'{}')",
     ).bind(&id).bind(&owner).bind(&peer).execute(&pool).await.expect("room seats");
+    // The owner already has the current copy, and nothing new is due.
+    sqlx::query(
+        "WITH copied AS (INSERT INTO croffle.people_rooms (id, me, timeline, local_version, local_policy) \
+             SELECT id, $2, timeline, 0, 0 FROM croffle.local_rooms WHERE id = $1 RETURNING id) \
+         UPDATE croffle.local_members m SET delivered = 0 FROM copied \
+         WHERE m.room = copied.id AND m.user_id = $2",
+    )
+    .bind(&id)
+    .bind(&owner)
+    .execute(&pool)
+    .await
+    .expect("delivered copy");
 
     db::migrate(&pool).await.expect("upgrade");
     let server = TestServer::start(pool.clone()).await;
@@ -63,6 +75,10 @@ async fn upgrading_a_full_local_room_preserves_the_friend_and_accepts_post_257()
     assert_eq!(contact["username"], "bob");
     assert_eq!(contact["relation"], "friend");
     let id = json!(id);
+    let upgraded = alice.get(PEOPLE).await;
+    assert_eq!(times(&upgraded, &id), [0; 256]);
+    assert_eq!(copy(&upgraded, &id)["replies"], true);
+    let start = now();
     alice
         .post(PEOPLE, &send(&id, None, "Still here", false))
         .await;
@@ -75,5 +91,8 @@ async fn upgrading_a_full_local_room_preserves_the_friend_and_accepts_post_257()
     assert_eq!(history[255]["text"], "256");
     assert_eq!(history[256]["author"], owner);
     assert_eq!(history[256]["text"], "Still here");
+    let times = times(&snapshot, &id);
+    assert_eq!(times[..256], [0; 256]);
+    assert!(start <= times[256] && times[256] <= now());
     harness.finish().await;
 }

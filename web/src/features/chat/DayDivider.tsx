@@ -1,4 +1,7 @@
-const date = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
+import { useSyncExternalStore } from "react";
+
+import { useLocale } from "../../i18n";
+import { dayName } from "./messageTime";
 
 /** `YYYY-MM-DD` of the local day of `time`, for a `<time>` element. */
 function localDate(time: number): string {
@@ -8,11 +11,36 @@ function localDate(time: number): string {
   return `${pad(day.getFullYear(), 4)}-${pad(day.getMonth() + 1, 2)}-${pad(day.getDate(), 2)}`;
 }
 
+/** Tells when another day began, also after the device slept through it. */
+function onNewDay(tell: () => void): () => void {
+  let timer: number | undefined;
+  const wait = () => {
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    timer = window.setTimeout(update, next.getTime() - now.getTime() + 1);
+  };
+  const update = () => {
+    window.clearTimeout(timer);
+    tell();
+    wait();
+  };
+  wait();
+  document.addEventListener("visibilitychange", update);
+  return () => {
+    window.clearTimeout(timer);
+    document.removeEventListener("visibilitychange", update);
+  };
+}
+
+const today = () => new Date().toDateString();
+
 /**
- * The date above the first entry of a new local day: a quiet tone, no line,
- * centered in the log.
+ * The date above the first entry of a new local day, or "Today": a quiet
+ * tone, no line, centered in the log.
  */
 export function DayDivider({ time }: { readonly time: number }) {
+  useLocale();
+  const now = Date.parse(useSyncExternalStore(onNewDay, today));
   return (
     <li
       className="
@@ -27,7 +55,7 @@ export function DayDivider({ time }: { readonly time: number }) {
           text-muted-foreground
         "
       >
-        {date.format(time)}
+        {dayName(time, now)}
       </time>
     </li>
   );

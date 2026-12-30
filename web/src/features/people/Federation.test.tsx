@@ -501,6 +501,61 @@ describe("Friends snapshots", () => {
     await expect(accounts("device", null)).rejects.toThrow("invalid");
   });
 
+  it("takes the times and quotes of a room’s posts, and none from an older engine", async () => {
+    const [first, second] = ["1", "2"].map((digit) => digit.repeat(32));
+    const chat = (beside: object) => ({
+      ...beside,
+      local: true,
+      me: me.id,
+      revision: 0,
+      bot_id: null,
+      room: {
+        id: "e".repeat(32),
+        host: me.id,
+        status: "active",
+        title: "Weekend",
+        members: [me, friend].map(({ id, name }) => ({
+          id,
+          name,
+          bot: null,
+          allow_bots: false,
+        })),
+        messages: [first, second].map((id) => ({
+          id,
+          author: me.id,
+          via_bot: false,
+          kind: "message",
+          text: "Hi",
+          target: null,
+          reply_to: null,
+        })),
+      },
+    });
+    const read = async (beside: object) => {
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(
+          Response.json({ profile: me, rooms: [chat(beside)], pending: [] }),
+        ),
+      );
+      return (await load("device", null))?.data.rooms[0];
+    };
+    const now = Date.now();
+    expect(
+      await read({
+        sent_at: [0, now],
+        quotes: { [second ?? ""]: first },
+        replies: true,
+      }),
+    ).toMatchObject({
+      sent_at: [0, now],
+      quotes: new Map([[second, first]]),
+      replies: true,
+    });
+    expect((await read({}))?.replies).toBeUndefined();
+    // A time too few would date the wrong posts.
+    await expect(read({ sent_at: [now] })).rejects.toThrow("invalid");
+  });
+
   it("retains a long timeline and excludes a person who left before the first post from expansion", async () => {
     const departed = "d".repeat(32);
     const member = { bot: null, allow_bots: false };

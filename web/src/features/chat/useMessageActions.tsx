@@ -1,11 +1,26 @@
-import { Copy, Link2, MessageSquareQuote, TextSelect } from "lucide-react";
+import { Copy, Link2, Pencil, Reply, TextSelect, Trash2 } from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 
-import { t } from "../../i18n";
-import { useQuickActions } from "../../ui";
+import { useT } from "../../i18n";
+import { useQuickActions, type QuickAction } from "../../ui";
+import type { MessageAction, MessageBar } from "./MessageFoot";
 import type { MessageMenuEvent } from "./MessageText";
+import { exactTime } from "./messageTime";
 import { reveal } from "./text";
 import { useMessageLink } from "./useMessageLink";
+
+/** A message, as far as what can be done with it goes. */
+export interface MessageTarget {
+  /** Its key where messages have links or can be answered. */
+  readonly key?: string;
+  /** The text as shown, mentions named; empty for images alone. */
+  readonly text: string;
+  /** When it was sent, in milliseconds; undefined when not known. */
+  readonly at?: number | undefined;
+  /** It was not sent: the ways out, in place of answering it. */
+  readonly unsent?:
+    { readonly edit: () => void; readonly discard: () => void } | undefined;
+}
 
 /**
  * A message as it is copied: the Markdown as written, with leading mentions
@@ -18,82 +33,177 @@ function copyOf(shown: string): string {
     .join("");
 }
 
+function entryOf({ label, icon, run }: MessageAction): QuickAction {
+  return { label, icon, onSelect: run };
+}
+
 /**
- * The Quick actions of a chat's messages. Render `overlays` once, and call
- * `open`, which stays the same while the options do, with what a message's
- * bubble reports, its text, and its key where messages have links. `copy`
- * does what "Copy message" does with a text, and says so.
+ * What can be done with a chat's messages. Render `overlays` once. `open`
+ * takes what a message's bubble reports and opens the menu, and `barOf` is
+ * the bar below that message; both stay the same while the options do. One
+ * list makes the two, in the same order. `copy` does what "Copy" does with a
+ * text, and says so.
  */
-export function useMessageActions({
+export function useMessageActions<T extends MessageTarget>({
   urlOf,
-  onQuote,
+  answers,
+  onReply,
 }: {
   /** The link to the message with that key; null, or left out, for none. */
   readonly urlOf?: (key: string) => string | null;
-  /** Puts a text in the message field as a quote; left out without one. */
-  readonly onQuote?: ((text: string) => void) | undefined;
+  /** Whether the message with that key can be answered; left out, all can. */
+  readonly answers?: (key: string) => boolean;
+  /** Answers it; undefined while nothing can be answered. */
+  readonly onReply?: ((target: T) => void) | undefined;
 }): {
-  readonly open: (event: MessageMenuEvent, shown: string, key?: string) => void;
+  readonly open: (event: MessageMenuEvent, target: T) => void;
+  readonly barOf: (target: T) => MessageBar;
   readonly copy: (shown: string) => void;
   readonly overlays: ReactNode;
 } {
+  const t = useT();
   const { open: openActions, menu } = useQuickActions();
   const { copyLink, copyMessage, feedback } = useMessageLink();
-  const open = useCallback(
-    (event: MessageMenuEvent, shown: string, key?: string) => {
-      // A long press takes the place of the browser's own, which selects text.
-      const held = "touches" in event ? event.currentTarget : null;
-      openActions(event, () => {
-        const text = copyOf(shown);
-        const url = key === undefined ? null : (urlOf?.(key) ?? null);
-        return [
-          { label: t("menu.copyMessage"), icon: Copy, copy: text },
-          ...(url === null
-            ? []
-            : [
-                {
-                  label: t("menu.copyMessageLink"),
-                  icon: Link2,
-                  onSelect: () => {
-                    copyLink(url);
-                  },
-                },
-              ]),
-          ...(held === null
-            ? []
-            : [
-                {
-                  label: t("menu.selectText"),
-                  icon: TextSelect,
-                  onSelect: () => {
-                    // Out of the message field first: while it has the focus,
-                    // the browser may not treat the selection as the page's.
-                    held.focus({ preventScroll: true });
-                    document.getSelection()?.selectAllChildren(held);
-                  },
-                },
-              ]),
-          ...(onQuote === undefined
-            ? []
-            : [
-                {
-                  label: t("menu.quoteReply"),
-                  icon: MessageSquareQuote,
-                  onSelect: () => {
-                    onQuote(text);
-                  },
-                },
-              ]),
-        ];
-      });
+  const copy = useCallback(
+    (shown: string) => {
+      copyMessage(copyOf(shown));
     },
-    [openActions, copyLink, urlOf, onQuote],
+    [copyMessage],
+  );
+  /**
+   * All of them. `held` is the bubble a finger rests on. In a menu `beside`
+   * the copying of something in the message, the names say what is copied.
+   */
+  const actionsOf = useCallback(
+    (
+      target: T,
+      held: HTMLElement | null = null,
+      beside = false,
+    ): readonly MessageAction[] => {
+      const { key, text, unsent } = target;
+      const url = key === undefined ? null : (urlOf?.(key) ?? null);
+      return [
+        ...(onReply !== undefined &&
+        key !== undefined &&
+        unsent === undefined &&
+        answers?.(key) !== false
+          ? [
+              {
+                id: "reply",
+                label: t("chat.message.reply"),
+                icon: Reply,
+                bar: true,
+                run: () => {
+                  onReply(target);
+                },
+              },
+            ]
+          : []),
+        ...(unsent === undefined
+          ? []
+          : [
+              {
+                id: "restore",
+                label: t("chat.send.edit"),
+                icon: Pencil,
+                bar: true,
+                run: unsent.edit,
+              },
+            ]),
+        ...(text === ""
+          ? []
+          : [
+              {
+                id: "copy",
+                label: t(beside ? "menu.copyMessage" : "chat.message.copy"),
+                icon: Copy,
+                bar: true,
+                run: () => {
+                  copy(text);
+                },
+              },
+            ]),
+        ...(held === null
+          ? []
+          : [
+              {
+                id: "select",
+                label: t("chat.message.selectText"),
+                icon: TextSelect,
+                run: () => {
+                  // Out of the message field first: while it has the focus,
+                  // the browser may not treat the selection as the page's.
+                  held.focus({ preventScroll: true });
+                  document.getSelection()?.selectAllChildren(held);
+                },
+              },
+            ]),
+        ...(url === null
+          ? []
+          : [
+              {
+                id: "link",
+                label: t(
+                  beside ? "menu.copyMessageLink" : "chat.message.copyLink",
+                ),
+                icon: Link2,
+                run: () => {
+                  copyLink(url);
+                },
+              },
+            ]),
+        ...(unsent === undefined
+          ? []
+          : [
+              {
+                id: "discard",
+                label: t("chat.send.discard"),
+                icon: Trash2,
+                bar: true,
+                run: unsent.discard,
+              },
+            ]),
+      ];
+    },
+    [t, urlOf, answers, onReply, copy, copyLink],
+  );
+  const open = useCallback(
+    (event: MessageMenuEvent, target: T) => {
+      // A long press takes the place of the browser's own, which selects
+      // text; a button, as an image or a file is, has none to select.
+      const held =
+        "touches" in event &&
+        !(event.currentTarget instanceof HTMLButtonElement)
+          ? event.currentTarget
+          : null;
+      openActions(
+        event,
+        (beside) => actionsOf(target, held, beside).map(entryOf),
+        { heading: target.at === undefined ? undefined : exactTime(target.at) },
+      );
+    },
+    [openActions, actionsOf],
+  );
+  const barOf = useCallback(
+    (target: T): MessageBar => {
+      const all = actionsOf(target);
+      const others = all.filter(({ bar }) => bar !== true);
+      return {
+        actions: all.filter(({ bar }) => bar === true),
+        onMore:
+          others.length === 0
+            ? undefined
+            : (event, onClose) => {
+                openActions(event, () => others.map(entryOf), { onClose });
+              },
+      };
+    },
+    [openActions, actionsOf],
   );
   return {
     open,
-    copy: (shown) => {
-      copyMessage(copyOf(shown));
-    },
+    barOf,
+    copy,
     overlays: (
       <>
         {menu}

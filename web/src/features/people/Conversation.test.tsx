@@ -1629,11 +1629,18 @@ describe("Shared conversation", () => {
     rerender(
       <Conversation
         {...props}
-        local={{ ...local, room: { ...room, status: "closed" } }}
+        local={{
+          ...local,
+          room: { ...room, status: "closed" },
+          replies: true,
+        }}
       />,
     );
     expect(screen.getByText("Room closed.")).toHaveRole("status");
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    // Copying a post still works, also from the bar below the one pointed at.
+    expect(
+      screen.queryByRole("button", { name: /^(?!Copy$)/u }),
+    ).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(log).toHaveTextContent(question.text);
     expect(log).not.toHaveTextContent("Waiting for");
