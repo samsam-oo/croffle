@@ -40,8 +40,9 @@
    agree. Screen readers hear the same order.
 2. **What counts as no title.** For a chat with a bot: only "General". The
    placeholder "New chat" counts as a title, so a chat that is not named yet reads
-   "New chat", then the bot. For a chat with a person: the engine names an untitled room after its members, so a title
-   with a member's name between its commas counts as none.
+   "New chat", then the bot. For a chat with a person: the engine names an
+   untitled room after its members, so a title with a member's name between its
+   commas counts as none.
 3. **Unchanged:** groups, the picture of the chat (still the bot's or person's),
    and chats with a friend's bot, whose title is the bot's name.
 
