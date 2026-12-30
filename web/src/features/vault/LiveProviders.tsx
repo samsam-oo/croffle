@@ -245,7 +245,7 @@ interface Inventory {
   loading: boolean;
   /** A vault, or the list of vaults, did not load. */
   failed: boolean;
-  /** A vault loaded without some of its items. */
+  /** A vault loaded without some of its items, or the list without a vault. */
   partial: boolean;
 }
 
@@ -257,10 +257,11 @@ async function loadInventory(
   publish: (result: Inventory) => void,
 ) {
   let vaults: CatalogEntry[];
+  let partial: boolean;
   try {
     const page = await browse(provider, { action: "vaults" }, signal);
     if (signal.aborted || page.action !== "vaults") return;
-    vaults = page.entries;
+    ({ entries: vaults, partial } = page);
   } catch {
     if (!signal.aborted)
       publish({ batches: [], loading: false, failed: true, partial: false });
@@ -269,7 +270,6 @@ async function loadInventory(
   let index = 0;
   let active = 0;
   let failed = false;
-  let partial = false;
   let batches: Batch[] = [];
   async function load(vault: CatalogEntry) {
     try {

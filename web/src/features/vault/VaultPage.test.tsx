@@ -996,6 +996,23 @@ describe("Vault", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows the items of the vaults it knows when the vault list is not whole, and a note", async () => {
+    const { browse, viewItems } = openVault(connected);
+    browse
+      .mockResolvedValueOnce(
+        Response.json({ entries: [engineering], partial: true }),
+      )
+      .mockResolvedValueOnce(entries(staging));
+    await viewItems();
+    expect(
+      await screen.findByRole("button", { name: staging.label }),
+    ).toBeVisible();
+    expect(
+      await screen.findByText("Some 1Password items can't be shown."),
+    ).toHaveRole("status");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows only the failure when one vault fails and another is not whole", async () => {
     const { browse, viewItems } = openVault(connected);
     browse

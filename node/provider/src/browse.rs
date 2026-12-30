@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use tokio::time::Instant;
 
 use super::{Config, Failure, LIMIT, LIST_LIMIT, MAX_LIST, MAX_LOGINS, MAX_OUTPUT, MAX_VALUE};
@@ -299,6 +300,7 @@ pub struct Choice {
 /// Stands for a title that is no safe name, such as an address.
 const UNTITLED: &str = "Untitled login";
 const UNTITLED_ITEM: &str = "Untitled item";
+const UNTITLED_VAULT: &str = "Untitled vault";
 
 pub(super) fn label(text: &str) -> bool {
     text.len() <= 512
@@ -588,27 +590,51 @@ impl OpField {
     }
 }
 
+/// The vaults, and whether any were left out. As with items, a row that can't
+/// be read never hides the rest.
+fn vaults(bytes: &[u8]) -> Option<(Vec<Choice>, bool)> {
+    let rows: Vec<&RawValue> = serde_json::from_slice(bytes).ok()?;
+    let total = rows.len();
+    let mut seen = HashSet::with_capacity(total);
+    let mut entries = Vec::with_capacity(total);
+    for row in rows {
+        let Ok(Object(vault)) = serde_json::from_str::<Object<Vault>>(row.get()) else {
+            continue;
+        };
+        if !object_id(&vault.id) || !seen.insert(vault.id.clone()) {
+            continue;
+        }
+        let name = if label(&vault.name) {
+            vault.name
+        } else {
+            UNTITLED_VAULT.into()
+        };
+        entries.push(Choice::named(vault.id, name));
+    }
+    let partial = entries.len() < total;
+    Some((entries, partial))
+}
+
 fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)> {
     let mut pending = identity::Pending::default();
     let mut partial = false;
     let entries = match browse {
-        Browse::Test | Browse::Vaults => {
+        Browse::Test => {
+            // Even an allowlisted reader can test authentication. No vault
+            // name or ID crosses the worker boundary for this operation.
             let vaults: Vec<Object<Vault>> = serde_json::from_slice(bytes).ok()?;
-            if matches!(browse, Browse::Test) {
-                // Even an allowlisted reader can test authentication. No vault
-                // name or ID crosses the worker boundary for this operation.
-                if !vaults
-                    .iter()
-                    .all(|Object(v)| object_id(&v.id) && label(&v.name))
-                {
-                    return None;
-                }
-                return Some((Listing::whole(Vec::new()), pending));
+            if !vaults
+                .iter()
+                .all(|Object(v)| object_id(&v.id) && label(&v.name))
+            {
+                return None;
             }
-            vaults
-                .into_iter()
-                .map(|Object(v)| Choice::named(v.id, v.name))
-                .collect()
+            return Some((Listing::whole(Vec::new()), pending));
+        }
+        Browse::Vaults => {
+            let rows;
+            (rows, partial) = vaults(bytes)?;
+            rows
         }
         Browse::Items { vault } => {
             let items;
@@ -1102,6 +1128,31 @@ mod tests {
                 json!({"entries":[{"id":ITEM,"label":"Untitled item"}]})
             );
         }
+        for bad in [
+            json!({"id":ITEM}),
+            json!([ITEM, "Private"]),
+            json!({"id":"private","name":"Private"}),
+            json!({"id":other,"name":"Twice"}),
+        ] {
+            let answer = json!([{"id":other,"name":"Good"}, bad, {"id":VAULT,"name":"Last"}]);
+            let (listing, _) = project(&Browse::Vaults, answer.to_string().as_bytes())
+                .expect("the readable vaults");
+            assert_eq!(
+                json!(listing),
+                json!({"entries":[{"id":other,"label":"Good"},{"id":VAULT,"label":"Last"}],"partial":true})
+            );
+        }
+        let long = "a".repeat(513);
+        for name in ["", "  ", "bad\nname", "bad\u{202e}name", long.as_str()] {
+            let answer = json!([{"id":other,"name":"Good"}, {"id":VAULT,"name":name}]);
+            let (listing, _) = project(&Browse::Vaults, answer.to_string().as_bytes())
+                .expect("an unusable vault name");
+            assert_eq!(
+                json!(listing),
+                json!({"entries":[{"id":other,"label":"Good"},{"id":VAULT,"label":"Untitled vault"}]})
+            );
+        }
+        assert!(project(&Browse::Vaults, br#"{"id":"private"}"#).is_none());
         let fields = Browse::Fields {
             vault: VAULT.into(),
             item: ITEM.into(),
