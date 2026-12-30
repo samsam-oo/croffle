@@ -60,6 +60,8 @@ collide, and a check that no language falls behind.
 
 - Text that is stored or that the AI reads stays as it was written: names,
   bots' own words, instructions, and error details of other services.
+- The engine's titles "New chat" and "General" stay English where they are
+  stored and are translated where they show.
 - Native menus can be in another language than the app, if one was chosen there.
 - On an iPhone, a Mac, Windows and Linux an older app forgets the choice when
   it ends, and then starts in the system's language. A new app build keeps it.
