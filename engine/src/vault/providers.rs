@@ -49,7 +49,7 @@ fn matches_schema(provider: &Provider, schema: &Schema) -> bool {
 }
 
 /// What a node may take beyond the reader's own limit.
-const LINK: Duration = Duration::from_secs(15);
+pub(crate) const LINK: Duration = Duration::from_secs(15);
 
 impl Request<'_> {
     /// How long to wait for a node's answer. Only a list of a whole account
@@ -224,20 +224,19 @@ fn safe(text: &str) -> bool {
     crate::guard::check(text).is_ok()
 }
 
-/// Takes what looks like a credential out of `listing`. In a list of logins
-/// one of them must not hide the others: a title or username is dropped, or
-/// the login if nothing else helps. Any other list is refused as a whole.
+/// Takes what looks like a credential out of `listing`. In a list of vaults,
+/// items or logins one of them must not hide the others: a name or username is
+/// dropped, or the row if nothing else helps. Any other list is refused as a
+/// whole.
 fn guarded(mut listing: Listing, browse: &Browse) -> Option<Listing> {
-    let logins = matches!(
-        browse,
-        Browse::Logins { .. }
-            | Browse::OtherLogins { .. }
-            | Browse::AllLogins
-            | Browse::Usernames { .. }
-    );
     let untitled = match browse {
+        Browse::Vaults => Some("Untitled vault"),
         Browse::Items { .. } => Some("Untitled item"),
-        _ => logins.then_some("Untitled login"),
+        Browse::Logins { .. }
+        | Browse::OtherLogins { .. }
+        | Browse::AllLogins
+        | Browse::Usernames { .. } => Some("Untitled login"),
+        Browse::Test | Browse::Fields { .. } => None,
     };
     let before = listing.entries.len();
     listing.entries.retain_mut(|entry| {
@@ -555,6 +554,32 @@ mod tests {
             let row = &list.entries[0];
             assert_eq!((row.label.as_str(), row.username.as_deref()), shown);
         }
+    }
+
+    #[test]
+    fn a_vault_named_like_a_credential_does_not_hide_the_others() {
+        let config = Config::from([("token".into(), "private-fixture".into())]);
+        let (team, odd) = ("a".repeat(26), "b".repeat(26));
+        let list = |name: &str| {
+            let raw = serde_json::json!({"entries":[
+                {"id":team,"label":"Team"},
+                {"id":odd,"label":name}
+            ]});
+            node_listing(raw.to_string(), "op", &config, &Browse::Vaults)
+        };
+        let shown = list("password: hunter2hunter2").expect("vaults");
+        assert!(!shown.partial);
+        let names: Vec<_> = shown
+            .entries
+            .iter()
+            .map(|row| (row.id.as_str(), row.label.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [(team.as_str(), "Team"), (odd.as_str(), "Untitled vault")]
+        );
+        // The connection's own credential still refuses the list.
+        assert!(list("private-fixture").is_err());
     }
 
     #[test]

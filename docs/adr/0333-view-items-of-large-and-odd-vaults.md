@@ -14,7 +14,7 @@
 
 0320 fixed the list of logins behind secure forms, not **View items**, which
 asks for the items of each vault, four vaults at a time. One failed vault is
-enough for the message. With a fake `op`, each of these failed:
+enough for the message. With a fake `op` or a fake node, each of these failed:
 
 | Cause | Effect before |
 | --- | --- |
@@ -22,9 +22,12 @@ enough for the message. With a fake `op`, each of these failed:
 | `op item list` prints more than 512 KiB for a vault | Refused |
 | The list has more than 64 KiB, even without usernames | Refused |
 | One item has a blank title or can't be read, or a title or username looks like a credential | The whole vault was refused |
+| A vault takes longer than 10 seconds, usernames included | `POST /api/vault` was cut off with `503`, whatever the reader's own limit |
 
-Which of these the owner's account hits isn't known. The engine's log has the
-reason ("vault lookup failed").
+The last one fits the owner's account best. A failed reader writes "vault
+lookup failed" to the engine's log, and the owner's server logged none with
+1.0.1. A request that was cut off left only its usual line with `503`, without
+a reason. That this is the only cause there isn't confirmed.
 
 ## Decision
 
@@ -40,6 +43,14 @@ reason ("vault lookup failed").
    a note of its own, "Some 1Password items can't be shown." The old message
    is left for a vault that failed, and then only that message shows. The
    bot's `catalog` passes `partial` on.
+5. **`POST /api/vault` may take 85 seconds**: 60 for the longest list, 15 that
+   a node may add, and 10 for the engine's own work. `GET /api/vault` keeps 10
+   seconds and `/api/vault/requests` its own limits.
+6. The engine logs one warning, "request timed out", for each request that it
+   cuts off, with the limit in seconds and nothing else.
+7. A vault without a usable name shows as "Untitled vault". One without a
+   valid ID, and a second one with the same ID, is dropped, and the list of
+   vaults is `partial`.
 
 ## Consequences
 
@@ -48,5 +59,7 @@ reason ("vault lookup failed").
 - Dashlane's limit of 512 KiB of CLI output stays.
 - Update nodes that read 1Password along with the engine. An older node keeps
   its old limits.
+- Each request of **View items** can now take up to 85 seconds before it fails.
+  The proxies in `deploy/` set no shorter limit; one of your own may.
 - A wrong token, missing permissions or a used-up request limit still fail.
 - **Not tried with a real 1Password account.**

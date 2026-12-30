@@ -116,9 +116,13 @@
 //! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
 //! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
 //! by [`CONNECT_TIMEOUT`], `POST /api/vault/requests`, which can wait for
-//! password managers, bounded by [`SECRET_REQUESTS_TIMEOUT`], and
+//! password managers, bounded by [`SECRET_REQUESTS_TIMEOUT`],
+//! `POST /api/vault`, which can wait for a password manager to list a whole
+//! vault, bounded by [`VAULT_TIMEOUT`], and
 //! `POST /api/chat/images` and `POST /api/chat/files`, whose upload can take
 //! long on a slow network, bounded by [`IMAGE_TIMEOUT`] and [`FILE_TIMEOUT`].
+//! A request over its bound is answered `503` and logged as one warning with
+//! the bound alone.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -260,6 +264,12 @@ pub const CONNECT_TIMEOUT: Duration = connect::ASK_TIMEOUT.saturating_add(REQUES
 /// its own work.
 pub const SECRET_REQUESTS_TIMEOUT: Duration =
     Duration::from_secs(30).saturating_add(REQUEST_TIMEOUT);
+/// Upper bound for `POST /api/vault`: listing the items of a vault takes a
+/// password manager up to 60 seconds, and a node may add its share, besides
+/// the request's own work.
+pub const VAULT_TIMEOUT: Duration = Duration::from_secs(60)
+    .saturating_add(vault::providers::LINK)
+    .saturating_add(REQUEST_TIMEOUT);
 /// Upper bound for `POST /api/chat/images`: the largest picture arrives in
 /// time at 1 Mbit/s.
 pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1069,9 +1079,12 @@ async fn harden(request: Request, next: Next) -> Response {
             r#"{"error":"payload_too_large"}"#,
         )
     } else {
-        match tokio::time::timeout(time_limit(&request), next.run(request)).await {
-            Ok(response) => response,
-            Err(_) => timed_out(),
+        let limit = time_limit(&request);
+        if let Ok(response) = tokio::time::timeout(limit, next.run(request)).await {
+            response
+        } else {
+            tracing::warn!(limit_s = limit.as_secs(), "request timed out");
+            timed_out()
         }
     };
     add_security_headers(&mut response);
@@ -1088,9 +1101,10 @@ async fn harden(request: Request, next: Next) -> Response {
 /// [`TREE_TIMEOUT`] for chat tree changes,
 /// [`MANAGE_TIMEOUT`] for approved management requests,
 /// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`SECRET_REQUESTS_TIMEOUT`] for
-/// secure form answers and login searches, [`IMAGE_TIMEOUT`] for picture
-/// uploads, [`FILE_TIMEOUT`] for those of files, [`REQUEST_TIMEOUT`] for
-/// every other request.
+/// secure form answers and login searches, [`VAULT_TIMEOUT`] for browsing
+/// and changing Vault, [`IMAGE_TIMEOUT`] for picture uploads,
+/// [`FILE_TIMEOUT`] for those of files, [`REQUEST_TIMEOUT`] for every other
+/// request.
 fn time_limit(request: &Request) -> Duration {
     let path = request.uri().path();
     if (request.method() == Method::POST && path == "/api/mcp/oauth")
@@ -1118,6 +1132,8 @@ fn time_limit(request: &Request) -> Duration {
         CONNECT_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/vault/requests" {
         SECRET_REQUESTS_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/vault" {
+        VAULT_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/images" {
         IMAGE_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/files" {
@@ -1446,6 +1462,28 @@ mod tests {
             headers.append(header::HOST, HeaderValue::from_static("localhost"));
             assert!(!vault_transport(&headers, &client));
         }
+    }
+
+    #[test]
+    fn a_slow_list_of_a_vaults_items_is_not_cut_off() {
+        let limit = |method: Method, path: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .expect("test request is well formed");
+            time_limit(&request)
+        };
+        let items = croffle_provider::Browse::Items {
+            vault: String::new(),
+        };
+        let slowest = items.limit() + vault::providers::LINK;
+        assert!(limit(Method::POST, "/api/vault") >= slowest + REQUEST_TIMEOUT);
+        assert_eq!(limit(Method::GET, "/api/vault"), REQUEST_TIMEOUT);
+        assert_eq!(
+            limit(Method::POST, "/api/vault/requests"),
+            SECRET_REQUESTS_TIMEOUT
+        );
     }
 
     #[test]
