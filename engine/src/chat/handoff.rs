@@ -94,9 +94,10 @@
 
 use std::fmt::Write as _;
 
+use crate::db::PgPool;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::{INTERRUPTED, chain, hidden, tree};
 use crate::Fault;

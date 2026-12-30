@@ -8,7 +8,7 @@
 //! identities never enter. The block is a hint only: `/mcp list` alone tells
 //! what may be used, and every request is still checked there.
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use super::accounts::app_name;
 use super::safe_service;

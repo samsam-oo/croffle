@@ -5,7 +5,8 @@
 use std::borrow::Cow;
 use std::sync::{Mutex, PoisonError};
 
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::db::PgPool;
+use sqlx::{Postgres, Transaction};
 use tokio::sync::Notify;
 
 use super::ledger::Bill;
@@ -453,7 +454,7 @@ impl Completion {
                         CASE WHEN $11 IS NOT NULL THEN now() END, \
                         CASE WHEN $11 IS NOT NULL THEN $5::bigint END, $12, \
                         CASE WHEN $11 IS NOT NULL THEN $9::bigint END) \
-                ON CONFLICT (session_id, account_id) DO UPDATE SET \
+                ON CONFLICT (workspace_id, session_id, account_id) DO UPDATE SET \
                     remote = EXCLUDED.remote, context = EXCLUDED.context, updated_at = now(), \
                     last_turn = EXCLUDED.last_turn, last_model = EXCLUDED.last_model, \
                     last_effort = EXCLUDED.last_effort, last_fast = EXCLUDED.last_fast, \

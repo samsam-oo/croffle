@@ -5,7 +5,7 @@
 //! Instants go in and come out as UTC text, so no session time zone or
 //! wall clock is involved.
 
-use sqlx::PgPool;
+use croffle_engine::db::PgPool;
 
 use crate::support::TestDb;
 

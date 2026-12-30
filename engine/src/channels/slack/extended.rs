@@ -247,7 +247,7 @@ async fn download(api: &Api, token: Option<&str>, raw: &str) -> Result<Vec<u8>, 
 ///
 /// [`platform::permission`]: crate::channels::platform::permission
 pub(crate) async fn platform_execute(
-    pool: &sqlx::PgPool,
+    pool: &crate::db::PgPool,
     _c: &Connection,
     s: &Secrets,
     op: &Operation,
@@ -481,7 +481,7 @@ fn scalar(v: &Value) -> Result<String, Fault> {
 }
 
 pub(crate) async fn platform_read(
-    _pool: &sqlx::PgPool,
+    _pool: &crate::db::PgPool,
     _c: &Connection,
     s: &Secrets,
     op: &Operation,
@@ -533,7 +533,6 @@ mod tests {
         routing::{get, post},
     };
     use serde_json::{Value, json};
-    use sqlx::postgres::PgPoolOptions;
 
     use super::*;
     use crate::channels::commands::Operation;
@@ -670,10 +669,8 @@ mod tests {
         }
     }
 
-    fn pool() -> sqlx::PgPool {
-        PgPoolOptions::new()
-            .connect_lazy("postgres://test:test@127.0.0.1/test")
-            .expect("lazy pool")
+    fn pool() -> crate::db::PgPool {
+        crate::db::PgPool::connect_lazy("postgres://test:test@127.0.0.1/test").expect("lazy pool")
     }
 
     fn operation(op: &str) -> Operation {

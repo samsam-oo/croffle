@@ -2,10 +2,10 @@
 //! verifier of a room key, not an author supplied by the client, identifies
 //! a guest. There is no operation for starting a room or changing a grant.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use sqlx::PgPool;
 use sqlx::types::Json;
 use tokio::sync::Semaphore;
 
@@ -146,7 +146,7 @@ async fn admit(pool: &PgPool) -> Result<(), Fault> {
     let result = sqlx::query(
         "INSERT INTO croffle.people_redemptions AS r (minute, attempts) \
          VALUES (date_trunc('minute', clock_timestamp()), 1) \
-         ON CONFLICT (singleton) DO UPDATE SET minute = excluded.minute, \
+         ON CONFLICT (workspace_id, singleton) DO UPDATE SET minute = excluded.minute, \
          attempts = CASE WHEN excluded.minute > r.minute THEN 1 ELSE r.attempts + 1 END \
          WHERE excluded.minute > r.minute OR r.attempts < 100",
     )

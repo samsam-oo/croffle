@@ -8,7 +8,6 @@ use croffle_engine::auth::Kind;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use serde_json::{Value, json};
-use sqlx::AssertSqlSafe;
 
 use super::mcp::pair;
 use super::{Harness, RawResponse, TestDb, TestServer};
@@ -18,7 +17,8 @@ pub const ACCOUNTS: &str = "/api/accounts";
 const JSON: &str = "Content-Type: application/json";
 
 /// Each installation gets its own AI home, including all member profiles.
-pub async fn serve(pool: &sqlx::PgPool, fakes: &Fakes) -> TestServer {
+/// `pool` is the primary runtime pool created by `start`.
+pub async fn serve(pool: &croffle_engine::db::PgPool, fakes: &Fakes) -> TestServer {
     let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());
     let state = AppState::with_ai(pool.clone(), ai);
     TestServer::serve(http::router(state), IngressPolicy::default()).await
@@ -26,7 +26,11 @@ pub async fn serve(pool: &sqlx::PgPool, fakes: &Fakes) -> TestServer {
 
 pub async fn start() -> (Harness, Fakes) {
     let db = TestDb::migrated().await;
-    let pool = db.pool().await;
+    let admin = db.pool().await;
+    let pool = croffle_engine::db::runtime(&admin)
+        .await
+        .expect("runtime role");
+    admin.close().await;
     let fakes = Fakes::new();
     let server = serve(&pool, &fakes).await;
     (Harness { db, pool, server }, fakes)
@@ -37,23 +41,28 @@ pub async fn finish(harness: Harness) {
     finish_databases(harness.db, harness.pool).await;
 }
 
-/// Drop only this test's member databases and their directory after shutdown.
-pub async fn finish_databases(db: TestDb, pool: sqlx::PgPool) {
-    let drops: Vec<String> = sqlx::query_scalar(
-        "SELECT format('DROP DATABASE IF EXISTS %I WITH (FORCE)', 'croffle_user_' || id) \
-         FROM croffle.users WHERE NOT is_primary",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("list member databases");
-    for statement in drops {
-        sqlx::raw_sql(AssertSqlSafe(statement))
-            .execute(&pool)
-            .await
-            .expect("drop member database");
-    }
+/// All workspace rows belong to this test's one disposable database.
+pub async fn finish_databases(db: TestDb, pool: croffle_engine::db::PgPool) {
     pool.close().await;
     db.drop_database().await;
+}
+
+/// Make the next workspace reuse concrete object numbers from another one.
+/// Only the isolated test's migration-role pool may alter its sequences.
+pub async fn repeat_ids(db: &TestDb, ids: &[(&str, i64)]) {
+    let admin = db.pool().await;
+    for &(table, id) in ids {
+        let repeated: Option<i64> = sqlx::query_scalar(
+            "SELECT setval(pg_get_serial_sequence(format('croffle.%I', $1::text), 'id'), $2, false)",
+        )
+        .bind(table)
+        .bind(id)
+        .fetch_one(&admin)
+        .await
+        .expect("reuse a workspace-local object number");
+        assert_eq!(repeated, Some(id), "{table} must have an identity sequence");
+    }
+    admin.close().await;
 }
 
 pub fn parsed(response: RawResponse, expected: u16) -> Value {

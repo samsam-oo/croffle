@@ -5,6 +5,11 @@ async fn fresh_chat_combines_standing_and_room_only_access_per_bot_and_listener(
     let (harness, _home) = start().await;
     let (alice, bob, carol) = trio(&harness).await;
     let [scout, guide] = bots(&alice, ["Scout", "Guide"]).await;
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", scout.as_i64().expect("bot ID"))],
+    )
+    .await;
     let [maps, planner, journal] = bots(&bob, ["Maps", "Planner", "Journal"]).await;
     assert_eq!(scout, maps);
     assert_eq!(guide, planner);
@@ -116,6 +121,11 @@ async fn fresh_chats_keep_separate_histories_and_leave_message_and_ask_reuse_alo
     let bob = alice.invite("bob").await;
     friends(&alice, &bob, "bob").await;
     let [guide, maps] = bots(&alice, ["Guide", "Maps"]).await;
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", guide.as_i64().expect("bot ID"))],
+    )
+    .await;
     let [scout, routes] = bots(&bob, ["Scout", "Routes"]).await;
     assert_eq!((&guide, &maps), (&scout, &routes));
     let mut chat = dm(&bob);

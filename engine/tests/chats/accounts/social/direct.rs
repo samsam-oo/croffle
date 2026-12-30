@@ -92,6 +92,11 @@ async fn deleting_a_members_bot_ends_only_its_shares_and_rooms_and_keeps_history
     let (harness, _home) = start().await;
     let (alice, bob, carol) = trio(&harness).await;
     let [maps, guide] = bots(&bob, ["Maps", "Guide"]).await;
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", maps.as_i64().expect("bot ID"))],
+    )
+    .await;
     let [_, scout] = bots(&alice, ["Journal", "Scout"]).await;
     assert_eq!(guide, scout, "bot numbers repeat across workspaces");
     bob.post(SOCIAL, &grant(&alice, &[&maps, &guide])).await;

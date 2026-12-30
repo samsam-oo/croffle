@@ -31,12 +31,13 @@
 //! item that was already handled. Nothing here acts on what an agent sent:
 //! it is only shown, and the user decides.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
 use crate::documents::Unique;

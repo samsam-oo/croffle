@@ -87,9 +87,10 @@ pub mod learning;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::PgExecutor;
 use tokio::time::{self, MissedTickBehavior};
 
 use self::consolidate::{Fact, Move};
@@ -318,7 +319,7 @@ pub async fn pass(
     sqlx::query(
         "INSERT INTO croffle.idle_reviews (bot_id) SELECT b.id FROM croffle.bots b \
          WHERE NOT EXISTS (SELECT 1 FROM croffle.idle_reviews r WHERE r.bot_id = b.id) \
-         FOR KEY SHARE OF b ON CONFLICT (bot_id) DO NOTHING",
+         FOR KEY SHARE OF b ON CONFLICT (workspace_id, bot_id) DO NOTHING",
     )
     .execute(pool)
     .await?;

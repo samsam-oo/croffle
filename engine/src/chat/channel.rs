@@ -29,7 +29,7 @@ pub(crate) const MAX_AUTOMATIC: i64 = 60;
 /// and tool calls use the same machinery as app chat without putting channel
 /// prompts or outputs in the app event stream.
 pub(crate) struct Turn {
-    pool: sqlx::PgPool,
+    pool: crate::db::PgPool,
     ai: crate::ai::Ai,
     events: crate::events::Events,
     nodes: crate::nodes::Hub,

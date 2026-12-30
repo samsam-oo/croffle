@@ -177,7 +177,7 @@ async fn group(env: &Env, members: &[i64], title: &str) -> i64 {
 async fn recall(env: &Env, bot: i64, on: bool) {
     sqlx::query(
         "INSERT INTO croffle.chat_context_settings (bot_id, recall) VALUES ($1, $2) \
-         ON CONFLICT (bot_id) DO UPDATE SET recall = EXCLUDED.recall",
+         ON CONFLICT (workspace_id, bot_id) DO UPDATE SET recall = EXCLUDED.recall",
     )
     .bind(bot)
     .bind(on)

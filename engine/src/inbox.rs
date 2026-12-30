@@ -284,7 +284,7 @@ pub(crate) async fn supersede(
              ORDER BY o.cursor LIMIT 1 \
          ) e \
          WHERE sc.id = $1 AND (sc.new_chat OR t.session_id <> sc.session_id) AND e.kind = 'ai_failed' \
-         ON CONFLICT (id) DO UPDATE SET resolved = true",
+         ON CONFLICT (workspace_id, id) DO UPDATE SET resolved = true",
     )
     .bind(schedule)
     .execute(&mut **tx)
@@ -328,7 +328,7 @@ async fn record(state: &AppState, device: i64, change: Change) -> Result<(), Fau
         "WITH marked AS ( \
             INSERT INTO croffle.inbox_reads AS r (id, resolved) \
             SELECT id, $2 FROM unnest($1::text[]) AS ids(id) ORDER BY id \
-            ON CONFLICT (id) DO UPDATE SET resolved = true \
+            ON CONFLICT (workspace_id, id) DO UPDATE SET resolved = true \
                 WHERE EXCLUDED.resolved AND NOT r.resolved RETURNING 1 \
          ), retired AS ( \
             DELETE FROM croffle.inbox_reads WHERE read_at < now() - interval '168 hours' \

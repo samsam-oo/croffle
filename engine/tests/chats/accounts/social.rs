@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{ACCOUNTS, Device, PEOPLE, SOCIAL, finish, parsed, start};
 use crate::fakes::{Fakes, TOKEN_A};
 use crate::support::Harness;
+use crate::support::accounts::repeat_ids;
 
 mod answers;
 mod direct;
@@ -274,6 +275,11 @@ async fn fresh_chat_allows_delegation_only_in_the_room_and_checks_every_listener
     fakes.install();
     let (sender, host, carol) = trio(&harness).await;
     let [scout, weather] = bots(&host, ["Scout", "Weather"]).await;
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", scout.as_i64().expect("bot ID"))],
+    )
+    .await;
     let [planner] = bots(&sender, ["Planner"]).await;
     assert_eq!(scout, planner);
     configure(&sender, &[&planner], &harness.pool, &fakes, "", TOKEN_A).await;
@@ -345,8 +351,13 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
     let bob = alice.invite("bob").await;
     let carol = alice.invite("carol").await;
     alice.bot("Scout").await;
-    bob.bot("Weather").await;
     let mine = &alice.get("/api/bots").await[0]["id"];
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", mine.as_i64().expect("bot ID"))],
+    )
+    .await;
+    bob.bot("Weather").await;
     let his = &bob.get("/api/bots").await[0]["id"];
     assert_eq!(mine, his, "bot numbers overlap across these workspaces");
     bob.bot("Planner").await;
@@ -448,7 +459,7 @@ async fn every_listener_must_have_a_grant_and_revocation_stops_existing_rooms() 
 async fn configure(
     owner: &Device,
     bots: &[&Value],
-    pool: &sqlx::PgPool,
+    pool: &croffle_engine::db::PgPool,
     fakes: &Fakes,
     prefix: &str,
     token: &str,

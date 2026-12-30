@@ -11,7 +11,7 @@ async fn upgrading_a_full_local_room_preserves_the_friend_and_accepts_post_257()
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(103, &pool)
+        .run_to(103, pool.raw())
         .await
         .expect("pre-federation database");
     let owner: String = sqlx::query_scalar("SELECT id FROM croffle.users WHERE is_primary")
@@ -65,7 +65,15 @@ async fn upgrading_a_full_local_room_preserves_the_friend_and_accepts_post_257()
     .expect("delivered copy");
 
     db::migrate(&pool).await.expect("upgrade");
-    let server = TestServer::start(pool.clone()).await;
+    // Bob is only a directory/contact fixture: no legacy workspace database,
+    // devices or private data exist to import.
+    sqlx::query("UPDATE croffle.users SET workspace_imported = true WHERE id = $1")
+        .bind(&peer)
+        .execute(&pool)
+        .await
+        .expect("finish the empty contact fixture's cutover");
+    let runtime = db::runtime(&pool).await.expect("runtime role");
+    let server = TestServer::start(runtime).await;
     let harness = Harness { db, pool, server };
     let alice = Device::owner(&harness).await;
     assert_eq!(alice.user, owner);

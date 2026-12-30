@@ -9,7 +9,7 @@
 //! Typed commands consume only whitespace-separated leading mentions and
 //! never scan their arguments. AI replies keep leading-only follow-up routing.
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use crate::Fault;
 

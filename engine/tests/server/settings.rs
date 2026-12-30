@@ -20,6 +20,7 @@ use croffle_engine::ai::data;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::db;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::settings::{
     self, Approvals, EVENT_KIND, Learning, Permissions, approvals_key, bot_key, learning_key,
@@ -27,7 +28,6 @@ use croffle_engine::settings::{
 };
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::{self, Harness, RawResponse, TestDb};
 
@@ -226,7 +226,7 @@ async fn an_answered_telemetry_question_survives_the_upgrade() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_SETTINGS, &pool)
+        .run_to(BEFORE_SETTINGS, pool.raw())
         .await
         .expect("migrate to the release before settings");
     let first = device(&pool, "device", 1).await;
@@ -273,7 +273,7 @@ async fn an_unanswered_telemetry_question_stays_unanswered_after_the_upgrade() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_SETTINGS, &pool)
+        .run_to(BEFORE_SETTINGS, pool.raw())
         .await
         .expect("migrate to the release before settings");
 
@@ -747,7 +747,7 @@ async fn stored_echo_becomes_no_provider_on_the_upgrade() {
         let test_db = TestDb::create().await;
         let pool = test_db.pool().await;
         db::migrator()
-            .run_to(BEFORE_NO_ECHO, &pool)
+            .run_to(BEFORE_NO_ECHO, pool.raw())
             .await
             .expect("migrate to the release with echo");
         let device = device(&pool, "device", 1).await;
@@ -841,7 +841,7 @@ async fn ordered_accounts_become_model_steps_on_the_upgrade() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_STEPS, &pool)
+        .run_to(BEFORE_STEPS, pool.raw())
         .await
         .expect("migrate to the release before model steps");
     let device = device(&pool, "device", 1).await;
@@ -993,7 +993,7 @@ async fn an_order_longer_than_512_steps_fails_the_upgrade_without_a_trace() {
         let test_db = TestDb::create().await;
         let pool = test_db.pool().await;
         db::migrator()
-            .run_to(BEFORE_STEPS, &pool)
+            .run_to(BEFORE_STEPS, pool.raw())
             .await
             .expect("migrate to the release before model steps");
         let device = device(&pool, "device", 1).await;
@@ -1064,7 +1064,7 @@ async fn a_stored_empty_order_becomes_the_unbound_auto_step_on_the_upgrade() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_AUTO, &pool)
+        .run_to(BEFORE_AUTO, pool.raw())
         .await
         .expect("migrate to the release with empty orders");
     let device = device(&pool, "device", 1).await;
@@ -1243,7 +1243,7 @@ async fn setting_changes(pool: &PgPool) -> Vec<(i64, String, i64, i64, String)> 
 async fn store_raw(pool: &PgPool, key: &str, value: &Value) {
     sqlx::query(
         "INSERT INTO croffle.settings (key, value) VALUES ($1, $2::jsonb) \
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+         ON CONFLICT (workspace_id, key) DO UPDATE SET value = EXCLUDED.value",
     )
     .bind(key)
     .bind(value.to_string())
@@ -2472,7 +2472,7 @@ async fn chat_from_before_the_learning_settings_is_never_reviewed_for_memory() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_LEARNING, &pool)
+        .run_to(BEFORE_LEARNING, pool.raw())
         .await
         .expect("migrate to the release before the learning settings");
     let device = device(&pool, "device", 1).await;
@@ -2515,7 +2515,7 @@ async fn dream_clock_upgrade_keeps_the_utc_hour_and_the_day_already_used() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_DREAM_CLOCK, &pool)
+        .run_to(BEFORE_DREAM_CLOCK, pool.raw())
         .await
         .expect("migrate before Dream time zones");
     let device = device(&pool, "device", 1).await;
@@ -2558,7 +2558,7 @@ async fn dream_upgrade_keeps_old_choices_and_starts_at_the_memory_consent_bounda
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_DREAM, &pool)
+        .run_to(BEFORE_DREAM, pool.raw())
         .await
         .expect("migrate before Dream");
     let device = device(&pool, "device", 1).await;

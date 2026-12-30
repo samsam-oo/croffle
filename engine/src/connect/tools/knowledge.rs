@@ -14,8 +14,9 @@
 
 use std::borrow::Cow;
 
+use crate::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::documents::search;
 use crate::{Fault, guard};

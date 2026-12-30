@@ -217,13 +217,15 @@ async fn a_turn_that_ended_meanwhile_names_no_screen() {
 async fn failing_to_store_the_event_neither_fails_nor_repeats_the_action() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let device = setup.device.id;
+    let admin = setup.harness.db.pool().await;
     sqlx::query(
         "ALTER TABLE croffle.event_records \
          ADD CONSTRAINT no_screens CHECK (kind <> 'ai_screen')",
     )
-    .execute(setup.pool())
+    .execute(&admin)
     .await
     .expect("refuse screen events");
+    admin.close().await;
 
     let task = setup.spawn(setup.turn, CLICK);
     let (id, name, _) = setup.link.task().await;

@@ -205,12 +205,12 @@ fn canonical(body: &[u8]) -> Result<String, Fault> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use crate::db::PgPool;
     use axum::Router;
     use axum::http::HeaderValue;
     use axum::http::header::LOCATION;
     use axum::response::IntoResponse;
     use axum::routing::any;
-    use sqlx::PgPool;
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
 

@@ -1,7 +1,7 @@
 //! Parent channels with retained activity, newest first. A history grant
 //! alone reveals only where croffle itself posted, not who spoke there.
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use crate::Fault;
 use crate::channels::conversation::readable;

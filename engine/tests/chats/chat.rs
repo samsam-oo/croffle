@@ -19,11 +19,11 @@ use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{self, Channels, Command, Sink};
 use croffle_engine::chat::{self, Action, Bot, Chat};
 use croffle_engine::config::ApprovalMode;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::nodes::Hub;
 use croffle_engine::{Fault, risk, settings};
 use croffle_proto::v1;
-use sqlx::PgPool;
 
 use crate::fakes::{CLAUDE_ALPHA, Fakes, TOKEN_A};
 use crate::support::TestDb;

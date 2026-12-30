@@ -14,10 +14,11 @@ async fn only_an_active_device_can_delete_and_only_in_its_own_workspace() {
     let owner = Device::owner(&harness).await;
     let member = owner.invite("bob").await;
     owner.bot("One").await;
-    member.bot("Two").await;
     let roster = owner.get(BOTS).await;
     let tree = owner.get(TREE).await;
     let id = roster[0]["id"].as_i64().expect("bot ID");
+    accounts::repeat_ids(&harness.db, &[("bot_records", id)]).await;
+    member.bot("Two").await;
     assert_eq!(member.get(BOTS).await[0]["id"], id);
     let delete = json!({"bot_id":id});
     let body = delete.to_string();

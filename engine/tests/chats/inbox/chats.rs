@@ -286,7 +286,7 @@ async fn upgrade_retires_the_picker_but_keeps_the_account_grants_and_history() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(114, &pool)
+        .run_to(114, pool.raw())
         .await
         .expect("last schema with account choices");
     let server = TestServer::start(pool.clone()).await;

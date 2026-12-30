@@ -310,7 +310,7 @@ pub(super) async fn authorize(
         "INSERT INTO croffle.people_sent AS s (room, id, digest) \
          SELECT $1, $2, $3 WHERE (SELECT count(*) FROM croffle.people_sent \
          WHERE room = $1 AND id <> $2) < $4 \
-         ON CONFLICT (room, id) DO UPDATE SET digest = excluded.digest WHERE s.digest = excluded.digest",
+         ON CONFLICT (workspace_id, room, id) DO UPDATE SET digest = excluded.digest WHERE s.digest = excluded.digest",
     )
     .bind(room)
     .bind(&message.id)

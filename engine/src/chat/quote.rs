@@ -29,11 +29,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use crate::ai::compact::json_line;
 use crate::http::{self, AppState};

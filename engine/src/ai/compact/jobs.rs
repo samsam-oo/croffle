@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::{self, AbortHandle, Id};
 

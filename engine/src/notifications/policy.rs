@@ -18,11 +18,11 @@
 //! The last three answer `{"ok":true}`, the others and `GET` the preferences
 //! with `phone_after`.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Deserializer, Serialize};
-use sqlx::PgPool;
 
 use super::{Language, hold};
 use crate::Fault;
@@ -169,7 +169,7 @@ async fn foreground(
                  WHERE device_id = $1 AND tab <> $2 AND expires_at <= now()) \
              INSERT INTO croffle.alert_views (device_id, tab, view, expires_at) \
              SELECT id, $2, $3, now() + interval '45 seconds' FROM croffle.devices WHERE id = $1 \
-             ON CONFLICT (device_id, tab) DO UPDATE \
+             ON CONFLICT (workspace_id, device_id, tab) DO UPDATE \
              SET view = EXCLUDED.view, expires_at = EXCLUDED.expires_at",
         )
         .bind(device)

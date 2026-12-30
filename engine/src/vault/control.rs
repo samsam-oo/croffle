@@ -1,7 +1,8 @@
 //! Lock order: device, Vault file lock (if needed), control.
 //! Never wait for a provider or a browser response with a control lock.
 
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::db::PgPool;
+use sqlx::{Postgres, Transaction};
 
 use super::Writer;
 use crate::{Fault, ai::tools::schedule, http::AppState};

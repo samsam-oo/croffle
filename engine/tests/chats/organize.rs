@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use croffle_engine::ai::{Ai, data};
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tracing::subscriber::DefaultGuard;
 
 use crate::fakes::{self, Fakes, TOKEN_A};

@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::db::PgPool;
 use croffle_provider::Schema;
-use sqlx::PgPool;
 use zeroize::Zeroizing;
 
 use super::{Expected, Hub, Link, Shared};
@@ -34,7 +34,7 @@ impl Link {
     fn provider_catalog(&self, pool: &PgPool) -> Option<&Catalog> {
         self.providers
             .as_ref()
-            .filter(|catalog| std::ptr::eq(pool.options(), catalog.pool.options()))
+            .filter(|catalog| pool.same_workspace(&catalog.pool))
     }
 }
 
@@ -284,8 +284,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_needs_opt_in_on_this_link_only() {
-        let pool = workspace();
+    async fn discovery_needs_opt_in_on_this_workspace_and_link_only() {
+        let backing = workspace();
+        let pool = backing.workspace(&"a".repeat(32));
         let hub = Hub::member(&pool);
         let (tx, _rx) = mpsc::channel(1);
         let pending = hub.attach(1, 0, 0, tx.clone());
@@ -302,10 +303,19 @@ mod tests {
         hub.register_providers(&pool, 1, link.conn, true, CATALOG)
             .expect("announced");
         assert!(hub.provider_link(&pool.clone(), 1, link.conn));
-        let other = workspace();
+        let other = backing.workspace(&"b".repeat(32));
+        let other_hub = Hub::member(&other);
+        let other_link = other_hub.attach(1, MCP, MCP, tx.clone());
+        other_hub
+            .register_providers(&other, 1, other_link.conn, true, CATALOG)
+            .expect("other workspace announced the same node number");
+        assert!(other_hub.provider_link(&other.clone(), 1, other_link.conn));
         assert!(!hub.provider_link(&other, 1, link.conn));
         assert_eq!(hub.provider_connection(&other, 1, |_| true), None);
         hub.provider_catalog(&other, |_, _| panic!("foreign advertisement"));
+        assert!(!other_hub.provider_link(&pool, 1, other_link.conn));
+        assert_eq!(other_hub.provider_connection(&pool, 1, |_| true), None);
+        assert!(!hub.provider_link(&workspace(), 1, link.conn));
         assert_eq!(
             hub.provider_connection(&pool, 1, |s| s.kind == "demo"),
             Some(link.conn)

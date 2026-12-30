@@ -52,9 +52,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 

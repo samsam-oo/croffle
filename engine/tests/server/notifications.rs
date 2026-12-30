@@ -27,6 +27,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use croffle_engine::ai::{self, Ai};
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::chat::Chat;
+use croffle_engine::db::PgPool;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::{IngressPolicy, PROXY_KEY};
 use croffle_engine::nodes::Hub;
@@ -38,7 +39,6 @@ use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{decode_envelope, encode_envelope};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -917,7 +917,7 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
     isolated("live_previews_follow_the_pairing_without_a_push_registration", async {
         let db = TestDb::create().await;
         let pool = db.pool().await;
-        db::migrator().run_to(75, &pool).await.expect("migrate to preview settings");
+        db::migrator().run_to(75, pool.raw()).await.expect("migrate to preview settings");
         let tab = legacy_device(&pool, 0xde).await;
         let phone = legacy_device(&pool, 0xad).await;
         sqlx::query(
@@ -1879,7 +1879,7 @@ async fn an_upgrade_drops_tokens_of_the_earlier_format() {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrator()
-            .run_to(EARLIER_TOKENS, &pool)
+            .run_to(EARLIER_TOKENS, pool.raw())
             .await
             .expect("migrate to before the current tokens");
         let phone = legacy_device(&pool, 0xad).await;

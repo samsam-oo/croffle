@@ -158,7 +158,7 @@ pub(super) async fn request(db: &mut PgConnection, me: &str, input: &str) -> Res
     }
     let ticket = sqlx::query_scalar(
         "INSERT INTO croffle.social_requests AS r (me, domain, username, revision) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (me, domain, username) DO UPDATE SET ticket = EXCLUDED.ticket, \
+         ON CONFLICT (workspace_id, me, domain, username) DO UPDATE SET ticket = EXCLUDED.ticket, \
             revision = EXCLUDED.revision, expires = EXCLUDED.expires WHERE r.expires <= now() RETURNING ticket",
     ).bind(me).bind(domain).bind(&username).bind(profile.revision)
         .fetch_optional(&mut *db).await?.ok_or(Fault::Conflict)?;

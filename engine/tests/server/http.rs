@@ -5,12 +5,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Credentials, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::{db, healthcheck};
 use croffle_proto::v1;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::{self, FAKE_PASSWORD, Harness, TestDb, TestServer};
 
@@ -390,7 +390,7 @@ async fn first_migration_creates_only_the_engine_schema() {
 
     let before = support::catalog_objects(&pool).await;
     db::migrator()
-        .run_to(1, &pool)
+        .run_to(1, pool.raw())
         .await
         .expect("apply the first migration to a fresh database");
     let after = support::catalog_objects(&pool).await;
@@ -862,7 +862,7 @@ async fn chat_history_and_replay_agree_on_when_each_event_was_stored() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_EVENT_TIMES, &pool)
+        .run_to(BEFORE_EVENT_TIMES, pool.raw())
         .await
         .expect("migrate to before event times");
     let device: i64 = sqlx::query_scalar(

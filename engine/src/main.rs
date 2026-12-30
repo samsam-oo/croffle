@@ -27,6 +27,9 @@
 //!     sits in the URL fragment, which browsers never send to a server.
 //!     Plain `http` is accepted only for `localhost` and loopback, private,
 //!     or link-local IP addresses; any other host needs `https`;
+//!   - `migrate-workspaces [--dry-run]`: verify and import the former member
+//!     databases into the shared RLS database before starting the engine;
+//!     a dry run rolls all database changes back;
 //!   - `devices`: list active devices and nodes as `<id> <kind> active`,
 //!     without key material;
 //!   - `revoke <id>`: revoke a device or node, deleting it;
@@ -50,6 +53,7 @@ use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::config::{self, Config, ConfigError};
+use croffle_engine::db::PgPool;
 use croffle_engine::documents::idle::learning;
 use croffle_engine::nodes::{Hub, browser};
 use croffle_engine::notifications::Notifications;
@@ -58,7 +62,6 @@ use croffle_engine::{
     accounts, ai, chat, db, federation, healthcheck, http, logging, node_wire, nodes, outbound,
     script, secrets, server, web,
 };
-use sqlx::PgPool;
 use tokio::net::TcpListener;
 use url::{Host, Url};
 
@@ -66,6 +69,7 @@ const USAGE: &str = "\
 usage: croffle-engine [COMMAND]
   (no command)                          run the engine
   healthcheck                           exit 0 only if the local engine is ready
+  migrate-workspaces [--dry-run]        import existing member workspaces before startup
   pair <device|node> [ORIGIN]           print a one-time pairing link on the origin
                                         the app opens at (default http://localhost:8080)
   devices                               list paired devices and nodes
@@ -97,6 +101,7 @@ enum Operation {
 enum Command {
     Run,
     Healthcheck,
+    MigrateWorkspaces { dry_run: bool },
     Operate(Operation),
 }
 
@@ -116,6 +121,7 @@ async fn start(args: &[OsString]) -> ExitCode {
     match parse(args) {
         Ok(Command::Run) => run().await,
         Ok(Command::Healthcheck) => run_healthcheck().await,
+        Ok(Command::MigrateWorkspaces { dry_run }) => migrate_workspaces(dry_run).await,
         Ok(Command::Operate(operation)) => operate(operation).await,
         Err(problem) => {
             if let Some(problem) = problem {
@@ -138,6 +144,10 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
     let operation = match args.as_slice() {
         [] => return Ok(Command::Run),
         ["healthcheck"] => return Ok(Command::Healthcheck),
+        ["migrate-workspaces"] => return Ok(Command::MigrateWorkspaces { dry_run: false }),
+        ["migrate-workspaces", "--dry-run"] => {
+            return Ok(Command::MigrateWorkspaces { dry_run: true });
+        }
         ["pair", kind] => Operation::Pair {
             kind: kind.parse().map_err(|_| Some(KIND_HINT))?,
             origin: DEFAULT_ORIGIN.to_owned(),
@@ -243,6 +253,47 @@ fn config_hint(err: &ConfigError) -> &'static str {
     }
 }
 
+/// The importer owns its migration transaction, including rolling back schema
+/// changes in dry-run mode. Never run the ordinary startup migrator first.
+async fn migrate_workspaces(dry_run: bool) -> ExitCode {
+    logging::init(logging::DEFAULT_LEVEL);
+    let options = match std::env::var(config::DATABASE_URL) {
+        Ok(url) => match url.parse::<sqlx::postgres::PgConnectOptions>() {
+            Ok(options) => options,
+            Err(_) => {
+                eprintln!("croffle-engine: DATABASE_URL is invalid");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(_) => {
+            eprintln!("croffle-engine: DATABASE_URL is required but not set");
+            eprintln!("  next: set DATABASE_URL to the original database's migration owner URL");
+            return ExitCode::FAILURE;
+        }
+    };
+    match db::importer::run(options, dry_run).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("croffle-engine: workspace migration failed: {failure}");
+            eprintln!(
+                "  next: keep the engine stopped, restore access to the original and member \
+                 databases, then retry migrate-workspaces --dry-run"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn runtime_hint(failure: &db::DbFailure) -> &'static str {
+    if failure.kind() == "workspace_import_required" {
+        "stop the engine and run croffle-engine migrate-workspaces --dry-run, then \
+         croffle-engine migrate-workspaces before starting it again"
+    } else {
+        "provision the restricted LOGIN role croffle_runtime with the database password \
+         (or set CROFFLE_RUNTIME_PASSWORD), remove owner/privileged memberships, and retry"
+    }
+}
+
 /// Runs an operator command on a migrated database. Errors are reported as
 /// codes with the next step to take, never with values.
 async fn operate(operation: Operation) -> ExitCode {
@@ -270,17 +321,26 @@ async fn operate(operation: Operation) -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
-    let result = match db::migrate(&pool).await {
-        Ok(()) => execute(&pool, &operation).await,
+    if let Err(failure) = db::migrate(&pool).await {
+        eprintln!("croffle-engine: database migration failed: {failure}");
+        eprintln!(
+            "  next: DATABASE_URL must use the engine's own database role, which owns the \
+             croffle schema; retry with it"
+        );
+        pool.close().await;
+        return ExitCode::FAILURE;
+    }
+    let runtime = db::runtime(&pool).await;
+    pool.close().await;
+    let pool = match runtime {
+        Ok(pool) => pool,
         Err(failure) => {
-            eprintln!("croffle-engine: database migration failed: {failure}");
-            eprintln!(
-                "  next: DATABASE_URL must use the engine's own database role, which owns the \
-                 croffle schema; retry with it"
-            );
-            Err(None)
+            eprintln!("croffle-engine: runtime database setup failed: {failure}");
+            eprintln!("  next: {}", runtime_hint(&failure));
+            return ExitCode::FAILURE;
         }
     };
+    let result = execute(&pool, &operation).await;
     pool.close().await;
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -442,6 +502,21 @@ async fn run() -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
+    let runtime = db::runtime(&pool).await;
+    // No administrator connection remains available to serving code or workers.
+    pool.close().await;
+    let pool = match runtime {
+        Ok(pool) => pool,
+        Err(failure) => {
+            tracing::error!(
+                db.kind = failure.kind(),
+                db.sqlstate = failure.sqlstate(),
+                next = runtime_hint(&failure),
+                "runtime database setup failed"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
     // The cause and the next step are logged where they are known.
     if let Err(fault) = secrets::initialize(&pool).await {
         tracing::error!(secrets.fault = fault.code(), "cannot set up the secret key");
@@ -673,6 +748,14 @@ mod tests {
         assert!(matches!(parse(&[]), Ok(Command::Run)));
         assert!(matches!(parse(&["healthcheck"]), Ok(Command::Healthcheck)));
         assert!(matches!(
+            parse(&["migrate-workspaces"]),
+            Ok(Command::MigrateWorkspaces { dry_run: false })
+        ));
+        assert!(matches!(
+            parse(&["migrate-workspaces", "--dry-run"]),
+            Ok(Command::MigrateWorkspaces { dry_run: true })
+        ));
+        assert!(matches!(
             parse(&["pair", "node", "http://localhost:8080"]),
             Ok(Command::Operate(Operation::Pair {
                 kind: Kind::Node,
@@ -732,6 +815,8 @@ mod tests {
             &["import", "codex"][..],
             &["import", "claude"][..],
             &["devices", "extra"][..],
+            &["migrate-workspaces", "--unknown"][..],
+            &["migrate-workspaces", "--dry-run", "extra"][..],
             &["grant", "7"][..],
             &["grant", "0", "shell"][..],
             &["grant", "x", "shell"][..],

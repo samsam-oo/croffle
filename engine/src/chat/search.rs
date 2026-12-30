@@ -31,11 +31,12 @@
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::AssertSqlSafe;
 use tokio::sync::Semaphore;
 
 use crate::http::{self, AppState};

@@ -1,12 +1,12 @@
-//! The directory is always read from the original database, even after a
-//! transfer of ownership. A workspace has its own pool and live services.
+//! The directory is always read from the primary workspace, even after a
+//! transfer of ownership. A workspace has its own pool scope and live services.
 //! Only the listener owns the registry; states kept in it (including those
 //! held by workers) have weak handles back to it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use tokio::task::JoinSet;
 
@@ -53,8 +53,7 @@ struct Binding {
 }
 
 // Lower-level tools that only have a PgPool must check suspension against
-// the same directory as their caller. Compare the actual shared pool, not
-// a database name (independent installations can use the same name).
+// the same directory as their caller, even across clones of one pool scope.
 static BINDINGS: Mutex<Vec<Weak<Binding>>> = Mutex::new(Vec::new());
 
 pub(crate) fn for_pool(pool: &PgPool) -> Option<Accounts> {
@@ -64,7 +63,7 @@ pub(crate) fn for_pool(pool: &PgPool) -> Option<Accounts> {
         .iter()
         .rev()
         .filter_map(Weak::upgrade)
-        .find(|binding| std::ptr::eq(binding.pool.options(), pool.options()))
+        .find(|binding| binding.pool.same_workspace(pool))
         .map(Accounts)
 }
 
@@ -72,6 +71,7 @@ pub(crate) fn for_pool(pool: &PgPool) -> Option<Accounts> {
 struct Entry {
     is_primary: bool,
     provisioned: bool,
+    workspace_imported: bool,
     suspended: bool,
 }
 
@@ -171,11 +171,17 @@ impl Accounts {
     }
 
     async fn entry(&self, id: &str) -> Result<Entry, Fault> {
-        sqlx::query_as("SELECT is_primary, provisioned, suspended FROM croffle.users WHERE id = $1")
-            .bind(id)
-            .fetch_optional(self.control())
-            .await?
-            .ok_or(Fault::Unauthorized)
+        if !database::valid_id(id) {
+            return Err(Fault::Invalid);
+        }
+        sqlx::query_as(
+            "SELECT is_primary, provisioned, workspace_imported, suspended \
+             FROM croffle.users WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(self.control())
+        .await?
+        .ok_or(Fault::Unauthorized)
     }
 
     /// Resolve a participant, never a source of authority. Recheck the
@@ -189,7 +195,7 @@ impl Accounts {
     }
 
     /// Authentication must be able to distinguish a suspended device from
-    /// a revoked one. Opening its database does not enable any workers.
+    /// a revoked one. Opening its workspace does not enable any workers.
     pub(crate) async fn workspace_for_auth(&self, id: &str) -> Result<AppState, Fault> {
         self.open(id, &self.entry(id).await?).await
     }
@@ -197,6 +203,9 @@ impl Accounts {
     async fn open(&self, id: &str, entry: &Entry) -> Result<AppState, Fault> {
         if !entry.provisioned {
             return Err(Fault::Unauthorized);
+        }
+        if !entry.workspace_imported {
+            return Err(Fault::Unavailable);
         }
         if entry.is_primary {
             return self.registry()?.primary();
@@ -241,9 +250,10 @@ impl Accounts {
         Ok(state.clone())
     }
 
-    /// Check every published database, including suspended users', before
+    /// Check every published workspace, including suspended users', before
     /// starting any readers. Unpublished workspaces never run workers.
     pub(crate) async fn start(&self) -> Result<(), Fault> {
+        check_primary(self.control()).await?;
         self.id().await?;
         let ids: Vec<String> =
             sqlx::query_scalar("SELECT id FROM croffle.users WHERE provisioned ORDER BY id")

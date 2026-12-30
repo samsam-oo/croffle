@@ -1,8 +1,8 @@
 //! Approval policies of bots.
 
+use croffle_engine::db::PgPool;
 use croffle_engine::settings;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 /// Every category of a bot's approval policy.
 pub const CATEGORIES: [&str; 10] = [

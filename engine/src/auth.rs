@@ -35,9 +35,9 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 
 use crate::Fault;
 use crate::accounts::Accounts;
@@ -302,8 +302,10 @@ impl Auth {
     /// minutes. Expired tokens are pruned at the same time.
     pub async fn issue(&self, kind: Kind) -> Result<String, Fault> {
         let token = self.credential().await?;
-        let mut conn = self.pool.acquire().await?;
-        Self::issue_in(&mut conn, kind, token).await
+        let mut conn = self.pool.begin().await?;
+        let issued = Self::issue_in(&mut conn, kind, token).await?;
+        conn.commit().await?;
+        Ok(issued)
     }
 
     /// Stores a routed credential inside the caller's device/invitation lock.
@@ -402,7 +404,7 @@ impl Auth {
         sqlx::query(
             "INSERT INTO croffle.linked_node_invites (device_id, hash, expires_at) \
              VALUES ($1, $2, now() + interval '5 minutes') \
-             ON CONFLICT (device_id) DO UPDATE \
+             ON CONFLICT (workspace_id, device_id) DO UPDATE \
              SET hash = EXCLUDED.hash, expires_at = EXCLUDED.expires_at",
         )
         .bind(device)
@@ -699,7 +701,7 @@ impl Auth {
         sqlx::query(
             "INSERT INTO croffle.pair_attempts AS a (source, window_start, attempts) \
              VALUES ($1, date_bin('1 minute', now(), timestamptz 'epoch'), 1) \
-             ON CONFLICT (source) DO UPDATE SET attempts = a.attempts + 1",
+             ON CONFLICT ON CONSTRAINT pair_attempts_pkey DO UPDATE SET attempts = a.attempts + 1",
         )
         .bind(source.as_slice())
         .execute(&mut *tx)

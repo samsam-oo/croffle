@@ -26,8 +26,9 @@
 
 use std::borrow::Cow;
 
+use crate::db::PgPool;
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::chain::{self, Step};
 use super::tree::{MAX_TITLE_CHARS, NEW_CHAT, activity, displayed_title};

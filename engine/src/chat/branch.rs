@@ -14,8 +14,9 @@
 
 use std::collections::HashMap;
 
+use crate::db::PgPool;
 use serde::Deserialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{chunks, quote};
 use crate::Fault;

@@ -8,9 +8,9 @@ use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::{self, schedule};
 use croffle_engine::db;
+use croffle_engine::db::PgPool;
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use super::handoffs::{add_bot, events_in, wait_in};
@@ -1121,7 +1121,7 @@ async fn earlier_schedules_keep_the_bot_that_answered_them() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(143, &pool)
+        .run_to(143, pool.raw())
         .await
         .expect("migrate to before the page");
     let device: i64 = sqlx::query_scalar(

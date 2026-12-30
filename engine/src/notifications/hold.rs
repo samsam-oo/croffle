@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 use tokio::time::Instant;
 
 use super::extras::Occurrence;
@@ -60,7 +60,7 @@ pub(super) async fn input(
         sqlx::query(
             "INSERT INTO croffle.computer_inputs AS c (device_id, input_at) \
              SELECT id, now() - $2 * interval '1 millisecond' FROM croffle.devices WHERE id = $1 \
-             ON CONFLICT (device_id) DO UPDATE \
+             ON CONFLICT (workspace_id, device_id) DO UPDATE \
              SET input_at = greatest(c.input_at, EXCLUDED.input_at), disconnected_at = NULL",
         )
         .bind(device)
@@ -75,7 +75,7 @@ pub(super) async fn input(
                  INSERT INTO croffle.view_inputs AS v (device_id, view, input_at) \
                  SELECT id, $3, now() - $2 * interval '1 millisecond' \
                  FROM croffle.devices WHERE id = $1 \
-                 ON CONFLICT (device_id, view) DO UPDATE \
+                 ON CONFLICT (workspace_id, device_id, view) DO UPDATE \
                  SET input_at = greatest(v.input_at, EXCLUDED.input_at) \
                  RETURNING v.input_at \
              ) DELETE FROM croffle.phone_alert_holds h USING seen \
@@ -143,7 +143,7 @@ async fn keep(pool: &PgPool, due: &Due, cause: &Cause, topic: &Topic) -> Result<
              (device_id, web_push, generation, slot, cursor, item, chat, category, at_ms) \
          SELECT device_id, web_push, generation, $4, $5, $6, $7, $8, $9 \
          FROM croffle.notifications WHERE device_id = $1 AND web_push = $2 AND generation = $3 \
-         ON CONFLICT (device_id, web_push, slot) DO UPDATE \
+         ON CONFLICT (workspace_id, device_id, web_push, slot) DO UPDATE \
          SET generation = EXCLUDED.generation, cursor = EXCLUDED.cursor, item = EXCLUDED.item, \
              category = EXCLUDED.category, at_ms = EXCLUDED.at_ms, held_at = EXCLUDED.held_at \
          WHERE h.generation <> EXCLUDED.generation \

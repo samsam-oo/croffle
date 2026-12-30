@@ -8,10 +8,10 @@ use std::ffi::OsString;
 
 use croffle_engine::auth::Auth;
 use croffle_engine::channels::Channels;
+use croffle_engine::db::PgPool;
 use croffle_engine::settings::EVENT_KIND;
 use croffle_engine::{Fault, outbound};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::fakes::assert_no_secret;
 use crate::support::TestDb;

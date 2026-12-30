@@ -18,11 +18,12 @@
 
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sqlx::FromRow;
 use sqlx::postgres::PgRow;
 use sqlx::types::Json;
-use sqlx::{FromRow, PgPool};
 
 use crate::keywords::PARTICLES;
 use crate::{Fault, db, guard};

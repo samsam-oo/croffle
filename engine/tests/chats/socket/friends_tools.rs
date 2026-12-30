@@ -116,7 +116,9 @@ pub(super) fn decide(approval_id: i64, approve: bool) -> Payload {
 #[tokio::test]
 async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_returns() {
     let db = TestDb::migrated().await;
-    let pool = db.pool().await;
+    let admin = db.pool().await;
+    let pool = db::runtime(&admin).await.expect("runtime role");
+    admin.close().await;
     let fakes = Fakes::new();
     fakes.install();
     let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());
@@ -147,17 +149,9 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     };
     let sender = bot(&mina.get("/api/bots").await, "Scout");
     let recipient = bot(&jisu.get("/api/bots").await, "Planner");
-    let member = db::connect(
-        harness
-            .db
-            .options()
-            .database(&format!("croffle_user_{}", mina.user)),
-    )
-    .await
-    .expect("sender workspace");
+    let member = harness.pool.workspace(&mina.user);
     let prefix = format!("user-{}/", mina.user);
     choose(&mina, sender, &member, &fakes, &prefix, TOKEN_A).await;
-    member.close().await;
     choose(&jisu, recipient, &harness.pool, &fakes, "", TOKEN_B).await;
     let (mut client, _, _) = Client::connect(mina.addr, &mina.key, 0).await;
     let target = format!("{}:{recipient}", jisu.user);

@@ -65,10 +65,11 @@
 
 use std::collections::HashMap;
 
+use crate::db::PgPool;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use self::folders::{Destination, Folders};
 use super::latest::one_line;

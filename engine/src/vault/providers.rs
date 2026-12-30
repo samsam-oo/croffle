@@ -4,9 +4,10 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use croffle_provider::{Browse, Config, Edit, Failure, Listing, Registry, Schema};
 use serde::Serialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use zeroize::Zeroizing;
 
 use super::store::{self, Entry};
@@ -74,7 +75,7 @@ impl<'a> Readers<'a> {
         let primary = account.is_primary();
         match (primary, nodes.member_pool()) {
             (true, None) => {}
-            (false, Some(member)) if std::ptr::eq(pool.options(), member.options()) => {}
+            (false, Some(member)) if pool.same_workspace(member) => {}
             _ => return Err(Fault::Forbidden),
         }
         Ok(Self {

@@ -124,13 +124,14 @@ mod store;
 
 pub(crate) use store::{MAX_CONTENT_BYTES, share as share_skill};
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use croffle_proto::v1;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::auth::{Auth, Kind};
 use crate::events::{self, Events};
@@ -1064,7 +1065,7 @@ mod tests {
                 "INSERT INTO croffle.skill_activations \
                  (bot_id, document_id, version, approval_id, approved_by) \
                  VALUES ($1, $2, $3, $4, $5) \
-                 ON CONFLICT (bot_id, document_id) DO UPDATE SET version = EXCLUDED.version",
+                 ON CONFLICT (workspace_id, bot_id, document_id) DO UPDATE SET version = EXCLUDED.version",
             )
             .bind(bot.id)
             .bind(draft["id"].as_i64())

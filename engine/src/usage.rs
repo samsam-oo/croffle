@@ -11,10 +11,11 @@ pub(crate) mod prices;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::db::PgPool;
 use chrono::{Datelike as _, NaiveDate};
 use futures_util::TryStreamExt as _;
 use serde::Serialize;
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 
 use crate::Fault;
 

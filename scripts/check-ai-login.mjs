@@ -54,8 +54,8 @@
  * Links, codes, tokens, keys, and CLI output are kept in memory only and
  * never printed, logged, or put in a command line; findings are reported as
  * counts and labels only. The environment of every child excludes PG*,
- * DATABASE_URL, and CROFFLE_SECRET_KEY; the engine gets only the variables
- * it needs.
+ * DATABASE_URL, CROFFLE_RUNTIME_PASSWORD, and CROFFLE_SECRET_KEY; the engine
+ * gets only the variables it needs.
  *
  * Exit status: 0 when every check passed, 1 on a failed check, 2 on a usage
  * error.
@@ -168,6 +168,7 @@ function hostEnv(extra = {}) {
   for (const [name, value] of Object.entries(process.env)) {
     if (
       name === "DATABASE_URL" ||
+      name === "CROFFLE_RUNTIME_PASSWORD" ||
       name === "CROFFLE_SECRET_KEY" ||
       (name.startsWith("PG") && name !== "PG_BINDIR")
     ) {
@@ -338,10 +339,24 @@ async function startPostgres(state) {
     "--no-createrole",
     PG_ROLE,
   ]);
+  await run(join(bin, "createuser"), [
+    ...conn,
+    "--no-superuser",
+    "--no-createdb",
+    "--no-createrole",
+    "croffle_runtime",
+  ]);
   await run(join(bin, "createdb"), [
     ...conn,
     `--owner=${PG_ROLE}`,
     PG_DATABASE,
+  ]);
+  await run(join(bin, "psql"), [
+    ...conn,
+    `--dbname=${PG_DATABASE}`,
+    "--no-psqlrc",
+    "--set=ON_ERROR_STOP=1",
+    `--command=REVOKE ALL ON DATABASE ${PG_DATABASE} FROM PUBLIC; GRANT CONNECT ON DATABASE ${PG_DATABASE} TO croffle_runtime;`,
   ]);
   state.pgSocket = socket;
   state.pgConn = conn;
@@ -367,10 +382,11 @@ async function psql(state, sql) {
       ...state.pgConn,
       `--dbname=${PG_DATABASE}`,
       "--no-psqlrc",
+      "--quiet",
       "--tuples-only",
       "--no-align",
       "--set=ON_ERROR_STOP=1",
-      `--command=${sql}`,
+      `--command=BEGIN; SET LOCAL croffle.workspace = 'primary'; ${sql}; COMMIT`,
     ],
     { quiet: true },
   );

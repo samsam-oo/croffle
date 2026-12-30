@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::db::PgPool;
 use croffle_provider::{Browse, Choice, Listing};
 use futures_util::future::join_all;
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::inventory::{self, Ask, Names, Want};
 use super::{Field, Item, MAX_ITEMS, Values, access, catalog, covers, providers, store, trust};

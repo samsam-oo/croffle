@@ -11,8 +11,8 @@
 //! See <https://docs.slack.dev/ai/agent-sessions> and
 //! <https://docs.slack.dev/reference/methods/chat.startStream>.
 
+use crate::db::PgPool;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 
 use super::{api, reaches, string};
 use crate::channels::registry::{self, Connection, Secrets};

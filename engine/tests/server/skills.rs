@@ -6,7 +6,6 @@
 use crate::support::TestDb;
 use croffle_engine::db;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::Harness;
 use crate::support::accounts::{self, Device};

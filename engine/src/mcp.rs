@@ -79,12 +79,13 @@
 pub(crate) mod oauth;
 pub(crate) mod transport;
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState, MAX_MCP_BYTES};

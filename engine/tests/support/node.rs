@@ -4,10 +4,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Credentials, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::node_wire::{FILES, Frame, SCREEN, SHELL, decode, encode};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};

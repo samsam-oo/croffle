@@ -2,11 +2,11 @@
 //! `POST /api/chat/read` and the `chat_read` events they stream.
 
 use croffle_engine::auth::Kind;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_proto::v1;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::{Client, events, is_kind, last_event};
 use crate::support::accounts::{Device, finish, start};

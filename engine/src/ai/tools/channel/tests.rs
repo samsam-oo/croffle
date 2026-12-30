@@ -49,7 +49,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// The method and body of each call the mock got.
 type Calls = Arc<Mutex<Vec<(String, Value)>>>;
-type Mock = (Calls, sqlx::PgPool);
+type Mock = (Calls, crate::db::PgPool);
 
 async fn answer(
     State((calls, _)): State<Mock>,

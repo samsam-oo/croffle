@@ -312,7 +312,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Engine logs | One JSON line per request: method, route template (never the raw path or query), status, latency; a rejected request logs only `403` and a reason category, never addresses or header values. A request cut off at its time limit adds one warning with only that limit in seconds ([ADR 0333](adr/0333-view-items-of-large-and-odd-vaults.md), proposed). No headers or bodies; database errors only as a category and SQLSTATE. Keys, tokens, credentials, chat text, and action text are never logged; neither are channel text, outbound URLs, provider responses, or provider errors (only a category), nor AI CLI arguments, output, stderr, sign-in URLs or codes, account labels, or vendor error texts (only a fault code). The HTTP, TLS, and WebSocket client libraries (`hyper`, `hyper_util`, `reqwest`, `rustls`, `tokio_tungstenite`, `tungstenite`) are off regardless of `RUST_LOG`, because their messages could quote a URL that carries a token. |
 | Compose stack | Only Caddy is published: service `caddy`, plain HTTP on `${CROFFLE_BIND_ADDR:-127.0.0.1}:8080`. Profile `https` adds `caddy-https` on the same address, port `8443`, with `tls internal` for `localhost` only: no ACME, no redirect, CA not installed anywhere. Profile `public` adds `caddy-public` on ports 80 and 443 of every interface, for the one name in `CROFFLE_DOMAIN` only, with automatic ACME certificates kept on the volume `caddy-public-data`; port 80 redirects to HTTPS, and without a valid name Caddy does not start (see [Public domain](#public-domain)). All set the proxy key at runtime, replace `X-Forwarded-For` with the peer address, and drop other forwarding headers; admin API, config persistence, and access logs are off. The engine and PostgreSQL share an internal network without published ports; the engine and installer also use the outbound `egress` network by default (unfiltered, no ports), which the optional override `deploy/compose.isolated.yaml`, passed on every `up`, makes internal (see [M6 engine egress](#m6-engine-egress)). The engine mounts the named volumes `ai-profiles` at `/var/lib/croffle/ai` (`CROFFLE_AI_HOME`, set in the image) and `engine-secrets` at `/var/lib/croffle/ai.secrets` (the generated [engine secret key](#engine-secret-key)); no other service mounts either. Only the installer writes the `cli` volume; the engine mounts it read-only (see [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts)). `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY` are required, and `CROFFLE_AI` defaults to empty (not connected); the M5 variables and the optional `CROFFLE_MCP_ENDPOINTS` and `CROFFLE_SECRET_KEY` are passed as `${NAME:-}`, so unset stays off, or for the key means the generated one (with the isolation override, channels keep reconnecting with backoff and notification or report requests fail); Caddy also forwards `X-Forwarded-Proto`, which the engine trusts only with a valid proxy key. [`.env.example`](../.env.example) holds placeholders only, and a local `.env` is never committed. |
 | Containers | Production engine: Debian 13 (`trixie-slim`), non-root (UID 65532), read-only root filesystem, all capabilities dropped, `no-new-privileges`; the web UI, built in a separate stage from the pnpm lockfile, is root-owned and read-only in `/usr/share/croffle/web` (`CROFFLE_WEB_ROOT`). The only writable engine paths are a 16 MiB `/tmp` tmpfs (`nosuid`, `nodev`, `noexec`; it holds the channel helper's per-attempt sockets), the AI home `/var/lib/croffle/ai`, and the key directory `/var/lib/croffle/ai.secrets`, both created in the image as UID 65532 mode `0700` under a root-owned `0755` `/var/lib/croffle`, which Docker copies into the fresh `ai-profiles` and `engine-secrets` volumes. The helper `/usr/local/bin/croffle` is root-owned and read-only. The CLI mount point `/opt/croffle/cli` is owned by `65532:65532`, mode `0755`, so the installer can populate a fresh volume without root. See [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts) for the engine's shell and tool masks. PostgreSQL: runs as `postgres`, all capabilities dropped, `no-new-privileges`. Caddy: image default root user but all capabilities dropped, read-only, `no-new-privileges`. |
-| Database roles | In Compose, `postgres` is the administrator, reachable only over the local socket. The engine connects as `croffle_engine` (login and cluster-wide `CREATEDB`, no superuser, create-role, replication or RLS bypass). It owns `croffle` and the member databases. `CONNECT`/`TEMP` on `postgres` is revoked from `PUBLIC`. See [upgrade and operation](../README.md#upgrade-and-operation). |
+| Database roles | In Compose, `postgres` is the socket-only administrator. `DATABASE_URL` is `croffle_engine`, the non-superuser migration owner, without `CREATEDB`/`CREATEROLE`. Serving authenticates independently as non-owner LOGIN `croffle_runtime` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`, no privileged memberships). Runtime has schema `USAGE`, table/view DML and sequence usage/select, not DDL or ownership. Both passwords default to `CROFFLE_DB_PASSWORD`; an independent `CROFFLE_RUNTIME_PASSWORD` is recommended. Reuse permits the same password to authenticate as the owner; the process retains both authorities. See [workspace storage](#storage-and-operator-trust) and [provisioning](../README.md#postgresql-roles). |
 | Test database | Throwaway clusters on a private Unix socket with no TCP listener and trust authentication, removed after the run ([quality.md](quality.md#gate-commands)). |
 | Wire schema | `croffle_proto` validates before trusting input: size limits before parsing (64 KiB envelope, 16 KiB text), canonical encodings only (byte-compared round trip), no unknown fields, required positive IDs (defaults in [ADR 0014](adr/0014-m1-workspace-and-tooling.md) and [ADR 0016](adr/0016-m2-core-pairing-events-chat-approvals.md)). Used by `/ws`; `ChatMessage` stays an interop fixture only. The node link uses `NodeFrame` (`proto/croffle/v1/node.proto`) through the engine's `node_wire` module; the node has its own hand-written codec (`node/src/wire.rs`) with the same rules, checked against shared byte fixtures written into each side's tests. |
 | Node link `/node` | WebSocket for nodes only: any `Origin` → `403`, any query string → `400`. The first frame must be a binary `auth` frame with an active node key within 10 s. The engine answers `ready` with the granted scopes intersected with the scopes the node offers; 0 means pending, and the link stays open. Frames are protobuf `NodeFrame`s of at most 131072 bytes, canonical, with unused fields empty (since [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md), proposed, a WebSocket message may reach 4 MiB + 131072 bytes, but only a `result` answering a screen observation or, since [ADR 0079](adr/0079-browser-for-bots-on-a-node.md), proposed, a browser `screenshot`, `frame`, `watch`, or `thumbnail` may set `data` to one PNG or JPEG of at most 4 MiB recognized by its bytes; a `file_result` can also carry binary data, including a [bot import](#bot-import) manifest or file chunk); a bad frame closes with 1007, a database failure with 1011. The node and its grant are read again every 2 s: a changed grant closes the link with 1013 (the node reconnects), a revoked node with 1008; an approval in the app closes it at once. A newer link of the same node replaces the older one (1008). The engine pings every 15 s and drops a link silent for 45 s. Per node: a 64-frame queue, a 10 s send timeout, at most 4 tasks in flight (else `limited`), 30 s per task, task and result text at most 32768 bytes, and result text kept to 12 KiB. Exceptions since [ADR 0099](adr/0099-mcp-servers-called-from-a-node.md), proposed: a `croffle/mcp.request` may take 60 s for `tools/list` and 300 s for `tools/call`, and its final answer alone may use the kind `mcp_result` with at most 1 MiB + 1024 bytes of text, checked on both sides; at most 8 `croffle/mcp.*` tasks are in flight per node, counted apart from the 4 others. Links live in one engine process; a node connected to another instance counts as offline. The key is never logged. |
@@ -5129,8 +5129,9 @@ stopped on their nodes. Work
 already started elsewhere is not undone. Connected app codes and grants
 are revoked. Friends shares end and affected active rooms, including private
 Ask and room-only access, close under the existing history rules. Rooms
-the owner already left are unaffected. Remote closure may lag. With separate
-member databases, revocation can succeed before a failed workspace commit.
+the owner already left are unaffected. Remote closure may lag. Directory
+revocation and workspace changes still use separate transactions; a failed
+workspace commit does not undo an already committed revocation.
 
 **Upgrade every engine instance before deleting bots.** Older readers may
 still expose history or grants. Migration `0123` keeps historical records
@@ -5478,7 +5479,7 @@ only with people who trust its operator and can share its resources.
   keys and uses 32 random bytes per credential. For additional workspaces, device and node
   pairing tokens and keys have an eight-byte non-secret routing prefix
   and 24 random secret bytes. A prefix can correlate credentials; it
-  only locates a candidate database. Verify the whole credential there,
+  only locates a candidate workspace. Verify the whole credential there,
   its kind and the account's active status. The pairing rate limit is
   shared by the installation. A WebSocket authenticates from its first
   frame, not an account chosen at upgrade. Neither an ID, a handle, a
@@ -5591,20 +5592,22 @@ The 16 accounts include the original user, suspended users and
 reservations left by an older engine. Outstanding links are not places
 held for their recipients.
 
-Issuing an invitation or submitting a member profile without permission
-to create the workspace database returns `503` (`member_setup_unavailable`).
-See [role checks and the stock volume upgrade](../README.md#upgrade-and-operation).
+Member signup writes a fresh workspace in the shared database; it does not
+create a database and needs no `CREATEDB`. Runtime-role or object-grant
+failures require [operator provisioning](../README.md#postgresql-roles),
+not a more privileged serving role.
 
-**Interrupted setup (migration `0097`).** Before the account appears in
-the directory, a retry can resume setup in the unpublished database.
-If the first device was already written there, the next attempt returns
-`503` and retires that database rather than assigning its credentials
-to a new user. Try again while the link is valid. The retired database
-can still take up disk space. Before removing anything, back up the
-installation and verify that the database is retired, not in use by an
-account or still being set up. A lost response or failed key save **after**
-the directory commit does not undo the account or restore the link.
-Keep a second paired device safe.
+**Interrupted setup.** Defaults are seeded atomically and idempotently in a
+new member scope; its first device commits before a separate transaction
+publishes the account in the trusted directory. A crash can leave an
+unreachable pending scope/profile. If it already has any actor, retry retires
+that ID and chooses a fresh one, without spending the invitation or user slot;
+no later user inherits its credentials. A lost response or failed key save
+**after** directory publication does not undo the account or restore the link.
+Keep a second paired device safe. Legacy unpublished/retired setup databases
+from migration `0097` are not reused for new accounts. Before any manual
+cleanup, back up and verify the scope/database is not referenced by a
+provisioned account or setup in progress; the importer never deletes it.
 
 ### What other people learn
 
@@ -5698,32 +5701,62 @@ the room during [delivery](#federation).
 
 ### Storage and operator trust
 
-- The original database is both the first user's workspace and the only
-  authority for membership, relationships, grants and the shared local
-  timelines. Migration `0085` preserves the old People identity, or
-  creates the first owner even when there was no profile. Devices and
-  private data stay in place. Each subsequent workspace gets a fresh
-  database, not a clone of the original, and separate events, actor IDs,
-  workers, chats, settings, USER and bot memories. The same migrations
-  run on those databases; their directory tables are not authoritative.
-- The engine creates `croffle_user_<USER_ID>` databases with the same
-  login as the original. `CREATEDB` is a cluster-wide privilege, not
-  restricted to that name pattern. Limit connections in `pg_hba.conf`
-  and use a dedicated cluster. Preserve the database comments binding
-  member databases to the original account and their own IDs. Startup
-  checks provisioned workspaces, including suspended ones; a broken
-  restore can prevent the whole installation from starting.
+- Migration `0190` ([ADR 0373](adr/0373-workspace-row-security.md), proposed)
+  uses one shared `croffle` schema. **Every physical table**, control tables
+  included, has a non-null `workspace_id` with a default from
+  `croffle.workspace()`; empty/missing transaction context resolves to null.
+  The original workspace and trusted directory use `primary`; member
+  workspaces use their existing 32-character lowercase hexadecimal IDs.
+  All unique keys and foreign keys include workspace scope. IDs may repeat
+  between workspaces without relinking events, files or actors to another
+  person. Each table enables and **forces** RLS with matching read/write
+  checks; every view uses `security_invoker`.
+- Serving queries and explicit transactions use a non-owner, non-bypass
+  LOGIN `croffle_runtime`. The pool establishes workspace context inside
+  a real transaction with `SET LOCAL croffle.workspace`;
+  commit/rollback discards it. A missing context reveals no rows and
+  cannot insert a row. There is no session-wide pool GUC or reliance on
+  each caller remembering a SQL `WHERE`. The primary directory alone
+  governs membership, relationships, grants and local shared timelines.
+  Imported directory copies in member scope remain non-authoritative.
+  Workers, event streams, settings, USER, bot memories and profile
+  locations stay workspace-local.
+- `DATABASE_URL` still owns migrations. Production administrators must
+  preinstall the runtime role with the attributes and grants described in
+  [provisioning](../README.md#postgresql-roles); the runtime role owns no
+  schema, tables or functions and belongs to no other role. Runtime
+  credentials default to the owner's password unless
+  `CROFFLE_RUNTIME_PASSWORD` is set. **Password reuse lets a stolen runtime
+  password authenticate as the owner**, defeating the privilege separation.
+  Independent passwords reduce that risk, not the engine's own authority.
+  The workspace GUC is trusted application context, not an authentication
+  secret: arbitrary SQL or a direct runtime credential can choose another
+  context. RLS is not protection against SQL injection or hostile code in
+  this same process.
+- Existing `croffle_user_<USER_ID>` databases are **offline import sources**,
+  never newly provisioned. Stop all writers, back up all databases, profile
+  volumes and the separate engine key, then run
+  `croffle-engine migrate-workspaces --dry-run` followed by the real command.
+  Source ownership and exact binding comments are verified against the
+  trusted directory; physical tables are copied with scoped IDs, constraint
+  validation, per-table counts and sequence high-water handling. Source
+  upgrades roll back; destination migrations/data/import flags commit
+  atomically, or all roll back. Dry-run rolls back the destination too.
+  Repeats skip imported members and never overwrite newer rows.
+  No source database, profile directory or key is removed. Startup refuses
+  to serve until every provisioned member, suspended ones included, is
+  imported. See the [offline backup and rollback procedure](../README.md#offline-workspace-migration).
 - The default Compose browser, fixed environment channels and
   `CROFFLE_MCP_ENDPOINTS` private-address exceptions stay with the
   original workspace, not the person who currently holds the owner role.
   A member can pair their own nodes and configure connections. Do not
   share OS accounts on nodes with users you do not trust.
 - **Not a sandbox.** The engine and AI CLIs share a host identity and
-  resources. One database role can reach all workspaces; a host operator
+  resources. The migration owner, database administrator, host operator
   or compromised process can read or change private data and credentials.
   Directory data, timelines and private drafts are in clear
-  in PostgreSQL and its backups. Protect all databases, the AI volume
-  and the separate [engine key](#engine-secret-key). Per-workspace limits
+  in PostgreSQL and its backups. Protect the shared database, legacy sources,
+  the AI volume and the separate [engine key](#engine-secret-key). Per-workspace limits
   are not an installation-wide quota on disk, memory or provider costs.
 
 ## Federation

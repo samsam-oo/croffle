@@ -179,6 +179,11 @@ async fn failed_expansion_grants_nothing_and_stale_consent_cannot_add_more() {
     friends(&alice, &bob, "bob").await;
     friends(&alice, &carol, "carol").await;
     let [maps, notes] = bots(&alice, ["Maps", "Notes"]).await;
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", maps.as_i64().expect("bot ID"))],
+    )
+    .await;
     let [guide] = bots(&bob, ["Guide"]).await;
     assert_eq!(maps, guide);
     bob.post(SOCIAL, &grant(&alice, &[&guide])).await;
@@ -287,6 +292,11 @@ async fn a_room_member_can_keep_but_not_copy_or_extend_another_owners_permission
     let (harness, _home) = start().await;
     let (alice, bob, carol) = trio(&harness).await;
     let [guide] = bots(&alice, ["Guide"]).await;
+    repeat_ids(
+        &harness.db,
+        &[("bot_records", guide.as_i64().expect("bot ID"))],
+    )
+    .await;
     let [maps] = bots(&bob, ["Maps"]).await;
     assert_eq!(guide, maps);
     let mut chat = dm(&bob);

@@ -12,9 +12,26 @@ use crate::support::accounts::{ACCOUNTS, Device, finish, serve, start};
 async fn overlapping_ids_do_not_mix_private_messages_or_device_revocation() {
     let (mut harness, home) = start().await;
     let mut alice = Device::owner(&harness).await;
+    crate::support::accounts::repeat_ids(&harness.db, &[("devices", alice.number)]).await;
     let mut bob = alice.invite("bob").await;
     assert_eq!(alice.number, bob.number);
     let a_bot = alice.bot("Private sketches").await;
+    crate::support::accounts::repeat_ids(
+        &harness.db,
+        &[
+            (
+                "bot_records",
+                alice.get("/api/bots").await[0]["id"]
+                    .as_i64()
+                    .expect("bot ID"),
+            ),
+            (
+                "session_records",
+                a_bot["session_id"].as_i64().expect("session ID"),
+            ),
+        ],
+    )
+    .await;
     let b_bot = bob.bot("Secret recipes").await;
     let session = a_bot["session_id"].as_i64().expect("chat ID");
     assert_eq!(b_bot["session_id"], session);

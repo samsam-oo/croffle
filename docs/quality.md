@@ -1767,6 +1767,75 @@ a group, pins, chats between folders and folders three levels deep.
    moves smoothly and is not cut off, and scrolling stays smooth. With reduced
    motion only the face changes.
 
+### Workspace row security and migration
+
+For proposed [ADR 0373](adr/0373-workspace-row-security.md), distinguish
+database-isolation tests from operational backup/restore and real external
+services. These commands are checks to run, not claims of a passing result.
+Use only disposable databases/clusters and synthetic accounts, never a real
+installation. Narrow checks from the repository root:
+
+```sh
+sh -n deploy/postgres/initdb/10-croffle-engine-role.sh deploy/postgres/entrypoint.sh deploy/postgres/test-members.sh
+node --check scripts/dev.mjs
+node --check scripts/dev-engine.mjs
+node --check scripts/check-ai-login.mjs
+sh deploy/postgres/test-members.sh
+cargo test -p croffle-engine --test chats rls::
+```
+
+The shell role check needs a locally cached `postgres:18-alpine` image and
+Docker. It runs with no host network, ports or persistent volumes. It exercises
+the real first-volume init script twice: default password reuse and an
+independent runtime password, non-superuser/no-createdb roles, shared-database
+CONNECT, legacy-source access for the owner only, runtime DDL/role denial,
+fail-closed context and an invoker view. Render all changed Compose variants
+with `docker compose ... config --quiet` using placeholder environment values;
+include development, semantic and isolated overlays and Dokploy's Raw file.
+Inline Dokploy initialization must agree with the standalone init script.
+
+`engine/tests/chats/rls.rs` and `rls/cutover.rs` exercise the database boundary
+and offline cutover in the `chats` binary. They require the disposable
+`DATABASE_URL` setup described above. Coverage must include:
+
+- Catalog-wide discovery of **all** croffle tables, including control tables
+  and parallel migrations, non-null/default workspace columns, forced RLS,
+  scoped unique/foreign keys and security-invoker views. Each table must reject
+  cross-workspace reads/writes under the non-owner runtime identity, not a
+  superuser. Missing RLS or grants must stop startup rather than weaken checks.
+- Equal object IDs/keys in two workspaces, cross-workspace FK rejection,
+  views exposing only the chosen scope, absent/empty context, and primary-only
+  directory authority. Real runtime LOGIN must fail DDL, `TRUNCATE`, `setval`
+  and `SET ROLE` to the owner. New accounts must work without `CREATEDB`.
+- Reuse of the same backend after commit, rollback, SQL error, cancellation
+  and dropped transactions: no previous workspace GUC or role may leak.
+  Alternate primary/member requests and explicit write transactions.
+- Several legacy member databases with colliding IDs, event cursors, files,
+  hidden/retired rows and sequence gaps; sources older than the current
+  pre-RLS migration set; unchanged source schemas/data after dry-run and real
+  import; physical-table counts and validated constraints in the destination.
+- Pending import blocks startup, suspended users too; dry-run rolls back
+  destination migrations/flags/data; malformed binding, wrong source owner,
+  missing source, schema mismatch, unsupported migration/sequence and a
+  mid-import failure leave no partial destination cutover. A completed repeat
+  skips imports without needing sources or overwriting subsequent writes.
+
+Future migrations must install workspace scope, forced policies and invoker
+views **before** explicit runtime grants. There are no automatic future-table
+default grants; the all-table test is the regression guard.
+
+**Operational gaps.** Automated isolation/cutover coverage is not proof of
+a real installation's backup, restoration, disk capacity, external profile
+permissions, node/browser sign-ins or provider credentials. Rehearse the
+[offline procedure and rollback](../README.md#offline-workspace-migration) on
+a throwaway restore of an operator-owned backup before production use.
+No production import, cross-major PostgreSQL restore, live-provider check,
+online migration, merge-back or hostile-tenant isolation is claimed.
+`check-ai-login.mjs` provisions a runtime role in its throwaway cluster and
+reads scoped views in explicit primary transactions, but its real CLI
+sign-in-start check needs a separate deliberate run with Docker/network;
+do not include it as an offline gate or substitute it for an import rehearsal.
+
 ### Shared room checks
 
 For [ADR 0159](adr/0159-independent-accounts.md),
@@ -1808,10 +1877,10 @@ output. Report which scenarios were actually exercised:
   or reload clears the pending link. Check expiry across retries and
   refusal of a node link. Open the address alone without a key: no
   access. Only **Paste a link** should reveal the token field.
-- With an isolated engine role lacking `CREATEDB`, check invitation
-  issue and member signup with a previously issued link. Both should
-  report `member_setup_unavailable`. Restore the privilege and retry
-  within the original deadline.
+- With both migration and runtime roles lacking `CREATEDB`, check invitation
+  issue and member signup succeed with correctly scoped rows and no new
+  database. Missing runtime grants must fail closed; do not repair signup by
+  granting database creation. See [RLS checks](#workspace-row-security-and-migration).
 - Check ordinary operator and self-pairing links after setup. No profile
   step or ability to rename the account. Restart, revoke all devices and
   try the operator command again. Repeat after upgrading an installation

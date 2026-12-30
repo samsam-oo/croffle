@@ -1,8 +1,9 @@
 //! Existing destinations for Organize. Only paths and prompt-local numbers
 //! leave the engine. Keep the original IDs and titles to check under lock.
 
+use crate::db::PgPool;
 use serde::Serialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{
     CATCH_ALLS, MAX_FOLDER_BYTES, MEMBER_TITLES, MIN_FILED, PLACEHOLDERS, json, one_line, topics,

@@ -1,8 +1,8 @@
 //! Pairing over HTTP, and MCP registrations through `POST /api/mcp`.
 
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::{Harness, RawResponse};
 

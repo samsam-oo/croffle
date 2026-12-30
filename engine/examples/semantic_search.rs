@@ -37,10 +37,11 @@ use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::{db, documents, http, outbound, server};
 use serde_json::{Value, json};
-use sqlx::postgres::{PgConnectOptions, PgPool};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::net::TcpListener;
 
@@ -186,10 +187,12 @@ fn hits(found: &Value) -> Vec<i64> {
 }
 
 async fn run(options: PgConnectOptions) {
-    let pool = db::connect(options)
+    let admin = db::connect(options)
         .await
         .expect("connect to smoke database");
-    db::migrate(&pool).await.expect("migrate smoke database");
+    db::migrate(&admin).await.expect("migrate smoke database");
+    let pool = db::runtime(&admin).await.expect("connect to smoke runtime");
+    admin.close().await;
     let vector: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
             .fetch_one(&pool)

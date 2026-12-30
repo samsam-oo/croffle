@@ -31,10 +31,10 @@ use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{Adapter, Channels, Command, Incoming, Sink};
 use croffle_engine::chat::{Action, Chat};
 use croffle_engine::config::ApprovalMode;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::http::AppState;
 use croffle_engine::settings;
-use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tracing::subscriber::DefaultGuard;
 

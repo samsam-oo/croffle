@@ -4,7 +4,8 @@
 
 use std::path::PathBuf;
 
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::db::PgPool;
+use sqlx::{Postgres, Transaction};
 
 use super::{DIR, DOMAIN};
 use crate::mcp::oauth::store::Vault;

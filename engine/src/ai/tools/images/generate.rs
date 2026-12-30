@@ -14,10 +14,11 @@
 
 use std::collections::HashMap;
 
+use crate::db::PgPool;
 use croffle_proto::v1;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{Posted, Source, admitted, caption, load};
 use crate::ai::draw::{Drawn, Lost, MAX_REFERENCES, Made, Passed, Unmade};

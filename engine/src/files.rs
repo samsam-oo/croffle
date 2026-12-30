@@ -38,6 +38,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crate::db::PgPool;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -45,7 +46,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::ai::compact::json_line;
 use crate::http::{self, AppState};

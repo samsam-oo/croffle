@@ -2,7 +2,7 @@
 //! embedding service and keyword fallback as `/doc`, outside the claim's
 //! transaction. Looking up context here never counts as a recall.
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use super::Sample;
 use crate::documents::search;

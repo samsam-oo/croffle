@@ -373,7 +373,7 @@ impl Shelf {
                     to_timestamp(recalled) \
              FROM unnest($2::bigint[], $3::bytea[], $4::float8[], $5::float8[], $6::integer[], \
                          $7::float8[], $8::float8[]) AS t(id, hash, confidence, importance, n, confirmed, recalled) \
-             ON CONFLICT (bot_id, document_id, note_hash) DO UPDATE SET \
+             ON CONFLICT (workspace_id, bot_id, document_id, note_hash) DO UPDATE SET \
                  confidence = excluded.confidence, importance = excluded.importance, \
                  reinforcements = excluded.reinforcements, last_confirmed_at = excluded.last_confirmed_at, \
                  last_recalled_at = excluded.last_recalled_at",

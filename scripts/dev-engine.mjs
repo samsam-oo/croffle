@@ -17,8 +17,8 @@
 // `pair [ORIGIN]`: builds once and prints a one-time device pairing link for
 // the development engine, on ORIGIN (default http://127.0.0.1:5173).
 //
-// Cargo and build scripts never get DATABASE_URL or CROFFLE_SECRET_KEY in
-// their environment; only the engine does.
+// Cargo and build scripts never get DATABASE_URL, CROFFLE_RUNTIME_PASSWORD or
+// CROFFLE_SECRET_KEY in their environment; only the engine does.
 
 import { spawn } from 'node:child_process';
 import { watch } from 'node:fs';
@@ -55,6 +55,7 @@ const MANIFESTS = {
 
 const buildEnv = { ...process.env };
 delete buildEnv.DATABASE_URL;
+delete buildEnv.CROFFLE_RUNTIME_PASSWORD;
 delete buildEnv.CROFFLE_SECRET_KEY;
 
 const children = new Set();

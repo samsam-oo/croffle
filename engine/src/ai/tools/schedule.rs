@@ -72,12 +72,13 @@
 
 mod device;
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::parse;
 use crate::Fault;
@@ -520,9 +521,10 @@ async fn prepare(context: &super::Context<'_>, body: Value) -> Result<Plan, Faul
     if count(context.pool, context.session).await? >= MAX_ACTIVE {
         return Err(Fault::Limited);
     }
-    let mut db = context.pool.acquire().await?;
+    let mut db = context.pool.begin().await?;
     chain::own_schedules(&mut db, context.turn, context.bot, MAX_ACTIVE).await?;
     chain::check(&mut db, context.turn, 1).await?;
+    db.commit().await?;
     Ok(plan)
 }
 

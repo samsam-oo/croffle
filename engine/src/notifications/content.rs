@@ -3,8 +3,8 @@
 //! closed since the event, and a live client can supply any cursor, not just
 //! a due one.
 
+use crate::db::PgPool;
 use serde::Serialize;
-use sqlx::PgPool;
 
 use crate::ai::tools::asking::schema::{self, Quick};
 use crate::chat::tree;

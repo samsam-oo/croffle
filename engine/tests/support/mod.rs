@@ -19,11 +19,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
+use croffle_engine::db::PgPool;
 use croffle_engine::ingress::{ALLOW_PUBLIC, IngressPolicy, PROXY_KEY};
 use croffle_engine::nodes::Hub;
 use croffle_engine::{db, http, server};
 use serde_json::{Value, json};
-use sqlx::postgres::{PgConnectOptions, PgPool};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
@@ -721,7 +722,7 @@ pub async fn begun(pool: &PgPool, root: i64) -> i32 {
 pub async fn spent(pool: &PgPool, root: i64, started: i32) {
     sqlx::query(
         "INSERT INTO croffle.chain_roots (root, started) VALUES ($1, $2) \
-         ON CONFLICT (root) DO UPDATE SET started = EXCLUDED.started",
+         ON CONFLICT (workspace_id, root) DO UPDATE SET started = EXCLUDED.started",
     )
     .bind(root)
     .bind(started)

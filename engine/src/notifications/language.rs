@@ -3,8 +3,8 @@
 //! and terms of `web/src/i18n/README.md`. Titles are cut to 96 characters and
 //! fixed bodies are not, so each has to stay within 120.
 
+use crate::db::PgPool;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use crate::Fault;
 use crate::chat::tree::NEW_CHAT;

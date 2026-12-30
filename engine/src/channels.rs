@@ -62,8 +62,8 @@ use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::db::PgPool;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
-use sqlx::PgPool;
 use tokio::task::JoinSet;
 
 use crate::Fault;
@@ -508,7 +508,7 @@ impl Sink for Store {
         if let Some(next) = next {
             sqlx::query(
                 "INSERT INTO croffle.channel_cursors (platform, room, cursor) \
-                 VALUES ($1, $2, $3) ON CONFLICT (platform, room) \
+                 VALUES ($1, $2, $3) ON CONFLICT (workspace_id, platform, room) \
                  DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = now()",
             )
             .bind(self.platform)

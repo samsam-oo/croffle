@@ -1,6 +1,9 @@
 # 0163 — Local accounts, friends and shared chats
 
 - Status: proposed
+- Item 1's separate databases and related provisioning/backup consequences
+  superseded in part by [0373](0373-workspace-row-security.md) (proposed):
+  one shared database with forced workspace row security and offline import.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): a bot asked by a friend or in a room has its owner's croffle
   tools.

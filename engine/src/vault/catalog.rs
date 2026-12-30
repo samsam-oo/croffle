@@ -1,9 +1,9 @@
 //! Private bot discovery. Only the connection list is local; every deeper
 //! page is projected from a fresh, authorized reader response.
 
+use crate::db::PgPool;
 use croffle_provider::Browse;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::{providers, require_unlocked, store};
 use crate::auth::{Auth, Kind};

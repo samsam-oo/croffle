@@ -36,10 +36,10 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::db::PgPool;
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::PgPool;
 
 use super::parse;
 use crate::auth::Auth;

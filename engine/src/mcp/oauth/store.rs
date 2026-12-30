@@ -51,12 +51,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::db::PgPool;
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -156,7 +157,7 @@ async fn install(
         }
         let inserted = sqlx::query(
             "INSERT INTO croffle.mcp_oauth_grants (server_id, generation, status) \
-             VALUES ($1, $2, 'connected') ON CONFLICT (server_id) DO NOTHING",
+             VALUES ($1, $2, 'connected') ON CONFLICT (workspace_id, server_id) DO NOTHING",
         )
         .bind(id)
         .bind(generation)

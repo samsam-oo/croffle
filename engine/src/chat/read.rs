@@ -8,14 +8,15 @@
 //! never part of its history or of what an AI sees. The Inbox keeps its own
 //! marks (see [`crate::inbox`]).
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use croffle_proto::v1;
 use serde::Deserialize;
+use sqlx::Postgres;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{PgPool, Postgres};
 
 use crate::auth::Kind;
 use crate::http::{self, AppState};
@@ -132,7 +133,7 @@ async fn chat(pool: &PgPool, SeenChat { chat, cursor }: SeenChat) -> Result<Opti
     Ok(newest.map(|newest| {
         let write = sqlx::query(
             "INSERT INTO croffle.chat_reads AS r (session_id, cursor) VALUES ($1, $2) \
-             ON CONFLICT (session_id) DO UPDATE SET cursor = EXCLUDED.cursor WHERE r.cursor < $3",
+             ON CONFLICT (workspace_id, session_id) DO UPDATE SET cursor = EXCLUDED.cursor WHERE r.cursor < $3",
         )
         .bind(chat)
         .bind(mark)
@@ -155,7 +156,7 @@ async fn room(pool: &PgPool, SeenRoom { room, count }: SeenRoom) -> Result<Optio
         let text = format!("room:{room}:{mark}");
         let write = sqlx::query(
             "INSERT INTO croffle.room_reads AS r (room, count) VALUES ($1, $2) \
-             ON CONFLICT (room) DO UPDATE SET count = EXCLUDED.count WHERE r.count < EXCLUDED.count",
+             ON CONFLICT (workspace_id, room) DO UPDATE SET count = EXCLUDED.count WHERE r.count < EXCLUDED.count",
         )
         .bind(room)
         .bind(mark);

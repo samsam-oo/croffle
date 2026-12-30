@@ -1,5 +1,5 @@
 //! Installation identity and exact peer policy. A device selects its own
-//! workspace for authentication, never the database that owns this policy.
+//! workspace for authentication, never the primary workspace that owns this policy.
 
 use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, StatusCode};

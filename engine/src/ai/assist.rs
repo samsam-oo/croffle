@@ -17,7 +17,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 use tokio::sync::Semaphore;
 
 use super::data::{self, Attempt, Profile, Provider};

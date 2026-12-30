@@ -1,4 +1,4 @@
-//! A paired device acts only for its routed account. The control database
+//! A paired device acts only for its routed account. The primary workspace
 //! holds relationships and grants; only the grantor's workspace supplies bots.
 
 mod deletion;
@@ -253,7 +253,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                  JOIN croffle.local_members m ON m.room = r.id \
                  WHERE actor.user_id = $1 AND NOT actor.departed AND NOT m.departed \
                    AND r.status = 'active' AND r.timeline->>'direct' IS NULL \
-                 GROUP BY r.id \
+                 GROUP BY r.workspace_id, r.id \
                  HAVING jsonb_agg(jsonb_build_array(m.user_id, m.bot_ids) \
                                   ORDER BY m.user_id COLLATE \"C\") = $2 \
                  ORDER BY r.created_at DESC, r.id DESC LIMIT 1",

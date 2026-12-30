@@ -258,9 +258,10 @@
 
 use std::time::Duration;
 
+use crate::db::PgPool;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use serde_json::{Map, Value};
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::time::{self, MissedTickBehavior};

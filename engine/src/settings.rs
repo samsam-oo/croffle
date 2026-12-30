@@ -96,10 +96,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
 
+use crate::db::PgPool;
 use croffle_proto::{is_effort, is_model, v1};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use url::Url;
 
 use crate::Fault;
@@ -1062,10 +1063,10 @@ pub async fn put(
     };
     let sql = if first_only {
         "INSERT INTO croffle.settings (key, value, updated_by) VALUES ($1, $2, $3) \
-         ON CONFLICT (key) DO NOTHING"
+         ON CONFLICT (workspace_id, key) DO NOTHING"
     } else {
         "INSERT INTO croffle.settings (key, value, updated_by) VALUES ($1, $2, $3) \
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, \
+         ON CONFLICT (workspace_id, key) DO UPDATE SET value = EXCLUDED.value, \
          updated_by = EXCLUDED.updated_by, updated_at = now()"
     };
     let written = sqlx::query(sql)
@@ -1146,7 +1147,7 @@ impl Restart {
         if self.memory {
             sqlx::query(
                 "INSERT INTO croffle.idle_reviews (bot_id) VALUES ($1) \
-                 ON CONFLICT (bot_id) DO UPDATE SET attempts = 0",
+                 ON CONFLICT (workspace_id, bot_id) DO UPDATE SET attempts = 0",
             )
             .bind(self.bot)
             .execute(&mut **tx)
@@ -1157,7 +1158,7 @@ impl Restart {
             // cycle cannot spend an already reserved day again.
             sqlx::query(
                 "INSERT INTO croffle.dream_reviews (bot_id) VALUES ($1) \
-                 ON CONFLICT (bot_id) DO UPDATE \
+                 ON CONFLICT (workspace_id, bot_id) DO UPDATE \
                  SET claim = NULL, claim_expires = NULL, retry_at = NULL, \
                      window_start_ms = NULL, ideas = '{}', ideas_until = NULL",
             )
@@ -1185,7 +1186,7 @@ impl Restart {
                 "INSERT INTO croffle.skill_reviews (session_id, cursor, seen) \
                  SELECT s.id, 0, 0 FROM croffle.sessions s WHERE s.bot_id = $1 AND ",
                 learnable!("s"),
-                " ORDER BY s.id ON CONFLICT (session_id) DO UPDATE SET attempts = 0",
+                " ORDER BY s.id ON CONFLICT (workspace_id, session_id) DO UPDATE SET attempts = 0",
             ))
             .bind(self.bot)
             .execute(&mut **tx)
@@ -1300,7 +1301,7 @@ pub async fn lock_learning(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Resu
 pub async fn mark_first_sign_in(tx: &mut Transaction<'_, Postgres>) -> Result<bool, Fault> {
     let value = Key::FirstSignIn.validate(&Value::Bool(true))?;
     Ok(sqlx::query(
-        "INSERT INTO croffle.settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING",
+        "INSERT INTO croffle.settings (key, value) VALUES ($1, $2) ON CONFLICT (workspace_id, key) DO NOTHING",
     )
     .bind(FIRST_SIGN_IN)
     .bind(&value)
@@ -1340,7 +1341,7 @@ pub async fn seed_ai(pool: &PgPool, initial: &str) -> Result<(), Fault> {
     let value = Key::AiDefault.validate(&value)?;
     sqlx::query(
         "INSERT INTO croffle.settings (key, value) VALUES ('ai.default', $1) \
-         ON CONFLICT (key) DO NOTHING",
+         ON CONFLICT (workspace_id, key) DO NOTHING",
     )
     .bind(&value)
     .execute(pool)

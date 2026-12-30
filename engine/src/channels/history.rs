@@ -18,9 +18,9 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::time::timeout;
 
 use super::policy::{self, Incoming};

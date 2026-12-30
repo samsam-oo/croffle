@@ -1,10 +1,10 @@
 //! Pairing-bound clicks and live alerts need no push registration.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use super::{Language, content, extras};
 use crate::Fault;

@@ -143,6 +143,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::db::PgPool;
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
 use axum::handler::Handler;
@@ -153,7 +154,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use futures_util::future::BoxFuture;
-use sqlx::PgPool;
 
 use crate::accounts::{self, Accounts, Registry};
 use crate::ai::{self, Ai};

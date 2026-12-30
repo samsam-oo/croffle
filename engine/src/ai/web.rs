@@ -4,8 +4,8 @@
 
 use std::sync::atomic::Ordering;
 
+use crate::db::PgPool;
 use serde::Serialize;
-use sqlx::PgPool;
 
 use super::catalog::invisible;
 use super::{Piece, Turn, tools};

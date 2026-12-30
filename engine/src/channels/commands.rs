@@ -14,9 +14,9 @@
 //! [`prepare_thread`], which opens the Discord thread of an automatic answer
 //! before there is one.
 
+use crate::db::PgPool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
 
 use super::policy::Incoming;
 use super::registry::{self, Connection};

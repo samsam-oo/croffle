@@ -43,9 +43,10 @@
 //! So are the [`topics`], one on each of the agent's other actions, on help
 //! with croffle, and on proving how a project runs.
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::channel::{self, Guide};
 use super::schedule::lock_devices;
@@ -775,7 +776,7 @@ async fn bind(
         "INSERT INTO croffle.skill_activations \
          (bot_id, document_id, version, approval_id, approved_by) \
          VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (bot_id, document_id) DO UPDATE SET version = EXCLUDED.version, \
+         ON CONFLICT (workspace_id, bot_id, document_id) DO UPDATE SET version = EXCLUDED.version, \
          approval_id = EXCLUDED.approval_id, approved_by = EXCLUDED.approved_by, \
          created_at = now()",
     )

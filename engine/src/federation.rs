@@ -11,6 +11,7 @@ pub(crate) mod settings;
 use std::convert::Infallible;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use aws_lc_rs::hmac;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
@@ -20,7 +21,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{Acquire, PgConnection, PgPool};
+use sqlx::{Acquire, PgConnection};
 use tokio::sync::Semaphore;
 use tokio::time::{self, MissedTickBehavior};
 use url::Url;
@@ -110,10 +111,11 @@ fn endpoint(domain: &str) -> Result<Url, Fault> {
 /// Check both before DNS and immediately before transmission. No database
 /// connection, lease transaction or row lock spans network I/O.
 async fn authorize(pool: &PgPool, peer: &str, own: &str) -> Result<(), Fault> {
-    let mut db = pool.acquire().await?;
+    let mut db = pool.begin().await?;
     if settings::check(&mut db, peer).await? != own {
         return Err(Fault::Forbidden);
     }
+    db.commit().await?;
     Ok(())
 }
 
@@ -173,7 +175,7 @@ async fn admit(pool: &PgPool, client: ClientAddr) -> Result<(), Fault> {
         let attempts: i32 = sqlx::query_scalar(
             "INSERT INTO croffle.federation_attempts AS a (source, minute, attempts) \
              VALUES ($1, date_trunc('minute', now()), 1) \
-             ON CONFLICT (source) DO UPDATE SET minute = excluded.minute, \
+             ON CONFLICT (workspace_id, source) DO UPDATE SET minute = excluded.minute, \
              attempts = CASE WHEN a.minute < excluded.minute THEN 1 ELSE a.attempts + 1 END \
              WHERE a.minute < excluded.minute OR a.attempts < $2 RETURNING attempts",
         )
@@ -338,7 +340,7 @@ pub(crate) async fn enqueue(
     }
     sqlx::query(
         "WITH next AS (INSERT INTO croffle.federation_sent AS s (domain, last_sent) VALUES ($1, 1) \
-         ON CONFLICT (domain) DO UPDATE SET last_sent = s.last_sent + 1 RETURNING last_sent) \
+         ON CONFLICT (workspace_id, domain) DO UPDATE SET last_sent = s.last_sent + 1 RETURNING last_sent) \
          INSERT INTO croffle.federation_outbox (domain, seq, kind, body) \
          SELECT $1, last_sent, $2, $3::text::jsonb FROM next",
     )

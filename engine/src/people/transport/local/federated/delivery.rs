@@ -71,7 +71,7 @@ pub(in super::super) async fn audience(
         settings::check(db, &domain).await?;
         sqlx::query(
             "INSERT INTO croffle.room_peers (room, domain, history) VALUES ($1, $2, $3) \
-             ON CONFLICT (room, domain) DO UPDATE SET ready = false, history = excluded.history",
+             ON CONFLICT (workspace_id, room, domain) DO UPDATE SET ready = false, history = excluded.history",
         )
         .bind(room)
         .bind(&domain)

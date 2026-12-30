@@ -114,8 +114,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::compact::private_chat;
 use crate::Fault;

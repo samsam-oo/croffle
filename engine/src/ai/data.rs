@@ -153,11 +153,12 @@ pub(crate) mod ideas;
 
 use std::collections::HashSet;
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::api::{device, optional_object, read_json, read_json_within, respond};
 use crate::documents::Unique;

@@ -40,13 +40,14 @@
 //!
 //! Both need `Authorization: Bearer <key>` of any active device.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, MissedTickBehavior};
 
@@ -221,7 +222,7 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
              CASE WHEN t.ends > now() THEN t.ends END) \
          FROM (SELECT to_timestamp(created_at_ms / 1000.0) + $9 * interval '1 second' AS ends \
                FROM croffle.events WHERE cursor = $4) t \
-         ON CONFLICT (turn) WHERE status = 'pending' DO NOTHING",
+         ON CONFLICT (workspace_id, turn) WHERE status = 'pending' DO NOTHING",
     )
     .bind(&request)
     .bind(context.session)

@@ -90,7 +90,7 @@ fn calls_everyone(text: &str) -> bool {
 ///
 /// [`platform::permission`]: crate::channels::platform::permission
 pub(crate) async fn platform_execute(
-    _pool: &sqlx::PgPool,
+    _pool: &crate::db::PgPool,
     c: &Connection,
     s: &Secrets,
     op: &Operation,
@@ -180,7 +180,7 @@ pub(crate) async fn platform_execute(
 }
 
 pub(crate) async fn platform_read(
-    _pool: &sqlx::PgPool,
+    _pool: &crate::db::PgPool,
     c: &Connection,
     s: &Secrets,
     op: &Operation,
@@ -469,7 +469,7 @@ mod tests {
     }
 
     async fn run(api: &url::Url, op: &Operation) -> Result<Value, Fault> {
-        let pool = sqlx::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
+        let pool = crate::db::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
             .expect("lazy test pool");
         let (c, s) = (
             super::super::tests::connection(),
@@ -495,7 +495,7 @@ mod tests {
         );
         mock.answer("POST /channels/300/messages", 200, json!({"id":"400"}));
         let c = super::super::tests::connection();
-        let pool = sqlx::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
+        let pool = crate::db::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
             .expect("lazy test pool");
         let op = Operation {
             op: "upload".into(),
@@ -604,7 +604,7 @@ mod tests {
             super::super::tests::connection(),
             super::super::tests::secrets(),
         );
-        let pool = sqlx::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
+        let pool = crate::db::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
             .expect("lazy test pool");
         let mut op = Operation {
             op: "attachments".into(),
@@ -647,7 +647,7 @@ mod tests {
             ..Operation::default()
         };
         let c = super::super::tests::connection();
-        let pool = sqlx::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
+        let pool = crate::db::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
             .expect("lazy test pool");
         let file = super::super::super::TEST_API
             .scope(

@@ -154,7 +154,7 @@ pub(crate) async fn settings(State(state): State<AppState>, request: Request) ->
         "INSERT INTO croffle.chat_context_settings AS p (bot_id, auto_compact, keep_warm, recall) \
          SELECT s.bot_id, $2, $3, coalesce($4, true) FROM croffle.sessions s WHERE ",
         direct_chat!(),
-        " ON CONFLICT (bot_id) DO UPDATE SET auto_compact = EXCLUDED.auto_compact, \
+        " ON CONFLICT (workspace_id, bot_id) DO UPDATE SET auto_compact = EXCLUDED.auto_compact, \
                                              keep_warm = EXCLUDED.keep_warm, \
                                              recall = coalesce($4, p.recall) \
           RETURNING bot_id",

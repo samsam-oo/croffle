@@ -6,7 +6,7 @@
 //! documents of their bot.
 
 use croffle_engine::db;
-use sqlx::PgPool;
+use croffle_engine::db::PgPool;
 
 use crate::support::TestDb;
 
@@ -222,7 +222,7 @@ async fn approvals_for_published_notes_do_not_open_live_knowledge() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(NOTES_ONLY, &pool)
+        .run_to(NOTES_ONLY, pool.raw())
         .await
         .expect("migrate to before live knowledge");
     let owner = legacy_owner(&pool).await;
@@ -246,7 +246,7 @@ async fn approvals_for_published_notes_do_not_open_live_knowledge() {
     let data = rows(&pool, DATA).await;
 
     db::migrator()
-        .run_to(LIVE_KNOWLEDGE, &pool)
+        .run_to(LIVE_KNOWLEDGE, pool.raw())
         .await
         .expect("open live knowledge");
 
@@ -281,7 +281,7 @@ async fn approvals_for_isolated_answers_do_not_open_a_full_chat() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(ISOLATED_ASKS, &pool)
+        .run_to(ISOLATED_ASKS, pool.raw())
         .await
         .expect("migrate to before full chat");
     let owner = legacy_owner(&pool).await;
@@ -305,7 +305,7 @@ async fn approvals_for_isolated_answers_do_not_open_a_full_chat() {
     let data = rows(&pool, DATA).await;
 
     db::migrator()
-        .run_to(FULL_CHAT, &pool)
+        .run_to(FULL_CHAT, pool.raw())
         .await
         .expect("open full chat");
 
@@ -348,7 +348,7 @@ async fn published_notes_become_documents_and_profiles_go() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(WITH_SHARING, &pool)
+        .run_to(WITH_SHARING, pool.raw())
         .await
         .expect("migrate to before the end of sharing");
     let owner = legacy_owner(&pool).await;
@@ -408,7 +408,7 @@ async fn published_notes_become_documents_and_profiles_go() {
     let documents = rows(&pool, DOCUMENTS).await;
 
     db::migrator()
-        .run_to(WITHOUT_SHARING, &pool)
+        .run_to(WITHOUT_SHARING, pool.raw())
         .await
         .expect("end sharing");
 
@@ -481,7 +481,7 @@ async fn chats_of_connected_apps_are_marked() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(UNMARKED_CHATS, &pool)
+        .run_to(UNMARKED_CHATS, pool.raw())
         .await
         .expect("migrate to before the mark");
     let owner = legacy_owner(&pool).await;
@@ -507,7 +507,7 @@ async fn chats_of_connected_apps_are_marked() {
     .expect("give the connection a chat");
 
     db::migrator()
-        .run_to(MARKED_CHATS, &pool)
+        .run_to(MARKED_CHATS, pool.raw())
         .await
         .expect("mark the chats");
     assert_eq!(

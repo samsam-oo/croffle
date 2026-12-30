@@ -30,6 +30,7 @@ use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
 use croffle_engine::config::ApprovalMode;
+use croffle_engine::db::PgPool;
 use croffle_engine::documents::idle;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
@@ -37,7 +38,6 @@ use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::nodes::Hub;
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::fakes::{self, CLAUDE_ALPHA, CODEX_ALPHA, Fakes, TOKEN_A, TOKEN_B};

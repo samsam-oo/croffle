@@ -40,6 +40,7 @@
 use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr};
 
+use crate::db::PgPool;
 use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::header::{self, HeaderMap};
@@ -49,7 +50,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, Postgres, Transaction};
 use url::{Host, Url, form_urlencoded};
 
 use super::{Grant, SCOPES};
@@ -550,7 +551,7 @@ async fn allow(
         .await?;
         sqlx::query(
             "INSERT INTO croffle.connect_clients (id, name, redirect_uris, approved) \
-             VALUES ($1, $2, $3, TRUE) ON CONFLICT (id) DO NOTHING",
+             VALUES ($1, $2, $3, TRUE) ON CONFLICT (workspace_id, id) DO NOTHING",
         )
         .bind(&pending.client_id)
         .bind(name)
@@ -995,7 +996,7 @@ async fn admit(tx: &mut Transaction<'_, Postgres>, limit: &Limit, ip: IpAddr) ->
     sqlx::query(
         "INSERT INTO croffle.connect_attempts AS a (kind, source, window_start, attempts) \
          VALUES ($1, $2, date_bin('1 minute', now(), timestamptz 'epoch'), 1) \
-         ON CONFLICT (kind, source) DO UPDATE SET attempts = a.attempts + 1",
+         ON CONFLICT (workspace_id, kind, source) DO UPDATE SET attempts = a.attempts + 1",
     )
     .bind(limit.kind)
     .bind(source.as_slice())

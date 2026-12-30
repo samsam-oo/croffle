@@ -457,7 +457,7 @@ async fn commands_that_follow_each_other_end() {
     for approvals in [json!({}), json!({ "commands": "manual" })] {
         sqlx::query(
             "INSERT INTO croffle.settings (key, value) VALUES ($1, $2) \
-             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+             ON CONFLICT (workspace_id, key) DO UPDATE SET value = EXCLUDED.value",
         )
         .bind(format!("bot.{}.approvals", setup.bot))
         .bind(approvals)

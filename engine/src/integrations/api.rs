@@ -927,7 +927,7 @@ async fn attach(
 /// Whether the provider deleted the connection of `replaced`, which its
 /// account no longer uses. The app's own grant is not revoked: the new
 /// connection of the same identity may rest on it.
-async fn discarded(pool: &sqlx::PgPool, replaced: &Target) -> bool {
+async fn discarded(pool: &crate::db::PgPool, replaced: &Target) -> bool {
     let discard = async {
         client(pool, &replaced.profile)?
             .discard(&replaced.account.connection_id)

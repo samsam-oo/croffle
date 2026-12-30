@@ -654,7 +654,7 @@ mod tests {
     #[tokio::test]
     async fn a_screenshot_this_turn_never_took_is_a_conflict() {
         // Nothing listens there: a screenshot is never looked up in the database.
-        let pool = sqlx::PgPool::connect_lazy("postgres://croffle@127.0.0.1:1/croffle")
+        let pool = crate::db::PgPool::connect_lazy("postgres://croffle@127.0.0.1:1/croffle")
             .expect("lazy pool");
         let state = AppState::new(pool);
         let context = Context {

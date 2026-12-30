@@ -31,6 +31,7 @@ use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::channels::{Adapter, Channels, Command, Sink};
 use croffle_engine::chat::Chat;
 use croffle_engine::config::ApprovalMode;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
@@ -39,7 +40,6 @@ use croffle_engine::nodes::{self, Hub, Image, ToolOutput};
 use croffle_proto::v1;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -138,7 +138,11 @@ impl Setup {
 
     async fn start_with(mode: ApprovalMode, ai: Ai, ingress: IngressPolicy) -> Self {
         let db = TestDb::migrated().await;
-        let pool = db.pool().await;
+        let admin = db.pool().await;
+        let pool = croffle_engine::db::runtime(&admin)
+            .await
+            .expect("connect runtime for multi-account tools");
+        admin.close().await;
         let browser = BrowserHome::default();
         let hub = browser.hub();
         let state =

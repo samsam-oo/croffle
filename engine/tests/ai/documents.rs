@@ -46,7 +46,7 @@ impl Docs {
         self.harness.addr()
     }
 
-    fn pool(&self) -> &sqlx::PgPool {
+    fn pool(&self) -> &croffle_engine::db::PgPool {
         &self.harness.pool
     }
 
@@ -1055,7 +1055,7 @@ async fn the_upgrade_adds_one_empty_user_and_leaves_memory_alone() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_USER, &pool)
+        .run_to(BEFORE_USER, pool.raw())
         .await
         .expect("migrate to before the USER profile");
     let device: i64 = sqlx::query_scalar(
