@@ -1,8 +1,8 @@
 /**
  * Engine connection state machine behind `useEngine`: pairing, the stored
  * device key, the authenticated `/ws` event stream with resumable cursors,
- * and the JSON API. Chat stays in memory only; nothing here is persisted
- * except the device key, through the storage feature.
+ * typed RPC, and the remaining JSON API. Chat stays in memory only; nothing
+ * here is persisted except the device key, through the storage feature.
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
 import type {
@@ -44,7 +44,9 @@ import { disconnectNotifications } from "../settings/notificationPlatform";
 import { clearKey, loadKey, saveKey } from "../storage";
 import { PairingStore } from "../storage/pairing";
 import { compactTurn } from "./compact";
+import * as chatRpc from "./chatRpc";
 import * as api from "./http";
+import { closeRpc } from "./rpc";
 import { Outbox, type Refusal } from "./outbox";
 import { MAX_NAME_CHARS, problemText } from "./problems";
 import {
@@ -506,6 +508,7 @@ export class EngineClient {
     window.removeEventListener("online", this.#onOnline);
     window.removeEventListener("pagehide", this.#onPageHide);
     document.removeEventListener("visibilitychange", this.#onVisibility);
+    closeRpc(this.#key);
     this.#close();
     this.#emit();
   };
@@ -688,7 +691,7 @@ export class EngineClient {
     this.#upload((key) => api.uploadImage(key, image));
 
   readonly uploadFile = (file: SentFile): Promise<string> =>
-    this.#upload((key) => api.uploadFile(key, file));
+    this.#upload((key) => chatRpc.uploadFile(key, file));
 
   async #upload(upload: (key: string) => Promise<string>): Promise<string> {
     const key = this.#key;
@@ -721,7 +724,7 @@ export class EngineClient {
   async #postRead(mark: ReadMark): Promise<void> {
     const key = this.#key;
     try {
-      await api.markRead(key, mark);
+      await chatRpc.markRead(key, mark);
     } catch (error) {
       if (
         key === this.#key &&
@@ -1499,6 +1502,7 @@ export class EngineClient {
     this.#dropLink();
     this.#replaced = true;
     cancelPushChoice();
+    closeRpc(this.#suspended || this.#key);
     this.#close();
     this.#clearData();
     this.#suspended = "";
@@ -1641,6 +1645,7 @@ export class EngineClient {
       return;
     }
     if (previous === "") haptic("success");
+    closeRpc(previous);
     this.#suspended = "";
     this.#pairing = false;
     this.#close();
@@ -1745,6 +1750,7 @@ export class EngineClient {
     this.#epoch += 1;
     this.#dropLink();
     const previous = this.#suspended || this.#key;
+    closeRpc(previous);
     this.#close();
     this.#clearData();
     this.#suspended = "";
@@ -1780,6 +1786,7 @@ export class EngineClient {
   /** A suspended account may be restored. Keep the key, not its contents. */
   #suspend(): void {
     cancelPushChoice();
+    closeRpc(this.#key);
     this.#close();
     this.#clearData();
     this.#suspended = this.#key;

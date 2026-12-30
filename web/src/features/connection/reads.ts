@@ -176,19 +176,11 @@ export class ReadReports {
     connected: boolean,
   ): void {
     const status = error instanceof RequestError ? error.status : 0;
-    const missing = status === 404 || status === 405;
-    if (
-      !missing &&
-      status >= 400 &&
-      status < 500 &&
-      status !== 408 &&
-      status !== 429
-    ) {
-      // The chat or room is gone.
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      // The chat or room is gone, or the mark cannot be accepted.
       return;
     }
     this.#flushing = false;
-    if (missing && connected) this.closed();
     // A later mark took its place, or the engine has it after all.
     if (
       this.#waiting.has(key) ||

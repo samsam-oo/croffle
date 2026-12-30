@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 
 import type { ChatFile, Engine } from "../connection";
-import { chatFiles } from "../connection/http";
+import { chatFiles } from "../connection/chatRpc";
 
 /** The lists read so far, of one device and event log at a time. */
 let known = {
@@ -45,7 +45,8 @@ export function useMessageFiles(
   useEffect(() => {
     if (!wanted) return;
     let current = true;
-    chatFiles(key, cursor).then(
+    const controller = new AbortController();
+    chatFiles(key, cursor, controller.signal).then(
       (list) => {
         if (!current) return;
         if (list.length === count) {
@@ -61,6 +62,7 @@ export function useMessageFiles(
     );
     return () => {
       current = false;
+      controller.abort();
     };
   }, [wanted, scope, key, cursor, count, tries]);
 

@@ -24,16 +24,12 @@ import type {
   MessagePage,
   NodeInfo,
   Quote,
-  ReadMark,
   Rewound,
-  SentFile,
   TreeChange,
 } from "./types";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
-import { dataUrl } from "./dataUrl";
 import {
-  MAX_FILE_BYTES,
   MAX_FILE_NAME,
   MAX_IMAGES,
   MAX_QUOTES,
@@ -137,14 +133,8 @@ const PLACEMENT_LIMIT_MS = 15_000;
 const PAIR_LIMIT_MS = 30_000;
 /** Creating a member provisions a new workspace database. */
 const JOIN_LIMIT_MS = 125_000;
-/** Longest wait for a read mark: later ones wait for it. */
-const READ_LIMIT_MS = 15_000;
 /** Longest wait for an image upload, which the engine ends after a minute. */
 const UPLOAD_LIMIT_MS = 65_000;
-/** Longest wait for a file upload, which it ends after three. */
-const FILE_UPLOAD_LIMIT_MS = 185_000;
-/** Longest wait for the list of a message's files. */
-const FILE_LIST_LIMIT_MS = 15_000;
 /** Most participants of a group chat. */
 const MAX_MEMBERS = 64;
 /** Most characters (code points) of a message's text in the chat tree. */
@@ -1036,27 +1026,6 @@ export function uploadImage(key: string, image: Blob): Promise<string> {
   return upload("/api/chat/images", key, image, UPLOAD_LIMIT_MS);
 }
 
-/**
- * `POST /api/chat/files`: uploads one file for a message this device sends
- * next, with the text read from it unless it is text; resolves to its ID.
- */
-export async function uploadFile(key: string, file: SentFile): Promise<string> {
-  const { name, type, data, text: read, truncated } = file;
-  const url = await dataUrl(data);
-  return upload(
-    "/api/chat/files",
-    key,
-    {
-      name,
-      type,
-      data: url.slice(url.indexOf(",") + 1),
-      ...(read === undefined ? {} : { text: read }),
-      ...(truncated === undefined ? {} : { truncated }),
-    },
-    FILE_UPLOAD_LIMIT_MS,
-  );
-}
-
 async function upload(
   path: string,
   key: string,
@@ -1072,26 +1041,6 @@ async function upload(
     throw invalid();
   }
   return uploaded;
-}
-
-/** `GET /api/chat/files/{cursor}`: the files of the message at `cursor`. */
-export async function chatFiles(
-  key: string,
-  cursor: bigint,
-): Promise<readonly ChatFile[]> {
-  const fields = record(
-    await request(
-      "GET",
-      `/api/chat/files/${String(cursor)}`,
-      key,
-      undefined,
-      undefined,
-      FILE_LIST_LIMIT_MS,
-    ),
-  );
-  return list(fields["files"] ?? null, MAX_IMAGES).map((value) =>
-    chatFileOf(record(value)),
-  );
 }
 
 function chatFileOf(file: Record<string, Json>): ChatFile {
@@ -1111,54 +1060,6 @@ function chatFileOf(file: Record<string, Json>): ChatFile {
     bytes: count(file["bytes"]),
     truncated: flag(file["truncated"]),
   };
-}
-
-/**
- * `GET /api/chat/files/{cursor}/{index}`: the original of a file, for the
- * user to save.
- */
-export async function chatFile(
-  key: string,
-  cursor: bigint,
-  index: number,
-): Promise<Blob> {
-  const response = await fetch(
-    `/api/chat/files/${String(cursor)}/${String(index)}`,
-    {
-      method: "GET",
-      headers: new Headers({
-        Accept: "application/octet-stream",
-        Authorization: `Bearer ${key}`,
-      }),
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-    },
-  );
-  const length = Number(response.headers.get("Content-Length") ?? "0");
-  if (!response.ok || length > MAX_FILE_BYTES) {
-    await response.body?.cancel();
-    throw new RequestError(response.status, "unavailable");
-  }
-  // Never a type of the engine's or the file's own that a browser would open.
-  return new Blob([await response.arrayBuffer()], {
-    type: "application/octet-stream",
-  });
-}
-
-/** `POST /api/chat/read`: tells how far a chat or shared room was read. */
-export async function markRead(key: string, mark: ReadMark): Promise<void> {
-  await request(
-    "POST",
-    "/api/chat/read",
-    key,
-    mark,
-    undefined,
-    READ_LIMIT_MS,
-    undefined,
-    true,
-  );
 }
 
 /**

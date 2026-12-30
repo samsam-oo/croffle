@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { FileText, LoaderCircle } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useT, type PlainKey } from "../../i18n";
 import { Button, cn } from "../../ui";
@@ -10,7 +10,7 @@ import {
   type Engine,
   type SentFile,
 } from "../connection";
-import { chatFile } from "../connection/http";
+import { chatFile } from "../connection/chatRpc";
 import { saveFile, useMessageFiles } from "./messageFiles";
 import type { MessageMenuEvent } from "./MessageText";
 import { PlainText } from "./PlainText";
@@ -97,6 +97,13 @@ export function MessageFiles({
   const note = truncatedNote(files ?? []);
   const [saving, setSaving] = useState<number | null>(null);
   const [problem, setProblem] = useState<PlainKey | null>(null);
+  const download = useRef<AbortController | null>(null);
+  useEffect(() => {
+    return () => {
+      download.current?.abort();
+      download.current = null;
+    };
+  }, [engine.key, engine.log, cursor]);
 
   const save = async (index: number, name: string) => {
     // The app's window refuses every download (native/src/lib.rs).
@@ -105,14 +112,23 @@ export function MessageFiles({
       return;
     }
     const copy = isPendingId(cursor) ? sent?.[index] : undefined;
+    download.current?.abort();
+    const controller = new AbortController();
+    download.current = controller;
     setProblem(null);
     setSaving(index);
     try {
-      saveFile(copy?.data ?? (await chatFile(engine.key, cursor, index)), name);
+      const data =
+        copy?.data ??
+        (await chatFile(engine.key, cursor, index, controller.signal));
+      if (!controller.signal.aborted) saveFile(data, name);
     } catch {
-      setProblem("chat.files.downloadFailed");
+      if (!controller.signal.aborted) setProblem("chat.files.downloadFailed");
     }
-    setSaving(null);
+    if (download.current === controller) {
+      download.current = null;
+      setSaving(null);
+    }
   };
   const openActions = (event: MessageMenuEvent) => {
     if (files !== null) {

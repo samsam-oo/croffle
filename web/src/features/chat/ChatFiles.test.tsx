@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import {
+  act,
   createEvent,
   fireEvent,
   render,
@@ -11,10 +12,31 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import {
+  RpcDataSchema,
+  RpcFilesSchema,
+} from "../../generated/croffle/v1/rpc_pb";
+import type { RpcFrame } from "../../generated/croffle/v1/rpc_pb";
+import type { RpcClient, RpcRequest } from "../connection/rpc";
+import { RpcError } from "../connection/rpc";
 import type { Bot, ChatEvent, Engine, PendingSend } from "../connection";
 import type { AskRequest } from "./asking/types";
 import { Conversation } from "./Conversation";
 import { NewChat } from "./NewChat";
+
+const { rpcCall } = vi.hoisted(() => ({
+  rpcCall: vi.fn<RpcClient["call"]>(),
+}));
+
+vi.mock(import("../connection/rpc"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    rpcFor: vi.fn((key: string) =>
+      Object.assign(new original.RpcClient(key), { call: rpcCall }),
+    ),
+  };
+});
 
 const bot: Bot = { id: 1, name: "Scout", sessionId: 10n };
 
@@ -171,30 +193,39 @@ describe("dropping files on a chat", () => {
 });
 
 describe("files of a message", () => {
-  const answer = {
+  const answer = create(RpcFilesSchema, {
     files: [
-      { name: "보고서.pdf", type: "pdf", bytes: 3_565_158, truncated: true },
-      { name: "a.csv", type: "csv", bytes: 12, truncated: false },
+      { name: "보고서.pdf", kind: "pdf", size: 3_565_158, truncated: true },
+      { name: "a.csv", kind: "csv", size: 12, truncated: false },
     ],
-  };
+  });
+  const original = "original".repeat(13_000);
+  const bytes = new TextEncoder().encode(original);
   // Offline, a chat with a key asks for nothing but its files.
   const offline = (overrides: Partial<Engine>) =>
     engineWith({ status: "offline", ...overrides });
-  const fetched: string[] = [];
+  const fetched: RpcRequest[] = [];
   let fail = false;
 
   beforeEach(() => {
     fetched.length = 0;
     fail = false;
-    vi.stubGlobal("fetch", (path: string) => {
-      if (path.startsWith("/api/chat/files/")) fetched.push(path);
-      return Promise.resolve(
-        fail
-          ? new Response(`{"error":"unavailable"}`, { status: 503 })
-          : new Response(
-              /\/\d+\/\d+$/u.test(path) ? "original" : JSON.stringify(answer),
-            ),
-      );
+    rpcCall.mockReset().mockImplementation((request) => {
+      fetched.push(request);
+      if (fail) return Promise.reject(new RpcError("unavailable"));
+      if (request.case === "listFiles") {
+        return Promise.resolve({ case: "files", value: answer });
+      }
+      if (request.case !== "download") throw new Error("unexpected RPC");
+      const { offset } = request.value;
+      return Promise.resolve({
+        case: "data",
+        value: create(RpcDataSchema, {
+          offset,
+          size: bytes.length,
+          data: bytes.slice(offset, offset + 48 * 1024),
+        }),
+      });
     });
   });
 
@@ -227,14 +258,26 @@ describe("files of a message", () => {
       expect(saved).toHaveLength(1);
     });
     expect(saved[0]?.name).toBe("보고서.pdf");
-    expect(await saved[0]?.blob.text()).toBe("original");
-    expect(fetched).toEqual(["/api/chat/files/901", "/api/chat/files/901/0"]);
+    expect(await saved[0]?.blob.text()).toBe(original);
+    expect(saved[0]?.blob.type).toBe("application/octet-stream");
+    expect(fetched).toMatchObject([
+      { case: "listFiles", value: { cursor: 901n } },
+      { case: "download", value: { cursor: 901n, index: 0, offset: 0 } },
+      {
+        case: "download",
+        value: { cursor: 901n, index: 0, offset: 48 * 1024 },
+      },
+      {
+        case: "download",
+        value: { cursor: 901n, index: 0, offset: 96 * 1024 },
+      },
+    ]);
 
     // Coming back to the chat asks for nothing again.
     unmount();
     render(<Conversation engine={engine} bot={bot} />);
     expect(screen.getByText("보고서.pdf")).toBeInTheDocument();
-    expect(fetched).toHaveLength(2);
+    expect(fetched).toHaveLength(4);
   });
 
   it("offers to read them again after a failure", async () => {
@@ -267,7 +310,65 @@ describe("files of a message", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Open Croffle in a browser to download it.",
     );
-    expect(fetched).toEqual(["/api/chat/files/903"]);
+    expect(fetched).toMatchObject([
+      { case: "listFiles", value: { cursor: 903n } },
+    ]);
+  });
+
+  it("reports a failed download instead of saving a partial file", async () => {
+    const user = userEvent.setup();
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click");
+    render(
+      <Conversation
+        engine={offline({ key: "ab", events: [sent(907n, 2)] })}
+        bot={bot}
+      />,
+    );
+    const file = await screen.findByRole("button", {
+      name: /^Download a\.csv/u,
+    });
+    fail = true;
+    await user.click(file);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not download the file. Check the connection and try again.",
+    );
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight download when its message leaves the page", async () => {
+    const user = userEvent.setup();
+    const save = vi.spyOn(HTMLAnchorElement.prototype, "click");
+    const { unmount } = render(
+      <Conversation
+        engine={offline({ key: "ab", events: [sent(908n, 2)] })}
+        bot={bot}
+      />,
+    );
+    const file = await screen.findByRole("button", {
+      name: /^Download a\.csv/u,
+    });
+    let answer: (reply: RpcFrame["payload"]) => void = () => undefined;
+    const pending = new Promise<RpcFrame["payload"]>((resolve) => {
+      answer = resolve;
+    });
+    rpcCall.mockReturnValueOnce(pending);
+    await user.click(file);
+    const signal = rpcCall.mock.lastCall?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    unmount();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      answer({
+        case: "data",
+        value: create(RpcDataSchema, {
+          offset: 0,
+          size: 1,
+          data: Uint8Array.of(1),
+        }),
+      });
+      await pending;
+    });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("shows its own files at once and asks for none once confirmed", () => {
