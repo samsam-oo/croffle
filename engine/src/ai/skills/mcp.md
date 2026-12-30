@@ -85,11 +85,16 @@ trust for another origin or command/desktop consent is not a substitute.
   IDs. `<login:PROVIDER:password>` uses that connection's fresh unambiguous
   exact-site 1Password or Dashlane Login, not a login selected by name.
   Supported fields are `username`, `password`, `code`, with the same pairs
-  and operations. Discovery is after approval; ambiguity fails closed.
-- MCP tools on Manual, any effective item on Ask, or a live Login requires
-  one paired approval, for the exact server/tool and argument templates only.
-  Values resolve only afterwards; lock, grants, expiry and revisions are
-  checked again before dispatch. Approval is not a later-use grant.
+  and operations. Discovery is fresh at execution, after any required approval;
+  ambiguity fails closed.
+- A live Login alone does not require approval. When MCP tools is not Manual,
+  it runs without asking only with bot access to the connection and an exact
+  HTTPS origin match. Live connections currently have no ask-each-time setting.
+  MCP tools on Manual or any effective saved item on Ask requires one paired
+  approval for the exact server/tool and argument templates only. Saved-item
+  approval defaults are unchanged. Values resolve at execution, after any
+  required approval; lock, grants, expiry and revisions are checked again
+  before dispatch. Approval is not a later-use grant.
 - Known raw, joined and transformed echoes are masked before projection and
   held-result storage, preserving safe siblings. This is not an exfiltration
   boundary: trust the entire server/tool, which can log values, send them

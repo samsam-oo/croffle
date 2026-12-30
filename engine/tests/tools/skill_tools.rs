@@ -1015,20 +1015,34 @@ async fn skills_and_soul_follow_their_own_categories() {
 #[tokio::test]
 async fn built_in_guides_are_read_by_their_exact_name() {
     let setup = Setup::start().await;
-    for name in ["channels", "croffle-help", "verify-project"] {
+    for name in ["channels", "croffle-help", "verify-project", "mcp"] {
         let mut request = json!({"op": "read", "name": name});
-        let mut length = 0;
+        let mut content = String::new();
         loop {
             let page = setup.skill(request.clone()).await.expect(name);
             assert_eq!(page["name"], name);
-            length += page["content"].as_str().expect("content").len() as u64;
+            content.push_str(page["content"].as_str().expect("content"));
             if page["content_next"].is_null() {
+                let length = content.len() as u64;
                 assert_eq!(page["content_bytes"].as_u64().unwrap_or(length), length);
                 break;
             }
             request["content_offset"] = page["content_next"].clone();
         }
-        assert!(length > 0, "{name}");
+        assert!(!content.is_empty(), "{name}");
+        if name == "mcp" {
+            // Both the guide and its tool reference reach the model through
+            // this paged response and must describe the same permission rule.
+            assert!(content.contains("A live Login alone does not require approval."));
+            assert!(
+                content
+                    .contains("A live Login alone does not require approval when MCP is on Auto")
+            );
+            assert!(content.contains("MCP tools on Manual or any effective saved item on Ask"));
+            assert!(content.contains("fresh unambiguous lookup"));
+            assert!(!content.contains("ask/live secret"));
+            assert!(!content.contains("Discovery is after approval"));
+        }
     }
     let listed = setup.skill(json!({"op": "list"})).await.expect("list");
     assert_eq!(listed["skills"], json!([]));

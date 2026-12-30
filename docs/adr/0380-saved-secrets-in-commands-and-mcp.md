@@ -1,6 +1,11 @@
 # 0380 — Saved secrets in commands and MCP calls
 
 - Status: proposed
+- Live-MCP-Login approval requirement in items 4–5 superseded in part by
+  [0387](0387-live-mcp-logins-follow-permission.md) (accepted):
+  owner override, 2026-12-31. A live Login alone no longer requires approval;
+  MCP tools on Manual still asks. The original text below is retained as
+  history; the other drafted decisions remain proposed.
 - Date: 2026-12-31
 - Deciders: project owner (details pending review)
 - Owner direction: let node commands/jobs and MCP tool arguments refer to saved

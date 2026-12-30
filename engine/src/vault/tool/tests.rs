@@ -362,11 +362,12 @@ async fn plans_recheck_consent_device_epoch_expiry_and_revisions_without_opening
     )
     .await
     .expect("live metadata preflight without external calls");
-    assert!(live.requires_approval());
-    assert!(matches!(
-        live.resolve(pool, &nodes, device).await,
-        Err(Fault::Forbidden)
-    ));
+    assert!(!live.requires_approval());
+    let mut tx = pool.begin().await.expect("transaction");
+    live.authorize(&mut tx, device)
+        .await
+        .expect("live dispatch without approval");
+    tx.rollback().await.expect("rollback");
 
     let revoked = Provider {
         bots: Some(Vec::new()),

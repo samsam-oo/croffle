@@ -142,15 +142,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   from pairing through a live job, native apps and real devices are unverified.
 
 - **Secrets in commands and MCP** (owner-directed 2026-12-31; details drafted
-  in proposed [0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md)):
+  in proposed [0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md);
+  live-MCP-Login approval override accepted in
+  [0387](docs/adr/0387-live-mcp-logins-follow-permission.md)):
   public-revision placeholders and fixed transforms are resolved after any
   required approval, only at execution. Commands need an explicit originless
   saved-item `commands` grant and direct argv on an upgraded node; MCP uses
   only a direct engine HTTPS server's exact origin, never node relays, app
   accounts, HTTP or stdio. Fresh unambiguous live 1Password/Dashlane Logins
-  require paired approval. Manual category or any effective Ask item asks
-  once for the exact template/target. Known raw, joined and transformed echoes
-  are masked before capture/projection/storage. The node receives raw masks
+  run without approval when the connection grants bot access, the exact HTTPS
+  origin matches and MCP tools is not Manual. Manual category or any effective
+  Ask saved item asks once for the exact template/target; saved-item defaults
+  are unchanged. Live connections currently have no ask-each-time setting.
+  Known raw, joined and transformed echoes are masked before
+  capture/projection/storage. The node receives raw masks
   even for encoded arguments; onward exfiltration and partial/re-encoded echoes
   are outside that protection. [Paired API setup](README.md#secrets-in-commands-and-mcp)
   is available without new UI; command-grant visuals await design.
@@ -4375,6 +4380,7 @@ under [Undecided and proposed](#undecided-and-proposed) instead.
 | [0012](docs/adr/0012-security-principles.md) | Public repository hygiene; authentication, input validation, and permission boundaries designed from the start; account tokens encrypted at rest with a key supplied from outside the disk. Since the owner's 2026-12-20 direction, AI credentials live only in the CLIs' own profile directories, not encrypted with an external key; how this principle applies to them is open. The proposed [0078](docs/adr/0078-one-engine-secret-key.md) makes one exception, for an engine key that the engine generates itself. |
 | [0070](docs/adr/0070-optional-integration-providers.md) | Optional integration providers beside MCP servers, Composio first and not the only one possible. Several profiles (Composio projects), several accounts per app, bots assigned per account, all through the agent's existing `/mcp`. The original account picker is superseded by [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) (proposed); no automatic switch. The project API key is typed in Settings. Approved for implementation by the owner on 2026-12-22 from a summary; finer details are drafted. |
 | [0143](docs/adr/0143-nodes-with-everything-on-by-default.md) | A new node has everything on by default: Shell, Files, Screen, Browser, MCP, and all bots, later ones included, both in the desktop app's first setup and when a node is approved. Whoever does not want something turns it off, before or after. Setup and use are on one panel inside the app's window, opened by one button that shows the status. Decided by the owner on 2026-12-24. Existing nodes gain nothing; that and the other details marked there are drafted. The home folder is that app's default; the proposed [0146](docs/adr/0146-desktop-node-uses-the-home-folder-and-the-web-ui.md) makes it the only one, on the owner's direction, and replaces the panel as a page of the app's own. |
+| [0387](docs/adr/0387-live-mcp-logins-follow-permission.md) | Owner override, 2026-12-31: a fresh unambiguous live 1Password/Dashlane Login in an MCP call does not itself ask when the connection grants the bot access and the exact HTTPS origin matches; MCP tools on Manual still asks. Saved-item defaults and every other origin, freshness, grant/revocation and masking check stay unchanged. Supersedes only 0380's unconditional live-MCP-Login approval requirement; its other drafted decisions remain proposed. |
 
 ## Undecided and proposed
 

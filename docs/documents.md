@@ -3068,7 +3068,9 @@ real account). Which accounts, and in what order, is
 
 ### Secrets in tool arguments
 
-Proposed [ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md);
+Proposed [ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md), with the
+live-MCP-Login approval override accepted in
+[ADR 0387](adr/0387-live-mcp-logins-follow-permission.md);
 [paired setup](../README.md#secrets-in-commands-and-mcp). Never ask for, read,
 encode or paste a secret in chat. Let the engine resolve a public revision
 placeholder at execution:
@@ -3121,14 +3123,19 @@ accounts, HTTP or stdio. For such a server, `<login:PROVIDER:password>` uses
 a fresh unambiguous exact-site 1Password or Dashlane Login from the connection
 whose current public revision `id` comes from `/secrets {"op":"catalog"}`.
 Fields are `username`, `password`, `code`, with the same operations and pairs.
-Login discovery happens fresh after approval, not in preflight. There is no
-live Login use for commands, raw-reference or cross-site fallback.
+Login discovery happens fresh at execution, after any required approval, not
+in preflight. There is no live Login use for commands, raw-reference or
+cross-site fallback.
 
-Commands/MCP tools on Manual, any effective item on Ask, or a live Login
-requires **one paired approval**, showing the exact target and templates only.
-Otherwise existing automatic grants apply. Vault must be unlocked; grants,
-expiry, revisions, devices, the running turn and unchanged destination are
-checked again before dispatch. Approval does not grant later uses.
+Commands/MCP tools on Manual or any effective saved item on Ask requires
+**one paired approval**, showing the exact target and templates only.
+A live Login alone does not ask when MCP tools is not Manual: the connection
+must grant the bot access and the exact HTTPS origin must match. Saved-item
+approval defaults are unchanged. Live connections currently have no
+ask-each-time setting. Otherwise existing automatic grants apply.
+Vault must be unlocked; grants, expiry, revisions, devices, the running turn
+and unchanged destination are checked again before dispatch. Approval does
+not grant later uses.
 
 Raw fields, joined pairs and transformed echoes are masked before node
 capture/polling or MCP projection/held storage, then the normal output guard
@@ -3760,9 +3767,11 @@ the same action; what differs for them is under
   in Auto (the default) it runs at once. In both modes a call whose
   approval text would exceed 16 KiB is `invalid`.
 - **Secret arguments.** [Placeholders](#secrets-in-tool-arguments) add a single
-  paired approval when any item requires asking or a live Login is used,
-  also on Auto. The card contains templates only; substitution happens after
-  approval for the exact HTTPS server origin. Mask known raw, joined and
+  paired approval when any effective saved item requires asking, also on Auto.
+  A granted live Login alone does not ask on Auto; Manual still asks.
+  The card contains templates only; substitution happens at execution, after
+  any required approval, for the exact HTTPS server origin. Fresh unambiguous
+  lookup and grant/revocation checks still apply. Mask known raw, joined and
   transformed echoes before any projection or held-result storage.
 
 - **Answers.** Descriptions are cut to 2 KiB and fields other than

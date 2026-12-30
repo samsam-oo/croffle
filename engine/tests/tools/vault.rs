@@ -80,6 +80,10 @@ fn home() -> PathBuf {
 /// Both engine keys and provider configuration are process-wide. Keep each
 /// test in a separate process with no access to an operator's real provider.
 async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
+    isolated_with(test, &[], run).await;
+}
+
+async fn isolated_with(test: &str, env: &[(&str, &str)], run: impl AsyncFnOnce(&Setup)) {
     const CHILD: &str = "CROFFLE_TEST_VAULT";
     if std::env::var_os(CHILD).is_some() {
         tracing_subscriber::fmt()
@@ -127,6 +131,7 @@ async fn isolated(test: &str, run: impl AsyncFnOnce(&Setup)) {
     command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
+        .envs(env.iter().copied())
         .env(ai::HOME, temp.path().join("ai"))
         .env_remove(secrets::KEY_VAR)
         .env(

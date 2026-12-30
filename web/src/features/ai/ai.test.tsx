@@ -3352,6 +3352,10 @@ describe("bot approvals", () => {
     expect(await options(user, modeSelect())).toEqual(["Auto", "Manual"]);
     expect(shownPolicy()).toEqual(policy("auto"));
     expect(policyWrites()).toEqual([]);
+    const mcpHint = within(approvalsSection()).getByText(
+      /At the exact HTTPS origin, live logins from granted 1Password\/Dashlane connections need approval only on Manual/u,
+    );
+    expect(mcpHint).toBeVisible();
 
     await pickOption(user, modeSelect(), "Manual");
     await waitFor(() => {
@@ -3362,6 +3366,7 @@ describe("bot approvals", () => {
     ]);
     expect(modeSelect().textContent).toBe("Manual");
     expect(shownPolicy()).toEqual(policy("manual"));
+    expect(mcpHint).toBeVisible();
 
     // The shown mode again writes nothing.
     await pickOption(user, modeSelect(), "Manual");

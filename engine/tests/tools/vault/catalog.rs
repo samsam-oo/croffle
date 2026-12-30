@@ -14,6 +14,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 mod dashlane;
 #[path = "logins.rs"]
 mod logins;
+#[path = "mcp_logins.rs"]
+mod mcp_logins;
 
 pub(super) const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";

@@ -5,7 +5,7 @@ use super::*;
 
 const SITE: &str = "https://mcp.example.com";
 
-fn item(setup: &Setup, name: &str, origin: &str, bots: Value) -> Value {
+pub(super) fn item(setup: &Setup, name: &str, origin: &str, bots: Value) -> Value {
     json!({"op":"save_item", "epoch":0, "item":{
         "id":"", "name":name, "origin":origin,
         "fields":[{"id":"username","kind":"text","label":"Username"},
@@ -14,7 +14,7 @@ fn item(setup: &Setup, name: &str, origin: &str, bots: Value) -> Value {
     }, "values":{"username":format!("fixture-user-{}", setup.bot), "password":SAVED}})
 }
 
-async fn saved(setup: &Setup, body: &Value) -> String {
+pub(super) async fn saved(setup: &Setup, body: &Value) -> String {
     let overview = device(setup, VAULT, Some(body)).await;
     overview["items"]
         .as_array()

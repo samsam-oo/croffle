@@ -322,6 +322,17 @@ can have it add a server for itself and send data there without review.
 For setup prompts, keep **MCP setup** on Manual and change other rows
 individually.
 
+**MCP tools** on Auto does not ask merely because a call uses a live
+1Password or Dashlane login. The connection must be granted to the bot, and a
+fresh lookup must find one unambiguous Login for the server's exact HTTPS
+origin. Manual still asks. Saved items keep their existing approval choices
+and defaults, including **Ask each time**. Grant expiry, revocation, freshness,
+exact-origin checks and output masking still apply; Auto does not grant access
+or bypass them. There is no separate ask-each-time setting for live
+connections. This changes neither browser sign-in consent nor command consent,
+and adds no controls. See [ADR 0380](../docs/adr/0380-saved-secrets-in-commands-and-mcp.md).
+Real providers and MCP servers remain unverified.
+
 What is already loaded stays on screen while it is loaded again. A new
 chat opens at once and stays open even if the chat list could not be
 reloaded yet, and "No bots yet" shows only once the bots are known.

@@ -1252,7 +1252,9 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
 
 ### Secrets in commands and MCP
 
-[ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md) (proposed);
+[ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md) (proposed), with its
+live-MCP-Login approval requirement superseded by accepted
+[ADR 0387](adr/0387-live-mcp-logins-follow-permission.md);
 [paired API setup](../README.md#secrets-in-commands-and-mcp) and
 [agent syntax](documents.md#secrets-in-tool-arguments).
 
@@ -1261,11 +1263,15 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   unexpired access. Website and desktop typing grants do not imply it. MCP
   instead requires an exact canonical HTTPS server origin; no node relay,
   connected app account, HTTP or stdio. Live 1Password/Dashlane Login lookup is
-  only for that exact HTTPS site and connection, fresh after approval and
-  refused if ambiguous. Public revisions are not raw provider references.
-- **Consent.** Commands/MCP tools on Manual **or** any effective item on Ask
-  requires one paired approval for the exact template and target. Live Logins
-  always ask. Preflight reads metadata only; resolution follows approval,
+  only for that exact HTTPS site and granted connection, fresh at execution
+  and refused if ambiguous. Public revisions are not raw provider references.
+- **Consent.** Commands/MCP tools on Manual **or** any effective saved item on
+  Ask requires one paired approval for the exact template and target.
+  A live Login alone does not ask when MCP tools is not Manual; the connection
+  must grant the bot access and the exact HTTPS origin must match. Saved-item
+  approval defaults are unchanged. Live connections currently have no
+  ask-each-time setting; an explicit such choice, if introduced, must still
+  ask. Preflight reads metadata only; resolution follows any required approval,
   then final dispatch checks the lock/epoch, revisions, grants, expiry, devices,
   running turn and unchanged target. Values and masks never enter cards,
   events, logs or PostgreSQL. Background job rows store templates only.

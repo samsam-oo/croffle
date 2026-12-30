@@ -309,7 +309,10 @@ impl Plan {
                             .into(),
                         })
                         .collect();
-                    (fields, true)
+                    // The connection grant permits a fresh exact-site Login;
+                    // live lookup alone does not require a paired approval.
+                    // The caller still applies the MCP category's Manual mode.
+                    (fields, false)
                 }
             };
             let selection = if let Some(index) = index {

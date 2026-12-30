@@ -2713,7 +2713,9 @@ provider access and real site sign-ins are unverified.
 
 #### Secrets in commands and MCP
 
-Proposed [ADR 0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md).
+Proposed [ADR 0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md), with the
+live-MCP-Login approval rule superseded by accepted
+[ADR 0387](docs/adr/0387-live-mcp-logins-follow-permission.md).
 Ask the bot to use a saved field, not to reveal, paste or encode a credential.
 It sends a public-revision placeholder; the engine resolves it at execution.
 [Syntax and transforms](docs/documents.md#secrets-in-tool-arguments) include
@@ -2770,9 +2772,13 @@ For MCP, a saved item instead needs the server's **exact HTTPS origin** and
 its usual bot grants; the command opt-in is not needed. Only servers called
 directly by the engine qualify, not node relays, app accounts, HTTP or stdio.
 A live `<login:PROVIDER:password>` can use a fresh unambiguous exact-site
-1Password or Dashlane Login from that connection, always after paired
-approval. Commands/MCP tools on Manual or any item on Ask also requires one
-approval, with templates only and bound to the exact target.
+1Password or Dashlane Login when the connection grants the bot access,
+without a prompt unless MCP tools is Manual. Live connections currently have
+no ask-each-time setting. Commands/MCP tools on Manual or any effective saved
+item on Ask requires one approval, with templates only and bound to the exact
+target. Saved-item approval defaults are unchanged. Login discovery and value
+resolution happen at execution, after approval only when one is required;
+origin, freshness, grants and revocation checks still apply.
 
 **Trust the recipient, not just the masking.** Known raw, joined and
 transformed echoes are masked before output is saved or given to the model.
