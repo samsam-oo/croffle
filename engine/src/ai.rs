@@ -1031,8 +1031,8 @@ impl Ai {
         let command = self.build(profile, Some(&helper), Some((turn.model, turn.fast)))?;
         let run = async {
             match profile.provider {
-                Provider::Codex => codex::run(command, turn).await,
-                Provider::Claude => claude::run(command, turn).await,
+                Provider::Codex => Box::pin(codex::run(command, turn)).await,
+                Provider::Claude => Box::pin(claude::run(command, turn)).await,
             }
         };
         tokio::select! {

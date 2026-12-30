@@ -1198,7 +1198,9 @@ impl Chat {
             .unzip();
         // Every future of the run, the CLI and its inbox included, is
         // dropped on return.
-        let end = self.drive(running, &mut reply, inbox).await;
+        // On the heap, as is the run itself: a turn lies under many calls, and
+        // a worker thread has only 2 MiB of stack for all of them.
+        let end = Box::pin(self.drive(running, &mut reply, inbox)).await;
         // Nothing may be offered to the turn once its run is over.
         drop(open);
         let completion = reply.completion.take();
@@ -1239,7 +1241,7 @@ impl Chat {
             Err(fault) => return End::Failed(fault),
         };
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
-        let run = self.ai.run_interactive(
+        let mut run = Box::pin(self.ai.run_interactive(
             &self.pool,
             running.bot,
             running.session,
@@ -1255,8 +1257,7 @@ impl Chat {
                 kind: running.kind,
                 turn: Some(running.turn),
             },
-        );
-        tokio::pin!(run);
+        ));
         let deadline = time::sleep(MAX_TURN);
         tokio::pin!(deadline);
         // Check before polling the adapter at all. Keep later checks in the

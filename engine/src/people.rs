@@ -902,7 +902,7 @@ async fn answer(state: &AppState, asked: Asked) -> Result<(), Fault> {
     let Ok(_pass) = state.drain().automatic() else {
         return Ok(());
     };
-    let result = workflow::answer(state, &asked.room, &asked.question).await;
+    let result = Box::pin(workflow::answer(state, &asked.room, &asked.question)).await;
     if result.is_err() {
         // As in `poll_room`; a pass under way keeps its lease.
         sqlx::query(

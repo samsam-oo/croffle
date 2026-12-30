@@ -470,7 +470,7 @@ pub(super) async fn answer(
     let active_bot = question.target_bot;
     let bot = local.acting(active_bot)?;
     let prompt = prompt(state, local, bot, active_bot, Work::Answer { question }).await?;
-    parse(&turn::run(state, &local.room, bot, &prompt).await?)
+    parse(&Box::pin(turn::run(state, &local.room, bot, &prompt)).await?)
 }
 
 pub(super) async fn delegate(

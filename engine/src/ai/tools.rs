@@ -433,10 +433,11 @@ pub async fn execute(
         body,
     )) = action.split_once(char::is_whitespace)
     {
-        return structured(context, focus, action, verb, body).await;
+        // The large calls are on the heap: every turn has room for them.
+        return Box::pin(structured(context, focus, action, verb, body)).await;
     }
     if let Some(("/secrets", body)) = action.split_once(char::is_whitespace) {
-        return secret_input::execute(context, focus, body)
+        return Box::pin(secret_input::execute(context, focus, body))
             .await
             .map(Into::into);
     }
@@ -450,7 +451,6 @@ pub async fn execute(
         return Err(Fault::Invalid);
     }
     if let Some((node, body)) = browser::split(action) {
-        // By far the largest of the calls, which every turn has room for.
         return Box::pin(browser::execute(context, focus, node, body)).await;
     }
     if let Some(words) = room::call(action) {
@@ -779,7 +779,9 @@ async fn structured(
         return Err(Fault::Invalid);
     }
     if verb == "/manage" {
-        return manage::execute(context, request).await.map(Into::into);
+        return Box::pin(manage::execute(context, request))
+            .await
+            .map(Into::into);
     }
     let ops: &[&str] = match verb {
         "/doc" => &DOC_OPS,
