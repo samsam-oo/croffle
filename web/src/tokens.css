@@ -2462,22 +2462,24 @@
   max-height: clamp(5.5rem, var(--viewport-height) - 14rem, 13rem);
 }
 
-/*
- * Settings window metrics: 1120×800, never more than 92% of the viewport
- * width or 88% of its visible height; a 240px section rail (208px on
- * tablets); and setting rows at least 48px tall, under 48px title bars.
- */
-@utility settings-window {
-  width: min(70rem, 92vw);
-  height: min(50rem, var(--viewport-height) * 0.88);
-}
-
+/* Full-screen Settings: a 280px rail and an inset, rounded reading pane. */
 @utility settings-rail {
-  width: 15rem;
+  width: 17.5rem;
 }
 
-@utility settings-rail-compact {
-  width: 13rem;
+@utility settings-pane {
+  margin: 0.75rem 0.75rem 0.75rem 0;
+  border-radius: var(--radius-2xl);
+  overflow: hidden;
+  background: var(--background);
+}
+
+@utility settings-page {
+  max-width: 47.5rem;
+}
+
+@utility settings-wide {
+  max-width: 62.5rem;
 }
 
 @utility settings-row {
@@ -2559,9 +2561,13 @@
       right / 1rem 100% no-repeat;
 }
 
-/* The Settings title bar and page toolbar, as tall as a row. */
+/* Settings has a quiet 60px toolbar, 52px on a phone. */
 @utility settings-bar {
-  height: 3rem;
+  height: 3.75rem;
+
+  @media (width < 48rem) {
+    height: 3.25rem;
+  }
 }
 
 /*

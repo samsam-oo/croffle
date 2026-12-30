@@ -29,6 +29,12 @@ test("croffle/settings-structure", () => {
   ruleTester.run("settings-structure", rule, {
     valid: [
       {
+        name: "a shell is a top-level non-modal surface",
+        code: sample(
+          `<SettingsShell sections={sections}>{render}</SettingsShell>`,
+        ),
+      },
+      {
         name: "a page built from the containers, with conditionals and select props",
         code: sample(`
 <SettingsPage title="Appearance" description="How croffle looks." action={<Button>Reset</Button>}>
@@ -76,11 +82,10 @@ test("croffle/settings-structure", () => {
   <SettingsPage title="AI Accounts" description="Sign in.">
     <SettingsSection title="Accounts"><SettingsGroup>{list}</SettingsGroup></SettingsSection>
   </SettingsPage>
-  <Dialog open={open}>
-    <SettingsShell sections={sections}>
-      {(id) => <SettingsPage title={id} description="Details."><Pages id={id} /></SettingsPage>}
-    </SettingsShell>
-  </Dialog>
+  <Dialog open={open}><DialogContent>Confirm</DialogContent></Dialog>
+  <SettingsShell sections={sections}>
+    {(id) => <SettingsPage title={id} description="Details."><Pages id={id} /></SettingsPage>}
+  </SettingsShell>
 </>`),
       },
       {
@@ -99,6 +104,20 @@ export function Card(props: SettingsRowProps) {
       },
     ],
     invalid: [
+      {
+        name: "a settings shell nested in a dialog",
+        code: sample(
+          `<Dialog open={open}><SettingsShell sections={sections}>{render}</SettingsShell></Dialog>`,
+        ),
+        errors: [{ messageId: "surface" }],
+      },
+      {
+        name: "a settings shell nested in a wrapper",
+        code: sample(
+          `<main><SettingsShell sections={sections}>{render}</SettingsShell></main>`,
+        ),
+        errors: [{ messageId: "surface" }],
+      },
       {
         name: "className on a container",
         code: sample(
@@ -165,7 +184,7 @@ export const Sample = () => <Group {...props}><SettingsRow {...row} /></Group>;
   <Dialog><DialogContent><SettingsPage title="t" description="d" /></DialogContent></Dialog>
   <Dialog><DialogContent><SettingsShell sections={sections}>{render}</SettingsShell></DialogContent></Dialog>
 </>`),
-        errors: [{ messageId: "parent" }, { messageId: "parent" }],
+        errors: [{ messageId: "parent" }, { messageId: "surface" }],
       },
       {
         name: "raw text and a paragraph directly in a section",

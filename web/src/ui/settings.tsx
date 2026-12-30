@@ -19,11 +19,14 @@ export function SettingsPage({
   action,
   scope,
   tabs,
+  wide = false,
   inOrder = false,
   children,
 }: {
   readonly title: string;
   readonly description?: string | undefined;
+  /** More room for pages with a list and a detail pane. */
+  readonly wide?: boolean;
   /** One page-level action beside the title, such as "Add account". */
   readonly action?: ReactNode;
   /**
@@ -49,10 +52,12 @@ export function SettingsPage({
     <section
       data-slot="settings-page"
       aria-labelledby={titleId}
-      className="flex flex-col gap-5"
+      className={cn(
+        "mx-auto flex w-full min-w-0 flex-col gap-6",
+        wide ? "settings-wide" : "settings-page",
+      )}
     >
-      {/* On a phone the title and the action share a line, and the
-          description takes the whole width under both. */}
+      {/* The shell supplies the visible page title on narrow screens. */}
       <header
         className="
           flex flex-wrap items-start gap-x-4 gap-y-2
@@ -70,9 +75,10 @@ export function SettingsPage({
             data-slot="settings-page-title"
             tabIndex={-1}
             className="
-              text-2xl font-semibold wrap-break-word text-foreground
+              text-2xl font-semibold tracking-tight wrap-break-word
+              text-foreground
               focus:outline-none
-              max-sm:min-w-0 max-sm:flex-1 max-sm:basis-24
+              max-md:sr-only
             "
           >
             {title}
@@ -80,7 +86,7 @@ export function SettingsPage({
           {description === undefined ? null : (
             <p
               className="
-                text-base leading-normal text-muted-foreground
+                text-sm leading-normal text-muted-foreground
                 max-sm:order-1 max-sm:basis-full
               "
             >
@@ -107,13 +113,16 @@ export function SettingsPage({
       {tabs === undefined ? null : (
         <div
           data-slot="settings-tabs"
-          className="sticky -top-1 z-sticky -m-1 bg-background p-1"
+          className="sticky -top-1 z-sticky -m-1 flex min-w-0 bg-background p-1"
         >
           {tabs}
         </div>
       )}
       <div
-        className={cn("flex flex-col gap-4", inOrder && "settings-in-order")}
+        className={cn(
+          "flex min-w-0 flex-col gap-6",
+          inOrder && "settings-in-order",
+        )}
       >
         {children}
       </div>
@@ -227,7 +236,7 @@ export function SettingsSection({
       aria-labelledby={title === undefined ? undefined : titleId}
       aria-busy={busy === true ? true : undefined}
       className={cn(
-        "flex scroll-m-6 flex-col gap-2 rounded-xl",
+        "flex min-w-0 scroll-m-6 flex-col gap-3 rounded-2xl",
         action !== undefined && "md:not-first:mt-2",
       )}
     >
@@ -239,7 +248,7 @@ export function SettingsSection({
           {action}
         </div>
       )}
-      <div className="flex flex-col gap-2">{children}</div>
+      <div className="flex min-w-0 flex-col gap-3">{children}</div>
       {description === undefined ? null : (
         <div className="px-1 text-sm leading-normal text-muted-foreground">
           {description}
@@ -269,8 +278,8 @@ export function SettingsGroup({
       id={id}
       data-slot="settings-group"
       className={cn(
-        "flex scroll-m-6 flex-col rounded-xl",
-        layout === "list" ? "gap-2" : "bg-surface-raised py-1",
+        "flex min-w-0 scroll-m-6 flex-col rounded-2xl",
+        layout === "list" ? "gap-2" : "bg-surface-raised",
       )}
     >
       {children}
@@ -288,11 +297,14 @@ export function SettingsRow({
   label,
   description,
   control,
+  leading,
   id,
 }: {
   readonly label: ReactNode;
   readonly description?: ReactNode;
   readonly control: ReactNode;
+  /** Decorative icon before the text; controls stay independently aligned. */
+  readonly leading?: ReactNode;
   /** DOM id that Settings search can jump to. */
   readonly id?: string | undefined;
 }) {
@@ -302,18 +314,25 @@ export function SettingsRow({
       data-slot="settings-row"
       className="
         flex settings-row scroll-m-6 flex-wrap items-center gap-x-4 gap-y-2
-        rounded-xl px-3 py-1
+        rounded-2xl px-5 py-4
       "
     >
-      <div className="settings-row-text flex min-w-0 flex-col gap-0.5">
-        <div className="text-base font-medium wrap-break-word text-foreground">
-          {label}
-        </div>
-        {description === undefined ? null : (
-          <div className="text-sm leading-normal text-muted-foreground">
-            {description}
-          </div>
+      <div className="settings-row-text flex min-w-0 items-center gap-3">
+        {leading === undefined ? null : (
+          <span aria-hidden="true" className="contents text-muted-foreground">
+            {leading}
+          </span>
         )}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="text-sm font-medium wrap-break-word text-foreground">
+            {label}
+          </div>
+          {description === undefined ? null : (
+            <div className="text-sm leading-normal text-muted-foreground">
+              {description}
+            </div>
+          )}
+        </div>
       </div>
       <div
         className="

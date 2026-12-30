@@ -38,6 +38,8 @@ export type SettingsSelectProps = Omit<
   readonly mobileField?: boolean;
   /** Another option was picked; its value as a string, as a select's is. */
   readonly onValueChange: (value: string) => void;
+  /** The current option was picked again, after the list closes. */
+  readonly onReselect?: (() => void) | undefined;
 };
 
 /** Gap between the button and its list, in px (spacing 1). */
@@ -98,7 +100,8 @@ function fit(list: HTMLElement) {
  * the highlight over the options that can be picked, as the pointer does.
  * Only Enter, Space, or a press picks, and only another option than the
  * current one reports `onValueChange`, once the list is closed and the
- * button focused. Escape, Tab, a press outside, and the focus leaving close
+ * button focused. Picking the current option reports `onReselect` if given.
+ * Escape, Tab, a press outside, and the focus leaving close
  * the list and change nothing. Escape then reaches nothing else, and a press
  * outside the dialog around does not dismiss that dialog.
  *
@@ -110,6 +113,7 @@ export function SettingsSelect({
   value,
   options,
   onValueChange,
+  onReselect,
   mobileField = false,
   onKeyDown,
   ...props
@@ -271,6 +275,8 @@ export function SettingsSelect({
     const next = String(option.value);
     if (next !== current) {
       onValueChange(next);
+    } else {
+      onReselect?.();
     }
   };
 
@@ -384,7 +390,7 @@ export function SettingsSelect({
         className={cn(
           `
             inline-flex min-h-8 max-w-full min-w-0 cursor-pointer items-center
-            gap-1 rounded-lg bg-input py-1 pr-2 pl-3 text-left text-base
+            gap-2 rounded-full bg-input py-1 pr-2 pl-3 text-left text-sm
             text-foreground transition-colors duration-150 ease-standard
             select-none
             hover:bg-muted
@@ -393,7 +399,7 @@ export function SettingsSelect({
             disabled:cursor-not-allowed disabled:opacity-50
             aria-expanded:bg-muted
             aria-invalid:inset-ring-2 aria-invalid:inset-ring-destructive
-            pointer-coarse:min-h-11 pointer-coarse:text-lg
+            pointer-coarse:min-h-11
           `,
           mobileField && "max-lg:text-lg",
         )}

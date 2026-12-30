@@ -6,8 +6,9 @@
  *
  * - The containers take no className and no spread props. SettingsSelect
  *   and other controls keep their native props.
- * - Each container sits directly in its parent container: Shell in Dialog,
- *   Page in Shell, Section in Page, Group in Section, Row in Group. "Directly"
+ * - Shell is a top-level surface, never nested in a dialog or wrapper.
+ *   Each other container sits directly in its parent: Page in Shell,
+ *   Section in Page, Group in Section, Row in Group. "Directly"
  *   looks through fragments, conditionals, and callbacks such as map(), and
  *   rows also through ul/ol/li list markup. A container at the root of a
  *   component's returned tree is composition and passes.
@@ -25,7 +26,7 @@ const HEADING = /^h[1-6]$/;
 
 /** The element each container must sit in directly. */
 const PARENT = new Map([
-  ["SettingsShell", "Dialog"],
+  ["SettingsShell", null],
   ["SettingsPage", "SettingsShell"],
   ["SettingsSection", "SettingsPage"],
   ["SettingsGroup", "SettingsSection"],
@@ -72,6 +73,8 @@ export const settingsStructure = {
         "{{ name }} owns its layout and styling; do not pass {{ what }}.",
       parent:
         "{{ name }} must sit directly inside {{ parent }}, not inside <{{ actual }}>.",
+      surface:
+        "SettingsShell is a top-level surface; do not nest it inside <{{ actual }}>.",
       domChild:
         "<{{ element }}> is not allowed directly inside {{ parent }}; use SettingsSection and SettingsGroup (or a component) instead of hand-made wrappers.",
       textChild:
@@ -140,10 +143,10 @@ export const settingsStructure = {
           return;
         }
         const name = ui.get(local);
-        const required = PARENT.get(name);
-        if (!required) {
+        if (!PARENT.has(name)) {
           return;
         }
+        const required = PARENT.get(name);
         for (const attribute of opening.attributes) {
           const what =
             attribute.type === "JSXSpreadAttribute"
@@ -161,7 +164,13 @@ export const settingsStructure = {
           node,
           name === "SettingsRow" ? LIST_MARKUP : undefined,
         );
-        if (
+        if (parent && name === "SettingsShell") {
+          context.report({
+            node: opening,
+            messageId: "surface",
+            data: { actual: ui.get(parent.name) ?? (parent.name || "element") },
+          });
+        } else if (
           parent &&
           (parent.viaAttribute || ui.get(parent.name) !== required)
         ) {
