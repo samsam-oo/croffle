@@ -104,14 +104,27 @@ prints a summary of the gates that passed. Gates, in order:
   (`engine/src/test_database.rs`), and each test copies it into a database
   of its own. In a cluster you keep for your own runs, the templates stay
   for the next run. After migrations change, the old ones can be dropped.
-- **Engine integration tests.** Each area has its own file under
-  `engine/tests/integration/`. Tests that need a migrated database copy the
-  template above. Tests of migrations, upgrades and engine startup begin
-  with an empty database and still apply the migrations. WebSocket
-  tests run a real server on loopback. Node link, screen relay, and browser
-  tests (`nodes.rs`, `viewer.rs`, `browser_viewer.rs`, `browser_tools.rs`)
-  use mock nodes on loopback and, for the default browser, a mock service
-  on a temporary Unix socket.
+- **Engine integration tests.** Four test binaries, so that a change to one
+  area compiles that one only
+  ([ADR 0371](adr/0371-four-engine-test-binaries.md)): `ai` (AI accounts,
+  turns, documents, schedules), `chats` (accounts, chats, friends, linked
+  rooms), `server` (the executable, HTTP, settings, nodes, notifications,
+  connections) and `tools` (what a bot's tool calls do). Each is a directory
+  in `engine/tests/` with a file per subject; one alone runs with
+  `cargo test -p croffle-engine --test ai`.
+  - What more than one of them uses goes in `engine/tests/support/`. It is
+    compiled into all four, so it holds no tests. It is declared `pub mod`:
+    a helper that one binary leaves out is then no dead code and needs no
+    `allow`, but the compiler does not report one that all leave out either.
+  - `cargo test` runs the binaries one after another. The first process that
+    needs the template above builds it under a lock. Database and directory
+    names are unique to a process and test, and the system picks each port.
+  - Tests that need a migrated database copy the template. Tests of
+    migrations, upgrades and engine startup begin with an empty database and
+    still apply the migrations. WebSocket tests run a real server on loopback.
+    Node link, screen relay, and browser tests (`nodes.rs`, `viewer.rs`,
+    `browser_viewer.rs`, `browser_tools.rs`) use mock nodes on loopback and,
+    for the default browser, a mock service on a temporary Unix socket.
 - **Bot work tests.** `handoffs.rs` and `delegation.rs`, nested in
   `schedules.rs`, run delegation against the fake CLIs. `delegation.rs`
   cuts turns by dropping their engine and running startup recovery, and
@@ -980,7 +993,7 @@ understand a screen stays unverified until people are tested with it.
   targets and that filled passwords are masked in it. Run the new
   engine against an older service too.
 - For [browser scripts](adr/0325-browser-scripts-in-one-call.md),
-  `engine/tests/integration/browser_tools/script.rs` runs the engine's own
+  `engine/tests/tools/browser_tools/script.rs` runs the engine's own
   executable against a mock service. Cover a form and a list over pages, `find`
   with none and several matches, caught and uncaught failures, endless loops,
   too much memory and recursion, Stop, the time limit, takeover, Manual, a lock
@@ -1292,7 +1305,7 @@ For [recall of notes and other chats](documents.md#recall-notes-and-other-chats)
 ([ADR 0263](adr/0263-recall-notes-and-other-chats.md), proposed), use
 invented people, projects and codes only, never real chats.
 
-- **Quality set.** `engine/tests/integration/recall_quality.rs` files the
+- **Quality set.** `engine/tests/ai/recall_quality.rs` files the
   topics and chats of `engine/tests/fixtures/recall.json` as the engine
   stores them, asks every question as a real turn with a fake Codex CLI and
   reads the prompt it got. It runs with the other engine integration tests.
@@ -1310,7 +1323,7 @@ invented people, projects and codes only, never real chats.
   Questions that need the model, chats asked about in other words and known
   false matches are reported, not asserted. The numbers describe this set,
   not real use.
-- **Prompt cache and automatic turns.** `engine/tests/integration/ai/compact.rs`
+- **Prompt cache and automatic turns.** `engine/tests/ai/ai/compact.rs`
   checks for both CLIs that a user's turn and a scheduled turn of one session
   get the same tools and guidance, with Computer use on Auto and on Manual,
   that a scheduled turn's searches and pictures are kept, and that turns in
@@ -1319,7 +1332,7 @@ invented people, projects and codes only, never real chats.
   `ai/claude.rs` compares the flags ([ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md),
   proposed). The fake CLI has no cache; hits need the usage records of real
   runs.
-- **Automatic recall.** `engine/tests/integration/ai/compact.rs` covers
+- **Automatic recall.** `engine/tests/ai/ai/compact.rs` covers
   imported, restored and primary chats, dates, a scheduled turn, a chat not
   recalling itself, another bot and a group getting nothing, escaping, the block's limits and
   a continuation that leaves no room. For notes it covers another bot's
@@ -1327,7 +1340,7 @@ invented people, projects and codes only, never real chats.
   that quoting doesn't count for Dream. It also covers the switch, a request
   without `recall` keeping the saved choice, and a reply that still comes
   when both lookups fail. No test makes a lookup run out of time.
-- **Agent `recall`.** `engine/tests/integration/history_tools.rs` covers who
+- **Agent `recall`.** `engine/tests/tools/history_tools.rs` covers who
   may ask, the switch, limits and malformed requests, and that no query or
   text enters the event log. It also covers which messages count: live ones
   with their finished replies, not scheduled, check-back, bot-started or

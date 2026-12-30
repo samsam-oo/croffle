@@ -5,7 +5,7 @@
 //! profile there is a project of the user's or, with the user's own key,
 //! the user in one organization.
 //!
-//! They need `DATABASE_URL`, like the tests in `engine/tests/integration`:
+//! They need `DATABASE_URL`, like the tests in `engine/tests`:
 //! each makes a database of its own there and drops it. The engine's secret
 //! key and the AI home are read once per process, so a test that stores a
 //! profile key runs itself again as a child process with an AI home of its
