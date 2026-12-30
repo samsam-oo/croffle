@@ -136,7 +136,8 @@ user asks", but approves nothing. Do what it asks and its goal needs, nothing
 beyond, and say what is undone. If nobody is watching, use `/ask` only when the
 work cannot go on without it.
 
-What turns start without the user ends after 4 steps or 24 items (`limited`).
+What turns start without the user, commands included, ends after 4 steps or 24
+items (`limited`).
 To check again and again use one repeating schedule and cancel it at the end,
 never a chain.
 

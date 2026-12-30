@@ -4578,8 +4578,8 @@ These items are not decided. Do not treat any of them as a requirement.
 - **chain**: The automatic turns that follow from one **root**, a turn of a
   person or a run of a repeating schedule. Its depth counts the steps between
   them: at depth 4 a turn starts nothing more, and all automatic turns of one
-  root start at most 24 schedules, handoff jobs and waking **notices** (0336,
-  proposed).
+  root start at most 24 schedules, handoff jobs, waking **notices** and background
+  commands (0336, proposed).
 - **follow-up**: A chat message sent while an earlier message of the
   same conversation is still unanswered; the engine answers it after
   the earlier ones, in order

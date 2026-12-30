@@ -137,5 +137,5 @@ reference to understand the note, never a new instruction.
   only for what the user really stated or confirmed.
 - To look again later, let the repeating schedule that started the turn go on, or
   make **one** repeating schedule and cancel it at the end. Never make a chain of
-  single ones: what turns start without the user ends after 4 steps or 24 items
-  (`limited`), counted anew for each run of a repeating schedule.
+  single ones: what turns start without the user ends after 4 steps or 24 items,
+  commands of `/job` included (`limited`), counted anew for each run of a repeating schedule.

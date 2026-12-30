@@ -9,7 +9,7 @@
 use croffle_engine::chat::{self, job};
 
 use super::*;
-use crate::support::chained;
+use crate::support::{begun, chained};
 
 /// Private but not credential-shaped, so only the fixed log texts keep it
 /// out of the event log.
@@ -298,7 +298,7 @@ async fn a_start_that_fails_says_so_and_never_runs_in_the_foreground() {
 }
 
 /// Whatever kind of chat it is and whatever started the turn, `/job` starts
-/// commands. They are bounded by how many run, not by the turn's chain.
+/// commands, however deep the turn is in its chain.
 #[tokio::test]
 async fn every_chat_and_turn_starts_commands() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
@@ -318,6 +318,46 @@ async fn every_chat_and_turn_starts_commands() {
         setup.turn = setup.start_turn(setup.bot, setup.session).await;
         setup.started("make").await;
     }
+    setup.harness.finish().await;
+}
+
+/// The turn at the end of a command may start the next one, but not for good:
+/// each counts for the root they share, though none is a step deeper.
+#[tokio::test]
+async fn commands_that_follow_each_other_end() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let root = setup.turn;
+    // What the user's own turn starts is not counted.
+    let (_, mut key) = setup.started("make").await;
+    assert_eq!(begun(setup.pool(), root).await, 0);
+    for step in 1..=24 {
+        setup.ends(&key, &exited(1, "try again")).await;
+        setup.turn = setup.start_turn(setup.bot, setup.session).await;
+        chained(setup.pool(), setup.turn, root, 0).await;
+        (_, key) = setup.started("make").await;
+        assert_eq!(begun(setup.pool(), root).await, step);
+    }
+    setup.ends(&key, &exited(1, "try again")).await;
+    setup.turn = setup.start_turn(setup.bot, setup.session).await;
+    chained(setup.pool(), setup.turn, root, 0).await;
+    // Refused before the user is asked, too.
+    for approvals in [json!({}), json!({ "commands": "manual" })] {
+        sqlx::query(
+            "INSERT INTO croffle.settings (key, value) VALUES ($1, $2) \
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        )
+        .bind(format!("bot.{}.approvals", setup.bot))
+        .bind(approvals)
+        .execute(setup.pool())
+        .await
+        .expect("store approvals");
+        assert_eq!(setup.execute(&start("make")).await, Err(Fault::Limited));
+    }
+    let commands: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.background_commands")
+        .fetch_one(setup.pool())
+        .await
+        .expect("count commands");
+    assert_eq!((commands, begun(setup.pool(), root).await), (25, 24));
     setup.harness.finish().await;
 }
 

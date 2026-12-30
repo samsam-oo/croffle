@@ -1424,8 +1424,8 @@ does [`/manage`](#agent-tool-manage). Common rules:
 - **Every turn has all of these,** whatever started it: your message, a schedule,
   another bot, a notice, a channel, a webhook, a connected app or a friend
   ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). Schedules,
-  bot jobs and waking notices that automatic turns start are `limited` after 4
-  steps or 24 items, counted from your last message or each run of a repeating
+  bot jobs, waking notices and [background commands](#agent-tool-job) that automatic
+  turns start are `limited` after 4 steps or 24 items together, counted from your last message or each run of a repeating
   schedule ([more](security.md#chains-of-automatic-turns)).
 
 ### Agent tool `/history`
@@ -1828,7 +1828,9 @@ longer than the 10 seconds of `/run`.
   the node program was restarted or the node removed, so nobody knows how it
   ended.
 - **Limits.** At most 4 run at a time per bot (`limited`) and 8 per node,
-  each for up to 60 minutes. A node without `shell_start` answers a text that starts
+  each for up to 60 minutes. Each one that an automatic turn starts counts toward
+  the 24 items of its [chain](security.md#chains-of-automatic-turns); beyond, the
+  start is `limited` before anyone is asked. A node without `shell_start` answers a text that starts
   with `error: `, and nothing runs.
 - **The end.** When a command ends and the bot has not read that, its chat
   takes one [automatic turn](#delivery) of that bot. In Discord or Slack nobody

@@ -114,9 +114,11 @@ prompt that depends on what started a turn breaks the cache of the chat
    - *Chains.* Each automatic turn has a depth and a root (migration `0145`): the
      turn of a person, or each run of a repeating schedule. At depth 4 a turn
      starts nothing more, and all automatic turns of one root start at most 24
-     schedules, bot jobs and waking notices together. Beyond it is `limited`,
-     before anyone is asked. The end of a background command keeps the depth of
-     the turn that started it. Automatic turns of one bot keep at most 64 active
+     schedules, bot jobs, waking notices and background commands together. Beyond
+     it is `limited`, before anyone is asked. The end of a background command keeps
+     the depth of the turn that started it, and one may start at any depth, so that
+     build, test and deploy can follow each other. Commands therefore count toward
+     the 24, or a command and the turn at its end could repeat for good. Automatic turns of one bot keep at most 64 active
      schedules over all chats.
    - *Outside loops.* Two services can trigger each other through a channel or
      webhook, where no chain shows. So a connection starts at most 60 turns an

@@ -18,8 +18,10 @@
 //!   schedules made by runs of schedules end too, and [`own_schedules`] bounds
 //!   how many of them there are at once.
 //! - The end of a background command goes on with the turn that started it
-//!   ([`Step::Same`]): building and then testing is one piece of work. It
-//!   keeps the root, so a command is no way around the limits.
+//!   ([`Step::Same`]): building and then testing is one piece of work, at any
+//!   depth. As that adds no depth, each command an automatic turn starts counts
+//!   for its root ([`extend_command`]), or a command and the turn at its end
+//!   could go on for good.
 //! - Members that a turn brings in answer the same event in its place
 //!   ([`joined`]) and bring in nobody themselves.
 //! - A question from a friend or a shared room is a root of its own, one step
@@ -31,9 +33,11 @@ use crate::Fault;
 
 /// Depth at which an automatic turn may start nothing more.
 pub(crate) const MAX_DEPTH: i16 = 4;
-/// Most schedules, bot jobs, and waking notices all automatic turns of one
-/// root start.
+/// Most schedules, bot jobs, waking notices, and background commands all
+/// automatic turns of one root start.
 pub(crate) const MAX_STARTED: i32 = 24;
+/// In place of [`MAX_DEPTH`] for what adds no depth.
+const ANY_DEPTH: i16 = i16::MAX;
 
 /// How an automatic turn follows from the turn that asked for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +94,15 @@ pub(super) async fn joined(
 /// starts. It counts nothing: this only spares the user a question about what
 /// could not run.
 pub(crate) async fn check(db: &mut PgConnection, turn: i64, items: usize) -> Result<(), Fault> {
+    room(db, turn, items, MAX_DEPTH).await
+}
+
+/// [`check`] for [`extend_command`].
+pub(crate) async fn check_command(db: &mut PgConnection, turn: i64) -> Result<(), Fault> {
+    room(db, turn, 1, ANY_DEPTH).await
+}
+
+async fn room(db: &mut PgConnection, turn: i64, items: usize, end: i16) -> Result<(), Fault> {
     let items = i32::try_from(items).map_err(|_| Fault::Limited)?;
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.turn_chains c \
@@ -97,7 +110,7 @@ pub(crate) async fn check(db: &mut PgConnection, turn: i64, items: usize) -> Res
              WHERE c.turn = $1 AND (c.depth >= $2 OR coalesce(r.started, 0) + $4 > $3))",
     )
     .bind(turn)
-    .bind(MAX_DEPTH)
+    .bind(end)
     .bind(MAX_STARTED)
     .bind(items)
     .fetch_one(db)
@@ -113,6 +126,24 @@ pub(crate) async fn extend(
     turn: i64,
     items: usize,
 ) -> Result<(), Fault> {
+    count(tx, turn, items, MAX_DEPTH).await
+}
+
+/// [`extend`] by a background command, whose end is no step deeper: it counts
+/// for the root at any depth.
+pub(crate) async fn extend_command(
+    tx: &mut Transaction<'_, Postgres>,
+    turn: i64,
+) -> Result<(), Fault> {
+    count(tx, turn, 1, ANY_DEPTH).await
+}
+
+async fn count(
+    tx: &mut Transaction<'_, Postgres>,
+    turn: i64,
+    items: usize,
+    end: i16,
+) -> Result<(), Fault> {
     let place: Option<(i64, i16)> =
         sqlx::query_as("SELECT root, depth FROM croffle.turn_chains WHERE turn = $1")
             .bind(turn)
@@ -122,7 +153,7 @@ pub(crate) async fn extend(
         return Ok(());
     };
     let items = i32::try_from(items).map_err(|_| Fault::Limited)?;
-    if depth >= MAX_DEPTH || items > MAX_STARTED {
+    if depth >= end || items > MAX_STARTED {
         return Err(Fault::Limited);
     }
     // The row is locked until commit, so concurrent starts count one after

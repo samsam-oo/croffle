@@ -237,8 +237,8 @@ async fn a_busy_chat_defers_the_turn_and_a_seen_end_starts_none() {
     env.finish().await;
 }
 
-/// The turn goes on with the one that started the command: it schedules like
-/// that one and counts for the same root, however many commands follow each
+/// The turn goes on with the one that started the command: it schedules and
+/// starts commands like that one and counts for the same root, however many commands follow each
 /// other. So commands are no way around the limits of automatic turns.
 #[tokio::test]
 async fn the_turn_schedules_within_the_budget_of_its_root() {
@@ -270,12 +270,16 @@ async fn the_turn_schedules_within_the_budget_of_its_root() {
     assert_eq!(begun(&env.pool, root).await, 1);
 
     spent(&env.pool, root, 23).await;
-    env.fakes.actions(&[create.clone(), create]);
+    let build = format!(r#"/job {{"op":"start","node":{node},"command":"make"}}"#);
+    env.fakes.actions(&[create.clone(), create, build]);
     let second = env.ended(turn, node, "failed", None).await;
     assert_eq!(env.pass().await, 1);
     let answers = env.answers();
     assert!(answers[0].0, "{answers:?}");
-    assert_eq!(answers[1], (false, "limited".to_owned()));
+    for refused in &answers[1..] {
+        assert_eq!(*refused, (false, "limited".to_owned()));
+    }
+    assert_eq!(answers.len(), 3);
     let (_, counted, depth) = place(second).await;
     assert_eq!((counted, depth), (root, 0));
     env.finish().await;
