@@ -640,6 +640,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
 | [0381](adr/0381-skills-for-chosen-bots.md) | Skills for chosen bots | proposed; owner-only, chosen existing bots or all including future bots owner-directed 2026-12-31; engine/API, fail-closed migration, grants and compatibility drafted; no new UI |
+| [0382](adr/0382-security-notifications.md) | Optional Vault use notices | proposed; default OFF workspace security notices owner-directed 2026-12-31; API, retained read marks and read-alert eligibility drafted; sent values still never alert; amends 0292 item 8 and 0322 item 2 in part |
 
 ## Adding an ADR
 

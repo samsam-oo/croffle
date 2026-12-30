@@ -1,6 +1,8 @@
 # 0292 — The bot enters emails and names itself
 
 - Status: proposed
+- Item 8 amended by [0382](0382-security-notifications.md) (proposed):
+  default-off workspace notices can include successful reads.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): `read` in every turn.
 - Date: 2026-12-29

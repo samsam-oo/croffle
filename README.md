@@ -2236,9 +2236,10 @@ You can't read back or export saved values. Keep a separate recovery copy.
    PC off. A reader on your PC cannot.
 3. Review **Vault activity** for recent outcomes. A completed fill also
    counts as submitted here. **Read** means the bot read emails, texts or
-   URLs of an item. A private Inbox notice means a request
-   was sent to the browser, not that sign-in worked. It sends no
-   [alert](#notifications-optional).
+   URLs of an item. Vault use notices are off by default for the workspace.
+   When enabled, a private Inbox notice records a read or a request sent to
+   the browser, not proof of sign-in. Sent values still raise no
+   [alert](#notifications-optional); actual reads follow Important activity.
 4. To edit, leave unchanged values blank. Re-enter all values when
    changing the origin or source,
    or the affected value when changing a field's ID, kind or label.
@@ -3547,9 +3548,10 @@ which chat, and how many messages are unread; for a one-to-one chat with a title
 the title comes first. **Unread only**, beside the
 **Inbox** title, works with any of these views:
 
-- **All** includes activity you've read and notices when a bot sends a
-  [secure form](#vault-and-secure-forms), even automatically. Look in
-  Settings → Vault → Vault activity for the bot, site and outcome.
+- **All** includes activity you've read. Optional Vault use notices cover
+  [secure forms](#vault-and-secure-forms), including automatic use, desktop
+  typing and actual reads. They are off by default for the workspace.
+  Settings → Vault → Vault activity always keeps the bot, site and outcome.
 - **Needs attention** shows everything still waiting, including bot
   questions, approvals and failures.
 - **Replies** includes scheduled results, direct messages and mentions.
@@ -3609,14 +3611,25 @@ the AI cannot turn them on for you.
 - **Important activity** starts on when you first opt in: questions,
   approvals, failures that need attention, mentions,
   friend requests and shared bot requests or offers. A value that a bot
-  sent from [Vault or a secure form](#vault-and-secure-forms) only shows
-  in Inbox.
+  sent from [Vault or a secure form](#vault-and-secure-forms) never alerts.
+  With workspace security notices on, its notice appears only in Inbox;
+  actual reads can alert under Important activity.
 - Turn on **Replies** for ordinary replies and direct messages, or
   **Scheduled replies** for scheduled results. Devices already opted in
   keep getting both on upgrade.
 - For one chat, **Default** follows those choices, **Always** includes
   all eligible activity and **Muted** silences it. Neither turns on
   notifications or removes anything from Inbox.
+
+**Workspace security notices** are a separate default-off choice. For now,
+active devices use `GET` or `POST /api/notifications/security` with
+`{"enabled":bool}`; there is no settings control yet. OFF hides only Vault use
+rows and their unread bell count, never audit activity or requests, approvals
+and failures. ON covers uses made while enabled, without alerting a backlog.
+Turning it back on restores earlier opted-in rows within the usual retention,
+with their read marks, but not their alerts. Neither this choice nor a
+device's delivery policy grants a bot access to any value. See
+[ADR 0382](docs/adr/0382-security-notifications.md).
 
 While you're looking at a chat, its activity still appears in Inbox,
 already read, without a banner or push on that device. Questions and

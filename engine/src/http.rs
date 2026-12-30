@@ -32,6 +32,7 @@
 //! (see `chat/fork.rs`),
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
+//! `/api/notifications/security`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
 //! (see [`crate::notifications`]), `GET`/`POST /api/inbox` and
 //! `/api/inbox/alerts`, `GET /api/usage` (see `usage/api.rs`), `GET /api/ai`,
@@ -315,6 +316,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/telemetry",
     "/api/telemetry/report",
     "/api/notifications/preview",
+    "/api/notifications/security",
     "/api/inbox/alerts",
     "/api/ai/accounts",
     "/api/ai/rename",
@@ -736,6 +738,12 @@ pub fn router(state: AppState) -> Router {
             "/api/notifications",
             get(account(notifications::get))
                 .post(account(notifications::set))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/notifications/security",
+            get(account(notifications::security::get))
+                .post(account(notifications::security::post))
                 .fallback(method_not_allowed),
         )
         .route(
@@ -1721,6 +1729,7 @@ mod tests {
             ("/api/inbox", inbox::MAX_BYTES),
             ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
             ("/api/notifications/web", MAX_NOTIFICATIONS_BYTES),
+            ("/api/notifications/security", MAX_JSON_BYTES),
             ("/api/integrations", MAX_INTEGRATIONS_BYTES),
             ("/api/asking", ai::tools::asking::MAX_BYTES),
             ("/api/channels", MAX_CHANNELS_BYTES),

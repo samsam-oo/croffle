@@ -43,6 +43,58 @@ pub(super) async fn uses(setup: &Setup) -> Vec<(bool, String)> {
 }
 
 #[tokio::test]
+async fn secure_form_use_is_always_audited_but_only_opted_in_uses_have_notices() {
+    isolated(
+        "flow::secure_form_use_is_always_audited_but_only_opted_in_uses_have_notices",
+        async |setup| {
+            let service = setup.browser.serve();
+            for (enabled, expected) in [(None, 0), (Some(true), 1), (Some(false), 0)] {
+                if let Some(enabled) = enabled {
+                    device(
+                        setup,
+                        "/api/notifications/security",
+                        Some(&json!({"enabled":enabled})),
+                    )
+                    .await;
+                }
+                let form = Form::open(setup, &service, false, None).await;
+                let args = json!({"bot_id":setup.bot,"origin":SITE,"binding":BINDING,
+                    "inputs":[["password",ONCE]]});
+                let body = form.manual(ONCE);
+                tokio::join!(
+                    device(setup, REQUESTS, Some(&body)),
+                    service.submission(&args, None)
+                );
+                assert_outcome(setup, form.call, "submitted").await;
+                let inbox = device(setup, "/api/inbox", None).await;
+                assert_eq!(inbox["items"].as_array().expect("notices").len(), expected);
+            }
+            assert_eq!(uses(setup).await, vec![(false, "submitted".to_owned()); 3]);
+            device(
+                setup,
+                "/api/notifications/security",
+                Some(&json!({"enabled":true})),
+            )
+            .await;
+            let inbox = device(setup, "/api/inbox", None).await;
+            let items = inbox["items"].as_array().expect("notices");
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0]["kind"], "vault");
+            assert_eq!(items[0]["title"], "A bot used a secure form");
+            let response = request(
+                setup,
+                Some(&setup.device.key),
+                "/api/notifications/preview",
+                Some(&json!({"item":items[0]["id"]})),
+            )
+            .await;
+            assert_eq!(response.status, 400);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn direct_password_to_text_requires_consent_even_for_an_explicit_auto_item() {
     isolated(
         "flow::direct_password_to_text_requires_consent_even_for_an_explicit_auto_item",

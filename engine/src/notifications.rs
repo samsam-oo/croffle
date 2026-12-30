@@ -39,6 +39,9 @@
 //!   the engine, and replaces the earlier one; without a gateway it is
 //!   `unavailable`. With a token, `preview_key` may be given as 64 lowercase
 //!   hex characters. `{"send_token":null}` removes both.
+//! - `GET` and `POST /api/notifications/security` read and change the workspace's
+//!   default-off Vault use notices with `{"enabled":bool}`. No values or fields
+//!   are included, and Vault activity is unaffected (module `security`).
 //! - `GET /api/notifications/binding` answers `{"binding":"…"}` for the
 //!   current pairing, so an old click cannot open a chat after re-pairing.
 //! - `POST /api/notifications/preview` `{"cursor":"…"}` or `{"item":"…"}`
@@ -85,7 +88,9 @@
 //! Other Inbox activity (social items and actionable failures) uses fixed
 //! text and an open-only `inbox` target. No WebSocket receipt covers those
 //! occurrences. Foreground views and the pairing's delivery policy apply to
-//! every transport, not to the feed. Vault dispatches are in the feed only.
+//! every transport, not to the feed. Workspace Vault use notices are off by
+//! default (`security`); opted-in reads also use Important activity delivery.
+//! Sent values never alert, even when their Inbox notices are enabled.
 //!
 //! A Mac or legacy device that has the event already gets no gateway
 //! notification. Mobile shells set `push_only: true` when registering:
@@ -159,6 +164,7 @@ mod hold;
 mod language;
 pub(crate) mod live;
 pub(crate) mod policy;
+pub(crate) mod security;
 mod web_push;
 pub(crate) use content::reply::{Reply, splitting};
 pub(crate) use content::text::{body, named, title};

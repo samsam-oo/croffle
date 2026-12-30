@@ -677,8 +677,8 @@ pub(crate) async fn dispatch(
     activity(tx, bot, origin, "dispatched", automatic).await
 }
 
-/// Records values without secrets that a bot gets to read itself. Nothing is
-/// dispatched, so it is not in the Inbox.
+/// Records values without secrets that a bot gets to read itself. The audit
+/// stays unconditional; only an opted-in use gets an Inbox notice.
 pub(crate) async fn record_read(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -703,8 +703,11 @@ async fn activity(
         .execute(&mut **tx)
         .await?;
     let position = sqlx::query_scalar(
-        "INSERT INTO croffle.vault_activity (bot, origin, outcome, dispatched_at_ms, automatic) \
-         VALUES ($1, $2, $3, CASE WHEN $3 = 'dispatched' THEN floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint END, $4) \
+        "INSERT INTO croffle.vault_activity (bot, origin, outcome, dispatched_at_ms, automatic, notice_at) \
+         SELECT $1, $2, $3, CASE WHEN $3 = 'dispatched' THEN floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint END, $4, \
+             CASE WHEN $3 IN ('dispatched', 'read') AND EXISTS ( \
+                 SELECT FROM croffle.settings WHERE key = 'notifications.security' AND value = 'true' \
+             ) THEN clock_timestamp() END \
          RETURNING position",
     )
     .bind(bot)

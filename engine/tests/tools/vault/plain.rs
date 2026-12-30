@@ -40,7 +40,7 @@ fn email() -> String {
         .to_string()
 }
 
-/// Outcome, automatic use, and whether it raises an alert, oldest first.
+/// Outcome, automatic use, and whether it was dispatched, oldest first.
 async fn activity(setup: &Setup) -> Vec<(String, bool, bool)> {
     sqlx::query_as(
         "SELECT outcome, automatic, dispatched_at_ms IS NOT NULL \
@@ -109,6 +109,122 @@ async fn only_emails_text_and_urls_leave_an_item() {
             );
             assert_eq!(activity(setup).await.len(), 1);
             sealed(setup, 2).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn security_notices_follow_actual_reads_and_toggles_without_replaying_old_uses() {
+    isolated(
+        "plain::security_notices_follow_actual_reads_and_toggles_without_replaying_old_uses",
+        async |setup| {
+            let path = "/api/notifications/security";
+            let inbox = "/api/inbox";
+            let preview = "/api/notifications/preview";
+            assert_eq!(device(setup, path, None).await, json!({"enabled":false}));
+            let id = save(setup, &login(setup)).await;
+            assert_eq!(setup.execute(&reading(SITE, &id)).await, Ok(email()));
+            assert_eq!(device(setup, inbox, None).await["items"], json!([]));
+            let initial = request(setup, Some(&setup.device.key), inbox, None).await;
+            let condition = format!("If-None-Match: {}", initial.header("etag").expect("etag"));
+            device(setup, path, Some(&json!({"enabled":true}))).await;
+            let bearer = format!("Authorization: Bearer {}", setup.device.key);
+            let changed =
+                support::request(setup.harness.addr(), "GET", inbox, &[&bearer, &condition]).await;
+            changed.assert_json(200, r#"{"items":[]}"#);
+            assert_eq!(setup.execute(&reading(SITE, &id)).await, Ok(email()));
+            let feed = device(setup, inbox, None).await;
+            let item = &feed["items"][0];
+            assert_eq!(feed["items"].as_array().expect("items").len(), 1);
+            assert_eq!(item["kind"], "vault");
+            assert_eq!(item["title"], "A bot read saved values");
+            assert_eq!(item["unread"], 1);
+            assert_eq!(item["session"], Value::Null);
+            assert!(!feed.to_string().contains(FIRST_USER));
+            assert!(!feed.to_string().contains(SITE));
+            let query = json!({"item":item["id"]});
+            assert_eq!(
+                request(setup, Some(&setup.device.key), preview, Some(&query))
+                    .await
+                    .status,
+                200
+            );
+            let before = request(setup, Some(&setup.device.key), inbox, None).await;
+            let condition = format!("If-None-Match: {}", before.header("etag").expect("etag"));
+            device(setup, path, Some(&json!({"enabled":true}))).await;
+            assert_eq!(
+                request(setup, Some(&setup.device.key), preview, Some(&query))
+                    .await
+                    .status,
+                200
+            );
+            assert_eq!(
+                support::request(setup.harness.addr(), "GET", inbox, &[&bearer, &condition])
+                    .await
+                    .status,
+                304
+            );
+            device(setup, inbox, Some(&json!({"read":[item["id"]]}))).await;
+            let read = request(setup, Some(&setup.device.key), inbox, None).await;
+            let condition = format!("If-None-Match: {}", read.header("etag").expect("etag"));
+            device(setup, path, Some(&json!({"enabled":false}))).await;
+            support::request(setup.harness.addr(), "GET", inbox, &[&bearer, &condition])
+                .await
+                .assert_json(200, r#"{"items":[]}"#);
+            assert_eq!(
+                request(setup, Some(&setup.device.key), preview, Some(&query))
+                    .await
+                    .status,
+                400
+            );
+            assert_eq!(setup.execute(&reading(SITE, &id)).await, Ok(email()));
+            device(setup, path, Some(&json!({"enabled":true}))).await;
+            let restored = device(setup, inbox, None).await;
+            assert_eq!(restored["items"].as_array().expect("items").len(), 1);
+            assert_eq!(restored["items"][0]["id"], item["id"]);
+            assert_eq!(restored["items"][0]["read"], true);
+            assert_eq!(restored["items"][0]["unread"], 0);
+            assert_eq!(
+                request(setup, Some(&setup.device.key), preview, Some(&query))
+                    .await
+                    .status,
+                400
+            );
+            let activity = device(setup, VAULT, None).await;
+            assert_eq!(activity["activity"].as_array().expect("audit").len(), 3);
+            assert!(
+                activity["activity"]
+                    .as_array()
+                    .expect("audit")
+                    .iter()
+                    .all(|entry| entry["outcome"] == "read")
+            );
+
+            // The choice does not hide failed turns or their pending counts.
+            setup
+                .events
+                .append(
+                    setup.device.id,
+                    v1::Event {
+                        kind: "ai_failed".into(),
+                        text: "limited".into(),
+                        session_id: setup.session,
+                        bot_id: setup.bot,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("failed turn");
+            device(setup, path, Some(&json!({"enabled":false}))).await;
+            let feed = device(setup, inbox, None).await;
+            assert!(
+                feed["items"]
+                    .as_array()
+                    .expect("items")
+                    .iter()
+                    .any(|item| item["kind"] == "failure" && item["pending"] == true)
+            );
         },
     )
     .await;

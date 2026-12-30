@@ -2,6 +2,9 @@
 
 - Status: proposed
 - Date: 2026-12-29
+- Item 2 amended by [0382](0382-security-notifications.md) (proposed):
+  Inbox notices and their bell contribution are default-off per workspace.
+  Sent values still never alert.
 - Deciders: project owner (details pending review)
 - Owner direction, 2026-12-29 (in chat): stop the push alert "A bot sent a
   private value".

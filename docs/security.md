@@ -1193,7 +1193,9 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
     it read and repeat these values.
   - The engine doesn't store the call or its answer in the event log, the
     database or its logs. Vault activity records the site with `read`, or
-    `denied` or `failed`, without an Inbox notice.
+    `denied` or `failed`. Successful reads can also produce a generic Vault
+    Inbox notice and an Important activity alert only with workspace security
+    notices on; refused reads never become use notices.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
   values (including OTP seeds), provider configuration and item references
   in the workspace's `vault/` directory. The authenticated data binds
@@ -1206,11 +1208,15 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   not a complete audit of every read or edit. Eligible item names and
   field definitions can reach the model. Never put secrets in metadata.
   Back up the AI home and databases together, the key separately.
-- **Inbox notice.** Writing the complete request to the browser socket,
-  including automatic use, triggers a private Inbox notice in the same
-  workspace. A failed connection can still leave the profile protected
-  without a notice. It has no bot, chat, account, field or site details and
-  raises no [alert](#notifications) on any device (proposed
+- **Inbox notice.** Workspace security notices are off by default
+  ([ADR 0382](adr/0382-security-notifications.md), proposed; owner-directed).
+  An active device reads or changes this choice using
+  `GET`/`POST /api/notifications/security`, `{"enabled":bool}`, stored as
+  `notifications.security`. While enabled, writing the complete request to
+  the browser socket, including automatic use, creates a private Vault Inbox
+  notice. A failed connection can still leave the profile protected without
+  a notice. It has no bot, chat, account, field or site details and raises no
+  [alert](#notifications) on any device (proposed
   [ADR 0322](adr/0322-no-alerts-for-sent-private-values.md)). A form that
   waits for an answer raises none either; it shows only in its open chat.
   A notice doesn't prove a successful login. See Vault activity for the bot
@@ -1219,6 +1225,15 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   this doesn't mean a form was submitted by the page. `dispatched`
   can remain if no final `submitted` or `failed` outcome was recorded.
   Check the account before trying again.
+  Successful `/secrets` reads made while enabled use the same private Inbox
+  kind and can raise a generic open-only Important activity alert under the
+  device's existing policy, foreground suppression and phone delivery rules.
+  Turning OFF hides only Vault use rows and their unread bell contribution,
+  never audit activity, failures, approvals or other requests. Read marks
+  survive. Turning ON restores earlier opted-in rows within retention but
+  cannot alert a backlog; off-time and pre-upgrade activity get no notice.
+  Pending, held and retried read alerts are checked against the current
+  enabled interval, and repeating a choice leaves that interval unchanged.
 - **Limits.** Up to 256 items and 32 providers per
   workspace, 128 bots per grant list and 16 fields per item. Values
   together are limited to 128 KiB including Base64 (files up to 96 KiB
@@ -1324,7 +1339,8 @@ computer.
   can repeat the value. Once the call is written to the node link, Vault
   activity records `desktop` as the origin with `dispatched`, then
   `submitted` or `failed`, without the app or window. The Inbox notice for
-  Vault use follows then too, even if typing fails. An
+  Vault use follows then too when workspace security notices are on, even if
+  typing fails, but never raises an alert. An
   attempt stopped earlier can appear as `denied` or `failed`, without a
   notice.
 

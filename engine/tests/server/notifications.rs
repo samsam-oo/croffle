@@ -1346,11 +1346,13 @@ async fn sent_private_values_are_in_the_inbox_and_never_alert() {
             let mut fx = Fixture::start().await;
             let phone = fx.phone(&token('a')).await;
             let tab = pair(&fx.pool, Kind::Device).await;
+            fx.post_to(&tab, "/api/notifications/security", &json!({"enabled":true})).await
+                .assert_json(200, r#"{"enabled":true}"#);
             let (pool, bot) = (fx.pool.clone(), fx.bot);
             let sent = async |origin: &str, automatic: bool| -> String {
                 let position: i64 = sqlx::query_scalar(
-                    "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms) \
-                     VALUES ($1, $2, 'dispatched', $3, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
+                    "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms, notice_at) \
+                     VALUES ($1, $2, 'dispatched', $3, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint, clock_timestamp()) \
                      RETURNING position",
                 )
                 .bind(bot)
@@ -1426,6 +1428,62 @@ async fn sent_private_values_are_in_the_inbox_and_never_alert() {
         },
     )
     .await;
+}
+
+#[tokio::test]
+async fn opted_in_vault_reads_follow_delivery_policy_and_do_not_replay_after_toggling() {
+    isolated(
+        "opted_in_vault_reads_follow_delivery_policy_and_do_not_replay_after_toggling",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.phone(&token('a')).await;
+            let tab = pair(&fx.pool, Kind::Device).await;
+            let path = "/api/notifications/security";
+            let (pool, bot) = (fx.pool.clone(), fx.bot);
+            let read = async |notified: bool| -> String {
+                let position: i64 = sqlx::query_scalar(
+                    "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, notice_at) \
+                     VALUES ($1, $3, 'read', true, \
+                         CASE WHEN $2 THEN clock_timestamp() END) RETURNING position",
+                ).bind(bot).bind(notified).bind("https://private.example.com")
+                    .fetch_one(&pool).await.expect("read audit");
+                format!("vault:{position}")
+            };
+            let old = read(false).await;
+            fx.watch().await;
+            fx.post_to(&tab, path, &json!({"enabled":true})).await
+                .assert_json(200, r#"{"enabled":true}"#);
+            fx.no_call(QUIET).await;
+            assert_eq!(fx.post_to(&tab, PREVIEW, &json!({"item":old})).await.status, 400);
+
+            let expected = json!({
+                "kind":"answer_needed", "binding":fx.binding(&phone).await,
+                "session_id":"inbox", "title":"Croffle", "body":"Open your Inbox to see what’s new."
+            });
+            fx.answer_next(StatusCode::BAD_GATEWAY);
+            let current = read(true).await;
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), expected);
+            assert_eq!(fx.post_to(&tab, PREVIEW, &json!({"item":current})).await.status, 200);
+            fx.post_to(&tab, path, &json!({"enabled":true})).await
+                .assert_json(200, r#"{"enabled":true}"#);
+            assert_eq!(fx.post_to(&tab, PREVIEW, &json!({"item":current})).await.status, 200);
+            fx.post_to(&tab, path, &json!({"enabled":false})).await
+                .assert_json(200, r#"{"enabled":false}"#);
+            fx.no_call(QUIET).await;
+            fx.post_to(&tab, path, &json!({"enabled":true})).await
+                .assert_json(200, r#"{"enabled":true}"#);
+            fx.no_call(NO_RETRY).await;
+            assert_eq!(fx.post_to(&tab, PREVIEW, &json!({"item":current})).await.status, 400);
+
+            fx.post_to(&phone, "/api/inbox/alerts", &json!({"important":false})).await;
+            read(true).await;
+            fx.no_call(QUIET).await;
+            fx.post_to(&phone, "/api/inbox/alerts", &json!({"important":true})).await;
+            read(true).await;
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), expected);
+            fx.finish().await;
+        },
+    ).await;
 }
 
 #[tokio::test]

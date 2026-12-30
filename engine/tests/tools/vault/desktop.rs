@@ -82,6 +82,12 @@ async fn a_typed_value_reaches_only_the_node() {
     isolated(
         "desktop::a_typed_value_reaches_only_the_node",
         async |setup| {
+            device(
+                setup,
+                "/api/notifications/security",
+                Some(&json!({"enabled":true})),
+            )
+            .await;
             let mut link = link(setup).await;
             let item = save(setup, &typed_item(setup.bot, "Billing app", SAVED)).await;
             assert_eq!(item["desktop"], true);
