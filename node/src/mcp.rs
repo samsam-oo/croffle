@@ -9,7 +9,9 @@
 //! | Tool         | Arguments                 | Scope           |
 //! |--------------|---------------------------|-----------------|
 //! | `shell`      | `{command}`               | [`SHELL`]       |
+//! | `shell_private` | `{argv, masks}`        | [`SHELL`]       |
 //! | `shell_start` | `{id, command, seconds?}` | [`SHELL`]       |
+//! | `shell_start_private` | `{id, argv, masks, seconds?}` | [`SHELL`] |
 //! | `shell_poll` | `{id, tail}`              | [`SHELL`]       |
 //! | `shell_stop` | `{id}`                    | none            |
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
@@ -22,6 +24,11 @@
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
 //! | `computer_observe` | `{action}` (see below) | [`SCREEN`]   |
 //! | `browser`    | `{bot_id, action}`        | [`BROWSER`]     |
+//!
+//! The two private shell RPCs are engine-only, not advertised as tools. They
+//! run a native program and argv directly, never through an implicit shell,
+//! and replace exact `masks` on both pipes before output capture or polling.
+//! Pending match prefixes stay private until complete or safe to release.
 //!
 //! `shell_start` runs a command in the background under an `id` the engine
 //! made up, 32 random lowercase hex digits, and kills it after `seconds`, at
@@ -601,7 +608,7 @@ async fn call(
 ) -> Result<Answer, Fault> {
     let (name, arguments) = tool(params)?;
     let (scope, denied) = match name {
-        "shell" | "shell_start" | "shell_poll" => {
+        "shell" | "shell_private" | "shell_start" | "shell_start_private" | "shell_poll" => {
             (SHELL, "shell scope is not granted on this node")
         }
         // Whoever may no longer use the shell can still end what it started.
@@ -624,6 +631,24 @@ async fn call(
         "shell" => {
             let [command] = strings(arguments, ["command"])?;
             Ok(Answer::tool(crate::ops::run(root, command).await))
+        }
+        "shell_private" => {
+            let (argv, masks) = private_arguments(arguments, false)?;
+            Ok(Answer::tool(
+                crate::ops::run_private(root, &argv, &masks).await,
+            ))
+        }
+        "shell_start_private" => {
+            let (argv, masks) = private_arguments(arguments, true)?;
+            let id = arguments
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or(Fault::Params("id must be a string"))?;
+            let limit = command_limit(arguments)?;
+            let started = crate::ops::start_private(root, id, &argv, &masks, limit).await;
+            Ok(Answer::tool(
+                started.map(|()| ended(State::Running).to_string()),
+            ))
         }
         "shell_start" => {
             let (id, command, limit) = start_arguments(arguments)?;
@@ -819,6 +844,38 @@ fn start_arguments(arguments: &Map<String, Value>) -> Result<(&str, &str, Durati
             .and_then(Value::as_str)
             .ok_or(Fault::Params("id and command must be strings"))
     };
+    Ok((string("id")?, string("command")?, command_limit(arguments)?))
+}
+
+/// Direct-program arguments for engine-only private calls. Parse errors are
+/// fixed text: neither malformed values nor masks may appear in a response.
+fn private_arguments(
+    arguments: &Map<String, Value>,
+    background: bool,
+) -> Result<(Vec<&str>, Vec<&str>), Fault> {
+    if arguments.keys().any(|key| {
+        !matches!(key.as_str(), "argv" | "masks")
+            && !(background && matches!(key.as_str(), "id" | "seconds"))
+    }) {
+        return Err(Fault::Params("unknown argument"));
+    }
+    let array = |name| {
+        arguments
+            .get(name)
+            .and_then(Value::as_array)
+            .ok_or(Fault::Params("argv and masks must be string arrays"))?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or(Fault::Params("argv and masks must be string arrays"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok((array("argv")?, array("masks")?))
+}
+
+fn command_limit(arguments: &Map<String, Value>) -> Result<Duration, Fault> {
     let seconds = match arguments.get("seconds") {
         None => DEFAULT_RUN,
         Some(seconds) => seconds
@@ -826,11 +883,7 @@ fn start_arguments(arguments: &Map<String, Value>) -> Result<(&str, &str, Durati
             .filter(|seconds| (1..=MAX_RUN).contains(seconds))
             .ok_or(Fault::Params("seconds must be 1 to 604800"))?,
     };
-    Ok((
-        string("id")?,
-        string("command")?,
-        Duration::from_secs(seconds),
-    ))
+    Ok(Duration::from_secs(seconds))
 }
 
 /// The arguments of `shell_poll`: `id` and `tail`.
@@ -1120,6 +1173,154 @@ mod tests {
             }}
         });
         assert_eq!(ask(FILES, raw, None).await["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn private_commands_need_shell_scope_before_parsing_or_execution() {
+        for name in ["shell_private", "shell_start_private"] {
+            let denied = ask(
+                FILES | SCREEN | BROWSER,
+                tools_call(name, json!({"argv": ["fake-private-program"], "masks": []})),
+                None,
+            )
+            .await;
+            assert_eq!(
+                denied["result"]["content"][0]["text"],
+                "shell scope is not granted on this node"
+            );
+            assert_eq!(denied["result"]["isError"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn private_arguments_fail_closed_without_echoing_values() {
+        for (name, arguments) in [
+            (
+                "shell_private",
+                json!({"command": "fake-sensitive-value", "masks": []}),
+            ),
+            ("shell_private", json!({"argv": ["fake-sensitive-value"]})),
+            (
+                "shell_private",
+                json!({"argv": "fake-sensitive-value", "masks": []}),
+            ),
+            (
+                "shell_private",
+                json!({"argv": [1], "masks": ["fake-sensitive-value"]}),
+            ),
+            (
+                "shell_private",
+                json!({"argv": [], "masks": ["fake-sensitive-value"]}),
+            ),
+            (
+                "shell_private",
+                json!({"argv": ["fake-sensitive-value"], "masks": [""]}),
+            ),
+            (
+                "shell_private",
+                json!({"argv": ["fake-sensitive-value"], "masks": [], "seconds": 1}),
+            ),
+            (
+                "shell_start_private",
+                json!({"id": 1, "argv": ["fake-sensitive-value"], "masks": []}),
+            ),
+            (
+                "shell_start_private",
+                json!({"id": "a".repeat(32), "argv": ["fake-sensitive-value"], "masks": [], "seconds": 0}),
+            ),
+            (
+                "shell_start_private",
+                json!({"id": "a".repeat(32), "command": "fake-sensitive-value", "masks": []}),
+            ),
+        ] {
+            let response = ask(SHELL, tools_call(name, arguments), None).await;
+            assert!(
+                response["error"].is_object() || response["result"]["isError"] == true,
+                "{response}"
+            );
+            assert!(!response.to_string().contains("fake-sensitive-value"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn private_foreground_rpc_retains_useful_masked_output() {
+        let response = ask(
+            SHELL,
+            tools_call(
+                "shell_private",
+                json!({
+                    "argv": ["/usr/bin/printf", "accepted %s\\n", "synthetic-private-echo"],
+                    "masks": ["synthetic-private-echo"]
+                }),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], false);
+        assert_eq!(
+            response["result"]["content"][0]["text"],
+            "accepted [redacted]\n[exit status 0]"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn private_background_rpc_polls_masked_output_and_stops_without_scope() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = Root::new(dir.path());
+        let id = "ab".repeat(16);
+        let request = |name: &str, arguments| tools_call(name, arguments).to_string();
+        let start = request(
+            "shell_start_private",
+            json!({
+                "id": id,
+                "argv": [
+                    "/bin/sh", "-c", "printf 'ready %s\\n' \"$1\"; sleep 60",
+                    "test", "synthetic-private-echo"
+                ],
+                "masks": ["synthetic-private-echo"],
+                "seconds": 60
+            }),
+        );
+        let started = parse(&respond(&root, SHELL, 7, &start, None).await.text);
+        assert_eq!(started["result"]["isError"], false, "{started}");
+        let poll = request("shell_poll", json!({"id": id, "tail": 100}));
+        let started_at = tokio::time::Instant::now();
+        loop {
+            let response = parse(&respond(&root, SHELL, 7, &poll, None).await.text);
+            assert!(!response.to_string().contains("synthetic-private-echo"));
+            let report: Value = serde_json::from_str(
+                response["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("report"),
+            )
+            .expect("report JSON");
+            if report["output"] == "ready [redacted]\n" {
+                assert_eq!(report["state"], "running");
+                break;
+            }
+            assert!(
+                started_at.elapsed() < Duration::from_secs(5),
+                "missing output"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let denied = parse(&respond(&root, 0, 7, &poll, None).await.text);
+        assert_eq!(denied["result"]["isError"], true);
+        let stop = request("shell_stop", json!({"id": id}));
+        let stopped = parse(&respond(&root, 0, 7, &stop, None).await.text);
+        assert_eq!(stopped["result"]["isError"], false, "{stopped}");
+        let response = parse(&respond(&root, SHELL, 7, &poll, None).await.text);
+        let report: Value = serde_json::from_str(
+            response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("report"),
+        )
+        .expect("report JSON");
+        assert_eq!(report["state"], "stopped");
+        assert_eq!(report["output"], "ready [redacted]\n");
+        crate::ops::close(&root).await;
     }
 
     #[tokio::test]

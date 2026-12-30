@@ -353,6 +353,45 @@ async fn only_assigned_servers_and_strict_requests_are_accepted() {
 }
 
 #[tokio::test]
+async fn secret_templates_refuse_node_relays_http_and_stdio_before_approval() {
+    let setup = Setup::start().await;
+    let turn = Turn::main(&setup);
+    let (node, linked) = mcp_node(&setup, 11).await;
+    grant(&setup, &node, MCP | SHELL).await;
+    let https = register_on(
+        &setup,
+        node.id,
+        "HTTPS relay",
+        "https://mcp.example.com/mcp",
+        json!([turn.bot]),
+    )
+    .await;
+    let http = register_on(
+        &setup,
+        node.id,
+        "HTTP relay",
+        "http://127.0.0.1:3845/mcp",
+        json!([turn.bot]),
+    )
+    .await;
+    let stdio = register_program(&setup, node.id, turn).await;
+    // A public-looking reference must not reach Vault or the relay. No Vault
+    // key is configured in this process, and no item values are ever opened.
+    let arguments =
+        json!({"nested":[{"value":"<vault:0123456789abcdef0123456789abcdef:password>"}]});
+    for id in [https, http, stdio] {
+        assert_eq!(
+            ask(&setup, turn, &call(&id, "echo", &arguments)).await,
+            Err(Fault::Forbidden)
+        );
+    }
+    assert_eq!(approvals(&setup).await, 0);
+    grant(&setup, &node, 0).await;
+    silent(linked).await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
 async fn manual_calls_show_the_exact_call_and_a_denial_sends_nothing() {
     let setup = Setup::start().await;
     let (device, other) = (setup.device.id, setup.other.id);

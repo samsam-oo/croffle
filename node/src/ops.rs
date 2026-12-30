@@ -97,6 +97,29 @@ pub async fn run(root: &Path, command: &str) -> Result<String, &'static str> {
     shell::run(root, command, shell::TIMEOUT).await
 }
 
+/// Runs a native argv without a shell, masking exact echoes before capture.
+pub(crate) async fn run_private(
+    root: &Path,
+    argv: &[&str],
+    masks: &[&str],
+) -> Result<String, &'static str> {
+    shell::run_private(root, argv, masks, shell::TIMEOUT).await
+}
+
+/// Starts a private argv with the same containment and limits as [`start`].
+/// Only masked output reaches the command's tail or a later poll.
+pub(crate) async fn start_private(
+    root: &Root,
+    id: &str,
+    argv: &[&str],
+    masks: &[&str],
+    limit: Duration,
+) -> Result<(), &'static str> {
+    root.commands
+        .start_private(root, id, argv, masks, limit)
+        .await
+}
+
 /// Starts `command` like [`run`], but returns at once and lets it run on,
 /// for up to `limit`, under the name `id`: 32 lowercase hex digits that were
 /// never used before.

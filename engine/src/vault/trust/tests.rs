@@ -17,6 +17,7 @@ fn item(revision: char, bot: i64) -> Item {
         bots: Some(vec![bot]),
         approval: "auto".into(),
         desktop: false,
+        commands: false,
         expires_at: None,
         provider: None,
     }

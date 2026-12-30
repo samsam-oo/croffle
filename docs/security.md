@@ -389,7 +389,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Schedules | `/schedule` ([ADR 0044](adr/0044-scheduled-reminders-and-prompts.md), proposed; reference in [documents.md](documents.md#agent-tool-schedule)) follows the rules of the agent history, task, skill, and node tools row, scoped to the turn's bot and session. In manual mode every `create` waits for an approval bound to the turn that shows the kind and its effect, the exact text (1 to 2048 bytes, after the secret guard), the time or delay, the zone, and the repeat rule (for `cron` the expression); on approval one transaction checks the turn, its device, the deciding device, and the session, refuses a passed time (`invalid`) and a 65th schedule of the chat (`limited`), and stores the row in `croffle.schedules` (migration `0024`) with the approval and the deciding device, whose deletion on revoke deletes its schedules. Like `/skill enable`, `create` in manual mode logs no `ai_tool`: its events are the approval request with that text, the decision, and a `result` `schedule <id> created` or an `error` fault code. In the default auto mode the same checks run at once and the row is stored with an approved `croffle.approvals` row written in the same transaction (the exact approval text, the turn, and the turn's device as requester and decider), logged as `ai_tool` `/schedule create` and `result` `ok` or an `error` fault code. `cancel` needs no approval and reaches only the chat's own schedules. Since [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md) (proposed; migration `0025`) every new reminder has `wake` `true` and wakes the bot, and its `original_turn` names the creating turn; a reminder approved earlier as text without AI keeps `wake` `false` and never starts the AI until `upgrade`, which needs its own approval (manual mode: a live one showing that the AI will run, with the unchanged text and timing; auto mode: an approved row by the turn's device), rechecks in its transaction that the row is unchanged (`conflict`), and makes the deciding device the schedule's approving device. With `repeat` `cron` ([ADR 0120](adr/0120-cron-expressions-for-schedules.md), proposed; migration `0069`) the row also holds a cron expression of at most 128 ASCII bytes and exactly five fields; it is only parsed for times, never run as a command, and one that is malformed or never matches is `invalid`. Every turn may `create`, `upgrade` and `cancel`, whatever started it; only a [guest](#guest-bots) can't `create` or `upgrade`. What an automatic turn (scheduled prompt, check-back, `/bots` turn, wake notice, or the one after a background command) creates counts toward the [limits of chains](#chains-of-automatic-turns) (`limited` beyond), and automatic turns of one bot keep at most 64 active schedules over all chats. The bot that answers is stored with the schedule and checked against the chat's bots at each run (migration `0144`). |
 | Schedules page | [ADR 0330](adr/0330-a-page-to-manage-schedules.md) (proposed; reference in [documents.md](documents.md#get-apischedules)). `GET /api/schedules` gives any active device (not a node key) every schedule of its account with its text, bot, home chat, next time and last run. Of a channel conversation it tells only the platform and the name of the connection. `POST /api/schedules` (13 KiB body, the JSON and `Origin` rules above) creates and updates a prompt, pauses, resumes, runs and cancels a schedule, and lists its last 20 runs. `create` and `update` store an approved `croffle.approvals` row, requested and decided by the device, with the exact text (secret guard, 1 to 2048 bytes), next time, zone, rule and place in the transaction that stores the schedule, whatever the approval mode; the schedule then acts with that device's authority and goes when it is revoked. An update must name the current `revision` (`conflict`). `new_chat` and `create` are `forbidden` for the chats of channels and connected apps. A run asked for goes through the claim and limits of scheduled delivery. The agent reaches none of this: `/manage` takes only `list` and `cancel` with a `session_id`. `croffle.schedule_runs` keeps no text, and the event `schedules_changed` names nothing. |
 | Scheduled delivery | A worker in each engine process claims each due occurrence in one transaction: the row locked with `SKIP LOCKED`, the approving device rechecked active, the due time moved to the next occurrence (missed ones skipped) or the row deleted, and the events appended, so an occurrence is delivered at most once across processes and restarts. A reminder with `wake` `false` (approved before migration `0025`) is a `reminder` event with the text, without AI. A prompt waits until its session has no running or queued reply and its reply lease is free, then appends a `scheduled` event and an `ai_started` naming it, never a `user` event, and runs through the normal chat path: the bot's own model order, the usual tools, risk classification, and approvals (in the default auto mode its risky actions run unattended), with the approving device as actor; the model input marks it as a scheduled prompt, not a new message, with the same permissions and approvals. A waking reminder takes the same path after a `check_back` event with its note; its model input marks it as a check-back, not a user message, and quotes the user message its `original_turn` answered line by line as reference-only past chat. At most 4 automatic turns of all kinds (scheduled prompts, check-backs, `/bots` work, wake notices, ended background commands) run per workspace; failed or stopped turns are not retried, except `/bots` work that an engine restart cut (see Bot handoffs). The schedule itself sends no alert. A visible finished reply can trigger [notifications](#notifications), including a preview. |
-| Bot handoffs | `/bots` ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md), proposed; reference in [documents.md](documents.md#agent-tool-bots)) follows the rules of the agent tools rows, scoped to the turn's bot and chat; the source chat and device come from the turn, never the request. `send` and `delegate` name 1 to 4 distinct other bots (never this bot) with briefs of 1 to 2048 bytes after the secret guard; a chat has at most 4 open handoffs (`limited`). In manual mode each is one approval bound to the turn showing the effect, every recipient, and each exact brief with its byte length; in auto mode an approved row by the turn's device. A transaction then rechecks the turn, both devices, the approval, the recipients, and the cap before storing it. The approving device is the actor of every turn the handoff starts and of the report; revoking it deletes the handoff and its unstarted work. The schedule worker claims each job in the transaction that starts its turn (`SKIP LOCKED`, linked to the turn), so it starts at most once, and once more only when an engine restart cut its turn: a `bot_message` or `assignment` event with the brief in the target's primary chat, then `ai_started` naming it, no `user` event. A recipient gets only its brief, never the source chat, history, or documents, and acts with its own tools and the usual risk checks. A job ends with its turn's first `assistant`, `ai_failed`, or `ai_cancelled`, or, while handoffs of its own are open, with the turn that reports on them; a delegation then gets one `report` turn in the source chat, whose input frames each result as other bots' output, untrusted and bounded. `status` and `cancel` reach only the chat's own handoffs; `cancel` stops unstarted jobs and the report, and a running job stops only with its chat's Stop. Every turn may `send`, `delegate` and `cancel`. What automatic turns hand on counts toward the [limits of chains](#chains-of-automatic-turns). What a turn delegates while it carries out a job is part of that job ([ADR 0304](adr/0304-resumed-and-nested-delegation.md), proposed): at most 4 levels and 24 jobs per tree, checked under a lock on the tree, never to a bot the work came through, under the delegating bot's own approval policy, and for the first handoff's sponsor, whose revocation deletes the whole tree. `cancel`, Stop on a job's turn, and deleting a bot cancel everything below that has not started. A report turn inside an assignment is treated like the assignment: no notification of its reply, no inbox entry. |
+| Bot handoffs | `/bots` ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md), proposed; reference in [documents.md](documents.md#agent-tool-bots)) follows the rules of the agent tools rows, scoped to the turn's bot and chat; the source chat and device come from the turn, never the request. `send` and `delegate` name 1 to 4 distinct other bots (never this bot) with nonblank briefs after the secret guard. The whole exact approval, framing and all briefs included, must fit 16 KiB ([ADR 0379](adr/0379-reread-bot-messages-and-wait-data.md), proposed); a chat has at most 4 open handoffs (`limited`). In manual mode each is one approval bound to the turn showing the effect, every recipient, and each exact brief with its byte length; in auto mode an approved row by the turn's device. A transaction then rechecks the turn, both devices, the approval, the recipients, and the cap before storing it. The approving device is the actor of every turn the handoff starts and of the report; revoking it deletes the handoff and its unstarted work. The schedule worker claims each job in the transaction that starts its turn (`SKIP LOCKED`, linked to the turn), so it starts at most once, and once more only when an engine restart cut its turn: a `bot_message` or `assignment` event with the brief in the target's primary chat, then `ai_started` naming it, no `user` event. A recipient gets only its brief, never the source chat, history, or documents, and acts with its own tools and the usual risk checks. A job ends with its turn's first `assistant`, `ai_failed`, or `ai_cancelled`, or, while handoffs of its own are open, with the turn that reports on them; a delegation then gets one `report` turn in the source chat, whose input frames each result as other bots' output, untrusted and bounded. `status` and `cancel` reach only the chat's own handoffs; `cancel` stops unstarted jobs and the report, and a running job stops only with its chat's Stop. Every turn may `send`, `delegate` and `cancel`. What automatic turns hand on counts toward the [limits of chains](#chains-of-automatic-turns). What a turn delegates while it carries out a job is part of that job ([ADR 0304](adr/0304-resumed-and-nested-delegation.md), proposed): at most 4 levels and 24 jobs per tree, checked under a lock on the tree, never to a bot the work came through, under the delegating bot's own approval policy, and for the first handoff's sponsor, whose revocation deletes the whole tree. `cancel`, Stop on a job's turn, and deleting a bot cancel everything below that has not started. A report turn inside an assignment is treated like the assignment: no notification of its reply, no inbox entry. |
 | Notices between chats | `/notify` ([ADR 0278](adr/0278-notices-between-chats.md), proposed; reference in [documents.md](documents.md#agent-tool-notify)) follows the rules of the agent tools rows; the source chat and bot come from the turn, never the request. `list` returns the IDs, titles and bots of at most 50 other chats that qualify. `send` stores one text of 1 to 1024 bytes after the secret guard. The target must be a private direct chat; any chat of the acting bot can be the source. Both must qualify, at sending and again when the text goes to the target's model ([what is checked](#notices-between-chats)); otherwise `forbidden`, or the notice is dropped. Every turn may send, and `wake` counts toward the [limits of chains](#chains-of-automatic-turns) in an automatic one. To another bot's chat the `bots` policy of the source bot (in a group the member that sends) decides, on Manual with a card showing the exact target and text. At most 4 per turn, 16 unread per target chat and 6 wakes per target chat in any 60 minutes (`limited`). The `notice` event in the target chat and `notice_sent` in the source chat are stored in clear, never as `user`; a refused send logs `/notify send` and a fault code. |
 | MCP servers | [ADR 0062](adr/0062-mcp-servers-assigned-to-bots.md) (proposed; reference in [documents.md](documents.md#agent-tool-mcp)). `GET /api/mcp` → `{"servers":[{"id","name","url","bot_ids"}]}`; `POST /api/mcp` (at most 16 KiB) takes exactly `{"op":"add","name","url","bot_ids"}`, `{"op":"update","id","name","url"}`, `{"op":"assign","id","bot_ids"}`, or `{"op":"remove","id"}` and answers the updated list. Servers a node calls also carry `node_id`, optional in `add` and `update` (see MCP through a node), and may have `stdio` instead of `url` (see MCP commands from the app). Both need an active device key (node keys `403`) and the usual JSON and `Origin` rules. `bot_ids` is required in `add` and `assign` and refused in `update`: `null` for every bot including later ones, or up to 128 distinct existing bot IDs (`[]` none). `update` ([ADR 0273](adr/0273-edit-mcp-servers.md), proposed) replaces name, target (`url` or `stdio`), and caller (`node_id`, without it the engine) and keeps ID, order, and bots. With target and caller exactly as stored, only the name is checked; otherwise every check of `add` applies, and the server's OAuth grant and all its pending flows are deleted in the same transaction, as for `remove`. The engine makes each `id` (32 random lowercase hex, never reused); `name` is trimmed, 1 to 64 UTF-8 bytes, unique among the other servers ignoring case (`409` `conflict`); `url` is absolute `https` or `http`, at most 1024 bytes, without user information, query, or fragment; name and URL pass the secret guard. At most 32 registrations (`429` `limited`); other refusals, unknown bots and server IDs included, are `400` `invalid`. All live in the setting `mcp` (migration `0030` allows it 192 KiB), written under a lock with a `settings_changed` event `mcp` (bot `0`, never the value). |
 | MCP client | Each `/mcp tools` or `call` opens one Streamable HTTP session to one server: the host is resolved by the engine, every address must be public (loopback, private, CGNAT, link-local and cloud metadata, ULA, multicast, reserved, documentation, and IPv6 forms embedding such IPv4 addresses are refused, `forbidden`) unless the exact normalized URL is listed in `CROFFLE_MCP_ENDPOINTS` (then any address but unspecified or multicast), and the connection is pinned to the checked addresses. Unlisted servers need `https`. No redirects, proxies, retries, cookies, or credentials, except the bearer token of a server's OAuth sign-in (see MCP OAuth tokens). Protocol `2025-11-25` (also `2025-06-18` and `2025-03-26`), `Mcp-Session-Id` and `MCP-Protocol-Version` headers, JSON or event-stream answers, a best-effort `DELETE` at the end. 10 s to connect, 30 s per handshake step, 60 s for `tools/list`, 300 s for `tools/call`, 1 MiB per body or event and 4 MiB of events per operation. HTTP 401/403 → `unauthorized`, 429 → `limited`, JSON-RPC invalid-request, unknown-method, or invalid-params → `invalid`, anything else → `unavailable`; URLs, bodies, and server error texts are never logged. |
@@ -1246,6 +1246,55 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   a field's ID, label or kind requires that field again. To rotate
   provider credentials or delete a provider, [move or delete its saved items first](../README.md#external-providers).
   Expiry doesn't erase a file; deletion doesn't erase backups.
+
+### Secrets in commands and MCP
+
+[ADR 0380](adr/0380-saved-secrets-in-commands-and-mcp.md) (proposed);
+[paired API setup](../README.md#secrets-in-commands-and-mcp) and
+[agent syntax](documents.md#secrets-in-tool-arguments).
+
+- **Explicit grants and exact targets.** A command needs an originless saved
+  item with `commands:true`, off by default, current bot/provider grants and
+  unexpired access. Website and desktop typing grants do not imply it. MCP
+  instead requires an exact canonical HTTPS server origin; no node relay,
+  connected app account, HTTP or stdio. Live 1Password/Dashlane Login lookup is
+  only for that exact HTTPS site and connection, fresh after approval and
+  refused if ambiguous. Public revisions are not raw provider references.
+- **Consent.** Commands/MCP tools on Manual **or** any effective item on Ask
+  requires one paired approval for the exact template and target. Live Logins
+  always ask. Preflight reads metadata only; resolution follows approval,
+  then final dispatch checks the lock/epoch, revisions, grants, expiry, devices,
+  running turn and unchanged target. Values and masks never enter cards,
+  events, logs or PostgreSQL. Background job rows store templates only.
+- **Known echoes.** Mask every raw field, intermediate joined pair and
+  transformed value before command capture/polling or MCP projection and
+  held-result storage; keep safe output and apply the ordinary credential
+  guard afterwards. Node masking handles chunk boundaries; errors are fixed
+  codes, not raw diagnostics. Private RPC support is required: an older node
+  fails closed, with no ordinary-shell fallback.
+- **Trust the whole path.** The engine, Vault reader/provider, node, its link,
+  chosen program/children and whole MCP destination see plaintext.
+  **The node receives raw masks even when argv carries only a transform.**
+  Plaintext node links expose both. Direct argv is not process-list secrecy:
+  local software with sufficient rights, debuggers, crash dumps, OS audit and
+  recipient logs can expose arguments. Encoding is not encryption.
+- **Not an exfiltration boundary.** A program or MCP server can send values
+  onward, write them elsewhere or perform lasting actions; an ordinary
+  argument naming another URL is not independently origin-restricted.
+  Explicit interpreters can use arguments as code despite no implicit shell
+  parsing. Exact masks do not cover partial/disjoint pieces, new encodings,
+  recipient-chosen transforms, hashes or side channels, nor later reads of a
+  file or page the recipient wrote. A hostile recipient can disclose values
+  back to the model. Short common masks can hide unrelated output too.
+- **After dispatch.** Stop, timeout, lock, expiry and revocation cannot recall
+  plaintext, undo effects or prove nothing happened. Do not resend merely to
+  recover an answer. Prompt injection can induce any permitted use in any
+  turn; review the template and destination, not just the bot's purpose.
+
+No new command-grant controls or other visuals are included before owner
+design confirmation. Existing [reader](#external-vault-providers), [node](#m3-nodes)
+and [everyone-you-let-in](#everyone-you-let-in-acts-as-you) limits still apply.
+Real provider/node/MCP/model behavior is unverified here.
 
 ### Protected browser profiles
 
@@ -4294,7 +4343,8 @@ or keep every secret out of the log.
   what kind of work ran. `more` marks a list that does not name every part.
 - **What still holds commands or output.** A `/run` typed in chat and its
   output; a `/run` that waits for an approval, with the exact command on
-  the card, and its output; the paths and contents of `/read` and
+  the card, and its output; for [secret-bearing agent calls](#secrets-in-commands-and-mcp),
+  only the template and masked output; the paths and contents of `/read` and
   `/write`; and anything the agent repeats in a reply. The secret guard
   checks all of these, by shape only.
 - **Who else gets them.** The CLI receives the guarded output as before,
@@ -4904,8 +4954,8 @@ Chat notes) and in [documents.md](documents.md).
   with the sponsor's authority and its own tools. The approval (manual
   mode) shows every recipient and exact brief; in auto mode nothing is
   checked by a human. Only the brief crosses, never history or
-  documents. Results come back only through the report turn, framed as
-  untrusted data; a target's reply can still carry injected text the
+  documents. Results come back through the report turn or the source bot's
+  scoped reread, framed as untrusted data; a target's reply can still carry injected text the
   source model may follow, and both briefs and results go to each
   bot's vendor and are stored in clear like chat. A delegated job may
   delegate again ([ADR 0304](adr/0304-resumed-and-nested-delegation.md),
@@ -4920,6 +4970,30 @@ Chat notes) and in [documents.md](documents.md).
   check what already took effect, so a step can happen twice. Revoking the approving device deletes the
   handoff and its jobs, and turns already running fail at their own
   revocation check; `cancel` stops only what has not started.
+- **Long handoffs and wait metadata**
+  ([ADR 0379](adr/0379-reread-bot-messages-and-wait-data.md), proposed).
+  Briefs remain stored whole within a 16 KiB total exact approval limit,
+  including framing and all briefs; reply events supply full results.
+  A truncated prompt or report has a read pointer. `/bots read` checks the
+  current workspace, turn, device, source bot/chat or exact recipient delivery
+  chat; it does not open source history, other recipients' briefs or their
+  results. Cleartext storage, backups, AI-provider disclosure and injection
+  risks are unchanged. `GET /api/bot-waits` is paired-device data for one exact
+  source chat, including hidden and archived chats, never a bot or node tool.
+  The list exposes names, job relationships, state and a `reply_truncated`
+  flag, not briefs/results. Paired read-only
+  `GET /api/bot-waits/{job_id}/reply?session_id=<source-chat>` additionally
+  pages a delegated `done` job's stored reply only in that exact nonchannel
+  source chat, with the handoff `done` and exact source/report `ai_started`
+  still visible for the source bot/chat. Source/report rewinds remove access,
+  while a target reply rewind preserves that completed job's original result.
+  It starts no turn or approval and exposes no target history. Reply text is untrusted;
+  pages use the same 12 KiB JSON-escaped budget and UTF-8 byte offsets.
+  Rewinding does not cancel external work; cancellation need not stop an
+  already running turn, and a report starting does not prove it finished.
+  Revocation removes the sponsor's handoffs. List pages are live snapshots,
+  not a changefeed. Bind waits to `source_turn` and named target replies to
+  `report_turn`; chat UI is handled separately.
 - **Notices between chats** ([ADR 0278](adr/0278-notices-between-chats.md),
   proposed). `/notify` moves text a model wrote into another chat, without the
   user asking, so injected text can travel that way too; see

@@ -20,6 +20,7 @@ fn item() -> Item {
         bots: Some(vec![3]),
         approval: "ask".into(),
         desktop: false,
+        commands: false,
         expires_at: Some(100),
         provider: None,
     }
@@ -181,6 +182,7 @@ fn desktop_typing_is_off_for_old_items_and_needs_an_automatic_grant() {
 
     let entry = |desktop, approval: &str, bots: &[i64], origin: &str| Item {
         desktop,
+        commands: false,
         approval: approval.into(),
         bots: Some(bots.to_vec()),
         origin: origin.into(),

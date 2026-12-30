@@ -11,7 +11,7 @@ use super::*;
 use crate::support::{begun, blocked, chained, spent};
 
 /// Most bytes of one brief.
-const MAX_BRIEF: usize = 2048;
+const MAX_BRIEF: usize = croffle_proto::MAX_CHAT_TEXT_BYTES;
 
 /// A chat's bot, session, and running turn.
 #[derive(Clone, Copy)]
@@ -276,6 +276,448 @@ fn unstarted(id: i64, mode: &str, state: &str, job: &str, jobs: &[(i64, &str)]) 
     json!({"id": id, "mode": mode, "state": state, "report_turn": null, "jobs": jobs})
 }
 
+fn reread(id: i64, target: i64, kind: &str, offset: usize) -> Value {
+    json!({"op": "read", "id": id, "target": target, "kind": kind, "offset": offset})
+}
+
+/// Reassembles pages and checks the public cursor and escaped-size contract.
+async fn full_text(setup: &Setup, thread: Thread, id: i64, target: i64, kind: &str) -> String {
+    let mut text = String::new();
+    let mut offset = 0;
+    loop {
+        let page = unasked(setup, thread, &reread(id, target, kind, offset))
+            .await
+            .expect("read stored text");
+        assert_eq!(page["offset"], offset);
+        let part = page["text"].as_str().expect("page text");
+        assert!(serde_json::to_string(part).expect("escaped text").len() <= 12 * 1024 + 2);
+        text.push_str(part);
+        match page["next"].as_u64() {
+            Some(next) => {
+                assert!(!part.is_empty());
+                let next = usize::try_from(next).expect("byte offset");
+                assert_eq!(next, offset + part.len());
+                offset = next;
+            }
+            None => break,
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn long_briefs_are_exactly_approved_and_read_only_by_the_source_or_delivered_recipient() {
+    let setup = Setup::start().await;
+    let main = Thread::main(&setup);
+    let recipient = Thread::user(&setup, "recipient").await;
+    let outsider = Thread::user(&setup, "outsider").await;
+    let brief = "한\n\"\\\u{1}".repeat(1200);
+    let handoff = id(&approved(&setup, main, &send(recipient.bot, &brief), setup.other.id).await);
+    let request = reread(handoff, recipient.bot, "brief", 0);
+    assert_eq!(
+        full_text(&setup, main, handoff, recipient.bot, "brief").await,
+        brief
+    );
+    for thread in [recipient, outsider] {
+        assert_eq!(unasked(&setup, thread, &request).await, Err(Fault::Invalid));
+    }
+
+    let delivered = Thread {
+        turn: caused(
+            &setup,
+            recipient.bot,
+            recipient.session,
+            "bot_message",
+            "Delivered.",
+        )
+        .await,
+        ..recipient
+    };
+    sqlx::query(
+        "UPDATE croffle.handoff_jobs SET state = 'running', turn = $2 WHERE handoff_id = $1",
+    )
+    .bind(handoff)
+    .bind(delivered.turn)
+    .execute(setup.pool())
+    .await
+    .expect("deliver brief");
+    assert_eq!(
+        full_text(&setup, delivered, handoff, recipient.bot, "brief").await,
+        brief
+    );
+    let asked = approvals(&setup).await;
+    for invalid in [
+        reread(handoff, recipient.bot, "brief", 1), // inside 한
+        reread(handoff, recipient.bot, "brief", brief.len() + 1),
+        reread(handoff, outsider.bot, "brief", 0),
+        reread(handoff + 1000, recipient.bot, "brief", 0),
+        reread(handoff, recipient.bot, "result", 0),
+        reread(handoff, recipient.bot, "history", 0),
+        json!({"op":"read","id":handoff,"target":recipient.bot,"kind":"brief","offset":-1}),
+        json!({"op":"read","id":handoff,"target":recipient.bot,"kind":"brief","limit":100}),
+    ] {
+        assert_eq!(
+            unasked(&setup, delivered, &invalid).await,
+            Err(Fault::Invalid),
+            "{invalid}"
+        );
+    }
+    let end = unasked(
+        &setup,
+        delivered,
+        &reread(handoff, recipient.bot, "brief", brief.len()),
+    )
+    .await
+    .expect("EOF");
+    assert_eq!(end["text"], "");
+    assert!(end["next"].is_null());
+
+    // A bot in another chat, even this same recipient, gets no grant.
+    let other_session: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, false) RETURNING id",
+    )
+    .bind(recipient.bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("other chat");
+    let other_turn = caused(&setup, recipient.bot, other_session, "user", "Read.").await;
+    let elsewhere = Thread {
+        session: other_session,
+        turn: other_turn,
+        ..recipient
+    };
+    assert_eq!(
+        unasked(&setup, elsewhere, &request).await,
+        Err(Fault::Invalid)
+    );
+
+    // A different bot's valid turn in the source chat is not the sender.
+    let guest = Thread {
+        session: main.session,
+        turn: caused(&setup, outsider.bot, main.session, "user", "Read.").await,
+        ..outsider
+    };
+    assert_eq!(unasked(&setup, guest, &request).await, Err(Fault::Invalid));
+    assert_eq!(
+        unasked(&setup, guest, &status(handoff)).await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(
+        approvals(&setup).await,
+        asked,
+        "rereads never ask for approval"
+    );
+
+    let separate = Setup::start().await;
+    assert_eq!(
+        unasked(&separate, Thread::main(&separate), &request).await,
+        Err(Fault::Invalid),
+        "a pointer never changes workspace"
+    );
+    separate.harness.finish().await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn result_pages_keep_the_exact_job_turn_and_exclude_interleaved_and_later_history() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let source = Thread::main(&setup);
+    let assigned = level(&setup, "delegate", source, None, "recipient").await;
+    let other = Thread::user(&setup, "other").await;
+    let part = "한\n\"\\\u{1}".repeat(600);
+    let mut expected = String::new();
+    for _ in 0..4 {
+        appended(
+            &setup,
+            assigned.thread.bot,
+            assigned.thread.session,
+            "assistant_part",
+            &part,
+        )
+        .await;
+        appended(
+            &setup,
+            other.bot,
+            assigned.thread.session,
+            "assistant_part",
+            "NEIGHBOUR",
+        )
+        .await;
+        expected.push_str(&part);
+    }
+    expected.push_str("The end.");
+    let ended = appended(
+        &setup,
+        assigned.thread.bot,
+        assigned.thread.session,
+        "assistant",
+        "The end.",
+    )
+    .await;
+    sqlx::query(
+        "UPDATE croffle.handoff_jobs SET state = 'done', ended = $2, ended_at = now() WHERE id = $1",
+    )
+    .bind(assigned.job)
+    .bind(ended)
+    .execute(setup.pool())
+    .await
+    .expect("finish job");
+    caused(
+        &setup,
+        assigned.thread.bot,
+        assigned.thread.session,
+        "user",
+        "Later turn.",
+    )
+    .await;
+    appended(
+        &setup,
+        assigned.thread.bot,
+        assigned.thread.session,
+        "assistant",
+        "LATER HISTORY",
+    )
+    .await;
+    let source = Thread {
+        turn: caused(&setup, source.bot, source.session, "user", "Read results.").await,
+        ..source
+    };
+    let shown = unasked(&setup, source, &status(assigned.handoff))
+        .await
+        .expect("status");
+    assert_eq!(
+        shown["jobs"][0]["result_read"],
+        reread(assigned.handoff, assigned.thread.bot, "result", 0)
+    );
+    assert_eq!(
+        full_text(
+            &setup,
+            source,
+            assigned.handoff,
+            assigned.thread.bot,
+            "result"
+        )
+        .await,
+        expected
+    );
+    assert_eq!(
+        unasked(
+            &setup,
+            source,
+            &reread(assigned.handoff, assigned.thread.bot, "result", 1)
+        )
+        .await,
+        Err(Fault::Invalid),
+        "a cursor inside a UTF-8 character is not rounded or lost"
+    );
+    assert_eq!(
+        unasked(
+            &setup,
+            other,
+            &reread(assigned.handoff, assigned.thread.bot, "result", 0)
+        )
+        .await,
+        Err(Fault::Invalid)
+    );
+    sqlx::query(
+        "UPDATE croffle.handoff_jobs SET state = 'failed', fault = 'unavailable' WHERE id = $1",
+    )
+    .bind(assigned.job)
+    .execute(setup.pool())
+    .await
+    .expect("failed result");
+    assert_eq!(
+        unasked(
+            &setup,
+            source,
+            &reread(assigned.handoff, assigned.thread.bot, "result", 0)
+        )
+        .await,
+        Err(Fault::Invalid),
+        "failed partial output is never a successful result"
+    );
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn old_report_truncation_backfill_uses_only_exact_successful_reported_job_replies() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let source = Thread::main(&setup);
+    let mut expected = Vec::new();
+    for (name, mode, reported, state, text, truncated) in [
+        ("long", "delegate", true, "done", "x".repeat(2049), true),
+        (
+            "lines",
+            "delegate",
+            true,
+            "done",
+            format!("{}end", "a\n".repeat(900)),
+            true,
+        ),
+        (
+            "boundary",
+            "delegate",
+            true,
+            "done",
+            "é".repeat(1024),
+            false,
+        ),
+        ("short", "delegate", true, "done", "short".to_owned(), false),
+        ("send", "send", false, "done", "x".repeat(2049), false),
+        (
+            "unreported",
+            "delegate",
+            false,
+            "done",
+            "x".repeat(2049),
+            false,
+        ),
+        (
+            "failed",
+            "delegate",
+            true,
+            "failed",
+            "x".repeat(2049),
+            false,
+        ),
+        (
+            "wrong-turn",
+            "delegate",
+            true,
+            "done",
+            "x".repeat(2049),
+            false,
+        ),
+    ] {
+        let assigned = level(&setup, mode, source, None, name).await;
+        appended(
+            &setup,
+            assigned.thread.bot,
+            assigned.thread.session,
+            "assistant_part",
+            &text,
+        )
+        .await;
+        appended(
+            &setup,
+            source.bot,
+            assigned.thread.session,
+            "assistant_part",
+            &"N".repeat(3000),
+        )
+        .await;
+        if name == "wrong-turn" {
+            appended(
+                &setup,
+                assigned.thread.bot,
+                assigned.thread.session,
+                "ai_started",
+                "",
+            )
+            .await;
+        }
+        let ended = appended(
+            &setup,
+            assigned.thread.bot,
+            assigned.thread.session,
+            if state == "done" {
+                "assistant"
+            } else {
+                "ai_failed"
+            },
+            if state == "done" { "" } else { "unavailable" },
+        )
+        .await;
+        sqlx::query(
+            "UPDATE croffle.handoff_jobs SET state = $2, ended = $3, ended_at = now() WHERE id = $1",
+        )
+        .bind(assigned.job)
+        .bind(state)
+        .bind(ended)
+        .execute(setup.pool())
+        .await
+        .expect("finish old job");
+        if reported {
+            let cause = appended(&setup, source.bot, source.session, "report", "Results.").await;
+            let report = appended(
+                &setup,
+                source.bot,
+                source.session,
+                "ai_started",
+                &cause.to_string(),
+            )
+            .await;
+            sqlx::query(
+                "UPDATE croffle.handoffs SET state = 'done', report_turn = $2 WHERE id = $1",
+            )
+            .bind(assigned.handoff)
+            .bind(report)
+            .execute(setup.pool())
+            .await
+            .expect("old report");
+        }
+        // Later turns of the same bot must not turn a short result into a
+        // long one, nor be mistaken for a previously completed job.
+        appended(
+            &setup,
+            assigned.thread.bot,
+            assigned.thread.session,
+            "ai_started",
+            "",
+        )
+        .await;
+        appended(
+            &setup,
+            assigned.thread.bot,
+            assigned.thread.session,
+            "assistant",
+            &"L".repeat(3000),
+        )
+        .await;
+        expected.push((assigned.job, truncated));
+    }
+    sqlx::query("ALTER TABLE croffle.handoff_jobs DROP COLUMN reply_truncated")
+        .execute(setup.pool())
+        .await
+        .expect("pre-0171 schema");
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0171_long_handoff_briefs.sql"
+    ))
+    .execute(setup.pool())
+    .await
+    .expect("backfill old report results");
+    let actual: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT id, reply_truncated FROM croffle.handoff_jobs ORDER BY id")
+            .fetch_all(setup.pool())
+            .await
+            .expect("backfilled flags");
+    assert_eq!(actual, expected);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn combined_long_briefs_that_cannot_fit_the_exact_approval_are_refused_before_asking() {
+    let setup = Setup::start().await;
+    let source = Thread::main(&setup);
+    let (one, _) = add_bot(&setup, "one").await;
+    let (two, _) = add_bot(&setup, "two").await;
+    let brief = "a".repeat(10 * 1024);
+    let asked = approvals(&setup).await;
+    for request in [
+        delegate(&[(one, &brief), (two, &brief)]),
+        send(one, &"a".repeat(MAX_BRIEF)),
+    ] {
+        assert_eq!(
+            unasked(&setup, source, &request).await,
+            Err(Fault::Invalid),
+            "{request}"
+        );
+    }
+    assert_eq!(approvals(&setup).await, asked);
+    assert_eq!(stored(&setup).await, (0, 0));
+    setup.harness.finish().await;
+}
+
 #[tokio::test]
 async fn list_names_every_other_bot_and_nothing_more() {
     let setup = Setup::start().await;
@@ -364,8 +806,8 @@ async fn devices_approve_exactly_the_recipients_and_briefs() {
     assert_eq!(stored(&setup).await, (1, 1));
 
     // One approval lists every recipient of a delegation in order, the
-    // longest brief whole.
-    let longest = "가".repeat(MAX_BRIEF / 3);
+    // long brief whole, including more than the former 2048-byte limit.
+    let longest = "가".repeat(4096);
     let request = delegate(&[(beta, "Summarize the logs."), (alpha, &longest)]);
     let (task, approval) = asking(&setup, main, &request).await;
     shows(

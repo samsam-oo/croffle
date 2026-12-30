@@ -20,6 +20,7 @@ use croffle_engine::Fault;
 use croffle_engine::auth::Auth;
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::{self, schedule};
+use croffle_engine::config::ApprovalMode;
 use croffle_proto::v1;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -508,6 +509,18 @@ async fn delegated_work_runs_in_parallel_and_reports_once() {
         assert!(ended.is_some());
     }
 
+    let truncated: bool = sqlx::query_scalar(
+        "SELECT bool_or(reply_truncated) FROM croffle.handoff_jobs WHERE handoff_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&env.pool)
+    .await
+    .expect("report truncation");
+    assert!(
+        !truncated,
+        "complete short report replies need no expansion"
+    );
+
     // Never again.
     let runs = env.fakes.tuning("codex").len();
     assert_eq!(env.pass().await, 0);
@@ -538,6 +551,110 @@ async fn delegated_work_runs_in_parallel_and_reports_once() {
              "result": results[1], "fault": null},
         ]})
     );
+    env.finish().await;
+}
+
+/// Long approved briefs remain readable, and a result whose many short
+/// lines overflow the quote budget still has a working pointer outside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn long_briefs_and_newline_cut_results_have_working_report_pointers() {
+    let env = Env::start_in(ApprovalMode::Auto).await;
+    let ((scout, session), _) = crew(&env).await;
+    let brief = "한\n".repeat(2500);
+    let answers = delegation::asked(&env, &[delegation::delegate(scout, &brief)]).await;
+    let id = delegation::receipt(&answers[0]);
+
+    env.fakes.plan("codex", TOKEN_B, "gate");
+    let mark = env.latest().await;
+    let pass = Env::spawn_pass(&env.chat);
+    let started = wait_in(&env, session, mark, "ai_started").await;
+    wait_runs(&env, 2).await;
+    env.events
+        .append(
+            env.device,
+            v1::Event {
+                bot_id: scout,
+                session_id: session,
+                kind: "assistant_part".to_owned(),
+                text: "a\n".repeat(900),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("stream a newline-heavy result");
+    env.fakes.open_gate();
+    assert_eq!(joined(pass).await, Ok(1));
+    let result = reply(&events_in(&env, session, mark).await, &started);
+    assert!(
+        result.len() < 2048,
+        "the raw reply itself fits the report preview"
+    );
+    let target_prompt = prompt_of(&env, "bravo");
+    let truncated: bool = sqlx::query_scalar(
+        "SELECT reply_truncated FROM croffle.handoff_jobs WHERE handoff_id = $1 AND bot_id = $2",
+    )
+    .bind(id)
+    .bind(scout)
+    .fetch_one(&env.pool)
+    .await
+    .expect("unreported result");
+    assert!(
+        !truncated,
+        "a finished job has not yet lost any report text"
+    );
+    let brief_request = json!({"op":"read","id":id,"target":scout,"kind":"brief","offset":0});
+    let result_request = json!({"op":"read","id":id,"target":scout,"kind":"result","offset":0});
+    assert!(target_prompt.contains(&format!("/bots {brief_request}")));
+
+    let answers = delegation::works(
+        &env,
+        TOKEN_A,
+        &[bots(&brief_request), bots(&result_request)],
+    )
+    .await;
+    assert!(brief.starts_with(ok_json(&answers[0])["text"].as_str().expect("brief page")));
+    assert!(ok_json(&answers[0])["next"].is_number());
+    assert_eq!(ok_json(&answers[1])["text"], result);
+    let reports = delegation::texts(&env, env.session, "report").await;
+    assert!(
+        reports[0].contains(&format!("\nFull result: /bots {result_request}")),
+        "{}",
+        reports[0]
+    );
+    assert!(reports[0].len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
+    let prompt = prompt_of(&env, "alpha");
+    assert!(
+        prompt.contains(&format!("\nFull brief: /bots {brief_request}")),
+        "{prompt}"
+    );
+    let truncated: bool = sqlx::query_scalar(
+        "SELECT reply_truncated FROM croffle.handoff_jobs WHERE handoff_id = $1 AND bot_id = $2",
+    )
+    .bind(id)
+    .bind(scout)
+    .fetch_one(&env.pool)
+    .await
+    .expect("truncated report result");
+    assert!(
+        truncated,
+        "a quote-only cut must offer the full stored reply"
+    );
+
+    // A long brief also gets a pointer, but does not imply a cut result.
+    let brief_only = delegation::receipt(
+        &delegation::asked(&env, &[delegation::delegate(scout, &brief)]).await[0],
+    );
+    delegation::replies(&env, TOKEN_B).await;
+    delegation::replies(&env, TOKEN_A).await;
+    let truncated: bool = sqlx::query_scalar(
+        "SELECT reply_truncated FROM croffle.handoff_jobs WHERE handoff_id = $1 AND bot_id = $2",
+    )
+    .bind(brief_only)
+    .bind(scout)
+    .fetch_one(&env.pool)
+    .await
+    .expect("complete reply to a long brief");
+    assert!(!truncated, "brief truncation is not result truncation");
     env.finish().await;
 }
 

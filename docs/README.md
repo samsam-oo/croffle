@@ -61,7 +61,13 @@ the original chat or, for prompts, in a new chat for each run, a page in
 Settings to see, create, edit, pause, run and delete schedules, with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
-turn on the results, and an agent-only
+turn on the results, with [paged rereads of long briefs and replies and paired
+app wait data](documents.md#agent-tool-bots), including
+[reported reply pages](documents.md#reported-reply-pages-for-paired-apps)
+(chat UI handled separately),
+and [secret placeholders in commands and HTTPS MCP arguments](documents.md#secrets-in-tool-arguments)
+with [paired API grants](../README.md#secrets-in-commands-and-mcp) instead of
+new controls (proposed 0379–0380; real services and AI unverified), and an agent-only
 [`/notify` tool](documents.md#agent-tool-notify) that tells a private
 direct chat a fact from another chat or a private group, also without being
 asked (not tried with a real AI CLI), and [approval settings per bot](security.md#approval-mode)

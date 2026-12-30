@@ -15,6 +15,8 @@ use crate::support::{self, BrowserService, RawResponse};
 mod catalog;
 #[path = "vault/channel.rs"]
 mod channel;
+#[path = "vault/commands.rs"]
+mod commands;
 #[path = "vault/control.rs"]
 mod control;
 #[path = "vault/desktop.rs"]
@@ -23,6 +25,8 @@ mod desktop;
 mod flow;
 #[path = "vault/login.rs"]
 mod login;
+#[path = "vault/mcp_secret_templates.rs"]
+mod mcp_secret_templates;
 #[path = "vault/plain.rs"]
 mod plain;
 #[path = "vault/search.rs"]

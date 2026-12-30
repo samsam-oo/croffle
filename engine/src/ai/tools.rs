@@ -107,7 +107,10 @@
 //! - `/secrets` for live 1Password and Dashlane metadata, direct fills and
 //!   same-origin submissions in the default browser, typing a saved field
 //!   into a node's desktop, and reading a saved item's fields that are no
-//!   secrets. No secret values, provider references or
+//!   secrets. `command_items` lists only metadata of saved, originless items
+//!   explicitly enabled for commands. Their public revisions and field IDs
+//!   may be used in `<vault:REV:field>` command argv and HTTPS MCP templates;
+//!   paired approvals show only templates. No values, provider references or
 //!   chat events, but the [`AI_SCREEN`] of typing.
 //! - `/ask` with a JSON prompt, a question card whose answer is the result
 //!   of the call (see [`asking`]). The card's only events are `ask_requested`
@@ -281,6 +284,7 @@ pub(crate) mod asking;
 mod bots;
 pub(super) mod browser;
 mod channel;
+mod command_secret;
 mod files;
 mod focus;
 mod friends;
@@ -494,6 +498,21 @@ pub async fn execute(
     let action = bare.as_deref().unwrap_or(action);
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
+
+    if let Op::Run { command } = request.op
+        && let Some(argv) = command_secret::argv(command)?
+    {
+        return Box::pin(command_secret::execute(
+            context,
+            focus,
+            &auth,
+            request.node,
+            command,
+            &argv,
+            purpose,
+        ))
+        .await;
+    }
 
     let aimed = if let Op::Computer { action: body } = request.op
         // A malformed one is refused where it is dispatched.
@@ -800,7 +819,7 @@ async fn structured(
         "/files" => &["list", "read"],
         "/task" => &["create", "list", "read", "update", "complete"],
         "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
-        "/bots" => &["list", "send", "delegate", "status", "cancel"],
+        "/bots" => &["list", "send", "delegate", "status", "cancel", "read"],
         "/notify" => &["list", "send"],
         "/friends" => &["list", "ask"],
         "/skill" => &[
@@ -939,7 +958,10 @@ async fn structured(
         Ok(value) => answer(value).map(Into::into),
         Err(fault) => Err(fault),
     };
-    if !approval && !notice && (!matches!(verb, "/discord" | "/slack") || !channel::extended_op(op))
+    if !approval
+        && !notice
+        && !(verb == "/mcp" && op == "call")
+        && (!matches!(verb, "/discord" | "/slack") || !channel::extended_op(op))
     {
         record(
             context,

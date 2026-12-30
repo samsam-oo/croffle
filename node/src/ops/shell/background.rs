@@ -24,12 +24,12 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::io::AsyncRead;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::{sleep, timeout};
 
-use super::{Group, drain, spawn};
+use super::masks::Patterns;
+use super::{Group, Pipes, drain, spawn, spawn_private};
 
 /// Bytes of output kept of each command.
 const MAX_TAIL: usize = 64 * 1024;
@@ -137,6 +137,34 @@ impl Commands {
             return Err(BAD_ID);
         }
         let (group, stdout, stderr) = spawn(root, line).await?;
+        self.insert(id, group, (stdout, stderr), None, limit)
+    }
+
+    /// Starts a native argv, masking output before any tail is kept.
+    pub(in crate::ops) async fn start_private(
+        &self,
+        root: &Path,
+        id: &str,
+        argv: &[&str],
+        masks: &[&str],
+        limit: Duration,
+    ) -> Result<(), &'static str> {
+        if !is_id(id) {
+            return Err(BAD_ID);
+        }
+        let patterns = Patterns::new(masks)?;
+        let (group, stdout, stderr) = spawn_private(root, argv).await?;
+        self.insert(id, group, (stdout, stderr), patterns, limit)
+    }
+
+    fn insert(
+        &self,
+        id: &str,
+        group: Group,
+        pipes: Pipes,
+        patterns: Option<Arc<Patterns>>,
+        limit: Duration,
+    ) -> Result<(), &'static str> {
         // From here on nothing awaits, so the checks hold for the insert. A
         // refused command is killed as `group` drops.
         let mut entries = locked(&self.entries);
@@ -164,7 +192,7 @@ impl Commands {
         let tail = Arc::<Mutex<Tail>>::default();
         let supervised = Supervised {
             group,
-            tail: Arc::clone(&tail),
+            tail: tail.clone(),
             stop: stopped,
             state: told,
         };
@@ -174,7 +202,7 @@ impl Commands {
         };
         let keep = self.limits.keep;
         let task = tokio::spawn(async move {
-            supervised.finish(stdout, stderr, limit).await;
+            supervised.finish(pipes, patterns, limit).await;
             sleep(keep).await;
             expiry.forget();
         })
@@ -263,19 +291,15 @@ struct Supervised {
 impl Supervised {
     /// Collects the output until the command exits, is stopped, or ran for
     /// `limit`, kills what is left of its group, and then tells its state.
-    async fn finish(
-        self,
-        stdout: impl AsyncRead + Unpin,
-        stderr: impl AsyncRead + Unpin,
-        limit: Duration,
-    ) {
+    async fn finish(self, pipes: Pipes, patterns: Option<Arc<Patterns>>, limit: Duration) {
         let Self {
             mut group,
             tail,
             mut stop,
             state,
         } = self;
-        let drain = drain(stdout, stderr, |chunk| locked(&tail).push(chunk));
+        let (stdout, stderr) = pipes;
+        let drain = drain(stdout, stderr, patterns, |chunk| locked(&tail).push(chunk));
         let limit = sleep(limit);
         tokio::pin!(drain, limit);
         let mut open = true;
@@ -405,6 +429,78 @@ mod tests {
             assert!(started.elapsed() < WAIT, "no pid file");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn private_poll_withholds_prefixes_and_keeps_only_masked_output() {
+        let dir = root();
+        let commands = Commands::default();
+        commands.start_private(
+            dir.path(),
+            &id(1),
+            &[
+                "/bin/sh", "-c",
+                "printf 'ready\\n'; printf %s \"$1\"; printf 'notice\\n' >&2; while [ ! -e go ]; do sleep 0.02; done; printf '%s\\ndone\\n' \"$2\"",
+                "test", "example-", "secret",
+            ],
+            &["example-secret"],
+            LONG,
+        ).await.expect("starts");
+        let started = Instant::now();
+        loop {
+            let report = commands.poll(&id(1), 100).expect("known");
+            assert!(!report.output.contains("example-"), "{report:?}");
+            if report.output.contains("ready\n") && report.output.contains("notice\n") {
+                assert_eq!(report.state, State::Running);
+                break;
+            }
+            assert!(started.elapsed() < WAIT, "missing progress");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::write(dir.path().join("go"), "").expect("release");
+        assert_eq!(code(ended(&commands, &id(1)).await), Some(0));
+        let report = commands.poll(&id(1), 100).expect("known");
+        assert!(report.output.contains("[redacted]\ndone\n"), "{report:?}");
+        assert!(!report.output.contains("example-"), "{report:?}");
+        assert_eq!(commands.poll(&id(1), 5).expect("tail").output, "done\n");
+    }
+
+    #[tokio::test]
+    async fn private_tail_is_scrubbed_before_eviction_and_scope_stop() {
+        let dir = root();
+        let commands = Commands::default();
+        commands
+            .start_private(
+                dir.path(),
+                &id(1),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "head -c 70000 /dev/zero | tr '\\0' x; printf ' %s done\\n' \"$1\"; sleep 60",
+                    "test",
+                    "Basic dXNlcjpwYXNz",
+                ],
+                &["Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"],
+                LONG,
+            )
+            .await
+            .expect("starts");
+        let started = Instant::now();
+        loop {
+            let report = commands.poll(&id(1), 100).expect("known");
+            if report.output.ends_with(" [redacted] done\n") {
+                assert!(report.cut);
+                break;
+            }
+            assert!(!report.output.contains("dXNlcj"), "{report:?}");
+            assert!(started.elapsed() < WAIT, "missing output");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        commands.stop_all();
+        assert_eq!(ended(&commands, &id(1)).await, State::Stopped);
+        let report = commands.poll(&id(1), 100).expect("known");
+        assert!(report.output.ends_with(" [redacted] done\n"), "{report:?}");
+        assert!(!report.output.contains("dXNlcj"));
     }
 
     #[tokio::test]

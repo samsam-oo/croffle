@@ -264,7 +264,7 @@ async fn tell(
 /// A stored command that the node was not asked for yet.
 pub(crate) struct Begun {
     pub(crate) id: i64,
-    key: String,
+    pub(crate) key: String,
 }
 
 /// Stores `request` as `starting`. The caller holds a lock on the bot's row
@@ -326,6 +326,17 @@ pub(crate) async fn begin(
             },
         )
         .await;
+    started_on_node(pool, events, begun, started).await
+}
+
+/// Settles a start sent while the private caller held its authorization
+/// transaction through the socket write, without keeping locks for the answer.
+pub(crate) async fn started_on_node(
+    pool: &PgPool,
+    events: &Events,
+    begun: &Begun,
+    started: Result<u32, NotStarted>,
+) -> Result<u32, NotStarted> {
     let changed = async {
         let change = match &started {
             Ok(_) => return confirm(pool, events, begun.id).await,
