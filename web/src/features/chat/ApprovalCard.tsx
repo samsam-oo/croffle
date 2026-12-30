@@ -1,6 +1,7 @@
 import { Image as ImageIcon } from "lucide-react";
 import { useRef } from "react";
 
+import { t, useLocale, useT } from "../../i18n";
 import type { NodeInfo } from "../connection";
 import { displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
@@ -45,13 +46,15 @@ type Approval = Extract<Item, { type: "approval" }>;
  */
 function placeOf(action: Action, nodes: readonly NodeInfo[]): string {
   if (onDefaultBrowser(action)) {
-    return "in the default browser";
+    return t("chatAsking.approval.place.browser");
   }
   if (action.node === null) {
-    return "on any online node with the scope";
+    return t("chatAsking.approval.place.any");
   }
   const label = displayLabels(nodes, nodeLabel).get(Number(action.node));
-  return label === undefined ? "on an unknown node" : `on ${label}`;
+  return label === undefined
+    ? t("chatAsking.approval.place.unknown")
+    : t("chatAsking.approval.place.node", { node: label });
 }
 
 /** What the action does and where, in words, or null for unknown text. */
@@ -63,16 +66,14 @@ export function actionWords(
   const action = job ?? parseCall(text);
   if (action) {
     const hours = job?.hours ?? null;
-    const limit =
-      hours === null
-        ? ""
-        : ` for up to ${String(hours)} ${hours === 1 ? "hour" : "hours"}`;
+    const place = placeOf(action, nodes);
     return {
       label:
-        job === null
-          ? actionLabels[action.verb]
-          : "Run command in the background",
-      where: `${placeOf(action, nodes)}${limit}`,
+        job === null ? actionLabels[action.verb] : t("chatAsking.approval.job"),
+      where:
+        hours === null
+          ? place
+          : t("chatAsking.approval.place.limited", { place, count: hours }),
     };
   }
   const write =
@@ -83,7 +84,9 @@ export function actionWords(
   return channel
     ? {
         label: channelLabels[channel.verb],
-        where: `to the linked ${platformNames[channel.platform]} room`,
+        where: t("chatAsking.approval.place.room", {
+          platform: platformNames[channel.platform],
+        }),
       }
     : null;
 }
@@ -95,6 +98,8 @@ function ActionSummary({
   readonly text: string;
   readonly nodes: readonly NodeInfo[];
 }) {
+  // `actionWords` is in the language of the app.
+  useLocale();
   const words = actionWords(text, nodes);
   return words === null ? null : (
     <p className="text-sm wrap-anywhere text-muted-foreground">
@@ -113,6 +118,7 @@ export function ActionDetails({
   /** For a row of a list. */
   readonly compact?: boolean;
 }) {
+  const t = useT();
   const job = parseJobStart(text);
   const action = job ?? parseCall(text);
   // JSON spells control characters out; the command shows them itself.
@@ -124,7 +130,9 @@ export function ActionDetails({
       <ExactText compact={compact}>{action ? action.target : text}</ExactText>
       {action === null || action.contents === null ? null : (
         <>
-          <p className="text-xs text-muted-foreground">Contents</p>
+          <p className="text-xs text-muted-foreground">
+            {t("chatAsking.approval.contents")}
+          </p>
           {action.contents === "" ? (
             <p
               className="
@@ -132,7 +140,7 @@ export function ActionDetails({
                 text-muted-foreground
               "
             >
-              Empty file
+              {t("chatAsking.approval.emptyFile")}
             </p>
           ) : (
             <ExactText compact={compact}>{action.contents}</ExactText>
@@ -146,7 +154,8 @@ export function ActionDetails({
 
 /** The screenshot the AI got from the action, loaded only while it is open. */
 function ActionShot({ shot }: { readonly shot: Shot }) {
-  const title = `${shot.title} screenshot`;
+  const t = useT();
+  const title = t("chatAsking.approval.shot", { title: shot.title });
   return (
     <Disclosure
       icon={<ImageIcon aria-hidden="true" className="size-4 shrink-0" />}
@@ -206,27 +215,33 @@ function ActionCard({
   shot,
   channelRequest = false,
 }: Props) {
+  const t = useT();
   const card = useRef<HTMLElement>(null);
   const { sent, disabled, decide } = useDecision(engine, approval.approvalId);
   const { decision, outcome } = approval;
   const connection =
     parseConnectionWrite(approval.action) !== null || ofImages(approval.action);
   const defaultBrowser = onDefaultBrowser(parseCall(approval.action));
-  const title = decision
-    ? decision.approve
-      ? "Approved"
-      : decision.expired
-        ? "Expired"
-        : "Denied"
-    : clipped
-      ? "Approval requested"
-      : "Approval needed";
+  const title = t(
+    decision
+      ? decision.approve
+        ? "chatAsking.approval.approved"
+        : decision.expired
+          ? "chatAsking.approval.expired"
+          : "chatAsking.approval.denied"
+      : clipped
+        ? "chatAsking.approval.requested"
+        : "chatAsking.approval.needed",
+  );
   const requester = actorName(approval.requestedBy, engine);
   const requested = channelRequest
-    ? "Requested via a channel"
-    : approval.byBot
-      ? `Requested by the bot for ${requester}`
-      : `Requested by ${requester}`;
+    ? t("chatAsking.approval.requestedByChannel")
+    : t(
+        approval.byBot
+          ? "chatAsking.approval.requestedByBot"
+          : "chatAsking.approval.requestedBy",
+        { actor: requester },
+      );
   const answer = (approve: boolean) => {
     decide(approve);
     card.current?.focus();
@@ -254,14 +269,14 @@ function ActionCard({
       {decision === null && clipped ? (
         <div className="flex flex-col gap-0.5">
           <p className="text-sm text-muted-foreground">
-            See newer messages for its decision
+            {t("chatAsking.approval.newer")}
           </p>
           <p className="text-xs text-muted-foreground">{requested}</p>
         </div>
       ) : decision === null ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="mr-auto min-w-0 text-xs text-muted-foreground">
-            {sent ? "Decision sent." : requested}
+            {sent ? t("chatAsking.approval.sent") : requested}
           </p>
           {/* The pair wraps as one, so Deny and Approve stay side by side. */}
           <div className="ml-auto flex shrink-0 gap-2">
@@ -272,7 +287,7 @@ function ActionCard({
                 answer(false);
               }}
             >
-              Deny
+              {t("chatAsking.approval.deny")}
             </Button>
             <Button
               disabled={disabled}
@@ -280,7 +295,7 @@ function ActionCard({
                 answer(true);
               }}
             >
-              Approve
+              {t("chatAsking.approval.approve")}
             </Button>
           </div>
         </div>
@@ -288,12 +303,19 @@ function ActionCard({
         <div className="flex flex-col gap-0.5">
           <p className="text-sm text-muted-foreground">
             {decision.expired
-              ? "The reply that asked for it ended"
-              : `${title} by ${actorName(decision.actorId, engine)}`}
+              ? t("chatAsking.approval.ended")
+              : t(
+                  decision.approve
+                    ? "chatAsking.approval.approvedBy"
+                    : "chatAsking.approval.deniedBy",
+                  { actor: actorName(decision.actorId, engine) },
+                )}
             {decision.approve && !outcome && !clipped
-              ? connection || parseChannelCommand(approval.action)
-                ? " · sending"
-                : " · running"
+              ? ` · ${t(
+                  connection || parseChannelCommand(approval.action)
+                    ? "chatAsking.approval.sending"
+                    : "chatAsking.approval.running",
+                )}`
               : null}
           </p>
           <p className="text-xs text-muted-foreground">{requested}</p>

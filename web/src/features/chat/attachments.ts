@@ -11,20 +11,16 @@ import {
   type SentFile,
   type SentImage,
 } from "../connection";
+import type { PlainKey } from "../../i18n";
 import { RequestError } from "../connection/http";
 import { ExtractError } from "./extract";
-import { type FoundFile, identify } from "./identify";
+import { type FoundFile, inspect } from "./identify";
 
 /**
  * How long an upload can go into a later try to send it. The engine keeps it
  * for 10 minutes, and uploading the others may take 5 of them.
  */
 const REUSE_MS = 4 * 60_000;
-
-const TOO_MANY =
-  "A message can hold up to 6 images and files, the images 8 MiB in total.";
-const NOT_READ = "This file could not be read. Try again.";
-const NOT_SENT = "Not sent. Check the connection and try again.";
 
 /**
  * Its bytes are under their real type, without the file's name, and shown by
@@ -49,7 +45,7 @@ export interface Attached {
   /** They are being uploaded, or their message handed to the engine. */
   readonly sending: boolean;
   /** Why some were left out, or the message was not sent. */
-  readonly problem: string | null;
+  readonly problem: PlainKey | null;
   /**
    * Changes when the draft was sent, or moved to another chat, with its
    * images and files: what a field still shows of its text is gone.
@@ -113,18 +109,18 @@ export async function uploadAll(
 }
 
 /** Why `uploadAll` failed; nothing was sent. */
-export function uploadProblem(error: unknown): string {
+export function uploadProblem(error: unknown): PlainKey {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 400:
       case 413:
       case 415:
-        return "Not sent. The engine refused an attachment. Remove it and try again.";
+        return "composer.attach.refused";
       case 429:
-        return "Not sent. Too many requests. Wait a moment and try again.";
+        return "composer.send.limited";
     }
   }
-  return NOT_SENT;
+  return "composer.send.failed";
 }
 
 /** Whether another image of `size` bytes, or a file, fits beside the others. */
@@ -191,13 +187,13 @@ class Attachments {
       return;
     }
     this.#change(chat, { reading: reading + 1, problem: null });
-    let problem: string | null = null;
+    let problem: PlainKey | null = null;
     for (const file of files) {
       if (!fits(this.get(chat), 0)) {
-        problem = TOO_MANY;
+        problem = "composer.attach.tooMany";
         break;
       }
-      const found = await identify(file, takesFiles);
+      const found = await inspect(file, takesFiles);
       // The last bot can disappear while the draft is still reading a file.
       if (this.get(chat).sent !== sent) return;
       if (typeof found === "string") {
@@ -209,7 +205,7 @@ class Attachments {
       if (
         !fits(attached, found.kind === "image" ? found.image.image.size : 0)
       ) {
-        problem = TOO_MANY;
+        problem = "composer.attach.tooMany";
       } else if (found.kind === "image") {
         this.#lastId += 1;
         this.#change(chat, {
@@ -231,7 +227,7 @@ class Attachments {
   async #addFile(
     chat: bigint,
     { file, extract }: FoundFile,
-  ): Promise<string | null> {
+  ): Promise<PlainKey | null> {
     this.#lastId += 1;
     const id = this.#lastId;
     this.#change(chat, {
@@ -256,7 +252,9 @@ class Attachments {
       this.#change(chat, {
         files: this.get(chat).files.filter((entry) => entry.id !== id),
       });
-      return error instanceof ExtractError ? error.message : NOT_READ;
+      return error instanceof ExtractError
+        ? error.problem
+        : "composer.file.notRead";
     } finally {
       this.#readers.delete(id);
     }
@@ -287,13 +285,13 @@ class Attachments {
     },
   ): void {
     let { images, files } = this.get(chat);
-    let problem: string | null = null;
+    let problem: PlainKey | null = null;
     for (const file of returned.files.toReversed()) {
       if (fits({ images, files }, 0)) {
         this.#lastId += 1;
         files = [{ ...file, id: this.#lastId, reading: false }, ...files];
       } else {
-        problem = TOO_MANY;
+        problem = "composer.attach.tooMany";
       }
     }
     for (const { image, url } of returned.images.toReversed()) {
@@ -301,7 +299,7 @@ class Attachments {
         this.#lastId += 1;
         images = [{ id: this.#lastId, image, url }, ...images];
       } else {
-        problem = TOO_MANY;
+        problem = "composer.attach.tooMany";
       }
     }
     this.#change(chat, { images, files, problem });
@@ -350,7 +348,7 @@ class Attachments {
       return;
     }
     this.#change(chat, { sending: true, problem: null });
-    let problem = NOT_SENT;
+    let problem: PlainKey = "composer.send.failed";
     try {
       if (deliver(await uploadAll(attached, uploads))) {
         this.clear(chat);

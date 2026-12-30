@@ -16,6 +16,13 @@ import {
 } from "react";
 
 import {
+  dateFormat,
+  numberFormat,
+  t as text,
+  useT,
+  type PlainKey,
+} from "../../i18n";
+import {
   Button,
   Dialog,
   DialogContent,
@@ -35,26 +42,39 @@ import {
 
 const POLLS = 30;
 const methods = {
-  native: "Native compaction",
-  fork: "Compacted copy",
-  summary: "Summary",
-  excerpts: "Excerpts",
-  recovery: "Session recovery",
-};
+  native: "chat.context.kind.native",
+  fork: "chat.context.kind.fork",
+  summary: "chat.context.kind.summary",
+  excerpts: "chat.context.kind.excerpts",
+  recovery: "chat.context.kind.recovery",
+} as const satisfies Readonly<Record<string, PlainKey>>;
+
+const percent = numberFormat({ style: "percent", maximumFractionDigits: 1 });
+const dateTime = dateFormat({
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+});
 
 /** A pending replacement has not been measured by the next turn yet. */
 function usage(reading: Reading) {
   const { used, window: limit, status } = reading;
   if (status === "ready" || used === null) {
-    return { label: "No current reading", fraction: null };
+    return { label: text("chat.context.unread"), fraction: null };
   }
-  const amount = used.toLocaleString();
   if (limit === null) {
-    return { label: `${amount} tokens used · Limit unknown`, fraction: null };
+    return { label: text("chat.context.usedOnly", { used }), fraction: null };
   }
   const fraction = used / limit;
   return {
-    label: `${amount} of ${limit.toLocaleString()} tokens used (${fraction.toLocaleString(undefined, { style: "percent", maximumFractionDigits: 1 })})`,
+    label: text("chat.context.used", {
+      used,
+      limit,
+      share: percent(fraction),
+    }),
     fraction,
   };
 }
@@ -100,21 +120,19 @@ function Meter({
   );
 }
 
-function notice(reading: Reading): string | null {
+function notice(reading: Reading): PlainKey | null {
   switch (reading.status) {
     case "busy":
-      return "Wait for the chat to finish before compacting.";
+      return "chat.context.busy";
     case "compacting":
-      return "Compacting context…";
+      return "chat.context.compacting";
     case "ready":
-      return "Shorter context ready for your next message.";
+      return "chat.context.ready";
     case "failed":
-      return "Could not compact context.";
+      return "chat.context.failed";
     case "idle":
-      if (reading.accountId === null) return "No replies on this account yet.";
-      return reading.canCompact
-        ? null
-        : "Already compacted. Send another message first.";
+      if (reading.accountId === null) return "chat.context.noReplies";
+      return reading.canCompact ? null : "chat.context.compacted";
   }
 }
 
@@ -142,6 +160,7 @@ export function ChatContext({
   readonly events: Engine["events"];
   readonly replying: boolean;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   // A fast turn can start and end in one render. Only terminal events
   // change the measurement; never poll on the stream of text or tools.
@@ -163,8 +182,8 @@ export function ChatContext({
     value: Reading;
   } | null>(null);
   const reading = snapshot?.revision === revision ? snapshot.value : null;
-  const [problem, setProblem] = useState<string | null>(null);
-  const [loadingError, setLoadingError] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
+  const [loadingError, setLoadingError] = useState<PlainKey | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [writing, setWriting] = useState(false);
   const [poll, setPoll] = useState(0);
@@ -205,8 +224,8 @@ export function ChatContext({
           setSnapshot(null);
           setLoadingError(
             error instanceof RequestError && error.status === 400
-              ? "Context is unavailable for this chat or account."
-              : "Could not load context. Try again.",
+              ? "chat.context.unavailable"
+              : "chat.context.loadFailed",
           );
           setRefreshing(false);
         },
@@ -287,10 +306,10 @@ export function ChatContext({
     } catch (error) {
       setProblem(
         typeof action !== "string"
-          ? "Could not save these settings. Try again."
+          ? "chat.context.saveFailed"
           : error instanceof RequestError && error.status === 409
-            ? "This chat isn’t ready to compact."
-            : "Could not start compaction. Try again.",
+            ? "chat.context.notReady"
+            : "chat.context.startFailed",
       );
     } finally {
       setWriting(false);
@@ -310,11 +329,12 @@ export function ChatContext({
   const account = reading?.accountId ?? pin;
   const name = account === undefined ? undefined : accounts?.get(account);
   const meter = reading === null ? null : usage(reading);
-  const status = replying
-    ? "Waiting for the reply…"
+  const state = replying
+    ? "chat.context.waiting"
     : reading === null
       ? null
       : notice(reading);
+  const status = state === null ? null : t(state);
   return (
     <Dialog
       open={open}
@@ -328,9 +348,9 @@ export function ChatContext({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Context"
+            aria-label={t("chat.context.title")}
             aria-description={meter.label}
-            title={["Context", name, meter.label, status]
+            title={[t("chat.context.title"), name, meter.label, status]
               .filter(Boolean)
               .join(" · ")}
           >
@@ -349,7 +369,7 @@ export function ChatContext({
         }}
       >
         <DialogHeader>
-          <DialogTitle>Context</DialogTitle>
+          <DialogTitle>{t("chat.context.title")}</DialogTitle>
         </DialogHeader>
         {reading !== null && meter !== null ? (
           <>
@@ -369,22 +389,22 @@ export function ChatContext({
                 <Meter reading={reading} fraction={meter.fraction} />
                 <span className="min-w-0">
                   {name ??
-                    (account === undefined
-                      ? "This chat"
-                      : "Account unavailable")}
+                    t(
+                      account === undefined
+                        ? "chat.context.chat"
+                        : "chat.context.account",
+                    )}
                 </span>
               </div>
               <p className="tabular-nums">{meter.label}</p>
               {reading.kind !== null ? (
                 <p className="text-xs text-muted-foreground">
-                  {methods[reading.kind]}
-                  {reading.at === null
-                    ? null
-                    : ` · ${new Date(reading.at).toLocaleString()}`}
+                  {t(methods[reading.kind])}
+                  {reading.at === null ? null : ` · ${dateTime(reading.at)}`}
                   {reading.before === null
                     ? null
-                    : ` · ${reading.before.toLocaleString()} tokens before`}
-                  {` · ${reading.count.toLocaleString()} total`}
+                    : ` · ${t("chat.context.before", { tokens: reading.before })}`}
+                  {` · ${t("chat.context.total", { times: reading.count })}`}
                 </p>
               ) : null}
               <p role="status">{status}</p>
@@ -403,7 +423,7 @@ export function ChatContext({
                   void update("compact");
                 }}
               >
-                Compact now
+                {t("chat.context.compact")}
               </Button>
             </div>
             <div
@@ -412,11 +432,11 @@ export function ChatContext({
                 lg:text-sm
               "
             >
-              <h3 className="font-medium">Private chats with {bot}</h3>
+              <h3 className="font-medium">{t("chat.context.bot", { bot })}</h3>
               <div className="flex items-center justify-between gap-3">
-                <span>Auto Compact</span>
+                <span>{t("chat.context.autoCompact")}</span>
                 <Switch
-                  label="Auto Compact"
+                  label={t("chat.context.autoCompact")}
                   checked={reading.autoCompact}
                   disabled={locked}
                   onCheckedChange={(autoCompact) => {
@@ -425,9 +445,9 @@ export function ChatContext({
                 />
               </div>
               <div className="flex items-center justify-between gap-3">
-                <span>Keep Warm</span>
+                <span>{t("chat.context.keepWarm")}</span>
                 <Switch
-                  label="Keep Warm"
+                  label={t("chat.context.keepWarm")}
                   checked={reading.keepWarm}
                   disabled={locked}
                   onCheckedChange={(keepWarm) => {
@@ -437,9 +457,9 @@ export function ChatContext({
               </div>
               {reading.recall === null ? null : (
                 <div className="flex items-center justify-between gap-3">
-                  <span>Recall notes and other chats</span>
+                  <span>{t("chat.context.recall")}</span>
                   <Switch
-                    label="Recall notes and other chats"
+                    label={t("chat.context.recall")}
                     checked={reading.recall}
                     disabled={locked}
                     onCheckedChange={(recall) => {
@@ -451,7 +471,7 @@ export function ChatContext({
             </div>
           </>
         ) : error === null ? (
-          <p role="status">Loading context…</p>
+          <p role="status">{t("chat.context.loading")}</p>
         ) : null}
         {error === null ? null : (
           <p
@@ -461,7 +481,7 @@ export function ChatContext({
               lg:text-sm
             "
           >
-            {error}
+            {t(error)}
           </p>
         )}
         {error !== null || (waiting && poll >= POLLS) ? (
@@ -471,7 +491,7 @@ export function ChatContext({
             onClick={refresh}
             className="max-lg:text-base"
           >
-            Refresh context
+            {t("chat.context.refresh")}
           </Button>
         ) : null}
       </DialogContent>

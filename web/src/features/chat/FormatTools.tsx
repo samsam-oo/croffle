@@ -17,6 +17,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   matchesShortcut,
@@ -30,18 +31,32 @@ import type { Format } from "./format";
 interface Tool {
   /** The format, which is also the name of its shortcut. */
   readonly format: Format;
-  readonly label: string;
+  readonly label: PlainKey;
   readonly icon: LucideIcon;
   /** The end of the toolbar its tooltip lines up with; centered without. */
   readonly align?: "start" | "end";
 }
 
 const TOOLS: readonly Tool[] = [
-  { format: "bold", label: "Bold", icon: Bold, align: "start" },
-  { format: "italic", label: "Italic", icon: Italic, align: "start" },
-  { format: "strikethrough", label: "Strikethrough", icon: Strikethrough },
-  { format: "code", label: "Inline code", icon: Code, align: "end" },
-  { format: "quote", label: "Quote", icon: TextQuote, align: "end" },
+  { format: "bold", label: "composer.format.bold", icon: Bold, align: "start" },
+  {
+    format: "italic",
+    label: "composer.format.italic",
+    icon: Italic,
+    align: "start",
+  },
+  {
+    format: "strikethrough",
+    label: "composer.format.strikethrough",
+    icon: Strikethrough,
+  },
+  { format: "code", label: "composer.format.code", icon: Code, align: "end" },
+  {
+    format: "quote",
+    label: "composer.format.quote",
+    icon: TextQuote,
+    align: "end",
+  },
 ];
 
 /** The format a key press in the message field asks for, if any. */
@@ -161,7 +176,7 @@ export function FormatTools({
       ref={toolbar}
       id={id}
       role="toolbar"
-      aria-label="Formatting"
+      aria-label={t("composer.format")}
       aria-controls={controls}
       data-slot="format-tools"
       className="
@@ -183,7 +198,7 @@ export function FormatTools({
         return (
           <Tooltip
             key={tool.format}
-            label={tool.label}
+            label={t(tool.label)}
             shortcut={shortcuts.label(tool.format)}
             align={tool.align}
             className="static py-1"

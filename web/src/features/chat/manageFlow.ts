@@ -7,6 +7,7 @@
  * never kept at all.
  */
 import { isTauri } from "@tauri-apps/api/core";
+import { t, type PlainKey } from "../../i18n";
 import { POLL_MS } from "../ai/login";
 import { official, signIn, submitCode, type Login } from "../ai/api";
 import {
@@ -107,23 +108,58 @@ export interface View {
   readonly step: "loading" | "ready" | "sending" | "failed" | "ended" | "done";
   /** The exact request, once read; only the server it is for may change. */
   readonly review: Review | null;
-  /** Why it did not run, or why this page could not do its part. */
+  /**
+   * Why it did not run, or why this page could not do its part. Like the
+   * other texts here, in the language at the moment it is read.
+   */
   readonly problem: string | null;
   /** What went wrong only after it was done. */
   readonly note: string | null;
   readonly follow: Follow | null;
 }
 
-const ENDED = "This request is no longer waiting for an answer.";
-const UNREAD = "Could not load the request.";
-const UNANSWERED =
-  "No answer; the request may have run. Check before approving again.";
-const UNUSABLE = "The answer has no usable link or code. Ask the bot again.";
-const UNOPENED =
-  "Could not open a browser. Set a default, then ask the bot again.";
+/** Why something went wrong: the text's key, the engine's fault, or an error. */
+type Cause = PlainKey | { readonly fault: string } | Error;
 
-/** The server a sign-in is for was edited while its card waited. */
-const MOVED = "This server was changed after you were asked. Check it again.";
+/** What is kept of a `View`: causes, as the language may still change. */
+interface State extends Omit<View, "problem" | "note" | "follow"> {
+  readonly problem: Cause | null;
+  readonly note: PlainKey | null;
+  readonly follow: FollowState | null;
+}
+
+interface FollowState extends Omit<Follow, "problem"> {
+  readonly problem: PlainKey | null;
+}
+
+function causeText(cause: Cause | null): string | null {
+  if (cause === null) return null;
+  if (typeof cause === "string") return t(cause);
+  return cause instanceof Error ? cause.message : manageFault(cause.fault);
+}
+
+/** `state` as it is shown; its texts are made each time they are read. */
+function viewOf(state: State): View {
+  const { problem, note, follow } = state;
+  return {
+    ...state,
+    get problem() {
+      return causeText(problem);
+    },
+    get note() {
+      return causeText(note);
+    },
+    follow:
+      follow === null
+        ? null
+        : {
+            ...follow,
+            get problem() {
+              return causeText(follow.problem);
+            },
+          },
+  };
+}
 
 /** Whether `asked` starts signing in to an MCP server. */
 function startsMcp(asked: ManageRequest): boolean {
@@ -265,7 +301,10 @@ function plain(value: Json): unknown {
 }
 
 /** A step that waits for the user, with nothing to show for it yet. */
-function waitingFor(kind: Follow["kind"], nodes: readonly number[]): Follow {
+function waitingFor(
+  kind: Follow["kind"],
+  nodes: readonly number[],
+): FollowState {
   return {
     kind,
     state: "waiting",
@@ -283,7 +322,7 @@ function followOf(
   asked: ManageRequest,
   secret: Answer["private"],
   nodes: readonly number[],
-): Follow | null {
+): FollowState | null {
   switch (`${asked.op} ${bodyKind(asked)}`) {
     case "login start":
       // Asked for anew at once: the page may not be known yet.
@@ -324,29 +363,32 @@ function answered(error: unknown): error is RequestError {
 async function mcpStartProblem(
   key: string,
   request: ManageRequest,
-): Promise<string> {
+): Promise<Cause> {
   const native = nativeMcp();
   if (isTauri() && !native) {
-    return "MCP sign-in needs a web browser. Open Croffle in one.";
+    return "chatManage.mcp.needsBrowser";
   }
   try {
     const state = await getSignIns(key);
     const serverId = text(request.body?.["id"]);
     if (!state.servers.has(serverId)) {
-      return manageFault("forbidden");
+      return { fault: "forbidden" };
     }
     if (!state.enabled) {
-      return "MCP sign-in is off. The engine needs an OAuth encryption key.";
+      return "chatManage.mcp.off";
     }
     // The app window brings its own callback; this one is for browsers.
     if (state.redirectUri === null && !native) {
-      return "Open Croffle over HTTPS or use localhost on the engine computer.";
+      return "chatManage.mcp.needsHttps";
     }
-    return "The engine blocked a sign-in address. Check the allowed OAuth endpoints.";
+    return "chatManage.mcp.blocked";
   } catch (error) {
-    return answered(error) && error.code === "unauthorized"
-      ? manageFault(error.code)
-      : manageFault("forbidden");
+    return {
+      fault:
+        answered(error) && error.code === "unauthorized"
+          ? error.code
+          : "forbidden",
+    };
   }
 }
 
@@ -356,13 +398,14 @@ export class ManageFlow {
   readonly #op: ManageOp;
   readonly #listeners = new Set<() => void>();
   #approved = false;
-  #view: View = {
+  #state: State = {
     step: "loading",
     review: null,
     problem: null,
     note: null,
     follow: null,
   };
+  #view = viewOf(this.#state);
   /** Bumped by every new step, so a late answer to an older one is ignored. */
   #turn = 0;
   #poll: number | undefined;
@@ -388,13 +431,14 @@ export class ManageFlow {
     this.#turn += 1;
     window.clearTimeout(this.#poll);
     window.clearTimeout(this.#expiry);
-    this.#view = {
+    this.#state = {
       step: "ended",
       review: null,
       problem: null,
       note: null,
       follow: null,
     };
+    this.#view = viewOf(this.#state);
   }
 
   /** Whether this page sent an approval, whatever came of it. */
@@ -404,7 +448,7 @@ export class ManageFlow {
 
   /** Reads the request, or checks that one already read still waits. */
   readonly load = (): void => {
-    const { step } = this.#view;
+    const { step } = this.#state;
     if (step !== "sending" && step !== "ended" && step !== "done") {
       void this.#read(null);
     }
@@ -418,7 +462,7 @@ export class ManageFlow {
     values: ManageValues,
     nodes: readonly number[],
   ): Promise<boolean> {
-    const { step, review: read } = this.#view;
+    const { step, review: read } = this.#state;
     if (step !== "ready" || read === null) {
       return false;
     }
@@ -433,7 +477,7 @@ export class ManageFlow {
         this.#show({
           step: "ready",
           review: { ...read, mcpServer: now },
-          problem: MOVED,
+          problem: "chatManage.problem.serverChanged",
         });
         return false;
       }
@@ -457,14 +501,14 @@ export class ManageFlow {
         return true;
       }
       // Only the engine knows whether the request still waits.
-      const problem =
+      const problem: Cause =
         answered(error) && error.code === "forbidden" && startsMcp(read.request)
           ? await mcpStartProblem(this.#key, read.request)
           : !answered(error)
-            ? UNANSWERED
+            ? "chatManage.problem.unanswered"
             : error.code === "invalid" && read.fields.length > 0
-              ? "The engine or the provider refused this. Check what you entered."
-              : manageFault(error.code);
+              ? "chatManage.problem.refused"
+              : { fault: error.code };
       if (turn === this.#turn) await this.#read(problem);
       return false;
     }
@@ -491,7 +535,7 @@ export class ManageFlow {
         }
       }
     } catch {
-      this.#show({ step: "done", note: UNUSABLE });
+      this.#show({ step: "done", note: "chatManage.note.unusable" });
     }
     return true;
   }
@@ -502,7 +546,7 @@ export class ManageFlow {
    */
   #unopened(nodes: readonly number[]): void {
     this.#show({ step: "done", follow: waitingFor("mcp", nodes) });
-    this.#end("failed", UNOPENED);
+    this.#end("failed", "chatManage.follow.unopened");
     cancelSignIn(this.#key, this.#server()).catch(() => {
       // It also ends by itself, or when another one starts.
     });
@@ -510,12 +554,11 @@ export class ManageFlow {
 
   /** Does an approved `local` request in this page, once, and tells so. */
   async #apply(body: Json): Promise<void> {
-    let problem: string | null = null;
+    let problem: Cause | null = null;
     try {
       await applyLocal(plain(body));
     } catch (error) {
-      problem =
-        error instanceof Error ? error.message : "This page could not do that.";
+      problem = error instanceof Error ? error : "chatManage.local.failed";
     }
     this.#show({ step: "done", problem });
     try {
@@ -523,15 +566,14 @@ export class ManageFlow {
     } catch {
       // What this page did stands, and is never done twice to tell it.
       this.#show({
-        note:
-          problem === null ? "Done here, but the bot could not be told." : null,
+        note: problem === null ? "chatManage.note.untold" : null,
       });
     }
   }
 
   /** Sends the code a Claude sign-in page shows, once. */
   async submit(entered: string): Promise<void> {
-    const { follow } = this.#view;
+    const { follow } = this.#state;
     if (follow?.kind !== "login" || follow.state !== "waiting") {
       return;
     }
@@ -552,21 +594,18 @@ export class ManageFlow {
         // Refused before it was used: the sign-in still waits.
         this.#follow({
           state: "waiting",
-          problem: "The code was refused. Copy it again from the page.",
+          problem: "chatManage.follow.codeRefused",
         });
         this.#again(turn);
       } else {
-        this.#end(
-          "failed",
-          "The sign-in ended. Ask the bot to start it again.",
-        );
+        this.#end("failed", "chatManage.follow.ended");
       }
     }
   }
 
   /** Ends what waits for the user; a sign-in also ends on the engine. */
   async stop(): Promise<void> {
-    const { follow } = this.#view;
+    const { follow } = this.#state;
     if (follow?.state !== "waiting") {
       return;
     }
@@ -584,27 +623,24 @@ export class ManageFlow {
       }
     } catch {
       if (turn === this.#turn) {
-        this.#follow({
-          problem:
-            "The engine did not confirm it. The sign-in ends within 10 minutes.",
-        });
+        this.#follow({ problem: "chatManage.follow.unconfirmed" });
       }
     }
   }
 
   /** A new node used the token. */
   readonly paired = (): void => {
-    if (this.#view.follow?.state === "waiting") {
+    if (this.#state.follow?.state === "waiting") {
       this.#end("done");
     }
   };
 
   /** Reads the request again; `problem` tells why an approval did not work. */
-  async #read(problem: string | null): Promise<void> {
+  async #read(problem: Cause | null): Promise<void> {
     this.#turn += 1;
     const turn = this.#turn;
     this.#show({ step: "loading", problem });
-    let next: Partial<View>;
+    let next: Partial<State>;
     try {
       const read = await reviewManage(this.#key, this.#approvalId, this.#op);
       next = {
@@ -624,8 +660,8 @@ export class ManageFlow {
       next =
         answered(error) &&
         (error.code === "conflict" || error.code === "invalid")
-          ? { step: "ended", problem: problem ?? ENDED }
-          : { step: "failed", problem: problem ?? UNREAD };
+          ? { step: "ended", problem: problem ?? "chatManage.problem.ended" }
+          : { step: "failed", problem: problem ?? "chatManage.problem.unread" };
     }
     if (turn === this.#turn) {
       this.#show(next);
@@ -634,18 +670,18 @@ export class ManageFlow {
 
   /** The AI account a sign-in is for. */
   #account(): number {
-    return id(this.#view.review?.request.body?.["account_id"]);
+    return id(this.#state.review?.request.body?.["account_id"]);
   }
 
   /** The MCP server a sign-in is for. */
   #server(): string {
-    return text(this.#view.review?.request.body?.["id"]);
+    return text(this.#state.review?.request.body?.["id"]);
   }
 
   /** Asks how the sign-in goes; one unanswered question is asked again. */
   async #check(turn: number): Promise<void> {
     try {
-      if (this.#view.follow?.kind === "login") {
+      if (this.#state.follow?.kind === "login") {
         let login: Login;
         try {
           login = await signIn(this.#key, this.#account(), "poll");
@@ -670,20 +706,14 @@ export class ManageFlow {
       } else if (server?.outcome === "connected") {
         this.#end("done");
       } else {
-        this.#end(
-          "failed",
-          "The sign-in did not finish. Ask the bot to start it again.",
-        );
+        this.#end("failed", "chatManage.follow.unfinishedAgain");
       }
     } catch (error) {
       if (turn !== this.#turn) {
         return;
       }
       if (error instanceof RequestError) {
-        this.#end(
-          "failed",
-          "The sign-in ended. Ask the bot to start it again.",
-        );
+        this.#end("failed", "chatManage.follow.ended");
       } else {
         this.#again(turn);
       }
@@ -701,17 +731,17 @@ export class ManageFlow {
     if (phase !== "waiting") {
       this.#end(
         phase,
-        phase === "failed" ? "The sign-in did not finish." : null,
+        phase === "failed" ? "chatManage.follow.unfinished" : null,
       );
       return;
     }
     const claude = url !== null && official("claude", url);
     if (url !== null && !claude && !official("codex", url)) {
-      this.#end("failed", "The sign-in page is not the provider's own.");
+      this.#end("failed", "chatManage.follow.wrongPage");
       return;
     }
     // A page code that was sent stays verifying until the sign-in ends.
-    if (this.#view.follow?.state === "waiting") {
+    if (this.#state.follow?.state === "waiting") {
       this.#follow({ url, code, pageCode: claude });
     }
     this.#again(this.#turn);
@@ -720,7 +750,7 @@ export class ManageFlow {
   /** Nothing waits for the user any more: drops the link, code, and token. */
   #end(
     state: "done" | "failed" | "stopped" | "expired",
-    problem: string | null = null,
+    problem: PlainKey | null = null,
   ): void {
     this.#turn += 1;
     window.clearTimeout(this.#poll);
@@ -728,15 +758,16 @@ export class ManageFlow {
     this.#follow({ state, url: null, code: null, token: null, problem });
   }
 
-  #follow(change: Partial<Follow>): void {
-    const { follow } = this.#view;
+  #follow(change: Partial<FollowState>): void {
+    const { follow } = this.#state;
     if (follow !== null) {
       this.#show({ follow: { ...follow, ...change } });
     }
   }
 
-  #show(change: Partial<View>): void {
-    this.#view = { ...this.#view, ...change };
+  #show(change: Partial<State>): void {
+    this.#state = { ...this.#state, ...change };
+    this.#view = viewOf(this.#state);
     for (const listener of this.#listeners) {
       listener();
     }

@@ -185,7 +185,11 @@ export function MessageEditor({
       {options === null ? null : (
         <MentionSuggestions
           {...field.listProps}
-          name={oneToOne(participants) ? "Bots" : "Participants"}
+          name={t(
+            oneToOne(participants)
+              ? "composer.mention.bots"
+              : "composer.mention.participants",
+          )}
           options={options}
           labelOf={(target) =>
             participantLabel(target, oneToOne(participants) ? null : lead)

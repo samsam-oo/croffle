@@ -27,7 +27,13 @@ import {
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
 import type { Item as InboxItem } from "../inbox/api";
-import { botLabels, directLabel, displayLabels, ownTitle } from "../labels";
+import {
+  botLabels,
+  directLabel,
+  displayLabels,
+  ownTitle,
+  shownTitle,
+} from "../labels";
 import { ChatAvatar } from "../roster/ChatAvatar";
 import { archiveIndex } from "../roster/explorer";
 import { useScreenshots, type Shot } from "../screen/shots";
@@ -42,7 +48,7 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { t, useLocale, useT } from "../../i18n";
+import { listFormat, t, useLocale, useT, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
@@ -61,6 +67,7 @@ import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
 import { AskEntry } from "./asking/AskEntry";
 import { AskSummary } from "./asking/AskSummary";
+import { SubmitError } from "./asking/SubmitError";
 import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
 import { AutomationNote } from "./AutomationNote";
@@ -174,12 +181,16 @@ interface ActivityState {
 }
 
 const activityStates: Readonly<
-  Record<Exclude<Activity, "idle">, ActivityState>
+  Record<
+    Exclude<Activity, "idle">,
+    ActivityState & { readonly label: PlainKey }
+  >
 > = {
-  replying: { label: "Replying", dot: "bg-thinking" },
-  running: { label: "Running", dot: "bg-working" },
-  waiting: { label: "Needs approval", dot: "bg-waiting" },
+  replying: { label: "chat.activity.replying", dot: "bg-thinking" },
+  running: { label: "chat.activity.running", dot: "bg-working" },
+  waiting: { label: "chat.activity.approval", dot: "bg-waiting" },
 };
+const andList = listFormat();
 
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
 const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
@@ -243,6 +254,14 @@ function LogNotice({
   );
 }
 
+const LOAD_FAILED = {
+  earlier: {
+    text: "chat.log.earlier.failed",
+    retry: "chat.log.earlier.retry",
+  },
+  newer: { text: "chat.log.newer.failed", retry: "chat.log.newer.retry" },
+} as const;
+
 /** A page of the log that did not load, with a way to ask again. */
 function LoadFailed({
   what,
@@ -251,16 +270,17 @@ function LoadFailed({
   readonly what: "earlier" | "newer";
   readonly onRetry: () => void;
 }) {
+  const { text, retry } = LOAD_FAILED[what];
   return (
-    <LogNotice text={`Could not load ${what} messages`}>
+    <LogNotice text={t(text)}>
       <Button
         variant="ghost"
         size="sm"
         className="rounded-full"
-        aria-label={`Retry loading ${what} messages`}
+        aria-label={t(retry)}
         onClick={onRetry}
       >
-        Retry
+        {t("chat.retry")}
       </Button>
     </LogNotice>
   );
@@ -388,7 +408,7 @@ function Greeting({
           {participants.slice(0, 3).map((participant) => (
             <span key={participant.id} className="flex chat-greeting">
               <BotAvatar
-                name={participant.name || "Unknown bot"}
+                name={participant.name || t("chat.bot.unknown")}
                 botId={participant.id}
                 size="lg"
               />
@@ -487,8 +507,8 @@ function GroupParticipants({
   const { open, menu } = useBotMenu();
   return (
     <DetailList
-      title="Participants"
-      label="Participants"
+      title={t("chat.details.participants")}
+      label={t("chat.details.participants")}
       footer={
         status ? (
           <p className="flex items-center gap-2">
@@ -507,10 +527,14 @@ function GroupParticipants({
         <DetailMember
           key={id}
           avatar={
-            <BotAvatar name={name || "Unknown bot"} botId={id} size="lg" />
+            <BotAvatar
+              name={name || t("chat.bot.unknown")}
+              botId={id}
+              size="lg"
+            />
           }
           name={label}
-          badge={index === 0 ? "Lead" : null}
+          badge={index === 0 ? t("chat.details.lead") : null}
           onMenu={
             // One that was deleted has no name.
             name === ""
@@ -706,7 +730,7 @@ const Entry = memo(function Entry({
   switch (item.type) {
     case "import_user":
     case "user": {
-      const actor = original ? "you" : actorName(item.actorId, engine);
+      const own = original || item.actorId === engine.deviceId;
       // A node command stays plain text, exactly as the engine reads it.
       const command = item.type === "user" && item.command;
       const files = item.type === "user" ? item.files : 0;
@@ -720,7 +744,7 @@ const Entry = memo(function Entry({
         (group || speaker(item.botId) !== bot ? nameOf(item.botId) : null);
       return (
         <UserMessage
-          ref={arriving && actor === "you" ? onSendMount : undefined}
+          ref={arriving && own ? onSendMount : undefined}
           engine={engine}
           cursor={BigInt(item.key)}
           text={caption ? item.text : null}
@@ -728,7 +752,7 @@ const Entry = memo(function Entry({
           previews={pending?.images}
           files={files}
           sentFiles={pending?.files}
-          from={actor === "you" ? null : actor}
+          from={own ? null : actorName(item.actorId, engine)}
           to={to}
           start={start}
           end={end}
@@ -1238,15 +1262,16 @@ export function Conversation({
     groups: new RowGroups(),
     faces: new Kept<ReadonlyMap<string, Face>>(),
   }));
-  const title = room?.title ?? bot.name;
+  const say = useT();
+  const title = room === undefined ? bot.name : shownTitle(room.title);
   const bots = useMemo(() => kept.bots.of(engine.bots), [kept, engine.bots]);
   // Whom a message can name, the chat's bots first. Not from the whole room,
   // which is another with each activity in it: every row shows again for
   // other participants.
   const members = room?.members;
   const mentionable = useMemo(
-    () => kept.mentionable.of(participantsOf(bot.id, members ?? [], bots)),
-    [kept, members, bot.id, bots],
+    () => kept.mentionable.of(participantsOf(bot.id, members ?? [], bots, say)),
+    [kept, members, bot.id, bots, say],
   );
   // The group's bots by name, the lead first; none in a direct chat.
   const participants = useMemo(() => membersOf(mentionable), [mentionable]);
@@ -1255,15 +1280,16 @@ export function Conversation({
     () =>
       participants && (
         <ChatAvatar
-          names={participants.map(({ name }) => name || "Unknown bot")}
+          names={participants.map(
+            ({ name }) => name || say("chat.bot.unknown"),
+          )}
           botIds={participants.map(({ id }) => id)}
           large
         />
       ),
-    [participants],
+    [participants, say],
   );
   const labels = useMemo(() => botLabels(bots), [bots]);
-  const say = useT();
   const accounts = ai?.state?.accounts;
   const accountLabels = useMemo(
     () =>
@@ -1282,10 +1308,11 @@ export function Conversation({
       if (id === bot.id || (participants === undefined && id === 0)) {
         return bot;
       }
-      const name = bots.find((entry) => entry.id === id)?.name ?? "Unknown bot";
+      const name =
+        bots.find((entry) => entry.id === id)?.name ?? say("chat.bot.unknown");
       return { id, name, sessionId: bot.sessionId };
     },
-    [participants, bot, bots],
+    [participants, bot, bots, say],
   );
   const nameOf = useCallback(
     (botId: bigint): string => {
@@ -1293,9 +1320,9 @@ export function Conversation({
       return participants === undefined && id === bot.id
         ? bot.name
         : (mentionable.find((participant) => participant.id === id)?.label ??
-            "Unknown bot");
+            say("chat.bot.unknown"));
     },
-    [participants, mentionable, speaker, bot],
+    [participants, mentionable, speaker, bot, say],
   );
   // The parts of the engine its rows show: the engine itself is another with
   // each event, and only an approval needs more than what never changes.
@@ -1538,8 +1565,8 @@ export function Conversation({
   );
   // Where the chat comes from, and the chats that come from its messages.
   const origin = useMemo(
-    () => kept.source.of(sourceOf(room, tree, bots)),
-    [kept, room, tree, bots],
+    () => kept.source.of(sourceOf(room, tree, bots, say)),
+    [kept, room, tree, bots, say],
   );
   const forks = useMemo(() => {
     const found = new Map<string, ForkLink[]>();
@@ -1547,6 +1574,7 @@ export function Conversation({
       Number(bot.sessionId),
       tree,
       bots,
+      say,
     )) {
       const message = messageAt(items, history.events, cursor);
       if (message === null) continue;
@@ -1564,7 +1592,7 @@ export function Conversation({
       found.set(at, [...(found.get(at) ?? []), link]);
     }
     return found.size === 0 ? NO_FORKS : kept.forks.of(found);
-  }, [kept, bot.sessionId, tree, bots, items, history.events]);
+  }, [kept, bot.sessionId, tree, bots, items, history.events, say]);
   // The first entry of its own that a forked chat has; FORKED while there is
   // none. Not known while what is before it is not loaded.
   const copied = origin?.end ?? null;
@@ -1700,7 +1728,9 @@ export function Conversation({
         />
       ) : (
         <ChatAvatar
-          names={participants.map(({ name }) => name || "Unknown bot")}
+          names={participants.map(
+            ({ name }) => name || say("chat.bot.unknown"),
+          )}
           botIds={participants.map(({ id }) => id)}
           large={!wide}
           mood={rest}
@@ -1708,7 +1738,7 @@ export function Conversation({
           alive
         />
       ),
-    [participants, bot.name, bot.id, wide, moods, rest],
+    [participants, bot.name, bot.id, wide, moods, rest, say],
   );
   // The other bots that answer here, or ask from a turn no longer loaded.
   // The same list until there is another one, so no event draws `actions`
@@ -2016,7 +2046,7 @@ export function Conversation({
   const lastAsk = asks.at(-1);
   const submitAsk = async (submission: Submission) => {
     if (asking === undefined || !online) {
-      throw new Error("Not connected. Your answer is kept here; try again.");
+      throw new SubmitError("chat.ask.offline");
     }
     await asking.submit(submission);
   };
@@ -2047,10 +2077,13 @@ export function Conversation({
   );
   const state =
     asks.length > 0 && activity !== "waiting"
-      ? { label: "Needs your answer", dot: "bg-waiting" }
+      ? { label: t("chat.activity.ask"), dot: "bg-waiting" }
       : activity === "idle"
         ? null
-        : activityStates[activity];
+        : {
+            ...activityStates[activity],
+            label: t(activityStates[activity].label),
+          };
   // A group says which of its bots are replying, as a chat with a guest does.
   const status =
     state !== null &&
@@ -2060,9 +2093,10 @@ export function Conversation({
     reply !== null
       ? {
           ...state,
-          label: `${new Intl.ListFormat("en").format(
-            replies.map((open) => nameOf(open.botId)),
-          )} ${replies.length > 1 ? "are" : "is"} replying`,
+          label: t("chat.activity.names", {
+            count: replies.length,
+            names: andList(replies.map((open) => nameOf(open.botId))),
+          }),
         }
       : state;
   // An empty chat reads from the top; it follows the end only once there is
@@ -2213,7 +2247,7 @@ export function Conversation({
           stepOnce("older");
         }}
       >
-        Load earlier messages
+        {t("chat.log.earlier.load")}
       </Button>
     ) : null;
 
@@ -2371,7 +2405,7 @@ export function Conversation({
                 ref={trigger}
                 opens={
                   chatMenu.open === undefined
-                    ? "Chat details"
+                    ? t("chat.menu.details")
                     : t("chat.menu.open")
                 }
                 menu={chatMenu.open}
@@ -2457,7 +2491,7 @@ export function Conversation({
                 }
                 subtitle={
                   <>
-                    {participants.length} bots
+                    {t("chat.bots", { count: participants.length })}
                     <ChevronRight
                       aria-hidden="true"
                       className="size-4 shrink-0"
@@ -2468,7 +2502,7 @@ export function Conversation({
               />{" "}
               <span className="sr-only">
                 {chatMenu.open === undefined
-                  ? "Chat details"
+                  ? t("chat.menu.details")
                   : t("chat.menu.open")}
               </span>
             </Button>
@@ -2491,8 +2525,8 @@ export function Conversation({
             log={log}
             label={
               group
-                ? `Conversation in ${title}`
-                : `Conversation with ${bot.name}`
+                ? t("chat.log.ofGroup", { title })
+                : t("chat.log.ofBot", { name: bot.name })
             }
             busy={reply !== null || opening || loadingMessages}
             older={history.older}
@@ -2502,7 +2536,7 @@ export function Conversation({
                   aria-hidden="true"
                   className="text-xs text-muted-foreground"
                 >
-                  Loading…
+                  {t("common.loading")}
                 </span>
               ) : (
                 earlier
@@ -2591,15 +2625,17 @@ export function Conversation({
           <LogEdges />
           <p role="status" className="sr-only">
             {opening
-              ? "Opening the linked message"
+              ? t("chat.log.linked.opening")
               : history.loading === "older"
-                ? "Loading earlier messages"
+                ? t("chat.log.earlier.loading")
                 : history.loading === "newer"
-                  ? "Loading newer messages"
+                  ? t("chat.log.newer.loading")
                   : loadingMessages
-                    ? "Loading messages"
+                    ? t("chat.log.loading")
                     : lastAsk !== undefined
-                      ? `${nameOf(BigInt(lastAsk.bot_id))} asks a question`
+                      ? t("chat.activity.asked", {
+                          name: nameOf(BigInt(lastAsk.bot_id)),
+                        })
                       : null}
           </p>
           {!loadingMessages && (history.loading === "older" || opening) ? (
@@ -2631,11 +2667,11 @@ export function Conversation({
             >
               {seeking === "failed" || seeking === "missing" ? (
                 <LogNotice
-                  text={
+                  text={t(
                     seeking === "failed"
-                      ? "Could not load the linked message"
-                      : "Could not find the linked message"
-                  }
+                      ? "chat.log.linked.failed"
+                      : "chat.log.linked.missing",
+                  )}
                 >
                   <span className="flex">
                     {seeking === "failed" ? (
@@ -2643,7 +2679,7 @@ export function Conversation({
                         variant="ghost"
                         size="sm"
                         className="rounded-full"
-                        aria-label="Retry loading the linked message"
+                        aria-label={t("chat.log.linked.retry")}
                         onClick={() => {
                           // Keep the messages revealed by the failure in view.
                           setVisit({ ...visit, opened: true });
@@ -2651,7 +2687,7 @@ export function Conversation({
                           focusLog();
                         }}
                       >
-                        Retry
+                        {t("chat.retry")}
                       </Button>
                     ) : null}
                     <Button
@@ -2664,7 +2700,7 @@ export function Conversation({
                         focusLog();
                       }}
                     >
-                      Dismiss
+                      {t("chat.log.dismiss")}
                     </Button>
                   </span>
                 </LogNotice>
@@ -2699,12 +2735,12 @@ export function Conversation({
                     stepOnce("newer");
                   }}
                 >
-                  Load newer messages
+                  {t("chat.log.newer.load")}
                 </Button>
               ) : null}
               {/* Its own bubble says so, but that is out of view. */}
               {refused && (history.newer || away) ? (
-                <LogNotice text="A message was not sent">{null}</LogNotice>
+                <LogNotice text={t("chat.log.notSent")}>{null}</LogNotice>
               ) : null}
               {history.newer || away ? (
                 <JumpToLatest
@@ -2735,17 +2771,17 @@ export function Conversation({
               className="mx-auto flex thread-width flex-wrap items-center gap-2"
             >
               <p role="alert" className="text-sm text-destructive">
-                Could not load a bot&apos;s question.
+                {t("chat.ask.failed")}
               </p>
               <Button
                 variant="outline"
                 size="sm"
-                aria-label="Retry loading the question"
+                aria-label={t("chat.ask.retry")}
                 onClick={() => {
                   void asking.reload();
                 }}
               >
-                Retry
+                {t("chat.retry")}
               </Button>
             </div>
           </div>
@@ -2835,7 +2871,7 @@ export function Conversation({
           open={details.open}
           title={title}
           avatar={groupAvatar}
-          summary={<>{participants.length} bots</>}
+          summary={t("chat.bots", { count: participants.length })}
           onBack={details.close}
           returnFocus={trigger}
         >

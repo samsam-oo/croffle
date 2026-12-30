@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { FileText, LoaderCircle } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { useT, type PlainKey } from "../../i18n";
 import { Button, cn } from "../../ui";
 import {
   isPendingId,
@@ -75,6 +76,7 @@ export function MessageFiles({
   readonly onQuickActions?:
     ((event: MessageMenuEvent, text: string) => void) | undefined;
 }) {
+  const t = useT();
   const group = useRef<HTMLDivElement>(null);
   const near = useNear(group);
   const [own] = useState(() =>
@@ -94,14 +96,12 @@ export function MessageFiles({
   const files = own ?? loaded.files;
   const note = truncatedNote(files ?? []);
   const [saving, setSaving] = useState<number | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
 
   const save = async (index: number, name: string) => {
     // The app's window refuses every download (native/src/lib.rs).
     if (isTauri()) {
-      setProblem(
-        "This app cannot save files. Open Croffle in a browser to download it.",
-      );
+      setProblem("chat.files.downloadInApp");
       return;
     }
     const copy = isPendingId(cursor) ? sent?.[index] : undefined;
@@ -110,9 +110,7 @@ export function MessageFiles({
     try {
       saveFile(copy?.data ?? (await chatFile(engine.key, cursor, index)), name);
     } catch {
-      setProblem(
-        "Could not download the file. Check the connection and try again.",
-      );
+      setProblem("chat.files.downloadFailed");
     }
     setSaving(null);
   };
@@ -149,7 +147,11 @@ export function MessageFiles({
             aria-keyshortcuts={
               onQuickActions === undefined ? undefined : "Shift+F10"
             }
-            title={file === undefined ? undefined : `Download ${file.name}`}
+            title={
+              file === undefined
+                ? undefined
+                : t("chat.files.downloadOf", { name: file.name })
+            }
             disabled={file === undefined && !loaded.failed}
             onPointerDown={openActions}
             onTouchStart={openActions}
@@ -163,13 +165,17 @@ export function MessageFiles({
           >
             {file === undefined ? (
               <FileLabel
-                name={count === 1 ? "File" : `File ${String(index + 1)}`}
-                note={loaded.failed ? "Retry" : "Loading…"}
+                name={
+                  count === 1
+                    ? t("chat.files.only")
+                    : t("chat.files.nth", { number: String(index + 1) })
+                }
+                note={t(loaded.failed ? "chat.retry" : "common.loading")}
                 busy={!loaded.failed}
               />
             ) : (
               <>
-                <span className="sr-only">Download</span>{" "}
+                <span className="sr-only">{t("chat.files.download")}</span>{" "}
                 <FileLabel
                   name={file.name}
                   note={fileSize(file.bytes)}
@@ -187,7 +193,7 @@ export function MessageFiles({
       )}
       {problem === null ? null : (
         <p role="alert" className="text-right text-xs text-destructive">
-          {problem}
+          {t(problem)}
         </p>
       )}
     </div>

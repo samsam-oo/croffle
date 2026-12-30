@@ -1,5 +1,5 @@
 import type { Json } from "../connection/http";
-import { isManageOp, manageText } from "./manage";
+import { isManageOp, manageText, type ManageRequest } from "./manage";
 import { byteLength, reveal } from "./text";
 
 /** What the engine says a tool call acted on, checked and safe to show. */
@@ -25,8 +25,8 @@ export interface ToolDetail {
   readonly programs?: readonly string[];
   /** The command runs more than `programs` names. */
   readonly more?: boolean;
-  /** What a change of croffle itself without an approval did, and to what. */
-  readonly change?: string;
+  /** What changed croffle itself without an approval; `changeText` words it. */
+  readonly change?: ManageRequest;
   /** All the engine keeps of that change, as JSON to read. */
   readonly request?: string;
 }
@@ -48,14 +48,17 @@ function parseManaged(op: string, json: string): ToolDetail | null {
   if (!isManageOp(op)) {
     return null;
   }
-  const { label } = manageText(op, { op, body });
+  return { change: { op, body }, request: JSON.stringify(body, null, 2) };
+}
+
+/** What a change of croffle itself did, and to what. */
+export function changeText(change: ManageRequest): string {
+  const { label } = manageText(change.op, change);
+  const { body = {} } = change;
   const name = [body["name"], body["label"], body["title"]].find(
     (text) => typeof text === "string" && text !== "",
   );
-  return {
-    change: typeof name === "string" ? `${label} · ${name}` : label,
-    request: JSON.stringify(body, null, 2),
-  };
+  return typeof name === "string" ? `${label} · ${name}` : label;
 }
 
 /**

@@ -38,14 +38,6 @@ class CMapFiles {
   }
 }
 
-const NO_TEXT =
-  "This PDF has no text, as a scan. Attach a screenshot of the page instead.";
-const LOCKED =
-  "This PDF has a password. Attach a copy without one, or a screenshot.";
-const DAMAGED = "This PDF could not be read. Attach a screenshot instead.";
-const SLOW =
-  "This PDF takes too long to read. Attach a smaller one, or a screenshot.";
-
 /**
  * The text of the PDF `bytes`, which go to the worker, page by page as far as
  * the limit. Of one that takes too long, what was read until then.
@@ -91,14 +83,16 @@ export async function pdfText(
         }
       } catch (error) {
         throw new ExtractError(
-          error instanceof PasswordException ? LOCKED : DAMAGED,
+          error instanceof PasswordException
+            ? "composer.file.pdfLocked"
+            : "composer.file.pdfDamaged",
         );
       }
-      if (text === "") throw new ExtractError(NO_TEXT);
+      if (text === "") throw new ExtractError("composer.file.pdfNoText");
       return cutText(text);
     },
     () => {
-      if (text === "") throw new ExtractError(SLOW);
+      if (text === "") throw new ExtractError("composer.file.pdfSlow");
       return { text: cutText(text).text, truncated: true };
     },
   );

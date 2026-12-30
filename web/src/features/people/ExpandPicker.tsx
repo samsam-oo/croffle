@@ -1,6 +1,7 @@
 import { ChevronRight, UserRoundPlus } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   CheckboxRow,
@@ -40,8 +41,9 @@ interface Props {
 
 interface Person {
   readonly id: string;
-  readonly handle: string;
-  readonly name: string;
+  /** Null for this account. */
+  readonly handle: string | null;
+  readonly name: string | null;
   readonly avatar?: string;
   readonly labels: ReadonlyMap<number, string>;
 }
@@ -83,8 +85,8 @@ function options(
   const people = new Map<string, Person>();
   people.set(me, {
     id: me,
-    handle: "You",
-    name: "You",
+    handle: null,
+    name: null,
     labels: labels(me, bots),
   });
   for (const friend of contacts) {
@@ -128,7 +130,7 @@ function Picker({
   const [people] = useState(current);
   const [members, setMembers] = useState(known);
   const [inviteOwner, setInviteOwner] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<PlainKey | null>(null);
   const [saving, setSaving] = useState(false);
   // A post leaves the roster browsable, but both kinds of writes must wait.
   const blocked = locked || saving;
@@ -184,24 +186,26 @@ function Picker({
     return (
       <>
         <DialogDescription role="alert">
-          Members or bot access changed. Reload your choices.
+          {t("people.expand.changed")}
         </DialogDescription>
         <DialogFooter>
           <Button disabled={blocked} onClick={reload}>
-            Reload choices
+            {t("people.expand.reload")}
           </Button>
         </DialogFooter>
       </>
     );
   async function send() {
     setSaving(true);
-    setError("");
+    setError(null);
     try {
       await api.social(
         separate
           ? freshChat(others, own, "")
           : { op: "expand", room: room.id, known, members, history: true },
-        setError,
+        (_, key = "people.problem.unconfirmed") => {
+          setError(key);
+        },
       );
       complete(separate);
     } catch {
@@ -210,7 +214,9 @@ function Picker({
   }
   const choices = [];
   for (const person of people.values()) {
-    const { id: user, handle, name, labels } = person;
+    const { id: user, labels } = person;
+    const handle = person.handle ?? t("people.you");
+    const name = person.name ?? handle;
     const initial = known.find((seat) => seat.user === user);
     const selected = members.find((seat) => seat.user === user);
     const full = !selected && members.length >= peopleLimit;
@@ -228,7 +234,9 @@ function Picker({
           label={`${name} · ${handle}`}
           detail={
             owner && initial
-              ? `Separate group with ${initial.bot_ids.map((id) => labels.get(id)).join(", ")}`
+              ? t("people.expand.separate", {
+                  bots: initial.bot_ids.map((id) => labels.get(id)).join(", "),
+                })
               : undefined
           }
           checked={owner ? separate : selected !== undefined}
@@ -293,31 +301,32 @@ function Picker({
           {choices}
         </div>
       ) : (
-        <p>No other friends or bots are available.</p>
+        <p>{t("people.expand.none")}</p>
       )}
       <DialogDescription role="status">
         {room.direct && !separate
-          ? "Private chat"
-          : `${String(members.length)} of ${String(peopleLimit)} people`}{" "}
-        · {count} of {botLimit} bots
+          ? t("people.expand.private")
+          : t("people.roster.seats", {
+              count: members.length,
+              limit: peopleLimit,
+            })}{" "}
+        · {t("people.expand.bots", { count, limit: botLimit })}
         {!separate && !room.direct && changed ? (
-          <span className="block">
-            New members can see the full chat history.
-          </span>
+          <span className="block">{t("people.expand.history")}</span>
         ) : null}
       </DialogDescription>
       {error ? (
         <p role="alert" className="text-sm text-destructive">
-          {error}
+          {t(error)}
         </p>
       ) : null}
       <DialogFooter>
         <DialogClose asChild>
-          <Button variant="secondary">Cancel</Button>
+          <Button variant="secondary">{t("people.cancel")}</Button>
         </DialogClose>
         {error ? (
           <Button disabled={blocked} variant="secondary" onClick={reload}>
-            Reload choices
+            {t("people.expand.reload")}
           </Button>
         ) : null}
         <Button
@@ -326,7 +335,13 @@ function Picker({
             void send();
           }}
         >
-          {separate ? "Start new chat" : room.direct ? "Add bots" : "Add"}
+          {t(
+            separate
+              ? "people.expand.start"
+              : room.direct
+                ? "people.expand.addBots"
+                : "people.expand.add",
+          )}
         </Button>
       </DialogFooter>
     </>
@@ -388,7 +403,7 @@ export function ExpandPicker({
             <UserRoundPlus aria-hidden="true" className="size-5" />
           </span>
           <span className="min-w-0 flex-1 wrap-anywhere">
-            Add people or bots
+            {t("people.expand")}
           </span>
           <ChevronRight
             aria-hidden="true"
@@ -398,7 +413,7 @@ export function ExpandPicker({
       </DialogTrigger>
       <DialogContent className="gap-3">
         <DialogHeader>
-          <DialogTitle>Add people or bots</DialogTitle>
+          <DialogTitle>{t("people.expand")}</DialogTitle>
         </DialogHeader>
         {load?.status === "ready" ? (
           <Picker
@@ -418,17 +433,17 @@ export function ExpandPicker({
         ) : load?.status === "failed" ? (
           <>
             <DialogDescription role="alert">
-              Couldn’t load members and bots.
+              {t("people.expand.failed")}
             </DialogDescription>
             <DialogFooter>
               <Button disabled={blocked} onClick={open}>
-                Try again
+                {t("common.tryAgain")}
               </Button>
             </DialogFooter>
           </>
         ) : (
           <DialogDescription role="status">
-            Loading members and bots…
+            {t("people.expand.loading")}
           </DialogDescription>
         )}
       </DialogContent>

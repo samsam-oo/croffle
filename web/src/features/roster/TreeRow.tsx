@@ -22,7 +22,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { t } from "../../i18n";
+import { t, type PlainKey } from "../../i18n";
 import { Badge, Button, cn, type QuickAction } from "../../ui";
 import { JobIcon } from "../jobs/JobIcon";
 import { chatTime, useToday } from "./chatTime";
@@ -36,13 +36,13 @@ import type { Mark, TreeDragProps } from "./useTreeDrag";
 type ShownState = Exclude<ChatState, "idle">;
 
 /** Every non-idle state's label: in the row's name and its icon's title. */
-const stateLabels: Readonly<Record<ShownState, string>> = {
-  thinking: "Replying",
-  working: "Running",
-  asking: "Needs your answer",
-  waiting: "Needs approval",
-  blocked: "Failed",
-  done: "Done",
+const stateLabels: Readonly<Record<ShownState, PlainKey>> = {
+  thinking: "roster.state.thinking",
+  working: "roster.state.working",
+  asking: "roster.state.asking",
+  waiting: "roster.state.waiting",
+  blocked: "roster.state.blocked",
+  done: "roster.state.done",
 };
 
 /**
@@ -66,9 +66,10 @@ const stateIcons: Readonly<
 /** A chat's live state at the end of its row, named for hover and readers. */
 function StateIcon({ state }: { readonly state: ShownState }) {
   const { Icon, className } = stateIcons[state];
+  const label = t(stateLabels[state]);
   return (
-    <span title={stateLabels[state]} className="flex shrink-0">
-      <span className="sr-only">, {stateLabels[state]}</span>
+    <span title={label} className="flex shrink-0">
+      <span className="sr-only">, {label}</span>
       <Icon aria-hidden="true" className={cn("size-4 shrink-0", className)} />
     </span>
   );
@@ -85,7 +86,7 @@ const busyDots: Readonly<Record<Busy, string>> = {
 function BusyDot({ busy }: { readonly busy: Busy }) {
   return (
     <>
-      <span className="sr-only">, {stateLabels[busy]}</span>
+      <span className="sr-only">, {t(stateLabels[busy])}</span>
       <span
         aria-hidden="true"
         className={cn("h-2 w-2 shrink-0 rounded-full", busyDots[busy])}
@@ -355,10 +356,10 @@ export function TreeRow({
   const childRows = nestedRows(depth + 1);
   const running = jobs > 0 ? t("jobs.running", { count: jobs }) : null;
   const described = [
-    unread > 0 ? `${String(unread)} unread` : null,
+    unread > 0 ? t("roster.unread", { count: unread }) : null,
     running,
     time,
-    holdsCurrent ? "Holds the open chat" : null,
+    holdsCurrent ? t("roster.folder.holdsOpen") : null,
     description,
   ]
     .filter((part) => part !== null && part !== undefined)
@@ -583,7 +584,7 @@ export function TreeRow({
                         {" · "}
                       </>
                     )}
-                    {details.preview ?? "No messages yet"}
+                    {details.preview ?? t("roster.noMessages")}
                   </span>
                   {status}
                 </span>
@@ -622,7 +623,7 @@ export function TreeRow({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={`Actions for ${title}`}
+            aria-label={t("roster.actionsFor", { title })}
             aria-haspopup="menu"
             onTouchStart={(event) => {
               onQuick(event, actions);
@@ -659,8 +660,8 @@ export function TreeRow({
             <Button
               variant="ghost"
               size="icon"
-              aria-label={`Archive ${title}`}
-              title="Archive"
+              aria-label={t("roster.archiveOf", { title })}
+              title={t("roster.archive")}
               onClick={onClose}
               className="
                 hover:bg-secondary

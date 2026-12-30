@@ -1,6 +1,7 @@
 import { ShieldAlert, ShieldCheck, ShieldX, TriangleAlert } from "lucide-react";
 import { useId, type ReactNode, type Ref } from "react";
 
+import { useT } from "../../i18n";
 import { cn } from "../../ui";
 import type { Engine } from "../connection";
 import { PlainText } from "./PlainText";
@@ -174,13 +175,14 @@ export function ExactText({
   readonly compact?: boolean;
   readonly children: string;
 }) {
+  const t = useT();
   return (
     <pre
       // Focusable, so that the arrow keys scroll it too.
       {...(compact && {
         tabIndex: 0,
         role: "region",
-        "aria-label": "Exact request",
+        "aria-label": t("chatAsking.approval.exact"),
       })}
       className={cn(
         `
@@ -211,5 +213,9 @@ export function Caution({ children }: { readonly children: ReactNode }) {
   );
 }
 
-export const HIDDEN_CHARACTERS =
-  "Contains hidden characters, shown as U+ codes.";
+function HiddenCharacters() {
+  return useT()("chatAsking.approval.hidden");
+}
+
+/** For a `Caution`: the text shows hidden characters as codes. */
+export const HIDDEN_CHARACTERS = <HiddenCharacters />;

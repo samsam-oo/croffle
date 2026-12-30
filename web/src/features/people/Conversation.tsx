@@ -12,7 +12,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { useLocale } from "../../i18n";
+import { t, tx, useLocale, useT } from "../../i18n";
 import { Badge, Button, cn, useWorkspaceShortcut } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { bubble } from "../chat/bubble";
@@ -75,34 +75,38 @@ export function Audience({ local }: { readonly local: Local }) {
     const multiple = members.some((member) => member.bots !== undefined);
     return (
       <p className="text-xs wrap-anywhere text-muted-foreground">
-        {multiple ? "Reply to " : "Reply visible only to "}
-        <bdi>
-          <PlainText text={memberLabel(requester, members)} strict />
-        </bdi>
-        .
+        {tx(multiple ? "people.audience.replyTo" : "people.audience.only", {
+          name: (
+            <bdi>
+              <PlainText text={memberLabel(requester, members)} strict />
+            </bdi>
+          ),
+        })}
       </p>
     );
   }
   return (
     <p className="text-xs wrap-anywhere text-muted-foreground">
-      <span className="font-medium text-foreground">Visible to everyone: </span>
+      <span className="font-medium text-foreground">
+        {t("people.audience.everyone")}{" "}
+      </span>
       {activeMembers(members).map((member, index) => (
         <span key={member.id}>
           {index === 0 ? null : " · "}
-          <bdi>
-            <PlainText text={memberLabel(member, members)} strict />
-          </bdi>
-          {member.id === local.me ? " (you)" : null}
+          <Speaker local={local} author={member.id} bot={false} />
           {roomBots(member).map((bot) => (
             <span key={bot.id ?? "single"}>
               {" "}
-              + bot{" "}
-              <bdi>
-                <PlainText
-                  text={roomBotLabel(members, member.id, bot.id)}
-                  strict
-                />
-              </bdi>
+              {tx("people.audience.withBot", {
+                bot: (
+                  <bdi>
+                    <PlainText
+                      text={roomBotLabel(members, member.id, bot.id)}
+                      strict
+                    />
+                  </bdi>
+                ),
+              })}
             </span>
           ))}
         </span>
@@ -133,21 +137,18 @@ export function Speaker({
       <PlainText text={memberLabel(owner, members)} strict />
     </bdi>
   );
-  return bot ? (
-    <>
-      {badge ? <Badge variant="secondary">Bot</Badge> : "Bot"}{" "}
+  const mine = author === local.me;
+  if (!bot) return mine ? tx("people.speaker.you", { name: person }) : person;
+  const tag = t("people.speaker.tag");
+  return tx(mine ? "people.speaker.ownBot" : "people.speaker.bot", {
+    tag: badge ? <Badge variant="secondary">{tag}</Badge> : tag,
+    bot: (
       <bdi>
         <PlainText text={roomBotLabel(members, author, botId)} strict />
-      </bdi>{" "}
-      · {person}
-      {author === local.me ? " (yours)" : null}
-    </>
-  ) : (
-    <>
-      {person}
-      {author === local.me ? " (you)" : null}
-    </>
-  );
+      </bdi>
+    ),
+    owner: person,
+  });
 }
 
 type Controls = Pick<RoomProps, "local" | "busy" | "run">;
@@ -169,10 +170,9 @@ function Offer({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p className="w-full text-sm text-muted-foreground">
-        Ask <Speaker local={local} author={offer.author} bot={false} />
-        {local.room.direct
-          ? "? This shares your name and this question."
-          : " privately? Everyone will see the reply."}
+        {tx(local.room.direct ? "people.offer.direct" : "people.offer.room", {
+          who: <Speaker local={local} author={offer.author} bot={false} />,
+        })}
       </p>
       <Button
         disabled={busy || sent}
@@ -180,7 +180,7 @@ function Offer({
           choose("confirm");
         }}
       >
-        Yes, ask
+        {t("people.offer.confirm")}
       </Button>
       <Button
         variant="outline"
@@ -189,7 +189,7 @@ function Offer({
           choose("cancel");
         }}
       >
-        No, cancel
+        {t("people.offer.cancel")}
       </Button>
     </div>
   );
@@ -225,23 +225,20 @@ export function Waiting({
     return null;
   return (
     <p className="text-xs wrap-anywhere text-muted-foreground">
-      Waiting for{" "}
-      {message.kind === "offer" ? (
-        <>
-          <Speaker local={local} author={question.author} bot={false} /> to
-          decide
-        </>
-      ) : (
-        <>
-          <Speaker
-            local={local}
-            author={question.target}
-            bot={message.kind === "message"}
-            botId={question.target_bot}
-          />{" "}
-          to reply
-        </>
-      )}
+      {message.kind === "offer"
+        ? tx("people.waiting.decision", {
+            who: <Speaker local={local} author={question.author} bot={false} />,
+          })
+        : tx("people.waiting.reply", {
+            who: (
+              <Speaker
+                local={local}
+                author={question.target}
+                bot={message.kind === "message"}
+                botId={question.target_bot}
+              />
+            ),
+          })}
     </p>
   );
 }
@@ -250,6 +247,7 @@ export function Waiting({
 function quotedPost(
   { me, room: { members } }: Local,
   post: Message | null,
+  say = t,
 ): Quoted {
   if (post === null) return { state: "gone" };
   const { author, author_bot: bot, via_bot: viaBot, text } = post;
@@ -257,7 +255,7 @@ function quotedPost(
   return {
     state: "shown",
     name: viaBot
-      ? roomBotLabel(members, author, bot)
+      ? roomBotLabel(members, author, bot, say)
       : author === me
         ? null
         : owner === undefined
@@ -329,7 +327,7 @@ function PostAvatar({
         lg:pointer-coarse:-m-3
         lg:pointer-fine:-m-1
       "
-      aria-label={`Mention ${label(name)}`}
+      aria-label={t("people.post.mention", { name: label(name) })}
       disabled={busy}
       onMouseDown={(event) => {
         event.preventDefault();
@@ -400,6 +398,19 @@ const Post = memo(function Post({
     text: message.text,
     at,
   };
+  const targets = posts.map((item, position) =>
+    item.target === null ? null : (
+      <span key={item.id}>
+        {position === 0 ? null : ", "}
+        <Speaker
+          local={local}
+          author={item.target}
+          bot
+          botId={item.target_bot}
+        />
+      </span>
+    ),
+  );
   // A post that was there, or came in out of sight, never arrives.
   const [fresh, setFresh] = useState(
     () => arriving !== null && !document.hidden,
@@ -424,9 +435,15 @@ const Post = memo(function Post({
       effect={arriving ?? "fade"}
       label={
         mine
-          ? "You"
+          ? t("people.you")
           : message.via_bot
-            ? `Bot ${label(roomBotLabel(members, message.author, message.author_bot))} · ${label(name)}`
+            ? t("people.speaker.bot", {
+                tag: t("people.speaker.tag"),
+                bot: label(
+                  roomBotLabel(members, message.author, message.author_bot),
+                ),
+                owner: label(name),
+              })
             : label(name)
       }
       sought={sought}
@@ -477,23 +494,10 @@ const Post = memo(function Post({
               <PlainText text={name} strict />
             </bdi>
           )}
-          {oneToOne || message.target === null ? null : (
-            <>
-              {mine ? "To " : " → "}
-              {posts.map((item, position) =>
-                item.target === null ? null : (
-                  <span key={item.id}>
-                    {position === 0 ? null : ", "}
-                    <Speaker
-                      local={local}
-                      author={item.target}
-                      bot
-                      botId={item.target_bot}
-                    />
-                  </span>
-                ),
-              )}
-            </>
+          {oneToOne || message.target === null ? null : mine ? (
+            tx("people.post.to", { names: targets })
+          ) : (
+            <> → {targets}</>
           )}
         </Sender>
       ) : null}
@@ -506,13 +510,16 @@ const Post = memo(function Post({
             wrap-anywhere text-muted-foreground
           "
         >
-          <Speaker
-            local={local}
-            author={question.author}
-            bot={question.via_bot}
-            botId={question.author_bot}
-          />{" "}
-          asked:
+          {tx("people.post.asked", {
+            who: (
+              <Speaker
+                local={local}
+                author={question.author}
+                bot={question.via_bot}
+                botId={question.author_bot}
+              />
+            ),
+          })}
           <MessageText
             text={question.text}
             onQuickActions={(event) => {
@@ -657,7 +664,7 @@ function RoomLog({
     <LogArea>
       <MessageLog
         log={log}
-        label={direct ? "Direct messages" : "Room messages"}
+        label={t(direct ? "people.chat.log" : "people.room.log")}
         blank={blank}
         empty={status === "active" ? <EmptyLog /> : null}
       >
@@ -731,23 +738,27 @@ function PrivateBrief({
       <FieldBox>
         <div className="flex w-full items-center gap-2">
           <p id={route} className="min-w-0 flex-1 text-sm wrap-anywhere">
-            Private ·{" "}
-            <bdi>
-              <PlainText text={sender.label} strict />
-            </bdi>{" "}
-            →{" "}
-            <bdi>
-              <PlainText text={recipient.label} strict />
-            </bdi>
+            {tx("people.brief.route", {
+              from: (
+                <bdi>
+                  <PlainText text={sender.label} strict />
+                </bdi>
+              ),
+              to: (
+                <bdi>
+                  <PlainText text={recipient.label} strict />
+                </bdi>
+              ),
+            })}
           </p>
           <Button
             size="sm"
             variant="ghost"
-            aria-label="Cancel private brief"
+            aria-label={t("people.brief.cancel")}
             disabled={busy}
             onClick={cancel}
           >
-            Cancel
+            {t("people.cancel")}
           </Button>
         </div>
         <BriefField
@@ -757,20 +768,24 @@ function PrivateBrief({
           confirmation={
             <>
               <p className="text-sm font-medium wrap-anywhere">
-                <Speaker
-                  local={local}
-                  author={local.me}
-                  bot
-                  botId={sender.bot.id}
-                />{" "}
-                will ask{" "}
-                <Speaker
-                  local={local}
-                  author={recipient.owner}
-                  bot
-                  botId={recipient.bot.id}
-                />
-                .
+                {tx("people.brief.willAsk", {
+                  from: (
+                    <Speaker
+                      local={local}
+                      author={local.me}
+                      bot
+                      botId={sender.bot.id}
+                    />
+                  ),
+                  to: (
+                    <Speaker
+                      local={local}
+                      author={recipient.owner}
+                      bot
+                      botId={recipient.bot.id}
+                    />
+                  ),
+                })}
               </p>
               <Audience local={local} />
             </>
@@ -855,13 +870,15 @@ function Messages({
     [drafts, id],
   );
   const onReply = writing && answers ? reply : undefined;
+  const say = useT();
   const quotedOf = useCallback(
     (post: string) =>
       quotedPost(
         local,
         local.room.messages.find((message) => message.id === post) ?? null,
+        say,
       ),
-    [local],
+    [local, say],
   );
   const mention = useCallback((bot: RoomParticipant) => {
     field.current?.mention(bot);
@@ -899,7 +916,7 @@ function Messages({
           role="status"
           className="pt-3 safe-bottom text-center text-sm text-muted-foreground"
         >
-          {direct ? "Conversation closed." : "Room closed."}
+          {t(direct ? "people.chat.closed" : "people.room.closed")}
         </p>
       </>
     );
@@ -965,10 +982,10 @@ function Messages({
             }
             label={
               soleBot
-                ? `Message ${label(soleBot.label)}`
+                ? t("people.field.toOne", { name: label(soleBot.label) })
                 : direct
-                  ? `Message all ${String(bots.length)} bots`
-                  : "Message everyone"
+                  ? t("people.field.toAllBots", { count: bots.length })
+                  : t("people.field.toEveryone")
             }
             quotedOf={answers ? quotedOf : undefined}
             send={(text, targets, quote) => {

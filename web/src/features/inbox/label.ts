@@ -1,5 +1,6 @@
+import { t } from "../../i18n";
 import type { ChatRoom } from "../connection";
-import { directLabel, ownTitle, type ChatLabel } from "../labels";
+import { directLabel, ownTitle, shownTitle, type ChatLabel } from "../labels";
 import type { SharedThread } from "../people/threads";
 import type { Item } from "./api";
 
@@ -8,7 +9,7 @@ export function senderName(
   { kind, sender, title }: Item,
   bots: ReadonlyMap<number, string>,
 ): string {
-  if (kind === "vault") return "Vault";
+  if (kind === "vault") return t("inbox.vault");
   // An older engine names nobody but in the title.
   if (sender === null) return title;
   const own =
@@ -56,5 +57,8 @@ export function itemLabel(
   }
   // Only a chat with bots has the default title, never a shared room.
   const where = item.session === null ? item.chat : ownTitle(item.chat);
-  return { heading: name, aside: where ?? undefined };
+  return {
+    heading: name,
+    aside: where === null ? undefined : shownTitle(where),
+  };
 }

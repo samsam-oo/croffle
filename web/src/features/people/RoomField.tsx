@@ -10,6 +10,7 @@ import {
   type Ref,
 } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import {
   carryMentions,
@@ -350,24 +351,31 @@ export function RoomField({
           alert={long}
         >
           {long
-            ? "Shorten this to 4,096 bytes or less."
+            ? t("people.tooLong")
             : multiple
-              ? "Mention only one bot in this chat."
+              ? t("people.field.oneBot")
               : question === null
-                ? single
-                  ? "Choose a bot."
-                  : "Choose a bot or use @all."
+                ? t(
+                    single
+                      ? "people.field.chooseBot"
+                      : "people.field.chooseBotOrAll",
+                  )
                 : question && mentions
-                  ? `Asking ${question.targets.map(mentions.title).join(", ")}${
-                      mentions.direct ? "" : " · Visible to everyone"
-                    }`
-                  : "Enter to send, Shift+Enter for a new line."}
+                  ? t(
+                      mentions.direct
+                        ? "people.field.asking"
+                        : "people.field.askingVisible",
+                      { bots: question.targets.map(mentions.title).join(", ") },
+                    )
+                  : t("people.field.hint")}
         </FieldHint>
         {open ? (
           <div
             ref={chooser}
             role="group"
-            aria-label={`Ask @${delegate.recipient.label}`}
+            aria-label={t("people.field.askWho", {
+              name: delegate.recipient.label,
+            })}
             className="
               mb-2 flex mention-list w-max max-w-full shrink-0 flex-col
               overflow-y-auto overscroll-contain rounded-xl bg-surface-raised
@@ -391,7 +399,9 @@ export function RoomField({
                   delegate.choose(delegate.recipient, sender);
                 }}
               >
-                <bdi className="truncate">{`Ask through ${sender.label}`}</bdi>
+                <bdi className="truncate">
+                  {t("people.field.askThrough", { name: sender.label })}
+                </bdi>
               </Button>
             ))}
           </div>
@@ -400,9 +410,9 @@ export function RoomField({
             {...field.listProps}
             options={options}
             labelOf={(target) => {
-              if (target === "all") return "All bots (@all)";
+              if (target === "all") return t("people.field.allBots");
               const bot = mentions.bots.find((item) => item === target);
-              return bot ? mentions.title(bot) : "Unknown bot";
+              return bot ? mentions.title(bot) : t("people.speaker.unknownBot");
             }}
           />
         ) : null}

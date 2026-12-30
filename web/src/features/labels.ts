@@ -33,9 +33,12 @@ export function shownTitle(title: string, say = t): string {
 export function directLabel(
   name: string,
   title: string | null | undefined,
+  say = t,
 ): ChatLabel {
   const own = ownTitle(title);
-  return own === null ? { heading: name } : { heading: own, aside: name };
+  return own === null
+    ? { heading: name }
+    : { heading: shownTitle(own, say), aside: name };
 }
 
 /** A label where it has to be one plain text. */

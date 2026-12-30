@@ -1,6 +1,7 @@
 import { MessageCircleQuestionMark } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { useT, type PlainKey } from "../../../i18n";
 import { Button, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import {
@@ -18,6 +19,7 @@ const MINUTE_MS = 60_000;
 
 /** How long the bot still waits, by this device's clock. */
 function TimeLeft({ until }: { readonly until: number }) {
+  const t = useT();
   const [now, setNow] = useState(() => Date.now());
   const left = until - now;
   useEffect(() => {
@@ -34,12 +36,12 @@ function TimeLeft({ until }: { readonly until: number }) {
     };
   }, [left]);
   // Only the engine closes a request: this clock may be wrong.
-  if (left <= 0) return <>Time is about over</>;
-  return left <= MINUTE_MS ? (
-    <>Less than a minute left</>
-  ) : (
-    <>{String(Math.ceil(left / MINUTE_MS))} min left</>
-  );
+  if (left <= 0) return t("chatAsking.card.overdue");
+  return left <= MINUTE_MS
+    ? t("chatAsking.card.lastMinute")
+    : t("chatAsking.card.minutes", {
+        minutes: String(Math.ceil(left / MINUTE_MS)),
+      });
 }
 
 /** How far a wizard is. */
@@ -50,10 +52,14 @@ function Progress({
   readonly step: number;
   readonly total: number;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-col gap-1">
       <p className="text-xs text-muted-foreground">
-        Question {step + 1} of {total}
+        {t("chatAsking.card.progress", {
+          step: String(step + 1),
+          total: String(total),
+        })}
       </p>
       <div aria-hidden="true" className="flex gap-1">
         {Array.from({ length: total }, (_, index) => (
@@ -111,6 +117,7 @@ export function AskCard({
   screenshot,
   onOpenBrowser,
 }: Props) {
+  const t = useT();
   const { prompt } = request;
   const quick = isQuick(prompt);
   const wizard = prompt.presentation === "wizard";
@@ -127,7 +134,8 @@ export function AskCard({
   const [phase, setPhase] = useState<
     "open" | "sending" | "answered" | "cancelled"
   >("open");
-  const [problem, setProblem] = useState<string | null>(null);
+  /** An error tells itself what is wrong, each time it is shown. */
+  const [problem, setProblem] = useState<Error | PlainKey | null>(null);
 
   const shown = visibleQuestions(prompt, draft);
   const step = Math.max(
@@ -160,8 +168,8 @@ export function AskCard({
       setPhase("open");
       setProblem(
         error instanceof Error && error.message !== ""
-          ? error.message
-          : "Your answer was not sent. Try again.",
+          ? error
+          : "chatAsking.send.notSent",
       );
     }
   };
@@ -169,7 +177,7 @@ export function AskCard({
   const send = (from: Draft) => {
     const answers = answersToSend(shown, from);
     if (tooLarge(answers)) {
-      setProblem("These answers are too long together. Shorten one.");
+      setProblem("chatAsking.send.tooLong");
       return;
     }
     void submit({
@@ -201,9 +209,9 @@ export function AskCard({
   // A quick reply sends itself, except an answer in the user's own words.
   const sends = !quick || draft.size > 0;
   let status: ReactNode = <TimeLeft until={request.expires_at_ms} />;
-  if (phase === "sending") status = "Sending…";
-  else if (phase === "answered") status = "Answer sent";
-  else if (phase === "cancelled") status = "Closed without an answer";
+  if (phase === "sending") status = t("chatAsking.card.sending");
+  else if (phase === "answered") status = t("chatAsking.card.answered");
+  else if (phase === "cancelled") status = t("chatAsking.card.closed");
 
   return (
     <article
@@ -224,7 +232,7 @@ export function AskCard({
         />
         <div className="flex min-w-0 flex-col gap-0.5">
           <p className="text-xs wrap-anywhere text-muted-foreground">
-            {botName} asks
+            {t("chatAsking.card.asks", { bot: botName })}
           </p>
           <h3
             id={titleId}
@@ -288,7 +296,7 @@ export function AskCard({
 
           {problem === null ? null : (
             <p role="alert" className="text-sm wrap-anywhere text-destructive">
-              {problem}
+              {typeof problem === "string" ? t(problem) : problem.message}
             </p>
           )}
 
@@ -310,7 +318,7 @@ export function AskCard({
                   });
                 }}
               >
-                Don&apos;t answer
+                {t("chatAsking.card.cancel")}
               </Button>
               {previous === undefined ? null : (
                 <Button
@@ -319,16 +327,16 @@ export function AskCard({
                     setPlace({ id: previous.id });
                   }}
                 >
-                  Back
+                  {t("chatAsking.card.back")}
                 </Button>
               )}
               {sends ? (
                 <Button type="submit">
                   {next !== undefined
-                    ? "Next"
+                    ? t("chatAsking.card.next")
                     : only
-                      ? "Send answer"
-                      : "Send answers"}
+                      ? t("chatAsking.card.send")
+                      : t("chatAsking.card.sendAll")}
                 </Button>
               ) : null}
             </div>

@@ -1,5 +1,5 @@
-import { t } from "../../i18n";
-import { isManageOp, manageText } from "./manage";
+import { t, type Key, type PlainKey } from "../../i18n";
+import { isManageOp, readsOnly } from "./manage";
 import { ofImages, pictureEnd, pictureReason } from "./pictures";
 import {
   errorMessage,
@@ -9,25 +9,40 @@ import {
   type Action,
   type ActionVerb,
 } from "./text";
-import type { ToolDetail } from "./toolDetail";
+import { changeText, type ToolDetail } from "./toolDetail";
 
-/** How one tool call reads: while it runs, once done, and as a plain request. */
-export interface Phrase {
+/** The ways one tool call reads. */
+type Form =
   /** "Checking time", shown with an ellipsis while it runs. */
-  readonly doing: string;
+  | "doing"
   /** "Checked time". */
-  readonly done: string;
-  /** "Check time": when its outcome is unknown, and in "Couldn't check time". */
-  readonly base: string;
-  /** "Tests failed": when it ran and failed; else "Couldn't …" says it. */
-  readonly failed?: string;
-  /** The whole "Couldn't …", where the base alone does not make it. */
-  readonly refused?: string;
-}
+  | "done"
+  /** "Check time": when its outcome is unknown. */
+  | "base"
+  /** "Couldn't check time". */
+  | "refused";
+
+type NameOf<
+  K,
+  Ending extends string,
+> = K extends `chatTools.${infer Name}.${Ending}` ? `chatTools.${Name}` : never;
+
+type PictureName = "chat.picture.make" | "chat.picture.send";
+
+/**
+ * What a tool call does, by the start its texts share: `<name>.<form>` is the
+ * key of each, but for a picture, whose keys `PICTURE` has.
+ */
+type PhraseName = NameOf<Key, "base"> | PictureName;
+
+/** One with a text for when it ran and failed, as in "Tests failed". */
+type FailingName = PhraseName & NameOf<Key, "failed">;
 
 /** What a tool call is, parsed from its `ai_tool` text for display only. */
 export interface ToolKind {
-  readonly phrase: Phrase;
+  readonly phrase: PhraseName;
+  /** The `{platform}` in its texts, where they have one. */
+  readonly platform: string;
   /** The node action, when it is one; never a shell command. */
   readonly action: Action | null;
   /**
@@ -48,223 +63,71 @@ export interface ToolKind {
   readonly untrusted: boolean;
 }
 
-const phrase = (doing: string, done: string, base: string): Phrase => ({
-  doing,
-  done,
-  base,
-});
-
 /** A shell command of no kind the engine tells. */
-export const COMMAND: Phrase = {
-  ...phrase("Running a command", "Ran a command", "Run a command"),
-  failed: "Command failed",
-};
+export const COMMAND = "chatTools.shell.command";
 
 /** What a shell command does, by the kind the engine logs as `/shell <op>`. */
-const SHELL: Readonly<Record<string, Phrase>> = {
-  tests: {
-    ...phrase("Running tests", "Ran tests", "Run tests"),
-    failed: "Tests failed",
-  },
-  build: {
-    ...phrase("Building the project", "Built the project", "Build the project"),
-    failed: "Build failed",
-  },
-  lint: {
-    ...phrase("Running lint checks", "Ran lint checks", "Run lint checks"),
-    failed: "Lint checks failed",
-  },
-  status: {
-    ...phrase("Checking Git status", "Checked Git status", "Check Git status"),
-    failed: "Git status check failed",
-  },
-  diff: {
-    ...phrase("Reviewing changes", "Reviewed changes", "Review changes"),
-    failed: "Review of changes failed",
-  },
-  search: {
-    ...phrase("Searching files", "Searched files", "Search files"),
-    failed: "File search failed",
-  },
-  list: {
-    ...phrase("Listing files", "Listed files", "List files"),
-    failed: "File listing failed",
-  },
+const SHELL: Readonly<Record<string, FailingName>> = {
+  tests: "chatTools.shell.tests",
+  build: "chatTools.shell.build",
+  lint: "chatTools.shell.lint",
+  status: "chatTools.shell.status",
+  diff: "chatTools.shell.diff",
+  search: "chatTools.shell.search",
+  list: "chatTools.shell.list",
   command: COMMAND,
 };
 
 /** Node actions by verb; for computer and browser, any unknown operation. */
-const NODE: Readonly<Record<ActionVerb, Phrase>> = {
+const NODE: Readonly<Record<ActionVerb, PhraseName>> = {
   run: COMMAND,
-  read: phrase("Reading file", "Read file", "Read file"),
-  write: phrase("Writing file", "Wrote file", "Write file"),
-  computer: phrase("Using computer", "Used computer", "Use computer"),
-  browser: phrase("Using browser", "Used browser", "Use browser"),
+  read: "chatTools.node.read",
+  write: "chatTools.node.write",
+  computer: "chatTools.node.computer",
+  browser: "chatTools.node.browser",
 };
 
-const CHECK_SCREEN = phrase(
-  "Checking the screen",
-  "Checked the screen",
-  "Check the screen",
-);
-
 /** What `/computer` can do, by the `type` of its request. */
-const COMPUTER: Readonly<Record<string, Phrase>> = {
-  screenshot: CHECK_SCREEN,
-  get_desktop_state: CHECK_SCREEN,
-  list_windows: phrase(
-    "Checking open windows",
-    "Checked open windows",
-    "Check open windows",
-  ),
-  get_window_state: phrase(
-    "Checking a window",
-    "Checked a window",
-    "Check a window",
-  ),
-  zoom: phrase(
-    "Zooming in on a window",
-    "Zoomed in on a window",
-    "Zoom in on a window",
-  ),
-  click: phrase(
-    "Clicking on the screen",
-    "Clicked on the screen",
-    "Click on the screen",
-  ),
-  move: phrase("Moving the pointer", "Moved the pointer", "Move the pointer"),
-  scroll: phrase(
-    "Scrolling on the screen",
-    "Scrolled on the screen",
-    "Scroll on the screen",
-  ),
-  type: phrase("Typing text", "Typed text", "Type text"),
-  key: phrase("Pressing a key", "Pressed a key", "Press a key"),
-  hotkey: phrase(
-    "Pressing a keyboard shortcut",
-    "Pressed a keyboard shortcut",
-    "Press a keyboard shortcut",
-  ),
+const COMPUTER: Readonly<Record<string, PhraseName>> = {
+  screenshot: "chatTools.computer.screen",
+  get_desktop_state: "chatTools.computer.screen",
+  list_windows: "chatTools.computer.windows",
+  get_window_state: "chatTools.computer.window",
+  zoom: "chatTools.computer.zoom",
+  click: "chatTools.computer.click",
+  move: "chatTools.computer.move",
+  scroll: "chatTools.computer.scroll",
+  type: "chatTools.computer.type",
+  key: "chatTools.computer.key",
+  hotkey: "chatTools.computer.hotkey",
 };
 
 /** What `/browser` can do for the AI, by the name the engine logs. */
-const BROWSER: Readonly<Record<string, Phrase>> = {
-  open: phrase("Opening a web page", "Opened a web page", "Open a web page"),
-  snapshot: phrase(
-    "Checking the web page",
-    "Checked the web page",
-    "Check the web page",
-  ),
-  screenshot: phrase(
-    "Looking at the web page",
-    "Looked at the web page",
-    "Look at the web page",
-  ),
-  read: phrase(
-    "Reading the web page",
-    "Read the web page",
-    "Read the web page",
-  ),
-  click: phrase(
-    "Clicking on the web page",
-    "Clicked on the web page",
-    "Click on the web page",
-  ),
-  click_at: phrase(
-    "Clicking on the web page",
-    "Clicked on the web page",
-    "Click on the web page",
-  ),
-  hover: phrase(
-    "Pointing at the web page",
-    "Pointed at the web page",
-    "Point at the web page",
-  ),
-  check: phrase(
-    "Ticking a box on the web page",
-    "Ticked a box on the web page",
-    "Tick a box on the web page",
-  ),
-  uncheck: phrase(
-    "Unticking a box on the web page",
-    "Unticked a box on the web page",
-    "Untick a box on the web page",
-  ),
-  select: phrase(
-    "Choosing an option on the web page",
-    "Chose an option on the web page",
-    "Choose an option on the web page",
-  ),
-  type: phrase(
-    "Typing on the web page",
-    "Typed on the web page",
-    "Type on the web page",
-  ),
-  wait: phrase(
-    "Waiting for the web page",
-    "Waited for the web page",
-    "Wait for the web page",
-  ),
-  steps: phrase(
-    "Working on the web page",
-    "Worked on the web page",
-    "Work on the web page",
-  ),
-  script: phrase(
-    "Running a browser script",
-    "Ran a browser script",
-    "Run a browser script",
-  ),
-  fill: phrase(
-    "Filling in a field on the web page",
-    "Filled in a field on the web page",
-    "Fill in a field on the web page",
-  ),
-  press: phrase(
-    "Pressing a key in the browser",
-    "Pressed a key in the browser",
-    "Press a key in the browser",
-  ),
-  scroll: phrase(
-    "Scrolling the web page",
-    "Scrolled the web page",
-    "Scroll the web page",
-  ),
-  tabs: phrase(
-    "Checking browser tabs",
-    "Checked browser tabs",
-    "Check browser tabs",
-  ),
-  tab: phrase(
-    "Switching browser tabs",
-    "Switched browser tabs",
-    "Switch browser tabs",
-  ),
-  new_tab: phrase(
-    "Opening a browser tab",
-    "Opened a browser tab",
-    "Open a browser tab",
-  ),
-  close_tab: phrase(
-    "Closing a browser tab",
-    "Closed a browser tab",
-    "Close a browser tab",
-  ),
-  back: phrase(
-    "Going back in the browser",
-    "Went back in the browser",
-    "Go back in the browser",
-  ),
-  forward: phrase(
-    "Going forward in the browser",
-    "Went forward in the browser",
-    "Go forward in the browser",
-  ),
-  reload: phrase(
-    "Reloading the web page",
-    "Reloaded the web page",
-    "Reload the web page",
-  ),
+const BROWSER: Readonly<Record<string, PhraseName>> = {
+  open: "chatTools.browser.open",
+  snapshot: "chatTools.browser.snapshot",
+  screenshot: "chatTools.browser.screenshot",
+  read: "chatTools.browser.read",
+  click: "chatTools.browser.click",
+  click_at: "chatTools.browser.click",
+  hover: "chatTools.browser.hover",
+  check: "chatTools.browser.check",
+  uncheck: "chatTools.browser.uncheck",
+  select: "chatTools.browser.select",
+  type: "chatTools.browser.type",
+  wait: "chatTools.browser.wait",
+  steps: "chatTools.browser.steps",
+  script: "chatTools.browser.script",
+  fill: "chatTools.browser.fill",
+  press: "chatTools.browser.press",
+  scroll: "chatTools.browser.scroll",
+  tabs: "chatTools.browser.tabs",
+  tab: "chatTools.browser.tab",
+  new_tab: "chatTools.browser.newTab",
+  close_tab: "chatTools.browser.closeTab",
+  back: "chatTools.browser.back",
+  forward: "chatTools.browser.forward",
+  reload: "chatTools.browser.reload",
 };
 
 /**
@@ -290,7 +153,7 @@ function computerOp(request: string): string {
 }
 
 /** How a node action reads; nothing of its request is ever part of it. */
-function nodePhrase({ verb, target }: Action): Phrase {
+function nodePhrase({ verb, target }: Action): PhraseName {
   const generic = NODE[verb];
   if (verb !== "computer" && verb !== "browser") {
     return generic;
@@ -301,361 +164,167 @@ function nodePhrase({ verb, target }: Action): Phrase {
 }
 
 /** The operations on a platform's connections. */
-function connectionOps(platform: string): Readonly<Record<string, Phrase>> {
-  return {
-    connections: phrase(
-      `Listing ${platform} connections`,
-      `Listed ${platform} connections`,
-      `List ${platform} connections`,
-    ),
-    channels: phrase(
-      `Listing ${platform} channels`,
-      `Listed ${platform} channels`,
-      `List ${platform} channels`,
-    ),
-    send: phrase(
-      `Sending to ${platform}`,
-      `Sent to ${platform}`,
-      `Send to ${platform}`,
-    ),
-    reply: phrase(
-      `Replying on ${platform}`,
-      `Replied on ${platform}`,
-      `Reply on ${platform}`,
-    ),
-    react: phrase(
-      `Reacting on ${platform}`,
-      `Reacted on ${platform}`,
-      `React on ${platform}`,
-    ),
-    unreact: phrase(
-      `Removing reaction on ${platform}`,
-      `Removed reaction on ${platform}`,
-      `Remove reaction on ${platform}`,
-    ),
-    recent: phrase(
-      `Reading recent ${platform} messages`,
-      `Read recent ${platform} messages`,
-      `Read recent ${platform} messages`,
-    ),
-    // These ask the platform itself, also for what the engine never kept.
-    history: phrase(
-      `Reading older ${platform} messages`,
-      `Read older ${platform} messages`,
-      `Read older ${platform} messages`,
-    ),
-    thread: phrase(
-      `Reading a ${platform} thread`,
-      `Read a ${platform} thread`,
-      `Read a ${platform} thread`,
-    ),
-    message: phrase(
-      `Reading a ${platform} message`,
-      `Read a ${platform} message`,
-      `Read a ${platform} message`,
-    ),
-    around: phrase(
-      `Reading nearby ${platform} messages`,
-      `Read nearby ${platform} messages`,
-      `Read nearby ${platform} messages`,
-    ),
-    search: phrase(
-      `Searching ${platform} messages`,
-      `Searched ${platform} messages`,
-      `Search ${platform} messages`,
-    ),
-    upload: phrase(
-      `Uploading files to ${platform}`,
-      `Uploaded files to ${platform}`,
-      `Upload files to ${platform}`,
-    ),
-    attachments: phrase(
-      `Listing ${platform} attachments`,
-      `Listed ${platform} attachments`,
-      `List ${platform} attachments`,
-    ),
-    read_file: phrase(
-      `Reading a file from ${platform}`,
-      `Read a file from ${platform}`,
-      `Read a file from ${platform}`,
-    ),
-    rich: phrase(
-      `Sending a rich message to ${platform}`,
-      `Sent a rich message to ${platform}`,
-      `Send a rich message to ${platform}`,
-    ),
-    edit: phrase(
-      `Editing a ${platform} message`,
-      `Edited a ${platform} message`,
-      `Edit a ${platform} message`,
-    ),
-    delete: phrase(
-      `Deleting a ${platform} message`,
-      `Deleted a ${platform} message`,
-      `Delete a ${platform} message`,
-    ),
-    pin: phrase(
-      `Pinning a ${platform} message`,
-      `Pinned a ${platform} message`,
-      `Pin a ${platform} message`,
-    ),
-    unpin: phrase(
-      `Unpinning a ${platform} message`,
-      `Unpinned a ${platform} message`,
-      `Unpin a ${platform} message`,
-    ),
-    link: phrase(
-      `Linking a ${platform} message`,
-      `Linked a ${platform} message`,
-      `Link a ${platform} message`,
-    ),
-    info: phrase(
-      `Checking ${platform} channel details`,
-      `Checked ${platform} channel details`,
-      `Check ${platform} channel details`,
-    ),
-    api: phrase(
-      `Calling the ${platform} bot API`,
-      `Called the ${platform} bot API`,
-      `Call the ${platform} bot API`,
-    ),
-  };
-}
+const CONNECTION: Readonly<Record<string, PhraseName>> = {
+  connections: "chatTools.platform.connections",
+  channels: "chatTools.platform.channels",
+  send: "chatTools.platform.send",
+  reply: "chatTools.platform.reply",
+  react: "chatTools.platform.react",
+  unreact: "chatTools.platform.unreact",
+  recent: "chatTools.platform.recent",
+  // These ask the platform itself, also for what the engine never kept.
+  history: "chatTools.platform.history",
+  thread: "chatTools.platform.thread",
+  message: "chatTools.platform.message",
+  around: "chatTools.platform.around",
+  search: "chatTools.platform.search",
+  upload: "chatTools.platform.upload",
+  attachments: "chatTools.platform.attachments",
+  read_file: "chatTools.platform.readFile",
+  rich: "chatTools.platform.rich",
+  edit: "chatTools.platform.edit",
+  delete: "chatTools.platform.delete",
+  pin: "chatTools.platform.pin",
+  unpin: "chatTools.platform.unpin",
+  link: "chatTools.platform.link",
+  info: "chatTools.platform.info",
+  api: "chatTools.platform.api",
+};
 
 /**
  * The operations of the agent's structured tools, as the engine logs them:
  * only `/<family> <op>`, never the request.
  */
-const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
+const AGENT: Readonly<Record<string, Readonly<Record<string, PhraseName>>>> = {
   doc: {
-    context: phrase("Recalling memory", "Recalled memory", "Recall memory"),
-    read: phrase("Reading document", "Read document", "Read document"),
-    search: phrase(
-      "Searching documents",
-      "Searched documents",
-      "Search documents",
-    ),
-    create: phrase("Creating document", "Created document", "Create document"),
-    edit: phrase("Editing document", "Edited document", "Edit document"),
-    link: phrase("Linking document", "Linked document", "Link document"),
-    history: phrase(
-      "Reading document history",
-      "Read document history",
-      "Read document history",
-    ),
+    context: "chatTools.doc.context",
+    read: "chatTools.doc.read",
+    search: "chatTools.doc.search",
+    create: "chatTools.doc.create",
+    edit: "chatTools.doc.edit",
+    link: "chatTools.doc.link",
+    history: "chatTools.doc.history",
   },
   // A `read`, `edit`, or `link` of the bot's own memory documents or the
   // shared profile of the user: the engine logs it under this name.
   memory: {
-    read: phrase("Reading memory", "Read memory", "Read memory"),
-    edit: phrase("Updating memory", "Updated memory", "Update memory"),
-    link: phrase("Linking to memory", "Linked to memory", "Link to memory"),
+    read: "chatTools.memory.read",
+    edit: "chatTools.memory.edit",
+    link: "chatTools.memory.link",
   },
   chat: {
-    title: phrase("Naming chat", "Named chat", "Name chat"),
+    title: "chatTools.chat.title",
   },
   room: {
-    call: phrase("Bringing in others", "Brought in others", "Bring in others"),
+    call: "chatTools.room.call",
   },
   files: {
-    list: phrase("Looking up files", "Looked up files", "Look up files"),
-    read: phrase("Reading a file", "Read a file", "Read a file"),
+    list: "chatTools.files.list",
+    read: "chatTools.files.read",
   },
   history: {
-    search: phrase(
-      "Searching chat history",
-      "Searched chat history",
-      "Search chat history",
-    ),
-    read: phrase(
-      "Reading chat history",
-      "Read chat history",
-      "Read chat history",
-    ),
+    search: "chatTools.history.search",
+    read: "chatTools.history.read",
   },
   task: {
-    create: phrase("Creating task", "Created task", "Create task"),
-    list: phrase("Listing tasks", "Listed tasks", "List tasks"),
-    read: phrase("Reading task", "Read task", "Read task"),
-    update: phrase("Updating task", "Updated task", "Update task"),
-    complete: phrase("Completing task", "Completed task", "Complete task"),
+    create: "chatTools.task.create",
+    list: "chatTools.task.list",
+    read: "chatTools.task.read",
+    update: "chatTools.task.update",
+    complete: "chatTools.task.complete",
   },
   schedule: {
-    now: phrase("Checking time", "Checked time", "Check time"),
-    create: phrase("Creating schedule", "Created schedule", "Create schedule"),
-    list: phrase("Listing schedules", "Listed schedules", "List schedules"),
-    cancel: phrase(
-      "Cancelling schedule",
-      "Cancelled schedule",
-      "Cancel schedule",
-    ),
-    upgrade: phrase(
-      "Upgrading reminder",
-      "Upgraded reminder",
-      "Upgrade reminder",
-    ),
+    now: "chatTools.schedule.now",
+    create: "chatTools.schedule.create",
+    list: "chatTools.schedule.list",
+    cancel: "chatTools.schedule.cancel",
+    upgrade: "chatTools.schedule.upgrade",
   },
   skill: {
-    create: phrase("Creating skill", "Created skill", "Create skill"),
-    list: phrase("Listing skills", "Listed skills", "List skills"),
-    read: phrase("Reading skill", "Read skill", "Read skill"),
-    update: phrase("Updating skill", "Updated skill", "Update skill"),
-    enable: phrase("Enabling skill", "Enabled skill", "Enable skill"),
-    disable: phrase("Disabling skill", "Disabled skill", "Disable skill"),
-    promote: phrase(
-      "Sharing skill with all bots",
-      "Shared skill with all bots",
-      "Share skill with all bots",
-    ),
-    demote: phrase(
-      "Limiting skill to one bot",
-      "Limited skill to one bot",
-      "Limit skill to one bot",
-    ),
+    create: "chatTools.skill.create",
+    list: "chatTools.skill.list",
+    read: "chatTools.skill.read",
+    update: "chatTools.skill.update",
+    enable: "chatTools.skill.enable",
+    disable: "chatTools.skill.disable",
+    promote: "chatTools.skill.promote",
+    demote: "chatTools.skill.demote",
   },
   mcp: {
-    list: phrase(
-      "Listing MCP servers",
-      "Listed MCP servers",
-      "List MCP servers",
-    ),
-    tools: phrase("Listing MCP tools", "Listed MCP tools", "List MCP tools"),
-    call: {
-      ...phrase("Calling MCP tool", "Called MCP tool", "Call MCP tool"),
-      failed: "MCP tool failed",
-    },
-    query: phrase("Reading MCP result", "Read MCP result", "Read MCP result"),
+    list: "chatTools.mcp.list",
+    tools: "chatTools.mcp.tools",
+    call: "chatTools.mcp.call",
+    query: "chatTools.mcp.query",
   },
   // The others read as `managed` says.
   manage: {
-    mcp: phrase(
-      "Checking MCP servers",
-      "Checked MCP servers",
-      "Check MCP servers",
-    ),
-    mcp_oauth: phrase(
-      "Checking MCP sign-ins",
-      "Checked MCP sign-ins",
-      "Check MCP sign-ins",
-    ),
-    change_mcp: phrase(
-      "Changing MCP servers",
-      "Changed MCP servers",
-      "Change MCP servers",
-    ),
+    mcp: "chatTools.manage.mcp",
+    mcp_oauth: "chatTools.manage.mcpOauth",
+    change_mcp: "chatTools.manage.changeMcp",
   },
-  discord: connectionOps("Discord"),
-  slack: connectionOps("Slack"),
+  // Steps with pictures.
+  images: {
+    send: "chat.picture.send",
+    generate: "chat.picture.make",
+  },
+  discord: CONNECTION,
+  slack: CONNECTION,
   web: {
-    search: phrase("Searching the web", "Searched the web", "Search the web"),
-    read: phrase("Reading a web page", "Read a web page", "Read a web page"),
+    search: "chatTools.web.search",
+    read: "chatTools.web.read",
   },
   webhook: {
-    connections: phrase("Listing webhooks", "Listed webhooks", "List webhooks"),
-    send: phrase("Posting to webhook", "Posted to webhook", "Post to webhook"),
+    connections: "chatTools.webhook.connections",
+    send: "chatTools.webhook.send",
   },
   nodes: {
-    list: phrase("Listing nodes", "Listed nodes", "List nodes"),
-    capabilities: phrase(
-      "Checking node capabilities",
-      "Checked node capabilities",
-      "Check node capabilities",
-    ),
+    list: "chatTools.nodes.list",
+    capabilities: "chatTools.nodes.capabilities",
   },
   // Commands that run on while the reply goes on; each ends in a `job_done`.
   job: {
-    start: phrase(
-      "Starting a background command",
-      "Started a background command",
-      "Start a background command",
-    ),
-    list: phrase(
-      "Listing background commands",
-      "Listed background commands",
-      "List background commands",
-    ),
-    read: phrase(
-      "Checking a background command",
-      "Checked a background command",
-      "Check a background command",
-    ),
-    stop: phrase(
-      "Stopping a background command",
-      "Stopped a background command",
-      "Stop a background command",
-    ),
+    start: "chatTools.job.start",
+    list: "chatTools.job.list",
+    read: "chatTools.job.read",
+    stop: "chatTools.job.stop",
   },
   bots: {
-    list: phrase("Listing bots", "Listed bots", "List bots"),
-    send: phrase("Messaging bot", "Messaged bot", "Message bot"),
-    delegate: phrase(
-      "Delegating to bot",
-      "Delegated to bot",
-      "Delegate to bot",
-    ),
-    status: phrase(
-      "Checking bot status",
-      "Checked bot status",
-      "Check bot status",
-    ),
-    cancel: phrase(
-      "Cancelling bot work",
-      "Cancelled bot work",
-      "Cancel bot work",
-    ),
+    list: "chatTools.bots.list",
+    send: "chatTools.bots.send",
+    delegate: "chatTools.bots.delegate",
+    status: "chatTools.bots.status",
+    cancel: "chatTools.bots.cancel",
   },
   notify: {
-    list: phrase(
-      "Listing chats to notify",
-      "Listed chats to notify",
-      "List chats to notify",
-    ),
-    send: phrase("Notifying a chat", "Notified a chat", "Notify a chat"),
+    list: "chatTools.notify.list",
+    send: "chatTools.notify.send",
   },
 };
 
-const UNKNOWN = phrase("Running action", "Ran action", "Run action");
-
-/** A step of `/images`. */
-function pictured(op: string): Phrase | undefined {
-  switch (op) {
-    case "send":
-      return {
-        doing: t("chat.picture.send.doing"),
-        done: t("chat.picture.send.done"),
-        base: t("chat.picture.send"),
-        refused: t("chat.picture.send.failed"),
-      };
-    case "generate":
-      return {
-        doing: t("chat.picture.make.doing"),
-        done: t("chat.picture.make.done"),
-        base: t("chat.picture.make"),
-        refused: t("chat.picture.failed"),
-      };
-    default:
-      return undefined;
-  }
-}
+const PICTURE: Readonly<Record<PictureName, Readonly<Record<Form, PlainKey>>>> =
+  {
+    "chat.picture.send": {
+      doing: "chat.picture.send.doing",
+      done: "chat.picture.send.done",
+      base: "chat.picture.send",
+      refused: "chat.picture.send.failed",
+    },
+    "chat.picture.make": {
+      doing: "chat.picture.make.doing",
+      done: "chat.picture.make.done",
+      base: "chat.picture.make",
+      refused: "chat.picture.failed",
+    },
+  };
 
 /** A `/manage` request that ran without an approval. */
-function managed(op: string): Phrase | undefined {
+function managed(op: string): PhraseName | undefined {
   if (!isManageOp(op)) {
     return undefined;
   }
-  // The one read whose label is not in English everywhere.
-  return op === "image_accounts" ||
-    manageText(op, null).label.startsWith("Read ")
-    ? phrase(
-        "Checking Croffle settings",
-        "Checked Croffle settings",
-        "Check Croffle settings",
-      )
-    : phrase(
-        "Changing Croffle settings",
-        "Changed Croffle settings",
-        "Change Croffle settings",
-      );
+  return readsOnly(op)
+    ? "chatTools.settings.check"
+    : "chatTools.settings.change";
 }
 
 /**
@@ -680,7 +349,7 @@ const AGENT_TOOL = /^\/([a-z]+) ([a-z_]+)$/u;
 const SHELL_CALL = /^\s*\/(run|shell)(?![a-z])/u;
 
 /** The kind of a shell command, or the general one when it is not known. */
-function shellPhrase(text: string): Phrase {
+function shellPhrase(text: string): PhraseName {
   const [, family, op = ""] = AGENT_TOOL.exec(text) ?? [];
   return family === "shell" && Object.hasOwn(SHELL, op)
     ? (SHELL[op] ?? COMMAND)
@@ -693,6 +362,7 @@ export function toolKind(text: string): ToolKind {
   const action = shell === undefined ? parseCall(text) : null;
   const plain = {
     action,
+    platform: "",
     shell: null,
     agent: false,
     silent: false,
@@ -710,22 +380,18 @@ export function toolKind(text: string): ToolKind {
   }
   const channel = parseChannelCommand(text);
   if (channel !== null) {
-    const room = `${platformNames[channel.platform]} room`;
     const recent = channel.verb === "recent";
     return {
       ...plain,
+      platform: platformNames[channel.platform],
       silent: recent,
       untrusted: recent,
       phrase:
         channel.verb === "say"
-          ? phrase(`Sending to ${room}`, `Sent to ${room}`, `Send to ${room}`)
+          ? "chatTools.platform.roomSay"
           : channel.verb === "react"
-            ? phrase(
-                `Reacting in ${room}`,
-                `Reacted in ${room}`,
-                `React in ${room}`,
-              )
-            : phrase(`Reading ${room}`, `Read ${room}`, `Read ${room}`),
+            ? "chatTools.platform.roomReact"
+            : "chatTools.platform.roomRead",
     };
   }
   const [, family = "", op = ""] =
@@ -736,31 +402,32 @@ export function toolKind(text: string): ToolKind {
       ? known[op]
       : family === "manage"
         ? managed(op)
-        : family === "images"
-          ? pictured(op)
-          : undefined;
+        : undefined;
   const agent = named !== undefined;
   return {
     ...plain,
+    platform:
+      family === "discord" || family === "slack" ? platformNames[family] : "",
     agent,
     silent: agent && (family === "doc" || family === "memory"),
-    phrase: named ?? UNKNOWN,
+    phrase: named ?? "chatTools.unknown",
   };
 }
 
 /** What a memory step is about, by the `scope` the engine logs. */
-const SCOPES: Readonly<Record<string, string>> = {
-  soul: "Personality",
-  user: "Your profile",
-  memory: "Long-term memory",
-  thread: "This chat's notes",
+const SCOPES: Readonly<Record<string, PlainKey>> = {
+  soul: "chatTools.scope.soul",
+  user: "chatTools.scope.user",
+  memory: "chatTools.scope.memory",
+  thread: "chatTools.scope.thread",
   // All a bot starts from, which `/doc context` reads at once.
-  context: "Bot context",
+  context: "chatTools.scope.context",
 };
 
 /** A memory scope in words, or undefined for one the app does not know. */
 export function scopeName(scope: string): string | undefined {
-  return Object.hasOwn(SCOPES, scope) ? SCOPES[scope] : undefined;
+  const key = Object.hasOwn(SCOPES, scope) ? SCOPES[scope] : undefined;
+  return key === undefined ? undefined : t(key);
 }
 
 /** The programs a shell command ran, on one line, if the engine names any. */
@@ -784,15 +451,17 @@ export function targetOf(detail: ToolDetail): string | null {
     change,
   } = detail;
   const parts = [
-    change,
+    change === undefined ? undefined : changeText(change),
     purpose ?? programsOf(detail),
     query ?? sources?.join(", "),
     service,
     tool,
     scope === undefined ? undefined : scopeName(scope),
     host,
-    page === undefined ? undefined : `page ${String(page)}`,
-    continued === true ? "continued" : undefined,
+    page === undefined
+      ? undefined
+      : t("chatTools.target.page", { page: String(page) }),
+    continued === true ? t("chatTools.target.continued") : undefined,
   ].filter((part) => part !== undefined);
   return parts.length === 0 ? null : parts.join(" · ");
 }
@@ -861,26 +530,44 @@ export function agentErrorMessage(code: string, action = ""): string {
   }
   switch (code) {
     case "invalid":
-      return "Rejected as invalid.";
+      return t("chatTools.fault.invalid");
     case "forbidden":
-      return "Not allowed.";
+      return t("chatTools.fault.forbidden");
     case "conflict":
-      return "The reply ended, or something changed first.";
+      return t("chatTools.fault.conflict");
     case "limited":
-      return "Over a limit, or the answer was too large.";
+      return t("chatTools.fault.limited");
     case "unavailable":
-      return "Unavailable. Try again shortly.";
+      return t("chatTools.fault.unavailable");
     case "unauthorized":
-      return "This device is no longer authorized.";
+      return t("chatTools.fault.unauthorized");
     default:
-      return `Failed (${code}).`;
+      return t("chatTools.fault.other", { code });
   }
 }
 
-/** "Couldn't check time". */
-export function failed(phrase: Phrase): string {
-  return (
-    phrase.refused ??
-    `Couldn't ${phrase.base.charAt(0).toLowerCase()}${phrase.base.slice(1)}`
-  );
+/** How the call reads in that form. */
+export function phraseText(
+  { phrase, platform }: Pick<ToolKind, "phrase" | "platform">,
+  form: Form,
+): string {
+  return phrase === "chat.picture.make" || phrase === "chat.picture.send"
+    ? t(PICTURE[phrase][form])
+    : t(`${phrase}.${form}`, { platform });
+}
+
+const FAILING: ReadonlySet<PhraseName> = new Set<FailingName>([
+  ...Object.values(SHELL),
+  "chatTools.mcp.call",
+]);
+
+function fails(phrase: PhraseName): phrase is FailingName {
+  return FAILING.has(phrase);
+}
+
+/** How a failed call reads: "Tests failed" if it `ran`, else "Couldn't …". */
+export function failedText(kind: ToolKind, ran: boolean): string {
+  return ran && fails(kind.phrase)
+    ? t(`${kind.phrase}.failed`)
+    : phraseText(kind, "refused");
 }

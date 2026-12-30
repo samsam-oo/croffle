@@ -1,3 +1,4 @@
+import type { PlainKey } from "../../i18n";
 import {
   RequestError,
   count,
@@ -577,58 +578,61 @@ export async function changeContacts(
   return room;
 }
 
+/** Why the directory refused `action`, as the key of the text. */
 export function directoryProblem(
   error: unknown,
   action: AccountAction | SocialAction,
-): string {
+): PlainKey {
   if (
     action.op === "invite" &&
     error instanceof RequestError &&
     error.status === 503 &&
     error.code === "member_setup_unavailable"
   ) {
-    return "Can’t create member workspaces. Ask the server operator to check database permissions.";
+    return "people.problem.memberSetup";
   }
   if (action.op === "chat" && action.direct) {
-    const chat =
-      action.members[0]?.bot_ids === undefined ? "1:1 chat" : "private chat";
+    const oneToOne = action.members[0]?.bot_ids === undefined;
     if (error instanceof RequestError) {
       // Engines predating direct chats reject the unknown field as invalid.
       if (
         (error.status === 400 && error.code === "invalid") ||
         (error.status === 404 && error.code === "not_found")
       )
-        return `The engine didn’t accept this ${chat}. Ask its operator to update it.`;
+        return oneToOne
+          ? "people.problem.directUnsupported"
+          : "people.problem.privateUnsupported";
       if (error.status === 403 && error.code === "forbidden")
-        return `No access to this ${chat}. Refresh and try again.`;
+        return oneToOne
+          ? "people.problem.directDenied"
+          : "people.problem.privateDenied";
       if (error.status === 429 && error.code === "limited")
-        return "Chat limit reached. One of you must close a chat first.";
+        return "people.problem.chatLimit";
     }
-    return `Could not verify this ${chat}. Refresh before trying again.`;
+    return oneToOne
+      ? "people.problem.directUnverified"
+      : "people.problem.privateUnverified";
   }
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
-      if (action.op === "update")
-        return "That username is unavailable. Try another one.";
-      if (action.op === "request")
-        return "You already have a connection or a pending request.";
-      if (action.op === "expand")
-        return "The chat changed or already exists. Refresh and check your chats.";
-      return "This changed on another device. Refresh and try again.";
+      if (action.op === "update") return "people.problem.usernameTaken";
+      if (action.op === "request") return "people.problem.alreadyConnected";
+      if (action.op === "expand") return "people.problem.chatChanged";
+      return "people.problem.changed";
     case 429:
-      return "Limit reached. Wait a moment before trying again.";
+      return "people.problem.limited";
     case 400:
     case 403:
     case 404:
       if (action.op === "request")
         return action.username.includes("@")
-          ? "Could not send the request. Check the address or your server’s federation."
-          : "Could not send the request. Check the username.";
+          ? "people.problem.addressUnreachable"
+          : "people.problem.usernameUnknown";
       if (action.op === "expand" || action.op === "chat")
-        return "Everyone must be friends, with each bot shared with everyone.";
-      return "The engine refused this change. Check the details and your permissions.";
+        return "people.problem.notShared";
+      return "people.problem.refused";
     default:
-      return "Could not confirm this change. Refresh before trying again.";
+      return "people.problem.unconfirmed";
   }
 }
 
@@ -664,24 +668,25 @@ export async function post(key: string, action: Action): Promise<Result> {
   }
 }
 
-/** Keep refusals local and never display a response body or an invite code. */
-export function problem(error: unknown, action: Action): string {
+/**
+ * The key of the text for a refusal. Keep refusals local and never display a
+ * response body or an invite code.
+ */
+export function problem(error: unknown, action: Action): PlainKey {
   switch (error instanceof RequestError ? error.code : "unavailable") {
     case "conflict":
-      return "This changed on another device. Review the latest version and try again.";
+      return "people.problem.roomChanged";
     case "limited":
       return action.op === "send"
-        ? "Chat limit reached. Start a new chat to keep talking."
-        : "Limit reached. Check the room and try again.";
+        ? "people.problem.roomFull"
+        : "people.problem.roomLimited";
     case "forbidden":
     case "invalid":
     case "not_found":
-      if (action.op === "join")
-        return "Could not join. Check the host and ask for a fresh invite.";
-      if (action.op === "invite")
-        return "Use a reachable HTTPS engine address to invite people.";
-      return "The engine refused this. Remove any keys or secrets from your text.";
+      if (action.op === "join") return "people.problem.roomJoin";
+      if (action.op === "invite") return "people.problem.roomInvite";
+      return "people.problem.roomRefused";
     default:
-      return "Could not confirm this change. Check the room before trying again.";
+      return "people.problem.roomUnconfirmed";
   }
 }

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import { Button, cn, Input, useParked } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
@@ -86,19 +87,27 @@ function Members({
             <bdi dir="ltr">{handle(profile.username)}</bdi>
           ) : null
         }
-        badge={mine ? (host ? "You · Host" : "You") : host ? "Host" : null}
+        badge={
+          mine
+            ? t(host ? "people.roster.youHost" : "people.you")
+            : host
+              ? t("people.roster.host")
+              : null
+        }
       />
     );
   }
 
-  const label = room.direct ? "Bots in this chat" : "Members";
+  const label = t(room.direct ? "people.roster.bots" : "people.roster.members");
   const open = room.status === "open";
   const someLeft = members.length !== room.members.length;
   return (
     <DetailList
       title={
         !room.direct && bots.length > 0 && !open
-          ? `Members (${String(members.length + bots.length)})`
+          ? t("people.roster.membersCount", {
+              count: members.length + bots.length,
+            })
           : label
       }
       label={label}
@@ -106,30 +115,36 @@ function Members({
       footer={
         room.direct ? (
           thread.directOwner ? (
-            <>
-              Bot owner:{" "}
-              <bdi>
-                <PlainText text={thread.directOwner} strict />
-              </bdi>
-            </>
+            tx("people.roster.botOwner", {
+              name: (
+                <bdi>
+                  <PlainText text={thread.directOwner} strict />
+                </bdi>
+              ),
+            })
           ) : null
         ) : open || someLeft ? (
           <>
             {open ? (
-              <span className="block">{members.length} of 8 people</span>
+              <span className="block">
+                {t("people.roster.seats", { count: members.length, limit: 8 })}
+              </span>
             ) : null}
             {someLeft ? (
               <span className="block">
-                Left the chat:{" "}
-                <bdi>
-                  <PlainText
-                    text={room.members
-                      .filter((member) => member.left_after !== undefined)
-                      .map((member) => memberLabel(member, room.members))
-                      .join(", ")}
-                    strict
-                  />
-                </bdi>
+                {tx("people.roster.left", {
+                  names: (
+                    <bdi>
+                      <PlainText
+                        text={room.members
+                          .filter((member) => member.left_after !== undefined)
+                          .map((member) => memberLabel(member, room.members))
+                          .join(", ")}
+                        strict
+                      />
+                    </bdi>
+                  ),
+                })}
               </span>
             ) : null}
           </>
@@ -149,14 +164,15 @@ function Members({
               : undefined
           }
           subtitle={
-            room.direct ? null : (
-              <>
-                Bot ·{" "}
-                <bdi>
-                  <PlainText text={ownerLabel} strict />
-                </bdi>
-              </>
-            )
+            room.direct
+              ? null
+              : tx("people.roster.botOf", {
+                  owner: (
+                    <bdi>
+                      <PlainText text={ownerLabel} strict />
+                    </bdi>
+                  ),
+                })
           }
         />
       ))}
@@ -170,16 +186,16 @@ function Members({
 
 function Invitation({ local, busy, submit }: Controls) {
   const [code, setCode] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   const field = useRef<HTMLInputElement>(null);
   return (
     <div className="flex flex-col items-start gap-2">
-      <p>One use · 10 minutes</p>
+      <p>{t("people.invite.limits")}</p>
       {code !== "" ? (
         <>
           <Input
             ref={field}
-            aria-label="One-use invite"
+            aria-label={t("people.invite")}
             readOnly
             value={code}
             autoComplete="off"
@@ -192,19 +208,20 @@ function Invitation({ local, busy, submit }: Controls) {
             onClick={() => {
               const manual = () => {
                 field.current?.select();
-                setNotice("Copy the selected invite manually.");
+                setNotice("people.invite.copyFailed");
               };
               if ("clipboard" in navigator) {
                 navigator.clipboard.writeText(code).then(() => {
-                  setNotice("Invite copied.");
+                  setNotice("people.invite.copied");
                 }, manual);
               } else manual();
             }}
           >
-            <Copy aria-hidden="true" className="size-4" /> Copy invite
+            <Copy aria-hidden="true" className="size-4" />{" "}
+            {t("people.invite.copy")}
           </Button>
           <p role="status" className="text-sm text-muted-foreground">
-            {notice}
+            {notice && t(notice)}
           </p>
         </>
       ) : null}
@@ -214,11 +231,11 @@ function Invitation({ local, busy, submit }: Controls) {
         onClick={() => {
           submit({ op: "invite", room: local.room.id }, ({ code }) => {
             if (code !== undefined) setCode(code);
-            setNotice("");
+            setNotice(null);
           });
         }}
       >
-        {code === "" ? "Create invite" : "Create another invite"}
+        {t(code === "" ? "people.invite.create" : "people.invite.another")}
       </Button>
     </div>
   );
@@ -231,7 +248,7 @@ function Lobby(props: Controls & MemberProfiles) {
   return (
     <>
       {host ? null : (
-        <p className="text-muted-foreground">Waiting for the host to start.</p>
+        <p className="text-muted-foreground">{t("people.room.waiting")}</p>
       )}
       {host && room.members.length < 8 ? <Invitation {...props} /> : null}
       <Members {...props} />
@@ -243,7 +260,7 @@ function Lobby(props: Controls & MemberProfiles) {
             submit({ op: "start", room: room.id });
           }}
         >
-          Start room
+          {t("people.room.start")}
         </Button>
       ) : null}
     </>
@@ -267,13 +284,15 @@ function CloseRoom({ local, busy, submit }: Controls) {
       }}
     >
       <LogOut aria-hidden="true" className="size-5 shrink-0" />
-      {room.direct
-        ? "Close chat"
-        : local.local
-          ? "Leave chat"
-          : room.host === local.me
-            ? "Close for everyone"
-            : "Leave room"}
+      {t(
+        room.direct
+          ? "people.chat.close"
+          : local.local
+            ? "people.chat.leave"
+            : room.host === local.me
+              ? "people.room.closeAll"
+              : "people.room.leave",
+      )}
     </Button>
   );
 }
@@ -341,13 +360,9 @@ export function Room({
   const counts = room.direct ? bots > 1 : people > 2 || bots > 0;
   const summary = (
     <>
-      {!room.direct
-        ? `${String(people)} ${people === 1 ? "person" : "people"}`
-        : null}
+      {!room.direct ? t("people.chat.people", { count: people }) : null}
       {!room.direct && bots > 0 ? " · " : null}
-      {room.direct || bots > 0
-        ? `${String(bots)} ${bots === 1 ? "bot" : "bots"}`
-        : null}
+      {room.direct || bots > 0 ? t("people.chat.bots", { count: bots }) : null}
     </>
   );
   const name = (
@@ -395,7 +410,7 @@ export function Room({
                   </span>
                 }
                 detail={detail}
-                opens="Chat details"
+                opens={t("people.chat.details")}
                 onClick={room.status === "open" ? undefined : details.show}
               />
             ) : room.status === "open" ? (
@@ -428,7 +443,7 @@ export function Room({
                   </span>{" "}
                   {subtitle}
                 </span>{" "}
-                <span className="sr-only">Chat details</span>
+                <span className="sr-only">{t("people.chat.details")}</span>
               </Button>
             )}
           </h2>
@@ -463,7 +478,7 @@ export function Room({
                   aria-hidden="true"
                   className="size-4 text-waiting"
                 />
-                Private requests ({requests})
+                {t("people.review.count", { count: requests })}
                 <ChevronDown
                   aria-hidden="true"
                   className={cn(
@@ -498,7 +513,7 @@ export function Room({
             peers={thread.authors ?? thread.peers}
             message={message ?? null}
             drafts={drafts}
-            panelLabel={reviewing ? "Private requests" : undefined}
+            panelLabel={reviewing ? t("people.review") : undefined}
           >
             {reviewing ? (
               <div id={reviewId} className="py-2">

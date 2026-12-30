@@ -10,6 +10,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, cn, Tooltip } from "../../ui";
 import type { Bot, ChatTree, Engine } from "../connection";
 import { getFederation } from "../connection/federation";
@@ -70,7 +71,9 @@ function isMembers(settings: string | null) {
 }
 
 const backToFriends = {
-  label: "Back to Friends",
+  get label() {
+    return t("people.friends.back");
+  },
   open() {
     navigate("chat", HOME, "replace");
   },
@@ -200,12 +203,12 @@ export function usePeople(
     sendingTo: string | null;
   } | null>(null);
   const working = pendingWrite !== null;
-  const [error, setError] = useState("");
+  const [error, setError] = useState<PlainKey | null>(null);
   const target = members ? "settings/members" : route;
   const [page, setPage] = useState(target);
   if (page !== target) {
     setPage(target);
-    setError("");
+    setError(null);
   }
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -217,15 +220,15 @@ export function usePeople(
   const isMounted = () => mounted.current;
   const busy = working || !online;
   const refresh = async () => {
-    setError("");
+    setError(null);
     await Promise.all([rooms.refresh(), users.refresh(), social.refresh()]);
   };
   // A late reply must not take over a page or pairing opened in the meantime.
   const change = async <T,>(
     write: () => Promise<T>,
-    explain: (reason: unknown) => string,
+    explain: (reason: unknown) => PlainKey,
     done?: (result: T) => void,
-    reportError: (message: string) => void = setError,
+    reportError: (problem: PlainKey) => void = setError,
     sendingTo: string | null = null,
   ): Promise<T> => {
     if (!isMounted() || !online) throw new Error("Disconnected");
@@ -241,7 +244,7 @@ export function usePeople(
           : current.settings === null && current.chat === source)
       );
     };
-    setError("");
+    setError(null);
     setPendingWrite({ sendingTo });
     try {
       const result = await write();
@@ -361,7 +364,10 @@ export function usePeople(
               (id) => {
                 if (action.op === "chat" && id !== null) openThread(id);
               },
-              reportError,
+              reportError &&
+                ((problem) => {
+                  reportError(t(problem), problem);
+                }),
             );
           },
         };
@@ -391,16 +397,16 @@ export function usePeople(
     (social.data?.filter(({ relation }) => relation === "incoming").length ??
       0);
   const failed = directory ? users.failed || social.failed : rooms.failed;
-  const subject = members ? "Members" : home ? "Friends" : "chats";
+  const subject = members ? "members" : home ? "friends" : "chat";
   const message =
-    error ||
+    error ??
     ((active || members) && !online
-      ? `Offline. Reconnect to update ${subject}.`
+      ? (`people.${subject}.offline` as const)
       : (active || members) && failed
-        ? `Could not refresh ${subject}. Details may be out of date.`
-        : "");
+        ? (`people.${subject}.stale` as const)
+        : null);
   const notice =
-    message === "" ? null : (
+    message === null ? null : (
       <div
         role="alert"
         className={cn(
@@ -409,7 +415,7 @@ export function usePeople(
           !directory && !external && "mx-3 my-2",
         )}
       >
-        {message}
+        {t(message)}
         {online ? (
           <Button
             size="sm"
@@ -419,7 +425,7 @@ export function usePeople(
               void refresh();
             }}
           >
-            Refresh
+            {t("people.refresh")}
           </Button>
         ) : null}
       </div>
@@ -480,14 +486,15 @@ function FriendsButton({
   readonly open: () => void;
 }) {
   const mobile = useContext(MobileNavigation);
-  const count = pending > 0 ? `${String(pending)} pending` : null;
   if (mobile) {
     return (
       <NavigationButton
         icon={UserRound}
-        label="Friends"
+        label={t("people.friends")}
         current={home}
-        description={count}
+        description={
+          pending > 0 ? t("people.friends.pending", { count: pending }) : null
+        }
         indicator={pending > 0 ? "waiting" : undefined}
         onClick={open}
       />
@@ -495,7 +502,11 @@ function FriendsButton({
   }
   return (
     <Tooltip
-      label={count === null ? "Friends" : `Friends, ${count}`}
+      label={
+        pending > 0
+          ? t("people.friends.pendingLabel", { count: pending })
+          : t("people.friends")
+      }
       align="start"
     >
       {(trigger) => (
@@ -613,7 +624,7 @@ export function PeoplePane({
   const loading = people.notice === null &&
     (route === HOME ? api === null : data === null) && (
       <p role="status" className="text-muted-foreground">
-        {route === HOME ? "Loading Friends" : "Loading chat"}&#8230;
+        {t(route === HOME ? "people.friends.loading" : "people.chat.loading")}
       </p>
     );
 
@@ -624,7 +635,7 @@ export function PeoplePane({
       return (
         <section
           key={room}
-          aria-label="Private requests"
+          aria-label={t("people.review")}
           className="flex min-h-0 min-w-0 flex-1 flex-col chat-pane"
         >
           <header
@@ -635,7 +646,7 @@ export function PeoplePane({
             "
           >
             {navigation}
-            <h2 className="text-lg font-semibold">Private requests</h2>
+            <h2 className="text-lg font-semibold">{t("people.review")}</h2>
           </header>
           {people.notice}
           <div
@@ -660,7 +671,7 @@ export function PeoplePane({
     return (
       <section
         key={room}
-        aria-label={thread?.title ?? "Chat"}
+        aria-label={thread?.title ?? t("people.chat")}
         className="flex min-h-0 min-w-0 flex-1 flex-col chat-pane"
       >
         {data === null || local === null || thread === undefined ? (
@@ -673,11 +684,11 @@ export function PeoplePane({
               "
             >
               {navigation}
-              <h2 className="text-lg font-semibold">Chat</h2>
+              <h2 className="text-lg font-semibold">{t("people.chat")}</h2>
             </header>
             {people.notice}
             <div className="min-h-0 scroll-bottom overflow-y-auto px-4">
-              {data === null ? loading : <p>This chat is not available.</p>}
+              {data === null ? loading : <p>{t("people.chat.unavailable")}</p>}
             </div>
           </>
         ) : (
@@ -718,7 +729,7 @@ export function PeoplePane({
 
   const home = route === HOME;
   const root = home && (api === null || contactPage === "home");
-  const title = home ? "Friends" : "Join room";
+  const title = t(home ? "people.friends" : "people.room.join");
   const reviewButton = (id: string, title: string) => (
     <Button
       key={id}
@@ -729,7 +740,7 @@ export function PeoplePane({
       }}
     >
       <LockKeyhole aria-hidden="true" className="size-4" />
-      <span className="truncate">Private request · {title}</span>
+      <span className="truncate">{t("people.review.of", { title })}</span>
     </Button>
   );
   const notices = (

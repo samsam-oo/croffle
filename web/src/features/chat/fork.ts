@@ -1,5 +1,6 @@
+import { t } from "../../i18n";
 import type { Bot, ChatRoom, ChatTree } from "../connection";
-import { directLabel } from "../labels";
+import { directLabel, shownTitle } from "../labels";
 import { archiveIndex } from "../roster/explorer";
 import { navigate } from "../shell/navigation";
 
@@ -31,10 +32,10 @@ export interface ForkLink {
   readonly open: boolean;
 }
 
-function titleOf(chat: ChatRoom, bots: readonly Bot[]): string {
-  if (chat.members.length > 0) return chat.title;
+function titleOf(chat: ChatRoom, bots: readonly Bot[], say: typeof t): string {
+  if (chat.members.length > 0) return shownTitle(chat.title, say);
   const bot = bots.find(({ id }) => id === chat.botId);
-  return directLabel(bot?.name ?? chat.title, chat.title).heading;
+  return directLabel(bot?.name ?? chat.title, chat.title, say).heading;
 }
 
 /** Where a chat was forked from. */
@@ -52,6 +53,7 @@ export function sourceOf(
   room: ChatRoom | undefined,
   tree: ChatTree | undefined,
   bots: readonly Bot[],
+  say = t,
 ): ForkSource | null {
   const fork = room?.fork;
   if (fork === undefined) return null;
@@ -64,7 +66,7 @@ export function sourceOf(
   return {
     chat: {
       id: chat.id,
-      title: titleOf(chat, bots),
+      title: titleOf(chat, bots, say),
       open: !archivedChat(chat),
     },
     cursor,
@@ -77,6 +79,7 @@ export function forksOf(
   id: number,
   tree: ChatTree | undefined,
   bots: readonly Bot[],
+  say = t,
 ): readonly (ForkLink & { readonly cursor: bigint })[] {
   const forks = tree?.chats.filter(({ fork }) => fork?.chatId === id) ?? [];
   if (tree === undefined || forks.length === 0) return [];
@@ -87,7 +90,7 @@ export function forksOf(
       : [
           {
             id: chat.id,
-            title: titleOf(chat, bots),
+            title: titleOf(chat, bots, say),
             open: true,
             cursor: chat.fork.cursor,
           },

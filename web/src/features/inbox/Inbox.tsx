@@ -14,6 +14,7 @@ import {
 } from "react";
 
 import { selectionFeedback } from "../../haptics";
+import { useT, type PlainKey } from "../../i18n";
 import {
   Badge,
   Button,
@@ -58,14 +59,13 @@ export function InboxButton({
   readonly onOpen: () => void;
   readonly onClose: () => void;
 }) {
+  const t = useT();
   const status = useId();
   const { pending, unread } = useTotals(state.items);
-  const counts = (
-    <>
-      {pending > 0 && `${String(pending)} pending, `}
-      {unread} unread
-    </>
-  );
+  const counts =
+    pending > 0
+      ? t("inbox.counts", { pending, unread })
+      : t("inbox.counts.unread", { count: unread });
   const mobile = useContext(MobileNavigation);
   const shortcuts = useShortcuts();
   const count = pending > 0 ? pending : unread;
@@ -96,7 +96,7 @@ export function InboxButton({
     return (
       <NavigationButton
         icon={Bell}
-        label="Open Inbox"
+        label={t("inbox.open")}
         current={active}
         indicator={badge}
         description={counts}
@@ -106,7 +106,7 @@ export function InboxButton({
   }
   return (
     <Tooltip
-      label={active ? "Close Inbox" : "Open Inbox"}
+      label={active ? t("inbox.close") : t("inbox.open")}
       shortcut={shortcuts.label("inbox")}
       align="start"
     >
@@ -133,20 +133,34 @@ export function InboxButton({
   );
 }
 
-const filters = ["All", "Needs attention", "Replies", "Requests"] as const;
+const filters = ["all", "pending", "replies", "requests"] as const;
 type Filter = (typeof filters)[number];
-const timeline = ["Today", "Yesterday", "Recent"] as const;
-type Heading = "Needs attention" | (typeof timeline)[number];
+const timeline = ["today", "yesterday", "recent"] as const;
+type Heading = "pending" | (typeof timeline)[number];
 
-/** The filter each kind is under, apart from "Needs attention". */
+const filterLabels: Readonly<Record<Filter, PlainKey>> = {
+  all: "inbox.filter.all",
+  pending: "inbox.needsAttention",
+  replies: "inbox.filter.replies",
+  requests: "inbox.filter.requests",
+};
+
+const headings: Readonly<Record<Heading, PlainKey>> = {
+  pending: "inbox.needsAttention",
+  today: "inbox.day.today",
+  yesterday: "inbox.day.yesterday",
+  recent: "inbox.day.recent",
+};
+
+/** The filter each kind is under, apart from `pending`. */
 const filterOf: Readonly<Partial<Record<Item["kind"], Filter>>> = {
-  reply: "Replies",
-  mention: "Replies",
-  scheduled: "Replies",
-  approval: "Requests",
-  friend: "Requests",
-  request: "Requests",
-  offer: "Requests",
+  reply: "replies",
+  mention: "replies",
+  scheduled: "replies",
+  approval: "requests",
+  friend: "requests",
+  request: "requests",
+  offer: "requests",
 };
 
 function groupItems(
@@ -159,23 +173,23 @@ function groupItems(
   const day = new Date(today);
   const yesterday = day.setDate(day.getDate() - 1);
   const groups: Record<Heading, Item[]> = {
-    "Needs attention": [],
-    Today: [],
-    Yesterday: [],
-    Recent: [],
+    pending: [],
+    today: [],
+    yesterday: [],
+    recent: [],
   };
   for (const item of items) {
     if (unreadOnly && item.read && item !== chosen) continue;
-    if (filter === "Needs attention" && !item.pending) continue;
+    if (filter === "pending" && !item.pending) continue;
     if (
-      (filter === "Replies" || filter === "Requests") &&
+      (filter === "replies" || filter === "requests") &&
       filterOf[item.kind] !== filter
     )
       continue;
-    if (item.pending) groups["Needs attention"].push(item);
-    else if (item.at >= today) groups.Today.push(item);
-    else if (item.at >= yesterday) groups.Yesterday.push(item);
-    else groups.Recent.push(item);
+    if (item.pending) groups.pending.push(item);
+    else if (item.at >= today) groups.today.push(item);
+    else if (item.at >= yesterday) groups.yesterday.push(item);
+    else groups.recent.push(item);
   }
   return { groups, yesterday };
 }
@@ -189,7 +203,7 @@ export interface InboxView {
   readonly unreadOnly: boolean;
 }
 
-export const ALL_ACTIVITY: InboxView = { filter: "All", unreadOnly: false };
+export const ALL_ACTIVITY: InboxView = { filter: "all", unreadOnly: false };
 
 interface Props extends RowSource {
   /** The chats with people, whose rows go by what the chat list calls them. */
@@ -211,11 +225,11 @@ interface Props extends RowSource {
   readonly onOpen: (item: Item) => void;
 }
 
-const empty = {
-  All: "No activity yet",
-  "Needs attention": "Nothing needs your attention",
-  Replies: "No recent replies or mentions",
-  Requests: "No requests",
+const empty: Readonly<Record<Filter, PlainKey>> = {
+  all: "inbox.empty.all",
+  pending: "inbox.empty.needsAttention",
+  replies: "inbox.empty.replies",
+  requests: "inbox.empty.requests",
 };
 
 /**
@@ -239,6 +253,7 @@ export function Inbox({
   openChat = null,
   onOpen,
 }: Props) {
+  const t = useT();
   const { items, error, loading } = state;
   const { bots, tree } = engine;
   const { filter, unreadOnly } = view;
@@ -273,9 +288,9 @@ export function Inbox({
     () => new Map(people?.contacts.map(({ id, avatar }) => [id, avatar])),
     [people?.contacts],
   );
-  const filtered = filter !== "All" || unreadOnly;
+  const filtered = filter !== "all" || unreadOnly;
   const none =
-    groups["Needs attention"].length === 0 &&
+    groups.pending.length === 0 &&
     timeline.every((heading) => groups[heading].length === 0);
   const emptyState = useMemo(() => {
     if (!online || error || loading || !none) return null;
@@ -288,7 +303,7 @@ export function Inbox({
             max-lg:text-base
           "
         >
-          {unreadOnly ? "No unread items" : empty[filter]}
+          {t(unreadOnly ? "inbox.empty.unread" : empty[filter])}
         </p>
         {filtered && (
           <Button
@@ -300,12 +315,13 @@ export function Inbox({
               onView(ALL_ACTIVITY);
             }}
           >
-            Show all activity
+            {t("inbox.showAll")}
           </Button>
         )}
       </div>
     );
   }, [
+    t,
     online,
     error,
     loading,
@@ -332,12 +348,12 @@ export function Inbox({
     if (rows.length === 0) return null;
     return (
       <div key={heading}>
-        <ListHeading>{heading}</ListHeading>
+        <ListHeading>{t(headings[heading])}</ListHeading>
         <ol
-          aria-label={heading}
+          aria-label={t(headings[heading])}
           className={cn(
             "flex flex-col",
-            heading === "Needs attention" ? "gap-1" : "gap-0.5",
+            heading === "pending" ? "gap-1" : "gap-0.5",
           )}
         >
           {rows.map((item) => {
@@ -354,7 +370,7 @@ export function Inbox({
               <InboxRow
                 key={item.id}
                 item={item}
-                day={heading === "Yesterday" ? yesterday : today}
+                day={heading === "yesterday" ? yesterday : today}
                 name={name}
                 heading={label.heading}
                 aside={label.aside}
@@ -400,7 +416,7 @@ export function Inbox({
           "
         >
           {mobile ? null : (
-            <Tooltip label="Back to chats" align="start" placement="below">
+            <Tooltip label={t("inbox.back")} align="start" placement="below">
               {(trigger) => (
                 <Button
                   {...trigger}
@@ -424,10 +440,14 @@ export function Inbox({
               max-lg:text-2xl max-lg:tracking-tight
             "
           >
-            Inbox
+            {t("inbox.title")}
           </h2>
           <span className="flex shrink-0 items-center">
-            <Tooltip label="Unread only" align="end" placement="below">
+            <Tooltip
+              label={t("inbox.filter.unread")}
+              align="end"
+              placement="below"
+            >
               {(trigger) => (
                 <Button
                   {...trigger}
@@ -455,7 +475,11 @@ export function Inbox({
                 </Button>
               )}
             </Tooltip>
-            <Tooltip label="Mark all read" align="end" placement="below">
+            <Tooltip
+              label={t("inbox.markAllRead")}
+              align="end"
+              placement="below"
+            >
               {(trigger) => (
                 <Button
                   {...trigger}
@@ -478,19 +502,19 @@ export function Inbox({
         </div>
         <div
           role="group"
-          aria-label="Inbox filters"
+          aria-label={t("inbox.filters")}
           className="
             flex flex-wrap gap-0.5
             max-lg:px-2
             lg:-mx-1
           "
         >
-          {filters.map((label) => (
+          {filters.map((choice) => (
             <Button
-              key={label}
+              key={choice}
               size="sm"
               variant="ghost"
-              aria-pressed={filter === label}
+              aria-pressed={filter === choice}
               className="
                 rounded-full
                 aria-pressed:bg-selected aria-pressed:text-foreground
@@ -501,13 +525,13 @@ export function Inbox({
                 lg:px-2
               "
               onClick={() => {
-                if (filter === label) return;
+                if (filter === choice) return;
                 if (mobile) selectionFeedback();
-                onView({ filter: label, unreadOnly });
+                onView({ filter: choice, unreadOnly });
               }}
             >
-              {label}
-              {label === "Needs attention" && pending > 0 && (
+              {t(filterLabels[choice])}
+              {choice === "pending" && pending > 0 && (
                 <span className="text-muted-foreground tabular-nums">
                   {pending}
                 </span>
@@ -536,7 +560,7 @@ export function Inbox({
                 max-lg:text-base
               "
             >
-              Inbox will update when you reconnect.
+              {t("inbox.offline")}
             </p>
           ) : error ? (
             <div
@@ -552,7 +576,7 @@ export function Inbox({
                   max-lg:text-base
                 "
               >
-                Could not update Inbox. Changes may not have been saved.
+                {t("inbox.failed")}
               </p>
               <Button
                 size="sm"
@@ -560,7 +584,7 @@ export function Inbox({
                 className="max-lg:text-base"
                 onClick={state.refresh}
               >
-                Try again
+                {t("common.tryAgain")}
               </Button>
             </div>
           ) : loading && items.length === 0 ? (
@@ -571,10 +595,10 @@ export function Inbox({
                 max-lg:text-base
               "
             >
-              Loading Inbox…
+              {t("inbox.loading")}
             </p>
           ) : null}
-          {activity("Needs attention")}
+          {activity("pending")}
           {filtered || preview ? (
             emptyState
           ) : (
@@ -590,6 +614,7 @@ export function Inbox({
 
 /** The pane beside the list until an item is chosen. */
 export function NothingChosen({ state }: { readonly state: InboxState }) {
+  const t = useT();
   const { pending } = useTotals(state.items);
   if (state.loading) return null;
   return (
@@ -610,16 +635,12 @@ export function NothingChosen({ state }: { readonly state: InboxState }) {
       </span>
       <div className="flex flex-col gap-0.5">
         {state.items.length === 0 ? null : (
-          <p className="text-base font-medium">
-            Choose an item to read it here
-          </p>
+          <p className="text-base font-medium">{t("inbox.choose")}</p>
         )}
         <p className="text-sm text-muted-foreground">
           {pending === 0
-            ? empty["Needs attention"]
-            : pending === 1
-              ? "1 item needs your attention"
-              : `${String(pending)} items need your attention`}
+            ? t(empty.pending)
+            : t("inbox.pending", { count: pending })}
         </p>
       </div>
     </div>

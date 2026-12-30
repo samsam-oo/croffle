@@ -12,4 +12,332 @@ export default {
   "people.removeTitle": "{name} 친구를 삭제할까요?",
   "people.endingNote": "봇 공유가 끝나고 함께 쓰던 채팅이 닫혀요.",
   "people.cancel": "취소",
+
+  "people.friends": "친구",
+  "people.friends.back": "친구 목록으로 돌아가기",
+  "people.friends.clearSearch": "검색어 지우기",
+  "people.friends.loading": "친구를 불러오는 중…",
+  "people.friends.noMatch": "맞는 친구가 없어요",
+  "people.friends.none": "아직 친구가 없어요",
+  "people.friends.offline":
+    "오프라인이에요. 다시 연결하면 친구 목록이 업데이트돼요.",
+  "people.friends.pending": "대기 중 {count}개",
+  "people.friends.pendingLabel": "친구, 대기 중 {count}개",
+  "people.friends.search": "친구 검색",
+  "people.friends.stale":
+    "친구 목록을 새로고침하지 못했어요. 최신 내용이 아닐 수 있어요.",
+  "people.members.offline":
+    "오프라인이에요. 다시 연결하면 멤버 목록이 업데이트돼요.",
+  "people.members.stale":
+    "멤버 목록을 새로고침하지 못했어요. 최신 내용이 아닐 수 있어요.",
+  "people.refresh": "새로고침",
+
+  "people.contact": "연락처",
+  "people.contact.gone": "더 이상 볼 수 없는 연락처예요.",
+  "people.contact.more": "더 보기",
+  "people.blocked": "차단한 사용자",
+  "people.blocked.none": "차단한 사용자가 없어요.",
+  "people.requests": "친구 요청",
+  "people.requests.from": "{person} 님의 친구 요청",
+  "people.requests.queued": "{address} 님에게 친구 요청을 보내고 있어요",
+  "people.requests.sent": "보낸 요청",
+  "people.requests.sentNone": "대기 중인 요청이 없어요.",
+
+  "people.add": "친구 추가",
+  "people.add.hint":
+    "사용자 이름, name@example.com 형식의 주소, 또는 친구 링크 전체를 입력해 주세요.",
+  "people.add.offline": "다시 연결한 뒤 친구 요청을 보내 주세요.",
+  "people.add.placeholder": "사용자 이름 또는 name@example.com",
+  "people.add.send": "요청 보내기",
+
+  "people.address.copied": "주소를 복사했어요.",
+  "people.address.copy": "주소 복사",
+  "people.address.copyFailed":
+    "자동으로 복사하지 못했어요. 선택된 글을 직접 복사해 주세요.",
+  "people.address.copyFriendLink": "친구 링크 복사",
+  "people.address.copyLink": "링크 복사",
+  "people.address.copyManually": "직접 복사하기",
+  "people.address.failed": "내 친구 추가 주소를 불러오지 못했어요.",
+  "people.address.linkCopied": "친구 링크를 복사했어요.",
+  "people.address.linkOf": "{address} 친구 링크",
+  "people.address.qr": "내 QR 코드",
+  "people.address.share": "링크 공유",
+  "people.address.shareFailed":
+    "공유하지 못했어요. 대신 친구 링크를 복사해 주세요.",
+  "people.address.shareTitle": "Croffle에서 친구 추가",
+
+  "people.profile": "내 프로필",
+  "people.profile.edit": "프로필 편집",
+  "people.profile.changed":
+    "다른 곳에서 프로필이 바뀌었어요. 수정한 내용을 복사해 둔 뒤 다시 불러와 주세요.",
+  "people.profile.name": "표시 이름",
+  "people.profile.nameTooLong": "표시 이름은 80바이트까지 쓸 수 있어요.",
+  "people.profile.photo": "프로필 사진",
+  "people.profile.photo.add": "사진 추가",
+  "people.profile.photo.change": "사진 바꾸기",
+  "people.profile.photo.invalid":
+    "16MB 이하의 JPEG, PNG, WebP 파일을 골라 주세요.",
+  "people.profile.photo.remove": "사진 삭제",
+  "people.profile.reload": "프로필 다시 불러오기",
+  "people.profile.save": "프로필 저장",
+  "people.profile.status": "상태 메시지",
+  "people.profile.statusTooLong": "상태 메시지는 280바이트까지 쓸 수 있어요.",
+  "people.profile.username": "사용자 이름",
+  "people.profile.username.hint": "영문자(a~z), 숫자, 밑줄로 3~32자",
+  "people.profile.username.placeholder": "@username",
+
+  "people.pair": "다른 기기 연결",
+  "people.pair.copied": "복사했어요.",
+  "people.pair.copy": "링크 복사",
+  "people.pair.copyFailed":
+    "자동으로 복사하지 못했어요. 선택된 링크를 직접 복사해 주세요.",
+  "people.pair.done": "완료",
+  "people.pair.expired": "링크가 만료됐어요.",
+  "people.pair.for": "@{username} 계정에 다른 기기 연결",
+  "people.pair.invitation": "초대 링크",
+  "people.pair.limits": "한 번만 사용 · 5분 뒤 만료",
+  "people.pair.link": "연결 링크",
+  "people.pair.qr": "기기 연결 QR 코드",
+  "people.pair.scan": "다른 기기의 Croffle에서 {button} 버튼을 눌러 주세요.",
+  "people.pair.scan.button": "QR 코드 스캔",
+  "people.switch": "계정 바꾸기",
+  "people.switch.consent":
+    "이 기기의 @{username} 연결을 다른 계정으로 바꾸는 데 동의해요",
+  "people.switch.link": "다른 계정의 연결 링크 또는 토큰",
+
+  "people.role.admin": "관리자",
+  "people.role.member": "멤버",
+  "people.role.owner": "소유자",
+  "people.access.makeAdmin": "관리자로 바꾸기",
+  "people.access.makeMember": "멤버로 바꾸기",
+  "people.access.restore": "접근 권한 복원",
+  "people.access.suspend": "계정 정지",
+  "people.access.suspended": "정지됨",
+  "people.access.transfer": "소유권 넘기기",
+  "people.access.transferNote": "새 소유자만 소유권을 다시 넘겨줄 수 있어요.",
+
+  "people.share": "봇 공유",
+  "people.share.bots": "공유할 봇",
+  "people.share.by": "{person} 님이 공유한 봇",
+  "people.share.changed": "고른 봇이 바뀌었어요. 취소하고 다시 골라 주세요.",
+  "people.share.confirm": "공유",
+  "people.share.count": "{count}/{limit}개 선택",
+  "people.share.mine": "내 봇",
+  "people.share.noMatch": "맞는 봇이 없어요",
+  "people.share.none": "공유할 수 있는 봇이 없어요",
+  "people.share.search": "봇 검색",
+  "people.share.selected": "선택한 봇",
+  "people.share.title": "{person} 님과 봇 공유",
+  "people.share.with": "{person} 님과 공유하는 봇",
+  "people.unshare": "공유 중지",
+  "people.unshare.note": "이 봇을 쓰는 채팅이 닫혀요.",
+  "people.unshare.of": "{bot} 봇 공유 중지",
+  "people.unshare.title": "{person} 님과 {bot} 봇 공유를 중지할까요?",
+
+  "people.ask.as": "질문자",
+  "people.ask.as.gone": "사용할 수 없음",
+  "people.ask.as.goneNote":
+    "고른 봇을 더 이상 쓸 수 없어요. 질문자를 다시 골라 주세요.",
+  "people.ask.as.myself": "나",
+  "people.ask.bot": "{name} 봇에게 질문하기",
+  "people.ask.changed":
+    "쓸 수 있는 봇이 바뀌었어요. 취소하고 다시 골라 주세요.",
+  "people.ask.private": "비공개 · {person} 님의 AI",
+  "people.ask.several": "여러 봇에게 질문하기",
+  "people.ask.shared": "공유 채팅",
+  "people.ask.start": "채팅 시작",
+  "people.ask.startWith": "봇 {count}개와 채팅 시작",
+
+  "people.delegate": "친구 봇에게 질문하기",
+  "people.delegate.asked": "{to}에게 보낸 {from}의 질문",
+  "people.delegate.bot": "친구 봇",
+  "people.delegate.choose": "봇 선택",
+  "people.delegate.closed": "닫힘",
+  "people.delegate.confirm":
+    "{bot} 봇이 {target}에게 질문해요. 질문과 답은 나와 {address} 님이 볼 수 있어요.",
+  "people.delegate.history": "친구 봇에게 한 질문",
+  "people.delegate.sent": "공유 채팅에 질문을 보냈어요.",
+
+  "people.brief": "비공개 지시",
+  "people.brief.asking": "질문을 보내는 중…",
+  "people.brief.cancel": "비공개 지시 취소",
+  "people.brief.confirm": "확인하고 질문하기",
+  "people.brief.edit": "지시 수정",
+  "people.brief.hint": "Enter로 검토하고, Shift+Enter로 줄을 바꿔요.",
+  "people.brief.review": "검토",
+  "people.brief.reviewing": "비공개 지시 검토",
+  "people.brief.route": "비공개 · {from} → {to}",
+  "people.brief.willAsk": "{to}에게 보내는 {from}의 질문이에요.",
+  "people.tooLong": "4,096바이트 이하로 줄여 주세요.",
+
+  "people.you": "나",
+  "people.speaker.bot": "{bot} {tag} · {owner}",
+  "people.speaker.ownBot": "{bot} {tag} · {owner} (내 봇)",
+  "people.speaker.tag": "봇",
+  "people.speaker.unknownBot": "알 수 없는 봇",
+  "people.speaker.you": "{name} (나)",
+  "people.audience.everyone": "모두에게 공개:",
+  "people.audience.only": "답장은 {name} 님만 볼 수 있어요.",
+  "people.audience.replyTo": "{name} 님에게 답장해요.",
+  "people.audience.withBot": "+ {bot} 봇",
+
+  "people.post.asked": "{who}의 질문:",
+  "people.post.mention": "{name} 봇 멘션",
+  "people.post.to": "{names}에게",
+  "people.offer.cancel": "아니요, 취소",
+  "people.offer.confirm": "네, 질문하기",
+  "people.offer.direct":
+    "{who} 님에게 질문할까요? 내 이름과 이 질문이 공유돼요.",
+  "people.offer.room":
+    "{who} 님에게 비공개로 질문할까요? 답장은 모두가 볼 수 있어요.",
+  "people.waiting.decision": "결정을 기다리는 중: {who}",
+  "people.waiting.reply": "답장을 기다리는 중: {who}",
+
+  "people.field.allBots": "모든 봇 (@all)",
+  "people.field.askThrough": "{name} 봇을 통해 질문하기",
+  "people.field.askWho": "@{name} 봇에게 질문하기",
+  "people.field.asking": "질문 대상: {bots}",
+  "people.field.askingVisible": "질문 대상: {bots} · 모두에게 공개",
+  "people.field.chooseBot": "봇을 골라 주세요.",
+  "people.field.chooseBotOrAll": "봇을 고르거나 @all을 써 주세요.",
+  "people.field.hint": "Enter로 보내고, Shift+Enter로 줄을 바꿔요.",
+  "people.field.oneBot": "이 채팅에서는 봇을 하나만 멘션할 수 있어요.",
+  "people.field.toAllBots": "봇 {count}개 모두에게 메시지 보내기",
+  "people.field.toEveryone": "모두에게 메시지 보내기",
+  "people.field.toOne": "{name}에게 메시지 보내기",
+
+  "people.review": "비공개 요청",
+  "people.review.allow": "한 번 허용",
+  "people.review.askedIn": "{room} 채팅에서 온 {who}의 질문",
+  "people.review.botReply": "봇 답장",
+  "people.review.botReplyAll": "모두에게 보낼 봇 답장",
+  "people.review.count": "비공개 요청 ({count})",
+  "people.review.direct": "직접 답장하기",
+  "people.review.none": "기다리는 비공개 질문이 없어요.",
+  "people.review.of": "비공개 요청 · {title}",
+  "people.review.question": "{bot} · 어떻게 답할까요?",
+  "people.review.saved": "결정을 저장했어요.",
+  "people.review.sendMine": "내 이름으로 보내기",
+  "people.review.shared": "{who}의 질문이에요. 검토해 주세요.",
+  "people.review.toBotReply": "봇 답장으로 돌아가기",
+  "people.review.yourReply": "내 답장",
+  "people.review.yourReplyAll": "모두에게 보낼 내 답장",
+
+  "people.chat": "채팅",
+  "people.chat.bots": "봇 {count}개",
+  "people.chat.close": "채팅 닫기",
+  "people.chat.closed": "닫힌 채팅이에요.",
+  "people.chat.details": "채팅 정보",
+  "people.chat.empty": "아직 메시지가 없어요",
+  "people.chat.inviting": "초대 중",
+  "people.chat.leave": "채팅 나가기",
+  "people.chat.loading": "채팅을 불러오는 중…",
+  "people.chat.log": "1:1 메시지",
+  "people.chat.offline": "오프라인이에요. 다시 연결하면 채팅이 업데이트돼요.",
+  "people.chat.people": "{count}명",
+  "people.chat.previewBot": "{name} (봇)",
+  "people.chat.stale":
+    "채팅을 새로고침하지 못했어요. 최신 내용이 아닐 수 있어요.",
+  "people.chat.unavailable": "볼 수 없는 채팅이에요.",
+
+  "people.roster.botOf": "봇 · {owner}",
+  "people.roster.botOwner": "봇 소유자: {name}",
+  "people.roster.bots": "이 채팅의 봇",
+  "people.roster.host": "호스트",
+  "people.roster.left": "나간 사람: {names}",
+  "people.roster.members": "멤버",
+  "people.roster.membersCount": "멤버 ({count})",
+  "people.roster.seats": "{limit}명 중 {count}명",
+  "people.roster.youHost": "나 · 호스트",
+
+  "people.expand": "사람이나 봇 추가",
+  "people.expand.add": "추가",
+  "people.expand.addBots": "봇 추가",
+  "people.expand.bots": "봇 {limit}개 중 {count}개",
+  "people.expand.changed":
+    "멤버나 봇 접근 권한이 바뀌었어요. 목록을 다시 불러와 주세요.",
+  "people.expand.failed": "멤버와 봇을 불러오지 못했어요.",
+  "people.expand.history": "새 멤버도 지난 채팅 기록을 모두 볼 수 있어요.",
+  "people.expand.loading": "멤버와 봇을 불러오는 중…",
+  "people.expand.none": "추가할 수 있는 친구나 봇이 없어요.",
+  "people.expand.private": "비공개 채팅",
+  "people.expand.reload": "목록 다시 불러오기",
+  "people.expand.separate": "{bots} 봇과 함께하는 새 그룹 채팅",
+  "people.expand.start": "새 채팅 시작",
+
+  "people.room.agree":
+    "이 호스트를 신뢰하고, 이 채팅방에 정보를 공유하는 데 동의해요",
+  "people.room.bot": "함께할 봇",
+  "people.room.bot.none": "봇 없음",
+  "people.room.closeAll": "모두 내보내고 닫기",
+  "people.room.closed": "닫힌 채팅방이에요.",
+  "people.room.host": "채팅방 호스트",
+  "people.room.join": "채팅방 참여",
+  "people.room.leave": "채팅방 나가기",
+  "people.room.log": "채팅방 메시지",
+  "people.room.start": "채팅방 시작",
+  "people.room.visible":
+    "모든 참여자가 내 이름({name}), 계정 ID, 메시지를 볼 수 있어요.",
+  "people.room.visibleBot":
+    "모든 참여자가 내 이름({name}), 계정 ID, 봇, 메시지를 볼 수 있어요.",
+  "people.room.waiting": "호스트가 시작하기를 기다리고 있어요.",
+  "people.invite": "일회용 초대 링크",
+  "people.invite.another": "초대 링크 하나 더 만들기",
+  "people.invite.copied": "초대 링크를 복사했어요.",
+  "people.invite.copy": "초대 링크 복사",
+  "people.invite.copyFailed": "선택된 초대 링크를 직접 복사해 주세요.",
+  "people.invite.create": "초대 링크 만들기",
+  "people.invite.invalid":
+    "기기 연결 링크가 아니라 채팅방 초대 링크 전체를 붙여넣어 주세요.",
+  "people.invite.limits": "한 번만 사용 · 10분 동안 유효",
+
+  "people.problem.addressUnreachable":
+    "요청을 보내지 못했어요. 주소나 내 서버의 페더레이션 설정을 확인해 주세요.",
+  "people.problem.alreadyConnected":
+    "이미 연결된 사용자이거나 대기 중인 요청이 있어요.",
+  "people.problem.changed":
+    "다른 기기에서 바뀌었어요. 새로고침하고 다시 시도해 주세요.",
+  "people.problem.chatChanged":
+    "채팅이 바뀌었거나 이미 있어요. 새로고침하고 채팅을 확인해 주세요.",
+  "people.problem.chatLimit":
+    "채팅 한도에 도달했어요. 둘 중 한 명이 먼저 채팅을 닫아야 해요.",
+  "people.problem.directDenied":
+    "이 1:1 채팅에 접근할 수 없어요. 새로고침하고 다시 시도해 주세요.",
+  "people.problem.directUnsupported":
+    "엔진이 이 1:1 채팅을 받아들이지 않았어요. 운영자에게 업데이트를 요청해 주세요.",
+  "people.problem.directUnverified":
+    "이 1:1 채팅을 확인하지 못했어요. 새로고침한 뒤 다시 시도해 주세요.",
+  "people.problem.limited": "한도에 도달했어요. 잠시 뒤 다시 시도해 주세요.",
+  "people.problem.memberSetup":
+    "멤버의 작업 공간을 만들 수 없어요. 서버 운영자에게 데이터베이스 권한을 확인해 달라고 요청해 주세요.",
+  "people.problem.notShared":
+    "모두가 서로 친구이고, 각 봇이 모두에게 공유되어 있어야 해요.",
+  "people.problem.privateDenied":
+    "이 비공개 채팅에 접근할 수 없어요. 새로고침하고 다시 시도해 주세요.",
+  "people.problem.privateUnsupported":
+    "엔진이 이 비공개 채팅을 받아들이지 않았어요. 운영자에게 업데이트를 요청해 주세요.",
+  "people.problem.privateUnverified":
+    "이 비공개 채팅을 확인하지 못했어요. 새로고침한 뒤 다시 시도해 주세요.",
+  "people.problem.refused":
+    "엔진이 변경을 거부했어요. 내용과 권한을 확인해 주세요.",
+  "people.problem.roomChanged":
+    "다른 기기에서 바뀌었어요. 최신 내용을 확인하고 다시 시도해 주세요.",
+  "people.problem.roomFull":
+    "채팅 한도에 도달했어요. 새 채팅을 시작해 이어 가 주세요.",
+  "people.problem.roomInvite":
+    "사람을 초대하려면 밖에서 접속할 수 있는 HTTPS 엔진 주소를 써야 해요.",
+  "people.problem.roomJoin":
+    "참여하지 못했어요. 호스트를 확인하고 새 초대 링크를 받아 주세요.",
+  "people.problem.roomLimited":
+    "한도에 도달했어요. 채팅방을 확인하고 다시 시도해 주세요.",
+  "people.problem.roomRefused":
+    "엔진이 거부했어요. 글에서 키나 비밀 정보를 지워 주세요.",
+  "people.problem.roomUnconfirmed":
+    "변경됐는지 확인하지 못했어요. 채팅방을 확인한 뒤 다시 시도해 주세요.",
+  "people.problem.unconfirmed":
+    "변경됐는지 확인하지 못했어요. 새로고침한 뒤 다시 시도해 주세요.",
+  "people.problem.usernameTaken":
+    "쓸 수 없는 사용자 이름이에요. 다른 이름을 입력해 주세요.",
+  "people.problem.usernameUnknown":
+    "요청을 보내지 못했어요. 사용자 이름을 확인해 주세요.",
 } satisfies Area<"people">;

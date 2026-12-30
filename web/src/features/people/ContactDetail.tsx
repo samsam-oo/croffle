@@ -1,6 +1,7 @@
 import { Check, Ellipsis, MessageCircle } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
+import { t, tx } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -49,7 +50,7 @@ function MoreActions({
   const [asked, setAsked] = useState<AskedEnding | null>(null);
   return (
     <>
-      <Tooltip label="More actions">
+      <Tooltip label={t("people.contact.more")}>
         {(props) => (
           <Button
             {...props}
@@ -183,7 +184,7 @@ function ShareBots({
             setSelected([]);
           }}
         >
-          Share bots
+          {t("people.share")}
         </Button>
       ) : null}
       <Dialog
@@ -194,24 +195,31 @@ function ShareBots({
       >
         {selected ? (
           <PickerFrame
-            title={`Share bots with ${handle(contact.username)}`}
+            title={t("people.share.title", {
+              person: handle(contact.username),
+            })}
             count={
               <span role="status">
-                {selected.length}/{MAX_ROOM_BOTS} selected
+                {t("people.share.count", {
+                  count: selected.length,
+                  limit: MAX_ROOM_BOTS,
+                })}
               </span>
             }
-            group="Bots to share"
+            group={t("people.share.bots")}
             wide={wide}
             disabled={api.busy}
             rowCount={choices.length}
-            searchLabel="Search bots"
+            searchLabel={t("people.share.search")}
             filter={filter}
             onBack={cancel}
             trigger={trigger}
             rows={
               <>
                 {matches.length > 0 ? (
-                  <ul aria-label="My bots">{rows(matches, selected)}</ul>
+                  <ul aria-label={t("people.share.mine")}>
+                    {rows(matches, selected)}
+                  </ul>
                 ) : (
                   <p
                     role="status"
@@ -219,15 +227,21 @@ function ShareBots({
                       px-2 py-4 text-center text-base text-muted-foreground
                     "
                   >
-                    {choices.length ? "No matching bots" : "No bots available"}
+                    {t(
+                      choices.length
+                        ? "people.share.noMatch"
+                        : "people.share.none",
+                    )}
                   </p>
                 )}
                 {hidden?.length ? (
                   <>
                     <p className="px-2 py-1 text-base text-muted-foreground">
-                      Selected bots
+                      {t("people.share.selected")}
                     </p>
-                    <ul aria-label="Selected bots">{rows(hidden, selected)}</ul>
+                    <ul aria-label={t("people.share.selected")}>
+                      {rows(hidden, selected)}
+                    </ul>
                   </>
                 ) : null}
               </>
@@ -242,7 +256,7 @@ function ShareBots({
             >
               {stale && !api.busy ? (
                 <p role="alert" className="pb-2 text-base text-destructive">
-                  Your selection changed. Cancel and choose again.
+                  {t("people.share.changed")}
                 </p>
               ) : null}
               <div className="grid grid-cols-2 gap-2">
@@ -252,7 +266,7 @@ function ShareBots({
                   disabled={api.busy}
                   onClick={cancel}
                 >
-                  Cancel
+                  {t("people.cancel")}
                 </Button>
                 <Button
                   className="text-base"
@@ -261,7 +275,7 @@ function ShareBots({
                     void share(selected);
                   }}
                 >
-                  Share
+                  {t("people.share.confirm")}
                 </Button>
               </div>
             </div>
@@ -316,26 +330,26 @@ function FriendBots({
         <SettingsSection
           title={
             sender === null
-              ? `Private · ${handle(contact.username)}’s AI`
-              : `Bots shared by ${handle(contact.username)}`
+              ? t("people.ask.private", { person: handle(contact.username) })
+              : t("people.share.by", { person: handle(contact.username) })
           }
         >
           <SettingsGroup layout="list">
             {available.length > 0 || missing ? (
               <div className="flex flex-wrap items-center gap-2 px-1 text-sm">
-                <span className="font-medium">Ask as</span>
+                <span className="font-medium">{t("people.ask.as")}</span>
                 <SettingsSelect
-                  aria-label="Ask as"
+                  aria-label={t("people.ask.as")}
                   disabled={api.busy || selected !== null}
                   value={sender ?? ""}
                   options={[
-                    { value: "", label: "Myself" },
+                    { value: "", label: t("people.ask.as.myself") },
                     ...available.map(({ id, label }) => ({ value: id, label })),
                     ...(missing
                       ? [
                           {
                             value: sender,
-                            label: "Unavailable",
+                            label: t("people.ask.as.gone"),
                             disabled: true,
                           },
                         ]
@@ -347,7 +361,7 @@ function FriendBots({
                 />
                 {missing ? (
                   <p role="alert" className="text-destructive">
-                    Your bot is no longer available. Choose who should ask.
+                    {t("people.ask.as.goneNote")}
                   </p>
                 ) : null}
               </div>
@@ -355,7 +369,7 @@ function FriendBots({
             {multiple || selected !== null ? (
               <div
                 role="group"
-                aria-label="Ask multiple bots"
+                aria-label={t("people.ask.several")}
                 className="flex flex-col gap-2"
                 onKeyDown={(event) => {
                   if (selected !== null && event.key === "Escape") {
@@ -375,13 +389,15 @@ function FriendBots({
                     setSelected(selected === null ? [] : null);
                   }}
                 >
-                  {selected === null ? "Ask multiple bots" : "Cancel"}
+                  {t(
+                    selected === null ? "people.ask.several" : "people.cancel",
+                  )}
                 </Button>
                 {selected !== null ? (
                   <>
                     {stale ? (
                       <p role="alert" className="text-sm text-destructive">
-                        The available bots changed. Cancel and choose again.
+                        {t("people.ask.changed")}
                       </p>
                     ) : null}
                     <div
@@ -432,8 +448,8 @@ function FriendBots({
                       }}
                     >
                       {selected.length < 2
-                        ? "Start chat"
-                        : `Start chat with ${String(selected.length)} bots`}
+                        ? t("people.ask.start")
+                        : t("people.ask.startWith", { count: selected.length })}
                     </Button>
                   </>
                 ) : null}
@@ -457,7 +473,7 @@ function FriendBots({
                     >
                       <BotAvatar name={name} size="lg" />
                       <span className="min-w-0 flex-1 text-base wrap-anywhere">
-                        Ask <bdi>{label}</bdi>
+                        {tx("people.ask.bot", { name: <bdi>{label}</bdi> })}
                       </span>{" "}
                       <span
                         className="
@@ -465,7 +481,7 @@ function FriendBots({
                           text-secondary-foreground
                         "
                       >
-                        {sender === null ? "1:1" : "Shared chat"}
+                        {sender === null ? "1:1" : t("people.ask.shared")}
                       </span>
                     </Button>
                   );
@@ -524,7 +540,8 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
                 chat(null, null);
               }}
             >
-              <MessageCircle aria-hidden="true" className="size-4" /> Message
+              <MessageCircle aria-hidden="true" className="size-4" />{" "}
+              {t("people.message")}
             </Button>
             <ShareBots api={api} contact={contact} choices={choices} />
           </>
@@ -536,7 +553,7 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
                 void act({ op: "accept", user });
               }}
             >
-              Accept
+              {t("people.accept")}
             </Button>
             <Button
               variant="secondary"
@@ -545,7 +562,7 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
                 void act({ op: "reject", user });
               }}
             >
-              Decline
+              {t("people.decline")}
             </Button>
           </>
         ) : (
@@ -559,7 +576,11 @@ export function ContactDetail({ api, contact, bots, done }: Props) {
               });
             }}
           >
-            {relation === "blocked" ? "Unblock" : "Cancel request"}
+            {t(
+              relation === "blocked"
+                ? "people.unblock"
+                : "people.cancelRequest",
+            )}
           </Button>
         )}
         {relation !== "blocked" ? (

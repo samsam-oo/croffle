@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useT } from "../../i18n";
 import { Button, Tooltip } from "../../ui";
 import { draw, picture, type Drawing } from "./drawing";
 import { ImageViewer } from "./ImageViewer";
@@ -60,6 +61,7 @@ export default function Diagram({
   readonly source: string;
   readonly code: ReactNode;
 }) {
+  const t = useT();
   const box = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const [drawing, setDrawing] = useState<Drawing | null>(null);
@@ -110,7 +112,7 @@ export default function Diagram({
               <Button
                 ref={opener}
                 variant="ghost"
-                aria-label={`Open ${drawing.type} diagram`}
+                aria-label={t("chat.diagram.open", { type: drawing.type })}
                 onClick={() => {
                   setOpen(true);
                 }}
@@ -140,7 +142,10 @@ export default function Diagram({
               pointer-coarse:-my-2
             "
           >
-            <Tooltip label={asCode ? "Show diagram" : "Show code"} align="end">
+            <Tooltip
+              label={t(asCode ? "chat.diagram.show" : "chat.diagram.showCode")}
+              align="end"
+            >
               {(trigger) => (
                 <Button
                   {...trigger}
@@ -166,8 +171,8 @@ export default function Diagram({
             count={1}
             onIndexChange={() => undefined}
             url={image.src}
-            alone="Diagram"
-            description="A diagram of this message"
+            alone={t("chat.diagram")}
+            description={t("chat.diagram.description")}
             onReturnFocus={() => {
               opener.current?.focus();
             }}

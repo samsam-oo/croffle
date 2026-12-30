@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t } from "../../i18n";
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { isGuest, type MentionTarget } from "./mention";
@@ -32,7 +33,7 @@ interface SuggestionProps<T> {
  * then the guests under a heading that says what naming one lets it do.
  */
 export function MentionSuggestions({
-  name = "Participants",
+  name = t("composer.mention.participants"),
   ...props
 }: SuggestionProps<MentionTarget> & { readonly name?: string }) {
   if (props.options.length === 0) {
@@ -44,7 +45,7 @@ export function MentionSuggestions({
           px-3 py-1 text-xs text-muted-foreground shadow-sm
         "
       >
-        No matching participants
+        {t("composer.mention.none")}
       </p>
     );
   }
@@ -56,7 +57,7 @@ export function MentionSuggestions({
       section={
         guests === -1
           ? undefined
-          : { from: guests, heading: "Other bots · can read this chat" }
+          : { from: guests, heading: t("composer.mention.guests") }
       }
       iconOf={(target) =>
         target === "all" ? (

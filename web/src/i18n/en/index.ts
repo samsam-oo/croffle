@@ -6,6 +6,9 @@ import browser from "./browser";
 import channelRules from "./channelRules";
 import channels from "./channels";
 import chat from "./chat";
+import chatAsking from "./chatAsking";
+import chatManage from "./chatManage";
+import chatTools from "./chatTools";
 import common from "./common";
 import composer from "./composer";
 import connect from "./connect";
@@ -42,6 +45,9 @@ export const en = {
   ...channelRules,
   ...channels,
   ...chat,
+  ...chatAsking,
+  ...chatManage,
+  ...chatTools,
   ...common,
   ...composer,
   ...connect,

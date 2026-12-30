@@ -1,19 +1,27 @@
 import { MessageCircleQuestionMark } from "lucide-react";
 
+import { useT, type PlainKey } from "../../../i18n";
 import { PlainText } from "../PlainText";
 import type { Resolved } from "./resolved";
 
 /** How a question that got no answer ended. */
 const endings: Readonly<
-  Record<Exclude<Resolved["status"], "answered">, string>
+  Record<Exclude<Resolved["status"], "answered">, PlainKey>
 > = {
-  cancelled: "Closed without an answer",
-  expired: "Not answered in time",
-  interrupted: "The bot stopped before an answer",
+  cancelled: "chatAsking.summary.cancelled",
+  expired: "chatAsking.summary.expired",
+  interrupted: "chatAsking.summary.interrupted",
 };
+
+/** What the engine writes for a question the user did not answer. */
+const unanswered: ReadonlyMap<string, PlainKey> = new Map([
+  ["Skipped", "chatAsking.summary.skipped"],
+  ["Left to the bot", "chatAsking.summary.delegated"],
+]);
 
 /** The engine writes `<title>: <answer>`. Later colons can be user text. */
 function AnswerLine({ line }: { readonly line: string }) {
+  const t = useT();
   const colon = line.indexOf(": ");
   if (colon <= 0 || colon + 2 === line.length) {
     return <PlainText text={line} />;
@@ -27,18 +35,19 @@ function AnswerLine({ line }: { readonly line: string }) {
     return <PlainText text={line} />;
   }
 
+  const without = unanswered.get(answer);
   return (
     <>
       <PlainText text={question} />
       {standalone ? null : ":"}{" "}
-      {answer === "Skipped" || answer === "Left to the bot" ? (
+      {without !== undefined ? (
         <span
           className="
             ml-1 inline-block rounded-md bg-muted px-2 text-xs
             text-muted-foreground
           "
         >
-          {answer}
+          {t(without)}
         </span>
       ) : (
         <span
@@ -62,6 +71,7 @@ export function AskSummary({
   /** Who answered, already named. */
   readonly actor: string;
 }) {
+  const t = useT();
   const { status, title, summary } = resolved;
   return (
     <div
@@ -96,7 +106,9 @@ export function AskSummary({
       <p className="text-xs">
         <PlainText
           text={
-            status === "answered" ? `Answered by ${actor}` : endings[status]
+            status === "answered"
+              ? t("chatAsking.summary.answeredBy", { actor })
+              : t(endings[status])
           }
         />
       </p>

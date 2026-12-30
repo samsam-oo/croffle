@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { t } from "../../i18n";
 import type { Engine, MessageHit } from "../connection";
 import { RequestError } from "../connection/http";
 
@@ -161,18 +162,16 @@ export function searchNote(
 ): string | null {
   switch (state) {
     case "off":
-      return titles ? null : "No matching chats";
+      return titles ? null : t("roster.search.none");
     case "searching":
-      return "Searching messages…";
+      return t("roster.messages.searching");
     case "failed":
-      return "Could not search messages.";
+      return t("roster.messages.failed");
     case "done":
       if (next !== null)
-        return partial || messages === 0
-          ? "Only newer messages were searched so far."
-          : null;
+        return partial || messages === 0 ? t("roster.messages.partial") : null;
       if (messages > 0) return null;
-      return titles ? "No matching messages" : "No matching chats or messages";
+      return t(titles ? "roster.messages.none" : "roster.messages.noneAtAll");
   }
 }
 
@@ -182,10 +181,12 @@ export function moreLabel(
   messages: number,
 ): string | null {
   if (more === null || (state === "done" && next === null)) return null;
-  if (state === "failed" || next === null) return "Search again";
-  return partial || messages === 0
-    ? "Search older messages"
-    : "Show more messages";
+  if (state === "failed" || next === null) return t("roster.messages.again");
+  return t(
+    partial || messages === 0
+      ? "roster.messages.older"
+      : "roster.messages.more",
+  );
 }
 
 export interface Piece {

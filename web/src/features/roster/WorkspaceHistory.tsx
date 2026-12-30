@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { useT, type PlainKey, type t as Translate } from "../../i18n";
+import { t, useT, type PlainKey } from "../../i18n";
 import { Button } from "../../ui";
 import type { ChatRoom } from "../connection";
 import type { SharedThread } from "../people/threads";
@@ -43,27 +43,29 @@ function pageLabel(
     readonly profileId: number | null;
   },
   { chats, threads, names }: Labels,
-  t: typeof Translate,
+  say: typeof t,
 ): string {
   if (profileId !== null) {
     const name = names.get(profileId);
-    return name === undefined ? "Bot profile" : `Profile · ${name}`;
+    return name === undefined
+      ? say("roster.page.profile")
+      : say("roster.page.profileOf", { name });
   }
   if (settings !== null) {
     const [section = "", bot = null] = settings.split("/", 2);
     if (section === "bot-settings") {
       const id = parseRouteId(bot);
       const name = id === null ? undefined : names.get(id);
-      return `Settings · ${name ?? "Bots"}`;
+      return `${say("settings.title")} · ${name ?? say("roster.page.bots")}`;
     }
     const title = Object.hasOwn(SETTINGS, section)
       ? SETTINGS[section]
       : undefined;
     return title === undefined
-      ? t("settings.title")
-      : `${t("settings.title")} · ${t(title)}`;
+      ? say("settings.title")
+      : `${say("settings.title")} · ${say(title)}`;
   }
-  return chatPageLabel(chat, threads, chats, names);
+  return chatPageLabel(chat, threads, chats, names, say);
 }
 
 const NO_NAMES: Labels["names"] = new Map();
@@ -74,31 +76,36 @@ export function chatPageLabel(
   threads: Labels["threads"],
   chats?: Labels["chats"],
   names: Labels["names"] = NO_NAMES,
+  say = t,
 ): string {
   switch (chat) {
     case null:
     case "list":
-      return "Chats";
+      return say("roster.chats");
     case "new-bot":
-      return "New bot";
+      return say("roster.newBot");
     case "inbox":
-      return "Inbox";
+      return say("roster.page.inbox");
     case "people":
-      return "Friends";
+      return say("roster.page.friends");
     case "people/join":
-      return "Join room";
+      return say("roster.page.joinRoom");
   }
   const [parent = "", detail] = chat.split(/[/?]/u, 2);
-  if (parent === "new") return "New chat";
+  if (parent === "new") return say("roster.newChat");
   if (parent === "shared")
-    return threads?.find((thread) => thread.id === detail)?.title ?? "Chat";
+    return (
+      threads?.find((thread) => thread.id === detail)?.title ??
+      say("roster.page.chat")
+    );
   const id = parseRouteId(parent);
-  if (id === null || chats === undefined) return "Chats";
+  if (id === null || chats === undefined) return say("roster.chats");
   const room = chats.get(id);
-  const title = room === undefined ? "Chat" : chatTitle(room, names);
-  if (detail === "messages") return `${title} · Message`;
-  if (detail === "screen") return `${title} · Screen`;
-  if (detail === "browser") return `${title} · Browser`;
+  const title =
+    room === undefined ? say("roster.page.chat") : chatTitle(room, names, say);
+  if (detail === "messages") return say("roster.page.message", { chat: title });
+  if (detail === "screen") return say("roster.page.screen", { chat: title });
+  if (detail === "browser") return say("roster.page.browser", { chat: title });
   return title;
 }
 
@@ -122,7 +129,7 @@ export function WorkspaceHistory({
     readonly bar: HTMLDivElement | null | undefined;
     readonly children: ReactNode;
   }) {
-  const t = useT();
+  const say = useT();
   const { back, forward, recent: visits } = useWorkspaceHistory();
   // Direct bot reviews use a shared route but have no chat to revisit.
   const recent = useMemo(
@@ -150,14 +157,14 @@ export function WorkspaceHistory({
       items.push({
         key: chat === null ? `page:${page.key}` : `chat:${chat}`,
         kind: "page",
-        title: pageLabel(page, { chats, threads, names }, t),
+        title: pageLabel(page, { chats, threads, names }, say),
         unread: 0,
         draft: false,
         open: page.go,
       });
     }
     return items;
-  }, [bar, recent, chats, threads, names, t]);
+  }, [bar, recent, chats, threads, names, say]);
 
   if (bar === undefined) return children;
   return (
@@ -170,8 +177,8 @@ export function WorkspaceHistory({
                 variant="ghost"
                 size="icon"
                 className="in-window-strip:short-control"
-                aria-label="Go back"
-                title="Go back"
+                aria-label={t("roster.page.back")}
+                title={t("roster.page.back")}
                 disabled={back === null}
                 onClick={back ?? undefined}
               >
@@ -181,8 +188,8 @@ export function WorkspaceHistory({
                 variant="ghost"
                 size="icon"
                 className="in-window-strip:short-control"
-                aria-label="Go forward"
-                title="Go forward"
+                aria-label={t("roster.page.forward")}
+                title={t("roster.page.forward")}
                 disabled={forward === null}
                 onClick={forward ?? undefined}
               >

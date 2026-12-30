@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
+import { t, type PlainKey } from "../../i18n";
 import { haptic } from "../../ios";
 import { useWide } from "../shell/useWide";
 import {
@@ -88,19 +89,19 @@ function pastedFiles(data: DataTransfer | null): readonly File[] {
  * Why sending is not possible right now, or null when it is. An open reply
  * never blocks: the engine runs a session's follow-ups after it, in order.
  */
-function blocker(status: Engine["status"]): string | null {
+function blocker(status: Engine["status"]): PlainKey | null {
   switch (status) {
     case "online":
       return null;
     case "connecting":
     case "pairing":
-      return "Connecting to the engine…";
+      return "composer.hint.connecting";
     case "offline":
-      return "Offline. You can send once the engine reconnects.";
+      return "composer.hint.offline";
     case "suspended":
     case "replaced":
     case "unpaired":
-      return "Pair this device to send messages.";
+      return "composer.hint.unpaired";
   }
 }
 
@@ -441,11 +442,11 @@ export function Composer({
   const command = (several || hasAttachments) && (local !== null || action);
   const sharedCommand = several && command;
   const attachedCommand = hasAttachments && command;
-  const refused =
+  const refused: PlainKey | null =
     images.length > 0 && !takesImages
-      ? "images"
+      ? "composer.hint.noImages"
       : files.length > 0 && !takesFiles
-        ? "files"
+        ? "composer.hint.noFiles"
         : null;
   const invalid = tooLong || hasNul;
   const blocked = blocker(engine.status);
@@ -466,26 +467,29 @@ export function Composer({
       (trimmed === "" && !hasAttachments && attached.reading === 0));
   const canStop = turn > 0n && stopping !== turn && engine.status === "online";
   const cut = truncatedNote(files);
+  const refusal: PlainKey | null = hasNul
+    ? "composer.hint.nul"
+    : (attached.problem ??
+      (failed
+        ? "composer.send.failed"
+        : (refused ??
+          (unknownMention
+            ? "composer.hint.unknownMention"
+            : sharedCommand
+              ? "composer.hint.commandShared"
+              : attachedCommand
+                ? "composer.hint.commandAttached"
+                : blocked))));
   const hint = tooLong
-    ? `Too long: ${bytes.toString()} of ${MAX_MESSAGE_BYTES.toString()} bytes.`
-    : hasNul
-      ? "Remove the NUL character (U+0000) to send."
-      : (attached.problem ??
-        (failed
-          ? "Not sent. Check the connection and try again."
-          : refused !== null
-            ? `This engine takes no ${refused}. Remove them to send.`
-            : unknownMention
-              ? "Start with @ and a bot's name, or @all to send."
-              : sharedCommand
-                ? "A command goes to one participant. Mention only one."
-                : attachedCommand
-                  ? "A command takes no attachments. Remove them or the command."
-                  : (blocked ??
-                    cut ??
-                    "Enter to send, Shift+Enter for a new line.")));
+    ? t("composer.hint.tooLong", {
+        bytes: String(bytes),
+        max: String(MAX_MESSAGE_BYTES),
+      })
+    : refusal !== null
+      ? t(refusal)
+      : (cut ?? t("composer.hint.keys"));
   // About attachments, where focus need not be in the field it describes.
-  const alerting = hint === attached.problem;
+  const alerting = !invalid && attached.problem !== null;
   const field = useMessageField<MentionTarget | Command>({
     chat: bot.sessionId,
     text,
@@ -776,7 +780,9 @@ export function Composer({
     field.settle();
     send();
   };
-  const attachLabel = takesFiles ? "Attach files" : "Attach images";
+  const attachLabel = t(
+    takesFiles ? "composer.attach.files" : "composer.attach.images",
+  );
   const attachButton = attaches ? (
     <>
       <Input
@@ -845,10 +851,7 @@ export function Composer({
     >
       {hint}
       {onStep === undefined || alerting ? null : (
-        <span className="sr-only">
-          {" "}
-          Tab for the next bot, Escape then Tab to leave.
-        </span>
+        <span className="sr-only"> {t("composer.hint.tab")}</span>
       )}
     </FieldHint>
   );
@@ -856,7 +859,7 @@ export function Composer({
   return (
     <form
       ref={form}
-      aria-label={`Message ${name}`}
+      aria-label={t("composer.fieldFor", { name })}
       onSubmit={onSubmit}
       className={cn(
         `
@@ -926,9 +929,9 @@ export function Composer({
               />
               <p role="status" className="sr-only">
                 {attached.sending
-                  ? "Sending attachments…"
+                  ? t("composer.attach.sending")
                   : attached.reading > 0
-                    ? "Reading attachments…"
+                    ? t("composer.attach.reading")
                     : null}
               </p>
             </>
@@ -940,11 +943,11 @@ export function Composer({
             participants={participants}
             literal={action}
             large={large}
-            aria-label="Message"
+            aria-label={t("composer.field")}
             aria-describedby={hintId}
             aria-invalid={invalid && held === undefined}
             autoFocus={autoFocus}
-            placeholder={held ?? `Message ${name}`}
+            placeholder={held ?? t("composer.fieldFor", { name })}
             maxLength={MAX_MESSAGE_BYTES + text.length - message.length}
             onPaste={(event) => {
               const pasted = pastedFiles(event.clipboardData);
@@ -990,8 +993,8 @@ export function Composer({
               <Button
                 size="icon"
                 variant="ghost"
-                aria-label="Mention a participant"
-                title="Mention a participant"
+                aria-label={t("composer.mention")}
+                title={t("composer.mention")}
                 aria-haspopup="menu"
                 disabled={held !== undefined}
                 onClick={(event) => {
@@ -1011,13 +1014,13 @@ export function Composer({
             {wide && modelShown ? contextMeter : null}
             <SendButton
               ref={mainButton}
-              label={
+              label={t(
                 showsStop
                   ? replies > 1
-                    ? "Stop all replies"
-                    : "Stop the reply"
-                  : "Send message"
-              }
+                    ? "composer.stop.all"
+                    : "composer.stop"
+                  : "composer.send",
+              )}
               shows={
                 showsStop
                   ? "stop"
@@ -1073,15 +1076,17 @@ export function Composer({
         {commands !== null ? (
           <Suggestions<Command>
             {...field.listProps}
-            name="Commands"
+            name={t("composer.command.list")}
             options={commands}
             labelOf={(verb) => verb}
-            descriptionOf={(verb) => descriptions[verb]}
+            descriptionOf={(verb) => t(descriptions[verb])}
           />
         ) : targets !== null ? (
           <MentionSuggestions
             {...field.listProps}
-            name={group ? "Participants" : "Bots"}
+            name={t(
+              group ? "composer.mention.participants" : "composer.mention.bots",
+            )}
             options={targets}
             labelOf={(target) =>
               participantLabel(target, group ? bot.id : null)

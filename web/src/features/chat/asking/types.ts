@@ -30,6 +30,11 @@ export interface DateRange {
 export interface FileValue {
   readonly name: string;
   readonly content: string;
+  /**
+   * How many files were chosen at once, which have neither a name nor content
+   * here: only one can be sent, so the engine never gets this.
+   */
+  readonly count?: number;
 }
 
 export interface Option {

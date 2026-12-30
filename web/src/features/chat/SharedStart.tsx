@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, cn, Input } from "../../ui";
 import type { ChatTree } from "../connection";
 import { openThread, roomInArchive } from "../people/People";
@@ -69,7 +70,10 @@ export function SharedStart({
   } | null>(null);
   const [error, setError] = useState<{
     audience: Audience;
-    message: string;
+    /** What the directory says of it; null when it says nothing. */
+    message: string | null;
+    /** The key of that message, which follows the language. */
+    key?: PlainKey | undefined;
   } | null>(null);
 
   useEffect(() => {
@@ -98,14 +102,11 @@ export function SharedStart({
     if (!audience) return;
     setError(null);
     void people
-      .social(freshChat(others, bots, title), (message) => {
-        setError({ audience, message });
+      .social(freshChat(others, bots, title), (message, key) => {
+        setError({ audience, message, key });
       })
       .catch(() => {
-        setError(
-          (current) =>
-            current ?? { audience, message: "Couldn’t start the chat." },
-        );
+        setError((current) => current ?? { audience, message: null });
       });
   }
 
@@ -121,8 +122,8 @@ export function SharedStart({
       {group ? (
         <Input
           compact
-          aria-label="Group name (optional)"
-          placeholder="Group name (optional)"
+          aria-label={t("composer.shared.name")}
+          placeholder={t("composer.shared.name")}
           value={name}
           onChange={(event) => {
             setError(null);
@@ -137,16 +138,18 @@ export function SharedStart({
       ) : null}
       {tooLong ? (
         <p id={titleError} role="alert" className="text-destructive">
-          Use at most 120 bytes for the group name.
+          {t("composer.shared.nameTooLong")}
         </p>
       ) : null}
       {unavailable ? (
         <p role="alert" className="text-destructive">
-          A bot is no longer available. Remove it to continue.
+          {t("composer.shared.botGone")}
         </p>
       ) : error?.audience === audience ? (
         <p role="alert" className="text-destructive">
-          {error.message}
+          {error.key === undefined
+            ? (error.message ?? t("composer.shared.failed"))
+            : t(error.key)}
         </p>
       ) : null}
       {suggestion !== null && !archived ? (
@@ -165,7 +168,7 @@ export function SharedStart({
             disabled={online && people.busy}
             onClick={onBack}
           >
-            Cancel
+            {t("composer.recipients.cancel")}
           </Button>
         ) : null}
         <Button
@@ -173,7 +176,7 @@ export function SharedStart({
           disabled={!audience || people.busy || tooLong}
           onClick={start}
         >
-          Start new chat
+          {t("composer.shared.start")}
         </Button>
       </div>
     </div>

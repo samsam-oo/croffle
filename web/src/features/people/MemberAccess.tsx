@@ -1,14 +1,26 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button } from "../../ui";
 import { PersonHeading } from "./ProfileAvatar";
 import type { AccountAction, PeopleApi, User } from "./types";
 
-export const roles = { owner: "Owner", admin: "Admin", member: "Member" };
+/** The names of the roles, in the language of the moment they are read. */
+export const roles: Readonly<Record<User["role"], string>> = {
+  get owner() {
+    return t("people.role.owner");
+  },
+  get admin() {
+    return t("people.role.admin");
+  },
+  get member() {
+    return t("people.role.member");
+  },
+};
 
 interface Choice {
-  readonly label: string;
-  readonly detail?: string;
+  readonly label: PlainKey;
+  readonly detail?: PlainKey;
   readonly action: AccountAction;
 }
 
@@ -27,18 +39,18 @@ function choices(me: User, member: User): Choice[] {
   const options: Choice[] = [];
   if (me.role === "owner" && (admin || !member.suspended)) {
     options.push({
-      label: admin ? "Make member" : "Make admin",
+      label: admin ? "people.access.makeMember" : "people.access.makeAdmin",
       action: { op: "role", user, role: admin ? "member" : "admin" },
     });
   }
   options.push({
-    label: member.suspended ? "Restore access" : "Suspend account",
+    label: member.suspended ? "people.access.restore" : "people.access.suspend",
     action: { op: "suspend", user, suspended: !member.suspended },
   });
   if (me.role === "owner" && !member.suspended) {
     options.push({
-      label: "Transfer ownership",
-      detail: "Only the new owner can transfer it back.",
+      label: "people.access.transfer",
+      detail: "people.access.transferNote",
       action: { op: "transfer", user },
     });
   }
@@ -54,14 +66,14 @@ export function MemberAccess({
   readonly member: User;
   readonly done: () => void;
 }) {
-  const [confirm, setConfirm] = useState("");
+  const [confirm, setConfirm] = useState<PlainKey | null>(null);
   const options = choices(api.accounts.me, member);
   const selected = options.find(({ label }) => label === confirm);
   const cancel = useRef<HTMLButtonElement>(null);
   const previous = useRef<HTMLButtonElement>(null);
-  const [lastChoice, setLastChoice] = useState("");
+  const [lastChoice, setLastChoice] = useState<PlainKey | null>(null);
   useLayoutEffect(() => {
-    if (confirm !== "") cancel.current?.focus();
+    if (confirm !== null) cancel.current?.focus();
     else previous.current?.focus();
   }, [confirm]);
   return (
@@ -70,7 +82,10 @@ export function MemberAccess({
       <p className="text-center text-sm text-muted-foreground">
         {roles[member.role]}
         {member.suspended ? (
-          <span className="text-warning"> · Suspended</span>
+          <span className="text-warning">
+            {" "}
+            · {t("people.access.suspended")}
+          </span>
         ) : null}
       </p>
       {selected === undefined ? (
@@ -86,37 +101,37 @@ export function MemberAccess({
                 setConfirm(label);
               }}
             >
-              {label}
+              {t(label)}
             </Button>
           ))}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
           <h3 className="font-semibold wrap-anywhere">
-            {selected.label} · @{member.username}
+            {t(selected.label)} · @{member.username}
           </h3>
-          {selected.detail === undefined ? null : <p>{selected.detail}</p>}
+          {selected.detail === undefined ? null : <p>{t(selected.detail)}</p>}
           <div className="flex flex-wrap gap-2">
             <Button
               ref={cancel}
               variant="secondary"
               disabled={api.busy}
               onClick={() => {
-                setConfirm("");
+                setConfirm(null);
               }}
             >
-              Cancel
+              {t("people.cancel")}
             </Button>
             <Button
               variant="destructive"
               disabled={api.busy}
               onClick={() => {
                 api.account(selected.action).then(done, () => {
-                  setConfirm("");
+                  setConfirm(null);
                 });
               }}
             >
-              {selected.label}
+              {t(selected.label)}
             </Button>
           </div>
         </div>

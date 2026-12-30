@@ -1,5 +1,7 @@
 import { Paperclip } from "lucide-react";
 
+import { t } from "../../i18n";
+
 /** Over a chat while files are held over it; it never takes them itself. */
 export function DropOverlay() {
   return (
@@ -12,7 +14,7 @@ export function DropOverlay() {
       "
     >
       <Paperclip aria-hidden="true" className="size-5" />
-      <p role="status">Drop to attach</p>
+      <p role="status">{t("composer.attach.drop")}</p>
     </div>
   );
 }

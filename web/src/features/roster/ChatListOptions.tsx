@@ -1,6 +1,7 @@
 import { Ellipsis, LoaderCircle, Menu, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
+import { t } from "../../i18n";
 import { haptic } from "../../ios";
 import { Button, cn, Switch, useLongPress, type ButtonProps } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
@@ -76,8 +77,8 @@ export function ChatListOptions({
         ref={trigger}
         variant="ghost"
         size="icon"
-        aria-label="Chat list options"
-        title="Chat list options"
+        aria-label={t("roster.options")}
+        title={t("roster.options")}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         onPointerDown={() => {
@@ -116,7 +117,7 @@ export function ChatListOptions({
           ref={list}
           id={panelId}
           role="group"
-          aria-label="Chat list options"
+          aria-label={t("roster.options")}
           // Focusable, so a press on its padding keeps the focus inside.
           tabIndex={-1}
           className={cn(
@@ -144,9 +145,9 @@ export function ChatListOptions({
               hover:bg-muted
             "
           >
-            <span aria-hidden="true">Compact Mode</span>
+            <span aria-hidden="true">{t("roster.options.compact")}</span>
             <Switch
-              label="Compact Mode"
+              label={t("roster.options.compact")}
               checked={compact}
               onCheckedChange={onCompactChange}
             />

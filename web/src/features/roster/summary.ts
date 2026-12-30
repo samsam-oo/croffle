@@ -1,6 +1,6 @@
+import { t } from "../../i18n";
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { replyTail } from "../connection/replyTail";
-import { actorName } from "../chat/actors";
 import { Kept, sameElements } from "../chat/kept";
 import {
   oneToOne,
@@ -248,6 +248,8 @@ interface Speakers {
   readonly who: Pick<Engine, "deviceId">;
   /** The chat's bots and its possible guests; see `participantsOf`. */
   readonly participants: readonly Participant[];
+  /** `t` in the language of the summaries. */
+  readonly say: typeof t;
 }
 
 /**
@@ -261,7 +263,7 @@ function messageLine(
   attached: string,
   actorId: bigint,
   botId: bigint,
-  { who, participants }: Speakers,
+  { who, participants, say }: Speakers,
   partial: boolean,
 ): string | null {
   const readers = readersOf(text, botId, participants);
@@ -275,8 +277,12 @@ function messageLine(
   if (line === "") {
     return null;
   }
-  const actor = actorName(actorId, who);
-  return `${actor.charAt(0).toLocaleUpperCase()}${actor.slice(1)}: ${line}`;
+  return say(
+    actorId === who.deviceId
+      ? "roster.preview.you"
+      : "roster.preview.otherDevice",
+    { text: line },
+  );
 }
 
 /**
@@ -287,10 +293,10 @@ function replyLine(
   text: string,
   images: number,
   botId: bigint,
-  { participants }: Speakers,
+  { participants, say }: Speakers,
 ): string | null {
   const words = oneLine(plainPreview(text));
-  const line = words === "" ? attachmentsLabel(images, 0) : words;
+  const line = words === "" ? attachmentsLabel(images, 0, say) : words;
   if (line === "") {
     return null;
   }
@@ -319,7 +325,7 @@ function listed(message: ChatRoom["lastMessage"], speakers: Speakers): Latest {
     message.kind === "user"
       ? messageLine(
           message.text,
-          attachmentsLabel(images, message.fileCount ?? 0),
+          attachmentsLabel(images, message.fileCount ?? 0, speakers.say),
           message.actorId,
           message.botId,
           speakers,
@@ -395,7 +401,7 @@ function latestOf(
             item.type === "import_user"
               ? messageLine(
                   item.text,
-                  attachmentsLabel(item.images, 0),
+                  attachmentsLabel(item.images, 0, speakers.say),
                   item.actorId,
                   item.botId,
                   speakers,
@@ -407,7 +413,7 @@ function latestOf(
       case "user": {
         const preview = messageLine(
           item.text,
-          attachmentsLabel(item.images, item.files),
+          attachmentsLabel(item.images, item.files, speakers.say),
           item.actorId,
           item.botId,
           speakers,
@@ -447,9 +453,11 @@ function latestOf(
         }
         const preview =
           item.state === "failed"
-            ? "Reply failed"
+            ? speakers.say("roster.preview.failed")
             : (replyLine(item.text, 0, item.botId, speakers) ??
-              (item.state === "stopped" ? "Reply stopped" : null));
+              (item.state === "stopped"
+                ? speakers.say("roster.preview.stopped")
+                : null));
         if (preview !== null) {
           return { preview, createdAtMs: timeOf(events, item.key) };
         }
@@ -470,6 +478,8 @@ interface Source {
   readonly lastMessage: ChatRoom["lastMessage"];
   readonly bots: readonly Bot[];
   readonly deviceId: bigint;
+  /** Another function in another language. */
+  readonly say: typeof t;
 }
 
 function sameSource(a: Source, b: Source): boolean {
@@ -479,6 +489,7 @@ function sameSource(a: Source, b: Source): boolean {
     a.lastMessage === b.lastMessage &&
     a.bots === b.bots &&
     a.deviceId === b.deviceId &&
+    a.say === b.say &&
     sameElements(a.events, b.events)
   );
 }
@@ -541,7 +552,8 @@ export class Summaries {
  * timeline, state, and preview come from its own events only, never from
  * another chat of the same bot. A chat whose messages are not in the log
  * previews the one the engine lists with it. With the `last` summaries, only
- * those whose chat changed are made again.
+ * those whose chat changed are made again. What keeps them gives its own
+ * `say`, from `useT`.
  */
 export function summarize(
   events: readonly ChatEvent[],
@@ -549,6 +561,7 @@ export function summarize(
   bots: readonly Bot[],
   who: Pick<Engine, "deviceId">,
   last = new Summaries(),
+  say = t,
 ): ReadonlyMap<number, ChatSummary> {
   const sessions = new Map<bigint, ChatEvent[]>();
   for (const chat of chats) {
@@ -568,15 +581,16 @@ export function summarize(
         lastMessage,
         bots,
         deviceId,
+        say,
       },
     ]),
   );
   return last.of(
     sources,
     (id, { events: own, botId, members, lastMessage }, { timeline, moods }) => {
-      const participants = participantsOf(botId, members, bots);
+      const participants = participantsOf(botId, members, bots, say);
       const items = timeline.of(own, BigInt(id), participants);
-      const speakers: Speakers = { who, participants };
+      const speakers: Speakers = { who, participants, say };
       const { preview, createdAtMs } =
         latestOf(own, items, lastMessage, speakers) ??
         listed(lastMessage, speakers);

@@ -1,15 +1,11 @@
 import { useSyncExternalStore } from "react";
 
-const clock = new Intl.DateTimeFormat(undefined, {
-  hour: "numeric",
-  minute: "2-digit",
-});
-const day = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-});
+import { dateFormat, t } from "../../i18n";
+
+const clock = dateFormat({ hour: "numeric", minute: "2-digit" });
+const day = dateFormat({ month: "short", day: "numeric" });
 /** The format of a day outside the current year. */
-const dayWithYear = new Intl.DateTimeFormat(undefined, { dateStyle: "short" });
+const dayWithYear = dateFormat({ dateStyle: "short" });
 
 /**
  * The local midnight `days` calendar days from the day of `time`. Counts
@@ -31,11 +27,11 @@ function midnight(time: number, days: number): number {
  */
 export function chatTime(time: number, today: number): string | null {
   if (time === 0) return null;
-  if (time >= today && time < midnight(today, 1)) return clock.format(time);
-  if (time < today && time >= midnight(today, -1)) return "Yesterday";
+  if (time >= today && time < midnight(today, 1)) return clock(time);
+  if (time < today && time >= midnight(today, -1)) return t("roster.yesterday");
   return new Date(time).getFullYear() === new Date(today).getFullYear()
-    ? day.format(time)
-    : dayWithYear.format(time);
+    ? day(time)
+    : dayWithYear(time);
 }
 
 // The current local day, worked out again only once it is over. Every row

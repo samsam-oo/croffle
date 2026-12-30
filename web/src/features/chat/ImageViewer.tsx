@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
+import { useT } from "../../i18n";
 import {
   Button,
   cn,
@@ -26,10 +27,11 @@ const BESIDE = `
 
 /** Stands for an image on its way, or one that could not be loaded. */
 export function Missing({ failed }: { readonly failed: boolean }) {
+  const t = useT();
   return failed ? (
     <>
       <ImageOff aria-hidden="true" className="size-5" />
-      Retry
+      {t("chat.retry")}
     </>
   ) : (
     <LoaderCircle aria-hidden="true" className="size-5 sign-in-spinner" />
@@ -71,9 +73,13 @@ export function ImageViewer({
   /** Once closed: focuses what stands for the image shown last. */
   readonly onReturnFocus: () => void;
 }) {
+  const t = useT();
   const several = count > 1;
   const name = several
-    ? `Image ${String(index + 1)} of ${String(count)}`
+    ? t("chat.images.nth", {
+        number: String(index + 1),
+        total: String(count),
+      })
     : alone;
 
   const go = (next: number) => {
@@ -125,7 +131,9 @@ export function ImageViewer({
             {url === null ? (
               <Button
                 variant="outline"
-                aria-label={`Retry image ${String(index + 1)}`}
+                aria-label={t("chat.images.retry", {
+                  number: String(index + 1),
+                })}
                 onClick={onRetry}
               >
                 <Missing failed />
@@ -136,7 +144,7 @@ export function ImageViewer({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Previous image"
+                  aria-label={t("chat.images.previous")}
                   onClick={() => {
                     go(index - 1);
                   }}
@@ -153,7 +161,7 @@ export function ImageViewer({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Next image"
+                  aria-label={t("chat.images.next")}
                   onClick={() => {
                     go(index + 1);
                   }}
@@ -176,9 +184,7 @@ export function ImageViewer({
           {name}
         </DialogTitle>
         <DialogDescription className="sr-only">
-          {several
-            ? `${description}. The arrow keys show the others.`
-            : description}
+          {several ? t("chat.images.keys", { description }) : description}
         </DialogDescription>
         {url === undefined ? <Missing failed={false} /> : null}
       </ImageDialogContent>

@@ -1,6 +1,7 @@
 import { ImageOff, LoaderCircle, Monitor } from "lucide-react";
 import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 
+import { t, useT } from "../../../i18n";
 import {
   Badge,
   Button,
@@ -20,11 +21,6 @@ import { picksOf, valueOf, type WidgetProps } from "./widget";
 const MANY = 10;
 /** Most options that fit side by side in a table. */
 const MAX_COLUMNS = 3;
-
-const YES_NO: readonly Option[] = [
-  { id: "true", label: "Yes" },
-  { id: "false", label: "No" },
-];
 
 /** From `sm` up, where a comparison has room for columns. */
 const WIDE = "(min-width: 40rem)";
@@ -54,13 +50,14 @@ function DetailValue({
   readonly option: Option;
   readonly name: string;
 }) {
+  const t = useT();
   const { details = {} } = option;
   // A name such as "constructor" must not find what every object has.
   const value = Object.hasOwn(details, name) ? details[name] : undefined;
   return value === undefined ? (
     <>
       <span aria-hidden="true">–</span>
-      <span className="sr-only">Not given</span>
+      <span className="sr-only">{t("chatAsking.choice.notGiven")}</span>
     </>
   ) : (
     <PlainText text={value} />
@@ -189,6 +186,7 @@ function ImageChoices({
   readonly deviceKey: string;
   readonly choice: RenderChoice;
 }) {
+  const t = useT();
   const { image_cursor: cursor } = question;
   const count = Math.max(0, ...options.map(({ image = -1 }) => image + 1));
   const { urls, retry } = useMessageImages(
@@ -239,18 +237,26 @@ function ImageChoices({
             ),
           overlay:
             typeof url === "string" ? (
-              <Enlarge url={url} name={`picture of ${option.label}`} />
+              <Enlarge
+                url={url}
+                name={t("chatAsking.picture.of", { option: option.label })}
+                label={t("chatAsking.picture.openOf", {
+                  option: option.label,
+                })}
+              />
             ) : url === null && image !== undefined && cursor !== undefined ? (
               <Button
                 variant="secondary"
                 size="sm"
-                aria-label={`Retry picture of ${option.label}`}
+                aria-label={t("chatAsking.picture.retryOf", {
+                  option: option.label,
+                })}
                 className="absolute top-2 right-2"
                 onClick={() => {
                   retry(image);
                 }}
               >
-                Retry
+                {t("chatAsking.retry")}
               </Button>
             ) : null,
         });
@@ -265,12 +271,16 @@ function pickHint({ type, options, validation }: Question): string | null {
   const min = validation?.min_selected ?? 0;
   const max = validation?.max_selected ?? options.length;
   if (max >= options.length) {
-    return min > 1 ? `Choose at least ${String(min)}.` : null;
+    return min > 1
+      ? t("chatAsking.choice.atLeast", { min: String(min) })
+      : null;
   }
-  if (min === max) return `Choose ${String(max)}.`;
+  if (min === max) {
+    return t("chatAsking.choice.exactly", { number: String(max) });
+  }
   return min > 1
-    ? `Choose ${String(min)} to ${String(max)}.`
-    : `Choose up to ${String(max)}.`;
+    ? t("chatAsking.choice.between", { min: String(min), max: String(max) })
+    : t("chatAsking.choice.upTo", { max: String(max) });
 }
 
 function matches({ label, description = "" }: Option, query: string): boolean {
@@ -296,6 +306,7 @@ export function ChoiceInput({
   readonly screenshot?: string | undefined;
   readonly presentation: Presentation;
 }) {
+  const t = useT();
   const group = useId();
   const hintId = useId();
   const [query, setQuery] = useState("");
@@ -303,7 +314,12 @@ export function ChoiceInput({
   const { type, title } = question;
   const several = type === "multi_select";
   const yesNo = type === "boolean";
-  const options = yesNo ? YES_NO : (question.options ?? []);
+  const options: readonly Option[] = yesNo
+    ? [
+        { id: "true", label: t("chatAsking.choice.yes") },
+        { id: "false", label: t("chatAsking.choice.no") },
+      ]
+    : (question.options ?? []);
   const value = valueOf(answer);
   const picked = yesNo
     ? typeof value === "boolean"
@@ -370,7 +386,9 @@ export function ChoiceInput({
       label={<PlainText text={option.label} />}
       badge={
         question.recommended === option.id ? (
-          <Badge variant="secondary">Recommended</Badge>
+          <Badge variant="secondary">
+            {t("chatAsking.choice.recommended")}
+          </Badge>
         ) : undefined
       }
       detail={describe(
@@ -460,8 +478,8 @@ export function ChoiceInput({
         <>
           <Input
             type="search"
-            aria-label="Search options"
-            placeholder="Search options"
+            aria-label={t("chatAsking.choice.search")}
+            placeholder={t("chatAsking.choice.search")}
             autoComplete="off"
             value={query}
             onChange={(event) => {
@@ -477,7 +495,7 @@ export function ChoiceInput({
               ? null
               : options.some((option) => matches(option, query))
                 ? null
-                : "No option matches."}
+                : t("chatAsking.choice.noMatch")}
           </p>
         </>
       ) : null}

@@ -10,6 +10,7 @@ import {
   type TouchEvent,
 } from "react";
 
+import { t } from "../../i18n";
 import { haptic } from "../../ios";
 import type { ChatRoot, TreeChange } from "../connection";
 import {
@@ -104,7 +105,10 @@ export interface TreeDrag {
   readonly cardRef: (card: HTMLElement | null) => void;
   /** Props of an item's row, which drags it and takes drops. */
   readonly bind: (item: ChatRoot) => TreeDragProps;
-  /** What happened last, for a polite live region. */
+  /**
+   * What happened last, for a polite live region, in the language of this
+   * render.
+   */
   readonly announcement: string;
 }
 
@@ -322,6 +326,11 @@ function spotAt(
     : lands;
 }
 
+/** What `item` is called in an announcement. */
+function called(explorer: Explorer, item: ChatRoot): string {
+  return explorer.titleOf(item) ?? t("roster.move.thisItem");
+}
+
 interface Pending {
   /** The press or drag in progress, including before the row lifts. */
   press: { readonly held: ChatRoot; readonly stop: () => void } | null;
@@ -404,7 +413,13 @@ export function useTreeDrag({
     readonly by: "drag" | "keys";
   } | null>(null);
   const [spot, setSpot] = useState<Spot | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  /** What happened last, worded as it is rendered. */
+  const [announced, setAnnounced] = useState<{
+    readonly say: () => string;
+  } | null>(null);
+  const announce = useCallback((say: () => string) => {
+    setAnnounced({ say });
+  }, []);
   const current = { explorer, canChange, closed, expand, apply };
   const latest = useRef(current);
   const pending = useRef<Pending>({
@@ -513,21 +528,29 @@ export function useTreeDrag({
   /** Lands `held` on the row of `item` if it still may; says so. */
   const land = (held: ChatRoot, item: ChatRoot, mark: Mark): boolean => {
     const now = latest.current;
-    const title = now.explorer.titleOf(held) ?? "This item";
     const changes = now.canChange
       ? changesOn(now.explorer, held, item, mark)
       : [];
     if (changes.length === 0) {
-      setAnnouncement(`Can't move ${title} here.`);
+      announce(() =>
+        t("roster.move.refused", { title: called(now.explorer, held) }),
+      );
       return false;
     }
     now.apply(changes);
     if (mark === "into") now.expand(item.id);
-    const place = now.explorer.titleOf(item) ?? "";
-    setAnnouncement(
-      mark === "into"
-        ? `Moved ${title} into ${place}.`
-        : `Moved ${title} ${mark === "after" ? "below" : "above"} ${place}.`,
+    announce(() =>
+      t(
+        mark === "into"
+          ? "roster.move.into"
+          : mark === "after"
+            ? "roster.move.below"
+            : "roster.move.above",
+        {
+          title: called(now.explorer, held),
+          place: now.explorer.titleOf(item) ?? "",
+        },
+      ),
     );
     return true;
   };
@@ -535,14 +558,15 @@ export function useTreeDrag({
   /** Pins or unpins `held` if that still changes anything; says so. */
   const landPin = (held: ChatRoot, pinned: boolean) => {
     const now = latest.current;
-    const title = now.explorer.titleOf(held) ?? "This item";
     const changes = now.canChange ? pinChanges(now.explorer, held, pinned) : [];
-    if (changes.length === 0) {
-      setAnnouncement(`Can't move ${title} here.`);
-      return;
-    }
-    now.apply(changes);
-    setAnnouncement(`${pinned ? "Pinned" : "Unpinned"} ${title}.`);
+    const key =
+      changes.length === 0
+        ? "roster.move.refused"
+        : pinned
+          ? "roster.move.pinned"
+          : "roster.move.unpinned";
+    if (changes.length > 0) now.apply(changes);
+    announce(() => t(key, { title: called(now.explorer, held) }));
   };
 
   /** Follows one press from the row button to release or cancellation. */
@@ -768,13 +792,13 @@ export function useTreeDrag({
       box.press?.stop();
       setMoving(null);
       setSpot(null);
-      setAnnouncement("Move canceled.");
+      announce(() => t("roster.move.canceled"));
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
     };
-  }, [cancelable]);
+  }, [cancelable, announce]);
 
   useEffect(() => {
     const box = pending.current;
@@ -793,15 +817,17 @@ export function useTreeDrag({
     const items = explorer.places(section);
     const at = placeOf(items, item);
     if (at < 0) {
-      setAnnouncement(
-        `Can't move ${explorer.titleOf(item) ?? "This item"} here.`,
+      announce(() =>
+        t("roster.move.refused", { title: called(explorer, item) }),
       );
       return;
     }
     const next = items[at + (down ? 1 : -1)];
     if (next === undefined) {
-      setAnnouncement(
-        `${explorer.titleOf(item) ?? "This item"} is already ${down ? "last" : "first"}.`,
+      announce(() =>
+        t(down ? "roster.move.last" : "roster.move.first", {
+          title: called(explorer, item),
+        }),
       );
     } else if (land(item, next, down ? "after" : "before")) {
       refocus.current = { item, section, at };
@@ -832,10 +858,12 @@ export function useTreeDrag({
           event.preventDefault();
           setMoving({ held: item, by: "keys" });
           setSpot(null);
-          const title = explorer.titleOf(item) ?? "this item";
-          setAnnouncement(
-            `Cut ${title}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
-          );
+          announce(() => {
+            const title = explorer.titleOf(item);
+            return title === null
+              ? t("roster.move.cutThis", { keys: PASTE })
+              : t("roster.move.cut", { title, keys: PASTE });
+          });
         } else if (letter === "v" && live?.by === "keys") {
           event.preventDefault();
           if (land(live.held, item, pasteMark(explorer, live.held, item))) {
@@ -868,6 +896,6 @@ export function useTreeDrag({
     cardRef,
     bind,
     bindPin,
-    announcement,
+    announcement: announced?.say() ?? "",
   };
 }

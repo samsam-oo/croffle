@@ -1,9 +1,10 @@
 import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight } from "lucide-react";
 
+import { t, tx, useLocale } from "../../i18n";
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
-import { ownTitle } from "../labels";
+import { ownTitle, shownTitle } from "../labels";
 import { chatHref, navigate } from "../shell/navigation";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
@@ -35,14 +36,15 @@ function partyOf(notice: Notice, { labels, places }: Names) {
   const bot = labels.get(notice.botId) ?? notice.botName;
   const title = place === undefined ? ownTitle(notice.chatTitle) : place.title;
   return {
-    title: title ?? `Chat with ${bot}`,
+    title:
+      title === null ? t("chat.notice.chatWith", { bot }) : shownTitle(title),
     // Between chats of the same bot, the title alone.
     bot: title === null || BigInt(notice.botId) === notice.by ? null : bot,
     open: places === null || place?.open === true,
   };
 }
 
-const WAYS = { in: "From", out: "To" } as const;
+const WAYS = { in: "chat.notice.in", out: "chat.notice.out" } as const;
 
 /** In or out, for the eye: the words beside it say so too. */
 function WayIcon({ notice }: { readonly notice: Notice }) {
@@ -64,6 +66,7 @@ function Party({
   readonly names: Names;
   readonly linked?: boolean;
 }) {
+  useLocale();
   const { title, bot, open } = partyOf(notice, names);
   const shown = (
     <bdi>
@@ -72,36 +75,38 @@ function Party({
   );
   return (
     <>
-      <span className="sr-only">Notice: </span>
-      {WAYS[notice.direction]}{" "}
-      {linked && open ? (
-        <a
-          href={chatHref(notice.chatId)}
-          onClick={(event) => {
-            // The row it is in stays as it is.
-            event.stopPropagation();
-            if (
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            ) {
-              return;
-            }
-            event.preventDefault();
-            navigate("chat", String(notice.chatId));
-          }}
-          className="
-            rounded-sm font-medium text-foreground underline-offset-2
-            hover:underline
-            focus-visible:outline-2 focus-visible:outline-ring
-          "
-        >
-          {shown}
-        </a>
-      ) : (
-        <span className="font-medium text-foreground">{shown}</span>
-      )}
+      <span className="sr-only">{t("chat.notice")} </span>
+      {tx(WAYS[notice.direction], {
+        chat:
+          linked && open ? (
+            <a
+              href={chatHref(notice.chatId)}
+              onClick={(event) => {
+                // The row it is in stays as it is.
+                event.stopPropagation();
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                navigate("chat", String(notice.chatId));
+              }}
+              className="
+                rounded-sm font-medium text-foreground underline-offset-2
+                hover:underline
+                focus-visible:outline-2 focus-visible:outline-ring
+              "
+            >
+              {shown}
+            </a>
+          ) : (
+            <span className="font-medium text-foreground">{shown}</span>
+          ),
+      })}
       {bot === null ? null : (
         <>
           {" · "}
@@ -110,7 +115,7 @@ function Party({
           </bdi>
         </>
       )}
-      {notice.replyFailed ? " · reply failed" : null}
+      {notice.replyFailed ? ` · ${t("chat.notice.replyFailed")}` : null}
     </>
   );
 }
@@ -164,12 +169,13 @@ export function NoticeStack({
   /** Came in in sight, so it arrives softly, once. */
   readonly arriving: boolean;
 }) {
+  useLocale();
   const latest = notices.at(-1);
   if (latest === undefined) {
     return null;
   }
   const several = notices.length > 1;
-  const count = `${String(notices.length)} notices`;
+  const count = t("chat.notice.count", { count: notices.length });
   // On one line; U+FEFF is a hidden character to show, though `\s` matches it.
   const preview = (/^.{1,300}/su.exec(latest.text.trim())?.[0] ?? "").replace(
     /[^\S\uFEFF]+/gu,
@@ -178,7 +184,7 @@ export function NoticeStack({
   const { title, bot } = partyOf(latest, names);
   // The whole line, hidden characters spelled out, for a pointer on a cut one.
   const line = reveal(
-    `${several ? `${count}. ` : ""}${WAYS[latest.direction]} ${title}${bot === null ? "" : ` · ${bot}`}: ${preview}`,
+    `${several ? `${count}. ` : ""}${t(WAYS[latest.direction], { chat: title })}${bot === null ? "" : ` · ${bot}`}: ${preview}`,
   )
     .map((segment) => (segment.hidden ? segment.code : segment.text))
     .join("");

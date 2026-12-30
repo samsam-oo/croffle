@@ -1,4 +1,4 @@
-import { t } from "../../i18n";
+import { t, type PlainKey } from "../../i18n";
 
 /** Largest chat text the engine accepts, in bytes of UTF-8. */
 export const MAX_MESSAGE_BYTES = 16384;
@@ -379,7 +379,7 @@ export function attachmentsLabel(
 
 /** The size of a file, rounded up: "12 KB", "3.4 MB". */
 export function fileSize(bytes: number): string {
-  if (bytes < 1024) return `${String(bytes)} bytes`;
+  if (bytes < 1024) return t("chat.files.size", { size: String(bytes) });
   const kilobytes = Math.ceil(bytes / 1024);
   return kilobytes < 1024
     ? `${String(kilobytes)} KB`
@@ -404,11 +404,11 @@ export function truncatedNote(
 const CONNECTION_WRITE =
   /^\/(?:(discord|slack) (send|reply|react|unreact)|webhook send)(?=\s|$)/u;
 
-const connectionLabels: Readonly<Record<string, string>> = {
-  send: "Send message",
-  reply: "Send reply",
-  react: "Add reaction",
-  unreact: "Remove reaction",
+const connectionLabels: Readonly<Record<string, PlainKey>> = {
+  send: "chat.connection.send",
+  reply: "chat.connection.reply",
+  react: "chat.connection.react",
+  unreact: "chat.connection.unreact",
 };
 
 /**
@@ -423,26 +423,51 @@ export function parseConnectionWrite(
     return null;
   }
   const [, platform, op = ""] = match;
-  return platform === undefined
-    ? { label: "Post data", where: "to an outgoing webhook" }
-    : {
-        label: connectionLabels[op] ?? op,
-        where: `on ${platformNames[platform as Platform]}`,
-      };
+  if (platform === undefined) {
+    return {
+      label: t("chat.connection.post"),
+      where: t("chat.connection.webhook"),
+    };
+  }
+  const label = connectionLabels[op];
+  return {
+    label: label === undefined ? op : t(label),
+    where: t("chat.connection.on", {
+      platform: platformNames[platform as Platform],
+    }),
+  };
 }
 
+/** Read anew each time, so in the language of that moment. */
 export const actionLabels: Readonly<Record<ActionVerb, string>> = {
-  run: "Run command",
-  read: "Read file",
-  write: "Write file",
-  computer: "Computer input",
-  browser: "Browser action",
+  get run() {
+    return t("chat.action.run");
+  },
+  get read() {
+    return t("chat.action.read");
+  },
+  get write() {
+    return t("chat.action.write");
+  },
+  get computer() {
+    return t("chat.action.computer");
+  },
+  get browser() {
+    return t("chat.action.browser");
+  },
 };
 
+/** Read anew each time, like `actionLabels`. */
 export const channelLabels: Readonly<Record<ChannelCommand["verb"], string>> = {
-  say: "Send message",
-  react: "Add reaction",
-  recent: "Read recent messages",
+  get say() {
+    return t("chat.channel.say");
+  },
+  get react() {
+    return t("chat.channel.react");
+  },
+  get recent() {
+    return t("chat.channel.recent");
+  },
 };
 
 export const providerNames: Readonly<Record<"codex" | "claude", string>> = {
@@ -454,19 +479,19 @@ export const providerNames: Readonly<Record<"codex" | "claude", string>> = {
 export function replyErrorMessage(code: string): string {
   switch (code) {
     case "":
-      return "The reply ended unexpectedly.";
+      return t("chat.fault.reply.ended");
     case "limited":
-      return "Every account in this bot's order is rate limited or out of quota.";
+      return t("chat.fault.reply.limited");
     case "unauthorized":
-      return "No AI account could answer. Check AI Accounts in Settings.";
+      return t("chat.fault.reply.unauthorized");
     case "unavailable":
-      return "The reply was interrupted before it finished.";
+      return t("chat.fault.reply.unavailable");
     case "interrupted":
-      return "The reply stopped because the engine restarted.";
+      return t("chat.fault.reply.interrupted");
     case "runaway":
-      return "The reply was stopped because it called tools too many times.";
+      return t("chat.fault.reply.runaway");
     default:
-      return `Failed (${code}).`;
+      return t("chat.fault.unknown", { code });
   }
 }
 
@@ -474,11 +499,11 @@ export function replyErrorMessage(code: string): string {
 export function browserErrorMessage(code: string): string {
   switch (code) {
     case "unavailable":
-      return "The default browser is not running or did not answer.";
+      return t("chat.fault.browser.unavailable");
     case "forbidden":
-      return "Not allowed.";
+      return t("chat.fault.browser.forbidden");
     case "limited":
-      return "The default browser is busy. Try again shortly.";
+      return t("chat.fault.browser.limited");
     default:
       return errorMessage(code);
   }
@@ -489,31 +514,31 @@ export function errorMessage(code: string, channel = false): string {
   if (channel) {
     switch (code) {
       case "unavailable":
-        return "Not sent. No linked room could be reached.";
+        return t("chat.fault.channel.unavailable");
       case "forbidden":
-        return "Not allowed. The device that links this room is no longer active.";
+        return t("chat.fault.channel.forbidden");
       case "invalid":
-        return "Rejected as invalid. Check the command format and linked room.";
+        return t("chat.fault.channel.invalid");
       case "limited":
-        return "Too many messages to this room. Try again shortly.";
+        return t("chat.fault.channel.limited");
       case "conflict":
-        return "Not sent. The linked room changed since the approval.";
+        return t("chat.fault.channel.conflict");
     }
   }
   switch (code) {
     case "unavailable":
-      return "Unavailable. No online node with the needed scope replied.";
+      return t("chat.fault.unavailable");
     case "forbidden":
-      return "Not allowed. The node does not grant the scope this action needs.";
+      return t("chat.fault.forbidden");
     case "invalid":
-      return "Rejected as invalid. Check the command format.";
+      return t("chat.fault.invalid");
     case "limited":
-      return "Too many tasks on this node. Try again shortly.";
+      return t("chat.fault.limited");
     case "conflict":
-      return "Another turn or decision got there first.";
+      return t("chat.fault.conflict");
     case "unauthorized":
-      return "This device is no longer authorized.";
+      return t("chat.fault.unauthorized");
     default:
-      return `Failed (${code}).`;
+      return t("chat.fault.unknown", { code });
   }
 }

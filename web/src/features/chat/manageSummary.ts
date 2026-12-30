@@ -3,11 +3,11 @@
  * reading its JSON. Whatever these words leave out is named, so no setting
  * goes unnoticed; the exact request is there beside them.
  */
-import { t } from "../../i18n";
+import { t, type PlainKey } from "../../i18n";
 import { approvalLabel } from "../ai/approvalPolicy";
 import type { Engine } from "../connection";
 import type { Json } from "../connection/http";
-import { botLabels, displayLabels } from "../labels";
+import { botLabels, displayLabels, shownTitle } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import { SCOPES } from "../screen/scopes";
 import {
@@ -37,43 +37,170 @@ const MAX_TEXT = 200;
 /** The most IDs or names named one by one. */
 const MAX_LISTED = 5;
 
-/** What the fields are called where their own name says too little. */
-const NAMES: Readonly<Record<string, string>> = {
-  account_id: "AI account ID",
-  all: "Answers every message",
-  answer_bots: "Answers other bots",
-  app_tools: "Uses app tools",
-  dm: "Answers direct messages",
-  effort: "Effort",
-  fast: "Fast mode",
-  id: "ID",
-  instructions: "Directions",
-  keywords: "Answers keywords",
-  memory: "Uses bot memory",
-  memory_in_rooms: "Memory in channels",
-  memory_scope: "Memory for",
-  mention: "Answers mentions",
-  platform_history: "Reads platform history",
-  receive_only: "Only reads",
-  replied: "Answers replies",
-  soul: "Personality",
-  user_profile: "Uses your profile",
+type Names = Readonly<Record<string, PlainKey>>;
+
+/**
+ * What the known fields are called within a sentence; one missing here goes
+ * by its own name.
+ */
+const NAMES: Names = {
+  account_id: "chatManage.field.accountId",
+  after: "chatManage.field.after",
+  ai: "chatManage.field.ai",
+  all: "chatManage.field.all",
+  all_rooms: "chatManage.field.allRooms",
+  all_users: "chatManage.field.allUsers",
+  answer_bots: "chatManage.field.answerBots",
+  app: "chatManage.field.app",
+  app_tools: "chatManage.field.appTools",
+  archived: "chatManage.field.archived",
+  attempt: "chatManage.field.attempt",
+  before: "chatManage.field.before",
+  blocked_roles: "chatManage.field.blockedRoles",
+  blocked_rooms: "chatManage.field.blockedRooms",
+  blocked_users: "chatManage.field.blockedUsers",
+  broadcast: "chatManage.field.broadcast",
+  case_sensitive: "chatManage.field.caseSensitive",
+  channel_follow: "chatManage.field.channelFollow",
+  client_id: "chatManage.field.clientId",
+  compact: "chatManage.field.compact",
+  completed: "chatManage.field.completed",
+  context: "chatManage.field.context",
+  corner: "chatManage.field.corner",
+  cursor: "chatManage.field.cursor",
+  dm: "chatManage.field.dm",
+  effort: "chatManage.field.effort",
+  enable_chat: "chatManage.field.enableChat",
+  enable_knowledge: "chatManage.field.enableKnowledge",
+  enabled: "chatManage.field.enabled",
+  failed: "chatManage.field.failed",
+  fast: "chatManage.field.fast",
+  folder_id: "chatManage.field.folderId",
+  grant_id: "chatManage.field.grantId",
+  hidden: "chatManage.field.hidden",
+  id: "chatManage.field.id",
+  identity: "chatManage.field.identity",
+  ignore_others: "chatManage.field.ignoreOthers",
+  initiator_only: "chatManage.field.initiatorOnly",
+  instructions: "chatManage.field.instructions",
+  keywords: "chatManage.field.keywords",
+  kind: "chatManage.field.kind",
+  label: "chatManage.field.label",
+  live_updates: "chatManage.field.liveUpdates",
+  match_mode: "chatManage.field.matchMode",
+  memory: "chatManage.field.memory",
+  memory_in_rooms: "chatManage.field.memoryInRooms",
+  memory_scope: "chatManage.field.memoryScope",
+  memory_users: "chatManage.field.memoryUsers",
+  mention: "chatManage.field.mention",
+  message: "chatManage.field.message",
+  model: "chatManage.field.model",
+  name: "chatManage.field.name",
+  open: "chatManage.field.open",
+  org_id: "chatManage.field.orgId",
+  page: "chatManage.field.page",
+  pinned: "chatManage.field.pinned",
+  platform_history: "chatManage.field.platformHistory",
+  processing: "chatManage.field.processing",
+  profile_id: "chatManage.field.profileId",
+  provider: "chatManage.field.provider",
+  query: "chatManage.field.query",
+  read_bots: "chatManage.field.readBots",
+  read_edits: "chatManage.field.readEdits",
+  read_webhooks: "chatManage.field.readWebhooks",
+  receive_only: "chatManage.field.receiveOnly",
+  reconnect_id: "chatManage.field.reconnectId",
+  replied: "chatManage.field.replied",
+  reply: "chatManage.field.reply",
+  retention: "chatManage.field.retention",
+  revoke: "chatManage.field.revoke",
+  roles: "chatManage.field.roles",
+  rooms: "chatManage.field.rooms",
+  scope: "chatManage.field.scope",
+  search: "chatManage.field.search",
+  size: "chatManage.field.size",
+  soul: "chatManage.field.soul",
+  target_id: "chatManage.field.targetId",
+  target_kind: "chatManage.field.targetKind",
+  text: "chatManage.field.text",
+  theme: "chatManage.field.theme",
+  thread_follow: "chatManage.field.threadFollow",
+  threads: "chatManage.field.threads",
+  title: "chatManage.field.title",
+  turn: "chatManage.field.turn",
+  typing: "chatManage.field.typing",
+  user_id: "chatManage.field.userId",
+  user_profile: "chatManage.field.userProfile",
+  users: "chatManage.field.users",
+  view: "chatManage.field.view",
+  width: "chatManage.field.width",
+};
+
+/** The choices of the fields that have a few fixed ones. */
+const CHOICES: Readonly<Record<string, Names>> = {
+  corner: {
+    "top-left": "chatManage.choice.corner.topLeft",
+    "top-right": "chatManage.choice.corner.topRight",
+    "bottom-left": "chatManage.choice.corner.bottomLeft",
+    "bottom-right": "chatManage.choice.corner.bottomRight",
+  },
+  kind: {
+    chat: "chatManage.choice.kind.chat",
+    folder: "chatManage.choice.kind.folder",
+  },
+  match_mode: {
+    contains: "chatManage.choice.matchMode.contains",
+    starts: "chatManage.choice.matchMode.starts",
+    exact: "chatManage.choice.matchMode.exact",
+    regex: "chatManage.choice.matchMode.regex",
+  },
+  memory_scope: {
+    selected: "chatManage.choice.memoryScope.selected",
+    all: "chatManage.choice.memoryScope.all",
+    listed: "chatManage.choice.memoryScope.listed",
+  },
+  reply: {
+    same: "chatManage.choice.reply.same",
+    thread: "chatManage.choice.reply.thread",
+    channel: "chatManage.choice.reply.channel",
+  },
+  size: {
+    small: "chatManage.choice.size.small",
+    large: "chatManage.choice.size.large",
+  },
+  target_kind: {
+    chat: "chatManage.choice.kind.chat",
+    folder: "chatManage.choice.kind.folder",
+  },
+  theme: {
+    light: "chatManage.choice.theme.light",
+    dark: "chatManage.choice.theme.dark",
+  },
+  threads: {
+    mention: "chatManage.choice.threads.mention",
+    after_mention: "chatManage.choice.threads.afterMention",
+    after_reply: "chatManage.choice.threads.afterReply",
+    all: "chatManage.choice.threads.all",
+    never: "chatManage.choice.threads.never",
+  },
 };
 
 /** The fields of a bot's automatic learning, as its settings call them. */
-const LEARNING: Readonly<Record<string, string>> = {
-  memory: "Learn memories",
-  dream: "Dream",
-  dream_hour: "Dream hour",
-  dream_zone: "Dream time zone",
-  skills: "Learn skills",
-  skill_steps: "Tool steps before a skill review",
-  auto_enable: "Turn on new skills",
+const LEARNING: Names = {
+  memory: "chatManage.learning.memory",
+  dream: "chatManage.learning.dream",
+  dream_hour: "chatManage.learning.dreamHour",
+  dream_zone: "chatManage.learning.dreamZone",
+  skills: "chatManage.learning.skills",
+  skill_steps: "chatManage.learning.skillSteps",
+  auto_enable: "chatManage.learning.autoEnable",
 };
 
-/** What a bot may do in a channel on its own, where the key says too little. */
-const GRANTED: Readonly<Record<string, string>> = {
-  history: "read history",
+/** What a bot may do in a channel on its own. */
+const GRANTED: Names = {
+  send: "chatManage.grant.send",
+  react: "chatManage.grant.react",
+  history: "chatManage.grant.history",
 };
 
 function permissionRules(
@@ -81,36 +208,48 @@ function permissionRules(
   botOf: (value: Json | undefined) => string,
 ): string | null {
   const bots = fieldsOf(value);
-  if (bots === null) return value === undefined ? null : "Invalid permissions";
+  if (bots === null)
+    return value === undefined ? null : t("chatManage.rules.invalid");
   const entries = Object.entries(bots).map(([bot, rules]) => {
     const ruleFields = fieldsOf(rules);
     const listedRules =
       ruleFields === null
-        ? `invalid value ${words(rules) ?? "See the exact request"}`
+        ? t("chatManage.rules.invalidValue", { value: inWords(rules) })
         : Object.entries(ruleFields)
             .map(([rule, allowed]) =>
               typeof allowed === "boolean"
-                ? `${rule} ${allowed ? "allow" : "deny"}`
-                : `${rule} = ${words(allowed) ?? "See the exact request"}`,
+                ? t(
+                    allowed
+                      ? "chatManage.rules.allow"
+                      : "chatManage.rules.deny",
+                    { rule },
+                  )
+                : `${rule} = ${inWords(allowed)}`,
             )
             .join(", ");
-    return `${botOf(BigInt(/^[0-9]+$/u.test(bot) ? bot : "0"))}: ${listedRules || "no rules"}`;
+    return `${botOf(BigInt(/^[0-9]+$/u.test(bot) ? bot : "0"))}: ${listedRules || t("chatManage.rules.noneOfBot")}`;
   });
-  return entries.length === 0 ? "No rules" : entries.join("; ");
+  return entries.length === 0 ? t("chatManage.rules.none") : entries.join("; ");
 }
 
 /** Whom memory and the profile are used for. */
-const MEMORY_FOR: Readonly<Record<string, string>> = {
-  selected: "for people it names",
-  all: "for everyone it answers",
-  listed: "for everyone allowed by ID",
+const MEMORY_FOR: Names = {
+  all: "chatManage.memory.all",
+  listed: "chatManage.memory.listed",
 };
 
+/** What a field is called within a sentence. */
+function fieldWords(key: string): string {
+  return Object.hasOwn(NAMES, key)
+    ? known(NAMES, key)
+    : key.replace(/_/gu, " ").toLowerCase();
+}
+
+/** The same at the start of a line. */
 function fieldName(key: string): string {
-  if (Object.hasOwn(NAMES, key)) {
-    return NAMES[key] ?? key;
-  }
-  const words = key.replace(/_/gu, " ").replace(/\bid(s?)$/u, "ID$1");
+  const words = Object.hasOwn(NAMES, key)
+    ? known(NAMES, key)
+    : key.replace(/_/gu, " ").replace(/\bid(s?)$/u, "ID$1");
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
@@ -129,16 +268,16 @@ function words(value: Json): string | null {
   switch (typeof value) {
     case "string":
       return value === ""
-        ? "Empty"
+        ? t("chatManage.value.empty")
         : value.length > MAX_TEXT
-          ? `${value.slice(0, MAX_TEXT)}… (goes on in the exact request)`
+          ? t("chatManage.value.cut", { text: value.slice(0, MAX_TEXT) })
           : value;
     case "bigint":
       return value.toString();
     case "boolean":
-      return value ? "Yes" : "No";
+      return yesNo(value);
     default:
-      if (value === null) return "None";
+      if (value === null) return t("chatManage.value.none");
       if (!Array.isArray(value)) return null;
       return value.some((item) => typeof item === "object")
         ? null
@@ -147,15 +286,44 @@ function words(value: Json): string | null {
 }
 
 function listed(values: readonly Json[]): string {
-  if (values.length === 0) return "None";
-  const named = values.slice(0, MAX_LISTED).map((item) => words(item) ?? "…");
-  const more = values.length - named.length;
-  return `${named.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
+  if (values.length === 0) return t("chatManage.value.none");
+  const items = values
+    .slice(0, MAX_LISTED)
+    .map((item) => words(item) ?? "…")
+    .join(", ");
+  const more = values.length - MAX_LISTED;
+  return more > 0
+    ? t("chatManage.value.more", { items, more: String(more) })
+    : items;
 }
 
-/** `known[key]`, or the key itself when it is not a known one. */
-function named(known: Readonly<Record<string, string>>, key: string): string {
-  return Object.hasOwn(known, key) ? (known[key] ?? key) : key;
+/** `value` in words, or where to read it. */
+function inWords(value: Json): string {
+  return words(value) ?? t("chatManage.value.exact");
+}
+
+/** The value of the field `key`, with the words for a fixed choice. */
+function fieldValue(key: string, value: Json): string {
+  const choices = Object.hasOwn(CHOICES, key) ? CHOICES[key] : undefined;
+  return choices !== undefined &&
+    typeof value === "string" &&
+    Object.hasOwn(choices, value)
+    ? known(choices, value)
+    : inWords(value);
+}
+
+function yesNo(value: boolean): string {
+  return t(value ? "chatManage.value.yes" : "chatManage.value.no");
+}
+
+function onOff(value: boolean): string {
+  return t(value ? "chatManage.value.on" : "chatManage.value.off");
+}
+
+/** The text for `key`, or the key itself when it is not a known one. */
+function known(names: Names, key: string): string {
+  const name = Object.hasOwn(names, key) ? names[key] : undefined;
+  return name === undefined ? key : t(name);
 }
 
 /** This app's own plain values, as the fields of a request arrive. */
@@ -197,45 +365,60 @@ class Reader {
  * stays as it is.
  */
 function limitText(rate: Json | undefined, minutes: Json | undefined): string {
-  if (rate === 0n) return "No limit";
-  const span =
-    minutes === undefined
-      ? "in the same time as now"
-      : minutes === 1n
-        ? "every minute"
-        : `every ${words(minutes) ?? "unknown"} minutes`;
-  if (rate === undefined) return `Same number of messages, ${span}`;
-  return `${words(rate) ?? "unknown"} message${rate === 1n ? "" : "s"} ${span}`;
+  if (rate === 0n) return t("chatManage.limit.none");
+  const spoken = (value: Json) => words(value) ?? t("chatManage.value.unknown");
+  if (rate === undefined) {
+    return minutes === undefined || minutes === 1n
+      ? t("chatManage.limit.same.minute")
+      : t("chatManage.limit.same.minutes", { minutes: spoken(minutes) });
+  }
+  const messages = { count: rate === 1n ? 1 : 2, rate: spoken(rate) };
+  return minutes === undefined
+    ? t("chatManage.limit.sameTime", messages)
+    : minutes === 1n
+      ? t("chatManage.limit.minute", messages)
+      : t("chatManage.limit.minutes", {
+          ...messages,
+          minutes: spoken(minutes),
+        });
 }
 
 /** Everyone or every channel but some, or only the listed ones. */
 function access(
   reader: Reader,
   kind: "rooms" | "users",
-  everything: string,
+  everything: PlainKey,
 ): string | null {
   const all = reader.take(`all_${kind}`);
   const chosen = reader.take(kind);
   const blocked = reader.take(`blocked_${kind}`);
   const parts: string[] = [];
   if (all === true) {
-    parts.push(everything);
+    parts.push(t(everything));
   } else if (all === false && itemsOf(chosen).length === 0) {
-    parts.push("None");
+    parts.push(t("chatManage.value.none"));
   }
   if (itemsOf(chosen).length > 0) {
     parts.push(
-      `${all === true ? "listed but not needed" : "only"} ${listed(itemsOf(chosen))}`,
+      t(
+        all === true ? "chatManage.access.unneeded" : "chatManage.access.only",
+        { items: listed(itemsOf(chosen)) },
+      ),
     );
   } else if (all === undefined && chosen !== undefined) {
-    parts.push("none listed");
+    parts.push(t("chatManage.access.noneListed"));
   }
   if (itemsOf(blocked).length > 0) {
     parts.push(
-      `${all === false ? "blocked if opened to all" : "blocked"}: ${listed(itemsOf(blocked))}`,
+      t(
+        all === false
+          ? "chatManage.access.blockedIfOpen"
+          : "chatManage.access.blocked",
+        { items: listed(itemsOf(blocked)) },
+      ),
     );
   } else if (all === undefined && blocked !== undefined) {
-    parts.push("none blocked");
+    parts.push(t("chatManage.access.noneBlocked"));
   }
   return parts.length === 0 ? null : parts.join("; ");
 }
@@ -243,22 +426,24 @@ function access(
 /** What a bot answers, for a config that gives every trigger. */
 function triggers(rules: Reader): string {
   const answers = [
-    [rules.take("all"), "every message"],
-    [rules.take("mention"), "mentions"],
-    [rules.take("replied"), "replies to it"],
-    [rules.take("dm"), "direct messages"],
+    [rules.take("all"), "chatManage.answers.all"],
+    [rules.take("mention"), "chatManage.answers.mentions"],
+    [rules.take("replied"), "chatManage.answers.replies"],
+    [rules.take("dm"), "chatManage.answers.dm"],
   ] as const;
   const keywords = itemsOf(rules.take("keywords"));
   const found: string[] = answers
     .filter(([on]) => on === true)
-    .map(([, name]) => name);
+    .map(([, name]) => t(name));
   if (keywords.length > 0) {
-    found.push(`keywords ${listed(keywords)}`);
+    found.push(
+      t("chatManage.answers.keywords", { keywords: listed(keywords) }),
+    );
   }
   if (rules.take("receive_only") === true) {
-    return "Nothing, it only reads";
+    return t("chatManage.answers.onlyReads");
   }
-  return found.length === 0 ? "Nothing" : found.join(", ");
+  return found.length === 0 ? t("chatManage.value.nothing") : found.join(", ");
 }
 
 /**
@@ -303,25 +488,25 @@ function channel(
     typeof name === "string" ? name : null,
   ].filter((part) => part !== null);
   if (title.length > 0) {
-    rows.push(["Channel", title.join(" · ")]);
+    rows.push([t("chatManage.row.channel"), title.join(" · ")]);
   }
   const owner = reader.take("owner");
   if (owner !== undefined) {
-    rows.push(["Bot", botOf(owner)]);
+    rows.push([t("chatManage.row.bot"), botOf(owner)]);
   }
   const enabled = reader.take("enabled");
   if (enabled === false || (enabled === true && !whole)) {
-    rows.push(["Status", enabled ? "On" : "Off"]);
+    rows.push([t("chatManage.row.status"), onOff(enabled)]);
   }
 
   // Only people and channels of a platform are let in or kept out.
   const chat = provider === undefined ? null : isChat(provider);
   const given = fieldsOf(reader.take("rules"));
   if (chat !== false) {
-    const where = access(reader, "rooms", "every channel the bot can see");
-    if (where !== null) rows.push(["Where", where]);
-    const who = access(reader, "users", "everyone");
-    if (who !== null) rows.push(["Who", who]);
+    const where = access(reader, "rooms", "chatManage.access.allRooms");
+    if (where !== null) rows.push([t("chatManage.row.where"), where]);
+    const who = access(reader, "users", "chatManage.access.everyone");
+    if (who !== null) rows.push([t("chatManage.row.who"), who]);
     for (const roles of ["roles", "blocked_roles"]) {
       const ids = reader.take(roles);
       if (ids !== undefined && (itemsOf(ids).length > 0 || !whole)) {
@@ -333,8 +518,8 @@ function channel(
   const permissions = reader.take("permissions");
   if (permissions !== undefined) {
     rows.push([
-      "Action permissions",
-      permissionRules(permissions, botOf) ?? "No rules",
+      t("chatManage.row.actions"),
+      permissionRules(permissions, botOf) ?? t("chatManage.rules.none"),
     ]);
   }
 
@@ -344,14 +529,16 @@ function channel(
       const { bot, ...can } = fieldsOf(entry) ?? {};
       const actions = Object.entries(can)
         .filter(([, on]) => on === true)
-        .map(([action]) => named(GRANTED, action));
-      return `${botOf(bot)}: ${actions.length === 0 ? "nothing" : actions.join(", ")}`;
+        .map(([action]) => known(GRANTED, action));
+      return `${botOf(bot)}: ${actions.length === 0 ? t("chatManage.grant.nothing") : actions.join(", ")}`;
     });
     // No bot acts by itself on an incoming webhook.
     if (allowed.length > 0 || !whole || provider !== "incoming") {
       rows.push([
-        "On its own",
-        allowed.length === 0 ? "Nothing" : allowed.join("; "),
+        t("chatManage.row.alone"),
+        allowed.length === 0
+          ? t("chatManage.value.nothing")
+          : allowed.join("; "),
       ]);
     }
   }
@@ -362,14 +549,14 @@ function channel(
   if (given !== null) {
     const rules = new Reader(given);
     if (start !== null && chat === true) {
-      rows.push(["Answers", triggers(rules)]);
+      rows.push([t("chatManage.row.answers"), triggers(rules)]);
       rows.push([
         fieldName("platform_history"),
-        rules.take("platform_history") === true ? "Yes" : "No",
+        yesNo(rules.take("platform_history") === true),
       ]);
       const appTools = rules.take("app_tools");
       if (appTools !== undefined) {
-        rows.push(["App tools", appTools === true ? "On" : "Off"]);
+        rows.push([t("chatManage.row.appTools"), onOff(appTools === true)]);
       }
       const memory = rules.take("memory") === true;
       const profile = rules.take("user_profile") === true;
@@ -378,61 +565,69 @@ function channel(
       const inRooms =
         rules.take("memory_in_rooms") === true || scope === "listed";
       const users = itemsOf(rules.take("memory_users"));
-      const what = memory
-        ? profile
-          ? "Memory and your profile"
-          : "Memory"
-        : profile
-          ? "Your profile"
-          : null;
-      rows.push([
-        "Memory",
-        what === null
-          ? "Off"
-          : `${what}, ${typeof scope === "string" ? named(MEMORY_FOR, scope) : "unknown"}${scope === "selected" ? ` (${listed(users)})` : ""}${inRooms ? ", also in channels" : ", in direct messages"}`,
-      ]);
+      let shared = t("chatManage.value.off");
+      if (memory || profile) {
+        const what = t(
+          memory
+            ? profile
+              ? "chatManage.memory.both"
+              : "chatManage.memory.memory"
+            : "chatManage.memory.profile",
+        );
+        const who =
+          scope === "selected"
+            ? t("chatManage.memory.selected", { people: listed(users) })
+            : typeof scope === "string"
+              ? known(MEMORY_FOR, scope)
+              : t("chatManage.value.unknown");
+        shared = t(
+          inRooms ? "chatManage.memory.rooms" : "chatManage.memory.dm",
+          { what, who },
+        );
+      }
+      rows.push([t("chatManage.row.memory"), shared]);
     }
     for (const [key, value] of rules.rest()) {
       if (start === null) {
-        rows.push([fieldName(key), words(value) ?? "See the exact request"]);
+        rows.push([fieldName(key), fieldValue(key, value)]);
       } else if (!same(value, start.rules[key as keyof typeof start.rules])) {
-        changed.push(fieldName(key).toLowerCase());
+        changed.push(fieldWords(key));
       }
     }
   }
 
   const rooms = Object.keys(fieldsOf(reader.take("overrides")) ?? {});
   if (rooms.length > 0) {
-    rows.push(["Own rules in", listed(rooms)]);
+    rows.push([t("chatManage.row.ownRules"), listed(rooms)]);
   }
   const directions = reader.take("instructions");
   if (directions !== undefined && (directions !== "" || !whole)) {
-    rows.push(["Directions", words(directions) ?? "See the exact request"]);
+    rows.push([fieldName("instructions"), inWords(directions)]);
   }
   for (const [name, key] of [
-    ["Limit in total", "rate"],
-    ["Limit per person", "user_rate"],
+    ["chatManage.row.limitTotal", "rate"],
+    ["chatManage.row.limitPerson", "user_rate"],
   ] as const) {
     const rate = reader.take(key);
     const minutes = reader.take(`${key}_minutes`);
     if (rate === undefined && minutes === undefined) continue;
     // No limit is where a whole config starts: the rest says so.
     if (whole && rate === 0n) continue;
-    rows.push([name, limitText(rate, minutes)]);
+    rows.push([t(name), limitText(rate, minutes)]);
   }
   for (const [key, value] of reader.rest()) {
     if (start === null) {
-      rows.push([fieldName(key), words(value) ?? "See the exact request"]);
+      rows.push([fieldName(key), fieldValue(key, value)]);
     } else if (!same(value, start[key as keyof typeof start])) {
-      changed.push(fieldName(key).toLowerCase());
+      changed.push(fieldWords(key));
     }
   }
   if (start !== null) {
     rows.push([
-      "The rest",
+      t("chatManage.row.rest"),
       changed.length === 0
-        ? "Croffle’s defaults"
-        : `Not the defaults: ${changed.join(", ")}`,
+        ? t("chatManage.rest.defaults")
+        : t("chatManage.rest.changed", { fields: changed.join(", ") }),
     ]);
   }
   return rows;
@@ -456,11 +651,12 @@ export function manageSummary(
   const labels = botLabels(bots);
   const botOf = (value: Json | undefined) =>
     typeof value === "bigint"
-      ? (labels.get(Number(value)) ?? `Unknown bot (ID ${value.toString()})`)
-      : "Unknown bot";
+      ? (labels.get(Number(value)) ??
+        t("chatManage.unknown.botId", { id: value.toString() }))
+      : t("chatManage.unknown.bot");
   const nodeOf = (value: Json) =>
     displayLabels(nodes, nodeLabel).get(Number(value)) ??
-    `Unknown node (ID ${words(value) ?? ""})`;
+    t("chatManage.unknown.node", { id: words(value) ?? "" });
 
   const rows: (readonly [string, string])[] = [];
   const cautions: string[] = [];
@@ -471,20 +667,24 @@ export function manageSummary(
 
   if (op === "revoke_device" && id !== undefined) {
     rows.push([
-      "Device",
+      t("chatManage.row.device"),
       displayLabels(devices, deviceName).get(id) ??
-        `Unknown device (ID ${String(id)})`,
+        t("chatManage.unknown.device", { id: String(id) }),
     ]);
     if (BigInt(id) === deviceId) {
-      cautions.push("This is the device you are using now.");
+      cautions.push(t("chatManage.caution.thisDevice"));
     }
     const linked = devices.find((device) => device.linked_device_id === id);
     if (linked !== undefined) {
       const name = displayLabels(devices, deviceName).get(linked.id);
-      cautions.push(`Its node, ${name ?? deviceName(linked)}, is removed too.`);
+      cautions.push(
+        t("chatManage.caution.linkedNode", {
+          name: name ?? deviceName(linked),
+        }),
+      );
     }
   } else if (id !== undefined) {
-    rows.push(["Node", nodeOf(BigInt(id))]);
+    rows.push([t("chatManage.row.node"), nodeOf(BigInt(id))]);
   }
 
   const config = fieldsOf(reader.take("config"));
@@ -497,37 +697,43 @@ export function manageSummary(
   for (const [key, value] of reader.rest()) {
     switch (key) {
       case "bot_id":
-        rows.push(["Bot", botOf(value)]);
+        rows.push([t("chatManage.row.bot"), botOf(value)]);
         break;
       case "bot_ids":
       case "members":
         rows.push([
-          "Bots",
+          t("chatManage.row.bots"),
           value === null
-            ? "All bots, including new ones"
+            ? t("chatManage.bots.all")
             : itemsOf(value).length === 0
-              ? "No bots"
+              ? t("chatManage.bots.none")
               : itemsOf(value).map(botOf).join(", "),
         ]);
         break;
       case "node_id":
-        rows.push(["Node", value === null ? "None" : nodeOf(value)]);
-        break;
-      case "session_id":
-      case "chat_id":
         rows.push([
-          "Chat",
-          tree?.chats.find((room) => room.id === Number(value))?.title ??
-            `Unknown chat (ID ${words(value) ?? ""})`,
+          t("chatManage.row.node"),
+          value === null ? t("chatManage.value.none") : nodeOf(value),
         ]);
         break;
+      case "session_id":
+      case "chat_id": {
+        const chat = tree?.chats.find((room) => room.id === Number(value));
+        rows.push([
+          t("chatManage.row.chat"),
+          chat === undefined
+            ? t("chatManage.unknown.chat", { id: words(value) ?? "" })
+            : shownTitle(chat.title),
+        ]);
+        break;
+      }
       case "url":
-        rows.push(["Address", words(value) ?? "See the exact request"]);
+        rows.push([t("chatManage.row.address"), inWords(value)]);
         break;
       case "stdio": {
         const { command, args } = fieldsOf(value) ?? {};
         rows.push([
-          "Command",
+          t("chatManage.row.command"),
           commandText({
             command: typeof command === "string" ? command : "",
             args: itemsOf(args).map((arg) => words(arg) ?? ""),
@@ -537,38 +743,37 @@ export function manageSummary(
       }
       case "scopes":
         rows.push([
-          "Allows",
+          t("chatManage.row.allows"),
           typeof value === "bigint"
             ? SCOPES.filter(({ bit }) => (Number(value) & bit) !== 0)
                 .map(({ label }) => label)
-                .join(", ") || "Nothing"
+                .join(", ") || t("chatManage.value.nothing")
             : itemsOf(value)
                 .map((scope) =>
-                  typeof scope === "string" ? scopeLabel(scope) : "Unknown",
+                  typeof scope === "string"
+                    ? scopeLabel(scope)
+                    : t("chatManage.unknown.scope"),
                 )
-                .join("; ") || "Nothing",
+                .join("; ") || t("chatManage.value.nothing"),
         ]);
         break;
       case "approvals": {
         const policy: Fields = fieldsOf(value) ?? {};
         const modes = Object.entries(policy);
         for (const [name, mode] of [
-          ["Runs alone", "auto"],
-          ["Asks first", "manual"],
+          ["chatManage.row.runsAlone", "auto"],
+          ["chatManage.row.asksFirst", "manual"],
         ] as const) {
           const kinds = modes
             .filter(([, set]) => set === mode)
             .map(([action]) => approvalLabel(action));
-          if (kinds.length > 0) rows.push([name, kinds.join(", ")]);
+          if (kinds.length > 0) rows.push([t(name), kinds.join(", ")]);
         }
         break;
       }
       case "learning":
         for (const [name, set] of Object.entries(fieldsOf(value) ?? {})) {
-          rows.push([
-            named(LEARNING, name),
-            words(set) ?? "See the exact request",
-          ]);
+          rows.push([known(LEARNING, name), inWords(set)]);
         }
         break;
       case "images": {
@@ -583,23 +788,32 @@ export function manageSummary(
                 ? itemsOf(chosen)
                     .map((account) => pictureAccount(Number(account), accounts))
                     .join(t("chat.manage.pictures.then"))
-                : "See the exact request",
+                : t("chatManage.value.exact"),
         ]);
         break;
       }
       case "steps":
         rows.push([
-          "Models",
+          t("chatManage.row.models"),
           itemsOf(value)
             .map((step) => {
               const { model, account_id: account } = fieldsOf(step) ?? {};
-              return `${typeof model === "string" && model !== "" ? model : "Auto"}${typeof account === "bigint" ? ` (account ID ${account.toString()})` : ""}`;
+              const name =
+                typeof model === "string" && model !== ""
+                  ? model
+                  : t("chatManage.models.auto");
+              return typeof account === "bigint"
+                ? t("chatManage.models.of", {
+                    model: name,
+                    id: account.toString(),
+                  })
+                : name;
             })
-            .join(", then "),
+            .join(t("chatManage.models.then")),
         ]);
         break;
       default:
-        rows.push([fieldName(key), words(value) ?? "See the exact request"]);
+        rows.push([fieldName(key), fieldValue(key, value)]);
     }
   }
   if (
@@ -607,7 +821,7 @@ export function manageSummary(
     (kind === "add" || kind === "update") &&
     body["node_id"] === undefined
   ) {
-    rows.push(["Called from", "This engine"]);
+    rows.push([t("chatManage.row.caller"), t("chatManage.caller.engine")]);
   }
   return { rows, cautions };
 }

@@ -3,13 +3,21 @@
  * worker, which ends with the reading and takes a hostile file's memory and
  * time with it.
  */
+import { t, type PlainKey } from "../../i18n";
 import { MAX_FILE_TEXT_BYTES } from "../connection";
 
 /** Longest a file is read. */
 const LIMIT_MS = 60_000;
 
-/** Why a file has no text to send; the message tells the user. */
-export class ExtractError extends Error {}
+/** Why a file has no text to send; `problem` tells the user. */
+export class ExtractError extends Error {
+  readonly problem: PlainKey;
+
+  constructor(problem: PlainKey) {
+    super(t(problem));
+    this.problem = problem;
+  }
+}
 
 export interface Extracted {
   readonly text: string;
@@ -38,8 +46,8 @@ export function cutText(text: string): Extracted {
 
 /**
  * What `read` makes of `worker`, which then ends. It also ends, and this
- * rejects, once `signal` aborts or it fails to load; after `LIMIT_MS` this
- * settles as `late` does.
+ * rejects, once `signal` aborts, which nobody is told, or it fails to load;
+ * after `LIMIT_MS` this settles as `late` does.
  */
 export async function withWorker<T>(
   worker: Worker,
@@ -52,17 +60,17 @@ export async function withWorker<T>(
     signal.addEventListener(
       "abort",
       () => {
-        reject(new ExtractError("stopped"));
+        reject(new ExtractError("composer.file.notRead"));
       },
       { once: true },
     );
     worker.addEventListener("error", () => {
-      reject(new ExtractError("This file could not be read. Try again."));
+      reject(new ExtractError("composer.file.notRead"));
     });
     timer = window.setTimeout(resolve, LIMIT_MS);
   });
   try {
-    if (signal.aborted) throw new ExtractError("stopped");
+    if (signal.aborted) throw new ExtractError("composer.file.notRead");
     return await Promise.race([read(), stopped.then(late)]);
   } finally {
     window.clearTimeout(timer);
@@ -79,7 +87,7 @@ export interface WorkbookQuestion {
 /** Without either, the archive is no workbook. */
 export interface WorkbookAnswer {
   readonly text?: string;
-  readonly problem?: string;
+  readonly problem?: PlainKey;
 }
 
 /**
@@ -89,7 +97,7 @@ export interface WorkbookAnswer {
 export async function workbookFileText(
   bytes: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
-  other: string,
+  other: PlainKey,
 ): Promise<Extracted> {
   const worker = new Worker(new URL("./workbook.worker.ts", import.meta.url), {
     type: "module",
@@ -109,9 +117,7 @@ export async function workbookFileText(
         worker.postMessage(question, [bytes.buffer]);
       }),
     () => {
-      throw new ExtractError(
-        "This Excel file takes too long to read. Save part of it as CSV.",
-      );
+      throw new ExtractError("composer.file.excelSlow");
     },
   );
   if (text === undefined) throw new ExtractError(problem ?? other);

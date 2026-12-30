@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 
+import { t, useLocale, useT } from "../../../i18n";
 import { Button, Input, Slider, Textarea } from "../../../ui";
 import type { Presentation, Question, QuestionType } from "./types";
 import { textAnswer, textOf, valueOf, type WidgetProps } from "./widget";
@@ -30,7 +31,10 @@ function lengthHint(text: string, question: Question): string | null {
   const max = question.validation?.max_length;
   if (max === undefined || text.length < max * NEARLY_FULL) return null;
   // Code points, as the engine counts them.
-  return `${String(Array.from(text).length)} of ${String(max)} characters`;
+  return t("chatAsking.field.length", {
+    length: String(Array.from(text).length),
+    max: String(max),
+  });
 }
 
 /** A line of text, a place, or a longer text. */
@@ -40,6 +44,7 @@ export function TextInput({
   onChange,
   presentation,
 }: WidgetProps & { readonly presentation: Presentation }) {
+  const t = useT();
   const hintId = useId();
   const text = textOf(answer);
   const hint = lengthHint(text, question);
@@ -49,7 +54,7 @@ export function TextInput({
     "aria-describedby": hint === null ? undefined : hintId,
     "aria-required": question.required !== false,
     placeholder:
-      question.placeholder ?? (place ? "Place or address" : undefined),
+      question.placeholder ?? (place ? t("chatAsking.field.place") : undefined),
     value: text,
   };
   return (
@@ -82,17 +87,29 @@ function parseNumber(text: string): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-function rangeHint({ validation = {}, unit }: Question): string | null {
-  const { min, max } = validation;
-  const end = unit === undefined ? "" : ` ${unit}`;
+function withUnit(number: number, { unit }: Question): string {
+  return unit === undefined ? String(number) : `${String(number)} ${unit}`;
+}
+
+function rangeHint(question: Question): string | null {
+  const { min, max } = question.validation ?? {};
   if (min !== undefined && max !== undefined) {
-    return `From ${String(min)} to ${String(max)}${end}`;
+    return t("chatAsking.field.range", {
+      min: String(min),
+      max: withUnit(max, question),
+    });
   }
-  if (min !== undefined) return `${String(min)}${end} or more`;
-  return max === undefined ? null : `${String(max)}${end} or less`;
+  if (min !== undefined) {
+    return t("chatAsking.field.orMore", { min: withUnit(min, question) });
+  }
+  return max === undefined
+    ? null
+    : t("chatAsking.field.orLess", { max: withUnit(max, question) });
 }
 
 export function NumberInput({ question, answer, onChange }: WidgetProps) {
+  // `rangeHint` is in the language of the app.
+  useLocale();
   const hintId = useId();
   const unitId = useId();
   const value = valueOf(answer);
@@ -165,15 +182,13 @@ function middle(min: number, max: number, step: number): number {
  * confirmed it counts as no answer.
  */
 export function SliderInput({ question, answer, onChange }: WidgetProps) {
+  const t = useT();
   const id = useId();
   const { min = 0, max = 100, step = 1 } = question.validation ?? {};
   const value = valueOf(answer);
   const set = typeof value === "number";
   const shown = set ? value : middle(min, max, step);
-  const label = (number: number) =>
-    question.unit === undefined
-      ? String(number)
-      : `${String(number)} ${question.unit}`;
+  const label = (number: number) => withUnit(number, question);
   const change = (next: number) => {
     onChange({ state: "answered", value: next });
   };
@@ -184,7 +199,7 @@ export function SliderInput({ question, answer, onChange }: WidgetProps) {
           htmlFor={id}
           className="text-base font-medium text-foreground tabular-nums"
         >
-          {set ? label(shown) : "Not set"}
+          {set ? label(shown) : t("chatAsking.field.notSet")}
         </output>
         {set ? null : (
           <Button
@@ -196,14 +211,18 @@ export function SliderInput({ question, answer, onChange }: WidgetProps) {
               document.getElementById(id)?.focus();
             }}
           >
-            {`Use ${label(shown)}`}
+            {t("chatAsking.field.use", { value: label(shown) })}
           </Button>
         )}
       </div>
       <Slider
         id={id}
         aria-label={question.title}
-        aria-valuetext={set ? label(shown) : `Not set, at ${label(shown)}`}
+        aria-valuetext={
+          set
+            ? label(shown)
+            : t("chatAsking.field.notSetAt", { value: label(shown) })
+        }
         min={min}
         max={max}
         step={step}
@@ -248,6 +267,7 @@ export function MomentInput({ question, answer, onChange }: WidgetProps) {
 }
 
 export function DateRangeInput({ question, answer, onChange }: WidgetProps) {
+  const t = useT();
   const id = useId();
   const value = valueOf(answer);
   const range =
@@ -271,7 +291,7 @@ export function DateRangeInput({ question, answer, onChange }: WidgetProps) {
     >
       <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor={`${id}-start`} className="text-sm text-foreground">
-          Start
+          {t("chatAsking.field.start")}
         </label>
         <Input
           id={`${id}-start`}
@@ -286,7 +306,7 @@ export function DateRangeInput({ question, answer, onChange }: WidgetProps) {
       </div>
       <div className="flex min-w-0 flex-col gap-1">
         <label htmlFor={`${id}-end`} className="text-sm text-foreground">
-          End
+          {t("chatAsking.field.end")}
         </label>
         <Input
           id={`${id}-end`}
@@ -312,6 +332,7 @@ function normalColor(text: string): string {
 
 /** A color by its hex code, typed or taken from the system's picker. */
 export function ColorInput({ question, answer, onChange }: WidgetProps) {
+  const t = useT();
   const color = textOf(answer);
   const [draft, setDraft] = useState("");
   const change = (text: string) => {
@@ -327,7 +348,7 @@ export function ColorInput({ question, answer, onChange }: WidgetProps) {
     >
       <Input
         type="color"
-        aria-label={`Pick a color: ${question.title}`}
+        aria-label={t("chatAsking.field.color", { question: question.title })}
         // The picker needs a full code, so without one it starts at black.
         value={HEX.test(color) ? color : "#".padEnd(7, "0")}
         onChange={(event) => {

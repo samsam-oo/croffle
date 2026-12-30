@@ -99,8 +99,11 @@ export function UserMessage({
       ) : null}
       {start && (from !== null || to !== null) ? (
         <Sender mine>
-          {from === null ? null : `From ${from}`}
-          {to === null ? null : from === null ? `To ${to}` : ` to ${to}`}
+          {from === null
+            ? to !== null && t("chat.message.to", { to })
+            : to === null
+              ? t("chat.message.from", { from })
+              : t("chat.message.fromTo", { from, to })}
         </Sender>
       ) : null}
       {quote === undefined || text !== null || editor !== undefined ? null : (

@@ -1,7 +1,7 @@
 import { CircleAlert, CircleCheck, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { t } from "../../i18n";
+import { t, type PlainKey } from "../../i18n";
 import { DRAW } from "./pictures";
 import { PlainText } from "./PlainText";
 import { browserErrorMessage, errorMessage } from "./text";
@@ -9,9 +9,9 @@ import type { Outcome as OutcomeData } from "./timeline";
 import { agentErrorMessage } from "./tool";
 
 /** What the engine reports after delivering `/say` or `/react`. */
-const channelResults: Readonly<Record<string, string>> = {
-  sent: "Sent to the linked room",
-  reacted: "Reaction added in the linked room",
+const channelResults: Readonly<Record<string, PlainKey>> = {
+  sent: "chatTools.outcome.roomSent",
+  reacted: "chatTools.outcome.roomReacted",
 };
 
 /** Why an action failed. */
@@ -20,7 +20,8 @@ export function ErrorLine({ children }: { readonly children: ReactNode }) {
     <p className="flex items-start gap-2 text-sm text-destructive">
       <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
       <span className="min-w-0 wrap-break-word">
-        <span className="font-medium">Error</span> · {children}
+        <span className="font-medium">{t("chatTools.outcome.error")}</span> ·{" "}
+        {children}
       </span>
     </p>
   );
@@ -48,7 +49,7 @@ export function Outcome({
   readonly mcpFailure?: boolean;
 }) {
   if (mcpFailure) {
-    return <ErrorLine>The MCP tool reported a failure.</ErrorLine>;
+    return <ErrorLine>{t("chatTools.outcome.mcpFailed")}</ErrorLine>;
   }
   if (outcome.kind === "error") {
     return (
@@ -61,12 +62,13 @@ export function Outcome({
       </ErrorLine>
     );
   }
-  const recipient = actor === undefined ? null : ` · for ${actor}`;
+  const recipient =
+    actor === undefined ? null : ` · ${t("chatTools.outcome.for", { actor })}`;
   const delivered =
     connection !== undefined
       ? connection.startsWith(DRAW)
-        ? t("chat.picture.loaded")
-        : "Sent"
+        ? "chat.picture.loaded"
+        : "chatTools.outcome.sent"
       : outcome.channel
         ? channelResults[outcome.text]
         : undefined;
@@ -75,7 +77,7 @@ export function Outcome({
       <p className="flex items-start gap-2 text-sm text-muted-foreground">
         <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
         <span>
-          <span className="font-medium text-foreground">{delivered}</span>
+          <span className="font-medium text-foreground">{t(delivered)}</span>
           {recipient}
         </span>
       </p>
@@ -86,7 +88,9 @@ export function Outcome({
       <span className="flex items-center gap-1 text-xs text-muted-foreground">
         <SquareTerminal aria-hidden="true" className="size-4 shrink-0" />
         <span>
-          <span className="font-medium text-foreground">Output</span>
+          <span className="font-medium text-foreground">
+            {t("chatTools.outcome.output")}
+          </span>
           {recipient}
         </span>
       </span>
@@ -97,7 +101,9 @@ export function Outcome({
         "
       >
         {outcome.text === "" ? (
-          <span className="text-muted-foreground">No output</span>
+          <span className="text-muted-foreground">
+            {t("chatTools.outcome.empty")}
+          </span>
         ) : (
           <PlainText text={outcome.text} />
         )}

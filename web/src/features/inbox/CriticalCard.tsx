@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { useMemo } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import type { Bot, ChatTree } from "../connection";
@@ -13,9 +14,12 @@ import type { Item } from "./api";
 import { botChatLabel, senderName } from "./label";
 
 const decisions = {
-  approval: { Icon: ShieldAlert, label: "Approval waiting" },
-  question: { Icon: MessageCircleQuestionMark, label: "Question waiting" },
-};
+  approval: { Icon: ShieldAlert, label: "inbox.critical.approval" },
+  question: {
+    Icon: MessageCircleQuestionMark,
+    label: "inbox.critical.question",
+  },
+} as const;
 
 type Decision = Item & { readonly kind: keyof typeof decisions };
 
@@ -85,7 +89,7 @@ export function CriticalCard({
       >
         <Icon aria-hidden="true" className="size-5 shrink-0" />
         <span className="min-w-0 flex-1 font-normal">
-          <span className="block font-semibold">{label}</span>{" "}
+          <span className="block font-semibold">{t(label)}</span>{" "}
           <bdi className="block truncate text-xs text-muted-foreground">
             <PlainText text={where} strict />
           </bdi>
