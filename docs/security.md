@@ -2318,6 +2318,10 @@ the production app log stays on `/ws`.
   trusted network, or `wss://`. Same-origin script can still act with the key.
 - **Retry and push boundaries:** only safe reads, monotone read marks and
   token-deduplicated uploads may retry within their original total deadline.
+  Transient connection-level (ID-0) `limited`, `unavailable` and `timeout`
+  errors use that same reconnect/safe-retry path without resetting the
+  total deadline. Authentication/revocation failures and invalid protocol
+  errors remain terminal; connection-level errors are not all terminal.
   There is no generic write replay or REST fallback. Replay follows the
   last applied cursor and ignores stale/duplicate frames; it is not a claim
   of exactly-once arbitrary side effects. Main-log and live-view migration

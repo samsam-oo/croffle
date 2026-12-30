@@ -370,7 +370,16 @@ export class RpcClient {
     const payload = frame.payload;
     if (frame.id === 0) {
       if (payload.case === "error") {
-        this.#stop(payload.value.code);
+        const { code } = payload.value;
+        if (
+          code === "limited" ||
+          code === "unavailable" ||
+          code === "timeout"
+        ) {
+          this.#lost(socket);
+        } else {
+          this.#stop(code);
+        }
       } else if (
         payload.case === "ready" &&
         !this.#ready &&

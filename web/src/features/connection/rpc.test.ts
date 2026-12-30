@@ -390,6 +390,70 @@ describe("RPC multiplexing and connection lifetime", () => {
 });
 
 describe("retry safety and transport failures", () => {
+  it.each(["limited", "unavailable", "timeout"])(
+    "reconnects after a connection-level %s without poisoning calls or the live subscription",
+    async (code) => {
+      const value = client();
+      const events = vi.fn<(event: Event) => void>();
+      const errors = vi.fn();
+      const unsubscribe = value.subscribe(0n, events, errors);
+      const result = call(value);
+      const ws = ready();
+      ws.receive({
+        id: 1,
+        payload: {
+          case: "event",
+          value: { cursor: 1n, kind: "user", actorId: 9n },
+        },
+      });
+      ws.receive({
+        id: 1,
+        payload: { case: "subscribed", value: { through: 2n } },
+      });
+      ws.receive({ payload: { case: "error", value: { code } } });
+      expect(ws.closed).toBe(true);
+      expect(errors).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(250);
+      const next = ready();
+      expect(next.frames()[1]?.payload).toMatchObject({
+        case: "subscribe",
+        value: { after: 2n },
+      });
+      expect(next.frames()[2]).toMatchObject({
+        id: 2,
+        timeoutMs: 29_750,
+        payload: { case: "listFiles" },
+      });
+      next.receive({
+        id: 1,
+        payload: {
+          case: "event",
+          value: { cursor: 3n, kind: "user", actorId: 9n },
+        },
+      });
+      next.receive({
+        id: 1,
+        payload: { case: "subscribed", value: { through: 3n } },
+      });
+      next.receive({ id: 2, payload: { case: "files", value: {} } });
+      await expect(result).resolves.toMatchObject({ case: "files" });
+      next.receive({
+        id: 1,
+        payload: {
+          case: "event",
+          value: { cursor: 4n, kind: "user", actorId: 9n },
+        },
+      });
+      expect(events.mock.calls.map(([event]) => event.cursor)).toEqual([
+        1n,
+        3n,
+        4n,
+      ]);
+      expect(errors).not.toHaveBeenCalled();
+      unsubscribe();
+    },
+  );
+
   it("replays monotone read marks with their exact original values", async () => {
     const value = client();
     const request = create(RpcFrameSchema, {

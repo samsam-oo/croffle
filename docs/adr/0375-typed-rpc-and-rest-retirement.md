@@ -67,7 +67,11 @@ requirements.
   `RpcReady`, `RpcCancel`, `RpcSubscribe`, `RpcSubscribed`, `RpcMarkRead`,
   `RpcOk`, `RpcUpload`, `RpcChunk`, `RpcCredit`, `RpcUploaded`,
   `RpcListFiles`, `RpcFiles`, `RpcDownload` and `RpcData`.
-- ID 0 is connection-only: authenticate, ready, ping echo and terminal error.
+- ID 0 is connection-only: authenticate, ready, ping echo and connection-level
+  error. A connection-level error need not be terminal for the client:
+  `limited`, `unavailable` and `timeout` reconnect through the same bounded
+  safe-retry path. Authentication/revocation failures and `invalid` protocol
+  errors remain terminal; they do not trigger that reconnect path.
   Authentication is the first frame, within 10 seconds, with device key and
   `Authenticate.cursor = 0`; the subscription owns its replay cursor.
   `RpcReady.device_id` identifies the active device, not an account chosen
@@ -188,9 +192,11 @@ Existing native download restrictions remain. Images keep their existing
 transport in this phase.
 
 The app retries only these safe operations, inside the original total
-deadline across reconnects; cancel and terminal auth errors do not trigger
-retries. There is no generic retry of arbitrary future writes, nor REST
-fallback for the migrated calls. A send-chat, OAuth start, invitation or
+deadline across reconnects. Transient ID-0 `limited`, `unavailable` and
+`timeout` errors use that same reconnect/retry path, not a fresh total
+deadline. Cancel, authentication/revocation failures and invalid protocol
+errors do not trigger retries. There is no generic retry of arbitrary future
+writes, nor REST fallback for the migrated calls. A send-chat, OAuth start, invitation or
 command must acquire its own idempotency design before automatic retry.
 
 ### 5. Route inventory and concrete replacement plan
