@@ -13,6 +13,21 @@ export type Draft = ReadonlyMap<string, Answer>;
 const MAX_ANSWERS_BYTES = 32 * 1024;
 /** Most characters of an answer given instead of the options. */
 export const MAX_OTHER_LENGTH = 500;
+/** The engine fills these defaults into prepared prompts. Count code points. */
+export function maxTextLength(question: Question): number {
+  return (
+    question.validation?.max_length ??
+    Math.max(
+      question.validation?.min_length ?? 0,
+      question.type === "textarea"
+        ? 4000
+        : question.type === "location"
+          ? 300
+          : 500,
+    )
+  );
+}
+
 /** How far from a step a number may be, for steps a double cannot hold. */
 const STEP_TOLERANCE = 1e-6;
 
@@ -130,8 +145,14 @@ function missing(question: Question): string {
 }
 
 /** The engine refuses characters that make text look different from what it is. */
-function hiddenProblem(value: string): string | null {
-  return reveal(value).some(({ hidden }) => hidden)
+function hiddenProblem(value: string, lines = false): string | null {
+  if (!lines && /[\n\r\u2028\u2029]/u.test(value)) {
+    return t("chatAsking.problem.hidden");
+  }
+  // CR is a line break too, including CRLF received in a default.
+  const shown =
+    lines && value.includes("\r") ? value.replaceAll("\r", "") : value;
+  return reveal(shown).some(({ hidden }) => hidden)
     ? t("chatAsking.problem.hidden")
     : null;
 }
@@ -140,20 +161,24 @@ function textProblem(value: string, question: Question): string | null {
   if (question.type === "color") {
     return /^#[0-9a-f]{6}$/u.test(value) ? null : t("chatAsking.problem.color");
   }
-  const { min_length: min, max_length: max } = question.validation ?? {};
+  const { min_length: min } = question.validation ?? {};
+  const max = maxTextLength(question);
   // Code points, as the engine counts them.
   const length = Array.from(value).length;
   if (min !== undefined && length < min) {
     return t("chatAsking.problem.tooShort", { count: min, min: String(min) });
   }
-  if (max !== undefined && length > max) {
+  if (length > max) {
     return t("chatAsking.problem.tooLong", {
       count: max,
       max: String(max),
       length: String(length),
     });
   }
-  return hiddenProblem(value);
+  return hiddenProblem(
+    value,
+    question.type === "text" || question.type === "textarea",
+  );
 }
 
 function numberProblem(value: number, question: Question): string | null {
@@ -192,7 +217,16 @@ export function answerProblem(
     return question.required === false ? null : missing(question);
   }
   if (answer.state !== "answered" || "option" in answer) return null;
-  if ("other" in answer) return hiddenProblem(answer.other);
+  if ("other" in answer) {
+    const length = Array.from(answer.other).length;
+    return length > MAX_OTHER_LENGTH
+      ? t("chatAsking.problem.tooLong", {
+          count: MAX_OTHER_LENGTH,
+          max: String(MAX_OTHER_LENGTH),
+          length: String(length),
+        })
+      : hiddenProblem(answer.other, true);
+  }
   if ("options" in answer) {
     const count = answer.options.length;
     if (question.type === "ranking") {

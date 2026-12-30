@@ -1,6 +1,12 @@
 # 0116 — The AI asks the user with `/ask`
 
 - Status: proposed
+- Amended in part by [0377](0377-mentions-anywhere-and-multiline-answers.md)
+  (proposed, owner-directed 2026-12-31): text and free "other" answers accept
+  multiple lines in growing fields; every in-app free-input question card,
+  including Inbox, uses Enter/Shift+Enter for newlines and the send arrow for
+  submission. OS notification quick replies stay unchanged. Existing limits
+  and answer/default validation still apply. Historical text below is unchanged.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 7, cards in every turn, and item 6, a card waits until its
   turn ends.

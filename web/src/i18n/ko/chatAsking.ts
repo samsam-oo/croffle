@@ -68,6 +68,7 @@ export default {
   "chatAsking.field.color": "색 고르기: {question}",
   "chatAsking.field.end": "종료일",
   "chatAsking.field.length": "{max}자 중 {length}자",
+  "chatAsking.field.newline": "Enter로 줄바꿈",
   "chatAsking.field.notSet": "정하지 않음",
   "chatAsking.field.notSetAt": "정하지 않음, 현재 위치 {value}",
   "chatAsking.field.orLess": "{max} 이하",

@@ -24,9 +24,10 @@ const LEEWAY = 0.5;
 export interface DraftBackdropProps {
   /** The draft, as the field shows it. */
   readonly text: string;
-  /** The start of it that can hold mentions. */
+  /** The text whose references can be highlighted. */
   readonly mentions: string;
   readonly participants: readonly Participant[] | undefined;
+  readonly allMentions?: boolean;
   /** It shows as written, such as a command. */
   readonly literal: boolean;
   /** The field is the taller one of a new chat. */
@@ -48,7 +49,7 @@ export interface DraftBackdropProps {
  * is composing included, so that is drawn here too.
  *
  * A draft without Markdown keeps the field's ink, with only the tint of its
- * leading mentions under it, or nothing here at all. So does any draft that
+ * references under it, or nothing here at all. So does any draft that
  * wraps differently here than in the field (`data-adrift`).
  *
  * It follows the field's scroll position, and reserves a scrollbar's room
@@ -58,6 +59,7 @@ export function DraftBackdrop({
   text,
   mentions,
   participants = NO_ONE,
+  allMentions = true,
   literal,
   large,
   field,
@@ -65,7 +67,7 @@ export function DraftBackdrop({
   const own = useRef<HTMLDivElement>(null);
   const composing = useComposing(field);
   const draft = useMemo(() => {
-    const named = draftMentions(mentions, participants);
+    const named = draftMentions(mentions, participants, allMentions);
     const read = draftInk(
       literal ? "" : text,
       literal ? [] : named,
@@ -76,7 +78,7 @@ export function DraftBackdrop({
       : named.length === 0
         ? null
         : { ...draftInk(text, named), formatted: false };
-  }, [text, mentions, participants, literal, composing]);
+  }, [text, mentions, participants, allMentions, literal, composing]);
 
   // After every render: the draft may now scroll, or wrap anew.
   useLayoutEffect(() => {

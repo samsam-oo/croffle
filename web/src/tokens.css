@@ -869,6 +869,25 @@
 }
 
 /*
+ * Only the first-message composer uses this field. Keep its limits on the
+ * textarea itself: overriding composer-field-large from a parent would
+ * depend on Tailwind's generated utility order, retaining its 80px minimum
+ * and 256px cap instead of allowing the grid to shrink the native field.
+ * Import review and ordinary chat retain their existing field utilities.
+ */
+@utility composer-field-first {
+  &:is(textarea) {
+    grid-area: 1 / 1;
+    min-height: 2.75rem;
+    max-height: 24rem;
+
+    @media (width < 64rem) {
+      max-height: 22rem;
+    }
+  }
+}
+
+/*
  * An empty message field stays one line, also on a phone or in a narrow
  * pane: a long name in its placeholder ends with an ellipsis instead of
  * wrapping.
@@ -993,29 +1012,118 @@
   }
 }
 
-/* Shorter still, on a phone on its side: one row for the field and buttons. */
-@custom-variant new-chat-row {
+/*
+ * Before the first send, anchor the heading and first line instead of the
+ * composer's bottom. The flex column below uses the remaining pane height:
+ * attachments, hints and the model row keep their room; only text shrinks
+ * and scrolls. A short or keyboard viewport gives up the top whitespace.
+ */
+@utility new-chat-offset {
+  --new-chat-top: min(
+    clamp(15rem, 33dvh, 20rem),
+    max(4rem, var(--viewport-height) - 20rem)
+  );
+  --mention-room: calc(var(--new-chat-top) - 1rem);
+  padding-top: var(--new-chat-top);
+  padding-bottom: 1.75rem;
+
   @media (width < 64rem) {
-    :where([data-pane-room~="row"]) & {
-      @slot;
+    --new-chat-top: 3.5rem;
+    --mention-room: calc(var(--new-chat-top) + 4rem);
+    --new-chat-menu: calc(var(--new-chat-top) + 10rem);
+    padding-bottom: 0;
+
+    :where(html[data-keyboard-open], [data-pane-room~="short"]) & {
+      --new-chat-top: 0.25rem;
+      --mention-room: 2.75rem;
+      --new-chat-menu: 2.75rem;
     }
   }
 }
 
+@utility new-chat-content {
+  justify-content: flex-start;
+
+  & > :not(form) {
+    flex-shrink: 0;
+  }
+}
+
 /*
- * Center the desktop draft with room below it. On mobile the reversed
- * column keeps the composer at the bottom as it grows. Its popovers and
- * suggestions must still clear the fixed header above the scroll area.
+ * First-message text takes a full row above the tools, also on desktop.
+ * Every flex ancestor may shrink, but the tools and attachment strip may
+ * not: the native textarea, not the page or composer, owns vertical scroll.
+ * Keep the ordinary composer's compact model-beside-box layout when flat.
  */
-@utility new-chat-offset {
+@utility new-chat-compose {
+  min-height: 0;
+  flex-shrink: 1;
+
+  & > .composer-box {
+    display: flex;
+    min-height: 0;
+    flex-shrink: 1;
+    flex-direction: column;
+  }
+
+  & [data-slot="composer-content"] {
+    min-height: 0;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+
+  & [data-slot="message-field"] {
+    display: grid;
+    min-height: 2.75rem;
+    flex: 0 1 auto;
+    grid-template-rows: minmax(0, 1fr);
+
+    /* An intrinsic 5rem starting row, not a minimum that would prevent the
+     * textarea shrinking to 44px when attachments or the keyboard need it. */
+    &::before {
+      grid-area: 1 / 1;
+      height: 5rem;
+      max-height: 100%;
+      content: "";
+      pointer-events: none;
+    }
+  }
+
   @media (width >= 64rem) {
-    --composer-taken: max(0rem, var(--viewport-height) / 2 - 1.5rem);
-    padding-bottom: var(--composer-taken);
+    & > .composer-box {
+      padding: 0.75rem;
+    }
+
+    & [data-slot="composer-content"] {
+      row-gap: 0.25rem;
+    }
+
+    & :is(textarea, [data-slot="draft-backdrop"]) {
+      padding-block: 0.25rem;
+      font-size: var(--text-sm);
+      line-height: var(--text-sm--line-height);
+    }
   }
 
   @media (width < 64rem) {
-    --composer-taken: 3.5rem;
-    --mention-room: calc(var(--viewport-height) - 16.75rem);
+    /* A wrapped flex row sizes its line from the full intrinsic textarea,
+     * even when the form has shrunk. One stretched line bounds the box to
+     * the form's remaining height while the model stays beside it. */
+    :where([data-pane-room~="flat"]) &:is(form) {
+      flex-wrap: nowrap;
+    }
+
+    :where([data-pane-room~="flat"]) & > .composer-box {
+      align-self: stretch;
+      max-height: 100%;
+    }
+
+    /* The model can now sit near the top before text grows. Its menus
+     * still open upward, so use that starting room, not the whole screen. */
+    & .composer-menu {
+      max-height: min(22rem, var(--new-chat-menu));
+    }
   }
 }
 
@@ -1851,8 +1959,13 @@
 
 @utility asking-text {
   &:is(textarea) {
-    min-height: 5rem;
     max-height: max(5rem, min(16rem, var(--viewport-height) / 2));
+  }
+}
+
+@utility asking-text-long {
+  &:is(textarea) {
+    min-height: 5rem;
   }
 }
 

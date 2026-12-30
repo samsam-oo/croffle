@@ -248,11 +248,25 @@ export function useMessageField<T>({
     input.current?.focus();
     input.current?.setSelectionRange(caret, caret);
   };
-  // A completion edits the draft and places the caret without submitting.
+  const settle = () => {
+    const ime = composition.current;
+    ime.pendingChat = null;
+    const field = input.current;
+    if (ime.active && field !== null && document.activeElement === field) {
+      field.blur();
+      field.focus({ preventScroll: true });
+      ime.keyed = false;
+      ime.endedAt = Number.NEGATIVE_INFINITY;
+      ime.pendingChat = null;
+    }
+  };
+  // A completion explicitly chosen while composing first commits that
+  // composition, so its later Enter cannot submit or overwrite the pick.
   const pick = (target: T) => {
     if (busy) {
       return;
     }
+    settle();
     const next = complete(target, input.current?.selectionStart ?? 0);
     edit(next.text, next.caret);
   };
@@ -433,6 +447,7 @@ export function useMessageField<T>({
         onText(value);
       }
       setComposing(false);
+      follow(event.currentTarget);
       const ime = composition.current;
       ime.active = false;
       const macHangul = isDesktopMac() && /\p{Script=Hangul}/u.test(event.data);
@@ -561,18 +576,7 @@ export function useMessageField<T>({
       input.current?.focus({ preventScroll: true });
       setDismissed(true);
     },
-    settle: () => {
-      const ime = composition.current;
-      ime.pendingChat = null;
-      const field = input.current;
-      if (ime.active && field !== null && document.activeElement === field) {
-        field.blur();
-        field.focus({ preventScroll: true });
-        ime.keyed = false;
-        ime.endedAt = Number.NEGATIVE_INFINITY;
-        ime.pendingChat = null;
-      }
-    },
+    settle,
     keeps: (event) =>
       composes(event) ||
       composition.current.active ||

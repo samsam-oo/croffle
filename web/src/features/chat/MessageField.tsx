@@ -94,7 +94,7 @@ export function FieldBox({
 /**
  * The text field of a message, which grows with its text, and its formatting
  * tools (see useMessageField). Its Markdown shows as such while it is written,
- * its marks included, and its leading mentions of `participants` show
+ * its marks included, and its references to `participants` show
  * highlighted. Both lie under the field, which stays a native one for typing
  * and input methods.
  */
@@ -103,6 +103,7 @@ export function FieldInput<T>({
   text,
   mentions = text,
   participants,
+  allMentions = true,
   literal = false,
   large = false,
   className,
@@ -114,6 +115,8 @@ export function FieldInput<T>({
   /** The part of the text whose mentions count: all of it. */
   readonly mentions?: string;
   readonly participants?: readonly Participant[] | undefined;
+  /** False where @all is literal even though individual mentions apply. */
+  readonly allMentions?: boolean;
   /** Shown as written, as the message will be. */
   readonly literal?: boolean;
   /** Room for a first message. */
@@ -132,11 +135,15 @@ export function FieldInput<T>({
     };
   }, [input]);
   return (
-    <div className={cn("relative min-w-0 flex-1", className)}>
+    <div
+      data-slot="message-field"
+      className={cn("relative min-w-0 flex-1", className)}
+    >
       <DraftBackdrop
         text={text}
         mentions={mentions}
         participants={participants}
+        allMentions={allMentions}
         literal={literal}
         large={large}
         field={input}
@@ -150,7 +157,7 @@ export function FieldInput<T>({
             aria-invalid:inset-ring-transparent
             max-lg:text-lg
           `,
-          large ? "composer-field-large" : "composer-field",
+          large ? "composer-field-first" : "composer-field",
         )}
         data-workspace-shortcuts=""
         data-chat-composer=""

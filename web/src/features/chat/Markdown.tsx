@@ -51,7 +51,7 @@ interface Context {
   readonly source: string;
   /** Link definitions by their normalized label. */
   readonly definitions: ReadonlyMap<string, Definition>;
-  /** The leading mentions, in order, each parsed as `PLACEHOLDER`s. */
+  /** References in source order, each parsed as `PLACEHOLDER`s. */
   readonly mentions: readonly Mention[];
   /** Up to where `source` shows; past its end when all of it does. */
   readonly cut: number;
@@ -103,10 +103,8 @@ function seen(value: string, node: Nodes, { source, cut }: Context): string {
 }
 
 /**
- * `value`, the text of `node` or its start, as the text around the leading
- * mentions it holds, and these. Only white space precedes and separates the
- * mentions in the message, so each one's placeholders are the next run of
- * them in the value.
+ * `value`, the text of `node` or its start, split around the references it
+ * holds. Masking preserves source offsets even beside Korean or Markdown.
  */
 function pieces(
   value: string,
@@ -143,7 +141,7 @@ function labeled(value: string, node: Nodes, context: Context): string {
     .join("");
 }
 
-/** A leaf's text as far as it shows, its leading mentions highlighted. */
+/** A leaf's text as far as it shows, its references highlighted. */
 function leaf(value: string, node: Nodes, context: Context): ReactNode {
   return pieces(seen(value, node, context), node, context).map((piece, index) =>
     // Pieces never move; the position is their identity.
@@ -190,14 +188,31 @@ function literal(node: Nodes, context: Context): ReactNode {
 
 /** Where `node` leads; null for a link that stays text. */
 function hrefOf(node: Link | LinkReference, context: Context): string | null {
-  if (node.type === "link") {
-    const start = node.position?.start.offset;
-    return looksLikeCode(node.url, context.source, start)
-      ? null
-      : safeHref(node.url);
+  const destination =
+    node.type === "link" ? node : context.definitions.get(node.identifier);
+  if (destination === undefined) return null;
+  let url = destination.url;
+  if (url.includes(PLACEHOLDER)) {
+    // Mentions in a destination are still references, but masking their
+    // Markdown must never change the address a link opens.
+    const start = destination.position?.start.offset;
+    const end = destination.position?.end.offset;
+    if (start === undefined || end === undefined) return null;
+    const original = fromMarkdown(context.source.slice(start, end), MARKDOWN)
+      .children[0];
+    const restored =
+      original?.type === "definition"
+        ? original.url
+        : original?.type === "paragraph"
+          ? original.children.find((child) => child.type === "link")?.url
+          : undefined;
+    if (restored === undefined) return null;
+    url = restored;
   }
-  const definition = context.definitions.get(node.identifier);
-  return definition === undefined ? null : safeHref(definition.url);
+  return node.type === "link" &&
+    looksLikeCode(url, context.source, node.position?.start.offset)
+    ? null
+    : safeHref(url);
 }
 
 /** Of an item of a task list. What draws it is cached, not its language. */
@@ -356,7 +371,9 @@ function render(
             lg:text-xs
           "
         >
-          <PlainText text={seen(node.value, node, context)} />
+          <PlainText
+            text={labeled(seen(node.value, node, context), node, context)}
+          />
         </code>
       );
     case "break":
@@ -397,7 +414,7 @@ function render(
         node.lang?.toLowerCase() === "mermaid" &&
         !reveal(node.value).some((segment) => segment.hidden) ? (
         <Suspense fallback={code}>
-          <Diagram key={node.value} source={node.value} code={code} />
+          <Diagram key={text} source={text} code={code} />
         </Suspense>
       ) : (
         code
@@ -632,7 +649,7 @@ class Reading {
  * never shows, so revealing more only adds to what shows. The text is parsed
  * once, not for each step.
  *
- * `mentions`, a group message's leading mentions in order, each show their
+ * `mentions`, references in source order, each show their
  * label, never as Markdown, on a highlight; inside code they show it without
  * one. Each shows whole as soon as it starts, so its source never does.
  *
@@ -650,7 +667,7 @@ export const Markdown = memo(function Markdown({
   readonly length?: number | undefined;
   /** Whether more text may still come; not when left out. */
   readonly writing?: boolean | undefined;
-  /** The text's leading mentions, in order; none when left out. */
+  /** The text's references in source order; none when left out. */
   readonly mentions?: readonly Mention[] | undefined;
 }) {
   useLocale();

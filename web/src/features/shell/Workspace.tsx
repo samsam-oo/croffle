@@ -29,7 +29,7 @@ import { Conversation } from "../chat/Conversation";
 import { answering, ChatGuests } from "../chat/guests";
 import { ChatHistories } from "../chat/histories";
 import { useLocalAction } from "../chat/manageLocal";
-import { participantsOf, shownMentions, unmentioned } from "../chat/mention";
+import { draftAddresses, participantsOf, shownMentions } from "../chat/mention";
 import { NewChat } from "../chat/NewChat";
 import {
   leadFirst,
@@ -1899,11 +1899,11 @@ export function Workspace({
       throw new Error(t("shell.act.keptDraft"));
     }
     const participants = participantsOf(leaderId, recipients, bots);
-    const said = unmentioned(
-      shownMentions(action.text, participants),
-      participants,
-    );
-    // Sent by the user it would run as theirs, without an approval.
+    const shown = shownMentions(action.text, participants);
+    const { tokens, end, valid } = draftAddresses(shown, participants);
+    const said = valid && tokens.length > 0 ? shown.slice(end) : shown;
+    // Automated drafts conservatively forbid commands behind references,
+    // even when a manually sent direct reference would remain AI prose.
     if (said.trimStart().startsWith("/")) {
       throw new Error(t("shell.act.command"));
     }

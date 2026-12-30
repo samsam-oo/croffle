@@ -1,6 +1,11 @@
 # 0288 — Mention any of your bots in any private chat
 
 - Status: proposed
+- Superseded in part by [0377](0377-mentions-anywhere-and-multiline-answers.md)
+  (proposed, owner clarification 2026-12-31): one-to-one mentions are references
+  only, never guest calls, with the own bot and model choice kept. In private
+  groups user-prose mentions work at any position. Historical text below,
+  including the former direct-chat guest behavior, is unchanged.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 5, a guest may do everything but create schedules, and item
   8, a connected app's message can name bots.

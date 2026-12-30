@@ -2,9 +2,10 @@ import { Globe } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useT } from "../../../i18n";
-import { Button, Input, cn } from "../../../ui";
+import { Button, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
-import { MAX_OTHER_LENGTH, canSkip } from "./answers";
+import { canSkip } from "./answers";
+import { AnswerField } from "./FieldInputs";
 import { QuestionInput } from "./QuestionInput";
 import { QuickOptions } from "./QuickOptions";
 import type { Answer, Presentation, Question } from "./types";
@@ -58,6 +59,7 @@ export function AskQuestion({
   const titleId = `${id}-title`;
   const descriptionId = `${id}-description`;
   const problemId = `${id}-problem`;
+  const newlineId = `${id}-newline`;
   const group = useRef<HTMLDivElement>(null);
   /** The input's answer from before another way was chosen, to come back to. */
   const [kept, setKept] = useState<Answer | undefined>(undefined);
@@ -78,9 +80,14 @@ export function AskQuestion({
   const other = question.allow_other === true;
   const skip = canSkip(question);
   const delegate = question.allow_delegate === true;
+  const free =
+    way === "other" ||
+    (way === "input" &&
+      (question.type === "text" || question.type === "textarea"));
   const described = [
     question.description === undefined ? null : descriptionId,
     problem === null ? null : problemId,
+    free ? newlineId : null,
   ].filter((part) => part !== null);
 
   /** A button that settles the question without its input. */
@@ -221,19 +228,27 @@ export function AskQuestion({
         </div>
       ) : null}
       {answer?.state === "answered" && "other" in answer ? (
-        <Input
+        <AnswerField
           // It appears because the user asked to write.
           autoFocus
+          long
           aria-label={t("chatAsking.question.otherField")}
           aria-invalid={problem !== null}
-          aria-describedby={problem === null ? undefined : problemId}
+          aria-describedby={
+            problem === null ? newlineId : `${newlineId} ${problemId}`
+          }
           placeholder={t("chatAsking.question.otherField")}
-          maxLength={MAX_OTHER_LENGTH}
           value={answer.other}
           onChange={(event) => {
             onChange({ state: "answered", other: event.target.value });
           }}
         />
+      ) : null}
+
+      {free ? (
+        <p id={newlineId} className="text-xs text-muted-foreground">
+          {t("chatAsking.field.newline")}
+        </p>
       ) : null}
 
       {problem === null ? null : (

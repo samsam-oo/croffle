@@ -3,11 +3,12 @@
 //!
 //! [`connected`] is a normal chat message of the device that approved the
 //! connection. It takes its place in the chat's line, runs the usual turn
-//! with every tool and approval, may name other bots like one typed in
-//! croffle, and is stored like any other message. Only three things differ:
+//! with every tool and approval. Mentions are references for its own bot,
+//! never calls to other bots, just as in a private direct chat. It is stored
+//! like any other message. Only three things differ:
 //!
 //! - the caller waits for the answer of exactly its own message, from
-//!   whichever bots it named, so such a message never steers a running reply,
+//!   its connected bot, so such a message never steers a running reply,
 //!   and no other message steers the turn that answers it;
 //! - the [`Connection`] must allow chat for as long as the message waits and
 //!   runs. It is checked wherever the device is: before the message is

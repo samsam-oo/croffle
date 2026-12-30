@@ -309,7 +309,7 @@ fn without_arguments<'a>(
     let command = if room::mentions(text) {
         let names = names.iter().map(|(id, name)| (*id, name.as_str()));
         room::Roster::new(lead, members, names)
-            .addressed(text)
+            .user_addressed(text)
             .map_or(text, |(_, command)| command)
     } else {
         text

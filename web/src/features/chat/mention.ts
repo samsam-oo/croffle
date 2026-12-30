@@ -1,6 +1,7 @@
 import { t } from "../../i18n";
 import { botLabels } from "../labels";
 import { leadFirst } from "./recipients";
+import { parseAction } from "./text";
 
 /** A bot that a message of a chat can be addressed to. */
 export interface Participant {
@@ -15,8 +16,8 @@ export interface Participant {
   readonly label: string;
   /**
    * Left out for a member of a group or shared room. `"own"` is the bot of a
-   * one-to-one chat, and `"guest"` any other bot of the account, which
-   * answers only a message that names it.
+   * one-to-one chat, and `"guest"` any other bot of the account. In a direct
+   * chat these are references only; in a group a named guest may answer.
    */
   readonly part?: "own" | "guest";
 }
@@ -49,8 +50,8 @@ export function participantLabel(
 }
 
 /**
- * Whether `participants` are those of a one-to-one chat. There `@all` is
- * text, and so is all from the first leading `@` on that names no one.
+ * Whether `participants` are those of a private one-to-one chat. Mentions
+ * there are references only, and `@all` is literal.
  */
 export function oneToOne(participants: readonly Participant[]): boolean {
   return participants[0]?.part === "own";
@@ -71,7 +72,7 @@ export interface Span {
   readonly end: number;
 }
 
-/** One mention of a message's leading mentions, `@` included. */
+/** One reference in a message, `@` included. */
 interface Token extends Span {
   readonly target: MentionTarget;
   /** Only the app reads it, in a draft; the engine needs `@#ID` instead. */
@@ -85,7 +86,7 @@ type Reader = (
   participants: readonly Participant[],
 ) => Token | null;
 
-/** A leading mention of a stored message, and how to show it. */
+/** A reference in a stored message, and how to show it. */
 export interface Mention extends Span {
   /** What it shows as, `@` included, never with an ID. */
   readonly label: string;
@@ -140,13 +141,21 @@ export function participantsOf(
   ];
 }
 
-/** Text that begins with `at` and then white space or its end. */
+/** Whether a mention ends here, without matching a prefix of an email domain. */
+function boundary(text: string, at: number): boolean {
+  const next = text.charAt(at);
+  return (
+    next === "" ||
+    SPACE.test(next) ||
+    ",!?;:，。！？、".includes(next) ||
+    (next === "." &&
+      (at + 1 === text.length || SPACE.test(text.charAt(at + 1))))
+  );
+}
+
+/** Text that begins with `at` and a mention boundary. */
 function claims(text: string, at: string): boolean {
-  if (!text.startsWith(at)) {
-    return false;
-  }
-  const next = text.charAt(at.length);
-  return next === "" || SPACE.test(next);
+  return text.startsWith(at) && boundary(text, at.length);
 }
 
 /**
@@ -197,9 +206,9 @@ export function mentionOf(
 /**
  * The mention whose `@` is at `at` in `text`, the way the engine reads one:
  * `@#ID` of a participant, `@all`, else `@` and the longest participant
- * name, each followed by white space or the end. Of several with that name,
- * the only one that is no guest is meant. Null when it names no one, such as
- * `@all` in a one-to-one chat, or it could be either of two.
+ * name, ending at whitespace, supported punctuation or the end. Of several
+ * with that name, the only one that is no guest is meant. Null when it names
+ * no one, such as @all in a one-to-one chat, or could be either of two.
  */
 function mentionAt(
   text: string,
@@ -208,8 +217,8 @@ function mentionAt(
 ): Token | null {
   const rest = text.slice(at + 1);
   // `@#` and digits is always an ID, even of no participant.
-  const numeric = /^#([0-9]+)(?=\p{White_Space}|$)/u.exec(rest);
-  if (numeric !== null) {
+  const numeric = /^#([0-9]+)/u.exec(rest);
+  if (numeric !== null && boundary(rest, numeric[0].length)) {
     const id = BigInt(numeric[1] ?? "");
     const named = participants.find(
       (participant) => BigInt(participant.id) === id,
@@ -251,6 +260,25 @@ function mentionAt(
     : { target: found, start: at, end: at + 1 + found.name.length };
 }
 
+// The same participants are used at every @ and on every caret movement.
+// Build their (potentially ambiguous) display forms once, not per token.
+const aliases = new WeakMap<
+  readonly Participant[],
+  readonly { readonly form: string; readonly participant: Participant }[]
+>();
+
+function draftAliases(participants: readonly Participant[]) {
+  let forms = aliases.get(participants);
+  if (forms === undefined) {
+    forms = participants.flatMap((participant) => {
+      const form = mentionOf(participant, participants);
+      return form === `@${participant.name}` ? [] : [{ form, participant }];
+    });
+    aliases.set(participants, forms);
+  }
+  return forms;
+}
+
 /**
  * The mention whose `@` is at `at` in a draft: as the engine reads it, or
  * the longer form `mentionOf` gives a participant whose name alone will not
@@ -263,14 +291,9 @@ function draftMentionAt(
 ): Token | null {
   const rest = text.slice(at);
   let found = mentionAt(text, at, participants);
-  for (const participant of participants) {
-    const form = mentionOf(participant, participants);
+  for (const { participant, form } of draftAliases(participants)) {
     const end = at + form.length;
-    if (
-      form !== `@${participant.name}` &&
-      end > (found?.end ?? at) &&
-      claims(rest, form)
-    ) {
+    if (end > (found?.end ?? at) && claims(rest, form)) {
       found = { target: participant, start: at, end, alias: true };
     }
   }
@@ -303,11 +326,51 @@ function leadingMentions(
     if (token === null) {
       return { tokens, end, valid: oneToOne(participants) };
     }
+    // A command prefix is whitespace-separated. Punctuation belongs to
+    // prose, so "@Ann, /run ..." must never become a command.
+    if (token.end < text.length && !SPACE.test(text.charAt(token.end))) {
+      break;
+    }
     tokens.push(token);
     end = token.end;
     at = skipSpace(text, end);
   }
   return { tokens, end, valid: true };
+}
+
+/** All references, without a boundary requirement before @. */
+function references(
+  text: string,
+  participants: readonly Participant[],
+  read: Reader,
+): readonly Token[] {
+  const tokens: Token[] = [];
+  let at = text.indexOf("@");
+  while (at !== -1) {
+    const token = read(text, at, participants);
+    if (token !== null) tokens.push(token);
+    at = text.indexOf("@", token?.end ?? at + 1);
+  }
+  return tokens;
+}
+
+/** Commands use only their leading addresses; their arguments stay literal. */
+function messageTokens(
+  text: string,
+  participants: readonly Participant[],
+  read: Reader,
+): readonly Token[] {
+  const leading = leadingMentions(text, participants, read);
+  const body =
+    leading.valid &&
+    leading.tokens.length > 0 &&
+    (!oneToOne(participants) ||
+      leading.tokens.every(({ target }) => target === participants[0]))
+      ? text.slice(leading.end)
+      : text;
+  return parseAction(body) === null
+    ? references(text, participants, read)
+    : leading.tokens;
 }
 
 /** `text` with each of `tokens`, in order, written as `form` says. */
@@ -338,26 +401,30 @@ function shownAs(
 }
 
 /**
- * Where each leading mention of a stored message that names a participant
- * or all of them is, `@` included and the white space around it not, up to
- * one that names no single participant, and what to show there.
+ * References anywhere in stored prose, and their display names. Commands
+ * have only their whitespace-separated leading addresses; their arguments
+ * are literal.
  */
 export function mentionRanges(
   text: string,
   participants: readonly Participant[],
+  all = true,
 ): readonly Mention[] {
-  return leadingMentions(text, participants, mentionAt).tokens.map((token) => {
-    const { start, end } = token;
-    return {
-      start,
-      end,
-      label: shownAs(token, text.slice(start, end), participants),
-    };
-  });
+  const read = participants[0]?.key === undefined ? mentionAt : draftMentionAt;
+  return messageTokens(text, participants, read)
+    .filter(({ target }) => all || target !== "all")
+    .map((token) => {
+      const { start, end } = token;
+      return {
+        start,
+        end,
+        label: shownAs(token, text.slice(start, end), participants),
+      };
+    });
 }
 
 /**
- * A stored message as people read it: its leading mentions by ID named as
+ * A stored message as people read it: its references by ID named as
  * a draft names them, everything else as written. All of it without
  * participants, where nothing is a mention.
  */
@@ -369,7 +436,7 @@ export function shownMentions(
     ? text
     : rewrite(
         text,
-        leadingMentions(text, participants, mentionAt).tokens,
+        messageTokens(text, participants, mentionAt),
         (token, written) => shownAs(token, written, participants),
       );
 }
@@ -382,17 +449,28 @@ export function draftAddresses(
   return leadingMentions(text, participants, draftMentionAt);
 }
 
-/** Where each leading mention of a draft is, like `mentionRanges`. */
+/** References anywhere in a draft, with the leading unknown-name safeguard. */
+export function draftReferences(
+  text: string,
+  participants: readonly Participant[],
+) {
+  const leading = draftAddresses(text, participants);
+  return { ...leading, tokens: references(text, participants, draftMentionAt) };
+}
+
+/** Where a draft's references are, like `mentionRanges`. */
 export function draftMentions(
   text: string,
   participants: readonly Participant[],
+  all = true,
 ): readonly Span[] {
-  return draftAddresses(text, participants).tokens;
+  const tokens = messageTokens(text, participants, draftMentionAt);
+  return all ? tokens : tokens.filter(({ target }) => target !== "all");
 }
 
 /**
- * The message a draft sends: its leading mentions the engine does not know
- * as written become `@#ID`; everything else goes as typed.
+ * The message a draft sends: reference aliases the engine does not know
+ * become `@#ID`; everything else goes as typed, including command arguments.
  */
 export function wireText(
   text: string,
@@ -402,7 +480,7 @@ export function wireText(
     ? text
     : rewrite(
         text,
-        leadingMentions(text, participants, draftMentionAt).tokens,
+        messageTokens(text, participants, draftMentionAt),
         ({ target, alias }, written) =>
           alias === true && target !== "all"
             ? `@#${target.id.toString()}`
@@ -413,9 +491,8 @@ export function wireText(
 /**
  * A draft written for the participants `from`, for those of `to`: a mention
  * only the app reads keeps naming the same bot after names or participants
- * changed, and goes when that bot is no longer one of them. In a shared room
- * every mention does, and one of a bot that is gone names no one instead: it
- * must reach neither another bot nor everyone.
+ * changed. Direct and shared references to a bot that is gone remain
+ * unresolved text, never reassigned to another bot or everyone.
  */
 export function carryMentions(
   text: string,
@@ -427,7 +504,7 @@ export function carryMentions(
   }
   return rewrite(
     text,
-    leadingMentions(text, from, draftMentionAt).tokens,
+    messageTokens(text, from, draftMentionAt),
     ({ target, alias }, written) => {
       if (target === "all" || (alias !== true && target.key === undefined)) {
         return written;
@@ -440,27 +517,36 @@ export function carryMentions(
       if (now !== undefined) {
         return mentionOf(now, to);
       }
-      return target.key === undefined ? "" : `@"${target.label}"`;
+      if (target.key === undefined && !oneToOne(from)) return "";
+      // Preserve an unresolved reference without ever reassigning it to
+      // another live bot, even one whose name is itself quoted.
+      let orphan = `"${target.label}"`;
+      while (draftMentionAt(`@${orphan}`, 0, to) !== null) {
+        orphan = `"${orphan}"`;
+      }
+      return `@${orphan}`;
     },
   );
 }
 
 /**
- * The participants a message goes to, in the order its leading mentions name
- * them, each once, `@all` standing for every member, the lead first, and a
- * one-to-one chat's own bot before its guests; without a leading mention, the
- * lead or own bot, the first of `participants`. Null when an `@` among the
- * leading mentions of a group names no single participant, which the engine
- * refuses.
+ * A direct chat always goes to its own bot. Group prose goes to the bots
+ * referenced anywhere, deduplicated in order, with @all adding its members.
+ * Commands use only leading addresses. Without references the lead answers;
+ * an unknown leading group address still refuses the whole message.
  */
 export function recipientsOf(
   text: string,
   participants: readonly Participant[],
 ): readonly Participant[] | null {
-  const { tokens, valid } = leadingMentions(text, participants, mentionAt);
+  if (oneToOne(participants)) {
+    return participants.slice(0, 1);
+  }
+  const { valid } = leadingMentions(text, participants, mentionAt);
   if (!valid) {
     return null;
   }
+  const tokens = messageTokens(text, participants, mentionAt);
   if (tokens.length === 0) {
     return participants.slice(0, 1);
   }
@@ -528,7 +614,12 @@ export function unmentioned(
     return text;
   }
   const { tokens, end, valid } = leadingMentions(text, participants, mentionAt);
-  return valid && tokens.length > 0 ? text.slice(end) : text;
+  return valid &&
+    tokens.length > 0 &&
+    (!oneToOne(participants) ||
+      tokens.every(({ target }) => target === participants[0]))
+    ? text.slice(end)
+    : text;
 }
 
 // How each final consonant of a Hangul syllable splits into the final it
@@ -613,14 +704,10 @@ function matches(
 }
 
 /**
- * While the caret is in one of the leading mentions of `text` being typed,
- * where its `@` is, what it reads as so far, and what matches what is typed
- * up to the caret: the participants of the chat no other leading mention
- * names, then `"all"` where the query starts `all` and a member of the group
- * is still left out, then the guests not named. A one-to-one chat's own bot,
- * which answers anyway, only counts once a guest is named. Null when the
- * caret is before the first `@`, past a line break in its mention, or in the
- * body after a mention and white space that no name goes on with.
+ * The mention being typed at the caret, anywhere in the text, including
+ * directly after Korean. Group choices omit bots already addressed; direct
+ * references may repeat. A query ends at a line break or after a completed
+ * name and whitespace that no longer name goes on with.
  */
 function typing(
   text: string,
@@ -631,42 +718,25 @@ function typing(
   readonly token: Token | null;
   readonly found: readonly MentionTarget[];
 } | null {
-  let at = skipSpace(text, 0);
-  if (text.charAt(at) !== "@") {
+  const tokens = references(text, participants, draftMentionAt);
+  const held = tokens.find(({ start, end }) => start < caret && caret <= end);
+  const at = held?.start ?? text.lastIndexOf("@", caret - 1);
+  if (at < 0 || caret <= at) {
     return null;
   }
-  let token = draftMentionAt(text, at, participants);
-  // On to the next mention while the caret is past this one.
-  for (;;) {
-    if (caret <= at) {
-      return null;
-    }
-    if (token === null || caret <= token.end) {
-      break;
-    }
-    const next = skipSpace(text, token.end);
-    if (text.charAt(next) !== "@" || caret <= next) {
-      break;
-    }
-    at = next;
-    token = draftMentionAt(text, at, participants);
-  }
+  const token = held ?? draftMentionAt(text, at, participants);
   const query = text.slice(at + 1, caret);
   if (/[\n\r\u2028\u2029]/u.test(query)) {
     return null;
   }
-  const others = leadingMentions(
-    text,
-    participants,
-    draftMentionAt,
-  ).tokens.filter((other) => other.start !== at);
+  const others = tokens.filter((other) => other.start !== at);
   const everyone = others.some((other) => other.target === "all");
-  const joined = others.some((other) => isGuest(other.target));
+  const direct = oneToOne(participants);
   const left = participants.filter(
     (participant) =>
-      !others.some((other) => other.target === participant) &&
-      (isGuest(participant) ||
-        (participant.part === "own" ? joined : !everyone)),
+      direct ||
+      (!others.some((other) => other.target === participant) &&
+        (isGuest(participant) || !everyone)),
   );
   const matching = left.filter((participant) =>
     matches(participant, query, participants),
@@ -683,10 +753,12 @@ function typing(
   }
   found.push(...matching.filter(isGuest));
   if (
-    token !== null &&
-    caret > token.end &&
-    (/^\p{White_Space}*$/u.test(text.slice(token.end, caret)) ||
-      found.length === 0)
+    (token !== null &&
+      caret > token.end &&
+      (/^\p{White_Space}*$/u.test(text.slice(token.end, caret)) ||
+        found.length === 0)) ||
+    (token === null && SPACE.test(query) && found.length === 0) ||
+    (found.length === 0 && /[,!?;:，。！？、.]/u.test(query))
   ) {
     return null;
   }
@@ -694,10 +766,10 @@ function typing(
 }
 
 /**
- * What to offer while a leading mention is typed in `text` and the caret
- * is in it: the chat's bots that match, in their order, that no other
- * leading mention names, then `"all"` for `@all`, then the guests that match;
- * empty when none do, or null in a one-to-one chat, where it is just text.
+ * What to offer while a mention is typed at any caret position: matching
+ * chat bots, then @all in groups, then other bots. Group choices omit bots
+ * already addressed; direct references may repeat. Empty when none match,
+ * or null in a one-to-one chat, where an unknown reference is just text.
  * Null too when the caret is not in a mention being typed: there is none, the
  * caret is before it, or a mention and white space are complete and no
  * longer name goes on with what follows.
@@ -713,12 +785,10 @@ export function mentionSuggestions(
 
 /**
  * `text` addressed to `target` too, and where the caret goes: after its
- * mention and the one space that follows. The mention replaces the one
- * being typed at `caret` through the end of the word there; else it joins
- * the end of the leading mentions, which are kept, unless one names
- * `target` already. `@all` replaces the leading mentions of members, as it
- * names them all, and follows those of guests. A line break after the
- * replaced mention stays, and leading white space goes.
+ * mention and a separator. While typing, it replaces the resolved mention
+ * or query before the caret, never consuming an unresolved suffix. Otherwise
+ * the menu adds an address after existing leading mentions; @all replaces
+ * those of members, keeping guests. Surrounding prose is preserved.
  */
 export function completeMention(
   text: string,
@@ -731,18 +801,19 @@ export function completeMention(
   let start = leading.end;
   let end = leading.end;
   const typed = typing(text, caret, participants);
-  // An unknown mention is replaced only while the caret is in its first
-  // word, since whatever follows may be the message.
-  if (
-    typed !== null &&
-    (typed.found.length > 0 || !SPACE.test(text.slice(typed.at, caret)))
-  ) {
-    // After white space the next word is not part of what was typed.
-    const word = SPACE.test(text.charAt(caret - 1))
-      ? ""
-      : (/^\P{White_Space}*/u.exec(text.slice(caret))?.[0] ?? "");
+  if (typed !== null) {
+    // Only replace an existing resolved token or the query before the
+    // caret. Text already after a newly inserted @ is the user's prose.
     start = typed.at;
-    end = Math.max(typed.token?.end ?? typed.at, caret + word.length);
+    end =
+      caret === start + 1 ? caret : Math.max(typed.token?.end ?? caret, caret);
+    const mention = mentionOf(target, participants);
+    const rest = text.slice(end);
+    const separator = rest === "" || !SPACE.test(rest.charAt(0)) ? " " : "";
+    return {
+      text: text.slice(0, start) + mention + separator + rest,
+      caret: start + mention.length + (separator || rest.charAt(0)).length,
+    };
   } else if (
     leading.tokens.some(
       (token) =>

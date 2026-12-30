@@ -62,7 +62,9 @@ fresh snapshot. Never use it to ask for secrets. boolean, date, time, datetime, 
 color (#rrggbb), and file (one \
 text file up to 16 KiB) take nothing more. text (max_length up to 1000, default 500), textarea (up \
 to 8000, default 4000), and location (up to 300) take placeholder and validation min_length and \
-max_length; number takes \
+max_length, counted in Unicode code points including line breaks. text, textarea, and other \
+(free answer instead of an option, up to 500 characters) accept multiple lines and preserve them \
+in the answer; location stays single-line. Use textarea for a longer answer. number takes \
 placeholder, unit, and validation min, max, and step; slider takes unit and needs validation min \
 and max; multi_select takes validation min_selected and max_selected. An id has 1 to 64 letters, \
 digits, - or _, starting with a letter or digit. Titles have at most 300 characters, labels 120. \

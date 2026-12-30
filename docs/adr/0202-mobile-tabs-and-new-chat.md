@@ -1,6 +1,13 @@
 # 0202 — Mobile tabs and New chat
 
 - Status: proposed
+- Item 4 amended in part by
+  [0377](0377-mentions-anywhere-and-multiline-answers.md) (proposed;
+  owner-confirmed draft 08, 2026-12-31): before the first send the title and
+  first text line stay put while the field grows downward and the send button
+  moves down, to a 384px desktop / 352px mobile text-field ceiling or earlier
+  text-only scrolling in short visible space. After the first send the existing
+  chat behavior is unchanged. Historical text below is unchanged.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Owner direction: give Settings its own tab, add light feedback to each

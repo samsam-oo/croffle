@@ -106,7 +106,7 @@ impl Question {
                 self.allow_other == Some(true)
                     && !text.trim().is_empty()
                     && text.chars().count() <= MAX_OTHER
-                    && legible(text, false),
+                    && legible(text, true),
             ),
             Answer::Value(value) => self.plain(value),
             Answer::Delegated => ensure(self.allow_delegate == Some(true)),
@@ -183,7 +183,9 @@ impl Question {
             rules.min_length.is_none_or(|min| length >= min as usize)
                 && rules.max_length.is_none_or(|max| length <= max as usize)
         });
-        within && !text.trim().is_empty() && legible(text, self.kind == Kind::Textarea)
+        within
+            && !text.trim().is_empty()
+            && legible(text, matches!(self.kind, Kind::Text | Kind::Textarea))
     }
 
     fn fits(&self, value: f64) -> bool {

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -391,6 +391,93 @@ describe("personal Inbox", () => {
     expect(onOpen).not.toHaveBeenCalled();
     expect(state.refresh).toHaveBeenCalledOnce();
   });
+
+  it.each(["text", "textarea"] as const)(
+    "sends an exact multiline %s answer only from the arrow",
+    async (type) => {
+      const ask = request({ id: "notes", type, title: "Notes?" });
+      const { user, click, submit, state, engine, onOpen } = show(
+        [
+          item("question", "Build", {
+            target: ask.request_id,
+            pending: true,
+          }),
+        ],
+        [ask],
+      );
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Notes?",
+      });
+      await user.type(
+        field,
+        " first{Enter}다음{Shift>}{Enter}{/Shift}👍 {Enter}",
+      );
+      expect(field).toHaveValue(" first\n다음\n👍 \n");
+      expect(screen.getByText("Enter for a new line")).toBeVisible();
+      const form = field.form;
+      if (form === null) throw new Error("The question has no form.");
+      fireEvent.submit(form);
+      expect(submit).not.toHaveBeenCalled();
+      expect(state.markRead).not.toHaveBeenCalled();
+      expect(state.refresh).not.toHaveBeenCalled();
+      await click("Send answer");
+      expect(submit).toHaveBeenCalledExactlyOnceWith({
+        request_id: ask.request_id,
+        status: "answered",
+        answers: {
+          notes: { state: "answered", value: " first\n다음\n👍 \n" },
+        },
+      });
+      expect(state.markRead).toHaveBeenCalledExactlyOnceWith(["question"]);
+      expect(state.refresh).toHaveBeenCalledOnce();
+      expect(engine.send).not.toHaveBeenCalled();
+      expect(onOpen).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["text", "textarea"] as const)(
+    "keeps IME confirmation and virtual Enter native in an inline %s answer",
+    async (type) => {
+      const ask = request({ id: "notes", type, title: "Notes?" });
+      const { click, submit } = show(
+        [
+          item("question", "Build", {
+            target: ask.request_id,
+            pending: true,
+          }),
+        ],
+        [ask],
+      );
+      const field = screen.getByRole("textbox", { name: "Notes?" });
+      fireEvent.compositionStart(field);
+      fireEvent.change(field, { target: { value: "한" } });
+      expect(
+        fireEvent.keyDown(field, {
+          key: "Enter",
+          code: "Enter",
+          isComposing: true,
+        }),
+      ).toBe(true);
+      fireEvent.compositionEnd(field, { data: "한" });
+      for (const key of [
+        { code: "Enter" },
+        { code: "Enter", keyCode: 229 },
+        { code: "", keyCode: 13 },
+        { code: "NumpadEnter" },
+      ]) {
+        expect(fireEvent.keyDown(field, { key: "Enter", ...key })).toBe(true);
+      }
+      fireEvent.change(field, { target: { value: " 한\n\n다음 👍\n" } });
+      expect(submit).not.toHaveBeenCalled();
+      expect(field).toHaveValue(" 한\n\n다음 👍\n");
+      await click("Send answer");
+      expect(submit).toHaveBeenCalledExactlyOnceWith({
+        request_id: ask.request_id,
+        status: "answered",
+        answers: { notes: { state: "answered", value: " 한\n\n다음 👍\n" } },
+      });
+    },
+  );
 
   it("preserves a refused text answer but never carries it to a replacement question", async () => {
     const ask = request({ id: "notes", type: "text", title: "Notes?" });

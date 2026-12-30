@@ -303,7 +303,6 @@ async fn records_name_what_a_run_was_for() {
     env.fakes.title("Greeting");
     env.fakes.plan("claude", TOKEN_A, "metered");
     env.say("hello").await.assert_reply("metered reply");
-    env.say("@Guest and you?").await;
     let made = env
         .post(
             "/api/chat/tree",
@@ -315,6 +314,7 @@ async fn records_name_what_a_run_was_for() {
     let room = serde_json::from_str::<Value>(&made.body).expect("JSON")["id"]
         .as_i64()
         .expect("group ID");
+    env.say_in(room, "also @Guest and you?").await;
     env.say_in(room, "@Second hello").await;
     let told: Vec<_> = runs(&env, 3)
         .await
@@ -326,7 +326,7 @@ async fn records_name_what_a_run_was_for() {
         told,
         [
             run("chat", env.bot, env.session),
-            run("guest", guest, env.session),
+            run("guest", guest, room),
             run("group", second, room),
         ]
     );

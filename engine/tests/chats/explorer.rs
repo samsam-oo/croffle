@@ -5,7 +5,7 @@
 //! the upgrade flattens the folders bots and groups once had, and untitled
 //! chats read their first message as title (automatic titles are tested in
 //! `titles`). A group message is
-//! answered by every participant its leading `@` mentions
+//! answered by every participant its `@` mentions anywhere in prose
 //! name (`@all` for everyone), or without one by the lead, all at the same
 //! time, with every event attributed to the answering bot; a successful
 //! reply to a message that its bot alone answers brings in the other
@@ -1976,10 +1976,9 @@ async fn untitled_chats_read_their_first_message_and_activity_follows_events() {
     env.finish().await;
 }
 
-/// A group message that starts with `@` and the longest exact participant
-/// name (or `@#<id>`) and then whitespace or its end goes to that
-/// participant; anything else after a leading `@` is refused and stores
-/// nothing. One without a leading `@` goes to the lead.
+/// Group prose resolves the longest exact name or numeric alias anywhere,
+/// including after Korean and before punctuation, without trimming text.
+/// Unknown leading mentions refuse the message; unknown inline ones do not.
 /// Every event of a turn names the bot that answers it. A model choice for
 /// a message is refused in a group, sent or queued, and stores nothing.
 #[tokio::test(flavor = "multi_thread")]
@@ -2001,7 +2000,11 @@ async fn group_messages_go_to_the_lead_or_the_one_named_participant() {
         ("@Bea".to_owned(), bea),
         (format!("@#{dup_too} which one are you?"), dup_too),
         (format!("@#{lead}"), lead),
-        ("tell @Bea later".to_owned(), lead),
+        ("tell @Bea later".to_owned(), bea),
+        ("앞말@Bea, later".to_owned(), bea),
+        ("tell @Unknown then @Bea.".to_owned(), bea),
+        ("tell @Bea.example.com later".to_owned(), lead),
+        ("@Bea prose /run echo @Bea".to_owned(), bea),
     ] {
         let turn = env.say(room, &text).await;
         assert_eq!(ending(&turn), "assistant", "{text:?}: {turn:?}");
@@ -3260,10 +3263,9 @@ async fn several_named_members_answer_at_the_same_time() {
     env.finish().await;
 }
 
-/// Leading mentions, separated by any whitespace, address each named
-/// member once in order of first mention: `@all` (exactly) every member,
-/// the lead first, a member named `all` only by ID, and a mention after
-/// the first other word is text. A message to one member is answered as
+/// Mentions anywhere in prose address each named member once in order:
+/// `@all` (exactly) every member, the lead first; a member named `all` only
+/// by ID. A message to one member is answered as
 /// before; one to several stores one `user` event under the first and
 /// starts every turn at once naming it. A prefix with any mention of no
 /// single member, or a node action for several members, is
@@ -3304,7 +3306,11 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
         (format!("@#{all} 너만"), vec![all]),
         ("@Bea @Bea".to_owned(), vec![bea]),
         ("@Bea tell @Nobody later".to_owned(), vec![bea]),
-        ("tell @all later".to_owned(), vec![lead]),
+        ("tell @all later".to_owned(), everyone.clone()),
+        (
+            format!("앞말@Bea, 중간@#{outsider}! 끝@Bea."),
+            vec![bea, outsider],
+        ),
     ] {
         env.fakes.forget_runs();
         let turn = env.say(room, &text).await;
@@ -3373,12 +3379,18 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
     // One addressed member still takes a node action as its own.
     assert_eq!(
         env.chat
-            .send(env.device, room, "@Bea /run ls", None, &channels)
+            .send(
+                env.device,
+                room,
+                "@Bea /run echo @croffle @Nobody",
+                None,
+                &channels
+            )
             .await,
         Ok(Some(Action {
             session_id: room,
             bot_id: bea,
-            text: "/run ls".to_owned(),
+            text: "/run echo @croffle @Nobody".to_owned(),
         }))
     );
 

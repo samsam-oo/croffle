@@ -1,5 +1,5 @@
 import type { PlainKey } from "../../i18n";
-import { draftAddresses, type Participant } from "./mention";
+import { draftAddresses, oneToOne, type Participant } from "./mention";
 import { VERBS } from "./text";
 
 const NODE_COMMANDS = VERBS.map((verb) => `/${verb}` as const);
@@ -38,6 +38,7 @@ export function commandSuggestions(
       !valid ||
       tokens.length !== 1 ||
       tokens[0]?.target === "all" ||
+      (oneToOne(participants) && tokens[0]?.target !== participants[0]) ||
       end >= slash ||
       !/^[ \t]+$/u.test(text.slice(end, slash))
     ) {

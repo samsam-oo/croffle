@@ -14,7 +14,7 @@ import { suggestChat } from "../people/api";
 import type { Contact, PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
 import { NewChat } from "./NewChat";
-import { NEW_SESSION } from "./useNewChat";
+import { NEW_SESSION, type NewChatDraft } from "./useNewChat";
 
 vi.mock(import("../people/api"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -98,6 +98,14 @@ function setup(
   const drafts = new Map<bigint, string>();
   const send = vi.fn();
   const choose = vi.fn();
+  let draft: NewChatDraft = {
+    to,
+    sending: false,
+    message: null,
+    problem: null,
+    send,
+    choose: vi.fn(),
+  };
   const profiles = {
     active: null,
     online: true,
@@ -108,14 +116,7 @@ function setup(
     <ProfileContext value={profiles}>
       <NewChat
         engine={engine}
-        draft={{
-          to,
-          sending: false,
-          message: null,
-          problem: null,
-          send,
-          choose: vi.fn(),
-        }}
+        draft={draft}
         to={to}
         lead={bots.find(({ id }) => id === to[0])}
         drafts={drafts}
@@ -141,12 +142,81 @@ function setup(
     refresh: (contacts: Contact[]) => {
       rerender(page(contacts));
     },
+    updateDraft: (update: Partial<NewChatDraft>) => {
+      draft = { ...draft, ...update };
+      rerender(page(people.contacts));
+    },
     toggle: (name: string, checked = false) =>
       user.click(screen.getByRole("checkbox", { name, checked })),
     click: (name: string | RegExp) =>
       user.click(screen.getByRole("button", { name })),
   };
 }
+
+describe("Writing the first message", () => {
+  it.each([true, false])(
+    "keeps line breaks through a send and its pending thread on wide=%s",
+    async (wide) => {
+      const { user, send, updateDraft } = setup([mine], wide);
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Message",
+      });
+      await user.type(field, "**First line**{Shift>}{Enter}{/Shift}Last line");
+      expect(field).toHaveValue("**First line**\nLast line");
+      expect(send).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        [mine.id],
+        "**First line**\nLast line",
+        undefined,
+      );
+      updateDraft({
+        sending: true,
+        message: {
+          text: "**First line**\nLast line",
+          images: [],
+          files: [],
+          sentAtMs: Date.now(),
+        },
+      });
+      const pending = screen.getByRole("log", { name: "New conversation" });
+      expect(within(pending).getByText("First line")).toBeVisible();
+      expect(within(pending).getByText(/Last line/u)).toBeVisible();
+      expect(field).toHaveValue("");
+      expect(field).toHaveAttribute("readonly");
+      expect(
+        screen.getByRole("button", { name: "Send message" }),
+      ).toBeDisabled();
+      await user.type(field, "not another message");
+      expect(send).toHaveBeenCalledOnce();
+      expect(field).toHaveValue("");
+    },
+  );
+
+  it("keeps an unsuccessful first draft editable, with its line breaks and caret", async () => {
+    const { user, send, updateDraft } = setup([mine]);
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message",
+    });
+    await user.type(field, "First{Shift>}{Enter}{/Shift}Last{Enter}");
+    updateDraft({ problem: "The chat could not be created." });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The chat could not be created.",
+    );
+    expect(field).toHaveValue("First\nLast");
+    expect(field).not.toHaveAttribute("readonly");
+    field.setSelectionRange(6, 6);
+    await user.keyboard("New ");
+    expect(field).toHaveValue("First\nNew Last");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(send).toHaveBeenLastCalledWith(
+      [mine.id],
+      "First\nNew Last",
+      undefined,
+    );
+  });
+});
 
 describe("New chat with friends", () => {
   it("suggests an exact room even when my bot isn't shared in Friends and ignores late matches", async () => {
@@ -1193,8 +1263,8 @@ describe("Tab in the message of a new chat", () => {
   });
 });
 
-describe("New chat with a guest in its first message", () => {
-  it("starts the chat with its own bot and the mention, without a model", async () => {
+describe("New chat with a reference in its first message", () => {
+  it("starts the chat with its own bot and the mention", async () => {
     const { user, send } = setup([mine, atlas], true, [mine.id]);
     const field = screen.getByRole("textbox", { name: "Message" });
     await user.type(field, "@at{Enter}hello{Enter}");

@@ -105,6 +105,8 @@ fn steered(env: &Env, provider: &str) -> Vec<String> {
 /// the next message as usual.
 async fn steers(provider: &str) {
     let env = env_on(provider, "steer").await;
+    let (referenced, _) = env.bot("Mentioned").await;
+    let second_text = format!("second앞@#{referenced}, @Mentioned!");
     let (_, other_key) = pair_device(&env).await;
     let session = env.session;
     let start = env.events.latest().await.expect("latest cursor");
@@ -114,7 +116,7 @@ async fn steers(provider: &str) {
     // A run after this one would answer as usual; none starts.
     env.fakes.plan(provider, TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(session, "second", None)))
+    ws.send(encode(send_chat(session, &second_text, None)))
         .await
         .expect("send second");
     let at = log.len();
@@ -131,7 +133,7 @@ async fn steers(provider: &str) {
     let (second, mark) = (&log[at], &log[at + 1]);
     assert_eq!(
         (second.text.as_str(), second.actor_id, second.bot_id),
-        ("second", env.device, env.bot)
+        (second_text.as_str(), env.device, env.bot)
     );
     assert_eq!(
         (mark.text.clone(), mark.actor_id, mark.bot_id),
@@ -164,7 +166,11 @@ async fn steers(provider: &str) {
     // The CLI took the message once, inside the one run of the turn.
     let taken = steered(&env, provider);
     assert_eq!(taken.len(), 1, "{taken:?}");
-    assert!(taken[0].contains("second"), "{}", taken[0]);
+    assert!(taken[0].contains(&second_text), "{}", taken[0]);
+    assert!(taken[0].contains("croffle-mentions"), "{}", taken[0]);
+    assert!(taken[0].contains("Mentioned"), "{}", taken[0]);
+    assert!(taken[0].contains("bot_id"), "{}", taken[0]);
+    assert!(taken[0].contains(&referenced.to_string()), "{}", taken[0]);
     assert_eq!(env.fakes.tuning(provider), ["alpha - - -"]);
     assert_eq!(env.fakes.lines(&format!("threads-{provider}")).len(), 1);
     assert_eq!(env.ai_turn().await, None);
@@ -172,7 +178,7 @@ async fn steers(provider: &str) {
     // One durable record, as the other device saw it live.
     let stored = Turn::after(&env.events, start, session).await;
     assert_eq!(stored.events, log);
-    assert_eq!(stored.texts("user"), ["first", "second"]);
+    assert_eq!(stored.texts("user"), ["first", second_text.as_str()]);
     assert_eq!(stored.texts("ai_started"), [""]);
     assert_eq!(stored.texts("ai_steered"), [mark.text.as_str()]);
     assert_eq!(stored.terminal().0, "assistant");
@@ -487,10 +493,10 @@ async fn a_group_member_named_alone_takes_steering() {
         .expect("room ID");
     let start = env.events.latest().await.expect("latest cursor");
     let mut ws = connect(env.addr(), &env.key, start).await;
-    let mut log = hold(&mut ws, room, "@Bea first", HELD).await;
+    let mut log = hold(&mut ws, room, "first앞@Bea!", HELD).await;
     env.fakes.plan("codex", TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(room, "@Bea and then?", None)))
+    ws.send(encode(send_chat(room, "and then?@Bea.", None)))
         .await
         .expect("send steering");
     let at = log.len();
@@ -506,7 +512,7 @@ async fn a_group_member_named_alone_takes_steering() {
     assert_eq!(kinds[at..at + 2], ["user", "ai_steered"], "{kinds:?}");
     assert_eq!(kinds.last(), Some(&"assistant"), "{kinds:?}");
     let (user, mark) = (&log[at], &log[at + 1]);
-    assert_eq!(user.text, "@Bea and then?");
+    assert_eq!(user.text, "and then?@Bea.");
     assert_eq!(mark.text, format!("{}:{}", user.cursor, units(HELD)));
     assert!(
         log.iter()

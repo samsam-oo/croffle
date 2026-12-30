@@ -125,6 +125,52 @@ prints a summary of the gates that passed. Gates, in order:
     Node link, screen relay, and browser tests (`nodes.rs`, `viewer.rs`,
     `browser_viewer.rs`, `browser_tools.rs`) use mock nodes on loopback and,
     for the default browser, a mock service on a temporary Unix socket.
+- **Mentions and multiline answers** (proposed
+  [ADR 0377](adr/0377-mentions-anywhere-and-multiline-answers.md)). Focused
+  regressions should cover:
+  - Private one-to-one references at the start, middle and end: only the
+    chat's own bot starts, its model override remains, and original names,
+    ID mentions and picker aliases remain meaningful to its AI as data.
+    Another bot gets no turn or transcript. Keep historical guest history
+    readable.
+  - Private-group prose after Korean text, longest exact case-sensitive
+    names, duplicate names and `@#ID`, `@all`, Unicode whitespace and the
+    documented punctuation boundaries. Don't match a prefix in an email
+    domain. Retain full prose, ignore unknown inline names and reject
+    unknown leading names before storing.
+  - Typed actions use only leading addressing. Inline mentions cannot
+    change command arguments or recipients; inline prose containing a slash
+    never becomes an action. AI follow-up mentions stay leading-only and
+    retain the one-wave guards.
+  - Shared and friends composers support any position only where mentions
+    already apply. Keep explicit API recipients authoritative, every access
+    check, legacy single-recipient limits, multi-bot Ask narrowing, literal
+    one-to-one Ask mentions and legacy `@all`, and explicit delegation.
+    After a departure, a former multi-bot Ask keeps mention routing; an
+    unknown or departed inline-only recipient must not fall back to all bots.
+  - Picker and highlighting at each caret position, including Korean IME
+    composition and existing suffix text. Selecting a mention preserves
+    both sides and inserts a separator before following prose when needed;
+    IME confirmation neither selects a bot nor sends.
+  - Text, textarea and free "other" answers preserve multiple lines and
+    grow using existing styling in every in-app question-card presentation,
+    including Inbox. Physical and virtual Enter and Shift+Enter add newlines
+    without submitting or resolving the card; composition confirmation never
+    submits. Only explicit activation of the send arrow submits the exact
+    multiline value. Keep OS notification quick replies unchanged. Check
+    submitted values and defaults at each existing length limit, Unicode
+    characters, forbidden controls and credentials. A refused answer leaves
+    the card open; limits don't widen and answers never execute.
+  - New chat before its first send follows approved draft 08: adding lines
+    keeps the title and first text line in place, grows the field downward
+    and moves the send button down. Cover desktop (384px text-field maximum),
+    mobile (352px maximum), short windows, the reduced visible viewport above
+    a keyboard, attachments and model controls. Where space is short, only
+    the text scrolls earlier and the send controls remain reachable. After
+    the first send, retain the existing conversation composer growth and
+    message-history scrolling. These checks do not cover unapproved
+    Spotlight, reply-waiting/full-reply views or a compact divider.
+
 - **Bot work tests.** `handoffs.rs` and `delegation.rs`, nested in
   `schedules.rs`, run delegation against the fake CLIs. `delegation.rs`
   cuts turns by dropping their engine and running startup recovery, and
@@ -1844,7 +1890,7 @@ output. Report which scenarios were actually exercised:
   Reorder to reopen; change one to get a separate history. Revoke one
   during selection. Never silently ask a different set or fall back to a
   shared room on `400`. Check plain text and `@all` ask all selected bots,
-  leading mentions ask a subset and plain posts in shared rooms ask none.
+  mentions anywhere ask a subset and plain posts in shared rooms ask none.
 - In rooms, as in chats with bots ([ADR 0306](adr/0306-one-chat-component.md),
   proposed), post Markdown, a `mermaid` block, a `javascript:` link, an image
   and HTML. Only the first two show as more than text, and nothing loads.

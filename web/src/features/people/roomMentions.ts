@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import { draftAddresses, type Participant } from "../chat/mention";
+import { draftReferences, type Participant } from "../chat/mention";
 import { botLabels } from "../labels";
 import {
   memberLabel,
@@ -117,15 +117,13 @@ export function roomQuestion(
   participants: readonly RoomParticipant[],
   single = false,
 ) {
-  const { tokens, end, valid } = draftAddresses(text, participants);
+  const { tokens, end, valid } = draftReferences(text, participants);
   const targets = new Set<RoomParticipant>();
-  for (const { target, start } of tokens) {
+  for (const { target } of tokens) {
     if (target === "all") {
-      // Independent engines have no batch addressing. @all starts the
-      // literal body, even after an explicit destination.
+      // Independent engines have no batch addressing; @all is literal.
       if (single) {
-        if (!targets.size) return undefined;
-        return { targets: [...targets], text: text.slice(start), end: start };
+        continue;
       }
       for (const participant of participants) targets.add(participant);
     } else {
@@ -134,6 +132,27 @@ export function roomQuestion(
       targets.add(participant);
     }
   }
-  if (!valid) return null;
-  return { targets: [...targets], text: text.slice(end).trimStart(), end };
+  if (
+    !valid &&
+    !(single && /^\p{White_Space}*@all(?=\p{White_Space}|$)/u.test(text))
+  ) {
+    return null;
+  }
+  // An unknown inline reference is ignored, but may never turn a private
+  // question into a broadcast. No reference at all keeps the plain default.
+  if (targets.size === 0 && !tokens.length && !text.includes("@")) {
+    return undefined;
+  }
+  if (single && targets.size === 0 && tokens.length > 0) return undefined;
+  // Names alone aren't a question. Keep the actual post unchanged, using
+  // the non-address text only to decide whether Send can be used.
+  let content = "";
+  let from = 0;
+  for (const token of tokens) {
+    if (single && token.target === "all") continue;
+    content += text.slice(from, token.start);
+    from = token.end;
+  }
+  content += text.slice(from);
+  return { targets: [...targets], text, end, empty: content.trim() === "" };
 }

@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { useId, useState, type ComponentProps } from "react";
 
 import { t, useLocale, useT } from "../../../i18n";
-import { Button, Input, Slider, Textarea } from "../../../ui";
+import { Button, Input, Slider, Textarea, cn } from "../../../ui";
+import { maxTextLength } from "./answers";
 import type { Presentation, Question, QuestionType } from "./types";
 import { textAnswer, textOf, valueOf, type WidgetProps } from "./widget";
 
@@ -28,16 +29,33 @@ function Hint({
 
 /** How long the text is, once that starts to matter. */
 function lengthHint(text: string, question: Question): string | null {
-  const max = question.validation?.max_length;
-  if (max === undefined || text.length < max * NEARLY_FULL) return null;
+  const max = maxTextLength(question);
   // Code points, as the engine counts them.
+  const length = Array.from(text).length;
+  if (length < max * NEARLY_FULL) return null;
   return t("chatAsking.field.length", {
-    length: String(Array.from(text).length),
+    length: String(length),
     max: String(max),
   });
 }
 
-/** A line of text, a place, or a longer text. */
+/** Native line breaks and IME behavior: typing never sends an answer. */
+export function AnswerField({
+  long = false,
+  ...props
+}: ComponentProps<typeof Textarea> & { readonly long?: boolean }) {
+  const t = useT();
+  return (
+    <Textarea
+      {...props}
+      className={cn("asking-text", long && "asking-text-long")}
+      aria-description={t("chatAsking.field.newline")}
+      enterKeyHint="enter"
+    />
+  );
+}
+
+/** Text in the user's own words, or a single-line place. */
 export function TextInput({
   question,
   answer,
@@ -59,11 +77,17 @@ export function TextInput({
   };
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      {question.type === "textarea" ? (
-        <Textarea
+      {!place ? (
+        <AnswerField
           {...shared}
-          rows={presentation === "review" ? 6 : 3}
-          className="asking-text"
+          long
+          rows={
+            question.type === "textarea"
+              ? presentation === "review"
+                ? 6
+                : 3
+              : 1
+          }
           onChange={(event) => {
             onChange(textAnswer(event.target.value));
           }}
@@ -71,7 +95,7 @@ export function TextInput({
       ) : (
         <Input
           {...shared}
-          autoComplete={place ? "street-address" : "off"}
+          autoComplete="street-address"
           onChange={(event) => {
             onChange(textAnswer(event.target.value));
           }}

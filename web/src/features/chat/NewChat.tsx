@@ -193,6 +193,13 @@ function Draft({
     </Button>
   );
 
+  const problem =
+    draft.problem === null ? null : (
+      <p role="alert" className="px-1 text-sm text-destructive">
+        {draft.problem}
+      </p>
+    );
+
   return (
     <section
       ref={trackPaneSize}
@@ -240,11 +247,7 @@ function Draft({
             flex min-h-0 flex-1 flex-col px-3
             sm:px-6
           `,
-          !sending &&
-            `
-              overflow-y-auto overscroll-contain new-chat-offset
-              max-lg:flex-col-reverse
-            `,
+          !sending && "new-chat-offset",
         )}
       >
         <div
@@ -256,7 +259,7 @@ function Draft({
             sending
               ? "min-h-0 thread-width"
               : `
-                recipient-width justify-end gap-3
+                min-h-0 recipient-width new-chat-content gap-3
                 lg:gap-5
                 new-chat-short:gap-2
               `,
@@ -304,11 +307,7 @@ function Draft({
               {peopleButton}
             </div>
           )}
-          {draft.problem === null ? null : (
-            <p role="alert" className="px-1 text-sm text-destructive">
-              {draft.problem}
-            </p>
-          )}
+          {sending ? problem : null}
           {draft.message === null ? null : (
             <FirstThread
               message={draft.message}
@@ -330,12 +329,13 @@ function Draft({
             onRecipient={setAddressed}
             onStep={step}
             autoFocus={autoFocus}
-            large={!wide && !sending}
+            large={!sending}
             onSend={(text, override) => {
               draft.send(to, text, override);
             }}
             sending={sending}
           />
+          {sending ? null : problem}
           <p role="status" className="sr-only">
             {sending
               ? t("composer.new.starting")

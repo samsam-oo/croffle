@@ -117,6 +117,11 @@ import {
   ROLL_CALL,
   fakeTitle,
 } from "./fakes.mjs";
+import {
+  checkNewChatGrowth,
+  checkNewChatLayout,
+  checkSentComposer,
+} from "./new-chat.mjs";
 import { pickOption, selectedLabel } from "./select.mjs";
 
 const STEP_TIMEOUT_MS = 30_000;
@@ -480,21 +485,6 @@ async function boxOf(locator, what) {
   const box = await locator.boundingBox();
   check(box !== null, `${what} has no box`);
   return box;
-}
-
-/** Measure the space below the composer, including the home indicator. */
-async function composerInset(page) {
-  const form = page.getByRole("form", { name: /^Message / });
-  const box = await boxOf(form, "the message form");
-  return (page.viewportSize() ?? NARROW).height - box.y - box.height;
-}
-
-async function draftDocked(page, inset, stage) {
-  const gap = await composerInset(page);
-  check(
-    Math.abs(gap - inset) <= 0.5,
-    `${stage}: ${gap}px below the draft, compared with ${inset}px in a chat`,
-  );
 }
 
 /** Let the recipient sheet finish rising before measuring its controls. */
@@ -917,6 +907,7 @@ export async function checkChatExplorer(page, kit) {
   const leadPrivate = `e2eprivate${tag}`;
   const before = await rowsIn(nav).count();
   await openDraft(page, "a new chat", LEAD);
+  await checkNewChatGrowth(page);
   await message(page).fill(leadPrivate);
   await pause(1_000);
   check(
@@ -924,6 +915,7 @@ export async function checkChatExplorer(page, kit) {
     "a draft made a chat before its first message",
   );
   const leadTitle = await startChat(page, LEAD, leadPrivate, "a new chat");
+  await checkSentComposer(page);
   check(
     (await rowsIn(nav).count()) === before + 1,
     "the first message did not make exactly one chat",
@@ -1913,7 +1905,6 @@ export async function checkChatExplorer(page, kit) {
     "the group participants (narrow)",
     { fits, axe },
   );
-  const chatInset = await composerInset(page);
   // A phone shows every suggestion for a leading @ within the screen.
   await message(page).pressSequentially("@");
   const narrowSuggested = await visible(
@@ -2232,7 +2223,7 @@ export async function checkChatExplorer(page, kit) {
     Send: page.getByRole("button", { name: "Send message" }),
   };
   await kit.inView(page, "a group draft on a phone", draftControls);
-  await draftDocked(page, chatInset, "a group draft on a phone");
+  await checkNewChatLayout(page);
   await axe(page, "the draft of a new chat (narrow)");
   await screenshot(page, shots, "explorer-draft-narrow");
   const narrowChoices = await openRecipients(page);
@@ -2306,7 +2297,7 @@ export async function checkChatExplorer(page, kit) {
       ...draftControls,
       "the account and model": chatPicker(page),
     });
-    await draftDocked(page, chatInset, "a draft above a phone keyboard");
+    await checkNewChatLayout(page);
     await screenshot(page, shots, "explorer-draft-short");
   } finally {
     await page.setViewportSize(NARROW);

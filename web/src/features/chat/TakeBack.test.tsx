@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -235,6 +235,33 @@ describe("editing a message", () => {
     );
     expect(screen.queryByText("It is done.")).not.toBeInTheDocument();
     expect(field()).toHaveValue("My draft");
+  });
+
+  it("edits an inline direct reference at the caret without losing text or changing the chat", async () => {
+    const { user, send } = setup({
+      bots: [bot, { id: 2, name: "Scout", sessionId: 20n }],
+      events: [event(1, "user", "Original.")],
+    });
+    await pick(user, "Original.", "Edit");
+    const input = editor() as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "앞@뒤" } });
+    input.setSelectionRange(2, 2);
+    fireEvent.select(input);
+    await user.click(screen.getByRole("option", { name: "Scout (2)" }));
+    expect(input).toHaveValue('앞@"Scout (2)" 뒤');
+    expect(input.selectionStart).toBe('앞@"Scout (2)" '.length);
+    expect(send).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledOnce();
+    });
+    expect(send).toHaveBeenCalledWith(
+      10n,
+      "앞@#2 뒤",
+      undefined,
+      { imageIds: [], images: [], fileIds: [], files: [] },
+      0n,
+    );
   });
 
   it("stays open with its text when the engine refuses", async () => {

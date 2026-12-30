@@ -198,33 +198,30 @@
 //! (`sessions.channel_only`), which is internal: to a device it is an
 //! unknown session. A group chat is one session shared by 2 to 64 member
 //! bots and led by its `sessions.bot_id`, with the same line and lease as
-//! any session. A message addresses the members it starts by mentioning
-//! (`@Name`, `@#<bot ID>`, or `@all` for every member, lead first), or else
-//! its lead, as the `room` module describes; a mention in that prefix that
-//! addresses no single member is `Invalid` before anything is stored. Each
-//! turn's events carry its answering bot as `bot_id`; the `user` event
-//! carries the first addressed one and keeps the mentions.
+//! any session. A group's user message addresses bots mentioned anywhere in
+//! its prose (`@Name`, `@#<bot ID>`, or `@all` for every member, lead first),
+//! or else its lead, as the `room` module describes. Unknown leading
+//! mentions are `Invalid`; unknown inline ones remain text. Prose is never
+//! stripped. Each turn's events carry its answering bot as `bot_id`; the
+//! `user` event carries the first addressed one and keeps the full text.
 //!
-//! In a group and in a direct chat alike such a mention may also name any
-//! other bot of the account, a *guest*. It answers that one message like a
-//! member addressed there, in a turn of its own under its own model, tools and
-//! approval settings, and stays outside the chat: what it delegated or ran in
-//! the background for that message still comes back to it there, but it may
-//! leave no schedule ([`tools`]). Everything below about members addressed by
-//! a message holds for guests as well. In a direct chat the chat's own bot
-//! answers only when it is named too, and then its turn is the first of the
-//! batch, since only `ai_turn` continues the chat's provider session. The own
-//! bot's next turn is told what it missed (module `ai::group`).
+//! In a group a mention may also name another bot of the account, a *guest*.
+//! It answers once under its own model, tools and approvals, without joining
+//! the chat. Its delegated/background work comes back there, but it may
+//! leave no schedule ([`tools`]). Direct chats always answer with their own
+//! bot and model choice: mentions there are references, resolved as quoted
+//! ID/name data for that bot, never invitations or disclosure to another bot.
+//! Existing guest exchanges from older engines still catch up (module `ai::group`).
 //!
 //! A message for one member is taken as that member's own bot would take it
-//! in a direct chat: the text after the mentions is parsed as
-//! a node action under that member's approval policy, an action and its
-//! approval carry that text and the member.
+//! in a direct chat: a typed node action after whitespace-separated leading
+//! mentions uses that member's approval policy. Nothing scans its arguments,
+//! and inline prose never becomes a command. In a direct chat only an own-bot
+//! prefix may precede a typed action; a reference to another bot remains prose.
 //!
 //! Every member always answers with its own saved model, account, effort,
 //! and Fast mode, whoever brings it in: a model override in any group
-//! message, or one that names a guest, is `Invalid` before anything is
-//! stored.
+//! message is `Invalid` before anything is stored.
 //!
 //! A message that addresses several members is answered by all of them at
 //! once. It is plain chat for each of them: a node action in it is
@@ -681,8 +678,8 @@ impl Chat {
     /// model, effort, or Fast mode of the bot's first step for this turn
     /// only, as the [`crate::ai`] module describes; it is never stored.
     ///
-    /// The bots its leading mentions address answer, or without one the
-    /// chat's own bot or lead (see the module docs), each exactly as it
+    /// The bots mentioned anywhere in group prose answer, or without one
+    /// its lead; direct chats always answer with their own bot, exactly as it
     /// would in its own direct chat; several answer concurrently, and this
     /// returns once all of them ended. In a group a leading `@` that
     /// addresses no single bot is `Invalid`. So are a node action in a
@@ -968,7 +965,8 @@ impl Chat {
         if !running {
             return Ok(false);
         }
-        let (input, outcome) = if uploads.is_empty() && reply_to == 0 {
+        let references = room::references(&self.pool, ticket.session, text).await?;
+        let (input, outcome) = if uploads.is_empty() && reply_to == 0 && references.is_empty() {
             steer::Input::new(user, text)
         } else {
             let session = ticket.session;
@@ -977,7 +975,7 @@ impl Chat {
                 files,
                 reply,
             } = Attached::load(&self.pool, session, user, uploads, reply_to, Some(turn)).await?;
-            steer::Input::with_images(user, &format!("{reply}{files}{text}"), images)
+            steer::Input::with_images(user, &format!("{references}{reply}{files}{text}"), images)
         };
         if ticket.offer(want, turn, input).is_err() {
             return Ok(false);
@@ -1286,11 +1284,20 @@ impl Chat {
         let Attached {
             images,
             files,
-            reply: answered,
+            reply: mut answered,
         } = match running.attached {
             Ok(attached) => attached.clone(),
             Err(fault) => return End::Failed(fault),
         };
+        if !running.automatic {
+            match room::references(&self.pool, running.session, running.prompt).await {
+                Ok(references) if !references.is_empty() => {
+                    answered = format!("{references}{answered}").into();
+                }
+                Ok(_) => {}
+                Err(fault) => return End::Failed(fault),
+            }
+        }
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
         let mut run = Box::pin(self.ai.run_interactive(
             &self.pool,
@@ -2443,7 +2450,7 @@ struct Turn<'a> {
     uploads: Uploads<'a>,
     /// Cursor of the message it answers, or zero.
     reply_to: i64,
-    /// `text` without its leading mentions: what a node action and
+    /// The typed command after its leading mentions, or the full prose: what a node action and
     /// its approval carry.
     command: &'a str,
     request: Option<risk::Request<'a>>,

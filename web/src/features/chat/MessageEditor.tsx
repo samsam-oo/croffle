@@ -115,8 +115,6 @@ export function MessageEditor({
     onText,
     busy,
     suggest: (caret) => mentionSuggestions(text, caret, participants),
-    follows: (written) =>
-      !oneToOne(participants) || /^\p{White_Space}*@/u.test(written),
     initial: (options) => options.findIndex((option) => option !== "all"),
     complete: (target, caret) =>
       completeMention(text, caret, target, participants),
@@ -184,6 +182,7 @@ export function MessageEditor({
     <FieldOverlay>
       {options === null ? null : (
         <MentionSuggestions
+          references={oneToOne(participants)}
           {...field.listProps}
           name={t(
             oneToOne(participants)

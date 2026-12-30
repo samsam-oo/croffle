@@ -1,6 +1,11 @@
 # 0209 — Mention bots in shared chats
 
 - Status: proposed
+- Amended in part by [0377](0377-mentions-anywhere-and-multiline-answers.md)
+  (proposed, owner-directed 2026-12-31): mentions work at any position where
+  they already apply. Explicit recipients, access, literal modes, legacy
+  single-recipient limits and delegation choices do not change. Historical
+  text below is unchanged.
 - Item 3 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): no separate recipient permission in chats with friends.
 - Date: 2026-12-27

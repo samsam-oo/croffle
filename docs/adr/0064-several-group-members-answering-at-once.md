@@ -1,6 +1,11 @@
 # 0064 — Several group members, or all, answering one message at once
 
 - Status: proposed
+- Amended in part by [0377](0377-mentions-anywhere-and-multiline-answers.md)
+  (proposed, owner clarification 2026-12-31): user-prose addressing and the
+  picker work at any position; direct-chat mentions are references, not
+  guest calls. Commands and AI follow-ups retain leading-only parsing.
+  Historical text below is unchanged.
 - Date: 2026-12-20
 - Deciders: project owner
 - Note: on 2026-12-20 the owner found group chats too passive and asked

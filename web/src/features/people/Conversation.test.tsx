@@ -7,6 +7,7 @@ import { openOptions, pickOption } from "../../test/select";
 import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 import { Delegation } from "./Delegation";
+import { RoomDrafts } from "./drafts";
 import { Inbox } from "./Inbox";
 import { Room } from "./Room";
 import { useThreads } from "./threads";
@@ -195,7 +196,7 @@ describe("Direct bot conversation", () => {
       expect(props.run).toHaveBeenCalledExactlyOnceWith({
         op: "send",
         room: "room",
-        text: "Friday?",
+        text: `${prefix}Friday?`,
         target: null,
         via_bot: false,
         targets: [
@@ -221,7 +222,7 @@ describe("Direct bot conversation", () => {
       target_bot: id,
       batch: "friday",
       via_bot: false,
-      text: "Friday?",
+      text: "@all Friday?",
     }));
     poll(messages);
     expect(log.getByText("Friday?")).toBe(bubble);
@@ -263,13 +264,34 @@ describe("Direct bot conversation", () => {
     const request = {
       op: "send",
       room: "room",
-      text: "Friday?",
+      text: "@Echo (2) Friday?",
       target: "kai",
       target_bot: 4,
       via_bot: false,
     };
     expect(props.run.mock.calls).toEqual([[request], [request]]);
     expect(field).toHaveValue("");
+  });
+
+  it("narrows a private multi-bot question with an inline mention without truncating prose", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={multiple} />);
+    const field = screen.getByRole("textbox");
+    await user.type(field, "먼저 확인해줘 @Scout, Friday?");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text: "먼저 확인해줘 @Scout, Friday?",
+      target: "kai",
+      target_bot: 2,
+      via_bot: false,
+    });
+    expect(
+      screen.getByRole("log").querySelector(".mention-highlight"),
+    ).toHaveTextContent("@Scout");
+    fireEvent.change(field, { target: { value: "앞 @Unknown 뒤" } });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
   });
 
   it("labels each bot’s answer and lets a reply address just that bot", async () => {
@@ -326,7 +348,7 @@ describe("Direct bot conversation", () => {
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "send",
       room: "room",
-      text: "Where?",
+      text: "@Echo (2) Where?",
       target: "kai",
       target_bot: 4,
       via_bot: false,
@@ -612,7 +634,7 @@ describe("Shared conversation", () => {
       room: "room",
       target: "ben",
       via_bot: false,
-      text: "Free today?",
+      text: "@Owl Free today?",
     });
   });
 
@@ -650,7 +672,7 @@ describe("Shared conversation", () => {
       room: "room",
       target: "kai",
       via_bot: false,
-      text: "Free this weekend?",
+      text: "@Scout Free this weekend?",
     });
     expect(
       screen.getByRole("textbox", { name: "Message everyone" }),
@@ -678,16 +700,17 @@ describe("Shared conversation", () => {
       room: "room",
       target: "lea",
       via_bot: false,
-      text: "Any news?",
+      text: "@Echo Any news?",
     });
     await user.type(
       screen.getByRole("textbox", { name: "Message everyone" }),
-      "Thanks @Echo{Enter}",
+      "Thanks @Echo",
     );
+    await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(props.run).toHaveBeenLastCalledWith({
       op: "send",
       room: "room",
-      target: null,
+      target: "lea",
       via_bot: false,
       text: "Thanks @Echo",
     });
@@ -717,7 +740,7 @@ describe("Shared conversation", () => {
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "send",
       room: "room",
-      text: "Still free?",
+      text: "@all Still free?",
       target: null,
       via_bot: false,
       targets: [
@@ -755,12 +778,13 @@ describe("Shared conversation", () => {
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "send",
       room: "room",
-      text: "Lunch with @Owl?",
+      text: "@Echo (2) @Echo (1) Lunch with @Owl?",
       target: null,
       via_bot: false,
       targets: [
         { user: "kai", bot_id: 1 },
         { user: "lea", bot_id: 1 },
+        { user: "ben" },
       ],
     });
     expect(field).toHaveValue("");
@@ -800,7 +824,7 @@ describe("Shared conversation", () => {
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "send",
       room: "room",
-      text: "Lunch tomorrow?",
+      text: "@Echo (2) @Echo (1) @Owl @Owl Lunch tomorrow?",
       via_bot: false,
       target: null,
       targets: [
@@ -838,7 +862,7 @@ describe("Shared conversation", () => {
     expect(props.run).toHaveBeenLastCalledWith({
       op: "send",
       room: "room",
-      text: "Friday?",
+      text: "@all Friday?",
       target: null,
       via_bot: false,
       targets: [
@@ -856,8 +880,64 @@ describe("Shared conversation", () => {
       target: "lea",
       target_bot: 2,
       via_bot: false,
-      text: "Can we meet?",
+      text: "@Note Can we meet?",
     });
+  });
+
+  it("routes Korean inline shared mentions with full prose and keeps unknown inline text", async () => {
+    const { props, user } = setup();
+    render(<Conversation {...props} local={group} />);
+    const text = "앞@Note! 중간 @Unknown 뒤@Scout.";
+    const field = screen.getByRole("textbox");
+    await user.type(field, text);
+    expect(screen.queryByRole("button", { name: /Ask through/u })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(props.run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      text,
+      target: null,
+      via_bot: false,
+      targets: [
+        { user: "lea", bot_id: 2 },
+        { user: "kai", bot_id: 2 },
+      ],
+    });
+    expect(
+      Array.from(
+        screen.getByRole("log").querySelectorAll(".mention-highlight"),
+        (mark) => mark.textContent,
+      ),
+    ).toEqual(["@Note", "@Scout"]);
+  });
+
+  it("keeps a departed inline private recipient from falling back to all remaining bots", async () => {
+    const { props, user } = setup();
+    const drafts = new RoomDrafts();
+    const room = {
+      ...group.room,
+      direct: true,
+      members: group.room.members.filter((member) => member.id !== "lea"),
+    };
+    const view = (members: typeof room.members) => (
+      <Conversation
+        {...props}
+        drafts={drafts}
+        local={{ ...group, bot_id: null, room: { ...room, members } }}
+      />
+    );
+    const { rerender } = render(view(room.members));
+    const field = screen.getByRole("textbox");
+    await user.type(field, "앞 @Echo 뒤");
+    rerender(
+      view(
+        room.members.map((member) =>
+          member.id === "kai" ? { ...member, left_after: 2 } : member,
+        ),
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(props.run).not.toHaveBeenCalled();
   });
 
   it("blocks independent-engine batches, keeps @all literal there and addresses a sole local bot without a batch", async () => {
@@ -893,7 +973,7 @@ describe("Shared conversation", () => {
       room: "room",
       target: "lea",
       via_bot: false,
-      text: "Friday?",
+      text: "@all Friday?",
     });
   });
 
@@ -909,7 +989,7 @@ describe("Shared conversation", () => {
     expect(props.run).toHaveBeenCalledExactlyOnceWith({
       op: "send",
       room: "room",
-      text: "Plans?",
+      text: "@Echo (2) Plans?",
       target: "kai",
       target_bot: 1,
       via_bot: false,
@@ -1000,7 +1080,7 @@ describe("Shared conversation", () => {
       target: "kai",
       target_bot: 2,
       via_bot: false,
-      text: "Lunch?",
+      text: "@Scout Lunch?",
     });
   });
 
@@ -1048,7 +1128,7 @@ describe("Shared conversation", () => {
       room: "room",
       target: "kai",
       via_bot: false,
-      text: "Free this week?",
+      text: "@Scout Free this week?",
     });
   });
 
@@ -1129,7 +1209,7 @@ describe("Shared conversation", () => {
     expect(log.getAllByRole("article").at(-1)).toBe(sent);
     poll([
       botPost,
-      { ...question, via_bot: false },
+      { ...question, via_bot: false, text: `@Scout ${question.text}` },
       { ...offer, kind: "reply", text: "Friday!" },
     ]);
     expect(log.getByRole("article", { name: "You" })).toBe(sent);

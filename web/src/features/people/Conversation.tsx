@@ -382,7 +382,15 @@ const Post = memo(function Post({
   useLocale();
   const { members, status, direct } = local.room;
   const [message] = posts;
-  const oneToOne = direct && chatParticipants(local).length === 1;
+  const participants = chatParticipants(local);
+  const oneToOne =
+    direct &&
+    members.reduce((count, member) => count + roomBots(member).length, 0) === 1;
+  const mentionable = oneToOne
+    ? undefined
+    : local.local
+      ? participants
+      : participants.filter((bot) => bot.owner !== local.me);
   const mine = message.author === local.me && !message.via_bot;
   const directReply = direct && message.via_bot && message.kind === "reply";
   const showSender = oneToOne
@@ -535,6 +543,8 @@ const Post = memo(function Post({
       ) : null}
       <MessageText
         text={message.text}
+        participants={mentionable}
+        allMentions={local.local === true}
         quote={
           quoted === undefined ? undefined : (
             <ReplyQuote
@@ -832,8 +842,16 @@ function Messages({
 }) {
   const { id, direct, status } = local.room;
   const participants = chatParticipants(local);
+  // A multi-bot Ask must not become literal one-to-one mode when a bot
+  // leaves: that would silently send a stale reference to a different bot.
   const soleBot =
-    direct && participants.length === 1 ? participants[0] : undefined;
+    direct &&
+    local.room.members.reduce(
+      (count, member) => count + roomBots(member).length,
+      0,
+    ) === 1
+      ? participants[0]
+      : undefined;
   const field = useRef<RoomFieldHandle>(null);
   const [brief, setBrief] = useState<Brief | null>(null);
   const posted = useRef(0);
@@ -963,7 +981,7 @@ function Messages({
             drafts={drafts}
             busy={busy || brief !== null}
             mentions={
-              !soleBot && bots.length > 0
+              !soleBot && (bots.length > 0 || direct)
                 ? {
                     bots,
                     title: botTitle,

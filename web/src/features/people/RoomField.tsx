@@ -15,7 +15,7 @@ import { Button } from "../../ui";
 import {
   carryMentions,
   completeMention,
-  draftAddresses,
+  draftReferences,
   mentionOf,
   mentionSuggestions,
   type MentionTarget,
@@ -128,15 +128,17 @@ export function RoomField({
   const locked = busy || sending;
 
   const long = bytes(text) > MAX_POST_BYTES;
-  const question =
-    bots && /^\p{White_Space}*@/u.test(text)
-      ? roomQuestion(text, bots, mentions.single)
-      : undefined;
+  const question = bots ? roomQuestion(text, bots, mentions.single) : undefined;
   const single = mentions?.single === true;
   const multiple = single && (question?.targets.length ?? 0) > 1;
-  const invalid = question === null || multiple;
+  const unknown =
+    question === null ||
+    (mentions?.direct === true && question?.targets.length === 0);
+  const invalid =
+    unknown || multiple || (mentions?.direct === true && bots?.length === 0);
   const body = question?.text ?? text;
-  const disabled = locked || long || invalid || body.trim() === "";
+  const disabled =
+    locked || long || invalid || question?.empty === true || body.trim() === "";
 
   const chooser = useRef<HTMLDivElement>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -180,12 +182,13 @@ export function RoomField({
     },
     busy: locked,
     suggest: (caret) => {
-      if (!bots || open || (single && question === undefined)) return null;
+      if (!bots || open) return null;
       const found = mentionSuggestions(text, caret, bots);
-      return single && found?.at(-1) === "all" ? found.slice(0, -1) : found;
+      return single && found !== null
+        ? found.filter((target) => target !== "all")
+        : found;
     },
-    follows: (written) =>
-      bots !== undefined && /^\p{White_Space}*@/u.test(written),
+    follows: () => bots !== undefined,
     complete: (target, caret) =>
       completeMention(text, caret, target, bots ?? []),
     nameOf: (target) => (target === "all" ? target : String(target.id)),
@@ -204,7 +207,7 @@ export function RoomField({
       // A tap adds an address, never completing over the word at the caret.
       const addressed =
         question === null
-          ? draftAddresses(text, bots).tokens.some(
+          ? draftReferences(text, bots).tokens.some(
               ({ target }) => target === bot || (!single && target === "all"),
             )
           : question?.targets.includes(bot);
@@ -277,15 +280,9 @@ export function RoomField({
           <FieldInput
             field={field}
             text={text}
-            // Past the one address of a post, `@all` is text.
-            mentions={
-              question === undefined
-                ? ""
-                : single && question
-                  ? text.slice(0, question.end)
-                  : text
-            }
+            mentions={question === undefined ? "" : text}
             participants={bots}
+            allMentions={!single}
             className="composer-narrow:basis-full"
             aria-label={label}
             aria-describedby={hintId}
@@ -344,7 +341,7 @@ export function RoomField({
           tone={
             long
               ? "problem"
-              : multiple || (question === null && options === null)
+              : multiple || (unknown && options === null)
                 ? "note"
                 : "quiet"
           }
@@ -354,7 +351,7 @@ export function RoomField({
             ? t("people.tooLong")
             : multiple
               ? t("people.field.oneBot")
-              : question === null
+              : unknown
                 ? t(
                     single
                       ? "people.field.chooseBot"

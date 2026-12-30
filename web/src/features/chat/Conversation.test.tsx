@@ -4147,16 +4147,15 @@ describe("Conversation in a group", () => {
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
     const items = within(groupLog()).getAllByRole("listitem");
-    // Only the leading mentions are croffle's; the rest is the user's text.
     expect(items[0]).toHaveTextContent(
-      'YouTo Ann, Ada@"Ann" @Ada check issue #3 for @#3',
+      'YouTo Ann, Ada@"Ann" @Ada check issue #3 for @"Ann"',
     );
     expect(
       Array.from(
         items[0]?.querySelectorAll(".mention-highlight") ?? [],
         (mark) => mark.textContent,
       ),
-    ).toEqual(['@"Ann"', "@Ada"]);
+    ).toEqual(['@"Ann"', "@Ada", '@"Ann"']);
     expect(items[1]).toHaveTextContent("YouTo Ada@Ada /run ls #2");
 
     const message = within(groupLog())
@@ -4165,7 +4164,7 @@ describe("Conversation in a group", () => {
     if (message === null) {
       throw new Error("the text is not in a message bubble");
     }
-    const written = '@"Ann" @Ada check **issue #3** for @#3';
+    const written = '@"Ann" @Ada check **issue #3** for @"Ann"';
     await pickFromKeyboard(user, message, "Copy");
     await expect(navigator.clipboard.readText()).resolves.toBe(written);
   });
@@ -4218,14 +4217,15 @@ describe("Conversation in a group", () => {
     expect(items[2]).toHaveTextContent("Unknown botBye.");
   });
 
-  it("marks no mention in a direct chat", () => {
+  it("highlights a direct reference without naming a different respondent", () => {
     const engine = engineWith({
       bots: [bot, ada],
       events: [event("user", { text: "@Ada check" })],
     });
     render(<Conversation engine={engine} bot={bot} />);
 
-    expect(log().querySelector(".mention-highlight")).toBeNull();
+    expect(log().querySelector(".mention-highlight")).toHaveTextContent("@Ada");
+    expect(log()).not.toHaveTextContent("To Ada");
   });
 
   it("shows a bot asking another participant and its answer as two speakers", async () => {
@@ -4853,7 +4853,7 @@ describe("Conversation with a guest", () => {
     expect(items[0]).toHaveTextContent(/^Youstatus\?$/u);
     expect(items[1]).toHaveTextContent(/^ScoutAll green\.$/u);
     expect(items[2]).toHaveTextContent("YouTo Ada@Ada is it?");
-    expect(items[5]).toHaveTextContent("YouTo Scout, Ann@Ann @Scout and now?");
+    expect(items[5]).toHaveTextContent("You@Ann @Scout and now?");
     expect(items[6]).toHaveTextContent("ScoutSame here.");
     expect(items[7]).toHaveTextContent("Ann · replyingChecking");
     expect(avatars()).toEqual([
@@ -4959,7 +4959,9 @@ describe("Conversation with a guest", () => {
     render(<Conversation engine={engine} bot={bot} />);
     const [message] = entries();
     expect(message).toHaveTextContent(/^You@Ada \/run ls$/u);
-    expect(message?.querySelector(".mention-highlight")).toBeNull();
+    expect(message?.querySelector(".mention-highlight")).toHaveTextContent(
+      "@Ada",
+    );
     expect(message?.querySelector(".font-mono")).toBeNull();
   });
 
@@ -4978,7 +4980,7 @@ describe("Conversation with a guest", () => {
     };
     const engine = engineWith({ bots, cancel, pending: [sent] });
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
-    expect(entries()[1]).toHaveTextContent("YouTo Ada@Ada look");
+    expect(entries()[1]).toHaveTextContent("You@Ada look");
 
     const started = event("ai_started", { botId: 2n });
     rerender(

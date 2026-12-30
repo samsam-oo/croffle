@@ -1268,9 +1268,14 @@ like tabs, in an order you set and your devices share (proposed
   the one bot under **To** and keeps what you wrote.
   On a phone, both open a sheet at the bottom. Choose **Selected** to see
   just the friends and bots you checked and uncheck any you don't want.
-  You write the first message at the bottom of the screen,
-  just as in an existing chat. If no bot is selected, you start in the
-  recipient list. A message you had not sent
+  In the owner-confirmed New chat design, the title and first text line stay
+  put while the field grows downward and the send button moves down. The
+  text field grows to at most 384px on desktop or 352px on mobile; with less
+  visible space, including above the keyboard, only the text scrolls earlier.
+  After the first send, the existing chat layout and composer behavior stay
+  unchanged (proposed
+  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
+  If no bot is selected, you start in the recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
   with its own history, even if you already have a chat with the same
@@ -1724,49 +1729,59 @@ tried with a real AI CLI). Every bot in a group answers with its own
 default model from Settings → Bots; a model, effort, or Fast mode
 for one chat can be chosen only in a direct chat.
 
-To choose yourself, start the message with one or more mentions, or with
-`@all` for every participant; everyone you name answers at the same
-time, and "Stop all replies" stops them together (proposed
-[ADR 0064](docs/adr/0064-several-group-members-answering-at-once.md)).
-Type `@` at the start to list the participants and "Everyone (@all)",
-then pick with the arrow keys and Enter, a click, or a tap (Escape
-closes the list), or use "Mention a participant". Participants with the
-same name are numbered, such as "Helper (1)". A mention that names
-a participant gets a soft blue background, in the field, in the sent
-message, and in a bot's reply that starts with one; a message whose
-leading `@` names no one cannot be sent. A command such as `/run` goes
-to one participant: the one you mention, or else the lead. A bot you
-mention alone can bring in others like the lead. Either may also ask
-other participants by starting its reply with their mentions and a
-question; those brought in answer once and bring in no one further
-(proposed
+To choose yourself, put one or more mentions anywhere in the message, or use
+`@all` for every participant; everyone you name answers at the same time,
+and "Stop all replies" stops them together (proposed
+[ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md),
+amending [0064](docs/adr/0064-several-group-members-answering-at-once.md)).
+Type `@` at the caret, even right after Korean text, to list the participants
+and "Everyone (@all)". Pick with the arrow keys and Enter, a click, or a tap
+(Escape closes the list), or use "Mention a participant". Confirming Korean
+input does not pick a bot or send. The pick keeps the surrounding text and
+separates the mention from following text. Matching mentions are highlighted
+wherever they occur.
+
+Names are exact and case-sensitive; the longest name wins. Participants
+with the same name are numbered, such as "Helper (1)"; `@#<bot ID>` identifies
+one exactly. A mention ends at whitespace, the end of the message, or common
+punctuation such as a comma or exclamation mark. A period ends it only before
+whitespace or the end, so `@Atlas.example` doesn't ask Atlas. A message whose
+leading `@` names no one cannot be sent; an unknown inline `@` stays text.
+Every addressed bot gets the whole message, not just what follows its name.
+
+A command such as `/run` still goes to one participant: the one in its leading
+mentions, or else the lead. Mentions in command arguments don't change who
+runs it, and a slash in ordinary prose doesn't become a command. A bot you
+mention alone can bring in others like the lead. Either may also ask other
+participants by starting its reply with their mentions and a question;
+mentions later in a bot's reply bring in nobody. Those brought in answer once
+and bring in no one further (proposed
 [ADR 0054](docs/adr/0054-one-visible-question-between-group-members.md)).
 
-**Ask another of your bots without leaving the chat.** Start the message
-with its mention, as in `@Atlas What do you think of this plan?`. Any bot of
-your account can be asked this way, in a chat with one bot and in a private
-group it isn't in (proposed
-[ADR 0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md); not tried
-with a real AI CLI):
+**Mention another bot in a one-to-one chat.** It is a reference, not a call.
+For example, “Compare this with @Atlas, please” references Atlas. The chat's
+own bot always answers, with your model choice intact.
+It gets your original words and the identity of matching referenced bots,
+including a name selected by number; no other bot gets this chat or a turn.
+Unknown mentions and `@all` stay ordinary text. This also holds for messages
+from a [connected app](#what-chatting-allows). `@Atlas /run ls`, where Atlas
+is another bot, is prose, not a command for Atlas or the chat's bot.
 
-- **Pick it.** Type `@` at the start. The chat's own bots come first, your
-  other bots follow under their own heading. You can name several; they
-  answer at the same time.
-- **It answers once.** The bot doesn't join the chat. The chat's own bot stays
-  quiet unless you name it too. Your next message without a mention goes to
-  the chat's own bot or the lead again.
+**Ask another of your bots in a private group.** Mention any bot of your
+account anywhere in the message, for example “What do you think, @Atlas?”
+(proposed [ADR 0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md),
+amended by 0377; not tried with a real AI CLI):
+
+- **Pick it.** The group's bots come first; your other bots follow under their
+  own heading. You can name several; they answer at the same time.
+- **It answers once.** A bot outside the group answers as a guest, without
+  joining. The lead answers only when named too, or when no bot is named.
 - **It can read this chat.** Recent messages go to that bot's AI provider, and
-  it can look up older ones and the chat's notes. It doesn't get the MEMORY or
-  tool results of the chat's bot.
+  it can look up older ones and the chat's notes. It doesn't get another bot's
+  MEMORY or tool results.
 - **It works as itself,** with its own default model, tools and approval
-  settings. A command after its mention, as in `@Atlas /run ls`, is its own
-  too; name only one bot then. It can't make reminders here.
-- **The chat's own bot catches up.** In a chat with one bot, that bot learns
-  what you asked and what came back on its next turn.
-
-In a chat with one bot, an `@` that names none of your bots is ordinary text,
-and so is `@all`. A [connected app](#what-chatting-allows) you let chat can name
-your other bots the same way.
+  settings. A command after leading mentions, as in `@Atlas /run ls`, is its
+  own too; name only one bot then. A guest can't make reminders here.
 
 To start a private group, choose **New chat → Add people**, select two
 or more of **My bots**, then choose **Write message**. The first bot
@@ -1909,6 +1924,14 @@ for a card: "Ask me before you choose the colors."
 - **Other ways to answer,** where the card offers them: "Something else" takes
   your own words, "Let … decide" lets the bot choose, and "Skip" only means
   that you do not say. "Don't answer" closes the whole card without an answer.
+- **Several lines.** Text answers and "Something else" grow as you write.
+  In every free-input question card in the app, including Inbox, Enter and
+  Shift+Enter add newlines on physical and phone keyboards; neither sends.
+  Only the send arrow ("Send answer") sends your answer, and confirming Korean
+  input never sends. OS notification quick replies keep their existing
+  behavior. Text answers normally allow 500 characters, long text 4000,
+  and "Something else" 500; the bot may set a different text limit
+  (proposed [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
 - **Or just write.** Sending a message in that chat closes its waiting cards
   without an answer, as "Don't answer" does, also from another device (proposed
   [ADR 0271](docs/adr/0271-a-message-closes-a-waiting-question.md)). What you
@@ -4566,10 +4589,10 @@ Select two to eight of their bots and start the conversation. Choosing
 exactly the bots currently in an active chat, in any order, reopens it.
 A different selection has its own history.
 
-Ordinary messages and follow-ups ask every bot in this chat. Start with
-`@` and choose one or more names to ask just those bots, or use `@all`
-for everyone. You can also tap a bot's reply avatar to mention it for
-this message. You see one question and separate replies. Each bot gets
+Ordinary messages and follow-ups ask every bot in this chat. Put
+`@` at any position and choose one or more names to ask just those bots,
+or use `@all` for everyone. You can also tap a bot's reply avatar to mention
+it for this message. You see one question and separate replies. Each bot gets
 only its own questions and replies as conversation history. If you want
 a second bot to consider another bot's answer, include it in your question.
 
@@ -4636,11 +4659,13 @@ In rooms **with other people**, an ordinary message goes to the people
 in the room and asks no bot, even if there's just one.
 **Everyone sees every question and reply**, even when you ask your own bot.
 
-- **Ask as yourself.** Start the message with `@` and pick a bot.
+- **Ask as yourself.** Type `@` anywhere in the message and pick a bot.
   If names match, check the owner in the suggestions. Or tap or click
   the avatar beside a bot's reply. This adds its mention at the start
   and puts you back in the draft, keeping your text and other mentions
-  without sending. Only leading mentions ask bots, and only for this message.
+  without sending. Matching mentions anywhere ask bots, only for this message,
+  keeping all the surrounding prose. This doesn't add bots or change who can
+  read the room.
 - **In chats with friends**, `@Scout @Atlas Which day works?` asks both bots.
   `@all Which day works?` asks **every bot in this room**, including
   yours. The question appears once. Each bot can answer or offer to ask
