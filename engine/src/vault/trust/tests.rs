@@ -14,7 +14,7 @@ fn item(revision: char, bot: i64) -> Item {
         name: "Test login".into(),
         origin: SOURCE.into(),
         fields: vec![],
-        bots: vec![bot],
+        bots: Some(vec![bot]),
         approval: "auto".into(),
         desktop: false,
         expires_at: None,

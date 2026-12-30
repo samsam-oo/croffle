@@ -99,10 +99,11 @@ function Segments<T extends string>({
 }
 
 /**
- * Who may use a server, a connected account, or a node: All (every bot,
- * including later ones), or the checked bots of the live roster. Under All
- * every bot is checked, and unchecking one names the others; checking each
- * bot never turns All on. Every change is reported at once, IDs ascending.
+ * Who may use a server, a connected account, a node, or a Vault entry: All
+ * (every bot, including later ones), or the checked bots of the live roster.
+ * Under All every bot is checked, and unchecking one names the others;
+ * checking each bot never turns All on. Every change is reported at once, IDs
+ * ascending.
  */
 export function AccessFields({
   selectLabel,
@@ -112,6 +113,7 @@ export function AccessFields({
   labels,
   disabled,
   preserveUnknown = false,
+  allowed = null,
   onChange,
 }: {
   readonly selectLabel: string;
@@ -122,6 +124,8 @@ export function AccessFields({
   readonly disabled: boolean;
   /** Keeps chosen bots that the roster does not hold yet. */
   readonly preserveUnknown?: boolean;
+  /** What may be chosen at most: a list rules out All and any other bot. */
+  readonly allowed?: api.Access | undefined;
   readonly onChange: (value: api.Access) => void;
 }) {
   const futureId = useId();
@@ -134,6 +138,10 @@ export function AccessFields({
   // Every bot but one would still be more than can be named.
   const locked = all && bots.length - 1 > api.MAX_BOTS;
   const full = !all && chosen.length >= api.MAX_BOTS;
+  const fixed =
+    disabled ||
+    locked ||
+    (allowed !== null && !bots.some(({ id }) => allowed.includes(id)));
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 flex-col rounded-lg bg-input">
@@ -147,7 +155,7 @@ export function AccessFields({
             label="All"
             aria-describedby={futureId}
             checked={all}
-            disabled={disabled}
+            disabled={disabled || allowed !== null}
             onCheckedChange={(next) => {
               onChange(next ? null : []);
             }}
@@ -170,7 +178,7 @@ export function AccessFields({
             aria-describedby={locked ? lockedId : undefined}
             // With every box disabled, the list itself takes the keyboard to
             // scroll.
-            tabIndex={disabled || locked ? 0 : -1}
+            tabIndex={fixed ? 0 : -1}
             className="
               flex bot-access-list flex-col overflow-y-auto rounded-lg p-1
               focus-visible:outline-2 focus-visible:outline-offset-2
@@ -184,7 +192,11 @@ export function AccessFields({
                   <Checkbox
                     label={labels.get(id) ?? name}
                     checked={checked}
-                    disabled={disabled || locked || (!checked && full)}
+                    disabled={
+                      fixed ||
+                      (!checked && full) ||
+                      (allowed !== null && !allowed.includes(id))
+                    }
                     onCheckedChange={(next) => {
                       const ids = chosen.filter((other) => other !== id);
                       if (next) ids.push(id);

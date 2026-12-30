@@ -811,6 +811,7 @@ describe("private secure forms", () => {
       allow_save: true,
       items: [
         item,
+        { ...item, id: "everyone", name: "For every bot", bots: null },
         { ...item, id: "unassigned", name: "Not assigned", bots: [] },
         {
           ...item,
@@ -835,7 +836,8 @@ describe("private secure forms", () => {
     await user.click(panel.getByRole("checkbox"));
     const suggested = `${item.name} (Recommended)`;
     const options = await openOptions(user, source);
-    expect(options).toHaveLength(2);
+    expect(options).toHaveLength(3);
+    expect(screen.getByRole("option", { name: /For every bot/ })).toBeVisible();
     expect(
       screen.getByRole("option", { name: "Enter manually", selected: true }),
     ).toBeVisible();

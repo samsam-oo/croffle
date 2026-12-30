@@ -168,7 +168,7 @@ fn item(fields: &[(&str, &str)]) -> Item {
             .collect(),
         origin: SITE.into(),
         approval: "ask".into(),
-        bots: vec![1],
+        bots: Some(vec![1]),
         expires_at: None,
         provider: None,
         desktop: false,

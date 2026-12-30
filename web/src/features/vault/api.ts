@@ -1,3 +1,4 @@
+import type { Access } from "../settings/mcp";
 import { kinds } from "./schema";
 
 export interface Field {
@@ -24,7 +25,7 @@ interface VaultEntry {
 
 export interface Item extends VaultEntry {
   origin: string;
-  bots: number[];
+  bots: Access;
   approval: "ask" | "auto";
   /** Bots may type the values into desktop apps, whatever the origin. */
   desktop: boolean;
@@ -35,7 +36,13 @@ export interface Item extends VaultEntry {
 export interface Provider extends VaultEntry {
   kind: string;
   node: number | null;
-  bots: number[];
+  bots: Access;
+}
+
+/** The bots that have both. */
+export function commonAccess(one: Access, other: Access): Access {
+  if (one === null) return other;
+  return other === null ? one : one.filter((id) => other.includes(id));
 }
 
 export interface Activity {
@@ -337,6 +344,12 @@ export async function browseProvider(
   return { action, entries, partial: response?.partial === true };
 }
 
+function hasValidAccess({ bots }: { bots: unknown }) {
+  return (
+    bots === null || (Array.isArray(bots) && bots.every(Number.isSafeInteger))
+  );
+}
+
 export async function vaultOverview(
   key: string,
   change?: Change,
@@ -362,7 +375,9 @@ export async function vaultOverview(
       data.available,
       data.activity,
       data.trusted_sites ?? [],
-    ].every(Array.isArray)
+    ].every(Array.isArray) ||
+    !data.items.every(hasValidAccess) ||
+    !data.providers.every(hasValidAccess)
   )
     throw new VaultError(502);
   return data;

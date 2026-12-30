@@ -15,7 +15,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState};
-use crate::{Fault, guard};
+use crate::{Fault, guard, mcp};
 
 mod access;
 mod catalog;
@@ -64,7 +64,10 @@ pub(crate) struct Item {
     pub name: String,
     pub origin: String,
     pub fields: Vec<Field>,
-    pub bots: Vec<i64>,
+    /// The bots that may use it, in ascending order. `None` is every bot,
+    /// later ones included.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub bots: Option<Vec<i64>>,
     pub approval: String,
     /// Its bots may type the values into any app on a node's desktop. Never
     /// a grant for a website; the only grant an item without an origin has.
@@ -85,8 +88,21 @@ pub(crate) struct Provider {
     pub kind: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub node: Option<i64>,
-    pub bots: Vec<i64>,
+    /// As for an [`Item`].
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub bots: Option<Vec<i64>>,
     pub fields: Vec<Field>,
+}
+
+/// Whether a grant to `bots` covers `bot`. That does not prove that `bot`
+/// exists: see [`store::active_bot`].
+fn covers(bots: Option<&[i64]>, bot: i64) -> bool {
+    bots.is_none_or(|bots| bots.contains(&bot))
+}
+
+/// Whether `bots` has any, be it a later one, that `grant` does not cover.
+fn exceeds(bots: Option<&[i64]>, grant: Option<&[i64]>) -> bool {
+    grant.is_some() && bots.is_none_or(|bots| bots.iter().any(|bot| !covers(grant, *bot)))
 }
 
 // `dcli` used to be available to custom, reference-only readers. Even an
@@ -237,14 +253,18 @@ impl Item {
     // open its sealed file. Old 1Password links may have narrower grants.
     fn inherit_grant(&mut self, provider: &Provider) {
         if provider.grants_items() {
-            self.bots.clear();
-            if !self.origin.is_empty() || self.desktop {
-                self.bots.extend_from_slice(&provider.bots);
+            if self.origin.is_empty() && !self.desktop {
+                self.bots = Some(Vec::new());
+            } else {
+                self.bots.clone_from(&provider.bots);
             }
-            self.approval.clear();
-            self.approval
-                .push_str(if self.bots.is_empty() { "ask" } else { "auto" });
+            let approval = if self.grants_nobody() { "ask" } else { "auto" };
+            approval.clone_into(&mut self.approval);
         }
+    }
+
+    fn grants_nobody(&self) -> bool {
+        self.bots.as_ref().is_some_and(Vec::is_empty)
     }
 
     fn public(mut self, id: String, provider_id: Option<String>) -> Result<Self, Fault> {
@@ -272,6 +292,11 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
     let bots: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.bots ORDER BY id")
         .fetch_all(&mut *tx)
         .await?;
+    let retire = |grant: &mut Option<Vec<i64>>| {
+        if let Some(ids) = grant {
+            ids.retain(|id| bots.binary_search(id).is_ok());
+        }
+    };
     let mut referenced = HashSet::with_capacity(rows.len());
     for row in rows {
         match row.kind.as_str() {
@@ -280,10 +305,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
             "provider" => {
                 let mut stored: StoredProvider = store::parse(&row.metadata)?;
                 stored.provider.id = row.public_id;
-                stored
-                    .provider
-                    .bots
-                    .retain(|id| bots.binary_search(id).is_ok());
+                retire(&mut stored.provider.bots);
                 let status = readers.state(&stored);
                 provider_states.insert(stored.provider.id.clone(), status);
                 providers.push(stored.provider);
@@ -293,8 +315,8 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
         referenced.insert(row.generation);
     }
     for item in &mut items {
-        item.bots.retain(|id| bots.binary_search(id).is_ok());
-        if item.bots.is_empty() && item.approval == "auto" {
+        retire(&mut item.bots);
+        if item.grants_nobody() && item.approval == "auto" {
             "ask".clone_into(&mut item.approval);
         }
         if let Some(id) = &item.provider {
@@ -388,7 +410,7 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
                 Some(previous) => provider_expands(&previous.provider, &provider)?,
                 None => false,
             };
-            writer.bots(&mut provider.bots).await?;
+            provider.bots = mcp::bots(&mut writer.tx, provider.bots).await?;
             provider.id = id;
             let mut config = values;
             let mut require_online = true;
@@ -442,12 +464,12 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             };
             if provider.as_ref().is_some_and(Provider::grants_items) {
                 // Don't persist client grants or a snapshot of the connection.
-                item.bots.clear();
+                item.bots = Some(Vec::new());
                 "ask".clone_into(&mut item.approval);
             } else {
-                writer.bots(&mut item.bots).await?;
+                item.bots = mcp::bots(&mut writer.tx, item.bots).await?;
                 if let Some(provider) = &provider
-                    && item.bots.iter().any(|bot| !provider.bots.contains(bot))
+                    && exceeds(item.bots.as_deref(), provider.bots.as_deref())
                 {
                     return Err(Fault::Forbidden);
                 }
@@ -500,7 +522,7 @@ fn provider_expands(previous: &Provider, next: &Provider) -> Result<bool, Fault>
     if previous.kind != next.kind || previous.node != next.node || previous.fields != next.fields {
         return Err(Fault::Conflict);
     }
-    Ok(next.bots.iter().any(|bot| !previous.bots.contains(bot)))
+    Ok(exceeds(next.bots.as_deref(), previous.bots.as_deref()))
 }
 
 fn label(text: &str) -> Result<(), Fault> {
@@ -562,7 +584,7 @@ fn validate_item(item: &Item) -> Result<(), Fault> {
     label(&item.name)?;
     validate_fields(&item.fields)?;
     if !matches!(item.approval.as_str(), "ask" | "auto")
-        || (item.approval == "auto" && item.bots.is_empty())
+        || (item.approval == "auto" && item.grants_nobody())
         || (item.desktop && item.approval != "auto")
         || item
             .expires_at
@@ -570,7 +592,7 @@ fn validate_item(item: &Item) -> Result<(), Fault> {
     {
         return Err(Fault::Invalid);
     }
-    if !item.origin.is_empty() || !(item.bots.is_empty() || item.desktop) {
+    if !item.origin.is_empty() || !(item.grants_nobody() || item.desktop) {
         validate_origin(&item.origin)?;
     }
     Ok(())
@@ -596,7 +618,7 @@ fn input_item(
             .filter(|field| field.kind != "otp")
             .cloned()
             .collect(),
-        bots: vec![bot],
+        bots: Some(vec![bot]),
         approval: "ask".to_owned(),
         desktop: false,
         expires_at: None,
@@ -620,7 +642,7 @@ pub(crate) async fn save_input(
 ) -> Result<(), Fault> {
     let mut item = input_item(bot, origin, title, fields, values)?;
     let mut writer = writable(pool, device, epoch).await?;
-    writer.bots(&mut item.bots).await?;
+    item.bots = mcp::bots(&mut writer.tx, item.bots).await?;
     (item.id, _) = writer.prepare("item", &item.id, MAX_ITEMS).await?;
     let selected = values::Selected {
         fields: &item.fields,

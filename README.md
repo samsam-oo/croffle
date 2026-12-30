@@ -2052,7 +2052,8 @@ You can't read back or export saved values. Keep a separate recovery copy.
    a path or trailing slash. For storage only, leave it empty and grant
    no bots access. Without a website, bots can use an item only for
    [desktop typing](#typing-into-desktop-apps).
-2. Choose bots and approval on the item. Expiry is optional.
+2. Choose bots and approval on the item. **All** also covers bots you create
+   later; for sensitive accounts choose individual bots. Expiry is optional.
    **One hour** or **Until midnight**
    (local time) limits access for **all** authorized bots. Expiry doesn't
    delete the item. Where available, keep **Ask each time** to review
@@ -2128,7 +2129,8 @@ too. Use an account with limited access, not your main password.
 to the connection. You can also rename or delete the link, but not change
 its fields, website, bots or expiry. Bot access and automatic use come from
 the connection. **A bot you add to the connection later can type the item
-too**, without another question.
+too**, without another question. With the connection on **All**, so can every
+bot you create later.
 
 There's no question before each use; on Manual, desktop typing is refused.
 The bot clicks the field first, and typing doesn't press Enter or Tab.
@@ -2159,8 +2161,19 @@ the [original workspace's default browser](#vault-and-secure-forms).
    account token or service device keys as described below.
 3. Under **Bot access**, select only bots you trust to see account
    metadata and use matching logins on Auto, or leave all unchecked.
+   **All** [includes bots you create later](#all-bots-in-vault).
    Choose **Add provider**, then
    **Test connection**. Repeat for each account you want to connect.
+
+<a id="all-bots-in-vault"></a>**All bots.** With **All**, every bot you create
+later can see the connection's account metadata and use its matching logins at
+once, without another question. For 1Password that includes its linked
+items, for Dashlane the whole account. **For sensitive accounts, choose
+individual bots.** Checking every bot one by one isn't **All**: new bots then
+stay without access. Before going back to an older croffle version, change
+**All** to individual bots on every connection and item, or
+[Vault can't load there](docs/security.md#all-bots-in-vault)
+(proposed [ADR 0334](docs/adr/0334-all-bots-for-the-vault.md)).
 
 **Missing an Engine option?** Check the [CLI installer](#ai-engines-codex-and-claude-code)
 and [reader configuration](docs/security.md#external-vault-providers).
@@ -2254,6 +2267,7 @@ Choose **Manual** to require review.
 **Other providers.** Choose the provider as the item's **Source** and
 enter one [reference](docs/security.md#external-vault-providers) per
 field, not the value. Both the provider and item must allow the bot.
+An item can be on **All** only if its provider is.
 
 A node reader must be online and allow the bot too. croffle encrypts
 connection credentials and saved references. It doesn't import or sync

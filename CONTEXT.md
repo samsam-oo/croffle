@@ -86,7 +86,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Driver, Mac or Windows computer.
   In non-isolated Compose, every local workspace can independently
   [connect installed 1Password and Dashlane](README.md#external-providers)
-  with its own credentials and bot grants. Only the original workspace
+  with its own credentials and bot grants. Connections and saved items can
+  be on **All**, which includes bots created later (proposed
+  [0334](docs/adr/0334-all-bots-for-the-vault.md)); new ones start with no
+  access. Only the original workspace
   gets the automatic `bws` reader or any explicit engine readers. An
   explicit list replaces all defaults, even for `op` and `dcli`
   ([0239](docs/adr/0239-one-cli-installer.md), proposed). `bw` requires
@@ -4012,6 +4015,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Live 1Password Logins in secure forms | proposed | [0244](docs/adr/0244-live-onepassword-logins-in-secure-forms.md): search by exact HTTPS origin and let the user choose a matching Login for one submission. Amends 0243. |
 | Live Dashlane logins | proposed | [0245](docs/adr/0245-live-dashlane-logins.md): connect a dedicated account for live lookup and one-use secure forms, never saved links or unattended submission. Extends 0239, 0243 and 0244. |
 | Vault over local HTTP | proposed | [0246](docs/adr/0246-vault-over-local-http.md): allow paired devices to use Vault over HTTP from local addresses under 0015. Amends only device transport in 0237 item 1. |
+| All bots for the Vault | proposed | User direction, 2026-12-30: an "All" for Bot access in Vault that includes bots created later, not a button that selects the current ones. [0334](docs/adr/0334-all-bots-for-the-vault.md) drafts `bots: null` for connections and saved items, and that an item with a connection can be on "All" only if the connection is. Extends 0145; amends 0237, 0243 and 0245 in part. Open: acceptance. |
 | Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | 1Password usernames and item edits | proposed | [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md): show Login usernames to paired users and authorized bots. Only paired users can edit originals, with a fresh no-passkey confirmation. Amends 0240, 0243 and 0244. |

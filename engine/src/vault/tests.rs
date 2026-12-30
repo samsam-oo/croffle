@@ -17,7 +17,7 @@ fn item() -> Item {
         name: "Test login".into(),
         origin: ORIGIN.into(),
         fields: vec![field("user", "text"), field("pass", "password")],
-        bots: vec![3],
+        bots: Some(vec![3]),
         approval: "ask".into(),
         desktop: false,
         expires_at: Some(100),
@@ -50,8 +50,11 @@ fn only_canonical_https_origins_can_be_granted() {
     }
     let mut storage = item();
     storage.origin.clear();
-    assert_eq!(validate_item(&storage), Err(Fault::Invalid));
-    storage.bots.clear();
+    for bots in [Some(vec![3]), None] {
+        storage.bots = bots;
+        assert_eq!(validate_item(&storage), Err(Fault::Invalid));
+    }
+    storage.bots = Some(vec![]);
     assert!(validate_item(&storage).is_ok());
     assert!(access::granted(storage, None, 3, "", 1).is_none());
 }
@@ -67,7 +70,7 @@ fn grant_is_the_intersection_and_expires_at_the_boundary() {
         assert!(access::granted(entry.clone(), None, 3, ORIGIN, 99).is_none());
         assert!(access::granted(entry.clone(), Some(&provider), 3, ORIGIN, 99).is_none());
         assert!(access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 99).is_none());
-        provider.bots.push(3);
+        provider.bots = Some(vec![3, 4]);
         let grant = access::granted(entry.clone(), Some(&provider), 3, ORIGIN, 99).expect("both");
         assert!(!permitted(&grant, &grant.fields, true));
         provider.id = "c".repeat(32);
@@ -81,7 +84,7 @@ fn linked_item(kind: &str) -> (Item, Provider) {
         name: "Work".into(),
         kind: kind.into(),
         node: None,
-        bots: vec![4],
+        bots: Some(vec![4]),
         fields: vec![],
     };
     let mut entry = item();
@@ -95,23 +98,77 @@ fn one_password_inherits_only_the_current_connection_grant() {
     // A pre-upgrade link asked each time and listed only bot 3.
     assert!(access::granted(entry.clone(), Some(&provider), 3, ORIGIN, 99).is_none());
     let grant = access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 99).expect("inherited");
-    assert_eq!(grant.bots, [4]);
+    assert_eq!(grant.bots, Some(vec![4]));
     assert!(permitted(&grant, &grant.fields, true));
     assert!(!permitted(&grant, &[field("pass", "text")], true));
     assert!(access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 100).is_none());
     let other = "https://example.com";
     assert!(access::granted(entry.clone(), Some(&provider), 4, other, 99).is_none());
 
-    provider.bots.clear();
+    provider.bots = Some(vec![]);
     assert!(access::granted(entry.clone(), Some(&provider), 4, ORIGIN, 99).is_none());
     entry.inherit_grant(&provider);
-    assert!(entry.bots.is_empty() && entry.approval == "ask");
-    provider.bots.push(5);
-    assert!(access::granted(entry.clone(), Some(&provider), 5, ORIGIN, 99).is_some());
-    entry.origin.clear();
-    entry.inherit_grant(&provider);
-    assert!(entry.bots.is_empty() && entry.approval == "ask");
-    assert!(access::granted(entry, Some(&provider), 5, "", 99).is_none());
+    assert!(entry.grants_nobody() && entry.approval == "ask");
+    for bots in [Some(vec![5]), None] {
+        provider.bots = bots;
+        let mut entry = entry.clone();
+        let grant = access::granted(entry.clone(), Some(&provider), 5, ORIGIN, 99);
+        assert!(grant.is_some_and(|grant| grant.bots == provider.bots && grant.approval == "auto"));
+        entry.origin.clear();
+        entry.inherit_grant(&provider);
+        assert!(entry.grants_nobody() && entry.approval == "ask");
+        assert!(access::granted(entry.clone(), Some(&provider), 5, "", 99).is_none());
+        entry.desktop = true;
+        entry.inherit_grant(&provider);
+        assert!(entry.bots == provider.bots && entry.approval == "auto");
+    }
+}
+
+#[test]
+fn a_grant_to_every_bot_still_ends_where_the_other_grant_does() {
+    let mut entry = item();
+    entry.bots = None;
+    entry.approval = "auto".into();
+    assert!(validate_item(&entry).is_ok());
+    assert!(access::granted(entry, None, 9, ORIGIN, 99).is_some());
+
+    let (mut entry, mut provider) = linked_item("bws");
+    let granted = |entry: &Item, provider: &Provider| {
+        [3, 4, 9]
+            .map(|bot| access::granted(entry.clone(), Some(provider), bot, ORIGIN, 99).is_some())
+    };
+    entry.bots = None;
+    assert_eq!(granted(&entry, &provider), [false, true, false]);
+    provider.bots = None;
+    assert_eq!(granted(&entry, &provider), [true; 3]);
+    entry.bots = Some(vec![3]);
+    assert_eq!(granted(&entry, &provider), [true, false, false]);
+}
+
+#[test]
+fn sealed_metadata_names_its_bots_or_says_every_bot() {
+    let (entry, provider) = linked_item("bws");
+    let stored = StoredProvider::bind(provider, None);
+    let mut entry = serde_json::to_value(entry).expect("item");
+    let mut stored = serde_json::to_value(stored).expect("provider");
+    let parsed = |entry: &serde_json::Value, stored: &serde_json::Value| {
+        let entry = store::parse::<Item>(&entry.to_string())?.bots;
+        let stored = store::parse::<StoredProvider>(&stored.to_string())?;
+        Ok::<_, Fault>((entry, stored.provider.bots))
+    };
+    // As stored before a grant could be to every bot.
+    assert_eq!(entry["bots"], serde_json::json!([3]));
+    assert_eq!(stored["bots"], serde_json::json!([4]));
+    assert_eq!(parsed(&entry, &stored), Ok((Some(vec![3]), Some(vec![4]))));
+    entry["bots"] = serde_json::Value::Null;
+    stored["bots"] = serde_json::Value::Null;
+    assert_eq!(parsed(&entry, &stored), Ok((None, None)));
+    let kept = store::parse::<StoredProvider>(&stored.to_string()).expect("provider");
+    assert_eq!(serde_json::to_value(kept).expect("metadata"), stored);
+
+    stored.as_object_mut().expect("object").remove("bots");
+    assert!(store::parse::<StoredProvider>(&stored.to_string()).is_err());
+    assert!(serde_json::from_value::<Provider>(stored).is_err());
 }
 
 #[test]
@@ -125,7 +182,7 @@ fn desktop_typing_is_off_for_old_items_and_needs_an_automatic_grant() {
     let entry = |desktop, approval: &str, bots: &[i64], origin: &str| Item {
         desktop,
         approval: approval.into(),
-        bots: bots.to_vec(),
+        bots: Some(bots.to_vec()),
         origin: origin.into(),
         ..item()
     };
@@ -178,7 +235,7 @@ fn a_desktop_grant_needs_no_origin_and_never_reaches_a_website() {
     assert!(typed(&linked, &provider, 4).is_none());
     linked.desktop = true;
     let inherited = typed(&linked, &provider, 4).expect("inherited without an origin");
-    assert!(inherited.approval == "auto" && inherited.bots == [4]);
+    assert!(inherited.approval == "auto" && inherited.bots == Some(vec![4]));
     assert!(typed(&linked, &provider, 3).is_none());
     assert!(access::granted(linked.clone(), Some(&provider), 4, "", 99).is_none());
     provider.kind = "bws".into();
@@ -207,7 +264,7 @@ fn other_sites_require_an_existing_compatible_grant_at_a_different_https_origin(
         assert!(offer(linked.clone(), &provider, &fields, 99).is_none());
     }
     linked.origin = ORIGIN.into();
-    provider.bots.clear();
+    provider.bots = Some(vec![]);
     assert!(offer(linked, &provider, &fields, 99).is_none());
 }
 
@@ -215,7 +272,7 @@ fn other_sites_require_an_existing_compatible_grant_at_a_different_https_origin(
 fn custom_dcli_grants_never_become_live_or_resolve_as_dashlane() {
     let (mut item, mut provider) = linked_item("dcli");
     item.approval = "auto".into();
-    provider.bots.push(3);
+    provider.bots = Some(vec![3, 4]);
     provider.fields.push(Field {
         id: "token".into(),
         label: "Service device keys".into(),
@@ -227,7 +284,7 @@ fn custom_dcli_grants_never_become_live_or_resolve_as_dashlane() {
     assert!(access::granted(item, Some(&legacy.provider), 3, ORIGIN, 99).is_none());
 
     provider.name = "Renamed".into();
-    provider.bots.remove(0);
+    provider.bots = Some(vec![3]);
     let edited = StoredProvider::bind(provider.clone(), Some(legacy));
     assert!(!edited.registered());
 
@@ -306,15 +363,15 @@ fn omitted_values_cannot_be_retargeted_or_reinterpreted() {
 }
 
 #[test]
-fn an_edit_must_explicitly_keep_or_clear_expiry_and_provider() {
-    for key in ["expires_at", "provider"] {
+fn an_edit_must_explicitly_name_its_bots_expiry_and_provider() {
+    for key in ["bots", "expires_at", "provider"] {
         let mut data = serde_json::to_value(item()).expect("metadata");
         data.as_object_mut().expect("object").remove(key);
         assert!(serde_json::from_value::<Item>(data).is_err());
     }
     let mut entry = item();
     entry.approval = "auto".into();
-    entry.bots.clear();
+    entry.bots = Some(vec![]);
     assert_eq!(validate_item(&entry), Err(Fault::Invalid));
 }
 
@@ -374,14 +431,23 @@ fn provider_changes_cannot_move_credentials_or_silently_reactivate_access() {
         name: "Login".into(),
         kind: "op".into(),
         node: Some(4),
-        bots: vec![3, 5],
+        bots: Some(vec![3, 5]),
         fields: vec![field("token", "api_key")],
     };
     let mut next = previous.clone();
-    next.bots = vec![5];
-    assert_eq!(provider_expands(&previous, &next), Ok(false));
-    next.bots.push(7);
-    assert_eq!(provider_expands(&previous, &next), Ok(true));
+    for (from, to, expands) in [
+        (Some(vec![3, 5]), Some(vec![5]), false),
+        (Some(vec![3, 5]), Some(vec![5, 7]), true),
+        (Some(vec![3, 5]), None, true),
+        (Some(vec![]), None, true),
+        (None, None, false),
+        (None, Some(vec![3, 5]), false),
+        (None, Some(vec![]), false),
+    ] {
+        let mut previous = previous.clone();
+        (previous.bots, next.bots) = (from, to);
+        assert_eq!(provider_expands(&previous, &next), Ok(expands));
+    }
     let changes: [fn(&mut Provider); 4] = [
         |p| p.node = None,
         |p| p.node = Some(6),
@@ -403,7 +469,7 @@ fn typed_codes_are_never_saved_even_with_explicit_opt_in() {
         ("code".into(), "123456".into()),
     ]);
     let item = input_item(3, ORIGIN, "Login", &fields, &input).expect("save password");
-    assert!(item.approval == "ask" && item.bots == [3] && item.provider.is_none());
+    assert!(item.approval == "ask" && item.bots == Some(vec![3]) && item.provider.is_none());
     let selected = values::Selected {
         fields: &item.fields,
         values: &input,
@@ -525,6 +591,109 @@ fn startup_and_use_refuse_nonprivate_or_redirected_files() {
     denied();
 }
 
+#[tokio::test]
+async fn a_grant_to_every_bot_covers_later_ones_but_none_that_does_not_exist() {
+    use crate::accounts::{Accounts, Registry};
+    use crate::nodes::Hub;
+    use std::sync::Arc;
+
+    let database = crate::channels::testing::Database::create().await;
+    let pool = &database.pool;
+    let device = database.pair().await;
+    let registry = Arc::new(Registry::default());
+    let _binding = Accounts::new(pool.clone(), pool.clone(), &registry, None);
+    let nodes = Hub::default();
+    let create = async |name: &str| -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(name)
+        .bind(device)
+        .fetch_one(pool)
+        .await
+        .expect("bot")
+    };
+    let listed = create("Listed").await;
+    let deleted = create("Deleted").await;
+
+    let mut entry = item();
+    entry.bots = None;
+    entry.approval = "auto".into();
+    entry.desktop = true;
+    entry.expires_at = None;
+    let (_, everyone) = linked_item("op");
+    let mut some = everyone.clone();
+    some.id = "c".repeat(32);
+    some.bots = Some(vec![listed, deleted]);
+    let everyone = Provider {
+        bots: None,
+        ..everyone
+    };
+    let mut revisions = Vec::new();
+    for (kind, id, metadata) in [
+        ("item", &entry.id, serde_json::to_string(&entry)),
+        ("provider", &everyone.id, serde_json::to_string(&everyone)),
+        ("provider", &some.id, serde_json::to_string(&some)),
+    ] {
+        sqlx::query(
+            "INSERT INTO croffle.vault_entries (id, kind, metadata, generation) \
+             VALUES ($1, $2, $3, $1 || $1)",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(metadata.expect("metadata"))
+        .execute(pool)
+        .await
+        .expect("entry");
+        let revision: String =
+            sqlx::query_scalar("SELECT public_id FROM croffle.vault_index WHERE id = $1")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .expect("revision");
+        revisions.push(revision);
+    }
+    let later = create("Later").await;
+    sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
+        .bind(deleted)
+        .execute(pool)
+        .await
+        .expect("delete bot");
+
+    let connections = &revisions[1..];
+    for (bot, visible) in [
+        (listed, connections),
+        (later, &connections[..1]),
+        (deleted, &[]),
+        (later + 1, &[]),
+    ] {
+        let found = catalog::connections(pool, &nodes, device, 0, bot)
+            .await
+            .expect("connections");
+        assert!(found.iter().map(|row| &row.id).eq(visible), "bot {bot}");
+        for revision in connections {
+            let mut tx = pool.begin().await.expect("begin");
+            let found = providers::connection(&mut tx, revision, Some(bot)).await;
+            let expected = if visible.contains(revision) {
+                Ok(())
+            } else {
+                Err(Fault::Forbidden)
+            };
+            assert_eq!(found.map(drop), expected, "bot {bot}");
+        }
+        let expected = if visible.is_empty() {
+            Err(Fault::Forbidden)
+        } else {
+            Ok(1)
+        };
+        let items = eligible(pool, bot, ORIGIN, 0).await;
+        assert_eq!(items.map(|items| items.len()), expected, "bot {bot}");
+        let items = desktop_items(pool, bot, 0).await;
+        assert_eq!(items.map(|items| items.len()), expected, "bot {bot}");
+    }
+    database.drop().await;
+}
+
 const TEST_ROOT: [u8; 32] = [13; 32];
 
 #[derive(sqlx::FromRow, PartialEq, Eq)]
@@ -559,7 +728,7 @@ async fn rotate_once(pool: &PgPool, device: i64, version: i64) {
         name: "Work".into(),
         kind: "op".into(),
         node: None,
-        bots: vec![3],
+        bots: Some(vec![3]),
         fields: vec![field("token", "api_key")],
     };
     linked.provider = Some(provider.id.clone());

@@ -19,6 +19,8 @@
   such fields of an item for automatic use.
 - Note (2026-12-29): proposed [0321](0321-enter-and-visible-usernames-in-the-secure-form.md)
   lets Enter go on in the form and shows usernames and emails while typing.
+- Proposed amendment, 2026-12-30: [0334](0334-all-bots-for-the-vault.md) lets
+  the bot grants of items 2 and 4 be "All", bots created later included.
 
 ## Context
 

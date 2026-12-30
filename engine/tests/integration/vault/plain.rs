@@ -173,6 +173,34 @@ async fn reading_needs_an_automatic_grant_for_this_bot_and_site() {
 }
 
 #[tokio::test]
+async fn an_item_for_every_bot_serves_one_created_later_until_it_is_deleted() {
+    isolated(
+        "plain::an_item_for_every_bot_serves_one_created_later_until_it_is_deleted",
+        async |setup| {
+            let mut body = login(setup);
+            body["item"]["bots"] = Value::Null;
+            let id = save(setup, &body).await;
+            let (later, session, _) = setup.chat_of("Later").await;
+            let turn = caused(setup, session, &[later], "scheduled").await[0];
+            let read =
+                async || finished(setup.spawn_in(later, session, turn, &reading(SITE, &id))).await;
+            assert_eq!(read().await, Ok(email()));
+            let overview = device(setup, VAULT, None).await;
+            assert_eq!(overview["items"][0]["bots"], Value::Null);
+            assert_eq!(overview["items"][0]["approval"], "auto");
+            // Only the bot: its turn would otherwise end the call first.
+            sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
+                .bind(later)
+                .execute(setup.pool())
+                .await
+                .expect("delete bot");
+            assert_eq!(read().await, Err(Fault::Forbidden));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_linked_item_asks_only_for_the_email_and_a_lock_stops_the_answer() {
     isolated(
         "plain::a_linked_item_asks_only_for_the_email_and_a_lock_stops_the_answer",

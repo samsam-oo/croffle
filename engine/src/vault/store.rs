@@ -124,6 +124,17 @@ pub(super) async fn shared(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fau
     Ok(())
 }
 
+/// No grant or foreign key proves that `bot` still exists: a grant to every
+/// bot names none, and deleted ones keep their record. Holds it until commit.
+pub(super) async fn active_bot(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
+    sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1 FOR KEY SHARE")
+        .bind(bot)
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(drop)
+        .ok_or(Fault::Forbidden)
+}
+
 pub(super) fn parse<T: DeserializeOwned>(metadata: &str) -> Result<T, Fault> {
     serde_json::from_str(metadata).map_err(|_| Fault::Unavailable)
 }
@@ -195,13 +206,6 @@ impl Writer {
         lock(&mut tx).await?;
         let files = Files::load(workspace, &mut tx).await?;
         Ok(Self { tx, files })
-    }
-
-    pub(super) async fn bots(&mut self, bots: &mut Vec<i64>) -> Result<(), Fault> {
-        *bots = mcp::bots(&mut self.tx, Some(std::mem::take(bots)))
-            .await?
-            .ok_or(Fault::Invalid)?;
-        Ok(())
     }
 
     /// Translate a public revision ID to its row under the lock. A stale

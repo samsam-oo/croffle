@@ -725,6 +725,85 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
 }
 
 #[tokio::test]
+async fn a_grant_to_every_bot_survives_edits_and_bounds_its_items() {
+    isolated(
+        "a_grant_to_every_bot_survives_edits_and_bounds_its_items",
+        async |setup| {
+            let status = async |body: &Value| {
+                let key = Some(setup.device.key.as_str());
+                request(setup, key, VAULT, Some(body)).await.status
+            };
+            let create = json!({"op":"save_provider", "epoch":0, "provider":{
+                "id":"", "name":"Directory", "kind":"bws", "node":null, "bots":[setup.bot],
+                "fields":[{"id":"token", "label":"Access token", "kind":"api_key"}]
+            }, "values":{"token":TOKEN}});
+            let overview = device(setup, VAULT, Some(&create)).await;
+            let mut provider = json!({"op":"save_provider", "epoch":0,
+                "provider":overview["providers"][0], "values":{}});
+            let mut item = json!({"op":"save_item", "epoch":0, "item":{
+                "id":"", "name":"Work", "origin":SITE, "fields":[password()],
+                "bots":null, "approval":"auto", "expires_at":null,
+                "provider":provider["provider"]["id"]
+            }, "values":{"password":BWS_REFERENCE}});
+            assert_eq!(status(&item).await, 403);
+
+            provider["provider"]["bots"] = Value::Null;
+            let overview = device(setup, VAULT, Some(&provider)).await;
+            provider["provider"] = overview["providers"][0].clone();
+            assert_eq!(provider["provider"]["bots"], Value::Null);
+            item["item"]["provider"] = provider["provider"]["id"].clone();
+            let saved = device(setup, VAULT, Some(&item)).await;
+            assert_eq!(saved["items"][0]["bots"], Value::Null);
+            assert_eq!(saved["items"][0]["approval"], "auto");
+
+            // Without new values, an edit opens what was sealed for it.
+            let (later, session, _) = setup.chat_of("Later").await;
+            item["item"] = saved["items"][0].clone();
+            item["item"]["name"] = json!("Renamed");
+            item["values"] = json!({});
+            let edited = device(setup, VAULT, Some(&item)).await;
+            assert_ne!(edited["items"][0]["id"], saved["items"][0]["id"]);
+            assert_eq!(edited["items"][0]["bots"], Value::Null);
+            provider["provider"]["name"] = json!("Renamed");
+            let renamed = device(setup, VAULT, Some(&provider)).await;
+            assert_eq!(renamed["providers"][0]["bots"], Value::Null);
+            assert_eq!(renamed["items"][0]["bots"], Value::Null);
+            provider["provider"] = renamed["providers"][0].clone();
+            item["item"] = renamed["items"][0].clone();
+            for (body, entry) in [(&provider, "provider"), (&item, "item")] {
+                let mut body = body.clone();
+                let entry = body[entry].as_object_mut().expect("entry");
+                entry.remove("bots");
+                assert_eq!(status(&body).await, 400);
+            }
+
+            let turn = manage_tools::caused(setup, session, &[later], "scheduled").await[0];
+            let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
+            let found = async || {
+                let call = setup.spawn_in(later, session, turn, &search);
+                let text = finished(call).await.expect("search");
+                private_free(&text);
+                serde_json::from_str::<Value>(&text).expect("items")["items"].clone()
+            };
+            assert_eq!(found().await[0]["id"], item["item"]["id"]);
+
+            // The item keeps its own grant, which no longer fits.
+            provider["provider"]["bots"] = json!([setup.bot]);
+            let narrowed = device(setup, VAULT, Some(&provider)).await;
+            assert_eq!(found().await, json!([]));
+            item["item"] = narrowed["items"][0].clone();
+            assert_eq!(item["item"]["bots"], Value::Null);
+            assert_eq!(status(&item).await, 403);
+            item["item"]["bots"] = json!([setup.bot]);
+            let fitting = device(setup, VAULT, Some(&item)).await;
+            assert_eq!(fitting["items"][0]["bots"], json!([setup.bot]));
+            sealed(setup, 2).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn sealed_generations_cannot_move_between_accounts() {
     isolated(
         "sealed_generations_cannot_move_between_accounts",

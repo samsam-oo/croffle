@@ -1045,9 +1045,9 @@ function browseCatalog(
   return undefined;
 }
 
-function applyWorkAccess(item: Item, bots: number[]) {
+function applyWorkAccess(item: Item, bots: Item["bots"]) {
   item.bots = item.origin || item.desktop ? bots : [];
-  item.approval = item.bots.length ? "auto" : "ask";
+  item.approval = item.bots?.length === 0 ? "ask" : "auto";
 }
 
 function changeVault(
@@ -1327,7 +1327,7 @@ export function installFixtureApi(): void {
                     (item) =>
                       (item.id === "work" || item.id === "personal") &&
                       item.origin === this.origin &&
-                      item.bots.includes(this.bot),
+                      (item.bots === null || item.bots.includes(this.bot)),
                   )
                 : [];
             },

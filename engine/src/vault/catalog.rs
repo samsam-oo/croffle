@@ -71,7 +71,7 @@ pub(super) async fn connections(
          FROM croffle.vault_index i \
          CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
              AS p(kind text, name text, node bigint, bots bigint[], dashlane boolean) \
-         JOIN croffle.bots b ON b.id = $1 AND b.id = ANY(p.bots) \
+         JOIN croffle.bots b ON b.id = $1 AND (p.bots IS NULL OR b.id = ANY(p.bots)) \
          WHERE i.kind = 'provider' AND ( \
              (p.kind = 'op' AND (p.node IS NOT NULL OR $2)) OR \
              (p.kind = 'dcli' AND p.dashlane AND (p.node IS NOT NULL OR $3)) \

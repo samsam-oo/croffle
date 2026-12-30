@@ -16,9 +16,11 @@ import type { Bot, NodeInfo } from "../connection";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
+import type { Access } from "../settings/mcp";
 import { Problem } from "../settings/Problem";
 import {
   browseProvider,
+  commonAccess,
   VaultError,
   vaultOverview,
   type BrowseProvider,
@@ -38,21 +40,23 @@ import {
 import { kinds, liveKinds, providerName } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
 
-function botCount(count: number) {
+function accessSummary(access: Access) {
+  if (access === null) return "All\u00a0bots";
+  const count = access.length;
   return count
     ? `${String(count)}\u00a0${count === 1 ? "bot" : "bots"}`
     : "No bot access";
 }
 
 function permissions(item: Item, provider: Provider | undefined) {
-  if (!item.origin && !item.desktop) return botCount(0);
+  if (!item.origin && !item.desktop) return accessSummary([]);
   const inherited = provider?.kind === "op";
-  const count = inherited
-    ? provider.bots.length
+  const access = inherited
+    ? provider.bots
     : provider
-      ? item.bots.filter((id) => provider.bots.includes(id)).length
-      : item.bots.length;
-  if (!count) return botCount(0);
+      ? commonAccess(item.bots, provider.bots)
+      : item.bots;
+  if (access?.length === 0) return accessSummary(access);
   const policy = inherited
     ? "Automatic via\u00a01Password"
     : item.approval === "ask"
@@ -63,7 +67,7 @@ function permissions(item: Item, provider: Provider | undefined) {
     item.expires_at === null
       ? ""
       : `\u00a0· Until ${new Date(item.expires_at * 1000).toLocaleString()}`;
-  return `${botCount(count)}\u00a0· ${policy}${desktop}${expiry}`;
+  return `${accessSummary(access)}\u00a0· ${policy}${desktop}${expiry}`;
 }
 
 const providerStatus = {
@@ -660,7 +664,7 @@ export function VaultPage({
                 <ProviderRow
                   key={entry.id}
                   provider={entry}
-                  details={`${providerLabel(entry, nodeNames)} · ${botCount(entry.bots.length)}`}
+                  details={`${providerLabel(entry, nodeNames)} · ${accessSummary(entry.bots)}`}
                   state={state}
                   status={status}
                   returnFocus={returnTo === entry.id}

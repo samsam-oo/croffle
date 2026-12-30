@@ -70,7 +70,7 @@ function sourceName(item: Item) {
 
 function compatible(request: Pending, item: Item) {
   return (
-    item.bots.includes(request.bot) &&
+    (item.bots === null || item.bots.includes(request.bot)) &&
     request.fields.every(({ id, kind }) =>
       item.fields.some((field) => field.id === id && field.kind === kind),
     )

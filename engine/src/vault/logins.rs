@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::inventory::{self, Ask, Names, Want};
-use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store, trust};
+use super::{Field, Item, MAX_ITEMS, Values, access, catalog, covers, providers, store, trust};
 use crate::{Fault, nodes::Hub};
 
 #[derive(Default)]
@@ -341,7 +341,7 @@ async fn warm(pool: &PgPool, nodes: &Hub, device: Option<i64>) -> Result<(), Fau
          CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
              AS p(kind text, node bigint, bots bigint[]) \
          WHERE i.kind = 'provider' AND p.kind = 'op' \
-         AND EXISTS (SELECT 1 FROM croffle.bots b WHERE b.id = ANY(p.bots)) \
+         AND EXISTS (SELECT 1 FROM croffle.bots b WHERE p.bots IS NULL OR b.id = ANY(p.bots)) \
          ORDER BY i.created_at, i.id",
     )
     .fetch_all(pool)
@@ -439,7 +439,7 @@ impl Logins {
                 name,
                 origin,
                 fields: fields.to_vec(),
-                bots: vec![bot],
+                bots: Some(vec![bot]),
                 approval: "ask".into(),
                 desktop: false,
                 expires_at: None,
@@ -484,7 +484,7 @@ impl Login {
     }
 
     fn revision(&self, bot: i64) -> Result<&str, Fault> {
-        if !self.item.bots.contains(&bot) {
+        if !covers(self.item.bots.as_deref(), bot) {
             return Err(Fault::Forbidden);
         }
         self.item.provider.as_deref().ok_or(Fault::Invalid)

@@ -9,7 +9,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::store::{self, Entry};
 use super::values::{self, Values};
-use super::{Field, Item, Provider, StoredProvider, providers, validate_fields, validate_origin};
+use super::{
+    Field, Item, Provider, StoredProvider, covers, providers, validate_fields, validate_origin,
+};
 use crate::auth::{Auth, Kind};
 use crate::{Fault, nodes::Hub};
 
@@ -75,13 +77,15 @@ fn effective_grant(mut item: Item, provider: Option<&Provider>, bot: i64, at: i6
     match (&item.provider, provider) {
         (None, None) => {}
         (Some(id), Some(provider))
-            if *id == provider.id && provider.allows_links() && provider.bots.contains(&bot) =>
+            if *id == provider.id
+                && provider.allows_links()
+                && covers(provider.bots.as_deref(), bot) =>
         {
             item.inherit_grant(provider);
         }
         _ => return None,
     }
-    item.bots.contains(&bot).then_some(item)
+    covers(item.bots.as_deref(), bot).then_some(item)
 }
 
 #[derive(sqlx::FromRow)]
@@ -129,6 +133,7 @@ pub(super) async fn eligible_in(
     origin: &str,
 ) -> Result<Vec<Item>, Fault> {
     validate_origin(origin)?;
+    store::active_bot(tx, bot).await?;
     let rows: Vec<Candidate> = sqlx::query_as(
         "SELECT i.public_id, i.metadata, i.provider_id, i.provider_metadata AS provider FROM croffle.vault_index i \
          WHERE i.kind = 'item' AND i.metadata::jsonb ->> 'origin' = $1 ORDER BY i.created_at, i.id",
@@ -147,6 +152,7 @@ pub(super) async fn eligible_in(
 pub(crate) async fn desktop_items(pool: &PgPool, bot: i64, epoch: i64) -> Result<Vec<Item>, Fault> {
     let mut tx = pool.begin().await?;
     super::require_unlocked(&mut tx, epoch).await?;
+    store::active_bot(&mut tx, bot).await?;
     let rows: Vec<Candidate> = sqlx::query_as(
         "SELECT i.public_id, i.metadata, i.provider_id, i.provider_metadata AS provider FROM croffle.vault_index i \
          WHERE i.kind = 'item' AND i.metadata::jsonb -> 'desktop' = 'true' ORDER BY i.created_at, i.id",
@@ -328,6 +334,7 @@ impl Access<'_> {
         validate_fields(self.fields)?;
         let (mut tx, files) = store::reader(self.pool, self.device).await?;
         super::require_unlocked(&mut tx, self.epoch).await?;
+        store::active_bot(&mut tx, self.bot).await?;
         let row = Entry::get(&mut tx, "item", self.item_id).await?;
         let item: Item = row.parse()?;
         let linked = match &item.provider {

@@ -728,6 +728,24 @@ Proposed in [ADR 0318](adr/0318-files-in-chat.md). The rules are in the
   `GET` and `POST /api/vault/requests` list pending forms
   and allow a separate lookup or decision by ID. Both POST limits are
   256 KiB. None of these routes is a bot tool.
+- <a id="all-bots-in-vault"></a>**All bots**
+  ([ADR 0334](adr/0334-all-bots-for-the-vault.md), proposed). `bots` of an item
+  or provider is required. `null` ("All") means every bot of the workspace,
+  later ones included; `[]` means none; a list means exactly those bots, at
+  most 128. New entries start with none.
+  - **With `null`, creating a bot also gives it this access**, without another
+    question. On a 1Password or Dashlane connection that is account metadata
+    and, with Computer use on Auto (the default), use of matching logins
+    without asking. All linked 1Password items with a website or desktop typing
+    are included, and everything in a Dashlane account. Choose individual bots
+    for sensitive accounts.
+  - An item of a provider other than 1Password can have `null` only if the
+    provider has. A list must be within the provider's. Otherwise saving is
+    `forbidden`. Items without a provider have no such limit.
+  - **Going back to an older version:** an engine from before this can't read
+    an entry with `null`. No bot gets access through it, but `/api/vault`
+    answers `503` `unavailable` as a whole. Change "All" to a list on every
+    entry first.
 - **Upgrade.** Migration `0120` drops the Vault passkey registrations
   and advances the Vault epoch for previously enrolled workspaces.
   There's no extra verification step, even for unlocking, rotating the
@@ -945,7 +963,8 @@ Proposed in [ADR 0318](adr/0318-files-in-chat.md). The rules are in the
   the current provider bot list replaces the item's bot list. Each
   listed bot has automatic item approval. Changes apply immediately,
   without rewriting saved links. The Vault overview reports these
-  bots and `auto`, or an empty list and `ask` if the connection grants
+  bots (`null` for ["All"](#all-bots-in-vault)) and `auto`,
+  or an empty list and `ask` if the connection grants
   no bots or the item has no origin. An item without an origin inherits
   the grant too if [desktop typing](#typing-on-a-nodes-desktop) is on,
   for that use only. Expiry, lock and reader restrictions
@@ -1101,6 +1120,7 @@ computer.
 - **1Password links.** A linked item takes its bots and automatic approval
   from the connection at each use. With the setting on, **a bot added to the
   connection later can type the item too**, and a removed one no longer can.
+  On ["All"](#all-bots-in-vault) that is every bot created later.
   Review the linked items before you add a bot.
 - **What each use needs.** The user's private direct chat, an eligible
   scheduled prompt, or an answer to a person in Discord or Slack with app tools

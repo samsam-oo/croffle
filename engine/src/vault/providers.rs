@@ -10,7 +10,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use zeroize::Zeroizing;
 
 use super::store::{self, Entry};
-use super::{Provider, StoredProvider};
+use super::{Provider, StoredProvider, covers};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::MCP;
@@ -203,14 +203,14 @@ enum Live<'a> {
 async fn granted_bot(
     tx: &mut Transaction<'_, Postgres>,
     node: i64,
-    bots: &[i64],
+    bots: Option<&[i64]>,
 ) -> Result<i64, Fault> {
     sqlx::query_scalar(
         "SELECT b.id FROM croffle.devices d \
          JOIN croffle.node_grants g ON g.node_id = d.id \
          JOIN croffle.bots b ON g.bot_ids IS NULL OR b.id = ANY(g.bot_ids) \
          WHERE d.id = $1 AND d.kind = 'node' AND (g.scopes & $2) <> 0 \
-         AND b.id = ANY($3) ORDER BY b.id LIMIT 1 FOR SHARE",
+         AND ($3 IS NULL OR b.id = ANY($3)) ORDER BY b.id LIMIT 1 FOR SHARE",
     )
     .bind(node)
     .bind(MCP as i32)
@@ -291,11 +291,12 @@ pub(super) async fn connection(
     }
     let provider = stored.provider;
     if let Some(bot) = requesting_bot {
-        if !provider.bots.contains(&bot) {
+        if !covers(provider.bots.as_deref(), bot) {
             return Err(Fault::Forbidden);
         }
-        if let Some(node) = provider.node {
-            granted_bot(tx, node, &[bot]).await?;
+        match provider.node {
+            Some(node) => granted_bot(tx, node, Some(&[bot])).await.map(drop)?,
+            None => store::active_bot(tx, bot).await?,
         }
     }
     Ok((row, provider))
@@ -382,7 +383,7 @@ async fn live(
         Target::Node { node, conn } => {
             let bot = match requesting_bot {
                 Some(bot) => bot,
-                None => granted_bot(&mut tx, node, &provider.bots).await?,
+                None => granted_bot(&mut tx, node, provider.bots.as_deref()).await?,
             };
             Some((node, conn, bot))
         }
@@ -467,7 +468,7 @@ pub(crate) async fn recheck(
     super::require_unlocked(&mut tx, epoch).await?;
     Entry::get(&mut tx, "provider", id).await?;
     if let Some((node, bot)) = grant {
-        granted_bot(&mut tx, node, &[bot]).await?;
+        granted_bot(&mut tx, node, Some(&[bot])).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -482,7 +483,7 @@ pub(super) async fn resolve(
     config: &Config,
     reference: &str,
 ) -> Result<String, Fault> {
-    if !provider.bots.contains(&bot) {
+    if !covers(provider.bots.as_deref(), bot) {
         return Err(Fault::Forbidden);
     }
     validate_reference(provider, reference)?;

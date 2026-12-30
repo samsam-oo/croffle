@@ -13,6 +13,7 @@ import { stubExits } from "../../test/exits";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import {
+  vaultOverview,
   vaultRequest,
   type Browse,
   type CatalogEntry,
@@ -1478,7 +1479,7 @@ describe("Vault", () => {
     await user.click(await screen.findByRole("button", { name: "Edit Work" }));
     await user.click(screen.getByRole("checkbox", { name: "First" }));
     await user.click(screen.getByRole("button", { name: "Save changes" }));
-    const expanded = { ...data.providers[0], bots: [2, 1] };
+    const expanded = { ...data.providers[0], bots: [1, 2] };
     expect(changes).toEqual([
       { op: "save_provider", epoch: 7, provider: expanded, values: {} },
     ]);
@@ -1492,6 +1493,175 @@ describe("Vault", () => {
       values: {},
     });
   });
+
+  it("adds a provider for every bot, later ones included", async () => {
+    const { user, changes } = openVault({ ...data, available: [dashlane] });
+    await user.click(
+      await screen.findByRole("button", { name: "Add provider" }),
+    );
+    await user.type(screen.getByLabelText("Name"), team.name);
+    await user.type(
+      screen.getByLabelText("Service device keys"),
+      "dls_fake_example",
+    );
+    const all = screen.getByRole("checkbox", { name: "All" });
+    expect(all).not.toBeChecked();
+    expect(all).toHaveAccessibleDescription("Includes future bots");
+    await user.click(all);
+    expect(screen.getByRole("checkbox", { name: "First" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Second" })).toBeChecked();
+    const dialog = within(screen.getByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "Add provider" }));
+    expect(changes).toEqual([
+      {
+        op: "save_provider",
+        epoch: 7,
+        provider: { ...team, id: "", bots: null },
+        values: { token: "dls_fake_example" },
+      },
+    ]);
+  });
+
+  it("keeps All when a provider is renamed and names the others when one bot is cleared", async () => {
+    const everyone = { ...data.providers[0], bots: null };
+    const { user, changes } = openVault({
+      ...data,
+      providers: data.providers.map((entry) => ({ ...entry, bots: null })),
+    });
+    const open = async () => {
+      await user.click(
+        await screen.findByRole("button", { name: "Edit Work" }),
+      );
+      expect(screen.getByRole("checkbox", { name: "All" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "First" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Second" })).toBeChecked();
+    };
+    await open();
+    await user.type(screen.getByLabelText("Name"), " team");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toEqual({
+      op: "save_provider",
+      epoch: 7,
+      provider: { ...everyone, name: "Work team" },
+      values: {},
+    });
+    await open();
+    await user.click(screen.getByRole("checkbox", { name: "First" }));
+    expect(screen.getByRole("checkbox", { name: "All" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[1]).toMatchObject({ provider: { bots: [2] } });
+  });
+
+  it("saves a list, not All, for bots checked one by one", async () => {
+    const { user, changes } = openVault();
+    await user.click(await screen.findByRole("button", { name: "Edit Work" }));
+    await user.click(screen.getByRole("checkbox", { name: "First" }));
+    expect(screen.getByRole("checkbox", { name: "Second" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "All" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({ provider: { bots: [1, 2] } });
+  });
+
+  it("limits a linked item to a provider's list and offers All only under All", async () => {
+    const other = { kind: "bw", node: null, fields: [] };
+    const { user, changes } = openVault({
+      ...data,
+      items: data.items.map((item) => ({ ...item, bots: null })),
+      providers: [
+        { ...other, id: "some", name: "Some", bots: [2] },
+        { ...other, id: "every", name: "Every", bots: null },
+      ],
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Edit Account" }),
+    );
+    const all = () => screen.getByRole("checkbox", { name: "All" });
+    const source = screen.getByLabelText("Source");
+    const hint = "Bots need provider access first.";
+    expect(all()).toBeChecked();
+    await pickOption(user, source, "Some · Bitwarden · Engine");
+    expect(all()).not.toBeChecked();
+    expect(all()).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "First" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Second" })).toBeEnabled();
+    expect(screen.getByText(hint)).toBeVisible();
+    await pickOption(user, source, "Every · Bitwarden · Engine");
+    expect(all()).toBeEnabled();
+    expect(screen.getByRole("checkbox", { name: "First" })).toBeEnabled();
+    expect(screen.queryByText(hint)).toBeNull();
+    await user.click(all());
+    await user.type(screen.getByLabelText("User reference"), "user");
+    await user.type(screen.getByLabelText("Password reference"), "password");
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Approval" }),
+      "Allow automatic use",
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: "Allow desktop typing" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({
+      item: {
+        provider: "every",
+        bots: null,
+        approval: "auto",
+        desktop: true,
+      },
+    });
+  });
+
+  it("never sends All for an item whose provider now has a list", async () => {
+    const { user, changes } = openVault({
+      ...data,
+      items: linkedItems.map((item) => ({ ...item, bots: null })),
+      providers: data.providers.map((entry) => ({ ...entry, kind: "bw" })),
+    });
+    expect(await screen.findByText("1 bot · Automatic")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Edit Account" }));
+    expect(screen.getByRole("checkbox", { name: "All" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({ item: { bots: [2] } });
+  });
+
+  it("gives a 1Password link All with its connection", async () => {
+    const { user, changes } = openVault({
+      ...connected,
+      items: linkedItems.map((item) => ({ ...item, bots: null })),
+      providers: data.providers.map((entry) => ({ ...entry, bots: null })),
+    });
+    expect(
+      await screen.findByText("All bots · Automatic via 1Password"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("1Password · Engine · All bots", { exact: false }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Edit Account" }));
+    await user.click(
+      screen.getByRole("checkbox", { name: "Allow desktop typing" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({
+      item: { bots: null, approval: "auto", desktop: true },
+    });
+  });
+
+  it.each(["items", "providers"] as const)(
+    "reads All from null but never from missing access in %s",
+    async (list) => {
+      const answer = (bots?: null) => {
+        const [entry] = data[list];
+        vi.stubGlobal("fetch", () =>
+          Promise.resolve(
+            Response.json({ ...data, [list]: [{ ...entry, bots }] }),
+          ),
+        );
+        return vaultOverview("test-device");
+      };
+      expect((await answer(null))[list][0]?.bots).toBeNull();
+      await expect(answer()).rejects.toMatchObject({ status: 502 });
+    },
+  );
 
   it("offers only local and Bitwarden sources alongside both live catalogs", async () => {
     const { user } = openVault({

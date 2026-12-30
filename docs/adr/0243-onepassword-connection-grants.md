@@ -11,6 +11,8 @@
   for 5 minutes. `catalog` stays live, and nothing is synced or imported.
 - Proposed amendment, 2026-12-29: [0320](0320-one-list-of-1password-names-kept-up-to-date.md)
   keeps those names for up to a day and looks them up ahead.
+- Proposed amendment, 2026-12-30: [0334](0334-all-bots-for-the-vault.md) lets
+  a connection be on "All", bots created later included. Its links follow.
 
 ## Context
 

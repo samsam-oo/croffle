@@ -5,6 +5,8 @@
 - Deciders: project owner (pending review)
 - Owner direction: support Dashlane alongside 1Password. The reader,
   installer and grant rules below are proposed.
+- Proposed amendment, 2026-12-30: [0334](0334-all-bots-for-the-vault.md) lets
+  a connection be on "All", bots created later included.
 
 ## Context
 

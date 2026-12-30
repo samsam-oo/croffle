@@ -3,9 +3,11 @@ import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Button, Checkbox, SettingsSelect } from "../../ui";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { HttpNote } from "../settings/HttpNote";
-import { Field as TextField } from "../settings/McpServerForm";
+import type { Access } from "../settings/mcp";
+import { AccessFields, Field as TextField } from "../settings/McpServerForm";
 import { Problem } from "../settings/Problem";
 import {
+  commonAccess,
   VaultError,
   type Change,
   type Item,
@@ -42,62 +44,6 @@ export function providerLabel(
       ? "Engine"
       : (nodes.get(provider.node) ?? `Node ${String(provider.node)}`);
   return `${providerName(provider.kind)} · ${place}`;
-}
-
-function BotAccess({
-  bots,
-  selected,
-  allowed,
-  onChange,
-}: {
-  bots: Names;
-  selected: number[];
-  allowed: number[] | undefined;
-  onChange: (ids: number[]) => void;
-}) {
-  return (
-    <fieldset className="flex min-w-0 flex-col gap-1">
-      <legend className="text-sm font-medium">Bot access</legend>
-      {allowed &&
-        Array.from(bots.keys()).some((id) => !allowed.includes(id)) && (
-          <p className="text-xs text-muted-foreground">
-            Bots need provider access first.
-          </p>
-        )}
-      <div
-        className="
-          flex flex-col rounded-lg bg-input p-1
-          desktop-stage:bot-access-list desktop-stage:overflow-y-auto
-        "
-      >
-        {bots.size === 0 && (
-          <p className="p-2 text-sm text-muted-foreground">No bots yet.</p>
-        )}
-        {Array.from(bots, ([id, label]) => {
-          const checked = selected.includes(id);
-          return (
-            <Checkbox
-              key={id}
-              className="px-2"
-              label={label}
-              checked={checked}
-              disabled={
-                (!checked && selected.length >= 128) ||
-                (allowed !== undefined && !allowed.includes(id))
-              }
-              onCheckedChange={(next) => {
-                onChange(
-                  next
-                    ? [...selected, id]
-                    : selected.filter((other) => other !== id),
-                );
-              }}
-            />
-          );
-        })}
-      </div>
-    </fieldset>
-  );
 }
 
 function message(error: unknown) {
@@ -160,13 +106,13 @@ export function VaultEditor({
     // Desktop typing never outlives the automatic use it was allowed under.
     if (!next) setDesktop(false);
   };
-  const [selected, setSelected] = useState(
-    connection?.bots ?? linked?.bots ?? item?.bots ?? [],
+  const [selected, setSelected] = useState<Access>(
+    () => (connection ?? linked ?? item ?? { bots: [] }).bots,
   );
-  const access = selected.filter(
-    (id) => bots.has(id) && (!provider || provider.bots.includes(id)),
-  );
-  const automatic = auto && access.length > 0;
+  const common = provider ? commonAccess(selected, provider.bots) : selected;
+  const access = common?.filter((id) => bots.has(id)) ?? null;
+  const hasAccess = access?.length !== 0;
+  const automatic = auto && hasAccess;
   const typing = automatic && desktop;
   const [itemType, setItemType] = useState(0);
   const [adapter, setAdapter] = useState(
@@ -303,7 +249,7 @@ export function VaultEditor({
       setProblem("Choose a valid local time.");
       return;
     }
-    if (!origin && access.length > 0 && !typing && !linked) {
+    if (!origin && hasAccess && !typing && !linked) {
       setProblem("Without a website, allow automatic use and desktop typing.");
       return;
     }
@@ -508,19 +454,31 @@ export function VaultEditor({
             />
           )}
           {!linked && (
-            <BotAccess
-              bots={bots}
-              selected={access}
-              allowed={provider?.bots}
-              onChange={(next) => {
-                setSelected(next);
-                setAuto(false);
-              }}
-            />
+            <fieldset className="flex min-w-0 flex-col gap-1">
+              <legend className="text-sm font-medium">Bot access</legend>
+              {provider && provider.bots !== null && (
+                <p className="text-xs text-muted-foreground">
+                  Bots need provider access first.
+                </p>
+              )}
+              <AccessFields
+                selectLabel="Access"
+                listLabel="Bots"
+                access={access}
+                bots={Array.from(bots, ([id, name]) => ({ id, name }))}
+                labels={bots}
+                disabled={busy || deleting}
+                allowed={provider?.bots}
+                onChange={(next) => {
+                  setSelected(next);
+                  setAuto(false);
+                }}
+              />
+            </fieldset>
           )}
-          {type === "item" && (origin !== "" || access.length > 0) && (
+          {type === "item" && (origin !== "" || hasAccess) && (
             <>
-              {access.length > 0 && !linked && (
+              {hasAccess && !linked && (
                 <Choice
                   label="Approval"
                   value={auto ? "auto" : "ask"}
@@ -554,7 +512,7 @@ export function VaultEditor({
                       setExpiry(event.target.value || null);
                     }}
                   />
-                  {access.length > 0 && (
+                  {hasAccess && (
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         size="sm"

@@ -7,6 +7,7 @@ use super::*;
 use crate::binary::EngineProcess;
 use croffle_engine::ingress::PROXY_KEY;
 use croffle_engine::node_wire::{MCP, VAULT_HEADER};
+use serde::Serialize;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 #[path = "dashlane.rs"]
@@ -556,7 +557,8 @@ async fn paired_edit_requires_current_authority_and_private_node_confirmation() 
     client.finish().await;
 }
 
-pub(super) async fn reader(setup: &Setup, bots: &[i64]) -> (i64, Node, Value) {
+/// `bots` as the API takes them: a list, or null for every bot.
+pub(super) async fn reader(setup: &Setup, bots: impl Serialize) -> (i64, Node, Value) {
     let (node, mut link) = connect(setup.pool(), setup.harness.addr()).await;
     wait_for_reader(node, true, async || device(setup, VAULT, None).await).await;
     let create = json!({"op":"save_provider", "epoch":0, "provider":{
@@ -854,6 +856,101 @@ async fn catalog_cannot_borrow_another_bots_connection_or_node_grant() {
             );
             device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
             assert_eq!(lookup(setup, json!({})).await, Err(Fault::Forbidden));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_connection_for_every_bot_serves_later_ones_within_the_nodes_grant() {
+    isolated(
+        "catalog::a_connection_for_every_bot_serves_later_ones_within_the_nodes_grant",
+        async |setup| {
+            // Its logins are listed ahead as for any granted bot.
+            let (node, mut link, mut provider) = reader(setup, Value::Null).await;
+            assert_eq!(provider["bots"], Value::Null);
+            let (later, session, _) = setup.chat_of("Later").await;
+            let turn = caused(setup, session, &[later], "scheduled").await[0];
+            let lookup = async |mut args: Value| {
+                args["op"] = json!("catalog");
+                let call = setup.spawn_in(later, session, turn, &format!("/secrets {args}"));
+                let text = finished(call).await?;
+                private_free(&text);
+                Ok::<Value, Fault>(serde_json::from_str(&text).expect("catalog page"))
+            };
+            let id = provider["id"].clone();
+            assert_eq!(
+                lookup(json!({})).await,
+                Ok(json!({"entries":[{"id":id,"name":"1Password"}],"next":null}))
+            );
+            let action = json!({"action":"vaults"});
+            let vaults = json!({"entries":[{"id":TEAM,"label":"Fixture Team"}]});
+            let (found, ()) = tokio::join!(
+                lookup(json!({"provider_id":id})),
+                reply(&mut link, &action, &vaults, async {})
+            );
+            assert_eq!(found, Ok(json!({"entries":vaults["entries"],"next":null})));
+
+            assign(setup, node, MCP, json!([setup.bot])).await;
+            assert_eq!(
+                lookup(json!({})).await,
+                Ok(json!({"entries":[],"next":null}))
+            );
+            assert_eq!(
+                lookup(json!({"provider_id":id})).await,
+                Err(Fault::Forbidden)
+            );
+            // The user's own look needs some bot that both grants cover.
+            let body = browse(&provider, action.clone());
+            let (listed, ()) = tokio::join!(
+                device(setup, VAULT, Some(&body)),
+                reply(&mut link, &action, &vaults, async {})
+            );
+            assert_eq!(listed, vaults);
+            assign(setup, node, MCP, json!([])).await;
+            let refused = request(setup, Some(&setup.device.key), VAULT, Some(&body)).await;
+            assert_eq!(refused.status, 403);
+            assign(setup, node, MCP, Value::Null).await;
+
+            // Linked items have the connection's grant, whatever they ask for.
+            let mut item = json!({"op":"save_item", "epoch":0, "item":{
+                "id":"", "name":"Website", "origin":SITE, "fields":[password()],
+                "bots":[], "approval":"ask", "expires_at":null, "provider":id
+            }, "values":{"password":REFERENCE}});
+            device(setup, VAULT, Some(&item)).await;
+            item["item"]["name"] = json!("Storage");
+            item["item"]["origin"] = json!("");
+            let saved = device(setup, VAULT, Some(&item)).await;
+            let grants = |overview: &Value| {
+                let items = overview["items"].as_array().expect("items");
+                let grant = |item: &Value| json!([item["bots"], item["approval"]]);
+                items.iter().map(grant).collect::<Vec<_>>()
+            };
+            assert_eq!(grants(&saved), [json!([null, "auto"]), json!([[], "ask"])]);
+
+            // Without the node access can only be taken away.
+            drop(link);
+            wait_for_reader(node, false, async || device(setup, VAULT, None).await).await;
+            let mut edit = json!({"op":"save_provider","epoch":0,"values":{}});
+            provider["bots"] = json!([setup.bot]);
+            edit["provider"] = provider;
+            let narrowed = device(setup, VAULT, Some(&edit)).await;
+            assert_eq!(
+                grants(&narrowed),
+                [json!([[setup.bot], "auto"]), json!([[], "ask"])]
+            );
+            assert_eq!(
+                lookup(json!({})).await,
+                Ok(json!({"entries":[],"next":null}))
+            );
+            edit["provider"] = narrowed["providers"][0].clone();
+            edit["provider"]["bots"] = Value::Null;
+            let refused = request(setup, Some(&setup.device.key), VAULT, Some(&edit)).await;
+            assert_eq!(refused.status, 400);
+            assert_eq!(
+                device(setup, VAULT, None).await["providers"],
+                narrowed["providers"]
+            );
         },
     )
     .await;

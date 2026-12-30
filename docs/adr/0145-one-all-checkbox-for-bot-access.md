@@ -26,6 +26,8 @@
 - Note (2026-12-24): the proposed
   [0146](0146-desktop-node-uses-the-home-folder-and-the-web-ui.md) replaces
   that last point: the desktop app's node uses this list too.
+- Note (2026-12-30): the proposed [0334](0334-all-bots-for-the-vault.md) uses
+  this list for Vault connections and saved items too.
 
 ## Context
 

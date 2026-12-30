@@ -10,7 +10,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::{Field, Item, Login, access, store, validate_origin};
+use super::{Field, Item, Login, access, covers, store, validate_origin};
 use crate::Fault;
 use crate::ai::tools::schedule;
 
@@ -49,7 +49,7 @@ fn digest(parts: &[Option<&str>]) -> String {
 
 /// Trust adds a site, never an approval: Ask items keep asking.
 fn saved_identity(item: &Item, bot: i64, origin: &str) -> Result<String, Fault> {
-    if item.approval != "auto" || !item.bots.contains(&bot) || item.origin == origin {
+    if item.approval != "auto" || !covers(item.bots.as_deref(), bot) || item.origin == origin {
         return Err(Fault::Forbidden);
     }
     // The public ID already covers the metadata and any provider revision.
@@ -58,7 +58,7 @@ fn saved_identity(item: &Item, bot: i64, origin: &str) -> Result<String, Fault> 
 
 fn live_identity(login: &Login, bot: i64, origin: &str) -> Result<String, Fault> {
     let (destination, locator, title, username) = login.trust_identity()?;
-    if destination != origin || !login.item.bots.contains(&bot) {
+    if destination != origin || !covers(login.item.bots.as_deref(), bot) {
         return Err(Fault::Forbidden);
     }
     let revision = login.item.provider.as_deref().ok_or(Fault::Invalid)?;
@@ -120,12 +120,7 @@ impl Site {
         sqlx::query("LOCK TABLE croffle.vault_trusted_sites IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut **tx)
             .await?;
-        // The foreign key alone would accept a deleted bot.
-        sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1 FOR KEY SHARE")
-            .bind(self.bot)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(Fault::Forbidden)?;
+        store::active_bot(tx, self.bot).await?;
         let (count, known): (i64, bool) = sqlx::query_as(
             "SELECT count(*), \
                  COALESCE(bool_or(bot = $1 AND origin = $2 AND identity = $3), false) \
