@@ -157,7 +157,11 @@ new chat with its bots, the phone's chat list,
 or a Settings page (each bot's and its parts, a setting found by search,
 and one open channel, node, device,
 account, or MCP server with its tab, included) directly in any browser
-paired with the same account and origin, with the browser's Back and Forward and
+paired with the same account and origin, with the browser's Back and Forward
+(desktop Settings temporarily replaces the URL; the desktop bot profile and
+Inbox's hidden-channel approval or question dialog keep it unchanged. These layers are not
+navigation stops, per proposed
+[0378](adr/0378-scroll-and-navigation-without-surprises.md)) and
 without any draft text in them and with no query string but the bot
 numbers of a new chat (`/chats/new?bots=7,3`), message links also by
 touching and holding a message (not checked on a real phone), and MCP
@@ -639,6 +643,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0367](adr/0367-a-new-browser-view.md) | A new browser view | proposed; design approved as pictures, beside the chat on a desktop and no phone-sized page owner-directed 2026-12-30; messages, limits, menu and all other details drafted; amends 0043, 0079, 0082 and 0305 in part; not verified on real phones or in the native apps |
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
+| [0378](adr/0378-scroll-and-navigation-without-surprises.md) | Scroll and navigation without surprises | proposed; bounded table scrolling, earlier-message loading, temporary desktop layers outside history, no tab-root back swipe, and centered browser pictures without shared viewport resizing; owner feedback 2026-12-31, details drafted; amends 0037, 0041, 0168, 0182, 0202, 0268, 0356 and 0367 in part; real devices and native shells unverified |
 
 ## Adding an ADR
 

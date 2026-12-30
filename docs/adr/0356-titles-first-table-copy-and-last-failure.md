@@ -19,6 +19,10 @@
   - [0041](0041-chat-markdown-and-formatting.md): tables have a copy button, as
     code blocks do.
 
+- Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed), items 4–7: the table scrolls inside a bounded box; Copy stays
+  outside the scrolling cells and still includes the entire table.
+
 ## Context
 
 - With several chats per bot, the list repeated the bot's name and dimmed what

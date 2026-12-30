@@ -1636,7 +1636,9 @@ versions.
 
 1. **Scroll position.** Scroll up in the chat, go back to the list and open
    the chat again. It must be where it was left. Repeat with the system's
-   back gesture and after opening Settings, Friends and Inbox.
+   back gesture from the conversation and after opening Settings, Friends and
+   Inbox. Tab roots themselves must not swipe back into a remembered chat
+   (proposed [0378](adr/0378-scroll-and-navigation-without-surprises.md)).
 2. **Covered panes.** After Back and during the slide, the list must react at
    once. Taps, the keyboard and VoiceOver or TalkBack must not reach the
    covered chat.
@@ -1646,6 +1648,51 @@ versions.
    momentum: it stops and doesn't pull back.
 5. **Keyboard.** Send with the keyboard open, then close it. The thread moves
    once, without a jump. Open the menus under the message field over it.
+
+### Web-feel checks
+
+For proposed [ADR 0378](adr/0378-scroll-and-navigation-without-surprises.md),
+use synthetic data. Report only the browsers, devices and steps actually tried;
+a headless browser does not establish real-device or native-shell behavior.
+
+1. **Tables.** On desktop and a narrow phone, scroll a table wider and taller
+   than its box to the last row and column. The page never scrolls sideways,
+   nearby prose remains reachable, and Copy still includes the full table.
+   Check small tables, text selection, keyboard focus, touch scrolling and
+   pinch zoom with the keyboard both open and closed. At the table's vertical
+   boundaries, scrolling must continue into the chat or document; horizontal
+   overscroll stays contained. Do not assume the height bound follows the
+   keyboard inside a chat log.
+2. **Earlier messages.** Use a long chat with mixed text, tables and closed tool
+   lists, with delayed history responses and a live reply. Scroll up quickly:
+   record engine query time, payload size and client rendering separately,
+   before and after. An older page must not duplicate requests or rows, restart
+   the opening animation, move the visible message, or pull the reader to the
+   end. Opening alone must not start upward prefetch, and anchor corrections or
+   live appends must not request the same older edge repeatedly. Repeat downwards after
+   pages leave the bounded window and from a message link; a failed request
+   must remain retryable.
+3. **History.** Visit two chats and go Back. Open desktop Settings, change its
+   page and open a nested detail, then close it: Forward still reaches the
+   second chat and Recent places contains no temporary layer. Repeat with the
+   bot profile and, at every width, Inbox's hidden-channel approval or question
+   dialog: neither changes the address. Closing the profile returns to Settings
+   or chat details beneath it; closing an Inbox dialog returns to Inbox without
+   a Forward step that reopens it. Try browser Back and Forward while each layer
+   is open, and load a copied Settings address. Phone Settings details and chat
+   details must still navigate normally.
+4. **Tab roots.** After opening a chat, swipe from the left edge on Friends,
+   Chats, Inbox and the Settings list. None reveals that chat or changes tabs.
+   Check the web client and real iOS and Android shells separately; conversations
+   and Settings details must still return to their parent. Android system Back
+   at a root must background the app, not traverse tab history or trap Back.
+   Distinguish app-owned edge gestures from the browser's own history gesture,
+   which is not claimed blocked.
+5. **Browser picture.** Check docked, full-window and phone views with wide and
+   tall pictures. Empty room is balanced on both axes. Resize the panel and
+   locally zoom or pan the picture: the bot's viewport must stay unchanged,
+   while pointer input still lands on the intended part of the page. Keyboard
+   page zoom in control remains a separate, intentional viewport change.
 
 ### Chat layout checks
 

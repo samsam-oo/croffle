@@ -1428,7 +1428,10 @@ Chats outside folders sit between the folders, in your order.
 **Back** and **Forward** are at the top left beside the list, in the Mac
 app next to the window's own buttons. They retrace your steps within the
 current workspace in this tab (proposed
-[ADR 0300](docs/adr/0300-calm-floating-chat-layout.md)).
+[ADR 0300](docs/adr/0300-calm-floating-chat-layout.md)). Desktop Settings and
+the bot profile are temporary layers, not stops in Back, Forward or Recent
+places; opening or closing them keeps the Forward path (proposed
+[ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)).
 
 Focus **Search chats** (⌘K on Mac, Ctrl+K elsewhere) to open a panel
 over the chat without changing the list. Before you type, you can
@@ -1511,6 +1514,13 @@ also after Disconnect. On a desktop you can drag the edge of the chat list
 narrower; the width is remembered the same way, and a double click on the
 edge restores its default. On a phone the list and a chat show one at a
 time.
+
+Scroll up in a chat to load earlier messages. Once you scroll upward, the app
+fetches a page ahead of the top and keeps the visible message in place as it
+joins, without replaying the chat's opening animation. Loaded history is
+bounded in memory; scrolling down loads newer pages again, and no history pages
+are saved on this device (proposed
+[ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)).
 
 Click another chat in the list with a mouse and you can type right away,
 at the end of any draft. Opening a chat with the keyboard or a tap leaves
@@ -1613,9 +1623,13 @@ tab change the bot's too. While a tab is still empty, the view shows "New tab".
 To open a page yourself, take control and enter an address (proposed
 [ADR 0367](docs/adr/0367-a-new-browser-view.md)).
 
-On a phone the page keeps the size it has for the bot and is made to fit. Pinch,
+The browser's picture fits inside the view, centered horizontally and vertically
+like the computer's screen. Resizing the panel does not resize the shared page.
+On a phone the page keeps the size it has for the bot. Pinch,
 or tap twice while you only watch, to enlarge it for yourself; drag to move it,
-with two fingers while you have control.
+with two fingers while you have control. This changes only your picture, not
+the bot's viewport (proposed
+[ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)).
 
 The small view is only for watching. To act yourself, make it large first.
 "Take over" gives you a computer's mouse and keyboard
@@ -1740,8 +1754,12 @@ quotes `>`, lists, headings, and fenced code, with line breaks kept; web,
 e-mail, phone and [app links](#links-in-the-app) become links, HTML is not interpreted, and images written in Markdown are not
 loaded. The copy button in the top right corner of a code block copies its
 code exactly as written, also over plain HTTP; while a reply is still being
-written, it appears once the block is complete. A table has the same button. It
-copies the table with its bold text and links for editors, and as tab-separated
+written, it appears once the block is complete. Wide or tall tables scroll
+inside their own box, also on phones, without widening the page. The box is at
+most 24rem or half the viewport's height, whichever is smaller. At its top and
+bottom, vertical scrolling can continue through the surrounding chat or
+document. A table has the same copy button, outside the scrolling cells; it copies the whole
+table with its bold text and links for editors, and as tab-separated
 cells for spreadsheets and Slack, which turns them into a table of its own without
 the bold text and links (proposed
 [ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md); not tried
@@ -2684,7 +2702,13 @@ The browser tab shows the current page or chat title followed by
 The address bar names the chat or Settings page you are on, so you can
 copy it, bookmark it, reload it, or open it in a new window and land on
 the same page. The browser's Back and Forward buttons move between the
-pages you opened. Each address starts with your engine's own, for example
+pages you opened. Desktop Settings temporarily replaces the address; its links
+stay copyable. The desktop bot profile and Inbox's hidden-channel approval or
+question dialog (at every width) keep the address unchanged. None adds a history
+stop. Closing the profile returns to the layer beneath it; closing an Inbox
+dialog returns to Inbox. Back or Forward dismisses all temporary layers and
+moves between the pages beneath them.
+Each address starts with your engine's own, for example
 `http://localhost:8080`:
 
 | Address | Opens |
@@ -2724,10 +2748,13 @@ pages you opened. Each address starts with your engine's own, for example
 Earlier links to individual pages and settings still open the corresponding
 section, including `/settings/notifications` and `/settings/mcp`.
 
-On wide screens, Settings opens over your chat, and closing it brings
-that chat back. On a phone, Settings is a separate screen. A back swipe
-from its list returns to the previous screen. A Settings link names only
-the setting or page, not the chat you came from.
+On wide screens, Settings opens over your chat, and closing it restores the
+page beneath it without removing Forward entries. Its address remains copyable,
+and a direct link still opens Settings. On a phone, Settings is a separate
+tab: its list, like Friends, Chats and Inbox, has no in-app back swipe. Settings
+details still return to the list. A Settings link names only the setting or
+page, not the chat you came from (proposed
+[ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)).
 
 When you open one channel, node, device, AI account, MCP server, or
 connected Integrations account in Settings, the address names it and the
@@ -3003,6 +3030,12 @@ The app opens **one HTTPS engine fixed at build time**. Use a bare origin
 the phone can reach with a trusted certificate. There is no server picker:
 choose **Paste a link** and enter a device link from that engine. Changing
 the engine requires a new build. Pairing does not require Firebase.
+
+On Friends, Chats, Inbox and the Settings list, Android's system Back
+backgrounds the app rather than returning to a chat behind the tab. Details and
+overlays keep their existing Back behavior (proposed
+[ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)).
+Not verified on a real Android device.
 
 Use Android 7.0 (API 24) or later with an up-to-date Android System
 WebView that supports document-start scripts. If prompted, update the

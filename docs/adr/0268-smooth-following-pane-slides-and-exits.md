@@ -37,6 +37,11 @@
   - [0204](0204-mobile-conversation-details.md) item 4: what the phone
     transitions are.
 
+- Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed), item 3: expensive prepended history joins in bounded text-cost
+  chunks without the opening delay or entrance animation; visible-message
+  anchoring preserves the reader's motion.
+
 ## Context
 
 The app already had entrance motions. It felt stiff because it answered late
