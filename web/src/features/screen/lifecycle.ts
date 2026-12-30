@@ -205,6 +205,19 @@ export function turnsOn(
     .map(({ turn }) => turn);
 }
 
+/**
+ * The ID of the bot at work on `target`: of the open turn that acted on it
+ * last, or null.
+ */
+export function workerOn(
+  { turns, uses }: Pick<ScreenState, "turns" | "uses">,
+  target: Target,
+): number | null {
+  const last = turnsOn({ uses }, target).at(-1);
+  const botId = turns.find(({ turn }) => turn === last)?.botId;
+  return botId === undefined ? null : Number(botId);
+}
+
 /** Whether every turn that used the screen shown ended, so it may close. */
 export function finished(state: ScreenState): boolean {
   const { viewing, pinned } = state;

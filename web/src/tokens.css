@@ -24,17 +24,10 @@
 
 /*
  * Where the expanded screen fills a phone, upright or on its side, instead of
- * floating over the page (`screen-stage`, `screen-parts` and what is inside).
+ * having the page beside or behind it (`screen-stage` and what is inside).
  */
 @custom-variant phone-stage {
   @media (width < 40rem), (height < 32rem) {
-    @slot;
-  }
-}
-
-/* Where it floats over the page instead: everywhere `phone-stage` is not. */
-@custom-variant desktop-stage {
-  @media (width >= 40rem) and (height >= 32rem) {
     @slot;
   }
 }
@@ -56,9 +49,9 @@
   --aspect-video: 16 / 9;
 
   /*
-   * Fixed illustration colors, the same in both themes: the screen standby
-   * artwork is a dark monitor with an off-white mark, and small drawings of
-   * the app show bots in the main colors of their pictures (glazes.json).
+   * Fixed colors, the same in both themes: what lies over an enlarged image is
+   * dark with an off-white mark, and small drawings of the app show bots in
+   * the main colors of their pictures (glazes.json).
    */
   --color-avatar-caramel: oklch(0.77 0.138 64.9);
   --color-avatar-berry: oklch(0.647 0.21 0.4);
@@ -1795,16 +1788,20 @@
 }
 
 /*
- * Desktop workspace: roster rail and the conversation. Once the user resizes
- * the rail, PaneColumns sets its width as unitless CSS px in
- * `--workspace-roster` (the inline style allowlist). Unset, the `-px` length
- * is invalid and the default applies.
+ * Desktop workspace: roster rail, the conversation, and beside it the place of
+ * a docked screen (`screen-docked`). Once the user resizes the rail,
+ * PaneColumns sets its width as unitless CSS px in `--workspace-roster`, and
+ * while a screen is docked that of its column in `--workspace-screen` (the
+ * inline style allowlist). Unset, the `-px` length is invalid and the default
+ * applies, for the screen no column.
  */
 @utility workspace-columns {
   --workspace-roster-px: calc(var(--workspace-roster) * 1px);
+  --workspace-screen-px: calc(var(--workspace-screen) * 1px);
   grid-template-columns:
     var(--workspace-roster-px, 17.5rem)
-    minmax(0, 1fr);
+    minmax(0, 1fr)
+    var(--workspace-screen-px, 0px);
   grid-template-rows: minmax(0, 1fr);
 
   /* Above the rail's first row: a gap, or on a wide Mac window a strip beside
@@ -1862,7 +1859,7 @@
  * The chat header's Screen button: hidden, also from the keyboard, while the
  * floating preview lies over any of it (`data-over-trigger`, which ViewerFrame
  * measures), which else leaves a sliver of it beside its edge. "Pin screen"
- * on the preview does the same meanwhile. Never hidden while focused, which
+ * in the preview's menu does the same meanwhile. Never hidden while focused, which
  * would drop the focus.
  */
 @utility screen-trigger {
@@ -1884,7 +1881,7 @@
  * model choice (from `lg` up) or the way back to the chats (on a phone), else
  * over the end of the header.
  *
- * It starts 20rem wide, and on a phone as wide as the viewport less 0.75rem
+ * It starts 19.5rem wide, and on a phone as wide as the viewport less 0.75rem
  * on each side. Once the user resizes it, ViewerFrame sets the width in px in
  * `--screen-preview-width` (the same allowlist). Either stays between
  * `min-width` and `max-width`, so a chosen width returns once there is room.
@@ -1892,10 +1889,8 @@
  * resolve to px, and no percentages.
  *
  * `--screen-room` is the visible height inside the safe areas. Where it is
- * short (a phone on its side, over its keyboard) the box narrows so that its
- * 16:9 picture and 6rem of controls (the source and a row of places at touch
- * height, 0.5rem above each) still fit; it is never taller than the room, and
- * ViewerFrame scrolls what is under the picture.
+ * short (a phone on its side, over its keyboard) the card narrows so that its
+ * 16:9 picture and the row under it still fit.
  */
 @utility screen-float {
   --screen-room: calc(
@@ -1909,9 +1904,9 @@
   --screen-min: 12rem;
   --screen-max: max(
     var(--screen-min),
-    min(40rem, var(--screen-available), (var(--screen-room) - 7rem) * 16 / 9)
+    min(40rem, var(--screen-available), (var(--screen-room) - 4.5rem) * 16 / 9)
   );
-  --screen-default: 20rem;
+  --screen-default: 19.5rem;
   --screen-width: var(--screen-preview-width, var(--screen-default));
   --screen-size: clamp(
     var(--screen-min),
@@ -1922,7 +1917,6 @@
   --screen-free: max(0px, var(--screen-available) - var(--screen-size));
   --screen-near: clamp(0px, var(--screen-offset-x, 0px), var(--screen-free));
   --screen-rest: 0px;
-  container: screen-float / inline-size;
   position: fixed;
 
   /* It floats outside the chat, so it can't slide off with it. */
@@ -1984,72 +1978,143 @@
 }
 
 /*
- * What the floating screen says only where it is at least 17rem wide, else
- * only to a screen reader, and the icon that stands in for it there.
+ * The screen's window over the column the workspace keeps for it beside the
+ * chat (`--workspace-screen`), as far from the edges as the chat's own frame.
+ * PaneColumns has the width of the column, which ViewerFrame passes on in px in
+ * `--screen-dock-width` (the inline style allowlist).
  */
-@utility screen-wide-text {
-  @container screen-float (width < 17rem) {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    white-space: nowrap;
+@utility screen-docked {
+  position: fixed;
+  top: calc(var(--viewport-top) + env(safe-area-inset-top) + 0.5rem);
+  right: 0.5rem;
+  bottom: calc(var(--keyboard-inset) + 0.5rem);
+  width: calc(var(--screen-dock-width) - 0.5rem);
+}
+
+/*
+ * The surface of the screen's window in every layout: gray around the lighter
+ * page, and in the warning color while the user has control, with a line of it
+ * around, which takes no room.
+ */
+@utility screen-surface {
+  background-color: var(--screen-window);
+
+  &[data-control] {
+    outline: 2px solid var(--warning);
+    outline-offset: -2px;
+    background-color: color-mix(in srgb, var(--warning) 15%, var(--background));
   }
 }
 
-@utility screen-narrow-only {
-  display: none;
+/* The page in it, whatever draws it: rounder in the small card. */
+@utility screen-page {
+  container: screen-page / inline-size;
+  border-radius: var(--radius-md);
 
-  @container screen-float (width < 17rem) {
-    display: block;
+  &[data-layout="small"] {
+    border-radius: 0.625rem;
+  }
+
+  &[data-layout="phone"]:not([data-control] *) {
+    border-radius: 0;
+  }
+
+  /* On a phone there is little or no room around it for its focus outline. */
+  &[data-layout="phone"] > [role="region"]:focus-within {
+    outline-offset: -2px;
+  }
+
+  > * {
+    border-radius: inherit;
   }
 }
 
 /*
- * Bots or places to choose from under the screen: two whole rows with their
- * padding, and of more rows half of the third, which shows that they scroll.
+ * The small card around its picture, and the row under that. The card is this
+ * much rounder than the picture.
  */
-@utility screen-choices {
-  max-height: 5.75rem;
+@utility screen-card {
+  padding: 0.375rem 0.375rem 0;
+}
+
+@utility screen-row {
+  min-height: 2.75rem;
+}
+
+/* The two rows above the page, and the line right of the computer's tab. */
+@utility screen-bars {
+  row-gap: 0.375rem;
+}
+
+@utility screen-divider {
+  width: 1px;
+  height: 1rem;
+  background-color: color-mix(in srgb, var(--foreground) 16%, transparent);
+}
+
+/* An icon's button in the window: no larger on touch than a target has to be. */
+@utility screen-button {
+  &:is(button) {
+    @media (pointer: coarse) {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+  }
+}
+
+/*
+ * What the window says in place of a picture. In the smallest card its few
+ * words and the button still fit a 16:9 picture, without the mark over them.
+ */
+@utility screen-notice {
+  gap: 0.75rem;
+  padding: 0.75rem;
 
   @media (pointer: coarse) {
-    max-height: 7.75rem;
+    padding-inline: 1.5rem;
+  }
+
+  @container screen-page (width < 15rem) {
+    gap: 0.25rem;
+    padding-block: 0.25rem;
+
+    & > * > :is(svg, [aria-hidden]) {
+      display: none;
+    }
   }
 }
 
-/*
- * The controls under the floating screen: as wide as the picture, or as their
- * one row where that is wider, up to what the viewport leaves. The 0.75rem on
- * each side is padding outside of that width. They are centered under the
- * picture, and move aside only as far as they would else pass
- * `--screen-edge`: by what they overhang more than the room on that side.
- *
- * Where the height is short they scroll, but never under their first row, the
- * source, with the padding ViewerFrame gives it, so that the picture and that
- * row stay put.
- */
-@utility screen-controls {
-  --screen-overhang: (100% - 1.5rem - var(--screen-size)) / 2;
-  min-height: 3.75rem;
+/* The form for the login a computer's screen asks for. */
+@utility screen-login {
+  max-width: 16rem;
+}
+
+/* The menu of the status, as wide as its choices need. */
+@utility screen-options {
   width: max-content;
-  min-width: calc(100% + 1.5rem);
-  max-width: calc(var(--screen-available) + 1.5rem);
-  margin-inline: -0.75rem;
-  translate: calc(
-    var(--screen-inward-x) *
-      (
-        max(0px, var(--screen-overhang) - var(--screen-near)) -
-          max(
-            0px,
-            var(--screen-overhang) - (var(--screen-free) - var(--screen-near))
-          )
-      )
-  );
+  min-width: 12rem;
+  max-width: min(18rem, 100vw - 1rem);
+}
 
-  @media (pointer: coarse) {
-    min-height: 4rem;
+/*
+ * A tab of the browser: the one in the picture is wider. Tabs shrink to a
+ * readable rest, and only then their row scrolls.
+ */
+@utility browser-tab {
+  flex: 0 1 auto;
+  width: 8.75rem;
+  min-width: 6rem;
+
+  &[data-shown="true"] {
+    width: 14rem;
+    min-width: 9rem;
   }
+}
+
+/* The row of the browser's tabs: scrolls sideways, without a bar under it. */
+@utility browser-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 /* The layer of the expanded screen: the visible viewport. */
@@ -2064,8 +2129,8 @@
 
 /*
  * What lies between the page and the expanded screen: a scrim, and on a phone
- * (`phone-stage`) the solid color of all the screen's parts, which also runs
- * on behind an open keyboard.
+ * (`phone-stage`) the window's own color, which also runs on behind an open
+ * keyboard.
  */
 @utility screen-backdrop {
   position: absolute;
@@ -2074,153 +2139,21 @@
 
   @media (width < 40rem), (height < 32rem) {
     bottom: calc(-1 * var(--keyboard-inset));
-    background-color: var(--color-monitor);
   }
 }
 
 /*
- * The parts of the expanded screen in its layer, clear of the safe areas and
- * by `--screen-edge` of the viewport. On a phone (`phone-stage`) they meet
- * its edges, and where little height is left, as over a keyboard, they scroll
- * rather than squeeze the picture away.
+ * The window in the layer of the expanded screen, clear of the safe areas and
+ * a little of the viewport. On a phone (`phone-stage`) it fills the layer.
  */
-@utility screen-parts {
-  --screen-edge: 0.5rem;
-  --screen-available: calc(
-    100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 2 *
-      var(--screen-edge)
-  );
-  padding: calc(var(--safe-top) + var(--screen-edge))
-    calc(env(safe-area-inset-right) + var(--screen-edge))
-    calc(var(--home-inset) + var(--screen-edge))
-    calc(env(safe-area-inset-left) + var(--screen-edge));
-
-  @media (width >= 48rem) and (height >= 32rem) {
-    --screen-edge: 1rem;
-  }
+@utility screen-inset {
+  margin: calc(var(--safe-top) + 1rem) calc(env(safe-area-inset-right) + 1rem)
+    calc(var(--home-inset) + 1rem) calc(env(safe-area-inset-left) + 1rem);
 
   @media (width < 40rem), (height < 32rem) {
-    --screen-edge: 0rem;
-
-    @container screen-stage (height < 28rem) {
-      overflow-y: auto;
-      overscroll-behavior: contain;
-    }
-  }
-}
-
-/*
- * The controls under the expanded picture. They scroll in themselves, but
- * where `screen-parts` does they keep their height, so that only one scrolls.
- */
-@utility screen-dock {
-  @media (width < 40rem), (height < 32rem) {
-    @container screen-stage (height < 28rem) {
-      flex-shrink: 0;
-    }
-  }
-}
-
-@utility screen-live-chooser {
-  pointer-events: auto;
-  position: absolute;
-  top: calc(100% + 0.5rem);
-  left: 0;
-  display: flex;
-  width: min(14rem, calc(100cqw - 1rem));
-  max-width: 100cqw;
-  max-height: min(
-    24rem,
-    calc(var(--viewport-height) - var(--safe-top) - var(--home-inset) - 4rem)
-  );
-  flex-direction: column;
-  gap: 0.5rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-
-  :where([data-corner^="bottom"]) & {
-    max-height: min(
-      24rem,
-      calc(var(--screen-size) * 9 / 16 - 1rem + var(--screen-offset-y, 0px)),
-      calc(var(--screen-room) - 3rem)
-    );
-  }
-}
-
-/*
- * The room for the expanded picture between its controls: the height they
- * leave, but no more than a 16:9 picture as wide as the layer takes, so the
- * controls stay close to it. On a phone (`phone-stage`) all of that height,
- * as the controls keep to the edges, and never under 8rem.
- */
-@utility screen-area {
-  container-type: size;
-  flex: 1 1 0;
-  width: 100%;
-  max-height: calc(var(--screen-available) * 9 / 16);
-
-  @media (width < 40rem), (height < 32rem) {
-    min-height: 8rem;
-    max-height: none;
-  }
-}
-
-/*
- * The expanded picture: the largest 16:9 box in its `screen-area`. On a phone
- * (`phone-stage`) all of it: what is shown keeps its own shape, centered, and
- * the focus outline of its region lies inside, as there is no room around it.
- */
-@utility screen-picture {
-  width: min(100cqw, 100cqh * 16 / 9);
-  aspect-ratio: var(--aspect-video);
-
-  @media (width < 40rem), (height < 32rem) {
-    width: 100cqw;
-    height: 100cqh;
-    aspect-ratio: auto;
-
-    /* Outweighs the region's own offset in any order. */
-    > [role="region"]:focus-within {
-      outline-offset: -2px;
-    }
-  }
-}
-
-/*
- * A choice of the Screen's source: a 24px pill in the 28px backing its group
- * draws. The button itself keeps the full height of a control, 32px and 44px
- * on touch: only its content box is painted, and the rest reaches past the
- * backing, on touch 8px above and below, which what is around it leaves free.
- * The radii come out at `--radius-sm` on the pill, which also takes the focus
- * ring. Bound to `aria-pressed`, so it outweighs Button's own classes in any
- * order.
- */
-@utility source-choice {
-  &[aria-pressed] {
-    margin-block: -0.125rem;
-    padding: 0.25rem 0.125rem;
-    border-radius: 0.5rem / 0.625rem;
-    background-clip: content-box;
-
-    @media (pointer: coarse) {
-      margin-block: -0.5rem;
-      padding-block: 0.625rem;
-      border-radius: 0.5rem / 1rem;
-    }
-
-    > span {
-      padding: 0.25rem 0.375rem;
-      border-radius: var(--radius-sm);
-    }
-
-    &:focus-visible {
-      outline: none;
-
-      > span {
-        outline: 2px solid var(--ring);
-        outline-offset: 2px;
-      }
-    }
+    margin: 0;
+    padding: var(--safe-top) env(safe-area-inset-right) 0
+      env(safe-area-inset-left);
   }
 }
 
@@ -2733,6 +2666,9 @@
     --warning: oklch(0.475 0.105 62);
     --warning-foreground: oklch(0.985 0 0);
 
+    /* The window of a bot's browser or a computer's screen (`screen-surface`). */
+    --screen-window: var(--bubble-self);
+
     --state-idle: oklch(0.47 0.011 286);
     --state-thinking: oklch(0.48 0.15 295);
     --state-working: oklch(0.47 0.135 255);
@@ -2796,6 +2732,8 @@
     --success-foreground: oklch(0.17 0 0);
     --warning: oklch(0.8 0.125 75);
     --warning-foreground: oklch(0.17 0 0);
+
+    --screen-window: oklch(0.255 0 0);
 
     --state-idle: var(--muted-foreground);
     --state-thinking: oklch(0.74 0.125 295);
@@ -2991,14 +2929,15 @@
   }
 
   /*
-   * Quick actions, the formatting tools, and a select's list sit at the
-   * pointer or trigger.
+   * Quick actions, the formatting tools, the options of a bot's screen, and a
+   * select's list sit at the pointer or trigger.
    * place() measures the popup and writes its clamped viewport offsets to
    * --popup-x/--popup-y in px. Until then the offsets fall back to the
    * top-left corner, where it is measured.
    */
   [data-slot="quick-actions"],
   [data-slot="format-tools"],
+  [data-slot="viewer-options"],
   [data-slot="settings-select-list"] {
     top: var(--popup-y, 0px);
     left: var(--popup-x, 0px);
@@ -3008,8 +2947,15 @@
    * Leave the same 8px margin on each edge that place() uses. Long menus
    * scroll within the visible viewport above a phone keyboard.
    */
-  [data-slot="quick-actions"] {
+  [data-slot="quick-actions"],
+  [data-slot="viewer-options"] {
     max-height: calc(var(--viewport-height) - 1rem);
+  }
+
+  /* The auto edges undo a popover's own `inset: 0`. */
+  [data-slot="viewer-options"] {
+    right: auto;
+    bottom: auto;
   }
 
   /*

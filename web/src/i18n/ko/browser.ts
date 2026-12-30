@@ -1,3 +1,73 @@
 import type { Area } from "../messages";
 
-export default {} satisfies Area<"browser">;
+export default {
+  "browser.address": "주소",
+  "browser.addressForTab": "새 탭에서 열 주소",
+  "browser.addressRefused":
+    "로그인 정보가 없는 http 또는 https 주소를 입력해 주세요.",
+  "browser.back": "뒤로",
+  "browser.blank.enter": "주소를 입력하면 페이지가 열려요",
+  "browser.blank.none": "아직 연 페이지가 없어요",
+  "browser.botTab": "{who} 여기 있어요",
+  "browser.cancelTake": "직접 조작 취소",
+  "browser.closeTab": "{tab} 닫기",
+  "browser.enterAddress": "주소 입력",
+  "browser.forward": "앞으로",
+  "browser.insecure": "안전하지 않은 연결",
+  "browser.keyboard": "키보드 열기",
+  "browser.lost": "연결이 끊겼어요",
+  "browser.navigation": "페이지 이동",
+  "browser.needsControl": "직접 조작할 때 쓸 수 있어요",
+  "browser.needsUpdate": "다른 탭을 보려면 브라우저 서비스를 업데이트해야 해요",
+  "browser.newTab": "새 탭",
+  "browser.notice.busy": "노드가 바빠요. 다시 시도하고 있어요.",
+  "browser.notice.busyInput": "노드가 바빠서 마지막 입력을 보내지 못했어요.",
+  "browser.notice.controlLost": "더 이상 직접 조작하고 있지 않아요.",
+  "browser.notice.controlled": "다른 기기에서 이 브라우저를 조작하고 있어요.",
+  "browser.notice.failed": "브라우저가 그 동작을 하지 못했어요.",
+  "browser.notice.missed":
+    "브라우저가 응답하지 않았어요. 다시 시도하고 있어요.",
+  "browser.notice.notTaken":
+    "직접 조작을 시작하지 못했어요. 다시 시도해 주세요.",
+  "browser.notice.tooFast":
+    "브라우저가 따라오지 못해서 마지막 입력을 보내지 못했어요.",
+  "browser.page": "브라우저 페이지",
+  "browser.picture": "페이지 화면",
+  "browser.pictureOf": "{tab} 페이지 화면",
+  "browser.reason.cancelled":
+    "직접 조작을 취소했어요. 다시 연결하면 볼 수 있어요.",
+  "browser.reason.closed": "엔진이 브라우저 연결을 닫았어요.",
+  "browser.reason.denied":
+    "브라우저를 볼 수 없어요. 설정 → 금고를 확인하고, 잠금이 풀려 있으면 다시 연결해 주세요.",
+  "browser.reason.deniedOnNode":
+    "이 노드에서는 이 봇의 브라우저를 쓸 수 없어요.",
+  "browser.reason.inUse": "다른 기기에서 이 브라우저를 쓰고 있어요.",
+  "browser.reason.lost": "브라우저와의 연결이 끊겼어요.",
+  "browser.reason.noAnswer": "엔진이 응답하지 않았어요.",
+  "browser.reason.nodeOffline":
+    "노드가 오프라인이거나 브라우저를 제공하지 않아요.",
+  "browser.reason.notRunning": "브라우저 서비스가 실행 중이 아니에요.",
+  "browser.reason.picture": "브라우저 화면을 표시하지 못했어요.",
+  "browser.reason.refused": "엔진이 브라우저 요청을 거절했어요.",
+  "browser.reason.returned": "연결을 끊어서 조작을 돌려줬어요.",
+  "browser.reason.silent": "브라우저가 응답하지 않아요.",
+  "browser.reason.tooMany":
+    "시도가 너무 많았어요. 잠시 뒤에 다시 시도해 주세요.",
+  "browser.reason.unexpected": "엔진이 예상하지 못한 답을 보냈어요.",
+  "browser.reason.unpaired": "이 기기는 더 이상 연결되어 있지 않아요.",
+  "browser.reload": "새로고침",
+  "browser.return": "{who}에게 돌려주기",
+  "browser.returnHint": "Shift+Esc로도 돌려줘요",
+  "browser.secure": "안전한 연결",
+  "browser.status.control": "직접 조작 중 · {who} 기다려요",
+  "browser.status.elsewhere": "{who} 다른 탭에서 조작하는 중",
+  "browser.status.returning": "돌려주는 중",
+  "browser.status.settling": "페이지를 기다리는 중",
+  "browser.status.starting": "브라우저를 시작하는 중",
+  "browser.status.taking": "{who} 기다리는 중",
+  "browser.tab": "탭 {number}",
+  "browser.tabs": "브라우저 탭",
+  "browser.take": "직접 조작",
+  "browser.type": "페이지에 입력하기",
+  "browser.working": "조작하는 중",
+} satisfies Area<"browser">;

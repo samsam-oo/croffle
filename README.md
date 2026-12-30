@@ -1414,32 +1414,32 @@ the message box alone. On a narrow screen, those actions put focus on
 What a bot works on shows in a small floating view over the open chat.
 The "Screen" button in the chat's header pins it: on, the view stays;
 off, it opens and closes by itself with the bot's work. With nothing
-open, a press opens the same view with a "Preview" button in place of the
+open, a press opens the same view with an "Open" button in place of the
 picture. Nothing connects until you press that button, and you can already
 move and resize the view; it stays exactly where it is when the picture
-appears. "Close screen" or Escape closes it. The switch below the picture
-chooses between "Computer", the desktop of a node, and "Browser", the
+appears. "Close screen" or Escape closes it. Press the bot's face and the
+words under the picture for everything else, such as the choice between
+"Computer", the desktop of a node, and "Browser", the
 bot's own browser (see
 [Browser for bots](#browser-for-bots)). It starts with the one the AI
-used last in a reply that is still running; "Preview" connects to it. If
+used last in a reply that is still running; "Open" connects to it. If
 there are several bots in a group chat, you choose there too. "Node to
 view" chooses between several nodes that share their screen, before the
 preview and also while connected, small or large. "Browser to view" chooses
-between "Default browser" and a node that offers one as well. While a
-browser is live, press its title, such as "croffle · Default browser", to
-choose another bot of this chat or another browser, in the small view or
-the large one; the new one starts view-only and is pinned. If the default
-browser, or the one you chose, is not available, switching to "Browser"
-names another one and waits for "Preview" before it connects, unless the
-bot is using a browser then.
+between "Default browser" and a node that offers one as well. The same menu
+has another bot of this chat or another browser while one is live, in the
+small view or the large one; the new one starts view-only and is pinned. If
+the default browser, or the one you chose, is not available, switching to
+"Browser" names another one and waits for "Open" before it connects, unless
+the bot is using a browser then.
 
 When a bot in that chat uses a node's screen or its browser, the view
 opens by itself, view-only, and follows the bot from one to the other. It
 closes 30 seconds after the work ends, and stays when the bot goes on
 within that time; shell and file work does not open it. While it is
 pinned or large it stays on what it shows. A view you open with
-"Preview" or switch yourself is pinned; press "Screen" or the
-pin on the view again to let it follow the bot and close by itself.
+"Open" or switch yourself is pinned; press "Screen", or "Pin screen" in the
+view's menu, again to let it follow the bot and close by itself.
 
 Drag the view anywhere you like: it stays exactly where you let go, also in
 the middle or at the very bottom over the message field, and always wholly
@@ -1449,8 +1449,8 @@ it, or focus "Move screen preview". It keeps its place until you close it or
 open another chat; a live browser keeps it [for your
 return](#a-live-browser-comes-back).
 
-"Stop preview" ends the connection and goes back to the "Preview" button,
-in the same place and size. The `×`, "Close screen", closes the view. After
+"Stop preview" in the menu ends the connection and goes back to the "Open"
+button, in the same place and size. The `×`, "Close screen", closes the view. After
 either, it does not open by itself for the rest of that reply. Opening
 another chat ends the view too.
 
@@ -1465,9 +1465,9 @@ Reloading the page forgets it. A computer's screen does not come back by itself
 [ADR 0324](docs/adr/0324-the-live-browser-view-comes-back-with-its-chat.md)).
 
 The view first opens at the upper right, close to the edge of the window.
-While it covers "Screen" in the chat's header, that button is hidden; the
-pin on the view does the same, and before a preview "Close screen" closes
-it. On a phone it first opens below the header, so that **Back**
+While it covers "Screen" in the chat's header, that button is hidden; "Pin
+screen" in the view's menu does the same, and before a preview "Close screen"
+closes it. On a phone it first opens below the header, so that **Back**
 stays free; drag it up, or press the Up arrow key, to move it over the
 header.
 
@@ -1487,25 +1487,36 @@ stop the preview, or close the view and open it again; opening another chat
 or reloading the page restores the default, except for a live browser that
 comes back.
 
-Click or tap the live picture (or focus it and press Enter) to make it
-large, full screen on a phone. It grows from where the small picture is and
-shrinks back there, or changes at once if your system asks for reduced
-motion. The large picture has no border either, and its controls sit above
-and below it. "Minimize screen", Escape, or a press beside it makes it
-small again. On a phone, also held sideways, the large view is one dark
-screen that hides the chat, with the controls along its top and bottom; only
-"Minimize screen" or Escape makes it small there. A browser's tabs and
-navigation buttons show there only while you have control.
+Click or tap the live picture, press "Expand screen", or focus the picture and
+press Enter to make it large. In a wide window it then stands **beside the
+chat**, which you go on using. Drag the line between them to change its width,
+or focus the line and use the arrow keys, Home and End; a double click restores
+the default, and this device remembers your width. "Fill the window" covers the
+rest of the page. In a narrower window the large view always does. Escape goes
+one step back, down to the small view, which is also "Minimize screen" in the
+menu.
 
-While a browser's tab is still empty, the view shows "New tab" on a dark
-start screen instead of a white page. To open a page yourself, take control
-and enter an address.
+On a phone the large view fills the screen, with every button at the bottom.
+"Chat" makes it small again. The number opens the tabs as cards, and there you
+also change between "Browser" and "Computer".
+
+The computer's screen is the first tab of the large view, and the browser's
+tabs follow. The bot's face marks the tab it works in. Press another tab to look
+at it: the bot stays in its own. Only while you have control does pressing a
+tab change the bot's too. While a tab is still empty, the view shows "New tab".
+To open a page yourself, take control and enter an address (proposed
+[ADR 0367](docs/adr/0367-a-new-browser-view.md)).
+
+On a phone the page keeps the size it has for the bot and is made to fit. Pinch,
+or tap twice while you only watch, to enlarge it for yourself; drag to move it,
+with two fingers while you have control.
 
 The small view is only for watching. To act yourself, make it large first.
-"Take over", below the picture, gives you a computer's mouse and keyboard
+"Take over" gives you a computer's mouse and keyboard
 until "Exit takeover", while the bot can still act on it too. For a browser
 "Take control" first waits for the bot's current step, and "Cancel
-takeover" stops waiting; then the browser is yours until "Return control",
+takeover" stops waiting; then the window is tinted and the browser is yours
+until "Return control",
 and the bot's browser actions wait meanwhile. Shift+Esc ends either. Making
 the view small, switching, stopping, or closing also ends your control, and
 what you see next starts view-only. One device at a time can watch a
@@ -2502,7 +2513,7 @@ it: many of these IDs are long. If the entry has been removed, you see
 the page's list instead. A question such as "Remove?" is never part of an
 address, and opening one does not save, remove, or sign in to anything.
 
-An address with `screen` or `browser` opens the same view as "Preview":
+An address with `screen` or `browser` opens the same view as "Open":
 pinned, and you only watch until you make it large and press "Take over" or
 "Take control" yourself. The address names a view only while it is pinned:
 unpin or stop it and the address is the chat's again. A view that opens by
@@ -5722,17 +5733,17 @@ pages, reads them, clicks, types, chooses from lists and ticks boxes with
 `/browser`, a tool only the AI has; typed by you it is ordinary text. The
 same browser shows live in the chat's floating screen, which opens by
 itself when the bot uses it. You can also open it with "Screen" in the
-chat header and "Browser" in the switch; in a group chat you choose the
-bot there. If a node has a browser too, "Browser to view" switches between
-it and "Default browser". While one is live, press its title to change the
-bot or the browser. When the bot opens an
+chat header; the view's menu has "Browser", in a group chat the bot, and, if a
+node has a browser too, "Browser to view" with it and "Default browser". Press
+the bot's face in the view for that menu. When the bot opens an
 address that one of its tabs already shows, it goes back to that tab as it
 is instead of loading the page again (proposed
 [ADR 0086](docs/adr/0086-continue-work-in-the-same-window-and-tab.md)).
 The view starts view-only. In the large view, "Take control" waits for the
 bot's current step and then gives you the mouse and keyboard, while the
-bot's browser actions wait. Tabs, the address field, and "Open keyboard" for
-typing on a phone are there too; the small view is only for watching.
+bot's browser actions wait. The address field, new tabs, closing tabs, and "Open
+keyboard" for typing on a phone work then too; other tabs you can look at any
+time without moving the bot. The small view is only for watching.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 
@@ -5827,7 +5838,9 @@ sign in field by field. If only the browser is new, snapshots of pages with
 fields to fill fail. [Zoom](docs/adr/0296-zoom-in-the-live-browser-view.md)
 needs both; with an older one the view says "The browser could not do that."
 With an older browser the [live picture](docs/adr/0305-real-time-live-browser-view.md)
-is slower, about 10 per second, and stops while a page loads.
+is slower, about 10 per second, and stops while a page loads. With one from
+before [ADR 0367](docs/adr/0367-a-new-browser-view.md) you see other tabs only
+in control, and a phone's cards have no pictures.
 A browser service from before the
 [masking](#after-a-fill) still hides a page after a secure fill, as does the
 image pinned in the Dokploy template. A node that offers a browser needs the

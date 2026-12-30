@@ -12,7 +12,9 @@ export type BrowserAction =
   | { readonly type: "open" | "new_tab"; readonly url: string }
   | { readonly type: "tab"; readonly index: number }
   | { readonly type: "zoom"; readonly percent: number }
-  | { readonly type: "close_tab" | "back" | "forward" | "reload" };
+  /** Closes the active tab, or the one with the id `tab`. */
+  | { readonly type: "close_tab"; readonly tab?: string }
+  | { readonly type: "back" | "forward" | "reload" };
 
 /**
  * Most UTF-8 bytes of text in one `type` action. Even with every byte
@@ -192,8 +194,9 @@ export function pictureScale(box: Size, picture: Size): number {
 }
 
 /**
- * The page pixel under a point of the window, for a `picture` centered whole
- * inside `box` (`object-contain`); null beside the picture.
+ * The page pixel under a point of the window, for a `picture` shown whole at
+ * the top middle of `box` (`object-contain object-top`); null beside the
+ * picture. An enlarged picture has an enlarged `box`, so nothing else changes.
  */
 export function pagePoint(
   box: Size & { readonly left: number; readonly top: number },
@@ -208,9 +211,7 @@ export function pagePoint(
   const x = Math.floor(
     (clientX - box.left - (box.width - picture.width * scale) / 2) / scale,
   );
-  const y = Math.floor(
-    (clientY - box.top - (box.height - picture.height * scale) / 2) / scale,
-  );
+  const y = Math.floor((clientY - box.top) / scale);
   return x >= 0 && y >= 0 && x < picture.width && y < picture.height
     ? { x, y }
     : null;

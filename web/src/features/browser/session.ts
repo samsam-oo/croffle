@@ -9,10 +9,15 @@
  * and it sends no more than a few ahead of that. What the user does is sent one
  * request at a time, each after the answer to the one before, so nothing piles
  * up at the engine and nothing is ever sent twice. Neither waits for the other.
+ *
+ * The picture is of the tab the bot works in, or of another one the user looks
+ * at (`view`), which changes nothing for the bot. Only a service that names its
+ * tabs with an `id` can show another one.
  */
 import { fromBinary } from "@bufbuild/protobuf";
 
 import { EnvelopeSchema } from "../../generated/croffle/v1/envelope_pb";
+import type { PlainKey } from "../../i18n";
 import { PROTOCOL, authenticateFrame } from "../connection";
 import {
   type BrowserAction,
@@ -37,6 +42,8 @@ export const MAX_MISSED = 10;
  * several zooms only the last one waits.
  */
 export const MAX_WAITING = 64;
+/** Most thumbnails asked for and not yet there. */
+export const MAX_THUMBNAILS = 4;
 
 /** The engine's `error` code for a view of a browser that nobody uses. */
 const IDLE = "idle";
@@ -48,20 +55,44 @@ const MAX_REPLY_CHARS = 1024 * 1024;
 /** Largest picture a browser sends. */
 const MAX_PICTURE = 4 * 1024 * 1024;
 const MAX_TABS = 1000;
+const TAB_ID = /^[A-Za-z0-9._-]{1,64}$/;
+/** Longest address of a tab in the list; the engine cuts it there. */
+const MAX_TAB_URL = 300;
 
-const LOST = "The connection to the browser was lost.";
-const UNEXPECTED = "The engine sent an unexpected reply.";
-const TOO_FAST = "The browser cannot keep up, so the last input was left out.";
+/** Why a view ends that says no more than that. */
+export const LOST = "browser.reason.lost";
+const UNEXPECTED = "browser.reason.unexpected";
+const SILENT = "browser.reason.silent";
 
 export interface BrowserTab {
   readonly index: number;
   readonly title: string;
+  /** The bot, or the user in control, works in it. */
   readonly active: boolean;
+  /** Names it for as long as the browser runs; null from an old service. */
+  readonly id: string | null;
+  readonly url: string | null;
 }
 
 export interface BrowserPage {
+  /** The address of the tab in the picture. */
   readonly url: string;
   readonly tabs: readonly BrowserTab[];
+  /** The tab in the picture when that is not the active one. */
+  readonly shown: string | null;
+  /** Whether the tab in the picture can go there; null when unknown. */
+  readonly back: boolean | null;
+  readonly forward: boolean | null;
+  /** All tabs have an `id`: the service can show others and thumbnails. */
+  readonly named: boolean;
+}
+
+/** The tab in the picture of `page`. */
+export function picturedTab({
+  tabs,
+  shown,
+}: BrowserPage): BrowserTab | undefined {
+  return tabs.find((tab) => (shown === null ? tab.active : tab.id === shown));
 }
 
 /** `taking` and `returning` wait for the engine; only `held` sends input. */
@@ -70,17 +101,19 @@ export type BrowserControl = "none" | "taking" | "held" | "returning";
 export interface BrowserState {
   readonly phase: "connecting" | "live" | "failed";
   /** Why the view ended; null unless `failed`. */
-  readonly reason: string | null;
+  readonly reason: PlainKey | null;
   readonly control: BrowserControl;
   /** The page of the picture last drawn; null before the first. */
   readonly page: BrowserPage | null;
+  /** The tab the user looks at; null while the active one is followed. */
+  readonly viewing: string | null;
   /**
    * The picture shown is from before something that made the page another one,
    * so input aimed at it is refused until a newer one.
    */
   readonly settling: boolean;
   /** What went wrong last without ending the view. */
-  readonly notice: string | null;
+  readonly notice: PlainKey | null;
 }
 
 export const CONNECTING: BrowserState = {
@@ -88,6 +121,7 @@ export const CONNECTING: BrowserState = {
   reason: null,
   control: "none",
   page: null,
+  viewing: null,
   settling: false,
   notice: null,
 };
@@ -100,15 +134,32 @@ export interface BrowserSession {
    * dropped while other input waits, so releasing the key stops it.
    */
   act: (action: BrowserAction, repeat?: boolean) => boolean;
+  /**
+   * Looks at another tab, or with null follows the active one again. It needs
+   * no control and does nothing with it, as the user's tab is the active one
+   * then: control taken meanwhile first makes the tab looked at the active one.
+   */
+  view: (tab: string | null) => void;
+  /**
+   * A small picture of a tab. They come one at a time, each after the input
+   * that waits. Rejected when there is none, which leaves the view as it is.
+   */
+  thumbnail: (tab: string) => Promise<Blob>;
   /** Ends the view, which also gives control back. */
   close: () => void;
 }
 
 /** The request whose reply is awaited. */
 interface Pending {
-  readonly kind: "take" | "release" | "input";
+  readonly kind: "take" | "release" | "input" | "thumbnail";
   /** The picture shown says nothing about the page after it. */
   readonly moves: boolean;
+}
+
+interface Thumbnail {
+  readonly tab: string;
+  readonly resolve: (picture: Blob) => void;
+  readonly reject: (reason: Error) => void;
 }
 
 /** What is to be drawn next. */
@@ -151,24 +202,24 @@ export function browserUrl(
   return url.href;
 }
 
-function refusalReason(code: string, nodeId: number | null): string {
+function refusalReason(code: string, nodeId: number | null): PlainKey {
   switch (code) {
     case "unauthorized":
-      return "This device is no longer paired.";
+      return "browser.reason.unpaired";
     case "forbidden":
       return nodeId === null
-        ? "Browser access denied. Check Settings → Vault and reconnect if unlocked."
-        : "This node does not allow the browser for this bot.";
+        ? "browser.reason.denied"
+        : "browser.reason.deniedOnNode";
     case "unavailable":
       return nodeId === null
-        ? "The browser service is not running."
-        : "The node is offline or does not offer a browser.";
+        ? "browser.reason.notRunning"
+        : "browser.reason.nodeOffline";
     case "conflict":
-      return "Another device is using this browser.";
+      return "browser.reason.inUse";
     case "limited":
-      return "Too many attempts. Try again shortly.";
+      return "browser.reason.tooMany";
     default:
-      return "The engine refused the browser request.";
+      return "browser.reason.refused";
   }
 }
 
@@ -208,8 +259,61 @@ function object(value: unknown): Record<string, unknown> | null {
 
 type Reply =
   | { readonly type: "ok" | "alive" }
+  | { readonly type: "thumbnail"; readonly tab: string }
   | { readonly type: "error" | "missed"; readonly code: string }
   | { readonly type: "frame" | "page"; readonly page: BrowserPage };
+
+function isTabId(value: unknown): value is string {
+  return typeof value === "string" && TAB_ID.test(value);
+}
+
+/** The page of a `frame` or `page` message; null for a malformed one. */
+function parsePage(value: Record<string, unknown>): BrowserPage | null {
+  const { url, tabs: list, shown, back, forward } = value;
+  if (
+    typeof url !== "string" ||
+    !Array.isArray(list) ||
+    list.length > MAX_TABS ||
+    (shown !== undefined && !isTabId(shown)) ||
+    (back !== undefined && typeof back !== "boolean") ||
+    (forward !== undefined && typeof forward !== "boolean")
+  ) {
+    return null;
+  }
+  const tabs: BrowserTab[] = [];
+  const ids = new Set<string>();
+  for (const item of list as readonly unknown[]) {
+    const tab = object(item);
+    if (tab === null) {
+      return null;
+    }
+    const { index, title, active, id, url: address } = tab;
+    if (
+      typeof index !== "number" ||
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      typeof title !== "string" ||
+      typeof active !== "boolean" ||
+      (id !== undefined && (!isTabId(id) || ids.has(id))) ||
+      (address !== undefined &&
+        (typeof address !== "string" || address.length > MAX_TAB_URL))
+    ) {
+      return null;
+    }
+    if (id !== undefined) {
+      ids.add(id);
+    }
+    tabs.push({ index, title, active, id: id ?? null, url: address ?? null });
+  }
+  return {
+    url,
+    tabs,
+    shown: shown ?? null,
+    back: back ?? null,
+    forward: forward ?? null,
+    named: tabs.length > 0 && ids.size === tabs.length,
+  };
+}
 
 function parseReply(text: string): Reply | null {
   if (text.length > MAX_REPLY_CHARS) {
@@ -221,45 +325,23 @@ function parseReply(text: string): Reply | null {
   } catch {
     return null;
   }
-  const type = value?.["type"];
+  if (value === null) {
+    return null;
+  }
+  const { type, code, tab } = value;
   switch (type) {
     case "ok":
     case "alive":
       return { type };
     case "error":
-    case "missed": {
-      const code = value?.["code"];
+    case "missed":
       return typeof code === "string" ? { type, code } : null;
-    }
+    case "thumbnail":
+      return isTabId(tab) ? { type, tab } : null;
     case "frame":
     case "page": {
-      const url = value?.["url"];
-      const list = value?.["tabs"];
-      if (
-        typeof url !== "string" ||
-        !Array.isArray(list) ||
-        list.length > MAX_TABS
-      ) {
-        return null;
-      }
-      const tabs: BrowserTab[] = [];
-      for (const item of list as readonly unknown[]) {
-        const tab = object(item);
-        const index = tab?.["index"];
-        const title = tab?.["title"];
-        const active = tab?.["active"];
-        if (
-          typeof index !== "number" ||
-          !Number.isSafeInteger(index) ||
-          index < 0 ||
-          typeof title !== "string" ||
-          typeof active !== "boolean"
-        ) {
-          return null;
-        }
-        tabs.push({ index, title, active });
-      }
-      return { type, page: { url, tabs } };
+      const page = parsePage(value);
+      return page === null ? null : { type, page };
     }
     default:
       return null;
@@ -306,6 +388,17 @@ export function openBrowser({
   let moves = 0;
   /** The page of the picture that comes next, once announced. */
   let announced: BrowserPage | null = null;
+  /**
+   * The tab looked at instead of the active one. With control it is only set
+   * until the engine has made it the active one.
+   */
+  let viewing: string | null = null;
+  /** The tabs as last heard of, also with a picture that is not shown. */
+  let latest: BrowserPage | null = null;
+  /** The first one is the one asked for, if any is. */
+  let thumbnails: Thumbnail[] = [];
+  /** The next binary message is the thumbnail asked for. */
+  let delivering = false;
   let upcoming: Upcoming | null = null;
   let drawing = false;
   /** The engine was asked for pictures. */
@@ -334,11 +427,12 @@ export function openBrowser({
     if (closed) {
       return;
     }
-    const next = { ...state, ...change, control: control() };
+    const next = { ...state, ...change, control: control(), viewing };
     if (
       next.phase !== state.phase ||
       next.control !== state.control ||
       next.page !== state.page ||
+      next.viewing !== state.viewing ||
       next.settling !== state.settling ||
       next.notice !== state.notice
     ) {
@@ -358,9 +452,14 @@ export function openBrowser({
     socket.onmessage = null;
     socket.onclose = null;
     socket.close();
+    const given = thumbnails;
+    thumbnails = [];
+    for (const { reject } of given) {
+      reject(new Error("The view of the browser ended."));
+    }
   };
 
-  const fail = (reason: string) => {
+  const fail = (reason: PlainKey) => {
     if (closed) {
       return;
     }
@@ -377,7 +476,7 @@ export function openBrowser({
     stop();
   };
 
-  const expectReply = (ms: number, reason: string) => {
+  const expectReply = (ms: number, reason: PlainKey) => {
     window.clearTimeout(replyTimer);
     replyTimer = window.setTimeout(() => {
       fail(reason);
@@ -390,7 +489,7 @@ export function openBrowser({
 
   const ask = (next: Pending, message: object) => {
     pending = next;
-    expectReply(REPLY_TIMEOUT_MS, "The browser stopped answering.");
+    expectReply(REPLY_TIMEOUT_MS, SILENT);
     tell(message);
   };
 
@@ -427,6 +526,14 @@ export function openBrowser({
     const action = waiting.shift();
     if (action !== undefined) {
       ask({ kind: "input", moves: MOVES[action.type] === true }, action);
+      return;
+    }
+    const [thumbnail] = thumbnails;
+    if (thumbnail !== undefined) {
+      ask(
+        { kind: "thumbnail", moves: false },
+        { type: "thumbnail", tab: thumbnail.tab },
+      );
     }
   };
 
@@ -441,10 +548,24 @@ export function openBrowser({
     update({ settling: true });
   };
 
+  /** Whether a picture with `page` is of the tab to be shown. */
+  const isWanted = (page: BrowserPage) =>
+    viewing === null ? page.shown === null : picturedTab(page)?.id === viewing;
+
   const accepted = (request: Pending) => {
     if (request.kind === "take") {
       held = true;
       missNotice = false;
+      // The engine follows the active tab again. What the user looked at is
+      // what they mean to control, so it becomes the active one first.
+      const tab = wanted
+        ? latest?.tabs.find(({ id }) => id !== null && id === viewing)
+        : undefined;
+      if (tab === undefined || tab.active) {
+        viewing = null;
+      } else {
+        waiting = [{ type: "tab", index: tab.index }];
+      }
       // The bot worked on since the picture shown.
       update({ notice: null });
       unsettle();
@@ -459,6 +580,16 @@ export function openBrowser({
     }
   };
 
+  /** Ends the request for a thumbnail, with its `picture` if there is one. */
+  const settleThumbnail = (picture: Blob | null) => {
+    const thumbnail = thumbnails.shift();
+    if (picture === null) {
+      thumbnail?.reject(new Error("There is no picture of this tab."));
+    } else {
+      thumbnail?.resolve(picture);
+    }
+  };
+
   const refused = (request: Pending | null, code: string) => {
     if (request === null || code === "unauthorized" || code === "forbidden") {
       fail(refusalReason(code, nodeId));
@@ -468,11 +599,15 @@ export function openBrowser({
       case "take":
         wanted = false;
         missNotice = false;
+        if (viewing !== null) {
+          // The engine may have gone back to the active tab for it.
+          tell({ type: "view", tab: viewing });
+        }
         update({
           notice:
             code === "conflict"
-              ? "Another device has control of this browser."
-              : "Could not take control. Try again.",
+              ? "browser.notice.controlled"
+              : "browser.notice.notTaken",
         });
         return;
       case "release":
@@ -481,7 +616,7 @@ export function openBrowser({
           update();
         } else {
           // Closing the socket is the other way to give control back.
-          fail("Control was returned by disconnecting.");
+          fail("browser.reason.returned");
         }
         return;
       case "input":
@@ -491,17 +626,19 @@ export function openBrowser({
         if (code === "conflict") {
           wanted = false;
           held = false;
-          update({ notice: "You no longer have control." });
+          update({ notice: "browser.notice.controlLost" });
         } else {
           update({
             notice:
               code === "limited"
-                ? "The node is busy, so the last input was left out."
-                : "The browser could not do that.",
+                ? "browser.notice.busyInput"
+                : "browser.notice.failed",
           });
           unsettle();
         }
         return;
+      case "thumbnail":
+        settleThumbnail(null);
     }
   };
 
@@ -510,14 +647,12 @@ export function openBrowser({
     missed += 1;
     // A busy node, unlike a failing browser, is worth any wait.
     if (code !== "limited" && missed >= MAX_MISSED) {
-      fail("The browser stopped answering.");
+      fail(SILENT);
     } else if (missed > 1) {
       missNotice = true;
       update({
         notice:
-          code === "limited"
-            ? "The node is busy. Trying again."
-            : "The browser did not answer. Trying again.",
+          code === "limited" ? "browser.notice.busy" : "browser.notice.missed",
       });
     }
   };
@@ -548,14 +683,40 @@ export function openBrowser({
         paint();
       },
       () => {
-        fail("The browser picture could not be shown.");
+        fail("browser.reason.picture");
       },
     );
+  };
+
+  /** Leaves out what waits to be drawn, which the engine counts all the same. */
+  const skip = () => {
+    if ((upcoming?.picture ?? null) !== null) {
+      tell({ type: "shown" });
+    }
+    upcoming = null;
   };
 
   /** Takes in a picture, or a page whose picture still holds. */
   const show = (image: Blob | null, page: BrowserPage) => {
     missed = 0;
+    latest = page;
+    if (viewing !== null && page.tabs.every(({ id }) => id !== viewing)) {
+      // The tab is gone, and the active one is followed as before.
+      viewing = null;
+      skip();
+      unsettle();
+      if (image === null) {
+        tell({ type: "view", tab: null });
+        return;
+      }
+    }
+    if (!isWanted(page)) {
+      // From before the engine heard which tab to show.
+      if (image !== null) {
+        tell({ type: "shown" });
+      }
+      return;
+    }
     const skipped = upcoming?.picture ?? null;
     if (image === null) {
       // Before the first picture there is nothing it could be about.
@@ -591,7 +752,7 @@ export function openBrowser({
       onIdle();
       return;
     }
-    if (announced !== null) {
+    if (announced !== null || delivering) {
       // The connection may end before the picture that was announced.
       fail(
         reply.type === "error" ? refusalReason(reply.code, nodeId) : UNEXPECTED,
@@ -612,17 +773,31 @@ export function openBrowser({
       case "missed":
         miss(reply.code);
         return;
+      case "thumbnail":
+        if (request?.kind !== "thumbnail" || thumbnails[0]?.tab !== reply.tab) {
+          fail(UNEXPECTED);
+          return;
+        }
+        delivering = true;
+        return;
       case "error":
         answered();
+        if (request?.kind === "input") {
+          viewing = null;
+        }
         refused(request, reply.code);
         pump();
         return;
       case "ok":
-        if (request === null) {
+        if (request === null || request.kind === "thumbnail") {
           fail(UNEXPECTED);
           return;
         }
         answered();
+        if (request.kind === "input") {
+          // The tab looked at, if any, is the active one now.
+          viewing = null;
+        }
         onUse?.();
         accepted(request);
         pump();
@@ -630,6 +805,13 @@ export function openBrowser({
   };
 
   const receivePicture = (data: ArrayBuffer) => {
+    if (delivering) {
+      delivering = false;
+      answered();
+      settleThumbnail(picture(new Uint8Array(data)));
+      pump();
+      return;
+    }
     if (announced === null) {
       const code = refusalCode(data);
       fail(code === null ? UNEXPECTED : refusalReason(code, nodeId));
@@ -662,7 +844,7 @@ export function openBrowser({
     fail(code === null ? UNEXPECTED : refusalReason(code, nodeId));
   };
 
-  expectReply(CONNECT_TIMEOUT_MS, "The engine did not answer.");
+  expectReply(CONNECT_TIMEOUT_MS, "browser.reason.noAnswer");
   document.addEventListener("visibilitychange", watch);
   socket.onopen = () => {
     socket.send(authenticateFrame(deviceKey, 0n));
@@ -683,11 +865,7 @@ export function openBrowser({
     }
   };
   socket.onclose = () => {
-    fail(
-      state.phase === "live"
-        ? LOST
-        : "The engine closed the browser connection.",
-    );
+    fail(state.phase === "live" ? LOST : "browser.reason.closed");
   };
 
   return {
@@ -698,7 +876,7 @@ export function openBrowser({
       if (!next && nodeId === null && pending?.kind === "take") {
         // A queued release can arrive only *after* the engine grants control
         // and protects the profile. Disconnect to withdraw a pending take.
-        fail("Takeover cancelled. Reconnect to watch.");
+        fail("browser.reason.cancelled");
         return;
       }
       wanted = next;
@@ -707,7 +885,7 @@ export function openBrowser({
         missNotice = false;
         update({ notice: null });
       } else {
-        update({ settling: false });
+        update({ settling: state.page !== null && !isWanted(state.page) });
       }
       pump();
     },
@@ -748,7 +926,7 @@ export function openBrowser({
         }
       } else if (waiting.length >= MAX_WAITING) {
         missNotice = false;
-        update({ notice: TOO_FAST });
+        update({ notice: "browser.notice.tooFast" });
         return false;
       } else {
         waiting.push(action);
@@ -758,6 +936,33 @@ export function openBrowser({
       }
       pump();
       return true;
+    },
+    view(tab) {
+      if (closed || wanted || held || latest?.named !== true) {
+        return;
+      }
+      const target = latest.tabs.find(({ id }) => id === tab);
+      const next = target === undefined || target.active ? null : target.id;
+      if (next === viewing) {
+        return;
+      }
+      viewing = next;
+      tell({ type: "view", tab: next });
+      skip();
+      unsettle();
+    },
+    thumbnail(tab) {
+      if (
+        closed ||
+        latest?.named !== true ||
+        thumbnails.length >= MAX_THUMBNAILS
+      ) {
+        return Promise.reject(new Error("No thumbnail can be asked for now."));
+      }
+      return new Promise((resolve, reject) => {
+        thumbnails.push({ tab, resolve, reject });
+        pump();
+      });
     },
     close() {
       if (!closed) {

@@ -1390,7 +1390,8 @@ impl Hub {
             && params
                 .as_ref()
                 .and_then(|value| value.pointer("/arguments/action/type"))
-                .is_some_and(|kind| kind == browser::WATCH);
+                .and_then(Value::as_str)
+                .is_some_and(|kind| browser::LOOKS.contains(&kind));
         let expected = if file_result {
             Expected::File
         } else if watch {

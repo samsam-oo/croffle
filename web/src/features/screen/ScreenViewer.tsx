@@ -1,4 +1,4 @@
-import { Hand, LogOut, RotateCw } from "lucide-react";
+import { Hand, LogOut, Monitor, RotateCw } from "lucide-react";
 import {
   lazy,
   type RefObject,
@@ -11,9 +11,10 @@ import {
   useState,
 } from "react";
 
+import { particle, type PlainKey, t } from "../../i18n";
 import { Button, cn, Input } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
-import { MonitorFrame } from "./Monitor";
+import { MonitorFrame, ViewerNotice } from "./Monitor";
 import {
   type Credential,
   openScreen,
@@ -26,16 +27,25 @@ import {
   type ViewerStatus,
 } from "./ViewerFrame";
 
-const STATUS: Record<ScreenPhase["kind"], ViewerStatus> = {
-  loading: { label: "Loading viewer", tone: "pending" },
-  connecting: { label: "Connecting", tone: "pending" },
-  handshake: { label: "Starting screen", tone: "pending" },
-  credentials: { label: "Login needed", tone: "attention" },
-  live: { label: "Live", tone: "live" },
-  ended: { label: "Stream ended", tone: "ended" },
-  busy: { label: "In use", tone: "ended" },
-  failed: { label: "Stream failed", tone: "failed" },
+const STATUS: Record<
+  Exclude<ScreenPhase["kind"], "live">,
+  { readonly label: PlainKey; readonly tone: ViewerStatus["tone"] }
+> = {
+  loading: { label: "screen.loading", tone: "pending" },
+  connecting: { label: "screen.connecting", tone: "pending" },
+  handshake: { label: "screen.starting", tone: "pending" },
+  credentials: { label: "screen.loginNeeded", tone: "attention" },
+  ended: { label: "screen.disconnected", tone: "failed" },
+  busy: { label: "screen.inUse", tone: "ended" },
+  failed: { label: "screen.disconnected", tone: "failed" },
 };
+
+/** What lies over the last picture once a stream is over. */
+const OVER = {
+  ended: "screen.streamEnded",
+  busy: "screen.anotherDevice",
+  failed: "screen.lost",
+} as const;
 
 /**
  * Design preview only (`#design-preview-app`): a static sample screen stands
@@ -51,19 +61,10 @@ const SampleScreen =
       )
     : null;
 
-/**
- * Text in the footer of the large view: beside the buttons, but on an upright
- * phone on a line above them, so that they stay in one row whatever it says.
- */
-const LARGE_NOTE = `
-  max-sm:order-first max-sm:basis-full
-  sm:phone-stage:flex-1
-`;
-
-const CREDENTIAL_LABELS: Record<Credential, string> = {
-  username: "VNC username",
-  password: "VNC password",
-};
+const CREDENTIAL_LABELS = {
+  username: "screen.vncUsername",
+  password: "screen.vncPassword",
+} as const satisfies Record<Credential, PlainKey>;
 
 /** Asks for the VNC login the server requested; the values are sent once and dropped. */
 function CredentialsForm({
@@ -81,14 +82,17 @@ function CredentialsForm({
     setValues({});
   };
   return (
-    <form className="flex w-full flex-col items-start gap-3" onSubmit={submit}>
+    <form
+      className="m-auto flex w-full screen-login flex-col items-start gap-3"
+      onSubmit={submit}
+    >
       {fields.map((field) => (
         <div key={field} className="flex w-full flex-col gap-1">
           <label
             htmlFor={`${id}-${field}`}
             className="text-xs font-medium text-foreground"
           >
-            {CREDENTIAL_LABELS[field]}
+            {t(CREDENTIAL_LABELS[field])}
           </label>
           <Input
             id={`${id}-${field}`}
@@ -103,8 +107,8 @@ function CredentialsForm({
           />
         </div>
       ))}
-      <Button type="submit" size="sm">
-        Unlock screen
+      <Button type="submit" size="sm" className="rounded-full">
+        {t("screen.unlock")}
       </Button>
     </form>
   );
@@ -122,6 +126,7 @@ export function ScreenViewer({
   deviceKey,
   expanded,
   onRetry,
+  worker,
   box,
 }: ViewerProps & {
   readonly nodeId: number;
@@ -228,101 +233,66 @@ export function ScreenViewer({
   }, [interactive]);
 
   const ControlIcon = interactive ? LogOut : Hand;
-  const controlText = interactive ? "Exit takeover" : "Take over";
+  let status: ViewerStatus;
+  if (phase.kind !== "live") {
+    const { label, tone } = STATUS[phase.kind];
+    status = { label: t(label), tone };
+  } else if (interactive) {
+    status = { label: t("screen.controlled"), tone: "control" };
+  } else if (worker !== null) {
+    const who = particle(worker.name, "이", "가");
+    status = { label: t("screen.working", { who }), tone: "working" };
+  } else {
+    status = { label: t("screen.viewOnly"), tone: "idle" };
+  }
+  // Where a browser has its address, a computer has its name.
+  const name = (
+    <p
+      className="
+        flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-background
+        px-3 text-sm
+        pointer-coarse:h-11
+        phone-stage:h-10
+      "
+    >
+      <Monitor
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <span className="truncate">{title}</span>
+    </p>
+  );
 
   return (
     <ViewerContent
       title={title}
-      status={STATUS[phase.kind]}
+      status={status}
       interactive={interactive}
       onExit={exit}
-      footer={
-        expanded || over || phase.kind === "credentials" ? (
-          <>
-            {phase.kind === "credentials" ? (
-              <CredentialsForm
-                fields={phase.fields}
-                onSubmit={(credentials) => {
-                  session.current?.sendCredentials(credentials);
-                  // The form goes away with the focus.
-                  box.current?.focus({ preventScroll: true });
-                }}
-              />
-            ) : null}
-            {phase.kind === "failed" ? (
-              <p
-                role="alert"
-                className={cn(
-                  "min-w-0 text-xs text-destructive",
-                  expanded && LARGE_NOTE,
-                )}
-              >
-                {phase.reason}
-              </p>
-            ) : null}
-            {phase.kind === "busy" ? (
-              <p
-                className={cn(
-                  "min-w-0 text-xs text-muted-foreground",
-                  expanded && LARGE_NOTE,
-                )}
-              >
-                {phase.reason}
-              </p>
-            ) : null}
-            {expanded && live ? (
-              <div
-                className={cn(
-                  "flex min-w-0 flex-auto flex-col text-xs",
-                  // "View only" says no more than the button beside it does.
-                  interactive ? LARGE_NOTE : "sr-only",
-                )}
-              >
-                <p className={cn(interactive && "font-medium text-warning")}>
-                  {interactive ? "You have control" : "View only"}
-                </p>
-                {interactive ? (
-                  <p
-                    className="
-                      text-muted-foreground
-                      phone-stage:hidden
-                    "
-                  >
-                    Press Shift+Esc to exit.
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-            {over ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="ml-auto"
-                onClick={onRetry}
-              >
-                <RotateCw aria-hidden="true" className="size-4" />
-                Reconnect
-              </Button>
-            ) : expanded ? (
-              <Button
-                ref={toggle}
-                variant={interactive ? "default" : "secondary"}
-                size="sm"
-                className="ml-auto"
-                disabled={!live}
-                onClick={toggleTakeover}
-              >
-                <ControlIcon aria-hidden="true" className="size-4" />
-                {controlText}
-              </Button>
-            ) : null}
-          </>
-        ) : null
+      navigation={name}
+      address={name}
+      control={
+        over ? null : (
+          <Button
+            ref={toggle}
+            variant={interactive ? "default" : "outline"}
+            size="sm"
+            className={cn(
+              "gap-2 rounded-full px-4 text-sm",
+              !interactive && "bg-background",
+            )}
+            disabled={!live}
+            onClick={toggleTakeover}
+          >
+            <ControlIcon aria-hidden="true" className="size-4" />
+            {t(interactive ? "screen.exitTakeover" : "screen.takeOver")}
+          </Button>
+        )
       }
     >
       <MonitorFrame
         role="region"
-        aria-label={`Screen of ${title}`}
+        aria-label={t("screen.of", { name: title })}
         aria-busy={!live && !over}
         // noVNC hides the outline of its canvas, which only a takeover by
         // keyboard needs.
@@ -343,6 +313,51 @@ export function ScreenViewer({
             <SampleScreen />
           </Suspense>
         )}
+        {phase.kind === "credentials" ? (
+          <div
+            className="
+              absolute inset-0 z-sticky flex overflow-y-auto bg-surface-raised
+              p-3
+              pointer-coarse:px-6
+            "
+          >
+            <CredentialsForm
+              fields={phase.fields}
+              onSubmit={(credentials) => {
+                session.current?.sendCredentials(credentials);
+                // The form goes away with the focus.
+                box.current?.focus({ preventScroll: true });
+              }}
+            />
+          </div>
+        ) : null}
+        {phase.kind === "ended" ||
+        phase.kind === "busy" ||
+        phase.kind === "failed" ? (
+          <ViewerNotice
+            over
+            title={t(OVER[phase.kind])}
+            action={
+              <Button
+                size="sm"
+                className="gap-2 rounded-full px-4 text-sm"
+                onClick={onRetry}
+              >
+                <RotateCw aria-hidden="true" className="size-4" />
+                {t("screen.reconnect")}
+              </Button>
+            }
+          >
+            {phase.kind === "failed" ? (
+              <p
+                role="alert"
+                className="max-w-full text-xs text-muted-foreground"
+              >
+                {t(phase.reason)}
+              </p>
+            ) : null}
+          </ViewerNotice>
+        ) : null}
       </MonitorFrame>
     </ViewerContent>
   );

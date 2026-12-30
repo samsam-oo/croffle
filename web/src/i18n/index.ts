@@ -15,4 +15,5 @@ export {
   type Locale,
 } from "./locale";
 export type { Key, PlainKey } from "./messages";
+export { particle } from "./particle";
 export { t, tx, useT } from "./text";

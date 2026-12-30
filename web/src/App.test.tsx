@@ -4886,9 +4886,9 @@ function screenButton() {
   return screen.queryByRole("button", { name: "Screen" });
 }
 
-/** The open Screen's offer to preview the node. */
+/** The open Screen's offer to open the node's. */
 function previewButton() {
-  return screen.queryByRole("button", { name: "Preview" });
+  return screen.queryByRole("button", { name: "Open" });
 }
 
 describe("screen of a conversation", () => {
@@ -5068,7 +5068,7 @@ describe("screen of a conversation", () => {
       render(<App />);
       await user.click(chatRow("Research", "Plans"));
       await user.click(screen.getByRole("button", { name: "Screen" }));
-      await user.click(screen.getByRole("button", { name: "Preview" }));
+      await user.click(screen.getByRole("button", { name: "Open" }));
       const view = () => screen.queryByLabelText("Screen preview");
       expect(view()).toHaveTextContent("Default browser");
       expect(window.location.pathname).toBe("/chats/21/browser/default");

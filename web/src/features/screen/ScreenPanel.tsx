@@ -1,15 +1,7 @@
-import {
-  Check,
-  ChevronDown,
-  Eye,
-  GlobeOff,
-  Monitor,
-  MonitorOff,
-} from "lucide-react";
+import { Check, GlobeOff, Monitor, MonitorOff } from "lucide-react";
 import {
   type ReactNode,
   useEffect,
-  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -20,7 +12,9 @@ import {
 
 import type { Bot, Engine } from "../connection";
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
+import { particle, type PlainKey, t } from "../../i18n";
 import { Button, cn } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
 import { BrowserViewer } from "../browser/BrowserViewer";
 import { InactiveBrowser } from "../browser/InactiveBrowser";
 import { useLocalAction } from "../chat/manageLocal";
@@ -48,21 +42,22 @@ import {
   turnsOn,
   type Viewing,
   visit,
+  workerOn,
 } from "./lifecycle";
-import { Standby } from "./Monitor";
+import { ViewerNotice } from "./Monitor";
 import { nodeLabel } from "./nodeLabel";
 import { BROWSER, openTo, SCREEN } from "./scopes";
 import { ScreenViewer } from "./ScreenViewer";
 import type { Place as Rest } from "./useCorner";
-import { ViewerFrame, type ViewerProps } from "./ViewerFrame";
+import {
+  ViewerContent,
+  ViewerFrame,
+  type ViewerProps,
+  type ViewerStatus,
+} from "./ViewerFrame";
 
 /** Where a source can be shown: a node by its ID, or the default browser. */
 type Place = Target["nodeId"];
-
-const SOURCES: readonly { readonly id: Source; readonly label: string }[] = [
-  { id: "computer", label: "Computer" },
-  { id: "browser", label: "Browser" },
-];
 
 /**
  * Turns whose screen the user closed on this page, as `<log>:<turn>`. Kept
@@ -99,22 +94,52 @@ function readAttention(): Attention {
     : "inactive";
 }
 
-/** An idle monitor that only explains why nothing is shown. */
+/** What the window says while it holds no connection. */
+function Idle({
+  title,
+  status,
+  children,
+}: {
+  readonly title: string;
+  readonly status: ViewerStatus;
+  readonly children: ReactNode;
+}) {
+  return (
+    <ViewerContent
+      title={title}
+      status={status}
+      interactive={false}
+      onExit={() => undefined}
+    >
+      {children}
+    </ViewerContent>
+  );
+}
+
+/** A window that only explains why nothing is shown. */
 function Notice({
   source,
+  status,
+  title,
   children,
 }: {
   readonly source: Source;
-  readonly children: ReactNode;
+  readonly status: ViewerStatus;
+  readonly title: string;
+  readonly children?: ReactNode;
 }) {
   const Icon = source === "computer" ? MonitorOff : GlobeOff;
   return (
-    <Standby>
-      <Icon aria-hidden="true" className="size-5" />
-      <p role="status" className="max-w-full text-xs text-monitor-foreground">
+    <Idle title="" status={status}>
+      <ViewerNotice
+        icon={
+          <Icon aria-hidden="true" className="size-5 text-muted-foreground" />
+        }
+        title={<span role="status">{title}</span>}
+      >
         {children}
-      </p>
-    </Standby>
+      </ViewerNotice>
+    </Idle>
   );
 }
 
@@ -124,95 +149,43 @@ function unavailable(
   online: boolean,
   source: Source,
   bots: readonly Bot[],
-): string {
+): PlainKey {
   if (!online) {
     return engine.status === "connecting"
-      ? "Connecting to the engine."
-      : `No ${source === "computer" ? "screen" : "browser"} while the engine is offline.`;
+      ? "screen.no.connecting"
+      : source === "computer"
+        ? "screen.no.screenWhileOffline"
+        : "screen.no.browserWhileOffline";
   }
   const scope = source === "computer" ? SCREEN : BROWSER;
   const allowed = engine.nodes.filter((node) => (node.scopes & scope) !== 0);
   if (source === "computer") {
     if (allowed.length === 0) {
-      return "No paired node is allowed Screen. Allow it in Settings, under Nodes.";
+      return "screen.no.screenAllowed";
     }
     return allowed.some((node) => node.online)
-      ? "The node allowed to use Screen does not offer one."
-      : "No node allowed to use Screen is online.";
+      ? "screen.no.screenOffered"
+      : "screen.no.screenOnline";
   }
   if (allowed.length === 0) {
-    return "The browser service is not running.";
+    return "screen.no.browserService";
   }
   const open = allowed.filter((node) =>
     bots.some(({ id }) => openTo(node, id)),
   );
   if (open.length === 0) {
-    return "No browser for this chat’s bots. Choose bots in Settings, under Nodes.";
+    return "screen.no.browserHere";
   }
   return open.some((node) => node.online)
-    ? "The node allowed to use Browser does not offer one."
-    : "No node allowed to use Browser is online.";
+    ? "screen.no.browserOffered"
+    : "screen.no.browserOnline";
 }
 
-/** Switches between a node's own screen and a bot's browser. */
-function SourceSwitch({
-  source,
-  floating,
-  onSwitch,
-}: {
-  readonly source: Source;
-  /** Straight over the chat, so it brings a backing of its own. */
-  readonly floating: boolean;
-  readonly onSwitch: (source: Source) => void;
-}) {
-  // As tall as a button beside it, which comes and goes, so that the picture
-  // of a window at the bottom of the page stays put.
-  return (
-    <div
-      className="
-        flex min-h-8 shrink-0 items-center
-        pointer-coarse:min-h-11
-      "
-    >
-      <div
-        role="group"
-        aria-label="Screen source"
-        className={cn(
-          "flex rounded-md",
-          floating
-            ? "pointer-events-auto bg-surface-raised shadow-md"
-            : "bg-surface-sunken",
-        )}
-      >
-        {SOURCES.map(({ id, label }) => (
-          <Button
-            key={id}
-            variant="ghost"
-            size="sm"
-            aria-pressed={id === source}
-            onClick={() => {
-              if (id !== source) {
-                onSwitch(id);
-              }
-            }}
-            className="source-choice"
-          >
-            <span>{label}</span>
-          </Button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/** One choice among several, as a row of toggle buttons. */
+/** One choice among several in the menu, as a labeled list of toggle rows. */
 function Choices<Id extends number | null>({
   label,
   selected,
   options,
-  floating,
-  whole = false,
-  dropdown = false,
   onChoose,
 }: {
   readonly label: string;
@@ -221,36 +194,16 @@ function Choices<Id extends number | null>({
     readonly id: Id;
     readonly title: string;
   }[];
-  /** Straight over the chat, so it brings a backing of its own. */
-  readonly floating: boolean;
-  /** Long names wrap instead of being cut. */
-  readonly whole?: boolean;
-  /** A flat, labeled row list in the live browser dropdown. */
-  readonly dropdown?: boolean;
   readonly onChoose: (id: Id) => void;
 }) {
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className={cn(
-        dropdown
-          ? "flex min-w-0 flex-col items-stretch"
-          : `
-            flex screen-choices max-w-full shrink-0 flex-wrap gap-1 self-center
-            overflow-y-auto rounded-lg p-1
-          `,
-        !dropdown &&
-          (floating
-            ? "pointer-events-auto bg-surface-raised shadow-md"
-            : "bg-surface-sunken"),
-      )}
-    >
-      {dropdown ? (
-        <span className="mb-1 px-2 text-xs font-medium text-muted-foreground">
-          {label}
-        </span>
-      ) : null}
+    <div role="group" aria-label={label} className="flex min-w-0 flex-col">
+      <span
+        aria-hidden="true"
+        className="px-2 py-1 text-xs font-medium text-muted-foreground"
+      >
+        {label}
+      </span>
       {options.map(({ id, title }) => (
         <Button
           key={String(id)}
@@ -260,101 +213,66 @@ function Choices<Id extends number | null>({
           onClick={() => {
             onChoose(id);
           }}
-          title={title}
-          className={cn(
-            dropdown
-              ? `
-                w-full justify-start gap-2 text-left
-                aria-pressed:bg-transparent aria-pressed:text-foreground
-                aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
-                aria-pressed:active:bg-secondary
-              `
-              : "max-w-full min-w-0",
-          )}
+          className="
+            w-full justify-start gap-2 px-2 text-left text-foreground
+            aria-pressed:bg-transparent aria-pressed:text-foreground
+            aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
+            aria-pressed:active:bg-secondary
+          "
         >
-          {dropdown ? (
-            <Check
-              aria-hidden="true"
-              className={cn(
-                "size-4 shrink-0",
-                id === selected ? "opacity-100" : "opacity-0",
-              )}
-            />
-          ) : null}
-          <span
+          <Check
+            aria-hidden="true"
             className={cn(
-              whole ? "text-left wrap-anywhere whitespace-normal" : "truncate",
+              "size-4 shrink-0",
+              id === selected ? "opacity-100" : "opacity-0",
             )}
-          >
-            {title}
-          </span>
+          />
+          <span className="wrap-anywhere whitespace-normal">{title}</span>
         </Button>
       ))}
     </div>
   );
 }
 
-/**
- * What the title of a live browser opens: the bots of the chat and the places
- * of their browsers, also where there is only the one shown. It takes the
- * focus as it opens.
- */
-function BrowserChoices({
-  id,
-  children,
-}: {
-  readonly id: string;
-  readonly children: ReactNode;
-}) {
-  const group = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    // Scrolls to it among many, unlike the other moves of the focus here.
-    group.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus();
-  }, []);
-  return (
-    <div
-      ref={group}
-      id={id}
-      role="group"
-      aria-label="Choose browser"
-      className="flex w-full min-w-0 shrink-0 flex-col gap-2"
-    >
-      {children}
-    </div>
-  );
-}
-
-/** The places there are to choose from, the one of `target` among them. */
-function PlaceChoices({
-  target: { nodeId, botId },
-  places,
-  placeName,
-  floating,
+/** The computers there are to show, listed over a phone's picture. */
+function ComputerCards({
+  selected,
+  options,
   onChoose,
 }: {
-  readonly target: Target;
-  /** Where the source of `target` can be shown now. */
-  readonly places: readonly Place[];
-  readonly placeName: (place: Place) => string;
-  readonly floating: boolean;
-  readonly onChoose: (target: Target) => void;
+  readonly selected: Place;
+  readonly options: readonly { readonly id: Place; readonly title: string }[];
+  readonly onChoose: (id: Place) => void;
 }) {
   return (
     <div
-      className={cn(
-        "flex shrink-0",
-        floating ? "w-0 min-w-full justify-center" : "max-w-full min-w-0",
-      )}
+      role="group"
+      aria-label={t("screen.computersToView")}
+      className="flex flex-col gap-2"
     >
-      <Choices
-        label={botId === null ? "Node to view" : "Browser to view"}
-        selected={nodeId}
-        options={places.map((id) => ({ id, title: placeName(id) }))}
-        floating={floating}
-        onChoose={(id) => {
-          onChoose({ nodeId: id, botId });
-        }}
-      />
+      {options.map(({ id, title }) => (
+        <Button
+          key={String(id)}
+          variant="ghost"
+          aria-pressed={id === selected}
+          onClick={() => {
+            onChoose(id);
+          }}
+          className="
+            w-full justify-start gap-3 rounded-xl bg-surface-raised py-3
+            text-left text-foreground
+            aria-pressed:bg-surface-raised aria-pressed:text-foreground
+            aria-pressed:ring-2 aria-pressed:ring-foreground
+            aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
+          "
+        >
+          <Monitor
+            aria-hidden="true"
+            className="size-5 shrink-0 text-muted-foreground"
+          />
+          <span className="wrap-anywhere whitespace-normal">{title}</span>
+        </Button>
+      ))}
     </div>
   );
 }
@@ -390,13 +308,10 @@ function ChatScreen({
   readonly away: boolean;
 }) {
   const frameId = useId();
-  const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  /** The title of a live browser, which opens the choices of another. */
-  const titleButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLButtonElement>(null);
-  /** What connects: "Preview", or "Reconnect" to an inactive browser. */
+  /** What connects: "Open", or "Reconnect" to an inactive browser. */
   const preview = useRef<HTMLButtonElement>(null);
   /**
    * Where the focus was last: inside the window, or elsewhere. `wanted` while
@@ -416,8 +331,6 @@ function ChatScreen({
   const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   /** Where the user put the small window, until it closes. */
   const [previewPlace, setPreviewPlace] = useState<Rest | null>(null);
-  /** The view, as `pickerKey`, whose title was pressed to choose another. */
-  const [pickingIn, setPickingIn] = useState<string | null>(null);
   /** The screen the address names in this chat, and the one last taken in. */
   const route = useViewerRoute(sessionId);
   const [visited, setVisited] = useState<typeof route>(null);
@@ -461,8 +374,10 @@ function ChatScreen({
   );
   const botNames = useMemo(() => botLabels(engine.bots), [engine.bots]);
   const placeName = (place: Place) =>
-    place === null ? "Default browser" : (nodeNames.get(place) ?? "the node");
-  const botName = (id: number) => botNames.get(id) ?? "the bot";
+    place === null
+      ? t("screen.defaultBrowser")
+      : (nodeNames.get(place) ?? t("screen.theNode"));
+  const botName = (id: number) => botNames.get(id) ?? t("screen.theBot");
   const viewable = ({ nodeId, botId }: Target) =>
     placesOf(botId).includes(nodeId) &&
     (botId === null || bots.some(({ id }) => id === botId));
@@ -799,64 +714,7 @@ function ChatScreen({
     viewing?.attempt,
   ].join(":");
 
-  // The choices close with any change of the view they were opened in.
-  const pickerKey = `${viewerKey}:${expanded ? "large" : "small"}`;
-  const picking =
-    pickingIn === pickerKey && shown !== null && shownBot !== undefined;
-  if (pickingIn !== null && !picking) {
-    setPickingIn(null);
-  }
-  const closePicker = (restoreFocus = true) => {
-    if (restoreFocus) {
-      titleButton.current?.focus({ preventScroll: true });
-    }
-    setPickingIn(null);
-  };
-  // Ahead of the viewer, which may send Escape to the page, and of the window,
-  // which it minimizes: a layout effect here runs before the viewer's effects,
-  // so this listener is the first on `window`.
-  const onEscape = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      picking &&
-      event.key === "Escape" &&
-      !event.shiftKey &&
-      !event.isComposing &&
-      event.target instanceof Node &&
-      box.current?.contains(event.target) === true
-    ) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      closePicker();
-    }
-  });
-  useLayoutEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      onEscape(event);
-    };
-    window.addEventListener("keydown", listener, true);
-    return () => {
-      window.removeEventListener("keydown", listener, true);
-    };
-  }, []);
-  useLayoutEffect(() => {
-    if (!picking) {
-      return;
-    }
-    const listener = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        box.current?.contains(event.target) !== true
-      ) {
-        setPickingIn(null);
-      }
-    };
-    document.addEventListener("pointerdown", listener, true);
-    return () => {
-      document.removeEventListener("pointerdown", listener, true);
-    };
-  }, [picking]);
-
-  // The focus follows what the user does: to "Preview" on standby, else to
+  // The focus follows what the user does: to "Open" on standby, else to
   // the picture, and back to the button once closed. What took it along as it
   // went away gives it to the same. A window that opens by itself takes none.
   useEffect(() => {
@@ -936,60 +794,86 @@ function ChatScreen({
   const present =
     target === null || target.botId === null || shownBot !== undefined;
   const places = target === null ? [] : placesOf(target.botId);
-  // A live browser has its choices behind its title instead. Null where there
-  // is no other place, or the window would keep room for them.
-  const placeChoices =
-    target === null ||
-    !present ||
-    (shown !== null && source === "browser") ||
-    places.every((place) => place === target.nodeId) ? null : (
-      <PlaceChoices
-        target={target}
-        places={places}
-        placeName={placeName}
-        floating={!expanded}
-        onChoose={(next) => {
-          if (source === "browser") {
-            setPreferred(next.nodeId);
-          }
-          onChoose(next);
-        }}
-      />
-    );
-  const title =
-    shown === null
-      ? ""
-      : shownBot === undefined
-        ? placeName(shown.nodeId)
-        : `${botName(shownBot.id)} · ${placeName(shown.nodeId)}`;
+  const nameOf = ({ nodeId, botId }: Target) =>
+    botId === null
+      ? placeName(nodeId)
+      : `${botName(botId)} · ${placeName(nodeId)}`;
+  const title = shown === null ? "" : nameOf(shown);
+  /** The bot at work on what is shown or offered, also one of another chat. */
+  const workerId = target === null ? null : workerOn(state, target);
+  const worker = engine.bots.find(({ id }) => id === workerId) ?? null;
   const viewer: ViewerProps = {
     title,
     deviceKey: engine.key,
     expanded,
     onRetry: reconnect,
+    worker,
   };
   /** Why the view open shows nothing now. */
   const waiting = ({ nodeId, botId }: Target): string => {
     if (!present) {
-      return `${botNames.get(botId ?? 0) ?? "The bot of this link"} is not in this chat.`;
+      const name = botNames.get(botId ?? 0);
+      return name === undefined
+        ? t("screen.botGone")
+        : t("screen.botNotHere", { name });
     }
     if (!online && nodeId !== null && !nodeNames.has(nodeId)) {
-      return unavailable(engine, online, source, bots);
+      return t(unavailable(engine, online, source, bots));
     }
+    const place = placeName(nodeId);
     if (botId === null) {
-      return `Waiting for ${placeName(nodeId)} to share its screen again.`;
+      return t("screen.waiting.screen", { place });
     }
+    const name = botName(botId);
     if (denied({ nodeId, botId })) {
-      return `${placeName(nodeId)} is not open to ${botName(botId)}. Choose its bots in Settings, under Nodes.`;
+      return t("screen.notOpenTo", { place, name });
     }
-    return `Waiting for ${botName(botId)}'s ${
-      nodeId === null ? "default browser" : `browser on ${placeName(nodeId)}`
-    } to come back.`;
+    return nodeId === null
+      ? t("screen.waiting.defaultBrowser", { name })
+      : t("screen.waiting.browser", { name, place });
   };
+  /** Connects to what standby offers. */
+  const start = (offered: Target, large: boolean) => {
+    if (source === "browser") {
+      setPreferred(offered.nodeId);
+    }
+    focus.current = "wanted";
+    update({
+      choosing: false,
+      viewing: { ...opened(offered, offered), left: carried, expanded: large },
+    });
+    locate(offered);
+  };
+  /** What standby says of what it offers. */
+  const offering = ({ nodeId, botId }: Target): string => {
+    if (worker !== null) {
+      const who = particle(worker.name, "이", "가");
+      return botId === null
+        ? t("screen.usingComputer", { who, name: placeName(nodeId) })
+        : t("screen.using", { who });
+    }
+    return botId === null
+      ? t("screen.computerReady", { name: placeName(nodeId) })
+      : t("screen.notUsing", { who: particle(botName(botId), "이", "가") });
+  };
+  const resting: ViewerStatus =
+    worker === null
+      ? { label: t("screen.resting"), tone: "idle" }
+      : {
+          label: t("screen.working", {
+            who: particle(worker.name, "이", "가"),
+          }),
+          tone: "working",
+        };
   let content: ReactNode;
   if (inactive) {
     content = (
-      <InactiveBrowser title={title} onRetry={reconnect} button={preview} />
+      <InactiveBrowser
+        title={title}
+        bot={shownBot ?? null}
+        onRetry={reconnect}
+        button={preview}
+      />
     );
   } else if (shown !== null && shownBot !== undefined) {
     content = (
@@ -1016,71 +900,76 @@ function ChatScreen({
       />
     );
   } else if (viewing !== null) {
-    content = <Notice source={source}>{waiting(viewing.target)}</Notice>;
+    content = (
+      <Notice
+        source={source}
+        status={{ label: t("screen.waitingLabel"), tone: "pending" }}
+        title={waiting(viewing.target)}
+      />
+    );
   } else if (target !== null) {
     content = (
-      <Standby>
-        {/* Above the surface that moves the window, unlike the text. */}
-        <Button
-          ref={preview}
-          onKeyDown={(event) => {
-            // The Enter that opened the window, still held down.
-            if (event.repeat) {
-              event.preventDefault();
-            }
-          }}
-          onClick={() => {
-            if (source === "browser") {
-              setPreferred(target.nodeId);
-            }
-            focus.current = "wanted";
-            update({
-              choosing: false,
-              viewing: { ...opened(target, target), left: carried },
-            });
-            locate(target);
-          }}
-          className="
-            relative z-sticky bg-monitor-foreground text-monitor
-            hover:bg-monitor-foreground/88
-            focus-visible:outline-monitor-foreground
-            active:bg-monitor-foreground/80
-            pointer-coarse:px-3
-          "
+      <Idle title={nameOf(target)} status={resting}>
+        <ViewerNotice
+          icon={
+            shownBot === undefined ? (
+              <Monitor
+                aria-hidden="true"
+                className="size-6 text-muted-foreground"
+              />
+            ) : (
+              <BotAvatar name={shownBot.name} botId={shownBot.id} />
+            )
+          }
+          title={offering(target)}
+          action={
+            <Button
+              ref={preview}
+              variant="outline"
+              size="sm"
+              className="rounded-full bg-background px-4 text-sm"
+              onKeyDown={(event) => {
+                // The Enter that opened the window, still held down.
+                if (event.repeat) {
+                  event.preventDefault();
+                }
+              }}
+              onClick={() => {
+                start(target, false);
+              }}
+            >
+              {t("screen.open")}
+            </Button>
+          }
         >
-          <Eye aria-hidden="true" className="size-4" />
-          Preview
-        </Button>
-        <p className="flex max-w-full text-xs text-monitor-foreground">
-          {shownBot === undefined ? null : (
-            <>
-              <span className="truncate">{botName(shownBot.id)}</span>
-              <span className="shrink-0 whitespace-pre">
-                {target.nodeId === null ? "'s default browser" : " on "}
-              </span>
-            </>
-          )}
-          {target.nodeId === null ? null : (
-            <span className="truncate">{placeName(target.nodeId)}</span>
-          )}
-          <span className="sr-only">, view only</span>
-        </p>
-      </Standby>
+          {/* A browser other than the default one is named before it is
+              connected to. */}
+          {target.botId !== null && target.nodeId !== null ? (
+            <p className="max-w-full truncate text-muted-foreground">
+              {t("screen.onPlace", { place: placeName(target.nodeId) })}
+            </p>
+          ) : null}
+        </ViewerNotice>
+      </Idle>
     );
   } else if (online && source === "computer" && engine.nodes.length === 0) {
     content = (
-      <Notice source={source}>
-        <span className="block text-sm font-medium">No nodes yet</span> Add one
-        in Settings, under Nodes.
+      <Notice source={source} status={resting} title={t("screen.no.nodes")}>
+        <p className="max-w-full text-muted-foreground">
+          {t("screen.addNode")}
+        </p>
       </Notice>
     );
   } else {
     content = (
-      <Notice source={source}>
-        {unavailable(engine, online, source, bots)}
-      </Notice>
+      <Notice
+        source={source}
+        status={resting}
+        title={t(unavailable(engine, online, source, bots))}
+      />
     );
   }
+
   /** The bots to choose from at `nodeId`: all but those without a browser. */
   const botOptions = (nodeId: Place) =>
     bots
@@ -1088,96 +977,70 @@ function ChatScreen({
         ({ id }) => !denied({ nodeId, botId: id }) || placesOf(id).length > 0,
       )
       .map(({ id }) => ({ id, title: botName(id) }));
-  const browserChoices =
-    picking && shown.botId !== null ? (
-      <BrowserChoices id={pickerId}>
-        <Choices
-          label="Bot"
-          selected={shown.botId}
-          options={botOptions(shown.nodeId)}
-          floating={false}
-          whole
-          dropdown
-          onChoose={(botId) => {
-            closePicker();
-            chooseBot(shown.nodeId, botId);
-          }}
-        />
-        <Choices
-          label="Browser to view"
-          selected={shown.nodeId}
-          options={placesOf(shown.botId).map((id) => ({
-            id,
-            title: placeName(id),
-          }))}
-          floating={false}
-          whole
-          dropdown
-          onChoose={(nodeId) => {
-            closePicker();
-            onChoose({ nodeId, botId: shown.botId });
-          }}
-        />
-      </BrowserChoices>
-    ) : null;
-  // Over the status rather than around it: inside a button, its live region
-  // would not be announced.
-  const picker = (status: ReactNode, chooser: ReactNode) => (
-    <>
-      {status}
-      {/* Drawn in from its blank edges, so that "Live" stays whole beside it
-          in the smallest window. */}
-      <ChevronDown
-        aria-hidden="true"
-        className={cn(
-          `
-            -mr-2 -ml-1 size-4 shrink-0 transition-transform duration-150
-            ease-standard
-          `,
-          picking && "rotate-180",
-        )}
-      />
-      <div className="absolute inset-x-0 -inset-y-2 grid">
-        <Button
-          ref={titleButton}
-          variant="ghost"
-          aria-label={`Change browser: ${title}`}
-          title={title}
-          aria-expanded={picking}
-          aria-controls={picking ? pickerId : undefined}
-          onClick={() => {
-            if (picking) {
-              closePicker();
-            } else {
-              setPickingIn(pickerKey);
-            }
-          }}
-          className="
-            pointer-events-auto self-center rounded-full
-            hover:bg-foreground/8
-            active:bg-foreground/12
-          "
-        />
-      </div>
-      {picking ? chooser : null}
-    </>
-  );
-  // On standby, and where a link named a bot this chat does not have.
-  const botChoices =
-    (viewing === null || !present) &&
+  const placeOptions = places.map((id) => ({ id, title: placeName(id) }));
+  const choosePlace = (nodeId: Place) => {
+    if (target !== null) {
+      if (source === "browser") {
+        setPreferred(nodeId);
+      }
+      onChoose({ nodeId, botId: target.botId });
+    }
+  };
+  // Once one is shown they also name it where there is no other, else they
+  // are there only to choose: another place, or another bot than the one of a
+  // link that this chat does not have.
+  const named = shown !== null && shown.botId !== null;
+  const offersBots =
     target !== null &&
     target.botId !== null &&
-    botOptions(target.nodeId).some(({ id }) => id !== target.botId) ? (
-      <Choices
-        label="Bot"
-        selected={target.botId}
-        options={botOptions(target.nodeId)}
-        floating
-        onChoose={(id) => {
-          chooseBot(target.nodeId, id);
-        }}
-      />
-    ) : null;
+    (named ||
+      ((viewing === null || !present) &&
+        botOptions(target.nodeId).some(({ id }) => id !== target.botId)));
+  const offersPlaces =
+    target !== null &&
+    present &&
+    (named || places.some((place) => place !== target.nodeId));
+  const choices =
+    offersBots || offersPlaces
+      ? (closeMenu: () => void) => (
+          <>
+            {offersBots ? (
+              <Choices
+                label={t("screen.bot")}
+                selected={target.botId}
+                options={botOptions(target.nodeId)}
+                onChoose={(botId) => {
+                  closeMenu();
+                  chooseBot(target.nodeId, botId);
+                }}
+              />
+            ) : null}
+            {offersPlaces ? (
+              <Choices
+                label={t(
+                  target.botId === null
+                    ? "screen.computersToView"
+                    : "screen.browsersToView",
+                )}
+                selected={target.nodeId}
+                options={placeOptions}
+                onChoose={(nodeId) => {
+                  closeMenu();
+                  choosePlace(nodeId);
+                }}
+              />
+            ) : null}
+          </>
+        )
+      : null;
+  const available: readonly Source[] = [
+    ...(source === "browser" || offer("browser") !== null
+      ? (["browser"] as const)
+      : []),
+    ...(source === "computer" || offer("computer") !== null
+      ? (["computer"] as const)
+      : []),
+  ];
 
   return (
     <div
@@ -1195,8 +1058,8 @@ function ChatScreen({
         ref={trigger}
         variant="ghost"
         size="icon"
-        aria-label="Screen"
-        title="Screen"
+        aria-label={t("screen.label")}
+        title={t("screen.label")}
         aria-pressed={pinned}
         aria-expanded={open !== "none"}
         aria-controls={open === "none" ? undefined : frameId}
@@ -1242,6 +1105,9 @@ function ChatScreen({
             box={box}
             picture={picture}
             trigger={trigger}
+            title={target === null ? "" : nameOf(target)}
+            face={shownBot ?? worker}
+            viewKey={viewerKey}
             live={
               open === "viewer"
                 ? {
@@ -1257,6 +1123,13 @@ function ChatScreen({
                   }
                 : null
             }
+            onOpenLarge={
+              viewing === null && target !== null
+                ? () => {
+                    start(target, true);
+                  }
+                : null
+            }
             onStop={
               viewing === null
                 ? null
@@ -1269,22 +1142,23 @@ function ChatScreen({
             onPreviewWidth={setPreviewWidth}
             previewPlace={previewPlace}
             onPreviewPlace={setPreviewPlace}
-            controls={
-              <SourceSwitch
-                source={source}
-                floating={!expanded}
-                onSwitch={onSwitch}
-              />
-            }
-            {...(shown !== null && shownBot !== undefined ? { picker } : {})}
-            targets={
-              shown !== null && shownBot !== undefined
-                ? browserChoices
-                : placeChoices
-            }
-            choices={
-              shown !== null && shownBot !== undefined ? null : botChoices
-            }
+            source={source}
+            sources={available}
+            onSwitch={onSwitch}
+            choices={choices}
+            computers={{
+              count: source === "computer" ? places.length : 0,
+              cards: (closeOverview) => (
+                <ComputerCards
+                  selected={target?.nodeId ?? null}
+                  options={placeOptions}
+                  onChoose={(nodeId) => {
+                    closeOverview();
+                    choosePlace(nodeId);
+                  }}
+                />
+              ),
+            }}
           >
             {content}
           </ViewerFrame>
@@ -1295,26 +1169,26 @@ function ChatScreen({
 }
 
 /**
- * What the bots of the open chat work on, over that chat: the header's
- * "Screen" button and one floating window. The button opens it on standby,
- * where "Preview" connects to a node's own screen ("Computer") or a bot's
- * browser ("Browser"), and "Stop preview" leads back there. It also opens by
- * itself, live, when a bot of this chat, or a guest that answers in it,
- * starts to act on either in front of the user. The button pins what is live; unpinned, it follows the bots' work
- * and closes after it. One switch under the picture chooses between the two
- * sources, also while one is live, and pins that choice. Every state belongs
- * to one chat: opening another closes the window and forgets what was chosen.
- * Only a live browser is remembered, in `views`: back in its chat it opens
- * again as it was, view-only, unless it would have closed by itself meanwhile.
+ * What the bots of the open chat work on, over or beside that chat: the
+ * header's "Screen" button and one window. The button opens it on standby,
+ * where "Open" connects to a node's own screen ("Computer") or a bot's browser
+ * ("Browser"), and "Stop preview" leads back there. It also opens by itself,
+ * live, when a bot of this chat, or a guest that answers in it, starts to act
+ * on either in front of the user. The button pins what is live; unpinned, it
+ * follows the bots' work and closes after it. The window switches between the
+ * two sources, also while one is live, and pins that choice. Every state
+ * belongs to one chat: opening another closes the window and forgets what was
+ * chosen. Only a live browser is remembered, in `views`: back in its chat it
+ * opens again as it was, view-only, unless it would have closed by itself
+ * meanwhile.
  *
  * A bot's browser is the default one, a service of the engine's own, or one
  * on a paired node that offers it; where there are several, they are chosen
- * between under the switch on standby, and once live, like the bot, by
- * pressing the view's title. A node is offered only for the bots that may use
- * it, which says nothing of its own screen. A view of one never moves to
- * another because its own went away, and the switch opens a node's browser
- * only if the user chose it or a bot is at work in it; else it leads to
- * standby. Nodes are managed in Settings.
+ * between, like the bot, in the menu behind the window's status. A node is
+ * offered only for the bots that may use it, which says nothing of its own
+ * screen. A view of one never moves to another because its own went away, and
+ * the switch opens a node's browser only if the user chose it or a bot is at
+ * work in it; else it leads to standby. Nodes are managed in Settings.
  *
  * The address names the view while the user keeps it pinned, so a link, a
  * reload, Back, and Forward show the same one, small or in the size open, and

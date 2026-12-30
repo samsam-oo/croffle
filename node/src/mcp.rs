@@ -52,9 +52,10 @@
 //! messages are fixed strings. The `browser` actions `snapshot`, `read`, and
 //! `observe` answer in pages of at most 20 KiB that are never clipped. Only a successful `computer_observe` capture
 //! (`screenshot`, `get_window_state` unless asked for the tree alone, or
-//! `zoom`) and the `browser` actions `frame`, `screenshot`, and, if there is a
-//! new picture, `watch` also yield an image: raw PNG or JPEG bytes of at most [`MAX_IMAGE`], carried beside the
-//! response, never inside it.
+//! `zoom`) and the `browser` actions `frame`, `screenshot`, `thumbnail`, and,
+//! if there is a new picture, `watch` also yield an image: raw PNG or JPEG
+//! bytes of at most [`MAX_IMAGE`], carried beside the response, never inside
+//! it.
 
 mod browser;
 mod computer;
@@ -144,13 +145,14 @@ pub async fn handle_browser(request: &[u8]) -> Response {
     encode(ID, answer.await)
 }
 
-/// Whether `request` waits for the live view of a browser, which costs
-/// nothing but time. Every such request is short.
+/// Whether `request` is a viewer's look at a browser, which costs little but
+/// time. Every such request is short.
 pub(crate) fn watches(request: &str) -> bool {
     request.len() <= 512
         && serde_json::from_str::<Value>(request).is_ok_and(|request| {
             let params = &request["params"];
-            params["name"] == "browser" && params["arguments"]["action"]["type"] == "watch"
+            let kind = params["arguments"]["action"]["type"].as_str();
+            params["name"] == "browser" && matches!(kind, Some("watch" | "thumbnail"))
         })
 }
 
@@ -279,9 +281,9 @@ impl Answer {
         }
     }
 
-    /// The answer to a successful browser action `kind`. `frame` and
-    /// `screenshot` must carry a valid image and `watch` may; no other action
-    /// carries one.
+    /// The answer to a successful browser action `kind`. `frame`,
+    /// `screenshot`, and `thumbnail` must carry a valid image and `watch` may;
+    /// no other action carries one.
     fn browsed(kind: &str, text: String, image: Vec<u8>) -> Self {
         if matches!(kind, "snapshot" | "read" | "observe") {
             return Self::Tool {
@@ -291,21 +293,25 @@ impl Answer {
                 limit: MAX_MESSAGE,
             };
         }
-        if !matches!(kind, "frame" | "screenshot" | "watch") {
+        if !matches!(kind, "frame" | "screenshot" | "watch" | "thumbnail") {
             return Self::text(Reply { text, error: false });
         }
         if image_mime(&image).is_none() && !(kind == "watch" && image.is_empty()) {
             return Self::failure("the browser returned no valid image");
         }
-        // The viewer parses this text, so it must not be clipped.
-        if kind != "screenshot" && text.len() > MAX_TOOL_TEXT {
+        // The viewer parses its text, so it must not be clipped.
+        let limit = if kind == "screenshot" {
+            MAX_TOOL_TEXT
+        } else if tool_result_len(&text) > MAX_MESSAGE {
             return Self::failure("the browser state is too large");
-        }
+        } else {
+            MAX_MESSAGE
+        };
         Self::Tool {
             text,
             error: false,
             image,
-            limit: MAX_TOOL_TEXT,
+            limit,
         }
     }
 }
@@ -1208,6 +1214,7 @@ mod tests {
             tools_call(name, json!({"bot_id": 1, "action": action})).to_string()
         };
         assert!(watches(&call("browser", "watch")));
+        assert!(watches(&call("browser", "thumbnail")));
         for other in [
             call("browser", "frame"),
             call("computer", "watch"),
@@ -1218,13 +1225,14 @@ mod tests {
         }
         let kinds = browser_schema()["oneOf"].to_string();
         assert!(kinds.contains("\"open\"") && !kinds.contains("\"watch\""));
+        assert!(!kinds.contains("\"thumbnail\"") && !kinds.contains("\"tab\":{"));
     }
 
     #[test]
     fn only_browser_captures_carry_a_valid_image() {
         let browsed =
             |kind, text: &str, image| tool_answer(Answer::browsed(kind, text.to_owned(), image));
-        for kind in ["frame", "screenshot"] {
+        for kind in ["frame", "screenshot", "thumbnail"] {
             assert_eq!(
                 browsed(kind, "{}", png()),
                 ("{}".to_owned(), false, png()),
@@ -1262,7 +1270,9 @@ mod tests {
         );
         assert!(browsed("watch", "{}", b"GIF89a".to_vec()).1);
         // A frame's JSON is refused rather than clipped into invalid JSON.
-        let (_, error, image) = browsed("frame", &"x".repeat(MAX_TOOL_TEXT + 1), png());
+        let tabs = "x".repeat(2 * MAX_TOOL_TEXT);
+        assert_eq!(browsed("watch", &tabs, png()).0, tabs);
+        let (_, error, image) = browsed("frame", &"\"".repeat(MAX_MESSAGE / 2), png());
         assert!(error && image.is_empty());
     }
 

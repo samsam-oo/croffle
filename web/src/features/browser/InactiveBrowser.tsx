@@ -1,11 +1,12 @@
-import { MoonStar, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import type { RefObject } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
-import { Standby } from "../screen/Monitor";
+import { BotAvatar } from "../bots/BotAvatar";
+import type { Bot } from "../connection";
+import { ViewerNotice } from "../screen/Monitor";
 import { ViewerContent, type ViewerProps } from "../screen/ViewerFrame";
-
-const STATUS = { label: "Inactive", tone: "ended" } as const;
 
 /**
  * What the large view shows once the engine ended it because nobody used the
@@ -13,38 +14,45 @@ const STATUS = { label: "Inactive", tone: "ended" } as const;
  */
 export function InactiveBrowser({
   title,
+  bot,
   onRetry,
   button,
 }: Pick<ViewerProps, "title" | "onRetry"> & {
+  /** Whose browser it is; null once the bot left the chat. */
+  readonly bot: Bot | null;
   /** Gets the button, which can take the focus the live view had. */
   readonly button: RefObject<HTMLButtonElement | null>;
 }) {
   return (
     <ViewerContent
       title={title}
-      status={STATUS}
+      status={{ label: t("screen.resting"), tone: "idle" }}
       interactive={false}
       onExit={() => undefined}
-      footer={
-        <Button
-          ref={button}
-          variant="secondary"
-          size="sm"
-          className="ml-auto"
-          onClick={onRetry}
-        >
-          <RotateCw aria-hidden="true" className="size-4" />
-          Reconnect
-        </Button>
-      }
     >
-      <Standby>
-        <MoonStar aria-hidden="true" className="size-6" />
+      <ViewerNotice
+        icon={
+          bot === null ? null : <BotAvatar name={bot.name} botId={bot.id} />
+        }
+        title={t("screen.idleBrowser")}
+        action={
+          <Button
+            ref={button}
+            variant="outline"
+            size="sm"
+            className="gap-2 rounded-full bg-background px-4 text-sm"
+            onClick={onRetry}
+          >
+            <RotateCw aria-hidden="true" className="size-4" />
+            {t("screen.reconnect")}
+          </Button>
+        }
+      >
         {/* The time is the engine's `INACTIVE_AFTER`. */}
-        <p role="status" className="max-w-full text-sm text-monitor-foreground">
-          The browser is inactive after 10 minutes without activity.
+        <p role="status" className="max-w-full text-muted-foreground">
+          {t("screen.idleBrowserWhy")}
         </p>
-      </Standby>
+      </ViewerNotice>
     </ViewerContent>
   );
 }

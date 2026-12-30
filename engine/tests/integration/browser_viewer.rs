@@ -878,6 +878,190 @@ async fn a_browser_from_before_watch_is_asked_for_single_pictures() {
     setup.harness.finish().await;
 }
 
+/// The page data of a browser whose active tab is `t1`, with `t2` open too.
+fn two_tabs() -> Value {
+    json!({ "url": URL, "back": true, "forward": false, "tabs": [
+        { "index": 0, "title": "One", "active": true, "id": "t1", "url": URL },
+        { "index": 1, "title": "Two", "active": false, "id": "t2", "url": URL },
+    ] })
+}
+
+/// What a browser answers for `page` to a look that has `seen` then.
+fn seen(page: &Value, seen: &str) -> String {
+    let mut answer = page.clone();
+    answer["seen"] = seen.into();
+    answer.to_string()
+}
+
+fn framed(page: &Value) -> Value {
+    let mut frame = page.clone();
+    frame["type"] = "frame".into();
+    frame
+}
+
+fn view(tab: Option<&str>) -> Value {
+    json!({ "type": "view", "tab": tab })
+}
+
+#[tokio::test]
+async fn a_viewer_looks_at_another_tab_until_it_is_gone_or_control_is_taken() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    viewer.watch().await;
+    let active = two_tabs();
+    let call = service.look(bot, "").await;
+    service.reply(call, &seen(&active, "a"), false, &JPEG).await;
+    // What the browser tells of its tabs reaches the app as it is.
+    assert_eq!(viewer.answer().await, framed(&active));
+    assert_eq!(viewer.0.bytes().await, JPEG);
+    let old = service.look(bot, "a").await;
+
+    // Without control, and nothing from before is shown after it.
+    let elsewhere = |seen: &str| json!({ "type": "watch", "seen": seen, "tab": "t2" });
+    viewer.send(&view(Some("t2"))).await;
+    let (call, action) = service.task(bot).await;
+    assert_eq!(action, elsewhere(""));
+    service.reply(old, &seen(&active, "b"), false, &LATER).await;
+    viewer.hears_nothing().await;
+    let mut other = active.clone();
+    other["shown"] = "t2".into();
+    service.reply(call, &seen(&other, "c"), false, &LATER).await;
+    assert_eq!(viewer.answer().await, framed(&other));
+    assert_eq!(viewer.0.bytes().await, LATER);
+
+    // A tab that is gone is not asked for again.
+    let (call, action) = service.task(bot).await;
+    assert_eq!(action, elsewhere("c"));
+    let left = json!({ "url": URL, "tabs": [active["tabs"][0]] });
+    service.reply(call, &seen(&left, "d"), false, &JPEG).await;
+    assert_eq!(viewer.answer().await, framed(&left));
+    assert_eq!(viewer.0.bytes().await, JPEG);
+    for _ in 0..3 {
+        viewer.send(&json!({ "type": "shown" })).await;
+    }
+    let old = service.look(bot, "d").await;
+
+    // Whoever takes control sees what the input goes to.
+    viewer.send(&view(Some("t2"))).await;
+    let (elsewhere, _) = service.task(bot).await;
+    assert_eq!(viewer.ask(&json!({ "type": "take" })).await, ok());
+    let call = service.look(bot, "").await;
+    drop((old, elsewhere));
+
+    // Closing a tab the viewer does not see is an action like any other.
+    let close = json!({ "type": "close_tab", "tab": "t2" });
+    viewer.send(&close).await;
+    let (closing, action) = service.task(bot).await;
+    assert_eq!(action, close);
+    service.reply(closing, "", false, &[]).await;
+    assert_eq!(viewer.answer().await, ok());
+    drop(call);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_thumbnail_needs_no_control_and_changes_nothing() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let node = setup.node().await;
+    let (link, _) = MockNode::connect(setup.harness.addr(), &node.key).await;
+    let service = Backend::Default(setup.browser.serve());
+    let thumbnail = json!({ "type": "thumbnail", "tab": "t2" });
+    for (target, mut link) in [
+        (Target::Node(node.id), Backend::Node(Box::new(link))),
+        (Target::Default, service),
+    ] {
+        let mut viewer = setup.view(target).await;
+        viewer.watch().await;
+        let call = link.look(bot, "").await;
+        link.show(call, "a", &JPEG).await;
+        viewer.sees(&JPEG).await;
+        let look = link.look(bot, "a").await;
+
+        // As many calls as there are places for the bots.
+        let snapshot = json!({ "type": "snapshot" });
+        let mut running = Vec::new();
+        for _ in 0..nodes::MAX_TASKS {
+            let agent = setup.agent(target, snapshot.clone());
+            running.push((agent, link.task(bot).await.0));
+        }
+        viewer.send(&thumbnail).await;
+        let (call, action) = link.task(bot).await;
+        assert_eq!(action, thumbnail);
+        link.reply(call, r#"{"tab":"t2"}"#, false, &LATER).await;
+        assert_eq!(viewer.answer().await, thumbnail);
+        assert_eq!(viewer.0.bytes().await, LATER);
+        for (agent, call) in running {
+            link.reply(call, "@e1", false, &[]).await;
+            agent.await.expect("joined").expect("answered");
+        }
+
+        // Neither did it, nor one that fails, make the picture too old.
+        viewer.send(&thumbnail).await;
+        let (call, _) = link.task(bot).await;
+        link.reply(call, "that tab is not open any more", true, &[])
+            .await;
+        assert_eq!(viewer.answer().await, error("unavailable"));
+        link.show(look, "b", &LATER).await;
+        viewer.sees(&LATER).await;
+        link.look(bot, "b").await;
+    }
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_lock_withholds_a_thumbnail_even_when_it_is_lifted() {
+    let setup = Setup::start().await;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    // Which protects the browser from now on.
+    for request in ["take", "release"] {
+        assert_eq!(viewer.ask(&json!({ "type": request })).await, ok());
+    }
+    viewer
+        .send(&json!({ "type": "thumbnail", "tab": "t2" }))
+        .await;
+    let (call, _) = service.task(setup.bot).await;
+    sqlx::query("UPDATE croffle.vault_control SET epoch = epoch + 1")
+        .execute(&setup.harness.pool)
+        .await
+        .expect("lock and unlock");
+    service.reply(call, r#"{"tab":"t2"}"#, false, &JPEG).await;
+    viewer.ended("forbidden", POLICY).await;
+    setup.harness.finish().await;
+}
+
+/// Its app offers none of this, since it names no tab, but may be asked by
+/// another one.
+#[tokio::test]
+async fn a_browser_without_other_tabs_goes_on_with_the_active_one() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    viewer.send(&view(Some("t2"))).await;
+    viewer.watch().await;
+    let (call, action) = service.task(bot).await;
+    assert_eq!(action, json!({ "type": "watch", "seen": "", "tab": "t2" }));
+    let refusal = "seen must be the text of at most 64 bytes from the last answer, or empty";
+    service.reply(call, refusal, true, &[]).await;
+    let call = service.look(bot, "").await;
+    service.show(call, "a", &JPEG).await;
+    viewer.sees(&JPEG).await;
+    let look = service.look(bot, "a").await;
+    viewer
+        .send(&json!({ "type": "thumbnail", "tab": "t2" }))
+        .await;
+    let (call, _) = service.task(bot).await;
+    service.reply(call, UNKNOWN, true, &[]).await;
+    assert_eq!(viewer.answer().await, error("unavailable"));
+    service.show(look, "b", &LATER).await;
+    viewer.sees(&LATER).await;
+    setup.harness.finish().await;
+}
+
 #[tokio::test]
 async fn pictures_alone_do_not_keep_the_views_of_a_browser() {
     let setup = Setup::start().await;

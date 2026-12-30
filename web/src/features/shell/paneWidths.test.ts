@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { loadRosterWidth, rosterBox, saveRosterWidth } from "./paneWidths";
+import {
+  loadRosterWidth,
+  loadScreenWidth,
+  rosterBox,
+  saveRosterWidth,
+  saveScreenWidth,
+  screenBox,
+} from "./paneWidths";
 
 const ENTRY = "croffle.pane-widths";
 const REM = 16;
@@ -68,6 +75,70 @@ describe("bot list width storage", () => {
     vi.restoreAllMocks();
 
     expect(loadRosterWidth()).toBe(320);
+  });
+});
+
+describe("screen width storage", () => {
+  const SCREEN = "croffle.screen-width";
+
+  it("keeps a chosen width apart from the bot list's, and drops it on reset", () => {
+    saveRosterWidth(320);
+    saveScreenWidth(800);
+    expect(loadScreenWidth()).toBe(800);
+    expect(localStorage.getItem(ENTRY)).toBe('{"roster":320}');
+    saveScreenWidth(undefined);
+    expect(localStorage.getItem(SCREEN)).toBeNull();
+  });
+
+  it("starts on the default for anything but a positive whole number", () => {
+    for (const saved of ["", "0", "-4", "8.5", "wide", "1e300", "{}"]) {
+      localStorage.setItem(SCREEN, saved);
+      expect(loadScreenWidth()).toBeUndefined();
+    }
+  });
+
+  it("does without storage", () => {
+    deny("getItem", "setItem", "removeItem");
+    saveScreenWidth(800);
+    saveScreenWidth(undefined);
+    expect(loadScreenWidth()).toBeUndefined();
+  });
+});
+
+describe("screenBox", () => {
+  const box = (
+    width: number,
+    { screen, roster }: { screen?: number; roster?: number } = {},
+    inbox = false,
+  ) => screenBox(screen, roster, width, REM, inbox);
+
+  it("starts at 55% of the workspace, and leaves the chat 24.5rem", () => {
+    expect(box(2400)?.width).toBe(1320);
+    expect(box(1490)?.width).toBe(1490 - 280 - 392);
+  });
+
+  it("keeps the width chosen between its least and the chat's 23rem", () => {
+    expect(box(1490, { screen: 600 })).toEqual({
+      width: 600,
+      min: 456,
+      max: 842,
+    });
+    expect(box(1490, { screen: 100 })?.width).toBe(456);
+    expect(box(1490, { screen: 2000 })?.width).toBe(842);
+  });
+
+  it("has no room where the bot list and the chat need it", () => {
+    expect(box(1103)).toBeNull();
+    expect(box(1104)?.width).toBe(456);
+    // The Inbox needs more, and is never narrower than that.
+    expect(box(1175, {}, true)).toBeNull();
+    expect(box(1176, {}, true)?.width).toBe(456);
+  });
+
+  it("has a widened bot list give way, but not one narrower than usual", () => {
+    expect(box(1200, { roster: 500 })?.width).toBe(456);
+    expect(rosterBox(500, 1200, REM, false, true).width).toBe(376);
+    expect(box(1050, { roster: 224 })?.width).toBe(456);
   });
 });
 

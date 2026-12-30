@@ -20,7 +20,18 @@
 //!   `{"type":"frame","url":"…","tabs":[{"index":n,"title":"…","active":bool}]}`
 //!   directly followed by one binary message, the viewport as PNG or JPEG;
 //!   or `{"type":"page","url":"…","tabs":[…]}` when only that changed. A page
-//!   that does not change sends nothing.
+//!   that does not change sends nothing. A tab also has an `id`, which names
+//!   it for as long as this browser runs, and its `url`, both left out by a
+//!   service or node from before them. `back` and `forward` beside `tabs` tell
+//!   whether the tab in the picture can go there, if that is known.
+//! - The viewer sends `{"type":"view","tab":"…"}` to look at the tab with that
+//!   `id` and `{"type":"view","tab":null}` to follow the active one again,
+//!   which every view does at first. It is not answered, needs no control, and
+//!   leaves the active tab active. A picture asked for before it is not sent
+//!   after it, and one is sent even if it looks like the last. `url` is then
+//!   that of the tab in the picture, and `shown` its `id` while that is not
+//!   the active one. The view follows the active tab again once the other is
+//!   gone, and when the viewer takes control.
 //! - The viewer sends `{"type":"shown"}` for each picture once it is drawn.
 //!   With [`MAX_UNSHOWN`] of them missing the engine asks the browser for no
 //!   more, so a slow viewer gets fewer pictures but always the latest.
@@ -40,7 +51,12 @@
 //! - Every other message is an action for the browser: `open`, `new_tab`,
 //!   `tab`, `close_tab`, `back`, `forward`, `reload`, `pointer`, `type`,
 //!   `press`, `scroll`, or `zoom`. It needs control and answers
-//!   `{"type":"ok"}`.
+//!   `{"type":"ok"}`. `close_tab` closes the active tab, or with the `id` of
+//!   another as `tab` that one, and the active one stays active.
+//! - `{"type":"thumbnail","tab":"…"}` answers the same message directly
+//!   followed by one binary message, a picture of that tab as PNG or JPEG. It
+//!   needs no control. It is no picture that `shown` confirms, and one that
+//!   fails settles nothing.
 //!
 //! The answer to `take`, to an action that makes the page another one
 //! ([`Action::replaces`]), and to anything that failed also settles what the
@@ -82,11 +98,13 @@
 //! has ended the view. A browser that nobody looks at any more closes by
 //! itself.
 //!
+//! Looking at another tab and thumbnails are pictures in this sense too.
+//!
 //! No picture is sent once the Vault was locked, although a look waits up to
 //! a second in the browser and holds no lock meanwhile. What makes that safe
 //! is the order: the engine first waits until the viewer has room for a
 //! picture, then looks, then checks, and hands the picture to the socket
-//! without waiting for anything in between ([`Link::show`]). A lock raises
+//! without waiting for anything in between ([`Link::checked`]). A lock raises
 //! the Vault's epoch for good, so the check also fails for a lock that was
 //! lifted during the look. The engine keeps no picture for later: one that
 //! cannot be sent right after its check is checked again or thrown away.
@@ -95,7 +113,9 @@
 //! A service or node from before pushed pictures refuses the look the engine
 //! prefers. It is then asked for single pictures, one every [`FRAME_PACE`];
 //! the viewer notices only that they come slower and stop while an action
-//! runs.
+//! runs. One that knows no other tabs than the active one names no `id`, so
+//! no app asks for one. If one does, the view goes on with the active tab and
+//! a thumbnail is `unavailable`.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -110,15 +130,17 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc, watch};
+use sqlx::{Postgres, Transaction};
+use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::Fault;
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::node_wire::MAX_IMAGE;
-use crate::nodes::browser::{Access, Action, Control, Page, Sight, Target, View};
+use crate::nodes::browser::{Access, Action, Control, Page, Sight, Target, Turn, View, is_tab};
 use crate::socket::{POLL_INTERVAL, PROTOCOL, SEND_TIMEOUT};
 use crate::viewer::{self, READY, Stop};
 
@@ -251,6 +273,8 @@ enum Incoming {
     Watch(bool),
     /// A picture was drawn.
     Shown,
+    /// Looks at the tab with this ID, or at the active one.
+    View(Option<Arc<str>>),
     /// Wants an answer, also when it is malformed.
     Ask(Result<Request, Fault>),
 }
@@ -260,13 +284,23 @@ impl Incoming {
         let Ok(message) = serde_json::from_str::<Value>(text) else {
             return Self::Ask(Err(Fault::Invalid));
         };
-        let bare = message.as_object().is_some_and(|fields| fields.len() == 1);
+        let fields = message.as_object().map_or(0, serde_json::Map::len);
+        let bare = fields == 1;
+        // The other field, if there is one, is `tab`.
+        let tab = message.get("tab").filter(|_| fields == 2);
+        let id = tab.and_then(Value::as_str).filter(|id| is_tab(id));
         match message.get("type").and_then(Value::as_str) {
             Some("watch") if bare => Self::Watch(true),
             Some("pause") if bare => Self::Watch(false),
             Some("shown") if bare => Self::Shown,
             Some("take") if bare => Self::Ask(Ok(Request::Take)),
             Some("release") if bare => Self::Ask(Ok(Request::Release)),
+            Some("view") if id.is_some() || tab.is_some_and(Value::is_null) => {
+                Self::View(id.map(Arc::from))
+            }
+            Some("thumbnail") if let Some(id) = id => {
+                Self::Ask(Ok(Request::Thumbnail(id.to_owned())))
+            }
             _ => Self::Ask(Action::viewer(message).map(Request::Act)),
         }
     }
@@ -277,6 +311,8 @@ enum Request {
     Take,
     Release,
     Act(Action),
+    /// A picture of the tab with this ID.
+    Thumbnail(String),
 }
 
 impl Request {
@@ -285,7 +321,7 @@ impl Request {
         match self {
             // The bot worked on since the last one.
             Self::Take => true,
-            Self::Release => false,
+            Self::Release | Self::Thumbnail(_) => false,
             Self::Act(action) => action.replaces(),
         }
     }
@@ -296,6 +332,7 @@ enum Done {
     Taken(Control),
     Released,
     Acted,
+    Pictured(String, Bytes),
 }
 
 /// The browser of `bot` at `target`, as `device` may use it.
@@ -351,39 +388,75 @@ impl Session {
                     .map(|()| Done::Acted)
             }
             (Request::Release | Request::Act(_), None) => Err(Fault::Conflict),
+            (Request::Thumbnail(tab), _) => self
+                .thumbnail(&tab)
+                .await?
+                .map(|image| Done::Pictured(tab, image)),
         };
         Ok(done)
     }
 
-    /// Looks once for a viewer that has `sight`, without holding anything
-    /// while the browser waits for a newer picture. `None` when the browser
+    /// Looks once for a viewer that has `sight`, at `tab` or else the active
+    /// one, without holding anything while the browser waits for a newer
+    /// picture. `None` when the browser knows no other tabs or, without `tab`,
     /// wants a [`Sight::Frame`]. The outer fault ends the connection, the
     /// inner one is a miss. [`Session::check`] comes after a view, right
     /// before it is sent.
-    async fn look(&self, sight: &Sight) -> Result<Result<Option<View>, Fault>, Fault> {
+    async fn look(
+        &self,
+        sight: &Sight,
+        tab: Option<Arc<str>>,
+    ) -> Result<Result<Option<View>, Fault>, Fault> {
         let nodes = &self.state.nodes;
+        self.glance(sight, |turn, claim| {
+            nodes.watch_browser(turn, self.bot, sight, tab, claim)
+        })
+        .await
+    }
+
+    /// A picture of `tab`. Faults and checks as for [`Session::look`].
+    async fn thumbnail(&self, tab: &str) -> Result<Result<Bytes, Fault>, Fault> {
+        let nodes = &self.state.nodes;
+        self.glance(&Sight::default(), |turn, claim| {
+            nodes.thumbnail_browser(turn, self.bot, tab.to_owned(), claim)
+        })
+        .await
+    }
+
+    /// Runs `call` with a turn to look and the Vault's claim.
+    async fn glance<T, F>(
+        &self,
+        sight: &Sight,
+        call: impl FnOnce(Turn, Option<Transaction<'static, Postgres>>) -> F,
+    ) -> Result<Result<T, Fault>, Fault>
+    where
+        F: Future<Output = Result<T, Fault>>,
+    {
         // Before the claim, which would keep the Vault from being locked.
-        let turn = match nodes.look_turn(self.target, sight).await {
+        let turn = match self.state.nodes.look_turn(self.target, sight).await {
             Ok(turn) => turn,
             Err(fault) => return Ok(Err(fault)),
         };
         self.state.auth.check(self.device, Kind::Device).await?;
         let claim = self.access.viewer_claim(&self.state.pool).await?;
-        let view = nodes.watch_browser(turn, self.bot, sight, claim).await;
-        if view.is_err() {
+        let seen = call(turn, claim).await;
+        if seen.is_err() {
             self.check().await?;
         }
-        Ok(view)
+        Ok(seen)
     }
 }
 
 /// What the viewer has said about pictures and what it was answered.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Flow {
     watching: bool,
+    /// The tab to look at instead of the active one.
+    tab: Option<Arc<str>>,
     /// Pictures sent and not shown yet.
     unshown: usize,
-    /// Counts the answers after which only newer pictures count.
+    /// Counts the answers and changes of `tab` after which only newer
+    /// pictures count.
     renewed: u64,
 }
 
@@ -399,7 +472,7 @@ async fn until(
     ready: impl Fn(&Flow) -> bool,
 ) -> Result<Flow, Stop> {
     let found = flow.wait_for(ready).await.map_err(|_| Stop::Gone)?;
-    Ok(*found)
+    Ok(found.clone())
 }
 
 /// The sending half of the socket.
@@ -438,7 +511,7 @@ async fn serve(socket: &mut WebSocket, session: &Session) -> End {
     End::Stopped(stop)
 }
 
-impl Link<'_> {
+impl<'a> Link<'a> {
     /// Takes in what the viewer sends, and so notices one that leaves
     /// whatever else is going on. A binary message is `Invalid`; a close, a
     /// transport error (including an oversized message), the end of the
@@ -465,6 +538,10 @@ impl Link<'_> {
                     let left = left.ok_or(Fault::Invalid)?;
                     self.flow.send_modify(|flow| flow.unshown = left);
                 }
+                Incoming::View(tab) => self.flow.send_modify(|flow| {
+                    flow.tab = tab;
+                    flow.renewed += 1;
+                }),
                 Incoming::Ask(request) => {
                     if busy.swap(true, Ordering::Relaxed) || asked.try_send(request).is_err() {
                         return Err(Fault::Invalid.into());
@@ -485,28 +562,50 @@ impl Link<'_> {
         loop {
             let request = requests.recv().await.ok_or(Stop::Gone)?;
             let renews = request.as_ref().map_or(true, Request::renews);
+            let looks = matches!(request, Ok(Request::Thumbnail(_)));
             let outcome = match request {
                 Ok(request) => self.session.perform(request, control.as_ref()).await?,
                 Err(fault) => Err(fault),
             };
             // One that failed may still have changed the page.
-            let renews = renews || outcome.is_err();
+            let renews = renews || (outcome.is_err() && !looks);
+            let mut taken = false;
             let answer = match outcome {
+                Ok(Done::Pictured(tab, image)) => {
+                    let text = json!({ "type": "thumbnail", "tab": tab });
+                    let sink = self.checked().await?;
+                    busy.store(false, Ordering::Relaxed);
+                    send_unit(sink, text_message(&text), Some(image)).await?;
+                    continue;
+                }
                 Ok(done) => {
                     match done {
-                        Done::Taken(taken) => control = Some(Arc::new(taken)),
+                        Done::Taken(new) => {
+                            control = Some(Arc::new(new));
+                            taken = true;
+                        }
                         Done::Released => control = None,
-                        Done::Acted => {}
+                        Done::Acted | Done::Pictured(..) => {}
                     }
                     text_message(&json!({ "type": "ok" }))
                 }
+                // One of the node's own ends the view, as in `push`.
+                Err(fault @ (Fault::Unauthorized | Fault::Forbidden)) if looks => {
+                    return Err(fault.into());
+                }
+                Err(fault) if looks => error(looked(fault).code()),
                 Err(fault) => error(fault.code()),
             };
             let mut sink = self.sink.lock().await;
             if renews {
                 // With the socket held: an older picture was sent before the
                 // answer, or `show` sees this and throws it away.
-                self.flow.send_modify(|flow| flow.renewed += 1);
+                self.flow.send_modify(|flow| {
+                    flow.renewed += 1;
+                    if taken {
+                        flow.tab = None;
+                    }
+                });
             }
             busy.store(false, Ordering::Relaxed);
             viewer::send(&mut *sink, answer).await?;
@@ -523,9 +622,11 @@ impl Link<'_> {
         let mut due = Instant::now();
         loop {
             // First, so that no picture is kept until there is room for it.
-            let now = until(&mut flow, Flow::is_open).await?;
-            if now.renewed != renewed {
-                renewed = now.renewed;
+            let Flow {
+                tab, renewed: now, ..
+            } = until(&mut flow, Flow::is_open).await?;
+            if now != renewed {
+                renewed = now;
                 sight.forget();
             }
             let start = due.max(Instant::now());
@@ -537,7 +638,7 @@ impl Link<'_> {
             let looked = tokio::select! {
                 looked = async {
                     time::sleep_until(start).await;
-                    self.session.look(&sight).await
+                    self.session.look(&sight, tab.clone()).await
                 } => looked?,
                 // It would bring what was there before the answer.
                 newer = until(&mut flow, |flow| flow.renewed != renewed) => {
@@ -548,7 +649,11 @@ impl Link<'_> {
             let view = match looked {
                 Ok(Some(view)) => view,
                 Ok(None) => {
-                    sight = Sight::Frame(Bytes::new());
+                    match tab {
+                        // It may still know `watch` without one.
+                        Some(tab) => self.leave(&tab),
+                        None => sight = Sight::Frame(Bytes::new()),
+                    }
                     due = Instant::now();
                     continue;
                 }
@@ -566,6 +671,10 @@ impl Link<'_> {
                 }
             };
             missed = 0;
+            // No other tab ever gets its ID.
+            if let Some(tab) = tab.filter(|tab| !view.page.lists(tab)) {
+                self.leave(&tab);
+            }
             // Without a picture that the viewer waits for, ask for it again.
             let answered = view.image.is_some() || !sight.is_empty();
             if !answered {
@@ -581,41 +690,52 @@ impl Link<'_> {
         }
     }
 
+    /// Follows the active tab again, unless the viewer has turned from `tab`
+    /// to another one by now.
+    fn leave(&self, tab: &Arc<str>) {
+        self.flow.send_modify(|flow| {
+            flow.tab.take_if(|now| now == tab);
+        });
+    }
+
     /// Sends `page`, with `image` if any, right after a check; whether it
-    /// did. `false` when the viewer paused or got an answer meanwhile that
-    /// makes this too old, see `renewed`.
+    /// did. `false` when the viewer paused, looked elsewhere, or got an answer
+    /// meanwhile that makes this too old, see `renewed`.
     async fn show(&self, page: &Page, image: Option<Bytes>, renewed: u64) -> Result<bool, Stop> {
-        let kind = if image.is_some() { "frame" } else { "page" };
-        let text = text_message(&json!({ "type": kind, "url": page.url, "tabs": page.tabs }));
-        let mut sink = loop {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            r#type: &'static str,
+            #[serde(flatten)]
+            page: &'a Page,
+        }
+        let r#type = if image.is_some() { "frame" } else { "page" };
+        let text = text_message(&json!(Shown { r#type, page }));
+        let sink = self.checked().await?;
+        {
+            let now = self.flow.borrow();
+            if !now.watching || now.renewed != renewed {
+                return Ok(false);
+            }
+        }
+        if image.is_some() {
+            self.flow.send_modify(|flow| flow.unshown += 1);
+        }
+        send_unit(sink, text, image).await?;
+        Ok(true)
+    }
+
+    /// The socket right after a check. Nothing may wait between this and
+    /// [`send_unit`].
+    async fn checked(&self) -> Result<MutexGuard<'_, Outgoing<'a>>, Stop> {
+        loop {
             self.session.check().await?;
             match self.sink.try_lock() {
-                Ok(sink) => break sink,
+                Ok(sink) => return Ok(sink),
                 // Something else is being sent, for as long as the viewer
                 // takes. The check has to be the last thing before the
                 // picture.
                 Err(_) => drop(self.sink.lock().await),
             }
-        };
-        // From here to the last `feed` nothing waits.
-        let now = *self.flow.borrow();
-        if !now.watching || now.renewed != renewed {
-            return Ok(false);
-        }
-        if image.is_some() {
-            self.flow.send_modify(|flow| flow.unshown += 1);
-        }
-        let sent = async {
-            // `send` would wait until the viewer took the text.
-            sink.feed(text).await?;
-            if let Some(image) = image {
-                sink.feed(Message::Binary(image)).await?;
-            }
-            sink.flush().await
-        };
-        match time::timeout(SEND_TIMEOUT, sent).await {
-            Ok(Ok(())) => Ok(true),
-            _ => Err(Stop::Gone),
         }
     }
 
@@ -638,6 +758,27 @@ impl Link<'_> {
     }
 }
 
+/// Hands `text`, and `image` if any, to the socket without waiting for
+/// anything before that.
+async fn send_unit(
+    mut sink: MutexGuard<'_, Outgoing<'_>>,
+    text: Message,
+    image: Option<Bytes>,
+) -> Result<(), Stop> {
+    let sent = async {
+        // `send` would wait until the viewer took the text.
+        sink.feed(text).await?;
+        if let Some(image) = image {
+            sink.feed(Message::Binary(image)).await?;
+        }
+        sink.flush().await
+    };
+    match time::timeout(SEND_TIMEOUT, sent).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Stop::Gone),
+    }
+}
+
 fn text_message(value: &Value) -> Message {
     Message::Text(value.to_string().into())
 }
@@ -646,13 +787,17 @@ fn error(code: &str) -> Message {
     text_message(&json!({ "type": "error", "code": code }))
 }
 
-/// Tells of a look that failed with `fault`.
-fn miss(fault: Fault) -> Message {
-    let fault = match fault {
+/// What a viewer hears of a look that failed with `fault`.
+fn looked(fault: Fault) -> Fault {
+    match fault {
         Fault::Limited => fault,
         _ => Fault::Unavailable,
-    };
-    text_message(&json!({ "type": "missed", "code": fault.code() }))
+    }
+}
+
+/// Tells of a look that failed with `fault`.
+fn miss(fault: Fault) -> Message {
+    text_message(&json!({ "type": "missed", "code": looked(fault).code() }))
 }
 
 #[cfg(test)]
@@ -686,6 +831,18 @@ mod tests {
             Incoming::parse(r#"{"type":"reload"}"#),
             Incoming::Ask(Ok(Request::Act(Action::Reload {})))
         ));
+        assert!(matches!(
+            Incoming::parse(r#"{"type":"view","tab":"t2"}"#),
+            Incoming::View(Some(tab)) if &*tab == "t2"
+        ));
+        assert!(matches!(
+            Incoming::parse(r#"{"type":"view","tab":null}"#),
+            Incoming::View(None)
+        ));
+        assert!(matches!(
+            Incoming::parse(r#"{"type":"thumbnail","tab":"t2"}"#),
+            Incoming::Ask(Ok(Request::Thumbnail(tab))) if tab == "t2"
+        ));
         for bad in [
             "",
             "take",
@@ -698,6 +855,14 @@ mod tests {
             r#"{"type":"frame"}"#,
             r#"{"type":"watch","seen":""}"#,
             r#"{"type":"shown","count":2}"#,
+            r#"{"type":"view"}"#,
+            r#"{"type":"view","tab":2}"#,
+            r#"{"type":"view","tab":""}"#,
+            r#"{"type":"view","tab":"a b"}"#,
+            r#"{"type":"view","tab":"t2","seen":""}"#,
+            r#"{"type":"thumbnail"}"#,
+            r#"{"type":"thumbnail","tab":null}"#,
+            r#"{"type":"thumbnail","tab":"é"}"#,
             r#"{"type":"snapshot"}"#,
             r#"{"action":{"type":"reload"}}"#,
         ] {

@@ -91,7 +91,7 @@ function beside({ corner, x, y }: Place, key: string): Place | null {
 }
 
 /**
- * Lets the user put `box` anywhere in the viewport: dragged by the element
+ * Lets the user put `box` anywhere in the viewport: dragged by any element
  * that takes `handle`, it stays where it is let go, or as near to that as it
  * is wholly visible; an arrow key moves it to the edge on that side. What
  * stays put on the way is `picture`, whatever the box shows around it.
@@ -234,7 +234,14 @@ export function useCorner(
           y: event.clientY,
           offset: null,
         };
-        event.currentTarget.setPointerCapture(event.pointerId);
+        // Captured by the element around it, a press on a button would click
+        // that element instead.
+        const { target, currentTarget } = event;
+        const button = target instanceof Element && target.closest("button");
+        (button instanceof HTMLElement
+          ? button
+          : currentTarget
+        ).setPointerCapture(event.pointerId);
       },
       onPointerMove: (event: PointerEvent<HTMLElement>) => {
         const current = drag.current;

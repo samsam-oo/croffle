@@ -36,6 +36,11 @@
 //! before `watch` refuses it; it is asked for an [`Action::Frame`] instead,
 //! which is an ordinary call and has [`MAX_FRAMES`] places among those.
 //!
+//! A look can be at another tab than the active one, and stays one: only the
+//! picture is of that tab. [`Action::Thumbnail`] takes a single picture of any
+//! tab from the same places. A browser from before either names no tab, so
+//! that nobody can ask, and refuses it otherwise.
+//!
 //! After a viewer had control the page may be another one. The agent must
 //! look at it ([`Action::observes`]) before it may act on it again.
 //!
@@ -92,11 +97,16 @@ pub const MAX_FRAMES: usize = 2;
 pub const INACTIVE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Time a viewer waits for its turn to look before that is `Limited`.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
-/// The `type` of [`Action::Watch`].
-pub(super) const WATCH: &str = "watch";
+/// The `type`s of [`Action::looks`].
+pub(super) const LOOKS: [&str; 2] = ["watch", "thumbnail"];
 /// What a browser answers to an action it does not know. It looks at the
-/// fields first, so `watch` gets the second one because of its `seen`.
-const UNKNOWN_ACTION: [&str; 2] = ["unknown action type", "unknown field in action"];
+/// fields first, so `watch` gets the second one because of its `seen`. The
+/// last one comes from a browser that knows `watch` but no `tab` in it.
+const UNKNOWN_ACTION: [&str; 3] = [
+    "unknown action type",
+    "unknown field in action",
+    "seen must be the text of at most 64 bytes from the last answer, or empty",
+];
 
 /// Where a bot's browser runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +121,8 @@ pub enum Target {
 const MAX_URL: usize = 4096;
 /// Longest key name, in bytes.
 const MAX_KEY: usize = 64;
+/// Longest tab ID, in bytes.
+const MAX_TAB: usize = 64;
 /// Most digits of an element reference.
 const MAX_REF_DIGITS: usize = 9;
 /// Longest text one [`Action::Keys`] types or one [`Wait`] looks for, and
@@ -200,7 +212,16 @@ pub(crate) enum Action {
     NewTab {
         url: String,
     },
-    CloseTab {},
+    CloseTab {
+        /// The [`Tab::id`] of another tab than the active one, which stays
+        /// active; for viewers.
+        #[serde(
+            default,
+            deserialize_with = "given",
+            skip_serializing_if = "Option::is_none"
+        )]
+        tab: Option<String>,
+    },
     Back {},
     Forward {},
     Reload {},
@@ -210,6 +231,15 @@ pub(crate) enum Action {
     #[serde(skip_deserializing)]
     Watch {
         seen: String,
+        /// The [`Tab::id`] of the tab to look at, left out for the active one:
+        /// an older browser does not know the field.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tab: Option<Arc<str>>,
+    },
+    /// One image of a tab, for viewers as well.
+    #[serde(skip_deserializing)]
+    Thumbnail {
+        tab: String,
     },
     /// The same at once and always with an image, from a browser that does
     /// not know [`Action::Watch`].
@@ -280,6 +310,19 @@ impl Wait {
     }
 }
 
+/// An optional field that is there, which then must not be `null`.
+fn given<'de, D: serde::Deserializer<'de>>(field: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(field).map(Some)
+}
+
+/// Whether `id` can be the [`Tab::id`] of a tab.
+pub(crate) fn is_tab(id: &str) -> bool {
+    (1..=MAX_TAB).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Whether an `offset` is that of the first page.
 pub(crate) fn is_start(offset: &u64) -> bool {
     *offset == 0
@@ -305,7 +348,9 @@ impl Action {
     fn agent(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
-            Self::Type { .. } | Self::Zoom { .. } => Err(Fault::Invalid),
+            Self::Type { .. } | Self::Zoom { .. } | Self::CloseTab { tab: Some(_) } => {
+                Err(Fault::Invalid)
+            }
             Self::Pointer { x, y } if !is_pixel(x, y) => Err(Fault::Invalid),
             Self::Open { url } => Ok(Self::Resume { url }),
             _ => Ok(action),
@@ -354,6 +399,7 @@ impl Action {
             }
             Self::Type { text } => !text.is_empty(),
             Self::Zoom { percent } => ZOOMS.contains(percent),
+            Self::CloseTab { tab: Some(tab) } => is_tab(tab),
             _ => true,
         };
         if valid {
@@ -361,6 +407,11 @@ impl Action {
         } else {
             Err(Fault::Invalid)
         }
+    }
+
+    /// Whether a viewer only looks, which takes no place from the bots' calls.
+    fn looks(&self) -> bool {
+        matches!(self, Self::Watch { .. } | Self::Thumbnail { .. })
     }
 
     /// Whether a successful result of the agent's action carries an image.
@@ -376,7 +427,7 @@ impl Action {
             Self::Open { .. }
                 | Self::NewTab { .. }
                 | Self::Tab { .. }
-                | Self::CloseTab {}
+                | Self::CloseTab { .. }
                 | Self::Back {}
                 | Self::Forward {}
                 | Self::Reload {}
@@ -759,11 +810,28 @@ pub(crate) struct View {
     pub(crate) sight: Sight,
 }
 
-/// The active tab's URL and every tab.
+/// The URL of the tab in the picture, and every tab. What an older browser
+/// leaves out is left out for the viewer too.
 #[derive(Deserialize, PartialEq, Serialize)]
 pub(crate) struct Page {
-    pub(crate) url: String,
-    pub(crate) tabs: Vec<Tab>,
+    url: String,
+    tabs: Vec<Tab>,
+    /// The [`Tab::id`] of the tab in the picture, unless that is the active
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shown: Option<String>,
+    /// Whether that tab can go back, and forward, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forward: Option<bool>,
+}
+
+impl Page {
+    /// Whether the tab `id` is still open.
+    pub(crate) fn lists(&self, id: &str) -> bool {
+        self.tabs.iter().any(|tab| tab.id.as_deref() == Some(id))
+    }
 }
 
 /// The text of an answer to [`Action::Watch`].
@@ -779,6 +847,11 @@ pub(crate) struct Tab {
     index: u32,
     title: String,
     active: bool,
+    /// Names the tab for as long as this browser runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
 }
 
 impl Hub {
@@ -1085,20 +1158,25 @@ impl Hub {
         }
     }
 
-    /// What there is to see of the browser of `bot` that a viewer with
-    /// `sight` does not have, waiting up to a second for it. `None` when the
-    /// browser does not know [`Action::Watch`]; a [`Sight::Frame`] is right
-    /// for it. Faults as for [`Hub::control_browser`]. Dropping this gives up
-    /// the picture, while the sent call keeps `turn` until it has settled.
+    /// What there is to see of the browser of `bot`, in `tab` or else in the
+    /// active one, that a viewer with `sight` does not have, waiting up to a
+    /// second for it. `None` when the browser does not know [`Action::Watch`]
+    /// or its `tab`; without `tab` a [`Sight::Frame`] is right for it. Faults
+    /// as for [`Hub::control_browser`]. Dropping this gives up the picture,
+    /// while the sent call keeps `turn` until it has settled.
     pub(crate) async fn watch_browser(
         &self,
         turn: Turn,
         bot: i64,
         sight: &Sight,
+        tab: Option<Arc<str>>,
         claim: Option<Transaction<'static, Postgres>>,
     ) -> Result<Option<View>, Fault> {
         let action = match sight {
-            Sight::Watch(seen) => Action::Watch { seen: seen.clone() },
+            Sight::Watch(seen) => Action::Watch {
+                seen: seen.clone(),
+                tab,
+            },
             Sight::Frame(_) => Action::Frame {},
         };
         let target = turn.target;
@@ -1140,6 +1218,27 @@ impl Hub {
         }))
     }
 
+    /// A picture of the tab `tab` of the browser of `bot`, as PNG or JPEG.
+    /// Faults as for [`Hub::control_browser`], also when the tab is gone or
+    /// the browser from before [`Action::Thumbnail`].
+    pub(crate) async fn thumbnail_browser(
+        &self,
+        turn: Turn,
+        bot: i64,
+        tab: String,
+        claim: Option<Transaction<'static, Postgres>>,
+    ) -> Result<Bytes, Fault> {
+        let target = turn.target;
+        let action = Action::Thumbnail { tab };
+        let (answer, _turn) = self
+            .browse(target, bot, &action, turn, claim, ready(()))
+            .await?;
+        self.still_linked(answer.link)?;
+        let output = captured(answer.id, &answer.text, answer.data, true)?;
+        let (_, image) = output.image.ok_or(Fault::Unavailable)?;
+        Ok(image.into())
+    }
+
     /// `Ok` while the `link` that answered, if any, is still its node's link
     /// with [`BROWSER`].
     fn still_linked(&self, link: Option<(i64, u64)>) -> Result<(), Fault> {
@@ -1168,7 +1267,7 @@ impl Hub {
             "name": "browser",
             "arguments": { "bot_id": bot, "action": action },
         });
-        let watch = matches!(action, Action::Watch { .. });
+        let looks = action.looks();
         let hub = self.clone();
         let (queue, queued) = oneshot::channel();
         let settled = tokio::spawn(async move {
@@ -1178,8 +1277,8 @@ impl Hub {
                     let (write, written) = oneshot::channel();
                     let _ = queue.send(written);
                     let service = &hub.shared.service;
-                    let (text, data) = if watch {
-                        service.watch(&params, write, claim).await?
+                    let (text, data) = if looks {
+                        service.look(&params, write, claim).await?
                     } else {
                         service.call(&params, write, claim).await?
                     };
@@ -1281,11 +1380,13 @@ mod tests {
                 true,
             ),
             (json!({ "type": "close_tab" }), true, true),
+            (json!({ "type": "close_tab", "tab": "t2" }), false, true),
             (json!({ "type": "back" }), true, true),
             (json!({ "type": "forward" }), true, true),
             (json!({ "type": "reload" }), true, true),
             // Only the engine looks for a viewer.
             (json!({ "type": "watch", "seen": "" }), false, false),
+            (json!({ "type": "thumbnail", "tab": "t2" }), false, false),
             (json!({ "type": "frame" }), false, false),
             (json!({ "type": "pointer", "x": 0, "y": 719 }), true, true),
             (
@@ -1367,6 +1468,10 @@ mod tests {
             json!({ "type": "wait", "ms": 5, "url": "https://example.com" }),
             json!({ "type": "observe" }),
             json!({ "type": "tab", "index": -1 }),
+            json!({ "type": "close_tab", "tab": null }),
+            json!({ "type": "close_tab", "tab": "" }),
+            json!({ "type": "close_tab", "tab": "--all x" }),
+            json!({ "type": "close_tab", "tab": "a".repeat(MAX_TAB + 1) }),
             json!({ "type": "pointer", "x": -1, "y": 0 }),
             json!({ "type": "type", "text": "" }),
             json!({ "type": "zoom" }),

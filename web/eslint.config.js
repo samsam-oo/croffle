@@ -51,6 +51,11 @@ const PANE_WIDTH_STYLES = [
     reason:
       "The bot list width the user dragged to, in CSS px, read by workspace-columns.",
   },
+  {
+    property: "--workspace-screen",
+    reason:
+      "The width of the docked screen's column, in CSS px, read by workspace-columns.",
+  },
 ];
 
 /**
@@ -73,6 +78,11 @@ const VIEWER_FRAME_STYLES = [
     property: "--screen-offset-y",
     reason:
       "How far from its top or bottom edge the user left the screen preview, read by screen-float.",
+  },
+  {
+    property: "--screen-dock-width",
+    reason:
+      "The width of the column beside the chat the screen lies over, in CSS px, read by screen-docked.",
   },
 ];
 
