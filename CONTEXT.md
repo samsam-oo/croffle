@@ -30,6 +30,18 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Desktop quick chat** (owner-approved 2026-12-31: Mac/Windows input and
+  bot-picker designs and transcript alternative B; details drafted in proposed
+  [ADR 0386](docs/adr/0386-quick-chat-from-a-desktop-shortcut.md)): a global
+  shortcut opens a small window for a question and follow-ups, with only
+  history scrolling. Option+Shift+Space on Mac, Ctrl+Alt+Space on Windows,
+  changeable in Settings → Shortcuts; the app shows a message on OS refusal.
+  Changing recipients starts a new chat. Open in app continues the same chat.
+  Unsent text stays in the hidden quick window, not in the handoff, and is not
+  saved across app restarts.
+  Real macOS/Windows shortcut registration, focus, window controls, input
+  methods and display scaling are unverified here.
+
 - **Public domain for the Compose stack** (owner-approved 2026-12-31, details
   drafted in proposed
   [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with

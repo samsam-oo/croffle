@@ -2610,6 +2610,7 @@ press the keys you want, clear them, or go back to the usual ones, which are:
 
 | Action | Mac | Other systems |
 |---|---|---|
+| [Quick chat](#desktop-quick-chat), global | ⌥⇧Space (Mac app only) | Ctrl+Alt+Space (Windows app only) |
 | New chat | ⌘N or ⇧⌘O | Ctrl+N or Ctrl+Shift+O |
 | Next or previous bot, in the message of a new chat | Tab or ⇧Tab | Tab or Shift+Tab |
 | Move a list item in or out, in a message | Tab or ⇧Tab | Tab or Shift+Tab |
@@ -2642,6 +2643,9 @@ You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
 "Search settings" fields show theirs inside, on wide screens "Search chats"
 only while you point at it, and neither on a touch screen.
+
+The following rules are for shortcuts in the open page, not the desktop
+app's global Quick chat shortcut.
 
 - All but the formatting ones and the search in Settings also work while you
   type a message or search chats, and a draft is kept. They do nothing while a
@@ -3085,6 +3089,33 @@ upload key. Push needs
 [no signing fingerprint in Firebase](https://firebase.google.com/docs/android/troubleshooting-faq).
 The engine address is still fixed at build time, so **one Play build serves
 one engine**.
+
+#### Desktop quick chat
+
+The owner approved quick chat for the Mac and Windows apps on 2026-12-31;
+details are drafted in proposed
+[ADR 0386](docs/adr/0386-quick-chat-from-a-desktop-shortcut.md).
+
+With the paired app running, press **Option+Shift+Space** on Mac or
+**Ctrl+Alt+Space** on Windows, even in another app. Choose bots and send a
+question; follow-ups stay in the same small window. Changing recipients starts
+a new chat. Only the conversation scrolls, not the message field. Pressing the
+shortcut again focuses the existing window.
+
+Change or clear **Quick chat** in **Settings → Shortcuts**. If the OS refuses
+the keys, the app shows a message; a saved shortcut alone does not mean it works.
+This global shortcut is not offered in a browser, on phones or on Linux.
+
+**Open in app** brings the main window to the same chat, or selects the bots
+of a new draft. It does not send again or transfer unsent text. With unsent
+text the quick window hides and keeps it until reopened with the shortcut;
+otherwise it closes. Closing the quick window or ending the app does not
+save that text.
+
+The approved design is not real-device verification. Global shortcuts,
+conflicts, focus, window controls, input methods and display scaling have not
+been verified here on real macOS or Windows. See the
+[security contract](docs/security.md#desktop-quick-chat).
 
 #### Links in the app
 

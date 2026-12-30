@@ -38,6 +38,8 @@ fn main() {
             "computer_cancel",
             "node_prompt",
             "node_answer",
+            "set_quick_chat_shortcut",
+            "quick_chat_window",
         ]);
     }
     if matches!(os.as_str(), "macos" | "windows" | "linux") {
