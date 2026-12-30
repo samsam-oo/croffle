@@ -16,8 +16,9 @@
 //! the same project.
 //! Reads are fresh, so a change applies from a bot's next step on.
 
+use crate::db::PgPool;
 use croffle_proto::v1;
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::{
     Account, COMPOSIO, COMPOSIO_PERSONAL, CONNECTED, Profile, RECONNECT, REVOCATION_FAILED, Target,

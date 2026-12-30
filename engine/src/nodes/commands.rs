@@ -18,9 +18,9 @@
 
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::{Hub, TASK_TIMEOUT, tool_text};
 use crate::Fault;

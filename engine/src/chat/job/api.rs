@@ -21,12 +21,12 @@
 //!
 //! An unknown chat or command is `invalid`.
 
+use crate::db::PgPool;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use tokio::time;
 use url::form_urlencoded;
 

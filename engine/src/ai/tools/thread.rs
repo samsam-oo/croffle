@@ -19,9 +19,9 @@
 //! `ai::context`). They are logged only as the `/memory` steps of
 //! [`label`], never with their text.
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::parse;
 use crate::Fault;

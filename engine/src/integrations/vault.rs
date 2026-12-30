@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 use zeroize::Zeroizing;
 
 use super::Profile;

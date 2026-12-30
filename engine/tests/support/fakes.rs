@@ -13,8 +13,8 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use croffle_engine::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 /// One model a fake CLI reports for an account ([`Fakes::models`]): a
 /// synthetic fixture, never a real model's name or levels.

@@ -8,7 +8,7 @@ async fn upgrade_guards_preexisting_profiles_even_without_a_success_record() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(117, &pool)
+        .run_to(117, pool.raw())
         .await
         .expect("before lock");
     let device = pair(&pool, Kind::Device, 1).await;
@@ -49,7 +49,7 @@ async fn upgrade_discards_enrollment_and_invalidates_pending_work_without_unlock
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(119, &pool)
+        .run_to(119, pool.raw())
         .await
         .expect("before removal");
     sqlx::query("UPDATE croffle.vault_passkey SET credential = '{}'::jsonb")
@@ -78,7 +78,7 @@ async fn upgrade_removes_templates_without_changing_linked_items_or_providers() 
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(120, &pool)
+        .run_to(120, pool.raw())
         .await
         .expect("before template removal");
     let provider = "a".repeat(32);
@@ -134,7 +134,9 @@ async fn upgrade_removes_templates_without_changing_linked_items_or_providers() 
 }
 
 async fn status_after_restart(setup: &Setup) -> Value {
-    let pool = setup.harness.db.pool().await;
+    let admin = setup.harness.db.pool().await;
+    let pool = db::runtime(&admin).await.expect("restart scoped runtime");
+    admin.close().await;
     let server = TestServer::start(pool.clone()).await;
     let response = support::request(
         server.addr(),

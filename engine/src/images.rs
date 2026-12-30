@@ -32,12 +32,13 @@
 use std::fmt;
 use std::io::Cursor;
 
+use crate::db::PgPool;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::Semaphore;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::{JpegDecoder, SampleRatios};

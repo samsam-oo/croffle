@@ -18,7 +18,7 @@
 //! - an accepted message runs in the background and holds the drain pass
 //!   itself, so a caller that goes away leaves nothing half done.
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use super::{Answered, Ending, Message, Ticket, Uploads, check_text, room};
 use crate::Fault;

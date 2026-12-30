@@ -13,7 +13,9 @@ const RECORD: &str = "review-codex-alpha";
 
 pub(super) async fn with_worker() -> (Harness, Fakes, AppState) {
     let db = TestDb::migrated().await;
-    let pool = db.pool().await;
+    let admin = db.pool().await;
+    let pool = db::runtime(&admin).await.expect("runtime role");
+    admin.close().await;
     let fakes = Fakes::new();
     fakes.install();
     let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());
@@ -22,7 +24,7 @@ pub(super) async fn with_worker() -> (Harness, Fakes, AppState) {
     (Harness { db, pool, server }, fakes, state)
 }
 
-async fn remember(owner: &Device, pool: &sqlx::PgPool, bot: &Value, fact: &str) {
+async fn remember(owner: &Device, pool: &croffle_engine::db::PgPool, bot: &Value, fact: &str) {
     let document: i64 =
         sqlx::query_scalar("SELECT memory_document_id FROM croffle.bot_contexts WHERE bot_id = $1")
             .bind(bot.as_i64().expect("bot ID"))
@@ -295,14 +297,7 @@ async fn delegation_and_one_time_consent_follow_the_exact_bots_without_legacy_ru
         TOKEN_A,
     )
     .await;
-    let member = db::connect(
-        harness
-            .db
-            .options()
-            .database(&format!("croffle_user_{}", bob.user)),
-    )
-    .await
-    .expect("sender workspace");
+    let member = harness.pool.workspace(&bob.user);
     configure(
         &bob,
         &[&guide],
@@ -312,7 +307,6 @@ async fn delegation_and_one_time_consent_follow_the_exact_bots_without_legacy_ru
         TOKEN_B,
     )
     .await;
-    member.close().await;
     let reply_rule = "Keep the meeting location secret.";
     // A grant made before the change must work without re-sharing it.
     sqlx::query(

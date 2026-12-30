@@ -1,5 +1,5 @@
-//! Membership and invitations live in the control database. Pairing tokens
-//! and actors live only in the database of the account they authenticate.
+//! Membership and invitations live in the primary workspace. Pairing tokens
+//! and actors live only in the workspace of the account they authenticate.
 
 use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
@@ -7,7 +7,7 @@ use crate::auth::{self, Auth, Contact, Credentials, Kind};
 use crate::http::AppState;
 use crate::{Fault, guard};
 
-// Includes the original workspace. Each additional workspace has its own pool.
+// Includes the original workspace.
 const MAX_USERS: i64 = 16;
 
 pub(super) type Tx = Transaction<'static, Postgres>;
@@ -117,7 +117,7 @@ pub(super) async fn pair(state: &AppState, device: i64, me: &str) -> Result<Stri
 }
 
 /// Serialize membership changes against each other and profile writes. Never
-/// keep this lock across database creation or migration.
+/// keep this lock across workspace initialization.
 async fn lock_users(conn: &mut PgConnection) -> Result<(), Fault> {
     sqlx::query("LOCK TABLE croffle.users IN SHARE ROW EXCLUSIVE MODE")
         .execute(conn)
@@ -142,25 +142,12 @@ impl From<sqlx::Error> for SignupError {
     }
 }
 
-// Existing Compose volumes can serve the original workspace without the
-// cluster privilege needed for a new one. Check before issuing a link and
-// again on redemption: permissions may have changed in the meantime.
 async fn capacity(conn: &mut PgConnection) -> Result<(), SignupError> {
-    let (count, can_create): (i64, bool) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM croffle.users), rolcreatedb OR rolsuper \
-         FROM pg_catalog.pg_roles WHERE rolname = current_user",
-    )
-    .fetch_one(conn)
-    .await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.users")
+        .fetch_one(conn)
+        .await?;
     if count >= MAX_USERS {
         return Err(Fault::Limited.into());
-    }
-    if !can_create {
-        tracing::error!(
-            "member setup requires PostgreSQL CREATEDB; see database privileges \
-             under 'Local accounts' in the README"
-        );
-        return Err(SignupError::MemberSetupUnavailable);
     }
     Ok(())
 }
@@ -213,7 +200,7 @@ pub(super) async fn pending(
     }))
 }
 
-/// The original workspace and its directory share a database. Lock the
+/// The original workspace and its directory share a scope. Lock the
 /// setup row before checking the deadline, so a concurrent replacement,
 /// first pairing or expiry while waiting cannot authorize this update.
 async fn claim_owner(
@@ -241,7 +228,7 @@ async fn claim_owner(
     Auth::first_device(tx, None, from).await
 }
 
-/// Lock the single unpublished workspace across creation and migration, not
+/// Lock the single unpublished workspace across initialization, not
 /// the directory. A cancelled request leaves neither a username nor a slot
 /// behind. Recheck the invitation after waiting for any earlier redemption.
 async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, SignupError> {
@@ -287,14 +274,17 @@ pub(super) async fn join(
     let _setup = registry.provisioning.lock().await;
     let mut tx = accounts.control().begin().await?;
     let id = stage(&mut tx, hash, &username).await?;
-    let workspace = accounts.load(&id, false).await?;
+    let workspace = accounts
+        .load(&id, false)
+        .await
+        .map_err(|_| SignupError::MemberSetupUnavailable)?;
     let mut local = workspace.pool.begin().await?;
     sqlx::query("LOCK TABLE croffle.devices IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *local)
         .await?;
     // Even if the process died between the two commits, never hand a
     // workspace that has recorded a device to another claimant. Retire
-    // that unpublished database without spending the link or a user slot.
+    // that unpublished workspace without spending the link or a user slot.
     let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.actors)")
         .fetch_one(&mut *local)
         .await?;
@@ -320,7 +310,7 @@ pub(super) async fn join(
     capacity(&mut tx).await?;
     let route: Vec<u8> = sqlx::query_scalar(
         "INSERT INTO croffle.users (id, username, name, invited_by, provisioned) \
-         VALUES ($1, $2, $3, $4, true) ON CONFLICT (username) DO NOTHING RETURNING route",
+         VALUES ($1, $2, $3, $4, true) ON CONFLICT (workspace_id, username) DO NOTHING RETURNING route",
     )
     .bind(&id)
     .bind(username)

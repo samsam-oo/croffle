@@ -9,9 +9,10 @@ mod window;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Serialize;
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use super::{Actor, CLAIM, MAX_ATTEMPTS, RETRY, authorize, consolidate, newest, shown, topics};
@@ -75,7 +76,7 @@ async fn scan(pool: &PgPool, events: &Events, ai: &Ai, empty: &mut Empty) -> Res
     sqlx::query(
         "INSERT INTO croffle.dream_reviews (bot_id) SELECT b.id FROM croffle.bots b \
          WHERE NOT EXISTS (SELECT 1 FROM croffle.dream_reviews r WHERE r.bot_id = b.id) \
-         FOR KEY SHARE OF b ON CONFLICT (bot_id) DO NOTHING",
+         FOR KEY SHARE OF b ON CONFLICT (workspace_id, bot_id) DO NOTHING",
     )
     .execute(pool)
     .await?;

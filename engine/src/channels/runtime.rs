@@ -34,12 +34,13 @@ use std::collections::hash_map::Entry;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::db::PgPool;
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::{self, Notify, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};

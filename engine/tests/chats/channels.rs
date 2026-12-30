@@ -24,13 +24,13 @@ use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::{self, Adapter, Channels, Command, Incoming, Sink};
 use croffle_engine::chat::Chat;
+use croffle_engine::db::PgPool;
 use croffle_engine::guard;
 use croffle_engine::http::AppState;
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::{db, outbound};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::support::{TestDb, TestServer};
@@ -882,7 +882,7 @@ async fn the_upgrade_closes_pending_user_channel_commands_unsent() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_CHANNEL_EVENTS, &pool)
+        .run_to(BEFORE_CHANNEL_EVENTS, pool.raw())
         .await
         .expect("migrate to the release before channel events");
     let device = |n: u8| {

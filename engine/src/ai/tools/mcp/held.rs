@@ -28,25 +28,34 @@ const OVERHEAD: usize = 1024;
 static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(MAX_HELD));
 
 /// Whose a result is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct Scope {
-    /// Each workspace has a database, and numbers its bots and chats, of its
-    /// own.
-    workspace: String,
+    /// Retain the backing pool identity as well as the workspace ID. Equal
+    /// object numbers on another scope or installation never name this result.
+    workspace: crate::db::PgPool,
     bot: i64,
     session: i64,
 }
 
 impl Scope {
     pub(super) fn of(context: &Context<'_>) -> Self {
-        let options = context.pool.connect_options();
         Self {
-            workspace: options.get_database().unwrap_or_default().to_owned(),
+            workspace: context.pool.clone(),
             bot: context.bot,
             session: context.session,
         }
     }
 }
+
+impl PartialEq for Scope {
+    fn eq(&self, other: &Self) -> bool {
+        self.workspace.same_workspace(&other.workspace)
+            && self.bot == other.bot
+            && self.session == other.session
+    }
+}
+
+impl Eq for Scope {}
 
 /// A held result.
 pub(super) struct Held {
@@ -174,9 +183,9 @@ mod tests {
     use super::*;
     use crate::mcp::Server;
 
-    fn scope(workspace: &str, bot: i64, session: i64) -> Scope {
+    fn scope(workspace: &crate::db::PgPool, bot: i64, session: i64) -> Scope {
         Scope {
-            workspace: workspace.to_owned(),
+            workspace: workspace.clone(),
             bot,
             session,
         }
@@ -197,11 +206,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_handle_names_a_result_only_for_its_bot_and_chat() {
+    #[tokio::test]
+    async fn a_handle_names_a_result_only_for_its_bot_and_chat() {
+        let pool = crate::db::connect_lazy(sqlx::postgres::PgConnectOptions::new());
+        let one = pool.workspace(&"1".repeat(32));
+        let two = pool.workspace(&"2".repeat(32));
+        let separate = crate::db::connect_lazy(sqlx::postgres::PgConnectOptions::new());
         let store = Store::new(MAX_HELD);
         let now = Instant::now();
-        let own = scope("one", 1, 2);
+        let own = scope(&one, 1, 2);
         let handle = store.hold(own.clone(), result("[1]"), now).expect("held");
         let find = |scope: &Scope, handle: &str| {
             store
@@ -209,7 +222,16 @@ mod tests {
                 .map(|held| held.whole.to_string())
         };
         assert_eq!(find(&own, &handle).as_deref(), Some("[1]"));
-        for other in [scope("one", 2, 2), scope("one", 1, 3), scope("two", 1, 2)] {
+        assert_eq!(
+            find(&scope(&pool.workspace(&"1".repeat(32)), 1, 2), &handle).as_deref(),
+            Some("[1]")
+        );
+        for other in [
+            scope(&one, 2, 2),
+            scope(&one, 1, 3),
+            scope(&two, 1, 2),
+            scope(&separate.workspace(&"1".repeat(32)), 1, 2),
+        ] {
             assert_eq!(find(&other, &handle), None, "{other:?}");
         }
         for unknown in ["", "r1", "r2-0000", &format!("{handle} "), &handle[1..]] {
@@ -221,17 +243,20 @@ mod tests {
         assert!(marks.len() > 1);
     }
 
-    #[test]
-    fn results_expire_and_the_oldest_give_way() {
+    #[tokio::test]
+    async fn results_expire_and_the_oldest_give_way() {
+        let pool = crate::db::connect_lazy(sqlx::postgres::PgConnectOptions::new());
+        let one = pool.workspace(&"1".repeat(32));
+        let two = pool.workspace(&"2".repeat(32));
         let store = Store::new(3 * (OVERHEAD + 4));
         let now = Instant::now();
-        let own = scope("one", 1, 2);
+        let own = scope(&one, 1, 2);
         let held = |handle: &str, now| store.find(&own, handle, now).is_some();
         let mut handles = Vec::new();
         for (index, text) in ["[1]", "[2]", "[3]", "[4]"].into_iter().enumerate() {
             let at = now + Duration::from_secs(index as u64);
             let scope = if index == 3 {
-                scope("two", 9, 9)
+                scope(&two, 9, 9)
             } else {
                 own.clone()
             };
@@ -250,11 +275,13 @@ mod tests {
         assert_eq!((entries.list.len(), entries.bytes), (0, 0));
     }
 
-    #[test]
-    fn a_result_over_the_limit_is_not_held() {
+    #[tokio::test]
+    async fn a_result_over_the_limit_is_not_held() {
+        let pool = crate::db::connect_lazy(sqlx::postgres::PgConnectOptions::new());
+        let one = pool.workspace(&"1".repeat(32));
         let store = Store::new(MAX_HELD);
         let largest = " ".repeat(MAX_RESULT);
-        let own = scope("one", 1, 2);
+        let own = scope(&one, 1, 2);
         let hold = |text: &str| store.hold(own.clone(), result(text), Instant::now());
         assert!(hold(&largest).is_some());
         assert!(hold(&format!("{largest} ")).is_none());

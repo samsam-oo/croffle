@@ -113,8 +113,9 @@ pub(super) async fn execute(
     // Checked completely before anyone is asked.
     let checked = async {
         let draft = draft(context, request).await?;
-        let mut db = context.pool.acquire().await?;
+        let mut db = context.pool.begin().await?;
         let route = notice::route(&mut db, &draft).await?;
+        db.commit().await?;
         Ok((draft, route))
     }
     .await;
@@ -172,7 +173,9 @@ async fn draft(context: &super::Context<'_>, request: Value) -> Result<Draft, Fa
     }
     guard::check(&text)?;
     if wake {
-        chain::check(&mut *context.pool.acquire().await?, context.turn, 1).await?;
+        let mut tx = context.pool.begin().await?;
+        chain::check(&mut tx, context.turn, 1).await?;
+        tx.commit().await?;
     }
     Ok(Draft {
         source: context.session,

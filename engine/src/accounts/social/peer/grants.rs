@@ -101,7 +101,7 @@ pub(super) async fn receive(
         sqlx::query(
             "INSERT INTO croffle.bot_shares (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
              SELECT $1, $2, id, name, true, '' FROM unnest($3::bigint[], $4::text[]) AS grants(id, name) \
-             ON CONFLICT (owner_id, friend_id, bot_id) DO NOTHING",
+             ON CONFLICT (workspace_id, owner_id, friend_id, bot_id) DO NOTHING",
         )
         .bind(owner)
         .bind(peer)

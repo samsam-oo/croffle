@@ -311,7 +311,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Engine logs | One JSON line per request: method, route template (never the raw path or query), status, latency; a rejected request logs only `403` and a reason category, never addresses or header values. A request cut off at its time limit adds one warning with only that limit in seconds ([ADR 0333](adr/0333-view-items-of-large-and-odd-vaults.md), proposed). No headers or bodies; database errors only as a category and SQLSTATE. Keys, tokens, credentials, chat text, and action text are never logged; neither are channel text, outbound URLs, provider responses, or provider errors (only a category), nor AI CLI arguments, output, stderr, sign-in URLs or codes, account labels, or vendor error texts (only a fault code). The HTTP, TLS, and WebSocket client libraries (`hyper`, `hyper_util`, `reqwest`, `rustls`, `tokio_tungstenite`, `tungstenite`) are off regardless of `RUST_LOG`, because their messages could quote a URL that carries a token. |
 | Compose stack | Only Caddy is published: service `caddy`, plain HTTP on `${CROFFLE_BIND_ADDR:-127.0.0.1}:8080`. Profile `https` adds `caddy-https` on the same address, port `8443`, with `tls internal` for `localhost` only: no ACME, no redirect, CA not installed anywhere. Profile `public` adds `caddy-public` on ports 80 and 443 of every interface, for the one name in `CROFFLE_DOMAIN` only, with automatic ACME certificates kept on the volume `caddy-public-data`; port 80 redirects to HTTPS, and without a valid name Caddy does not start (see [Public domain](#public-domain)). All set the proxy key at runtime, replace `X-Forwarded-For` with the peer address, and drop other forwarding headers; admin API, config persistence, and access logs are off. The engine and PostgreSQL share an internal network without published ports; the engine and installer also use the outbound `egress` network by default (unfiltered, no ports), which the optional override `deploy/compose.isolated.yaml`, passed on every `up`, makes internal (see [M6 engine egress](#m6-engine-egress)). The engine mounts the named volumes `ai-profiles` at `/var/lib/croffle/ai` (`CROFFLE_AI_HOME`, set in the image) and `engine-secrets` at `/var/lib/croffle/ai.secrets` (the generated [engine secret key](#engine-secret-key)); no other service mounts either. Only the installer writes the `cli` volume; the engine mounts it read-only (see [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts)). `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY` are required, and `CROFFLE_AI` defaults to empty (not connected); the M5 variables and the optional `CROFFLE_MCP_ENDPOINTS` and `CROFFLE_SECRET_KEY` are passed as `${NAME:-}`, so unset stays off, or for the key means the generated one (with the isolation override, channels keep reconnecting with backoff and notification or report requests fail); Caddy also forwards `X-Forwarded-Proto`, which the engine trusts only with a valid proxy key. [`.env.example`](../.env.example) holds placeholders only, and a local `.env` is never committed. |
 | Containers | Production engine: Debian 13 (`trixie-slim`), non-root (UID 65532), read-only root filesystem, all capabilities dropped, `no-new-privileges`; the web UI, built in a separate stage from the pnpm lockfile, is root-owned and read-only in `/usr/share/croffle/web` (`CROFFLE_WEB_ROOT`). The only writable engine paths are a 16 MiB `/tmp` tmpfs (`nosuid`, `nodev`, `noexec`; it holds the channel helper's per-attempt sockets), the AI home `/var/lib/croffle/ai`, and the key directory `/var/lib/croffle/ai.secrets`, both created in the image as UID 65532 mode `0700` under a root-owned `0755` `/var/lib/croffle`, which Docker copies into the fresh `ai-profiles` and `engine-secrets` volumes. The helper `/usr/local/bin/croffle` is root-owned and read-only. The CLI mount point `/opt/croffle/cli` is owned by `65532:65532`, mode `0755`, so the installer can populate a fresh volume without root. See [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts) for the engine's shell and tool masks. PostgreSQL: runs as `postgres`, all capabilities dropped, `no-new-privileges`. Caddy: image default root user but all capabilities dropped, read-only, `no-new-privileges`. |
-| Database roles | In Compose, `postgres` is the administrator, reachable only over the local socket. The engine connects as `croffle_engine` (login and cluster-wide `CREATEDB`, no superuser, create-role, replication or RLS bypass). It owns `croffle` and the member databases. `CONNECT`/`TEMP` on `postgres` is revoked from `PUBLIC`. See [upgrade and operation](../README.md#upgrade-and-operation). |
+| Database roles | In Compose, `postgres` is the socket-only administrator. `DATABASE_URL` is `croffle_engine`, the non-superuser migration owner, without `CREATEDB`/`CREATEROLE`. Serving authenticates independently as non-owner LOGIN `croffle_runtime` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`, no privileged memberships). Runtime has schema `USAGE`, table/view DML and sequence usage/select, not DDL or ownership. Both passwords default to `CROFFLE_DB_PASSWORD`; an independent `CROFFLE_RUNTIME_PASSWORD` is recommended. Reuse permits the same password to authenticate as the owner; the process retains both authorities. See [workspace storage](#storage-and-operator-trust) and [provisioning](../README.md#postgresql-roles). |
 | Test database | Throwaway clusters on a private Unix socket with no TCP listener and trust authentication, removed after the run ([quality.md](quality.md#gate-commands)). |
 | Wire schema | `croffle_proto` validates before trusting input: size limits before parsing (64 KiB envelope, 16 KiB text), canonical encodings only (byte-compared round trip), no unknown fields, required positive IDs (defaults in [ADR 0014](adr/0014-m1-workspace-and-tooling.md) and [ADR 0016](adr/0016-m2-core-pairing-events-chat-approvals.md)). Used by `/ws`; `ChatMessage` stays an interop fixture only. The node link uses `NodeFrame` (`proto/croffle/v1/node.proto`) through the engine's `node_wire` module; the node has its own hand-written codec (`node/src/wire.rs`) with the same rules, checked against shared byte fixtures written into each side's tests. |
 | Node link `/node` | WebSocket for nodes only: any `Origin` → `403`, any query string → `400`. The first frame must be a binary `auth` frame with an active node key within 10 s. The engine answers `ready` with the granted scopes intersected with the scopes the node offers; 0 means pending, and the link stays open. Frames are protobuf `NodeFrame`s of at most 131072 bytes, canonical, with unused fields empty (since [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md), proposed, a WebSocket message may reach 4 MiB + 131072 bytes, but only a `result` answering a screen observation or, since [ADR 0079](adr/0079-browser-for-bots-on-a-node.md), proposed, a browser `screenshot`, `frame`, `watch`, or `thumbnail` may set `data` to one PNG or JPEG of at most 4 MiB recognized by its bytes; a `file_result` can also carry binary data, including a [bot import](#bot-import) manifest or file chunk); a bad frame closes with 1007, a database failure with 1011. The node and its grant are read again every 2 s: a changed grant closes the link with 1013 (the node reconnects), a revoked node with 1008; an approval in the app closes it at once. A newer link of the same node replaces the older one (1008). The engine pings every 15 s and drops a link silent for 45 s. Per node: a 64-frame queue, a 10 s send timeout, at most 4 tasks in flight (else `limited`), 30 s per task, task and result text at most 32768 bytes, and result text kept to 12 KiB. Exceptions since [ADR 0099](adr/0099-mcp-servers-called-from-a-node.md), proposed: a `croffle/mcp.request` may take 60 s for `tools/list` and 300 s for `tools/call`, and its final answer alone may use the kind `mcp_result` with at most 1 MiB + 1024 bytes of text, checked on both sides; at most 8 `croffle/mcp.*` tasks are in flight per node, counted apart from the 4 others. Links live in one engine process; a node connected to another instance counts as offline. The key is never logged. |
@@ -383,7 +383,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Agent documents tool | During a turn the agent sends `/doc <JSON>` (at most 128 KiB, without `bot_id`) as its `croffle` tool action; the engine uses the bot of the running turn, so another bot is unreachable, apart from [shared skills](#shared-skills), which every bot reads and edits by ID. Answers are compact JSON of at most 32 KiB, with bodies cut to up to 16 KiB per answer (counted as escaped in JSON) and continued by the byte offset `content_offset`, and long search or history answers cut to the entries that fit with a `next` offset (`limited` only when none fits). In any chat turn, a group's included ([ADR 0063](adr/0063-group-chat-bots-with-direct-chat-tools.md), proposed), it also reaches the shared USER by ID, without an approval in either mode, like MEMORY. In manual mode an `edit` or `link` of the bot's SOUL waits for an approval bound to that turn, whose text is the exact action (at most 16 KiB, after the secret guard); denial answers `forbidden`, a turn that ends first `conflict`; in the default auto mode it is validated and written like other `/doc` writes. Other `/doc` calls need no approval. Events record only `ai_tool` `/doc <op>`, a fault code, or `document <id> version <v>` for a SOUL change approved in manual mode; a `read`, `edit`, or `link` whose `id` is the bot's own SOUL or MEMORY (by its `bot_contexts` row, never by title, metadata, or another bot's document) or USER is recorded as `/memory <op>` instead, a label with only which of the three it was, without ID or content, that grants nothing ([ADR 0067](adr/0067-natural-replies-and-quiet-memory-steps.md) and [ADR 0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md), proposed); a success of these calls and of `/doc context`, whose label carries only the fixed `{"scope":"context"}`, is recorded as `ok`. Answers are untrusted data for the model. |
 | Agent history, task, skill, and node tools | `/history`, `/task`, `/skill`, and `/nodes` ([ADR 0039](adr/0039-agent-history-task-skill-and-node-tools.md), proposed; reference in [documents.md](documents.md#agent-tools-beyond-doc)) are `croffle` tool actions of the agent only, each with one JSON object with a known `op`; unknown fields, duplicate keys, `bot_id`, and `session_id` are `invalid`, and the turn's bot is the only scope, apart from [shared skills](#shared-skills) and the bot that `/skill demote` may name. Each call checks the running turn (`conflict`) and its device (`unauthorized`) first, passes input and output through the secret guard (but for the answers of [`/files`](#files-in-chat)), and answers compact JSON of at most 32 KiB (`limited` beyond). Except `/skill enable`, `promote` and shared `create` in manual mode, events record only `ai_tool` `/<family> <op>` and a `result` `ok` or an `error` fault code; queries, bodies, and answers never reach events or logs. `/history` `search` and `read` cover only user messages (also of failed turns) and finished replies, including imports, of the turn's own bot and session stored before the turn started, never the turn's own or later queued messages, deltas, failed or cancelled replies, tool output, or channel messages. `recall` covers this bot's [other private direct chats](#cross-chat-recall), imported or held in croffle, in every turn, whatever started it, but in Discord or Slack only for a sender who gets MEMORY and USER, and only while the bot's recall is on. All answers are untrusted quoted chat. `/task` and `/skill` write only unarchived documents of the bot, and `/skill` also shared skills, whose metadata `kind` is `task` or `skill` (never SOUL, MEMORY, or other documents, whatever their metadata), through the `/doc` write path with version checks. `/nodes` lists the approved nodes the bot may use and their granted and effective scopes and, for one online node, sends one MCP `tools/list` over the existing link (the relay's limits and timeouts) and returns only known tool names allowed by the effective scopes; it never grants, runs, or caches anything. `/skill` `read` with the `name` of a [built-in guide](documents.md#built-in-guides) ([ADR 0135](adr/0135-built-in-guides-read-when-needed.md), proposed) answers a fixed text of the engine that holds nothing of the user or the setup: every bot may read it (the provider guides only with that provider), and it grants nothing and answers no approval. Whether the agent read a guide changes none of the checks. |
 | Skill activations | Migration `0021` adds `croffle.skill_activations` (one row per bot and document: the approved version, the approval, and the deciding device; foreign keys keep it inside the bot and remove it with the document). Since migration `0161` ([ADR 0359](adr/0359-shared-skills.md), proposed) the approval can be null: a paired device then turned the skill on in the app itself, and the row names that device. Only an approved `/skill enable` or shared `create`, a device with `POST /api/skills`, Skill Learning for a new skill, and a bot import for its selected skills write a new one, the last two in the transaction that writes the skill ([ADR 0275](adr/0275-learned-and-imported-skills-on-by-default.md), proposed). A [shared skill](#shared-skills) has one row, which counts for every bot. In the default auto mode the approved row is written with the activation in one transaction (the exact approval text, the turn, and the turn's device as requester and decider) and the events are `ai_tool` `/skill enable` and `result` `ok` or an `error` fault code. In manual mode the approval, bound to the turn, shows the skill's ID, version, and exact title, summary (at most 512 bytes), and body (at most 8 KiB), and on approval one transaction checks the turn, its device, the decider, and that the document is still that skill at that version, then logs `skill <id> version <v> enabled` or a fault code. A row counts only while it names the document's current version, so any later edit (`/skill`, `/doc`, `POST /api/documents`, or `POST /api/skills` without turning it on) deactivates the skill; `disable` deletes the row without approval. No metadata or document field marks a skill active, and a skill grants no permission. |
-| Shared skills | [ADR 0359](adr/0359-shared-skills.md) (proposed). Migration `0161` adds `croffle.documents.shared`, only for a skill with a bot, and a unique index on the lowercase title of shared skills that are not archived. Every bot of the workspace reaches such a skill by ID. `/skill promote` and a `create` with `"shared":true` follow the bot's `skills` category like `enable`. In manual mode the approval shows the exact title, summary and body and says that it applies to every bot; if the skill was shared or changed meanwhile, the approved call is `conflict`. `demote`, `disable` and `update` need no approval. A taken name is `conflict` and overwrites nothing. `document_changed` for a shared skill has bot 0. Workspaces have separate databases, so no skill crosses accounts. |
+| Shared skills | [ADR 0359](adr/0359-shared-skills.md) (proposed). Migration `0161` adds `croffle.documents.shared`, only for a skill with a bot, and a unique index on the lowercase title of shared skills that are not archived. Every bot of the workspace reaches such a skill by ID. `/skill promote` and a `create` with `"shared":true` follow the bot's `skills` category like `enable`. In manual mode the approval shows the exact title, summary and body and says that it applies to every bot; if the skill was shared or changed meanwhile, the approved call is `conflict`. `demote`, `disable` and `update` need no approval. A taken name is `conflict` and overwrites nothing. `document_changed` for a shared skill has bot 0. Workspace row security keeps stored skills local; sharing does not grant another account access. |
 | Skills API | `POST /api/skills` ([ADR 0359](adr/0359-shared-skills.md), proposed; reference in [documents.md](documents.md#skills-api)) takes one JSON object of at most 64 KiB with a known `op`; unknown fields are refused. It requires an active device key in the workspace, not a node, room or connected-app credential, and follows the JSON and `Origin` rules above. It reads and changes every skill of the account, own or shared, and no other document. Text passes the secret guard, and a change needs the current version. The request is the approval, whatever the bot's `skills` category says. |
 | Schedules | `/schedule` ([ADR 0044](adr/0044-scheduled-reminders-and-prompts.md), proposed; reference in [documents.md](documents.md#agent-tool-schedule)) follows the rules of the agent history, task, skill, and node tools row, scoped to the turn's bot and session. In manual mode every `create` waits for an approval bound to the turn that shows the kind and its effect, the exact text (1 to 2048 bytes, after the secret guard), the time or delay, the zone, and the repeat rule (for `cron` the expression); on approval one transaction checks the turn, its device, the deciding device, and the session, refuses a passed time (`invalid`) and a 65th schedule of the chat (`limited`), and stores the row in `croffle.schedules` (migration `0024`) with the approval and the deciding device, whose deletion on revoke deletes its schedules. Like `/skill enable`, `create` in manual mode logs no `ai_tool`: its events are the approval request with that text, the decision, and a `result` `schedule <id> created` or an `error` fault code. In the default auto mode the same checks run at once and the row is stored with an approved `croffle.approvals` row written in the same transaction (the exact approval text, the turn, and the turn's device as requester and decider), logged as `ai_tool` `/schedule create` and `result` `ok` or an `error` fault code. `cancel` needs no approval and reaches only the chat's own schedules. Since [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md) (proposed; migration `0025`) every new reminder has `wake` `true` and wakes the bot, and its `original_turn` names the creating turn; a reminder approved earlier as text without AI keeps `wake` `false` and never starts the AI until `upgrade`, which needs its own approval (manual mode: a live one showing that the AI will run, with the unchanged text and timing; auto mode: an approved row by the turn's device), rechecks in its transaction that the row is unchanged (`conflict`), and makes the deciding device the schedule's approving device. With `repeat` `cron` ([ADR 0120](adr/0120-cron-expressions-for-schedules.md), proposed; migration `0069`) the row also holds a cron expression of at most 128 ASCII bytes and exactly five fields; it is only parsed for times, never run as a command, and one that is malformed or never matches is `invalid`. Every turn may `create`, `upgrade` and `cancel`, whatever started it; only a [guest](#guest-bots) can't `create` or `upgrade`. What an automatic turn (scheduled prompt, check-back, `/bots` turn, wake notice, or the one after a background command) creates counts toward the [limits of chains](#chains-of-automatic-turns) (`limited` beyond), and automatic turns of one bot keep at most 64 active schedules over all chats. The bot that answers is stored with the schedule and checked against the chat's bots at each run (migration `0144`). |
 | Schedules page | [ADR 0330](adr/0330-a-page-to-manage-schedules.md) (proposed; reference in [documents.md](documents.md#get-apischedules)). `GET /api/schedules` gives any active device (not a node key) every schedule of its account with its text, bot, home chat, next time and last run. Of a channel conversation it tells only the platform and the name of the connection. `POST /api/schedules` (13 KiB body, the JSON and `Origin` rules above) creates and updates a prompt, pauses, resumes, runs and cancels a schedule, and lists its last 20 runs. `create` and `update` store an approved `croffle.approvals` row, requested and decided by the device, with the exact text (secret guard, 1 to 2048 bytes), next time, zone, rule and place in the transaction that stores the schedule, whatever the approval mode; the schedule then acts with that device's authority and goes when it is revoked. An update must name the current `revision` (`conflict`). `new_chat` and `create` are `forbidden` for the chats of channels and connected apps. A run asked for goes through the claim and limits of scheduled delivery. The agent reaches none of this: `/manage` takes only `list` and `cancel` with a `session_id`. `croffle.schedule_runs` keeps no text, and the event `schedules_changed` names nothing. |
@@ -4987,9 +4987,10 @@ that can be promoted and demoted; the rules here are drafted.
 - **Who sees it.** Title, summary and, once read, the text go to the vendor of each
   bot. Friends and people in channels can get them repeated in an answer. Keep
   secrets out.
-- **Nothing crosses accounts.** Each account has its own database. Friends' bots
-  never get your skills, and the search of [connected apps](#connected-apps)
-  returns none.
+- **Stored skills stay in the account.** Workspace row security keeps the skill
+  records private; friends' bots never receive them as shared skills, and the
+  search of [connected apps](#connected-apps) returns none. A bot can still
+  repeat text in an answer under the disclosure limits above.
 
 ## Deleting a bot
 
@@ -5013,8 +5014,9 @@ stopped on their nodes. Work
 already started elsewhere is not undone. Connected app codes and grants
 are revoked. Friends shares end and affected active rooms, including private
 Ask and room-only access, close under the existing history rules. Rooms
-the owner already left are unaffected. Remote closure may lag. With separate
-member databases, revocation can succeed before a failed workspace commit.
+the owner already left are unaffected. Remote closure may lag. Directory
+revocation and workspace changes still use separate transactions; a failed
+workspace commit does not undo an already committed revocation.
 
 **Upgrade every engine instance before deleting bots.** Older readers may
 still expose history or grants. Migration `0123` keeps historical records
@@ -5308,7 +5310,7 @@ only with people who trust its operator and can share its resources.
   keys and uses 32 random bytes per credential. For additional workspaces, device and node
   pairing tokens and keys have an eight-byte non-secret routing prefix
   and 24 random secret bytes. A prefix can correlate credentials; it
-  only locates a candidate database. Verify the whole credential there,
+  only locates a candidate workspace. Verify the whole credential there,
   its kind and the account's active status. The pairing rate limit is
   shared by the installation. A WebSocket authenticates from its first
   frame, not an account chosen at upgrade. Neither an ID, a handle, a
@@ -5421,20 +5423,22 @@ The 16 accounts include the original user, suspended users and
 reservations left by an older engine. Outstanding links are not places
 held for their recipients.
 
-Issuing an invitation or submitting a member profile without permission
-to create the workspace database returns `503` (`member_setup_unavailable`).
-See [role checks and the stock volume upgrade](../README.md#upgrade-and-operation).
+Member signup writes a fresh workspace in the shared database; it does not
+create a database and needs no `CREATEDB`. Runtime-role or object-grant
+failures require [operator provisioning](../README.md#postgresql-roles),
+not a more privileged serving role.
 
-**Interrupted setup (migration `0097`).** Before the account appears in
-the directory, a retry can resume setup in the unpublished database.
-If the first device was already written there, the next attempt returns
-`503` and retires that database rather than assigning its credentials
-to a new user. Try again while the link is valid. The retired database
-can still take up disk space. Before removing anything, back up the
-installation and verify that the database is retired, not in use by an
-account or still being set up. A lost response or failed key save **after**
-the directory commit does not undo the account or restore the link.
-Keep a second paired device safe.
+**Interrupted setup.** Defaults are seeded atomically and idempotently in a
+new member scope; its first device commits before a separate transaction
+publishes the account in the trusted directory. A crash can leave an
+unreachable pending scope/profile. If it already has any actor, retry retires
+that ID and chooses a fresh one, without spending the invitation or user slot;
+no later user inherits its credentials. A lost response or failed key save
+**after** directory publication does not undo the account or restore the link.
+Keep a second paired device safe. Legacy unpublished/retired setup databases
+from migration `0097` are not reused for new accounts. Before any manual
+cleanup, back up and verify the scope/database is not referenced by a
+provisioned account or setup in progress; the importer never deletes it.
 
 ### What other people learn
 
@@ -5528,32 +5532,62 @@ the room during [delivery](#federation).
 
 ### Storage and operator trust
 
-- The original database is both the first user's workspace and the only
-  authority for membership, relationships, grants and the shared local
-  timelines. Migration `0085` preserves the old People identity, or
-  creates the first owner even when there was no profile. Devices and
-  private data stay in place. Each subsequent workspace gets a fresh
-  database, not a clone of the original, and separate events, actor IDs,
-  workers, chats, settings, USER and bot memories. The same migrations
-  run on those databases; their directory tables are not authoritative.
-- The engine creates `croffle_user_<USER_ID>` databases with the same
-  login as the original. `CREATEDB` is a cluster-wide privilege, not
-  restricted to that name pattern. Limit connections in `pg_hba.conf`
-  and use a dedicated cluster. Preserve the database comments binding
-  member databases to the original account and their own IDs. Startup
-  checks provisioned workspaces, including suspended ones; a broken
-  restore can prevent the whole installation from starting.
+- Migration `0190` ([ADR 0373](adr/0373-workspace-row-security.md), proposed)
+  uses one shared `croffle` schema. **Every physical table**, control tables
+  included, has a non-null `workspace_id` with a default from
+  `croffle.workspace()`; empty/missing transaction context resolves to null.
+  The original workspace and trusted directory use `primary`; member
+  workspaces use their existing 32-character lowercase hexadecimal IDs.
+  All unique keys and foreign keys include workspace scope. IDs may repeat
+  between workspaces without relinking events, files or actors to another
+  person. Each table enables and **forces** RLS with matching read/write
+  checks; every view uses `security_invoker`.
+- Serving queries and explicit transactions use a non-owner, non-bypass
+  LOGIN `croffle_runtime`. The pool establishes workspace context inside
+  a real transaction with `SET LOCAL croffle.workspace`;
+  commit/rollback discards it. A missing context reveals no rows and
+  cannot insert a row. There is no session-wide pool GUC or reliance on
+  each caller remembering a SQL `WHERE`. The primary directory alone
+  governs membership, relationships, grants and local shared timelines.
+  Imported directory copies in member scope remain non-authoritative.
+  Workers, event streams, settings, USER, bot memories and profile
+  locations stay workspace-local.
+- `DATABASE_URL` still owns migrations. Production administrators must
+  preinstall the runtime role with the attributes and grants described in
+  [provisioning](../README.md#postgresql-roles); the runtime role owns no
+  schema, tables or functions and belongs to no other role. Runtime
+  credentials default to the owner's password unless
+  `CROFFLE_RUNTIME_PASSWORD` is set. **Password reuse lets a stolen runtime
+  password authenticate as the owner**, defeating the privilege separation.
+  Independent passwords reduce that risk, not the engine's own authority.
+  The workspace GUC is trusted application context, not an authentication
+  secret: arbitrary SQL or a direct runtime credential can choose another
+  context. RLS is not protection against SQL injection or hostile code in
+  this same process.
+- Existing `croffle_user_<USER_ID>` databases are **offline import sources**,
+  never newly provisioned. Stop all writers, back up all databases, profile
+  volumes and the separate engine key, then run
+  `croffle-engine migrate-workspaces --dry-run` followed by the real command.
+  Source ownership and exact binding comments are verified against the
+  trusted directory; physical tables are copied with scoped IDs, constraint
+  validation, per-table counts and sequence high-water handling. Source
+  upgrades roll back; destination migrations/data/import flags commit
+  atomically, or all roll back. Dry-run rolls back the destination too.
+  Repeats skip imported members and never overwrite newer rows.
+  No source database, profile directory or key is removed. Startup refuses
+  to serve until every provisioned member, suspended ones included, is
+  imported. See the [offline backup and rollback procedure](../README.md#offline-workspace-migration).
 - The default Compose browser, fixed environment channels and
   `CROFFLE_MCP_ENDPOINTS` private-address exceptions stay with the
   original workspace, not the person who currently holds the owner role.
   A member can pair their own nodes and configure connections. Do not
   share OS accounts on nodes with users you do not trust.
 - **Not a sandbox.** The engine and AI CLIs share a host identity and
-  resources. One database role can reach all workspaces; a host operator
+  resources. The migration owner, database administrator, host operator
   or compromised process can read or change private data and credentials.
   Directory data, timelines and private drafts are in clear
-  in PostgreSQL and its backups. Protect all databases, the AI volume
-  and the separate [engine key](#engine-secret-key). Per-workspace limits
+  in PostgreSQL and its backups. Protect the shared database, legacy sources,
+  the AI volume and the separate [engine key](#engine-secret-key). Per-workspace limits
   are not an installation-wide quota on disk, memory or provider costs.
 
 ## Federation

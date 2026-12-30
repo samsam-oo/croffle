@@ -165,7 +165,7 @@ async fn upgrading_with_only_revoked_device_history_does_not_reopen_setup() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(97, &pool)
+        .run_to(97, pool.raw())
         .await
         .expect("last migration before owner setup");
     let id: i64 = sqlx::query_scalar(
@@ -182,7 +182,8 @@ async fn upgrading_with_only_revoked_device_history_does_not_reopen_setup() {
         .await
         .expect("revoke");
     let token = device_token(&db).await;
-    let server = TestServer::start(pool.clone()).await;
+    let runtime = db::runtime(&pool).await.expect("runtime role");
+    let server = TestServer::start(runtime).await;
     let addr = server.addr();
     assert_eq!(onboard(addr, &token, "eve", "Eve").await.status, 401);
     let owner = Device::from_pairing(addr, redeem(addr, &token, "device").await).await;

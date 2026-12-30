@@ -8,9 +8,9 @@
 use std::time::Duration;
 
 use croffle_engine::ai::data::{self, Provider};
+use croffle_engine::db::PgPool;
 use croffle_engine::settings;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::{Engine, JSON, PLAIN, SWIFT, attempts, body, bot_entry, step, tunings, unbound};
 use crate::fakes::TOKEN_A;

@@ -46,7 +46,7 @@ pub(crate) struct Listed(Vec<Url>);
 impl Listed {
     /// A private endpoint the operator allowed for the original workspace
     /// can itself convey authority, even with no OAuth credential.
-    pub(crate) fn for_pool(pool: &sqlx::PgPool) -> &'static Self {
+    pub(crate) fn for_pool(pool: &crate::db::PgPool) -> &'static Self {
         static PUBLIC_ONLY: Listed = Listed(Vec::new());
         if crate::accounts::member_id(pool).is_some() {
             &PUBLIC_ONLY

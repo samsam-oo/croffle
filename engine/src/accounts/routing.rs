@@ -1,7 +1,7 @@
 //! A route selects a candidate workspace, never a principal. Keep the
-//! original database's unprefixed credentials working; all later workspaces
+//! original workspace's unprefixed credentials working; all later workspaces
 //! use a random, non-secret eight-byte prefix, unrelated to user IDs.
-//! Every channel still verifies the entire credential in the selected DB.
+//! Every channel still verifies the entire credential in the selected scope.
 
 use axum::http::HeaderMap;
 
@@ -26,7 +26,7 @@ pub(crate) async fn select(
 }
 
 /// The limiter is engine-wide, including malformed and wrong-kind tokens.
-/// Charge it before the first lookup, not again in the destination DB.
+/// Charge it before the first lookup, not again in the destination workspace.
 /// Only an unspent signup link can ask for a profile (`Ok(None)`).
 pub(crate) async fn pair(
     state: &AppState,

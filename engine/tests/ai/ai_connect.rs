@@ -130,7 +130,12 @@ async fn signed_in_on_disk(harness: &Harness, account: i64, token: &str) {
 }
 
 /// Stores a value of the release with `echo` the way that release did.
-async fn store_legacy(pool: &sqlx::PgPool, key: &str, value: Value, writer: Option<i64>) {
+async fn store_legacy(
+    pool: &croffle_engine::db::PgPool,
+    key: &str,
+    value: Value,
+    writer: Option<i64>,
+) {
     sqlx::query("INSERT INTO croffle.settings (key, value, updated_by) VALUES ($1, $2::jsonb, $3)")
         .bind(key)
         .bind(value.to_string())
@@ -396,7 +401,7 @@ async fn an_upgraded_engine_switches_only_without_an_earlier_sign_in() {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrator()
-            .run_to(BEFORE_FIRST_SIGN_IN, &pool)
+            .run_to(BEFORE_FIRST_SIGN_IN, pool.raw())
             .await
             .expect("migrate to the release before tracked sign-ins");
         let old: i64 = sqlx::query_scalar(
@@ -466,7 +471,7 @@ async fn upgraded_echo_choices_keep_their_meaning_for_the_first_sign_in() {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         db::migrator()
-            .run_to(BEFORE_NO_ECHO, &pool)
+            .run_to(BEFORE_NO_ECHO, pool.raw())
             .await
             .expect("migrate to the release with echo");
         let old: i64 = sqlx::query_scalar(

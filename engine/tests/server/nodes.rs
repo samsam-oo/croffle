@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Credentials, DeviceInfo, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::node_wire::{
@@ -16,7 +17,6 @@ use croffle_engine::node_wire::{
 use croffle_engine::nodes::{self, Hub, NodeInfo};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;

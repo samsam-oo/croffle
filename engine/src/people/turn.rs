@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::db::PgPool;
+use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant, MissedTickBehavior};
 

@@ -75,7 +75,7 @@ impl Engine {
         Self::with(AppState::new).await
     }
 
-    async fn with(state: impl FnOnce(sqlx::PgPool) -> AppState) -> Self {
+    async fn with(state: impl FnOnce(crate::db::PgPool) -> AppState) -> Self {
         let database = Database::create().await;
         let state = state(database.pool.clone());
         let device = database.pair().await;
@@ -342,7 +342,7 @@ fn a_file_that_is_no_picture_to_show_is_called_what_it_is() {
 #[tokio::test]
 async fn pictures_that_need_no_download_are_bounded_together() {
     // Nothing listens there: none of these is looked up in the database.
-    let pool = sqlx::PgPool::connect_lazy("postgres://croffle@127.0.0.1:1/croffle");
+    let pool = crate::db::PgPool::connect_lazy("postgres://croffle@127.0.0.1:1/croffle");
     let state = AppState::new(pool.expect("lazy pool"));
     let context = Context {
         pool: &state.pool,

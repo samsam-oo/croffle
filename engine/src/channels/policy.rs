@@ -34,9 +34,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use crate::db::PgPool;
 use regex::{RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use super::registry::{self, Connection};
 use crate::Fault;
@@ -653,7 +653,7 @@ async fn hold(
               answered_at, expires_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7::text::numeric, CASE WHEN $8 THEN now() END, \
              now() + $9::float8 * interval '1 second') \
-         ON CONFLICT (provider, room, thread) DO UPDATE SET \
+         ON CONFLICT (workspace_id, provider, room, thread) DO UPDATE SET \
              connection_id = EXCLUDED.connection_id, \
              initiator = CASE WHEN f.connection_id = EXCLUDED.connection_id \
                  THEN f.initiator ELSE EXCLUDED.initiator END, \

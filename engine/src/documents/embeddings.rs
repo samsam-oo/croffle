@@ -23,7 +23,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::db::PgPool;
+use sqlx::{Postgres, Transaction};
 use url::{Host, Url};
 
 use super::search::Limits;
@@ -99,7 +100,7 @@ pub(super) async fn rechunk(
         "INSERT INTO croffle.document_chunks (document_id, position, content)
          SELECT $1, n.position, n.content
          FROM unnest($2::integer[], $3::text[]) AS n (position, content)
-         ON CONFLICT (document_id, position) DO NOTHING",
+         ON CONFLICT (workspace_id, document_id, position) DO NOTHING",
     )
     .bind(id)
     .bind(&positions)

@@ -6,8 +6,8 @@
 //!   other kind is `unauthorized` like an unknown one, counts against the
 //!   limiter, and stays unused. Owner setup and member invitations instead
 //!   return 422 until the recipient supplies both `username` and `name`.
-//!   Only those links accept these two extra fields. A member signup
-//!   without database creation access gets 503 `member_setup_unavailable`.
+//!   Only those links accept these two extra fields. A member workspace
+//!   that cannot be initialized gets 503 `member_setup_unavailable`.
 //! - `POST /api/nodes/pair` `{}` mints a single-use node pairing token,
 //!   valid for five minutes, and answers `{"token":"<pairing token>"}`. It
 //!   never mints device tokens; while

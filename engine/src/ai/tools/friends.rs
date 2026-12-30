@@ -248,7 +248,7 @@ async fn authorize(
 
 /// Only the direct public child of this question, never another message,
 /// private request, draft, rule or decision. No connection held while idle.
-async fn reply(db: &sqlx::PgPool, room: &str, question: &str) -> Result<Value, Fault> {
+async fn reply(db: &crate::db::PgPool, room: &str, question: &str) -> Result<Value, Fault> {
     loop {
         time::sleep(Duration::from_secs(1)).await;
         let row: Option<(String, Option<Value>)> = sqlx::query_as(

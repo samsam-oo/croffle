@@ -97,7 +97,7 @@ use std::iter::Peekable;
 use std::mem::take;
 use std::str::Chars;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use crate::Fault;
 use crate::channels::commands::Operation;

@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 use tokio::sync::mpsc;
 
 use super::data::{self, Attempt, Provider};

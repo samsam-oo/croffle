@@ -188,7 +188,9 @@ async fn start(
             return Err(fault);
         }
     };
-    chain::check_command(&mut *context.pool.acquire().await?, context.turn).await?;
+    let mut tx = context.pool.begin().await?;
+    chain::check_command(&mut tx, context.turn).await?;
+    tx.commit().await?;
     let gated = request
         .gated(context.pool, context.bot, context.approval_mode)
         .await?;

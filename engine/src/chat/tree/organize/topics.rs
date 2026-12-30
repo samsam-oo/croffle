@@ -4,9 +4,10 @@
 
 use std::collections::HashMap;
 
+use crate::db::PgPool;
 use futures_util::TryStreamExt;
 use serde::Serialize;
-use sqlx::{PgPool, types::Json};
+use sqlx::types::Json;
 
 use super::{MAX_EXCERPT, Offered, eligible, related};
 use crate::Fault;
@@ -49,7 +50,7 @@ const SAVE: &str = "\
     INSERT INTO croffle.organize_topics AS old (session_id, user_cursor, topics) \
     SELECT * FROM jsonb_to_recordset($1) AS fresh(session_id bigint, user_cursor bigint, topics text[]) \
     ORDER BY session_id \
-    ON CONFLICT (session_id) DO UPDATE \
+    ON CONFLICT (workspace_id, session_id) DO UPDATE \
         SET user_cursor = excluded.user_cursor, topics = excluded.topics \
         WHERE old.user_cursor < excluded.user_cursor";
 

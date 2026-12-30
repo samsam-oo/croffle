@@ -51,10 +51,11 @@ use std::collections::{BTreeMap, HashSet};
 #[cfg(test)]
 use std::sync::LazyLock;
 
+use crate::db::PgPool;
 use croffle_proto::v1;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use zeroize::Zeroize;
 
 use super::{discord, policy, slack, webhook};

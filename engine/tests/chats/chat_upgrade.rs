@@ -5,7 +5,7 @@
 //! Migrations `0162`, `0167` and `0168` came after later numbers were in use.
 
 use croffle_engine::db;
-use sqlx::PgPool;
+use croffle_engine::db::PgPool;
 
 use crate::support::TestDb;
 
@@ -101,7 +101,7 @@ async fn chats_of_one_group_become_independent_with_the_same_bots() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(WITH_GROUPS, &pool)
+        .run_to(WITH_GROUPS, pool.raw())
         .await
         .expect("migrate to before the end of groups");
     let device = legacy_device(&pool).await;
@@ -155,7 +155,7 @@ async fn chats_of_one_group_become_independent_with_the_same_bots() {
     let order = rows(&pool, ORDER).await;
 
     db::migrator()
-        .run_to(WITHOUT_GROUPS, &pool)
+        .run_to(WITHOUT_GROUPS, pool.raw())
         .await
         .expect("end the groups");
 
@@ -219,7 +219,7 @@ async fn chats_holding_only_channel_messages_are_marked_and_nothing_is_lost() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(ALL_LISTED, &pool)
+        .run_to(ALL_LISTED, pool.raw())
         .await
         .expect("migrate to before the mark");
     let device = legacy_device(&pool).await;
@@ -310,7 +310,7 @@ async fn chats_holding_only_channel_messages_are_marked_and_nothing_is_lost() {
     let order = rows(&pool, ORDER).await;
 
     db::migrator()
-        .run_to(CHANNEL_ONLY, &pool)
+        .run_to(CHANNEL_ONLY, pool.raw())
         .await
         .expect("mark the channel chats");
 
@@ -339,7 +339,7 @@ async fn upgrade_archives_imported_direct_chats_once_even_if_continued() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(121, &pool)
+        .run_to(121, pool.raw())
         .await
         .expect("before imported chats were archived");
     let device = legacy_device(&pool).await;
@@ -398,7 +398,7 @@ async fn upgrade_archives_imported_direct_chats_once_even_if_continued() {
     };
 
     db::migrator()
-        .run_to(122, &pool)
+        .run_to(122, pool.raw())
         .await
         .expect("archive existing imports");
     assert_eq!(archived().await, ["Continued", "Split", "Untouched"]);
@@ -434,14 +434,16 @@ async fn late_migrations_end_in_the_same_schema() {
     let fresh_pool = fresh.pool().await;
     let db = TestDb::create().await;
     let pool = db.pool().await;
+    // Reproduce the historical schema before the missing migrations landed.
+    // Later migrations (including RLS) require those tables to be complete.
     let mut early = db::migrator();
     early.migrations = early
         .iter()
-        .filter(|migration| !LATE.contains(&migration.version))
+        .filter(|migration| migration.version <= 170 && !LATE.contains(&migration.version))
         .cloned()
         .collect::<Vec<_>>()
         .into();
-    early.run(&pool).await.expect("migrate without them");
+    early.run(pool.raw()).await.expect("migrate without them");
     let device = legacy_device(&pool).await;
     let bot = legacy_bot(&pool, device, "Croffle").await;
     let chat: i64 =

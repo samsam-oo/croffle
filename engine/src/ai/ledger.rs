@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use super::compact::Meter;
 use super::data::{Profile, Provider};

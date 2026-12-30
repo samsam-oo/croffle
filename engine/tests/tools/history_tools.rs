@@ -17,11 +17,11 @@ use croffle_engine::ai::tools::{self, Context, Focus};
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::config::ApprovalMode;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::nodes::Hub;
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::TestDb;
 
@@ -513,7 +513,7 @@ async fn recall_is_forbidden_while_the_bots_setting_is_off() {
     ] {
         sqlx::query(
             "INSERT INTO croffle.chat_context_settings (bot_id, recall) VALUES ($1, $2) \
-             ON CONFLICT (bot_id) DO UPDATE SET recall = EXCLUDED.recall",
+             ON CONFLICT (workspace_id, bot_id) DO UPDATE SET recall = EXCLUDED.recall",
         )
         .bind(bot)
         .bind(on)

@@ -94,6 +94,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{StatusCode, Uri};
@@ -103,7 +104,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use croffle_proto::v1;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use subtle::ConstantTimeEq as _;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
@@ -673,7 +674,7 @@ async fn start(
     sqlx::query(
         "INSERT INTO croffle.mcp_oauth_pending (server_id, state_hash, device_id, expires_at) \
          VALUES ($1, $2, $3, now() + $4 * interval '1 second') \
-         ON CONFLICT (server_id) DO UPDATE SET state_hash = EXCLUDED.state_hash, \
+         ON CONFLICT (workspace_id, server_id) DO UPDATE SET state_hash = EXCLUDED.state_hash, \
          device_id = EXCLUDED.device_id, expires_at = EXCLUDED.expires_at",
     )
     .bind(id)

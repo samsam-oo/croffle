@@ -28,6 +28,7 @@ use croffle_engine::ai::{Ai, ModelOverride};
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::{Action, Chat};
+use croffle_engine::db::PgPool;
 use croffle_engine::documents::idle;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
@@ -36,7 +37,6 @@ use croffle_engine::nodes::Hub;
 use croffle_engine::{Fault, db};
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::fakes::{self, CLAUDE_ALPHA, CLAUDE_BRAVO, Fakes, TOKEN_A, TOKEN_B};
@@ -1540,7 +1540,7 @@ async fn the_upgrade_flattens_the_folders_of_bots_and_groups() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(BEFORE_CHAT_ROOTS, &pool)
+        .run_to(BEFORE_CHAT_ROOTS, pool.raw())
         .await
         .expect("migrate to before chat roots");
     let device: i64 = sqlx::query_scalar(
@@ -1648,7 +1648,7 @@ async fn the_upgrade_flattens_the_folders_of_bots_and_groups() {
         .expect("read legacy history");
 
     db::migrator()
-        .run_to(BEFORE_FLAT_CHATS, &pool)
+        .run_to(BEFORE_FLAT_CHATS, pool.raw())
         .await
         .expect("migrate to before the flat list");
     let crew: i64 = sqlx::query_scalar(
@@ -1792,7 +1792,7 @@ async fn the_upgrade_shows_group_folders_from_before_any_group() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(BEFORE_CHAT_ROOTS, &pool)
+        .run_to(BEFORE_CHAT_ROOTS, pool.raw())
         .await
         .expect("migrate to before chat roots");
     let device: i64 = sqlx::query_scalar(

@@ -12,9 +12,10 @@ them and their shared bots in **Chats**. Use `mina` on your engine or
 ## Status
 
 Pre-alpha. **Upgrading an existing installation?** Your devices stay
-paired to the first account. [Prepare PostgreSQL](#local-accounts)
-before inviting others. Below, “all paired devices” means those of one
-account, not every user on the engine.
+paired to the first account. [Provision the runtime role and migrate existing
+workspaces offline](#upgrade-and-operation) before starting the new engine.
+Below, “all paired devices” means those of one account, not every user on
+the engine.
 
 **Before upgrading:** New and existing bots now default to **Auto** for
 all ten approvals and **Manage Croffle** on. Saved settings still win
@@ -240,6 +241,12 @@ DATABASE_URL='postgres://<USER>:<PASSWORD>@localhost/<DB>' \
   cargo run -p croffle-engine     # 127.0.0.1:3000: the app at /, GET /healthz
 ```
 
+`DATABASE_URL` is the **migration owner**, not the serving identity. First
+[provision `croffle_runtime`](#postgresql-roles) on a custom PostgreSQL setup.
+Fresh Compose volumes do this automatically. Serving connections use that
+non-owner LOGIN role with the same connection options and password, unless
+`CROFFLE_RUNTIME_PASSWORD` supplies an independent password.
+
 Run the engine from the repository root, or set `CROFFLE_WEB_ROOT` to the
 built `web/dist`; without it the engine runs without the app. The app
 talks only to the origin that served it: open it from the engine or from
@@ -366,7 +373,12 @@ Caddy stack with an isolated engine network instead.
    DNS hostname, e.g. `engine.example.com` (no scheme or port). The
    template sets `CROFFLE_TRAEFIK_HOST` from it. Run `openssl rand -hex 32`
    twice and set `POSTGRES_PASSWORD` and `CROFFLE_DB_PASSWORD` to different
-   results. Leave `CROFFLE_PROXY_KEY` unset. Public client IPs are blocked
+   results. Optionally generate a third, independent value for
+   `CROFFLE_RUNTIME_PASSWORD` (recommended); unset or empty defaults to
+   `CROFFLE_DB_PASSWORD` on fresh volumes. Existing volumes need the
+   [role provisioning and offline upgrade](#upgrade-and-operation) too;
+   changing Environment does not change stored role passwords.
+   Leave `CROFFLE_PROXY_KEY` unset. Public client IPs are blocked
    by default (`CROFFLE_ALLOW_PUBLIC=0`); set `CROFFLE_ALLOW_PUBLIC=1` only for
    intentional public access. Unlike the old Dokploy template, this one
    uses the same approval defaults as other deployments. See the
@@ -1062,78 +1074,193 @@ aren't covered by this upgrade rule. **Review Computer use before upgrading.**
 On Auto, bots can use existing sign-ins without asking, even in eligible
 scheduled tasks. Choose Manual to review each browser action.
 
-1. **Before upgrading**, stop older engine processes and back up PostgreSQL,
-   the AI volume and the [engine secret key](#the-engines-secret-key)
-   (keep the key separately). Do not mix old and new engines against the
-   same data. The new version migrates the original account at startup.
-2. **New Compose volumes** have the required permissions. On an **older
-   stock volume** (including `pnpm dev`), the engine cannot grant itself
-   access. **Do not delete the volume.** With the engine stopped, have
-   the PostgreSQL administrator check the existing cluster. Only on a
-   dedicated croffle cluster, grant the stock engine login the missing
-   privilege with `ALTER ROLE croffle_engine CREATEDB;`. This lets it
-   create databases cluster-wide.
+Migration `0190` replaces one database per person with **one shared
+`croffle` schema**, protected by PostgreSQL row-level security (RLS).
+The original workspace and trusted account directory use `primary`;
+members use their existing stable IDs. Numeric object IDs may still repeat
+between workspaces. Device keys, pairing and the HTTP/WebSocket API do not
+change. **This is an offline upgrade, not a rolling deployment.** Startup
+refuses to serve while any provisioned member is not imported.
 
-   Back up the active `pg_hba.conf` (`SHOW hba_file;`). Keep the original
-   database rule and add this member rule alongside it if missing:
+##### PostgreSQL roles
 
-   ```text
-   host    /^croffle_user_[0-9a-f]{32}$    croffle_engine    samenet    scram-sha-256
-   ```
+Fresh Compose volumes, including Dokploy, create:
 
-   Check `pg_hba_file_rules` for errors, reload with
-   `SELECT pg_reload_conf();` and verify PostgreSQL accepted the rules
-   before restarting the engine. For custom rules use step 3 instead.
-3. **Other PostgreSQL setups:** keep `DATABASE_URL` pointing at the
-   original database. To invite users the engine's login role must be
-   able to migrate that database, create databases (`CREATEDB`) and
-   connect to the ones it creates on the same server. Allow that role
-   from the engine only, for the original database and names matching
-   `^croffle_user_[0-9a-f]{32}$`. Reserve those names for croffle.
-   `CREATEDB` applies cluster-wide. Do not give the engine superuser or
-   `CREATEROLE`. Use an empty `template1` apart from trusted extensions;
-   see [optional semantic search](docs/documents.md#embedding-service).
+- `croffle_engine`: the non-superuser migration owner in `DATABASE_URL`,
+  owning the database, schema and tables, with **no `CREATEDB` or
+  `CREATEROLE`**.
+- `croffle_runtime`: a separate **LOGIN**, non-owner, non-superuser,
+  `NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS` role. It receives
+  `CONNECT`, schema `USAGE`, table/view access and sequence privileges,
+  not schema `CREATE`, table ownership, `TRUNCATE` or DDL privileges.
 
-**Member setup unavailable (`503`, `member_setup_unavailable`).** Check
-the role the engine actually uses on the original database. In a SQL
-session as that login, run:
+Runtime has no membership in the migration-owner role or any other role.
+The two pools authenticate independently; role membership is not a
+prerequisite for migration.
 
-```sql
-SELECT rolcreatedb FROM pg_roles WHERE rolname = current_user;
+By default both logins use `CROFFLE_DB_PASSWORD`. Set
+`CROFFLE_RUNTIME_PASSWORD` to an independently generated password to separate
+the credentials (recommended). An empty override means the default.
+**A reused password is not a credential privilege boundary:** someone who
+steals it can also authenticate as the migration owner. The engine process
+retains migration authority even with independent passwords. RLS is a
+boundary for scoped database operations, not a sandbox against a compromised
+engine, AI CLI or operator.
+
+**Existing volumes do not rerun initialization.** Before starting the new
+engine, have the PostgreSQL administrator preinstall `croffle_runtime`.
+The production migration login need not, and should not, have `CREATEROLE`.
+For a stock Compose cluster, set the desired optional password in the
+postgres and engine environments, then run the following **only if the
+runtime role does not exist**. This reads passwords inside `psql`, never
+from command arguments; keep terminal recording off.
+
+```sh
+dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+dc exec -T postgres sh -eu -c \
+  'PGPASSWORD=$POSTGRES_PASSWORD exec psql -Xw -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d croffle' <<'SQL'
+\getenv engine_password CROFFLE_DB_PASSWORD
+\getenv runtime_password CROFFLE_RUNTIME_PASSWORD
+SELECT coalesce(nullif(:'runtime_password', ''), :'engine_password') AS runtime_password \gset
+CREATE ROLE croffle_runtime WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+  NOREPLICATION NOBYPASSRLS PASSWORD :'runtime_password';
+GRANT CONNECT ON DATABASE croffle TO croffle_runtime;
+ALTER ROLE croffle_engine NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+SQL
 ```
 
-If false, stop the engine and back up as in step 1. Follow step 2 for
-an older stock volume or step 3 for a custom installation. Check the
-connection rules too:
-permission to create a database doesn't grant network access to it.
-After the upgrade, retry while the invitation is valid or issue a new
-one if it expired. First owner setup uses the original database.
+If the existing postgres container predates the override variable, recreate
+**only that service**, without deleting volumes, with the updated Compose
+files/environment before running this command. For an existing runtime role,
+inspect its attributes, memberships, ownership and stored password instead
+of blindly recreating it. Rotate its password with `psql`'s `\password`
+prompt and update the engine override together; editing `.env` alone never
+rotates a database password.
 
-There are up to 16 accounts including the first. Each additional account
-has a database `croffle_user_<USER_ID>`, a pool of up to five connections
-and its own workers. Budget connections, storage and compute accordingly.
-A dump of the original database alone is **not** a backup of the other
-workspaces. Restore all databases together, preserving names, owners,
-access grants and database comments (for example, use `pg_dump --create`
-for each), with the matching AI volume and engine key. A missing or
-mismatched workspace database prevents startup; restore the original
-instead of creating an empty replacement.
+**Custom installations and older role names:** substitute the actual
+`DATABASE_URL` migration owner and database for `croffle_engine`/`croffle`.
+That owner needs ownership of the existing `croffle` schema and its objects,
+and `CONNECT` and database `CREATE` for migrations. A grant of DML alone
+cannot migrate existing tables. Preserve the owner of
+legacy member databases: the importer requires it to match the migration
+login. Runtime must own no croffle objects and have no membership permitting
+it to inherit or `SET ROLE` to the owner, superuser or any RLS-bypass role.
+Migration `0190` installs RLS and object grants; it creates a missing role only
+when run by a superuser in disposable test clusters. Do not use a superuser
+`DATABASE_URL` in production.
 
-Unused invitations don't reserve a place. Suspended accounts and any
-reservations from the previous version still count toward the limit.
-Existing accounts keep their devices; old device links still work until
-used or expired. A new invitation cannot recover an existing account.
-If database setup fails before the new account is created, correct any
-database access issue and have the recipient try again before expiry or
-request another invitation. An interruption during member signup can
-leave an unused database on disk. Check the
-[recovery notes](docs/security.md#member-invitations) before cleanup.
+Back up the active `pg_hba.conf` (`SHOW hba_file;`). Allow both logins from
+the engine to the **shared** database, using SCRAM (and TLS off-host).
+Keep the migration owner's existing rule for
+`^croffle_user_[0-9a-f]{32}$` until import is complete; runtime never needs
+those databases. Fresh files retain that owner-only rule for legacy imports.
+For stock Compose the shared rule is:
+
+```text
+host    croffle    croffle_engine,croffle_runtime    samenet    scram-sha-256
+```
+
+Use your actual engine network and role names on other setups. Check
+`pg_hba_file_rules` for errors, reload with `SELECT pg_reload_conf();`, and
+verify the rules were accepted. Dokploy's HBA is an inline Compose config:
+update that config too, not just a file inside the container. Neither role
+needs `CREATEDB`; remove a legacy grant as above.
+
+##### Offline workspace migration
+
+1. **Stop every old engine and writer first**, including other replicas and
+   development engines sharing the data. Keep them stopped through backup,
+   dry-run and import. Stop the browser service before taking its profile
+   backup. Do not delete volumes or run `down -v`. Keep the old engine image,
+   Compose project name, environment and PostgreSQL image/extension versions.
+   Already dispatched node actions and external posts cannot be rolled back.
+2. **Take an offline, restorable backup.** Save the original database and
+   **every provisioned member database**, including suspended accounts, with
+   names, owners, ACLs, comments and sequences (for example `pg_dump -Fc
+   --create` for each, as the PostgreSQL administrator). Save cluster roles
+   and grants separately (`pg_dumpall --globals-only --no-role-passwords`);
+   preserve passwords in your secret store, not a public file. A dump of
+   `croffle` alone is not a pre-upgrade backup. Verify a restore into a
+   throwaway cluster before proceeding.
+   Back up `ai-profiles`, browser profiles (also profiles on nodes), and the
+   [engine key](#the-engines-secret-key) as one consistent set. Keep the key
+   separately protected. Preserve file ownership/modes, member subdirectories,
+   externally supplied `CROFFLE_SECRET_KEY` and external reader configuration.
+   The importer neither moves files nor replaces keys. Do not copy live
+   PostgreSQL data files as a substitute for a proper backup.
+3. Provision the roles above, retain access to legacy sources, and install
+   the new engine image **without starting the serving engine**. Use the
+   exact same Compose files, profiles and environment as the installation
+   (add overlays to `dc` above). Run a one-shot operator container:
+
+   ```sh
+   dc run --rm --no-deps --entrypoint croffle-engine engine migrate-workspaces --dry-run
+   dc run --rm --no-deps --entrypoint croffle-engine engine migrate-workspaces
+   ```
+
+   Outside Compose the equivalent is
+   `croffle-engine migrate-workspaces [--dry-run]` with the existing
+   `DATABASE_URL` and optional `CROFFLE_RUNTIME_PASSWORD` in its environment.
+   On Dokploy, with the application stopped, use the matching image and the
+   same database/network and profile/key mounts for a one-shot container;
+   do not restart the app just to `docker exec` the command.
+4. Inspect the command's verification report. It discovers pending members
+   from the **trusted primary directory**, not arbitrary database names.
+   Each source must be `croffle_user_<USER_ID>` on the same PostgreSQL server,
+   owned by the migration login, allow connections, and carry the exact
+   binding comment `croffle:<PRIMARY_USER_ID>:<USER_ID>`. Missing or mismatched
+   sources stop the import; restore the correct source rather than create an
+   empty replacement. Legacy abandoned setup databases are not live members.
+5. Dry-run rolls back destination migrations, data and import markers. Source
+   upgrades needed for copying also roll back, in both modes. The real command
+   commits destination migrations, all pending members' data and their
+   `workspace_imported` markers **together**, after table-count and constraint
+   verification. It copies physical tables, including files, hidden/retired
+   records and the full event log, not only active views. Workspace-scoped
+   keys preserve colliding IDs; shared sequences advance beyond imported
+   allocations, including gaps. It does not drop, rename or rewrite the old
+   databases. An error rolls back the destination; fix the cause and repeat.
+   Successful repeats skip already imported members, even when their source
+   databases are offline, and do not overwrite subsequent shared-data edits.
+   Locks are an extra guard, not an online-migration facility: acquisition
+   waits at most five seconds. Unknown/nontransactional migrations, schema
+   mismatches and custom non-unit/cycling sequences are rejected, not
+   partially copied. Resolve unsupported customization before retrying.
+6. Only after successful import, start the new engine and browser. Check each
+   account's existing device, chats/files, nodes, schedules and sign-ins
+   before reopening access. All new members now get rows in the shared
+   database, not another database. Keep the legacy databases read-only/offline
+   and the backups until you accept the upgrade; the importer never deletes
+   them. You may later remove the legacy HBA rule as a separate operator task.
+
+**Rollback:** keep all engines stopped. A failed/dry-run import leaves no
+committed destination cutover. For a committed upgrade, restore the
+pre-upgrade **original and all member databases**, roles/grants, matching
+profile volumes and the original engine key/configuration into a separate
+cluster or freshly restored volumes; then run the old matching images.
+Do not run the old engine against the upgraded shared schema or try to undo
+it by dropping `workspace_id`. Legacy databases alone are not sufficient:
+the original database changed too. New writes after reopening access are
+not in the old sources; rollback discards them unless separately reconciled.
+There is no online dual-write, merge-back, tenant export or automatic
+downgrade, and no zero-downtime claim.
+
+There are still up to **16 accounts**, including the first, suspended
+accounts and legacy reservations; unused invitations reserve no place.
+One runtime pool is shared, while workers, event streams and file
+locations remain workspace-specific. Budget total connections, disk,
+memory and provider costs. After cutover, back up the shared database plus
+profiles and engine keys together. An invitation cannot recover an existing
+account; correct database permissions and retry an unexpired invitation if
+setup failed. Never grant `CREATEDB` to fix member signup.
 
 ### Pairing and operator commands
 
-Operator commands talk to the database directly, need `DATABASE_URL`, and
-apply pending migrations first. With the installation's `DATABASE_URL`
-they operate on the **original account**, even after an ownership transfer.
+Operator commands talk to the database directly and need the migration-owner
+`DATABASE_URL`. Ordinary commands apply pending migrations first;
+`migrate-workspaces [--dry-run]` owns the offline transactional upgrade above.
+With the installation's `DATABASE_URL`, ordinary commands operate on the
+**original account**, even after an ownership transfer.
 Device and node numbers may repeat in other workspaces. Use the app to
 pair and manage devices for those accounts. Secrets are never passed as
 arguments. With the Compose stack, run commands in the engine container, where `DATABASE_URL`

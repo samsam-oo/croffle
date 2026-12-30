@@ -515,7 +515,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
              (id, me, bot_id, timeline, local_version, local_policy, created_at, \
               sent_at, quotes, replies) \
              VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9, $10) \
-             ON CONFLICT (id) DO UPDATE SET timeline = excluded.timeline, \
+             ON CONFLICT (workspace_id, id) DO UPDATE SET timeline = excluded.timeline, \
                sent_at = excluded.sent_at, quotes = excluded.quotes, replies = excluded.replies, \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
                bot_id = excluded.bot_id, \

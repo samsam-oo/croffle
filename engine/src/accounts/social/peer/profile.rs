@@ -75,7 +75,7 @@ impl Profile {
         .await?;
         let result = sqlx::query(
             "INSERT INTO croffle.remote_people AS p (id, domain, username, name, status, avatar) \
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO UPDATE \
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (workspace_id, id) DO UPDATE \
              SET domain = EXCLUDED.domain, username = EXCLUDED.username, name = EXCLUDED.name, \
                  status = EXCLUDED.status, avatar = EXCLUDED.avatar, current_handle = true \
              WHERE p.domain = EXCLUDED.domain OR NOT croffle.remote_bound(p.id)",

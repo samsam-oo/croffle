@@ -35,7 +35,7 @@
 //! Any other reply text, a mention of no single member included, is just
 //! text. A reply never names a guest.
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use crate::Fault;
 

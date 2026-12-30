@@ -14,10 +14,12 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::sync::OnceCell;
 
 /// What migrations generate rather than state: the IDs of the first account
-/// and of the next workspace, which names a database of the cluster, and the
+/// and of the next workspace, which scopes its rows in the shared schema, and the
 /// age of the first document. A copy gets its own, as if just migrated. The
 /// triggers would refuse a new account ID and end the setup of the owner.
 const RENEW: &str = "
+    BEGIN;
+    SELECT set_config('croffle.workspace', 'primary', true);
     ALTER TABLE croffle.users DISABLE TRIGGER USER;
     WITH account AS (
         UPDATE croffle.users SET id = DEFAULT, route = DEFAULT RETURNING id
@@ -29,6 +31,7 @@ const RENEW: &str = "
     UPDATE croffle.member_setup SET id = DEFAULT;
     ALTER TABLE croffle.users ENABLE TRIGGER USER;
     UPDATE croffle.documents SET created_at = DEFAULT, updated_at = DEFAULT;
+    COMMIT;
 ";
 
 /// Creates the database `name` in `cluster` with all of `migrations` applied.

@@ -98,6 +98,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::db::PgPool;
 use axum::Extension;
 use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -109,7 +110,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::PgExecutor;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{self, Instant, MissedTickBehavior};
 use zeroize::{Zeroize, Zeroizing};
@@ -262,7 +263,7 @@ async fn store(
              (SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'node' FOR KEY SHARE) d \
          WHERE coalesce($7::integer, 0) = 0 OR EXISTS \
              (SELECT 1 FROM croffle.node_grants WHERE node_id = d.id FOR KEY SHARE) \
-         ON CONFLICT (node_id) DO UPDATE \
+         ON CONFLICT (workspace_id, node_id) DO UPDATE \
          SET scopes = EXCLUDED.scopes | (node_grants.scopes & $4), \
              bot_ids = CASE WHEN $6 THEN EXCLUDED.bot_ids ELSE node_grants.bot_ids END, \
              granted_by = EXCLUDED.granted_by, granted_at = now() \

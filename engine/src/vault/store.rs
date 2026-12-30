@@ -6,9 +6,10 @@
 
 use std::path::Path;
 
+use crate::db::PgPool;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
+use sqlx::{FromRow, Postgres, Row, Transaction};
 
 use super::keys::{Version, Workspace};
 use super::values::Values;

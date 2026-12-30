@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use crate::mcp::oauth::store::{self, Vault};
 use crate::{Fault, channels, integrations, notifications, settings, vault};

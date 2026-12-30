@@ -4,7 +4,6 @@
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::db;
 use serde_json::{Value, json};
-use sqlx::AssertSqlSafe;
 
 use crate::support::accounts::{ACCOUNTS, Device, finish, onboard, pairing, parsed, redeem, start};
 use crate::support::engine::device_token;
@@ -52,7 +51,7 @@ async fn an_existing_profile_and_room_belong_to_the_already_paired_owner() {
     let db = TestDb::create().await;
     let pool = db.pool().await;
     db::migrator()
-        .run_to(84, &pool)
+        .run_to(84, pool.raw())
         .await
         .expect("last migration with optional profiles");
     let user = "ac".repeat(16);
@@ -82,7 +81,8 @@ async fn an_existing_profile_and_room_belong_to_the_already_paired_owner() {
         .await
         .expect("legacy independent room");
     db::migrate(&pool).await.expect("upgrade to accounts");
-    let server = TestServer::start(pool.clone()).await;
+    let runtime = db::runtime(&pool).await.expect("runtime role");
+    let server = TestServer::start(runtime).await;
     let alice = Device::authenticated(server.addr(), device, key).await;
     assert_eq!(alice.user, user);
     let snapshot = alice.get(ACCOUNTS).await;
@@ -225,94 +225,72 @@ async fn only_the_recipient_chooses_a_profile_and_can_correct_it_before_joining(
 }
 
 #[tokio::test]
-async fn missing_createdb_blocks_member_links_but_not_device_pairing() {
+async fn member_setup_and_device_pairing_need_no_database_creation_privilege() {
     let (harness, _home) = start().await;
-    let mut owner = Device::owner(&harness).await;
-    let link = owner.invitation().await;
-    let token = &link["token"];
-
-    // This database's owner can assume pg_database_owner, which lacks
-    // CREATEDB. No cluster role changes or privileges on other tests' data.
-    sqlx::raw_sql(
-        "GRANT USAGE ON SCHEMA croffle TO pg_database_owner; \
-         GRANT ALL ON ALL TABLES IN SCHEMA croffle TO pg_database_owner; \
-         GRANT ALL ON ALL SEQUENCES IN SCHEMA croffle TO pg_database_owner",
+    let owner = Device::owner(&harness).await;
+    let restricted: bool = sqlx::query_scalar(
+        "SELECT NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb \
+         FROM pg_roles WHERE rolname = current_user",
     )
-    .execute(&harness.pool)
+    .fetch_one(&harness.pool)
     .await
-    .expect("allow workspace access");
-    let restricted = sqlx::postgres::PgPoolOptions::new()
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                sqlx::query("SET ROLE pg_database_owner")
-                    .execute(conn)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(harness.db.options())
-        .await
-        .expect("connect without database creation access");
-    let server = TestServer::start(restricted.clone()).await;
-    owner.addr = server.addr();
-
-    let unavailable = r#"{"error":"member_setup_unavailable"}"#;
-    owner
-        .write(ACCOUNTS, &json!({"op":"invite"}))
-        .await
-        .assert_json(503, unavailable);
-    assert_eq!(redeem(owner.addr, token, "device").await.status, 422);
-    onboard(owner.addr, token, "sam", "Sam")
-        .await
-        .assert_json(503, unavailable);
-    let outstanding: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.member_invites")
-        .fetch_one(&harness.pool)
-        .await
-        .expect("only the original invitation");
-    assert_eq!(outstanding, 1);
+    .expect("runtime privileges");
+    assert!(restricted);
+    let member = owner.invite("sam").await;
+    assert_eq!(member.get(ACCOUNTS).await["me"]["username"], "sam");
+    let pool = harness.pool.workspace(&member.user);
+    let fresh: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM croffle.documents WHERE bot_id IS NULL AND content = ''), \
+                (SELECT count(*) FROM croffle.inbox_version), \
+                (SELECT count(*) FROM croffle.vault_control WHERE NOT locked AND epoch = 0), \
+                (SELECT count(*) FROM croffle.phone_alerts WHERE after_minutes = 3)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("fresh workspace defaults");
+    assert_eq!(fresh, (1, 1, 1, 1));
     let device = owner.post(ACCOUNTS, &json!({"op":"pair"})).await;
     assert_eq!(owner.join(&device).await.user, owner.user);
-    server.stop().await;
-    restricted.close().await;
-
-    // Restoring access lets the recipient finish with the original link.
-    let retry = onboard(harness.addr(), token, "sam", "Sam").await;
-    assert_eq!(retry.status, 200);
     finish(harness).await;
 }
 
 #[tokio::test]
-async fn interrupted_workspace_setup_neither_publishes_a_member_nor_spends_the_link() {
+async fn interrupted_workspace_setup_never_reassigns_an_abandoned_profile_or_spends_the_link() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;
     let link = owner.invitation().await;
     let token = &link["token"];
-    let database: String =
-        sqlx::query_scalar("SELECT format('%I', 'croffle_user_' || id) FROM croffle.member_setup")
-            .fetch_one(&harness.pool)
-            .await
-            .expect("next workspace name");
-    // An open database without an ownership marker must not be adopted.
-    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {database}")))
-        .execute(&harness.pool)
+    let pending: String = sqlx::query_scalar("SELECT id FROM croffle.member_setup")
+        .fetch_one(&harness.pool)
         .await
-        .expect("create unmarked database");
-    let failed = onboard(owner.addr, token, "bob", "Bob").await;
-    assert_eq!(failed.status, 503);
+        .expect("pending workspace");
+    let abandoned = harness.pool.workspace(&pending);
+    sqlx::query("INSERT INTO croffle.actors (id) VALUES (9191)")
+        .execute(&abandoned)
+        .await
+        .expect("interrupted signup already recorded a device");
+    sqlx::query(
+        "INSERT INTO croffle.documents (bot_id, title, content) \
+         VALUES (NULL, 'USER', 'Private abandoned profile')",
+    )
+    .execute(&abandoned)
+    .await
+    .expect("partially initialized profile");
+
+    assert_eq!(onboard(owner.addr, token, "bob", "Bob").await.status, 503);
     let snapshot = owner.get(ACCOUNTS).await;
     assert_eq!(snapshot["members"], json!([snapshot["me"]]));
     assert_eq!(redeem(owner.addr, token, "device").await.status, 422);
 
-    // Restore the state left by a crash just after CREATE DATABASE.
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "ALTER DATABASE {database} ALLOW_CONNECTIONS false"
-    )))
-    .execute(&harness.pool)
-    .await
-    .expect("close unmarked database");
-    let retry = onboard(owner.addr, token, "sam", "Sam").await;
-    let sam = Device::from_pairing(owner.addr, retry).await;
-    assert_eq!(sam.get(ACCOUNTS).await["me"]["username"], "sam");
+    let sam =
+        Device::from_pairing(owner.addr, onboard(owner.addr, token, "sam", "Sam").await).await;
+    assert_ne!(sam.user, pending);
+    let profile: String =
+        sqlx::query_scalar("SELECT content FROM croffle.documents WHERE bot_id IS NULL")
+            .fetch_one(&harness.pool.workspace(&sam.user))
+            .await
+            .expect("new profile");
+    assert!(profile.is_empty());
     let bob = owner.invite("bob").await;
     assert_ne!(sam.user, bob.user);
     finish(harness).await;

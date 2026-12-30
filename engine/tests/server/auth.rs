@@ -6,12 +6,13 @@ use std::time::Duration;
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Contact, Credentials, DeviceInfo, Kind, Principal};
 use croffle_engine::db;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::node_wire::SHELL;
 use croffle_engine::nodes::{self, Hub};
 use croffle_engine::user_agent::Client;
 use croffle_proto::v1;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::AssertSqlSafe;
 
 use crate::support::{self, TestDb};
 
@@ -809,7 +810,7 @@ async fn upgrade_purges_revoked_devices_and_keeps_history() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_PURGE, &pool)
+        .run_to(BEFORE_PURGE, pool.raw())
         .await
         .expect("migrate to before the purge");
     let (active_key, revoked_key) = ("1a".repeat(32), "2b".repeat(32));
@@ -872,15 +873,15 @@ async fn upgrade_purges_revoked_devices_and_keeps_history() {
     assert_eq!(rows(&pool, "node_grants", "granted_by", revoked).await, 1);
     assert_eq!(rows(&pool, "events", "actor_id", revoked).await, 1);
     assert_eq!(rows(&pool, "bots", "created_by", revoked).await, 1);
-    // The actors table holds nothing but the ID.
+    // Only the workspace-local ID survives. Its scope identifies no device.
     let columns: Vec<String> = sqlx::query_scalar(
         "SELECT column_name::text FROM information_schema.columns \
-         WHERE table_schema = 'croffle' AND table_name = 'actors'",
+         WHERE table_schema = 'croffle' AND table_name = 'actors' ORDER BY column_name",
     )
     .fetch_all(&pool)
     .await
     .expect("read actor columns");
-    assert_eq!(columns, ["id"]);
+    assert_eq!(columns, ["id", "workspace_id"]);
     // Purged IDs revoke again as removed; never-paired ones stay unknown.
     for id in [revoked, gone_node] {
         assert_eq!(auth.revoke(id).await, Ok(()));

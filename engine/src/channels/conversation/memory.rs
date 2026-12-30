@@ -10,8 +10,8 @@
 //! them. Other bots' documents are never read. Whether the sender is the
 //! app's user or somebody else is for the AI to judge, not decided here.
 
+use crate::db::PgPool;
 use serde_json::Value;
-use sqlx::PgPool;
 
 use super::{Connection, Incoming, Rules, clean, policy, registry};
 use crate::Fault;

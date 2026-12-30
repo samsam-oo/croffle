@@ -18,12 +18,13 @@
 //! order chats, device, schedule, as everywhere, then the event log. Each
 //! change appends [`changed`].
 
+use crate::db::PgPool;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::super::{parse, preapproved};
 use super::{MAX_ACTIVE, check_text, count, lock_chats, lock_devices, repeat_text};

@@ -7,8 +7,8 @@ mod activity;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::time::timeout;
 
 use super::registry::{self, Connection, Secrets};

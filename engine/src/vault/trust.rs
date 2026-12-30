@@ -6,9 +6,10 @@
 //! table lock serializes new and revoked consent with automatic dispatch:
 //! a second account can't appear, or the only one go, before it commits.
 
+use crate::db::PgPool;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{Field, Item, Login, access, covers, store, validate_origin};
 use crate::Fault;

@@ -62,9 +62,10 @@
 
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::time::{self, MissedTickBehavior};
 
 use super::super::{Actor, Unique, authorize, review_write};
@@ -168,7 +169,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
     sqlx::query(
         "INSERT INTO croffle.skill_learning (since) \
          SELECT COALESCE(max(cursor), 0) FROM croffle.events \
-         ON CONFLICT (singleton) DO NOTHING",
+         ON CONFLICT (workspace_id, singleton) DO NOTHING",
     )
     .execute(pool)
     .await?;
@@ -228,7 +229,7 @@ pub async fn pass(
          WHERE NOT EXISTS (SELECT 1 FROM croffle.skill_reviews r WHERE r.session_id = s.id) \
            AND ",
         learnable!("s"),
-        " ORDER BY s.id FOR KEY SHARE OF s ON CONFLICT (session_id) DO NOTHING",
+        " ORDER BY s.id FOR KEY SHARE OF s ON CONFLICT (workspace_id, session_id) DO NOTHING",
     ))
     .execute(pool)
     .await?;
@@ -572,7 +573,12 @@ async fn finish(db: &mut PgConnection, claim: &Claim, end: i64) -> Result<bool, 
 async fn settle(pool: &PgPool, claim: &Claim, outcome: Outcome) -> Result<bool, Fault> {
     let (attempts, delay) = match outcome {
         Outcome::Saved => return Ok(true),
-        Outcome::Done(end) => return finish(&mut *pool.acquire().await?, claim, end).await,
+        Outcome::Done(end) => {
+            let mut tx = pool.begin().await?;
+            let moved = finish(&mut tx, claim, end).await?;
+            tx.commit().await?;
+            return Ok(moved);
+        }
         Outcome::Overtaken => {
             tracing::info!(session.id = claim.session, "skill review overtaken");
             (claim.attempts - 1, Duration::ZERO)
@@ -595,7 +601,10 @@ async fn settle(pool: &PgPool, claim: &Claim, outcome: Outcome) -> Result<bool, 
                 "skill review failed"
             );
             if dropped {
-                return finish(&mut *pool.acquire().await?, claim, end).await;
+                let mut tx = pool.begin().await?;
+                let moved = finish(&mut tx, claim, end).await?;
+                tx.commit().await?;
+                return Ok(moved);
             }
             let doubled = 1_u32 << (claim.attempts - 1).clamp(0, 8);
             (claim.attempts, RETRY.saturating_mul(doubled))

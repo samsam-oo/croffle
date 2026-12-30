@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::db::PgPool;
+use sqlx::{Postgres, Transaction};
 
 use super::store::{self, Entry};
 use super::values::{self, Values};

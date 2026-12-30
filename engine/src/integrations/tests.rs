@@ -1632,16 +1632,14 @@ async fn generated() {
 
 /// Even identical provider, profile and generation IDs cannot cause a
 /// cross-workspace overwrite or make a misplaced sealed file readable.
-fn isolated_vaults(primary: &sqlx::PgPool, profile: &Profile, original: &Path) {
+fn isolated_vaults(primary: &crate::db::PgPool, profile: &Profile, original: &Path) {
     let [(one, first), (two, second)] = ['1', '2'].map(|digit| {
         let id = digit.to_string().repeat(32);
-        let name = format!("croffle_user_{id}");
-        let options = primary.connect_options().as_ref().clone().database(&name);
         let file = home()
             .join(format!("user-{id}"))
             .join(vault::DIR)
             .join(&profile.generation);
-        (crate::db::connect_lazy(options), file)
+        (primary.workspace(&id), file)
     });
     vault::write(&one, profile, ACME_KEY).expect("seal for one");
     vault::write(&two, profile, NEW_HOME_KEY).expect("seal for two");

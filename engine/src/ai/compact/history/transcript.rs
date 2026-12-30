@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use sqlx::PgPool;
+use crate::db::PgPool;
 
 use super::super::json_line;
 use crate::chat::quote;

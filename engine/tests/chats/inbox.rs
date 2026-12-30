@@ -211,6 +211,7 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
         .await;
     let member = owner.invite("member").await;
     let chat = create_chat(&owner, "Scout").await;
+    crate::support::accounts::repeat_ids(&harness.db, &[("session_records", chat.0)]).await;
     assert_eq!(create_chat(&member, "Planner").await.0, chat.0);
     turn(&harness, &owner, chat, "assistant", "First").await;
     let before = owner.read(INBOX).await;

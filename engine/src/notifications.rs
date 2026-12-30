@@ -130,6 +130,7 @@ use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::db::PgPool;
 use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -137,7 +138,6 @@ use axum::response::Response;
 use futures_util::future::Either;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use sqlx::PgPool;
 use tokio::task::JoinSet;
 use tokio::time::{self, MissedTickBehavior};
 use url::{Host, Url};
@@ -931,7 +931,7 @@ async fn store(
         "WITH old AS (DELETE FROM croffle.phone_alert_holds WHERE device_id = $1 AND web_push = $2) \
          INSERT INTO croffle.notifications (device_id, web_push, scope, generation, push_only) \
          SELECT id, $2, $3, $4, $5 FROM croffle.devices WHERE id = $1 \
-         ON CONFLICT (device_id, web_push) DO UPDATE \
+         ON CONFLICT (workspace_id, device_id, web_push) DO UPDATE \
          SET scope = EXCLUDED.scope, generation = EXCLUDED.generation, push_only = EXCLUDED.push_only",
     )
     .bind(device)

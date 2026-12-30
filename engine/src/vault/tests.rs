@@ -403,8 +403,8 @@ async fn member_readers_cannot_borrow_another_workspaces_authority() {
 
     let pool = || PgPool::connect_lazy("postgres://localhost/workspace").expect("lazy pool");
     let primary = pool();
-    let member = pool();
-    let other = pool();
+    let member = primary.workspace(&"a".repeat(32));
+    let other = primary.workspace(&"b".repeat(32));
     let registry = Arc::new(Registry::default());
     let bind = |pool: &PgPool, id| Accounts::new(pool.clone(), primary.clone(), &registry, id);
     let _primary = bind(&primary, None);
@@ -414,6 +414,8 @@ async fn member_readers_cannot_borrow_another_workspaces_authority() {
     let nodes = Hub::member(&member);
     let owner = providers::Readers::new(&primary, &original).expect("original workspace");
     let local = providers::Readers::new(&member, &nodes).expect("member workspace");
+    let cloned = member.clone();
+    providers::Readers::new(&cloned, &nodes).expect("same authenticated workspace clone");
     assert!(owner.allows_engine("bws"));
     for kind in ["bws", "bw", "keychain", "vault", "custom"] {
         assert!(!local.allows_engine(kind));

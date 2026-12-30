@@ -6,12 +6,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use croffle_provider::{Browse, Edit, Listing};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
 use crate::http::{self, AppState};

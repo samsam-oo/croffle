@@ -31,11 +31,12 @@ mod knowledge;
 
 use std::time::Duration;
 
+use crate::db::PgPool;
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::time;
 
 use self::knowledge::Query;

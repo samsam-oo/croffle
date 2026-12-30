@@ -19,10 +19,10 @@ use croffle_engine::Fault;
 use croffle_engine::ai::Ai;
 use croffle_engine::ai::data::{self, Provider};
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::fakes::{Fakes, Model, TOKEN_A, TOKEN_B};
 use crate::support::{self, RawResponse, TestDb, TestServer};

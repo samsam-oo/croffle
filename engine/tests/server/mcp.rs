@@ -13,12 +13,12 @@
 use std::collections::BTreeSet;
 
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::node_wire::{BROWSER, FILES, MCP as MCP_SCOPE, SCREEN, SHELL};
 use croffle_engine::nodes;
 use croffle_engine::settings::EVENT_KIND;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::mcp::{
     MCP, add, add_on, add_stdio, assign, bearer, bot, changed, id_of, pair, parsed, post, remove,

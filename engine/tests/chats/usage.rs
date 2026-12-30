@@ -2,8 +2,8 @@
 //! day starts, and who may read it.
 
 use croffle_engine::auth::Kind;
+use croffle_engine::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::accounts::{Device, finish, start};
 use crate::support::mcp::pair;

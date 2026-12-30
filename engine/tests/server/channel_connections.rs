@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use aws_lc_rs::hmac;
 use croffle_engine::auth::Kind;
+use croffle_engine::db::PgPool;
 use croffle_engine::{ai, db, secrets};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::mcp::{bot, pair};
 use crate::support::{self, Harness, RawResponse, TestDb};
@@ -553,7 +553,7 @@ async fn legacy_channel_grants_upgrade_without_losing_other_permissions() {
     let database = TestDb::create().await;
     let pool = database.pool().await;
     db::migrator()
-        .run_to(72, &pool)
+        .run_to(72, pool.raw())
         .await
         .expect("migrate before channel grant change");
     let sponsor: i64 = sqlx::query_scalar(
@@ -596,7 +596,7 @@ async fn legacy_channel_grants_upgrade_without_losing_other_permissions() {
     }
 
     db::migrator()
-        .run_to(73, &pool)
+        .run_to(73, pool.raw())
         .await
         .expect("remove legacy read grants");
 
@@ -643,7 +643,7 @@ async fn notes_of_a_linked_account_stay_with_it_after_the_links_go() {
     let database = TestDb::create().await;
     let pool = database.pool().await;
     db::migrator()
-        .run_to(78, &pool)
+        .run_to(78, pool.raw())
         .await
         .expect("migrate to before the links go");
     let sponsor: i64 = sqlx::query_scalar(
@@ -734,7 +734,7 @@ async fn notes_of_a_linked_account_stay_with_it_after_the_links_go() {
     }
 
     db::migrator()
-        .run_to(79, &pool)
+        .run_to(79, pool.raw())
         .await
         .expect("remove the links");
 

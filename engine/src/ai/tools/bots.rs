@@ -296,12 +296,9 @@ async fn prepare(
     if handoff::open(context.pool, context.session).await? >= handoff::MAX_OPEN {
         return Err(Fault::Limited);
     }
-    chain::check(
-        &mut *context.pool.acquire().await?,
-        context.turn,
-        targets.len(),
-    )
-    .await?;
+    let mut tx = context.pool.begin().await?;
+    chain::check(&mut tx, context.turn, targets.len()).await?;
+    tx.commit().await?;
     let job = if mode == "delegate" {
         handoff::assignment(context.pool, context.turn).await?
     } else {

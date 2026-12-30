@@ -3,8 +3,8 @@
 //! shows the chats a shared skill came from, and another account sees none of
 //! it.
 
+use croffle_engine::db::PgPool;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::support::Harness;
 use crate::support::accounts::{self, Device};

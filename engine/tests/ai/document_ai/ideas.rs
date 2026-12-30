@@ -12,7 +12,7 @@ const OTHER: &str = "Review the queue?";
 async fn publish(env: &Env, bot: i64, ideas: &[&str], minutes: i32) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO croffle.dream_reviews (bot_id, ideas, ideas_until) \
-         VALUES ($1, $2, now() + make_interval(mins => $3)) ON CONFLICT (bot_id) \
+         VALUES ($1, $2, now() + make_interval(mins => $3)) ON CONFLICT (workspace_id, bot_id) \
          DO UPDATE SET ideas = excluded.ideas, ideas_until = excluded.ideas_until \
          RETURNING floor(extract(epoch FROM ideas_until) * 1000)::bigint",
     )

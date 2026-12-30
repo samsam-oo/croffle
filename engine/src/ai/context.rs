@@ -94,9 +94,9 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::sync::LazyLock;
 
+use crate::db::PgPool;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 
 use crate::Fault;
 use crate::settings::Asking;

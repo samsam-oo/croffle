@@ -59,10 +59,11 @@
 use std::pin::pin;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::db::PgPool;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
 
 use super::commands::{self, Operation};
@@ -1306,7 +1307,7 @@ async fn store(
              (connection_id, conversation_id, room, thread, message_id, author, bot_id, text, \
               expires_at, external_bot, webhook) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9), $10, $11) \
-         ON CONFLICT (connection_id, room, message_id) DO NOTHING RETURNING id",
+         ON CONFLICT (workspace_id, connection_id, room, message_id) DO NOTHING RETURNING id",
     )
     .bind(&c.id)
     .bind(quote.conversation)

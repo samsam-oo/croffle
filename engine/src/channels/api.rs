@@ -24,11 +24,11 @@
 //! has ([`registry::save`]). A secret the platform refuses is `invalid`,
 //! never `unauthorized`, which only ever means the device key.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use super::policy::{self, Decision, Incoming};
 use super::registry::{self, Config, Connection, Secrets};

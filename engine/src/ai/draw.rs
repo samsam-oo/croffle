@@ -19,10 +19,10 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::db::PgPool;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::future::BoxFuture;
-use sqlx::PgPool;
 use tokio::sync::mpsc;
 
 use super::data::{self, Painting, Provider};

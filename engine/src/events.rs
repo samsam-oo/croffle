@@ -47,9 +47,10 @@
 //! Callers that must still record untrusted text pass it through
 //! [`crate::guard::withhold`] first.
 
+use crate::db::PgPool;
 use croffle_proto::MAX_CREATED_AT_MS;
 use croffle_proto::v1::{self, Envelope, envelope::Payload};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast;
 
 use crate::ai::tools::{manage, secret_input};

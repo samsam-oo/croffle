@@ -29,7 +29,9 @@ impl Shared {
     /// private chat with it.
     async fn start(mode: ApprovalMode) -> Self {
         let db = TestDb::migrated().await;
-        let pool = db.pool().await;
+        let admin = db.pool().await;
+        let pool = db::runtime(&admin).await.expect("runtime role");
+        admin.close().await;
         let fakes = Fakes::new();
         fakes.install();
         let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());

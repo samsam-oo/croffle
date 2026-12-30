@@ -160,7 +160,7 @@ async fn count(
     // another.
     let counted = sqlx::query(
         "INSERT INTO croffle.chain_roots AS r (root, started) VALUES ($1, $2) \
-         ON CONFLICT (root) DO UPDATE SET started = r.started + $2 \
+         ON CONFLICT (workspace_id, root) DO UPDATE SET started = r.started + $2 \
          WHERE r.started + $2 <= $3",
     )
     .bind(root)

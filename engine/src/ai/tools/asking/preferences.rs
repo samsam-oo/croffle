@@ -22,13 +22,14 @@
 //!   remembers. Both answer `{"ok":true}`; anything else, both at once
 //!   included, is `invalid`.
 
+use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
 use crate::api::{device, read_json, respond};
@@ -160,7 +161,7 @@ pub(super) async fn remember(
         sqlx::query(
             "INSERT INTO croffle.asking_preferences (bot_id, key, topic, question, answer) \
              VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (bot_id, key) DO UPDATE \
+             ON CONFLICT (workspace_id, bot_id, key) DO UPDATE \
              SET topic = EXCLUDED.topic, question = EXCLUDED.question, \
                  answer = EXCLUDED.answer, saved_at = clock_timestamp()",
         )

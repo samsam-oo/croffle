@@ -12,6 +12,7 @@ use croffle_engine::ai::{Ai, tools};
 use croffle_engine::auth::{Auth, Credentials, DeviceInfo, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
@@ -23,7 +24,6 @@ use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -655,7 +655,7 @@ async fn devices_paired_before_the_upgrade_gain_details_when_they_connect() {
     let pool = test_db.pool().await;
     // The last migration without device details.
     db::migrator()
-        .run_to(21, &pool)
+        .run_to(21, pool.raw())
         .await
         .expect("migrate to before the device details");
     let id: i64 = sqlx::query_scalar(

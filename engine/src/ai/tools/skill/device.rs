@@ -13,12 +13,13 @@
 //! device first, then the skill, and appends one `document_changed` event if
 //! it changed anything.
 
+use crate::db::PgPool;
 use axum::extract::{Request as HttpRequest, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::super::parse;
 use super::super::schedule::lock_devices;

@@ -20,13 +20,13 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
+use croffle_engine::db::PgPool;
 use croffle_engine::documents;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::nodes::Hub;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::fakes::{Fakes, TOKEN_A};
 use crate::support::{TestDb, TestServer, request_with_body};

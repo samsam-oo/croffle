@@ -4,8 +4,9 @@
 
 use std::collections::VecDeque;
 
+use crate::db::PgPool;
 use futures_util::TryStreamExt as _;
-use sqlx::{PgPool, Row as _};
+use sqlx::Row as _;
 
 use super::{Source, text};
 use crate::Fault;

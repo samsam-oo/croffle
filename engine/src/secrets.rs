@@ -27,9 +27,9 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::db::PgPool;
 use aws_lc_rs::hkdf::{HKDF_SHA256, Salt};
 use rustix::fs::{Mode, OFlags};
-use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
@@ -139,7 +139,7 @@ pub(crate) fn home() -> Option<&'static Path> {
     KEYS.get().map(|keys| keys.home.as_path())
 }
 
-/// Only the server-selected database supplies the account ID. The original
+/// Only the server-selected workspace supplies the account ID. The original
 /// workspace never changes paths or keys, including after ownership transfer.
 pub(crate) fn member_root(id: &str) -> Result<Key, Fault> {
     derive(
@@ -148,7 +148,7 @@ pub(crate) fn member_root(id: &str) -> Result<Key, Fault> {
     )
 }
 
-/// Validate each additional database's sealed files before the workspace
+/// Validate each member workspace's sealed files before the workspace
 /// starts. In-process test states without engine keys cannot use vaults.
 pub(crate) async fn check_member(pool: &PgPool) -> Result<(), Fault> {
     let Some(home) = home() else {
@@ -243,7 +243,7 @@ async fn load(
 }
 
 /// The presence of another workspace precludes generating a replacement
-/// key: its sealed files are recorded in a different database.
+/// key: its sealed files belong to a separate workspace.
 async fn sealed(pool: &PgPool) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.mcp_oauth_grants) \

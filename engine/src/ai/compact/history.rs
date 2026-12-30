@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
+use crate::db::PgPool;
 use serde::Serialize;
-use sqlx::PgPool;
 
 use crate::ai::ledger::Origin;
 use crate::ai::{Ai, MAX_PROMPT, data};

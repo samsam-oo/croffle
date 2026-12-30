@@ -1,7 +1,7 @@
 //! Guarded, permissioned operations on managed Discord and Slack bots.
 
+use crate::db::PgPool;
 use serde_json::{Map, Value};
-use sqlx::PgPool;
 
 use super::commands::Operation;
 use super::registry::{self, Connection};

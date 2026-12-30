@@ -8,9 +8,9 @@ use std::time::Duration;
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::db;
+use croffle_engine::db::PgPool;
 use croffle_engine::events::{self, Events};
 use croffle_proto::v1;
-use sqlx::PgPool;
 
 use crate::support::{self, TestDb};
 
@@ -306,7 +306,7 @@ async fn events_from_before_the_upgrade_have_an_unknown_time() {
     let test_db = TestDb::create().await;
     let pool = test_db.pool().await;
     db::migrator()
-        .run_to(BEFORE_EVENT_TIMES, &pool)
+        .run_to(BEFORE_EVENT_TIMES, pool.raw())
         .await
         .expect("migrate to before event times");
     let actor: i64 = sqlx::query_scalar(

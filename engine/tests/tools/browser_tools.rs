@@ -550,6 +550,7 @@ async fn a_turn_that_ended_meanwhile_names_no_browser() {
     let (node, mut link) = browser_node(&setup, 4).await;
     // Cancels the turn right after its last check before the dispatch, in
     // the transaction that logs the action.
+    let admin = setup.harness.db.pool().await;
     sqlx::raw_sql(
         "CREATE FUNCTION croffle.cancel_turn() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN \
@@ -560,9 +561,10 @@ async fn a_turn_that_ended_meanwhile_names_no_browser() {
          FOR EACH ROW WHEN (NEW.kind = 'ai_tool') \
          EXECUTE FUNCTION croffle.cancel_turn()",
     )
-    .execute(setup.pool())
+    .execute(&admin)
     .await
     .expect("cancel turns that act");
+    admin.close().await;
 
     let task = setup.spawn(setup.turn, &on(node, SNAPSHOT));
     let (id, _) = browser_task(&mut link, setup.bot).await;

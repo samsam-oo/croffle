@@ -30,6 +30,24 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **One PostgreSQL database for all local workspaces** (owner-directed
+  2026-12-31; details proposed in
+  [ADR 0373](docs/adr/0373-workspace-row-security.md)): migration `0190`
+  scopes every croffle table, key and foreign key by `workspace_id`,
+  enables and forces row-level security, and makes views security-invoker.
+  Serving uses non-owner LOGIN `croffle_runtime`, with transaction-local
+  context and no pooled-session setting. `DATABASE_URL` remains the migration
+  owner; runtime uses its password unless `CROFFLE_RUNTIME_PASSWORD` overrides
+  it. Default password reuse is not protection against credential theft.
+  Additional workspaces no longer need `CREATEDB` or separate databases.
+  Existing installations must [stop all writers, back up databases,
+  profiles and keys, provision the role, and run the offline importer](README.md#upgrade-and-operation)
+  (`croffle-engine migrate-workspaces [--dry-run]`) before serving.
+  Startup refuses pending imports; old source databases remain untouched.
+  No online upgrade, automatic downgrade or hostile-tenant isolation is claimed.
+  Verification commands and unverified operational scenarios are listed in
+  [quality](docs/quality.md#workspace-row-security-and-migration).
+
 - **Public domain for the Compose stack** (owner-approved 2026-12-31, details
   drafted in proposed
   [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with
@@ -493,7 +511,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   not the public friend code. Camera use on real devices is unverified
   (proposed [0214](docs/adr/0214-device-pairing-qr.md)).
   The owner can also change roles and transfer ownership. The original
-  workspace stays with its first user. Each further user has a fresh
+  workspace stays with its first user. Each further user has private rows
+  in the shared PostgreSQL database, isolated by forced RLS
+  ([0373](docs/adr/0373-workspace-row-security.md), proposed), not a new
   database. Unless stated otherwise, shared history, settings, USER,
   approvals, device management, bots and computers below are shared
   **only by the devices of one account**. See [upgrade and operation](README.md#local-accounts).
@@ -4184,7 +4204,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Native app updates | proposed | [0174](docs/adr/0174-native-app-updates.md) and [0212](docs/adr/0212-windows-desktop-and-screen.md): advisory phone checks, Google Play Immediate and signed desktop updates (manual check on Mac, startup and tray checks on configured Windows x64 NSIS installs). Installation stays with the person at the device. |
 | Delete a bot | proposed | [0253](docs/adr/0253-delete-a-bot.md): owner requested deletion. Logical retirement, private group scope and shared room closure proposed. |
 | Explicit bot creation | proposed | Owner-directed 2026-12-27: do not automatically create a default bot. [0186](docs/adr/0186-explicit-bot-creation.md) proposes the empty workspace contract and how to route environment-linked rooms without a default bot. |
-| Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, private databases, local handles, friendship and explicit per-friend grants drafted. Open: recovery without a device, resource limits and stronger isolation. |
+| Local accounts and friends | proposed | User-directed 2026-12-26 ([0163](docs/adr/0163-local-accounts-and-friends.md)): several people on one engine, with an account for the owner too. Account-bound pairing, owner/admin/member roles, local handles, friendship and explicit per-friend grants drafted. Separate databases replaced by shared workspace rows with forced RLS in [0373](docs/adr/0373-workspace-row-security.md), owner-directed 2026-12-31. Open: recovery without a device, resource limits and stronger isolation. |
 | Friends and asking a shared bot | proposed | [0167](docs/adr/0167-friends-and-asking-a-shared-bot.md): separate invitations from friendship, choose people or bots in New chat and confirm a question to a friend's shared bot from a private chat. |
 | Asking through your bot | proposed | Owner-directed 2026-12-27: [0223](docs/adr/0223-asking-through-your-bot.md) removes separate permission for questions from bots. The sender still chooses when to ask through a bot. |
 | Sharing without private instructions | proposed | Owner-directed 2026-12-27: set limits in your own bot harness. [0226](docs/adr/0226-sharing-without-private-instructions.md) removes private instructions, reply previews and standing approvals. |
