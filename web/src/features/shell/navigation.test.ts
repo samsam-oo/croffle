@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Item } from "../inbox/api";
 import {
@@ -302,6 +302,7 @@ describe("workspace history", () => {
   });
 
   it("jumps to an existing visit, keeps Forward on replace and drops it on a new branch", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
     window.history.replaceState(null, "", "/chats/21");
     const { result } = renderHook(useWorkspaceHistory);
     act(() => {
@@ -370,6 +371,7 @@ describe("workspace history", () => {
   });
 
   it("does not inherit a previous mount's visits or profile, even on native Back", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
     window.history.replaceState(null, "", "/chats/21");
     const bot = { id: 7, name: "Scout", sessionId: 21n };
     function usePages() {
@@ -438,6 +440,298 @@ describe("workspace history", () => {
     });
     expect(result.current.back).toBeNull();
     expect(result.current.recent).toEqual([]);
+  });
+});
+
+describe("temporary desktop pages", () => {
+  it.each(["buttons", "browser"] as const)(
+    "keeps Forward through nested Settings and closing, using %s",
+    async (how) => {
+      window.history.replaceState({ other: 1 }, "", "/chats/21/messages/5");
+      const { result } = renderHook(useWorkspaceHistory);
+      act(() => {
+        navigate("chat", "42");
+      });
+      await travel(result.current.back);
+      const entries = window.history.length;
+      const recent = result.current.recent;
+      act(() => {
+        navigate("settings", "general");
+        navigate("settings", "nodes/3/scopes");
+        navigate("settings", "bot-settings/7/approvals");
+      });
+      expect(address()).toBe("/settings/bot-settings/7/approvals");
+      expect(result.current.recent).toBe(recent);
+      expect(result.current.back).toBeNull();
+      expect(result.current.forward).not.toBeNull();
+      act(() => {
+        navigate("settings", null);
+      });
+      expect(address()).toBe("/chats/21/messages/5");
+      expect(window.history.state).toMatchObject({ other: 1 });
+      expect(window.history.length).toBe(entries);
+      await travel(
+        how === "buttons"
+          ? result.current.forward
+          : () => {
+              window.history.forward();
+            },
+      );
+      expect(address()).toBe("/chats/42");
+      await travel(result.current.back);
+      expect(address()).toBe("/chats/21/messages/5");
+    },
+  );
+
+  it.each([-1, 1] as const)(
+    "dismisses Settings on browser traversal %s and never reopens it on return",
+    async (direction) => {
+      window.history.replaceState(null, "", "/chats/21");
+      const { result } = renderHook(useWorkspaceHistory);
+      act(() => {
+        navigate("chat", "42");
+      });
+      if (direction === 1) await travel(result.current.back);
+      const underlying = address();
+      act(() => {
+        navigate("settings", "general");
+        navigate("settings", "nodes/3/scopes");
+      });
+      await travel(() => {
+        window.history.go(direction);
+      });
+      expect(currentRoute().settings).toBeNull();
+      await travel(() => {
+        window.history.go(-direction);
+      });
+      expect(address()).toBe(underlying);
+      expect(currentRoute().settings).toBeNull();
+      expect(
+        result.current.recent.every((page) => page.settings === null),
+      ).toBe(true);
+    },
+  );
+
+  it.each([-1, 1] as const)(
+    "does not replay a desktop bot profile after browser traversal %s",
+    async (direction) => {
+      const bot = { id: 7, name: "Scout", sessionId: 21n };
+      window.history.replaceState(null, "", "/chats/21/messages/5");
+      const { result } = renderHook(() => ({
+        workspace: useWorkspaceHistory(),
+        profile: useProfileNavigation([bot], true),
+      }));
+      act(() => {
+        navigate("chat", "42");
+      });
+      if (direction === 1) await travel(result.current.workspace.back);
+      const underlying = address();
+      act(() => {
+        result.current.profile.show(7);
+      });
+      await travel(() => {
+        window.history.go(direction);
+      });
+      expect(result.current.profile.active).toBeNull();
+      await travel(() => {
+        window.history.go(-direction);
+      });
+      expect(address()).toBe(underlying);
+      expect(result.current.profile.active).toBeNull();
+      expect(
+        result.current.workspace.recent.every(
+          (page) => page.profileId === null,
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it("does not revive an abandoned dialog after its workspace was torn down", async () => {
+    window.history.replaceState(null, "", "/chats/21");
+    const first = renderHook(useWorkspaceHistory);
+    act(() => {
+      navigate("chat", "42/messages/5");
+      navigate("settings", "nodes/3/scopes");
+    });
+    await travel(() => {
+      window.history.back();
+    });
+    first.unmount();
+    const second = renderHook(useWorkspaceHistory);
+    await travel(() => {
+      window.history.forward();
+    });
+    expect(address()).toBe("/chats/42/messages/5");
+    expect(currentRoute().settings).toBeNull();
+    expect(second.result.current.back).toBeNull();
+    expect(second.result.current.recent).toEqual([]);
+  });
+
+  it("keeps linked Settings and its background through Strict Mode remounts", async () => {
+    window.history.replaceState(
+      { backgroundChat: "new?bots=7,3" },
+      "",
+      "/settings/nodes/3",
+    );
+    const { result } = renderHook(useWorkspaceHistory, {
+      reactStrictMode: true,
+    });
+    expect(currentRoute()).toEqual({
+      chat: "new?bots=7,3",
+      settings: "nodes/3",
+    });
+    act(() => {
+      navigate("settings", null);
+      navigate("chat", "42");
+    });
+    await travel(result.current.back);
+    expect(address()).toBe("/chats/new?bots=7,3");
+    expect(currentRoute().settings).toBeNull();
+  });
+
+  it("uses the same durable destinations for in-app traversal while Settings is open", async () => {
+    window.history.replaceState(null, "", "/chats/21");
+    const { result } = renderHook(useWorkspaceHistory);
+    act(() => {
+      navigate("chat", "42");
+    });
+    act(() => {
+      navigate("settings", "general");
+    });
+    await travel(result.current.back);
+    expect(address()).toBe("/chats/21");
+    act(() => {
+      navigate("settings", "nodes");
+    });
+    await travel(result.current.forward);
+    expect(address()).toBe("/chats/42");
+    await travel(result.current.back);
+    expect(address()).toBe("/chats/21");
+  });
+
+  it("restores each caller when a profile covers Settings or chat details", async () => {
+    const bot = { id: 7, name: "Scout", sessionId: 21n };
+    window.history.replaceState(null, "", "/chats/21/messages/5");
+    const { result } = renderHook(() => ({
+      workspace: useWorkspaceHistory(),
+      details: useChatDetailsHistory(),
+      profile: useProfileNavigation([bot], true),
+    }));
+    act(result.current.details.history.show);
+    const entries = window.history.length;
+    act(() => {
+      navigate("settings", "bot-settings/7");
+      result.current.profile.show(7);
+    });
+    expect(result.current.profile.active).toBe(bot);
+    act(result.current.profile.close);
+    expect(result.current.profile.active).toBeNull();
+    expect(currentRoute().settings).toBe("bot-settings/7");
+    act(() => {
+      navigate("settings", null);
+    });
+    expect(result.current.details.open).toBe(true);
+    act(() => {
+      result.current.profile.show(7);
+    });
+    act(result.current.profile.close);
+    expect(result.current.details.open).toBe(true);
+    expect(window.history.length).toBe(entries);
+    await travel(result.current.workspace.back);
+    expect(result.current.details.open).toBe(false);
+    await travel(result.current.workspace.forward);
+    expect(result.current.details.open).toBe(true);
+    expect(result.current.profile.active).toBeNull();
+  });
+
+  it("closes direct settings links without inventing a previous workspace visit", () => {
+    window.history.replaceState(
+      { backgroundChat: "21/messages/5" },
+      "",
+      "/settings/nodes/3/scopes",
+    );
+    const { result } = renderHook(useWorkspaceHistory);
+    const entries = window.history.length;
+    expect(currentRoute().settings).toBe("nodes/3/scopes");
+    expect(result.current.back).toBeNull();
+    act(() => {
+      navigate("settings", "general");
+      navigate("settings", null);
+    });
+    expect(address()).toBe("/chats/21/messages/5");
+    expect(result.current.back).toBeNull();
+    expect(result.current.recent).toEqual([]);
+    expect(window.history.length).toBe(entries);
+    act(() => {
+      navigate("chat", "42");
+    });
+    expect(result.current.recent).toMatchObject([
+      { chat: "21/messages/5", settings: null },
+    ]);
+  });
+
+  it("keeps hidden-channel request dialogs out of history at every width", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    window.history.replaceState(null, "", "/chats/inbox");
+    const { result } = renderHook(() => ({
+      workspace: useWorkspaceHistory(),
+      inbox: useInboxNavigation(),
+    }));
+    act(() => {
+      navigate("chat", "21");
+    });
+    await travel(result.current.workspace.back);
+    const entries = window.history.length;
+    const item: Item = {
+      id: "question:5",
+      kind: "question",
+      title: "A question",
+      body: "",
+      at: 123,
+      count: 1,
+      read: false,
+      pending: true,
+      session: "0",
+      cursor: null,
+      room: null,
+      target: "5",
+      sender: { kind: "bot", id: "1", name: "Scout" },
+      chat: null,
+      unread: 0,
+      action: null,
+    };
+    act(() => {
+      result.current.inbox.open(item, "inbox");
+    });
+    expect(result.current.inbox.destination?.target).toBe("5");
+    expect(result.current.workspace.forward).not.toBeNull();
+    expect(window.history.length).toBe(entries);
+    act(() => {
+      navigate("workspace", "inbox", "replace");
+    });
+    expect(result.current.inbox.destination).toBeNull();
+    await travel(result.current.workspace.forward);
+    expect(address()).toBe("/chats/21");
+    await travel(result.current.workspace.back);
+    expect(result.current.inbox.destination).toBeNull();
+  });
+
+  it("keeps phone Settings as a navigable tab with its own detail pages", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    window.history.replaceState(null, "", "/chats/inbox");
+    const { result } = renderHook(useWorkspaceHistory);
+    act(() => {
+      navigate("settings", "list");
+      navigate("settings", "nodes/3");
+    });
+    await travel(result.current.back);
+    expect(address()).toBe("/settings");
+    await travel(result.current.back);
+    expect(address()).toBe("/chats/inbox");
+    await travel(result.current.forward);
+    expect(address()).toBe("/settings");
+    await travel(result.current.forward);
+    expect(address()).toBe("/settings/nodes/3");
   });
 });
 

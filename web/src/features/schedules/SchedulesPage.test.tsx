@@ -228,6 +228,11 @@ const changed = (cursor: bigint) =>
 
 describe("the list of schedules", () => {
   it("is found by a search and opens each schedule at its own address", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     const { user } = openAt("/settings");
     await user.type(await screen.findByRole("searchbox"), "routine");
     await user.keyboard("{Enter}");
@@ -260,9 +265,8 @@ describe("the list of schedules", () => {
     expect(screen.queryByText("Sum up the news.")).toBeNull();
     await user.click(await row("Of the second."));
     expect(screen.queryByText("Sum up the news.")).toBeNull();
-    await travel(() => {
-      screen.getByRole("button", { name: "Close" }).click();
-    });
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await gone("Scheduled prompt");
     expect(window.location.pathname).toBe(`${PATH}/bots/2`);
     expect(screen.queryByText("Sum up the news.")).toBeNull();
   });
@@ -450,6 +454,11 @@ describe("one schedule", () => {
   });
 
   it("opens the chat of a run at its first message, and its own chat", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     engine.schedules = [answered({ session_id: 21, last_run: ran() })];
     engine.runs = [ran(), ran({ id: 39, session_id: 21, cursor: 150 })];
     const { user } = openAt(`${PATH}/7`);

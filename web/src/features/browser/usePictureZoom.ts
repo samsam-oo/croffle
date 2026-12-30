@@ -56,7 +56,7 @@ function within(at: number, start: number, length: number, room: number) {
  * right around the canvas, as large as the room there is and transformed from
  * its upper left corner, so the canvas's own box tells where the picture is.
  *
- * Fitted, the picture lies at the top middle. Enlarged, it always fills what
+ * Fitted, the picture lies in the middle. Enlarged, it always fills what
  * it can of the room, so none of its edges is out of reach. It moves without
  * a render, and is fitted again whenever `shown` changes.
  */
@@ -93,7 +93,10 @@ export function usePictureZoom(
         across < width
           ? (width - width * scale) / 2
           : within(x, (width * scale - across) / 2, across, width),
-      y: down < height ? 0 : within(y, 0, down, height),
+      y:
+        down < height
+          ? (height - height * scale) / 2
+          : within(y, (height * scale - down) / 2, down, height),
     };
     view.current = next;
     element.style.setProperty(

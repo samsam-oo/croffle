@@ -9,6 +9,7 @@ import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { Conversation } from "./Conversation";
 import type { MessageText } from "./MessageText";
 import type { ToolCallGroup } from "./ToolCall";
+import * as chatHistory from "./useChatHistory";
 
 /** What rendered since last cleared: each message's text, each group's size. */
 const rendered = new Set<string>();
@@ -129,6 +130,11 @@ function open(log: readonly ChatEvent[]) {
       events = [...events, event(kind, text, approvalId)];
       return show();
     },
+    /** An older page joins above the messages already being read. */
+    prepend: (older: readonly ChatEvent[]) => {
+      events = [...older, ...events];
+      return show();
+    },
     /** Reads the bots again, as other objects, `ada` the second's name. */
     rename: (ada: string) => {
       known = known.map((bot) => ({
@@ -153,6 +159,42 @@ beforeEach(() => {
 });
 
 describe("what one event of a group chat renders", () => {
+  it("parses only the older messages of a prepend and keeps the rows being read", () => {
+    const earlier = [
+      event("user", "An earlier question"),
+      event("ai_started"),
+      event("assistant", "An earlier answer"),
+    ];
+    const current = turns(20);
+    let held: chatHistory.ChatHistoryWindow = {
+      events: current,
+      older: true,
+      olderCursor: current[0]?.cursor ?? null,
+      newer: false,
+      full: true,
+      loading: null,
+      failed: null,
+      revision: 0n,
+      loadOlder: vi.fn(),
+      loadNewer: vi.fn(),
+      jumpToLatest: vi.fn(),
+    };
+    vi.spyOn(chatHistory, "useChatHistory").mockImplementation(() => held);
+    const page = open(current);
+    const retained = screen.getByText("Question 19");
+    held = {
+      ...held,
+      events: [...earlier, ...current],
+      olderCursor: earlier[0]?.cursor ?? null,
+      newer: true,
+    };
+    expect(page.prepend(earlier)).toEqual({
+      rendered: ["An earlier question", "An earlier answer"],
+      parses: 2,
+    });
+    expect(screen.getByText("Question 19")).toBe(retained);
+  });
+
   it("is only the reply it goes on with, never the messages before", () => {
     const page = open(turns(20));
     // Each question and answer; their calls are all the same to look at.

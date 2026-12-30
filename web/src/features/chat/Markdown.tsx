@@ -299,7 +299,7 @@ function table(node: Table, context: Context): ReactNode {
     );
   return (
     <TableBlock closed={ended(node, context)} copy={copy}>
-      <table ref={tableSource(copy)} className="border-collapse">
+      <table ref={tableSource(copy)} className="w-max border-collapse">
         {head === undefined ? null : (
           <thead>
             <tr>{cells(head, true)}</tr>

@@ -170,7 +170,11 @@ new chat with its bots, the phone's chat list,
 or a Settings page (each bot's and its parts, a setting found by search,
 and one open channel, node, device,
 account, or MCP server with its tab, included) directly in any browser
-paired with the same account and origin, with the browser's Back and Forward and
+paired with the same account and origin, with the browser's Back and Forward
+(desktop Settings temporarily replaces the URL; the desktop bot profile and
+Inbox's hidden-channel approval or question dialog keep it unchanged. These layers are not
+navigation stops, per proposed
+[0378](adr/0378-scroll-and-navigation-without-surprises.md)) and
 without any draft text in them and with no query string but the bot
 numbers of a new chat (`/chats/new?bots=7,3`), message links also by
 touching and holding a message (not checked on a real phone), and MCP

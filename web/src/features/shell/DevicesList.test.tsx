@@ -580,6 +580,11 @@ describe("DevicesList", () => {
   });
 
   it("drops the confirmation with the details on Back, and keeps it out of the address", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     window.history.replaceState(null, "", "/settings/devices");
     const user = userEvent.setup();
     const onRevoke = renderList([

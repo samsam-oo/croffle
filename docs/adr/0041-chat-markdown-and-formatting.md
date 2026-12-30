@@ -24,6 +24,10 @@
   where it applies: chats between people show Markdown and have the formatting
   tools too.
 
+- Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed), item 4: wide and tall tables scroll inside a bounded box; the
+  copy button stays outside the scrolling cells.
+
 ## Context
 
 Chat messages were shown as plain text with hidden characters spelled

@@ -162,7 +162,7 @@ export function ChannelApprovals({
         instant
         open
         onOpenChange={(open) => {
-          if (!open) window.history.back();
+          if (!open) navigate("workspace", "inbox", "replace");
         }}
       >
         <DialogContent

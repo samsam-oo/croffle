@@ -841,11 +841,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     pairing (approved by the owner on 2026-12-22; the missing bar, closing
     the keyboard, and its theme seen in the iOS 26.5 simulator; on a real
     iPhone the owner felt no haptic when picking up a row, which since has
-    a firmer one of its own, not yet felt on an iPhone); there a swipe from
-    the left edge also goes back like the back button on screen, following
-    the finger: from a chat or a new chat to the chat list, from a page of
-    Settings to its list, and from that list out of Settings, never further
-    (asked for by the user, 2026-12-22; not checked on a real iPhone); the
+    a firmer one of its own, not yet felt on an iPhone); a swipe from
+    the left edge goes back from a chat or a new chat to the chat list, or
+    from a page of Settings to its list. The tab roots themselves, including
+    the Settings list, have no in-app back swipe (proposed
+    [0378](docs/adr/0378-scroll-and-navigation-without-surprises.md), amending
+    the earlier return out of Settings; not checked on a real iPhone); the
     macOS and iOS bundles allow plain HTTP on the local network; Android
     uses a fixed HTTPS engine and protects the per-origin device key with
     Android Keystore, with no plaintext or web storage fallback;
@@ -1193,7 +1194,16 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Page addresses in the web client (asked for by the user, 2026-12-22):
   the URL names the open page, so a copied address, a reload, or a new
   window opens it directly, and the browser's Back and Forward move
-  between opened pages. Pages are paths, and only the bots of a new chat
+  between opened pages. Desktop Settings temporarily replaces the URL; its links
+  stay copyable. The desktop bot profile and Inbox's hidden-channel approval or
+  question dialog (at every width) keep the address unchanged. These layers are excluded
+  from Back, Forward and recent pages; opening, navigating within or closing
+  them preserves the Forward branch. Back and Forward dismiss the layer and
+  traverse underlying pages instead. Direct Settings links still open Settings;
+  closing one replaces it with the background or start page. Phone Settings and
+  detail-page navigation remain (proposed
+  [0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)).
+  Pages are paths, and only the bots of a new chat
   are a query parameter (below): `/`
   picks the page to show, `/chats/<chat number>` is a chat, `/chats/new` a
   new chat, `/chats/new-bot` bot setup,
@@ -1208,8 +1218,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   place of the ID a form for adding one (Channels, AI Accounts, and MCP
   servers). An entry that no longer exists gives way to its page. Pending
   confirmations and typed values are never in an address, and opening one
-  starts no change or sign-in. The browser's history entry, not the
-  Settings address, keeps the previous screen. Also asked for by the user
+  starts no change or sign-in. The desktop layer's background, or on a phone
+  the browser's history entry, keeps the previous screen; the Settings address
+  does not. Also asked for by the user
   that day:
   - `/settings/bot-settings/<bot number>/<part>` names a part of a bot's
     page (`model-order`, `asking`, `learning`, `approvals`, `permissions`,
@@ -2231,10 +2242,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   needed for notifications ([0127](docs/adr/0127-notifications-on-mac-iphone-and-web.md)),
   instead of the whole log;
   `POST /api/chat/history` returns up to 40 earlier or later events of
-  one session. The app loads earlier messages as the reader nears the
-  top, without moving the view, keeps a bounded window of the open
-  conversation that loads newer pages again on the way back down, and
-  saves no history pages on the device. When the latest messages begin
+  one session. After the reader scrolls upward, the app prefetches within two
+  view heights of the top (160–1200px), once per unchanged older edge. Delayed
+  pages and dropped rows keep the visible message anchored, preserving the
+  reader's motion; expensive prepends join in bounded text-cost chunks without
+  the opening delay or entrance animation. Message links and search reveal the
+  target window at once (proposed
+  [0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)). It keeps a
+  bounded window of the open conversation that loads newer pages again on the
+  way back down, and saves no history pages on the device. When the latest messages begin
   partway through a list of tool calls, the app loads back toward the
   question even if the view already scrolls. Calls, their screen markers
   and results, and pieces of a streaming reply have room beyond the usual

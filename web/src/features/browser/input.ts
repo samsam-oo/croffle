@@ -200,9 +200,9 @@ export function pictureScale(box: Size, picture: Size): number {
 }
 
 /**
- * The page pixel under a point of the window, for a `picture` shown whole at
- * the top middle of `box` (`object-contain object-top`); null beside the
- * picture. An enlarged picture has an enlarged `box`, so nothing else changes.
+ * The page pixel under a point of the window, for a `picture` shown whole in
+ * the middle of `box` (`object-contain`); null in the letterboxing around it.
+ * An enlarged picture has an enlarged `box`, so nothing else changes.
  */
 export function pagePoint(
   box: Size & { readonly left: number; readonly top: number },
@@ -217,7 +217,9 @@ export function pagePoint(
   const x = Math.floor(
     (clientX - box.left - (box.width - picture.width * scale) / 2) / scale,
   );
-  const y = Math.floor((clientY - box.top) / scale);
+  const y = Math.floor(
+    (clientY - box.top - (box.height - picture.height * scale) / 2) / scale,
+  );
   return x >= 0 && y >= 0 && x < picture.width && y < picture.height
     ? { x, y }
     : null;

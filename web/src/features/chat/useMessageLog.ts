@@ -73,7 +73,7 @@ export function nearStart(
 ): boolean {
   const edge =
     scrolling && runway !== null
-      ? Math.max(EDGE, 1.5 * element.clientHeight)
+      ? Math.max(EDGE, Math.min(1200, 2 * element.clientHeight))
       : EDGE;
   return element.scrollTop - runwayHeight(runway) < edge;
 }
@@ -213,6 +213,7 @@ export function useMessageLog({
   const settled = useRef(false);
   // The entries at the top of the view, kept in place when others come or go.
   const anchors = useRef<readonly Anchor[]>([]);
+  const anchorRemainder = useRef(0);
   const shownKeys = useRef<readonly string[]>([]);
   const lastTop = useRef(0);
   // Where its end was then. A reader near that is to see what came in since,
@@ -332,6 +333,7 @@ export function useMessageLog({
     centered.current = null;
     following.current = true;
     anchors.current = [];
+    anchorRemainder.current = 0;
     lastTop.current = scroller.current?.scrollTop ?? 0;
     lastEnd.current = scroller.current === null ? 0 : endOf(scroller.current);
     jumping.current = false;
@@ -402,6 +404,7 @@ export function useMessageLog({
         landing.current = false;
         jumping.current = false;
         following.current = false;
+        anchorRemainder.current = 0;
         center(element, entry);
         centered.current = {
           key: linkedKey,
@@ -441,6 +444,7 @@ export function useMessageLog({
     }
     if (following.current && pin) {
       pending = 0;
+      anchorRemainder.current = 0;
       // A question taller than the view just came: it reads from its start.
       const at = keys.findIndex(
         (key) => key.startsWith(ASK) && !shownKeys.current.includes(key),
@@ -462,7 +466,13 @@ export function useMessageLog({
         }
       }
     } else if (entries !== undefined) {
-      restoreAnchors(element, entries, keys, anchors.current);
+      anchorRemainder.current = restoreAnchors(
+        element,
+        entries,
+        keys,
+        anchors.current,
+        anchorRemainder.current,
+      );
       // Paged back to the latest message while at the end: follow again.
       if (!newer && !follower.turned && nearEnd(element)) {
         following.current = true;
@@ -561,6 +571,7 @@ export function useMessageLog({
           ? null
           : (entries?.item(shownKeys.current.indexOf(kept.key)) ?? null);
       if (kept !== null && entry !== null) {
+        anchorRemainder.current = 0;
         center(element, entry);
         centered.current = {
           key: kept.key,
@@ -570,9 +581,16 @@ export function useMessageLog({
         following.current = false;
       } else if (following.current && pinned.current && !toggled) {
         pending = 0;
+        anchorRemainder.current = 0;
         followEnd(element, shownKeys.current);
       } else if (entries !== undefined) {
-        restoreAnchors(element, entries, shownKeys.current, anchors.current);
+        anchorRemainder.current = restoreAnchors(
+          element,
+          entries,
+          shownKeys.current,
+          anchors.current,
+          anchorRemainder.current,
+        );
       }
       // The end may have moved without a scroll.
       const atEnd = nearEnd(element);
@@ -639,6 +657,7 @@ export function useMessageLog({
         return;
       }
       const entries = list.current?.children;
+      anchorRemainder.current = 0;
       if (entries !== undefined) {
         anchors.current = captureAnchors(element, entries, keys);
       }

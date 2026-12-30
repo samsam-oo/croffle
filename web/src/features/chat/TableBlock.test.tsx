@@ -154,6 +154,33 @@ describe("the copy button of a table", () => {
     expect(cells).toEqual(rows.flat());
   });
 
+  it("keeps the reader's place as a table grows and copies every row", async () => {
+    const user = userEvent.setup();
+    const { copied } = withClipboard();
+    const { rerender } = render(<Markdown text={TABLE} writing />);
+    const table = screen.getByRole("table");
+    const viewport = table.parentElement;
+    if (viewport === null) {
+      throw new Error("The table has no scroll viewport");
+    }
+    viewport.scrollLeft = 160;
+    viewport.scrollTop = 240;
+    const text = `${TABLE}\n| last | row |\n\n`;
+    rerender(<Markdown text={text} writing />);
+    expect(screen.getByRole("table")).toBe(table);
+    expect(table.parentElement).toBe(viewport);
+    expect(viewport.scrollLeft).toBe(160);
+    expect(viewport.scrollTop).toBe(240);
+    viewport.focus();
+    expect(viewport).toHaveFocus();
+    const copy = screen.getByRole("button", { name: "Copy table" });
+    expect(viewport).not.toContainElement(copy);
+    await user.click(copy);
+    await screen.findByText("Copied.");
+    expect(copied["text/plain"]).toBe(`${TEXT}\nlast\trow`);
+    expect(copied["text/html"]).toContain("<tr><td>last</td><td>row</td></tr>");
+  });
+
   it("copies a table of only a header", async () => {
     const { html, rows } = await copy("| a | b |\n| - | - |");
     expect(html).toBe(

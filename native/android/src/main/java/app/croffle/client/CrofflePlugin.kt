@@ -11,6 +11,7 @@ import android.os.BadParcelableException
 import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.view.WindowCompat
@@ -36,6 +37,8 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
     private val updates = PlayUpdates(context, main)
     // Keep taps, reads, writes and clearing in IPC order, off the Android UI thread.
     private val storage = Executors.newSingleThreadExecutor()
+    private var backCallback: OnBackPressedCallback? = null
+    private var backNavigation: TabBackNavigation? = null
 
     override fun load(webView: WebView) {
         if (window?.get() === webView) return
@@ -52,6 +55,7 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
                 .show()
             return
         }
+        installBackNavigation(host, webView)
         surroundPage()
         // A plugin can load after onResume. Cold launches do not call onNewIntent.
         foreground = host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -67,12 +71,17 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
 
     override fun onPause(activity: AppCompatActivity) {
         foreground = false
+        backNavigation?.cancel()
         updates.pause()
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
         if (window?.get()?.context !== activity) return
         foreground = false
+        backNavigation?.cancel()
+        backNavigation = null
+        backCallback?.remove()
+        backCallback = null
         window = null
         // PluginManager survives activity recreation and otherwise skips load()
         // on the next WebView, including its document-start check and launch tap.
@@ -80,6 +89,53 @@ class CrofflePlugin(activity: Activity) : Plugin(activity) {
         updates.destroy()
         token.cancel()
         proofs.cancel()
+    }
+
+    /**
+     * Tauri's AppPlugin otherwise sends every system Back to WebView.goBack(),
+     * including an edge swipe on a tab. At a tab root Back leaves the app;
+     * details and overlays keep the existing dispatcher and history behavior.
+     */
+    private fun installBackNavigation(host: AppCompatActivity, webView: WebView) {
+        backNavigation?.cancel()
+        backCallback?.remove()
+        val callback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                backNavigation?.back()
+            }
+        }
+        backNavigation = TabBackNavigation(
+            readRoot = { answer ->
+                webView.evaluateJavascript(
+                    """
+                    (() => {
+                      if (!document.documentElement.hasAttribute('data-croffle-tab-root')) return false;
+                      for (const overlay of document.querySelectorAll('[aria-modal="true"],[role="menu"],[role="listbox"]')) {
+                        if (overlay.getClientRects().length && getComputedStyle(overlay).visibility !== 'hidden') return false;
+                      }
+                      return true;
+                    })()
+                    """.trimIndent(),
+                ) { result ->
+                    if (window?.get() === webView && foreground &&
+                        !host.isFinishing && !host.isDestroyed
+                    ) {
+                        answer(result == "true")
+                    }
+                }
+            },
+            rootBack = { host.moveTaskToBack(true) },
+            detailBack = {
+                callback.isEnabled = false
+                try {
+                    host.onBackPressedDispatcher.onBackPressed()
+                } finally {
+                    callback.isEnabled = true
+                }
+            },
+        )
+        backCallback = callback
+        host.onBackPressedDispatcher.addCallback(host, callback)
     }
 
     override fun onNewIntent(intent: Intent) {

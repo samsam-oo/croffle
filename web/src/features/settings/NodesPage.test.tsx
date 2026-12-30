@@ -676,6 +676,7 @@ describe("node links", () => {
   const attic = { id: 4, scopes: 7, online: true, name: "Attic" };
 
   it("opens one dialog at a time and goes through them with Back and Forward", async () => {
+    onPhone();
     const user = userEvent.setup();
     const engine = fakeEngine([studio, attic]);
     render(<NodesPage engine={engine} />);
@@ -743,6 +744,7 @@ describe("node links", () => {
   });
 
   it("does not bring back a withdraw confirmation with the details", async () => {
+    onPhone();
     const user = userEvent.setup();
     render(<NodesPage engine={fakeEngine([studio])} />);
     await openDialog(user, "Studio", "Details");

@@ -59,6 +59,12 @@
   ones join in steps. The window, its pages and their requests are
   unchanged.
 
+- Amended in part by
+  [0378](0378-scroll-and-navigation-without-surprises.md) (proposed), item 9:
+  prefetching an older page, keeping the visible message anchored, and joining
+  older rows without restarting the opening animation. The route and page size
+  are unchanged.
+
 ## Context
 
 [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 9 runs

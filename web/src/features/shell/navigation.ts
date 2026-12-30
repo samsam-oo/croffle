@@ -58,6 +58,8 @@ const PREVIEW_HASH = "#design-preview-app";
 interface EntryState {
   /** Only the mounted workspace knows this entry's neighbors. */
   workspaceEntry?: string;
+  /** A temporary URL layer; its caller is kept in memory, never in the link. */
+  temporaryPage?: string;
   /** The chat page under the settings; null where the path names it. */
   readonly backgroundChat?: unknown;
   /** An overlay for this workspace mount only, never part of a copied link. */
@@ -270,8 +272,118 @@ let shown = false;
 /** A second Back press before popstate must not skip the underlying chat. */
 let moving = false;
 
+interface TemporaryPage {
+  readonly state: EntryState | null;
+  readonly url: string;
+  readonly route: Route;
+}
+
+const temporaryPages = new Map<string, TemporaryPage>();
+
+function wideNavigation(): boolean {
+  return (
+    !("matchMedia" in window) || window.matchMedia("(min-width: 64rem)").matches
+  );
+}
+
+function temporaryPage(): TemporaryPage | undefined {
+  if (!isAppPage(currentRoute())) return undefined;
+  const marker = (window.history.state as EntryState | null)?.temporaryPage;
+  return marker === undefined ? undefined : temporaryPages.get(marker);
+}
+
+/** Whether the current entry has a temporary layer, also after a layout change. */
+export function isTemporaryPage(): boolean {
+  return temporaryPage() !== undefined;
+}
+
+/**
+ * Restore an abandoned entry before publishing history traversal. After a
+ * reload or workspace teardown the caller is no longer in memory; a Settings
+ * entry still names its safe background, while same-address dialogs only
+ * need their transient selection removed. Initial Settings links are not
+ * uncovered on mount.
+ */
+function uncoverTemporary(all = true): boolean {
+  let state = window.history.state as EntryState | null;
+  if (state?.temporaryPage === undefined || !isAppPage(currentRoute())) {
+    return false;
+  }
+  do {
+    const marker = state.temporaryPage;
+    const page = temporaryPages.get(marker);
+    if (page !== undefined) {
+      window.history.replaceState(page.state, "", page.url);
+      temporaryPages.delete(marker);
+    } else {
+      const caller = temporaryCaller(currentRoute().settings !== null);
+      const background = { ...caller.state };
+      delete background.temporaryPage;
+      delete background.botProfile;
+      delete background.inbox;
+      window.history.replaceState(background, "", caller.url);
+    }
+    state = window.history.state as EntryState | null;
+  } while (all && state?.temporaryPage !== undefined);
+  return true;
+}
+
+/** Settings opened by a link still close to their background, not out of the app. */
+function temporaryCaller(settings = false): TemporaryPage {
+  const route = currentRoute();
+  const state = window.history.state as EntryState | null;
+  const url = new URL(window.location.href);
+  if (settings && route.settings !== null) {
+    let caller = temporaryPage();
+    if (caller !== undefined) {
+      let parent = caller.state?.temporaryPage;
+      while (parent !== undefined) {
+        const next = temporaryPages.get(parent);
+        if (next === undefined) break;
+        caller = next;
+        parent = caller.state?.temporaryPage;
+      }
+      return caller;
+    }
+    const [path, query] = splitPage(route.chat ?? "");
+    url.pathname =
+      route.chat === null
+        ? "/"
+        : route.chat === LIST
+          ? CHATS_PATH
+          : `${CHATS_PATH}/${path}`;
+    url.search = query;
+    const background = { ...state, backgroundChat: null };
+    delete background.temporaryPage;
+    delete background.botProfile;
+    return {
+      state: background,
+      url: url.href,
+      route: { chat: route.chat, settings: null },
+    };
+  }
+  return { state, url: url.href, route };
+}
+
+/** A modal changes its copyable URL without adding or discarding browser entries. */
+function writeTemporary(
+  state: EntryState,
+  url?: URL,
+  nested = false,
+  settings = false,
+): void {
+  if (temporaryPage() === undefined || nested) {
+    const marker = historyMarker();
+    temporaryPages.set(marker, temporaryCaller(settings));
+    state.temporaryPage = marker;
+  }
+  window.history.replaceState(state, "", url);
+  changed();
+}
+
 function travel(distance: number): void {
   if (moving) return;
+  uncoverTemporary();
   moving = true;
   window.history.go(distance);
 }
@@ -295,6 +407,7 @@ function subscribe(onChange: RouteListener): () => void {
 
 /** `pushState` and `replaceState` fire no event, so `writePage` calls this. */
 function changed(event?: PopStateEvent, uncover = false): void {
+  if (event !== undefined) uncoverTemporary();
   shown = event === undefined ? uncover : travelShown(event);
   moving = false;
   revealed = event !== undefined || uncover;
@@ -334,11 +447,16 @@ function isAppPage({ chat, settings }: Route): boolean {
 
 /** An unrelated address does not belong to us even if it copied the state. */
 function atVisit(page: Visit): boolean {
-  const route = currentRoute();
+  let route = currentRoute();
+  const appPage = isAppPage(route);
+  let caller = temporaryPage();
+  while (caller !== undefined) {
+    route = caller.route;
+    const marker = caller.state?.temporaryPage;
+    caller = marker === undefined ? undefined : temporaryPages.get(marker);
+  }
   return (
-    isAppPage(route) &&
-    route.chat === page.chat &&
-    route.settings === page.settings
+    appPage && route.chat === page.chat && route.settings === page.settings
   );
 }
 
@@ -360,11 +478,27 @@ let botCaller: { chat: string | null; go: () => void } | null = null;
  */
 function trackWorkspace(update: (history: WorkspaceHistory) => void) {
   const pages: Visit[] = [];
-  const route = currentRoute();
+  let route = currentRoute();
+  if (route.settings === null && uncoverTemporary()) route = currentRoute();
   if (isAppPage(route)) {
     const key = historyMarker();
     const state = window.history.state as EntryState | null;
     window.history.replaceState({ ...state, workspaceEntry: key }, "");
+    if (route.settings !== null && wideNavigation()) {
+      // The initial link is visible, but it is not a workspace destination.
+      const background = temporaryCaller(true);
+      const caller = {
+        ...background,
+        state: { ...background.state, workspaceEntry: key },
+      };
+      const marker = historyMarker();
+      temporaryPages.set(marker, caller);
+      window.history.replaceState(
+        { ...state, workspaceEntry: key, temporaryPage: marker },
+        "",
+      );
+      route = caller.route;
+    }
     pages.push({ ...route, key, profileId: null, details: false });
   }
 
@@ -433,6 +567,17 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
       pages.splice(0, expired);
       index -= expired;
     }
+    if (temporaryPages.size !== 0) {
+      const keys = new Set(pages.map((page) => page.key));
+      for (const [marker, caller] of temporaryPages) {
+        if (
+          caller.state?.workspaceEntry === undefined ||
+          !keys.has(caller.state.workspaceEntry)
+        ) {
+          temporaryPages.delete(marker);
+        }
+      }
+    }
     publish();
   };
 
@@ -442,7 +587,10 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
     index = pages.findIndex(
       (page) => page.key === state?.workspaceEntry && atVisit(page),
     );
-    if (index < 0) pages.length = 0;
+    if (index < 0) {
+      pages.length = 0;
+      temporaryPages.clear();
+    }
     publish();
   });
   return () => {
@@ -450,6 +598,7 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
     recordVisit = null;
     botCaller = null;
     pages.length = 0;
+    temporaryPages.clear();
   };
 }
 
@@ -471,13 +620,14 @@ export function leaveNewBot(mode: "back" | "replace"): void {
   else navigate("chat", botCaller === null ? LIST : botCaller.chat, "replace");
 }
 
-/** One path for recording both address changes and same-address overlays. */
+/** Records durable address changes and genuine same-address detail pages. */
 function writePage(
   state: EntryState,
   push: boolean,
   url?: URL,
   uncover = false,
 ): void {
+  delete state.temporaryPage;
   const from = state.workspaceEntry;
   const key = recordVisit === null ? null : historyMarker();
   if (key !== null) state.workspaceEntry = key;
@@ -554,8 +704,9 @@ export const ProfileContext = createContext<ProfileNavigation | null>(null);
 
 /**
  * A profile takes Settings' place or opens over the conversation. Keep the
- * address (including any message or draft), but give Back one step to the
- * caller. An old history entry must never open another pairing's profile.
+ * address (including any message or draft). On desktop it is temporary;
+ * on phones Back has one step to the caller. An old history entry must
+ * never open another pairing's profile.
  */
 export function useProfileNavigation(
   bots: readonly Bot[],
@@ -578,12 +729,22 @@ export function useProfileNavigation(
         const state = window.history.state as EntryState | null;
         const profile = state?.botProfile;
         if (profile?.mount === mount && profile.id === id) return;
-        writePage({ ...state, botProfile: { mount, id } }, true);
+        const next = { ...state, botProfile: { mount, id } };
+        if (wideNavigation() || isTemporaryPage()) {
+          writeTemporary(next, undefined, profile === undefined);
+        } else {
+          writePage(next, true);
+        }
       },
       close() {
         const profile = (window.history.state as EntryState | null)?.botProfile;
         if (profile?.mount === mount && profile.id === active?.id) {
-          travel(-1);
+          if (temporaryPage() !== undefined) {
+            uncoverTemporary(false);
+            changed(undefined, true);
+          } else {
+            travel(-1);
+          }
         }
       },
     }),
@@ -731,6 +892,12 @@ export function useInboxNavigation() {
       navigate("settings", "vault/items/vault-activity");
       return;
     }
+    if (page === "inbox" && (kind === "approval" || kind === "question")) {
+      navigate("workspace", page);
+      const state = window.history.state as EntryState | null;
+      writeTemporary({ ...state, inbox: { mount, kind, target, page } });
+      return;
+    }
     navigate("chat", page, "push", {
       item: { mount, kind, target, page },
       stays: source === "inbox" && page !== "inbox",
@@ -862,9 +1029,12 @@ export function useCleanAddress(): void {
  * Settings, even if that page was already underneath. `chat` alone can
  * update the page underneath without leaving Settings.
  * A page the user opens is pushed; one the app falls back to replaces the
- * current entry, as does any chat under open settings, whose address stays
- * the same. Without a change it adds no entry, so none repeats the one
- * before it. A chat opened at a message or with a screen is another page
+ * current entry. Desktop Settings temporarily replace the address, retaining
+ * the caller and any Forward visits; their nested pages are not visits.
+ * On phones Settings are real pages. A chat under open settings replaces the
+ * underlying page, keeping the settings address. Without a change it adds no
+ * entry, so none repeats the one before it. A chat opened at a message or
+ * with a screen is another page
  * than the chat itself, which thus lets go of either.
  * A chat opened from the Inbox stays with it, whatever opens in that chat,
  * until another page or `inbox` says otherwise.
@@ -876,7 +1046,25 @@ export function navigate(
   mode: "push" | "replace" = "push",
   inbox?: InboxStep,
 ): void {
-  const before = currentRoute();
+  let before = currentRoute();
+  let uncovered = false;
+  if (temporaryPage() !== undefined) {
+    if (name === "settings" && value === null) {
+      uncoverTemporary();
+      changed(undefined, true);
+      return;
+    }
+    if (name === "workspace") {
+      uncovered = uncoverTemporary();
+      before = currentRoute();
+    }
+    if (name === "chat") {
+      uncoverTemporary();
+      navigate("chat", value, "replace", inbox);
+      navigate("settings", before.settings, "replace");
+      return;
+    }
+  }
   const previous = window.history.state as EntryState | null;
   const chat = name === "settings" ? before.chat : value;
   const item = inbox?.item;
@@ -898,6 +1086,7 @@ export function navigate(
         previous.inbox.target === item.target))
   ) {
     cleanAddress();
+    if (uncovered) changed(undefined, true);
     return;
   }
   const [root, page] =
@@ -920,8 +1109,26 @@ export function navigate(
     if (parent === null) delete state.fromInbox;
     else state.fromInbox = parent;
   }
-  const push = mode === "push" && (name === "settings" || settings === null);
-  writePage(state, push, url, name === "settings" && value === null);
+  if (
+    name === "settings" &&
+    settings !== null &&
+    (wideNavigation() || isTemporaryPage())
+  ) {
+    writeTemporary(state, url, false, true);
+    return;
+  }
+  const closesModal =
+    name === "settings" && before.settings !== null && wideNavigation();
+  const push =
+    mode === "push" &&
+    !closesModal &&
+    (name === "settings" || settings === null);
+  writePage(
+    state,
+    push,
+    url,
+    uncovered || (name === "settings" && value === null),
+  );
 }
 
 /**

@@ -1774,7 +1774,7 @@ describe("Friends", () => {
     expect(screen.getByText("My profile")).toBeVisible();
   });
 
-  it("backs out of a contact before leaving the filtered Friends list", async () => {
+  it("backs out of a contact without leaving the filtered Friends tab", async () => {
     stubViewport(false);
     document.documentElement.dataset["croffleIos"] = "true";
     onTestFinished(() => {
@@ -1801,7 +1801,11 @@ describe("Friends", () => {
       screen.getByRole("searchbox", { name: "Search friends" }),
     ).toHaveValue("@bo");
     swipeFromEdge(screen.getByRole("main"), ACROSS);
-    expectCurrentTab("Chats");
+    expectCurrentTab("Friends");
+    expect(window.location.pathname).toBe("/chats/people");
+    expect(
+      screen.getByRole("searchbox", { name: "Search friends" }),
+    ).toHaveValue("@bo");
   });
 
   it("keeps a friend search on return without listing private bots or server controls", async () => {
@@ -5527,6 +5531,59 @@ describe("screen of a conversation", () => {
   });
 });
 
+describe.each(["web", "ios", "android"] as const)(
+  "back swipes on top-level tabs in %s",
+  (platform) => {
+    beforeEach(() => {
+      if (platform === "ios") {
+        document.documentElement.dataset["croffleIos"] = "true";
+      } else if (platform === "android") {
+        document.documentElement.dataset["croffleAndroid"] = "true";
+      }
+    });
+
+    afterEach(() => {
+      delete document.documentElement.dataset["croffleIos"];
+      delete document.documentElement.dataset["croffleAndroid"];
+    });
+
+    it.each([
+      ["Friends", "/chats/people"],
+      ["Chats", "/chats"],
+      ["Open Inbox", "/chats/inbox"],
+      ["Settings", "/settings"],
+    ])("keeps %s in place after a back swipe", async (tab, path) => {
+      stubViewport(false);
+      const user = userEvent.setup();
+      render(<App />);
+      // Leave real chat history behind each root, as in the native host.
+      await user.click(chatRow("Research", "General"));
+      await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      await user.click(phoneButton(tab));
+      const pane =
+        tab === "Settings"
+          ? await phoneSettings()
+          : tab === "Chats"
+            ? explorer().closest<HTMLElement>(
+                '[data-slot="workspace-list"] [tabindex="-1"]',
+              )
+            : screen.getByRole("main");
+      if (pane === null) throw new Error("the tab has no pane");
+      const length = window.history.length;
+      expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
+
+      swipeFromEdge(pane, RETURNED);
+      swipeFromEdge(pane, ACROSS, () => {
+        expect(pane).not.toHaveAttribute("data-edge-back");
+        expect(pane.style.transform).toBe("");
+      });
+      expect(window.location.pathname).toBe(path);
+      expect(window.history).toHaveLength(length);
+      expectCurrentTab(tab);
+    });
+  },
+);
+
 describe("a swipe back in the iOS app", () => {
   beforeEach(() => {
     document.documentElement.dataset["croffleIos"] = "true";
@@ -5534,6 +5591,29 @@ describe("a swipe back in the iOS app", () => {
 
   afterEach(() => {
     delete document.documentElement.dataset["croffleIos"];
+  });
+
+  it("does not treat a tab covered by a modal as the Android Back destination", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    const view = render(<App />);
+    await user.click(phoneButton("Chats"));
+    expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
+    await user.click(screen.getByRole("button", { name: "New folder" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await waitFor(() => {
+      expect(document.documentElement).not.toHaveAttribute(
+        "data-croffle-tab-root",
+      );
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
+    });
+    view.unmount();
+    expect(document.documentElement).not.toHaveAttribute(
+      "data-croffle-tab-root",
+    );
   });
 
   it("leaves a chat for the list, which does not move in again, the draft kept", async () => {
@@ -5654,9 +5734,13 @@ describe("a swipe back in the iOS app", () => {
       .getByRole("button", { name: "Back to settings" })
       .closest<HTMLElement>('[data-slot="settings-detail"]');
     if (!page) throw new Error("the page has no pane");
+    expect(document.documentElement).not.toHaveAttribute(
+      "data-croffle-tab-root",
+    );
 
     swipeFromEdge(page, ACROSS);
     expect(window.location.pathname).toBe("/settings");
+    expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
     expect(entry).toHaveFocus();
     expectCurrentTab("Settings");
     swipeFromEdge(settings, RETURNED);
@@ -5666,9 +5750,8 @@ describe("a swipe back in the iOS app", () => {
     expectCurrentTab("Settings");
     await user.click(phoneButton("Open Inbox"));
     expect(window.location.pathname).toBe("/chats/inbox");
-    expectCurrentTab("Open Inbox");
     swipeFromEdge(screen.getByRole("main"), ACROSS);
-    expectCurrentTab("Chats");
+    expectCurrentTab("Open Inbox");
   });
 
   it("does nothing where the list shows beside the chat", async () => {
@@ -6930,6 +7013,7 @@ describe("the page in the address", () => {
     });
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.queryByText(/\b(date|pwd)\b/u)).toBeNull();
+    const entries = window.history.length;
     await user.click(item);
     const dialog = await screen.findByRole("dialog", {
       name: "Channel approvals",
@@ -6939,9 +7023,10 @@ describe("the page in the address", () => {
     expect(card).toHaveTextContent("date");
     expect(dialog).not.toHaveTextContent("pwd");
     expect(address()).toBe("/chats/inbox");
-    await travel(-1);
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(item).toBeVisible();
+    expect(window.history.length).toBe(entries);
     expect(engine.decide).not.toHaveBeenCalled();
   });
 
@@ -7030,6 +7115,33 @@ describe("the page in the address", () => {
     expect(pushed).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps in-app Forward available after opening Settings by shortcut and closing it", async () => {
+    stubViewport(true);
+    const user = userEvent.setup();
+    openAt("/chats/21");
+    await user.click(chatRow("Inbox", "General"));
+    const entries = window.history.length;
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => {
+      expect(address()).toBe("/chats/21");
+    });
+    expect(screen.getByRole("button", { name: "Go forward" })).toBeEnabled();
+
+    await user.keyboard("{Control>},{/Control}");
+    const settings = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(settings).getByRole("button", { name: "Devices" }));
+    expect(address()).toBe("/settings/devices");
+    await user.keyboard("{Escape}");
+    expect(settings).not.toBeInTheDocument();
+    expect(address()).toBe("/chats/21");
+    expect(window.history.length).toBe(entries);
+    await user.click(screen.getByRole("button", { name: "Go forward" }));
+    await waitFor(() => {
+      expect(address()).toBe("/chats/12");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("leaves a deleted bot's open group without opening another conversation", async () => {
     const user = userEvent.setup();
     fake.set(makeEngine({ tree: TEAM_TREE }));
@@ -7103,9 +7215,12 @@ describe("the page in the address", () => {
     }
   });
 
-  it("keeps the chat behind Settings, also through a reload", async () => {
+  it("keeps the chat behind Settings through a reload without revisiting the dialog", async () => {
+    stubViewport(true);
     const user = userEvent.setup();
-    const page = openAt("/chats/21");
+    window.history.replaceState(null, "", "/chats/12");
+    window.history.pushState(null, "", "/chats/21");
+    const page = render(<App />);
     await openDevices(user);
     expect(address()).toBe("/settings/devices");
 
@@ -7404,10 +7519,13 @@ describe("the page in the address", () => {
       expect(messageField()).toHaveValue("for later");
     });
 
-    it("stays behind Settings, also through a reload", async () => {
+    it("stays behind temporary desktop Settings through a reload", async () => {
+      stubViewport(true);
       const user = userEvent.setup();
       const link = "/chats/new?bots=2,1";
-      const page = openAt("/chats/new?from=mail&bots=2,1");
+      window.history.replaceState(null, "", "/chats/12");
+      window.history.pushState(null, "", "/chats/new?from=mail&bots=2,1");
+      const page = render(<App />);
       expect(address()).toBe(link);
       await openDevices(user);
       expect(address()).toBe("/settings/devices");
@@ -7427,6 +7545,7 @@ describe("the page in the address", () => {
       await travel(1);
       expect(address()).toBe(link);
       expect(recipients("Inbox, Research")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
 
     it("holds the bots of a message on its way, then names the chat created", async () => {
@@ -7757,9 +7876,12 @@ describe("the page in the address", () => {
       expect(pushed).toHaveBeenCalledTimes(2);
     });
 
-    it("stays behind Settings, also through a reload", async () => {
+    it("stays behind temporary desktop Settings through a reload", async () => {
+      stubViewport(true);
       const user = userEvent.setup();
-      const page = openAt(MESSAGE);
+      window.history.replaceState(null, "", "/chats/12");
+      window.history.pushState(null, "", MESSAGE);
+      const page = render(<App />);
       const linked = linkedMessages();
       await openDevices(user);
       expect(address()).toBe("/settings/devices");
@@ -7774,11 +7896,13 @@ describe("the page in the address", () => {
       expect(openRows()).toEqual([chatRow("Research", "Plans")]);
 
       await travel(-1);
-      expect(address()).toBe("/settings/devices");
-      expect(linked.current).toEqual({ general: null, plans: CURSOR });
+      expect(address()).toBe("/chats/12");
+      expect(linked.current).toEqual({ general: null, plans: null });
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
       await travel(1);
       expect(address()).toBe(MESSAGE);
       expect(linked.current).toEqual({ general: null, plans: CURSOR });
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
 
     it.each([

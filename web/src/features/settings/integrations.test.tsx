@@ -2475,7 +2475,7 @@ async function goBack() {
 }
 
 describe("connected accounts by address", () => {
-  it("opens an account's label, changes nothing, and follows Back", async () => {
+  it("opens an account's linked label and switches views without changing it", async () => {
     engine.accounts = [account(1, "Work"), account(2, "Personal")];
     const address = `/settings/integrations/${account(2, "").id}`;
     window.history.replaceState(null, "", `${address}/edit`);
@@ -2500,7 +2500,10 @@ describe("connected accounts by address", () => {
     await user.click(access);
     expect(access).toHaveAttribute("aria-expanded", "true");
     expect(window.location.pathname).toBe(`${address}/access`);
-    await goBack();
+    await user.click(
+      personal.getByRole("button", { name: "Edit Gmail · Personal" }),
+    );
+    expect(window.location.pathname).toBe(`${address}/edit`);
     expect(field()).toBeInTheDocument();
     expect(engine.sent).toEqual([]);
 

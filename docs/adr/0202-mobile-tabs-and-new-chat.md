@@ -19,6 +19,10 @@
   [0026](0026-settings-window-and-autosave.md) for narrow Settings, and
   [0074](0074-flat-chats-folders-and-a-helper-model.md) item 4 for the draft.
 
+- Superseded in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed), item 1: the four tab roots, including the Settings list, have no
+  in-app back swipe. Returning from a Settings detail to its list remains.
+
 ## Context
 
 Settings looked like a fourth destination but opened over the other three.

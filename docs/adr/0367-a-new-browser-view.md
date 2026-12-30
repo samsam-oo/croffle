@@ -24,6 +24,11 @@
 - Amends in part [0043](0043-resizable-workspace-panes.md) (proposed): a third
   column and its divider, and one more entry in `localStorage`.
 
+- Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed), item 5 and the empty-room consequence: a fitted browser picture
+  is centered on both axes, like the computer's screen. Panel resizing and
+  local picture zoom leave the shared Chromium viewport unchanged.
+
 ## Context
 
 The large view was a dark stage over the chat, with its controls in several

@@ -2005,6 +2005,15 @@
 }
 
 /*
+ * Markdown tables in messages and documents share one native scroll viewport.
+ * Leave room to read around a tall table, including in a short phone viewport.
+ * Width and the copy button's gutter stay with TableBlock.
+ */
+@utility markdown-table-scroll {
+  max-height: min(24rem, calc(var(--viewport-height, 100dvh) / 2));
+}
+
+/*
  * Chat Markdown emphasis. No italic face ships and the body turns synthesis
  * off, so only this slant is synthesized.
  */

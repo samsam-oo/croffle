@@ -5,9 +5,9 @@ import { CopyButton } from "./CopyButton";
 
 /**
  * A table of a message, `children` as its table element, with a button in its
- * top right corner that runs `copy`. A wide table scrolls sideways beside the
- * button instead of widening the bubble. The button's room is kept free from
- * the start, so nothing moves once it shows, and centers it on the first row:
+ * top right corner that runs `copy`. Wide and tall tables scroll in their own
+ * viewport beside the button instead of widening or filling the page. The
+ * button's room is kept free from the start, so nothing moves once it shows:
  * a table that is not `closed` could still grow, so it has no button while the
  * message is written.
  */
@@ -27,7 +27,17 @@ export function TableBlock({
         pointer-coarse:min-h-12 pointer-coarse:pr-12
       "
     >
-      <div className="min-w-0 overflow-x-auto">{children}</div>
+      <div
+        data-slot="markdown-table-scroll"
+        tabIndex={0}
+        className="
+          markdown-table-scroll min-w-0 overflow-auto overscroll-x-contain
+          focus-visible:outline-2 focus-visible:outline-offset-2
+          focus-visible:outline-ring
+        "
+      >
+        {children}
+      </div>
       {closed || !use(Writing) ? (
         <CopyButton label="chat.copy.table" copy={copy} />
       ) : null}

@@ -7,6 +7,11 @@
   [0056](0056-bots-in-the-settings-sidebar.md) and
   [0074](0074-flat-chats-folders-and-a-helper-model.md).
 
+- Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed): desktop Settings and its detail links temporarily replace the
+  address without entering workspace history or recent pages. Phone Settings
+  remains a tab with navigable detail pages.
+
 ## Context
 
 Several small settings each occupy a page, while reaching any bot requires

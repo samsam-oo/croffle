@@ -9,10 +9,12 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useDialogLeaving, useHeld } from "../../ui";
 import {
   currentRoute,
+  isTemporaryPage,
   navigate,
   parseRouteId,
   useRouteParam,
 } from "../shell/navigation";
+import { useWide } from "../shell/useWide";
 
 /** The ID that stands for the form adding an entry. */
 const NEW = "new";
@@ -179,9 +181,10 @@ export function useSchedulesBot(): number | null {
 /** What a history entry holds here, beside what `navigation.ts` keeps. */
 interface MarkedState {
   /**
-   * Set on an entry that a page opened from its section's list, which is thus
-   * the entry before it: the page's mount and the address, since `navigate`
-   * copies the state to entries that follow another one.
+   * Set on a detail opened from its section's list: the page's mount and the
+   * address, since `navigate` copies the state to the next page. On phones
+   * the caller is the preceding browser entry; a temporary page keeps it
+   * locally instead.
    */
   readonly openedFromList?: unknown;
 }
@@ -206,9 +209,9 @@ function markEntry(mount: string | null): void {
 
 export interface SettingsSheet extends SettingsDetail {
   /**
-   * Closes what is open: one step back if this page opened it from the list,
-   * so Back does not open it again, else the list replaces it, as after a
-   * link or a reload. Like `show` it acts only while the address is still the
+   * Closes what is open: a temporary page restores its list locally; a phone
+   * page goes back once if its list opened it. Otherwise the list replaces
+   * it, as after a link or reload. Like `show` it acts only while the address is still the
    * one it was rendered with, and only once. The step back ends later; `after`
    * runs once nothing is left to wait for, also when there was nothing to do.
    */
@@ -217,6 +220,7 @@ export interface SettingsSheet extends SettingsDetail {
 
 /** `useSettingsDetail` for a page that shows its details in dialogs. */
 export function useSettingsSheet(section: string): SettingsSheet {
+  const wide = useWide();
   const route = useSettingsRoute();
   const { id, view, show: showDetail } = useSettingsDetail(section);
   /** Tells this mount from others, also from one before a reload. */
@@ -225,6 +229,7 @@ export function useSettingsSheet(section: string): SettingsSheet {
   );
   /** What waits for the step back that is under way, or null without one. */
   const leaving = useRef<(() => void) | null>(null);
+  const caller = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     const after = leaving.current;
@@ -252,6 +257,8 @@ export function useSettingsSheet(section: string): SettingsSheet {
         mode === "push" ? isSheetList(section, from) : isMarked(mount);
       showDetail(nextId, nextView, mode);
       if (currentRoute().settings !== from) {
+        if (isSheetList(section, from) && nextId !== null)
+          caller.current = from;
         markEntry(fromList && nextId !== null ? mount : null);
       }
     },
@@ -260,7 +267,20 @@ export function useSettingsSheet(section: string): SettingsSheet {
 
   const close = useCallback<SettingsSheet["close"]>(
     (after) => {
+      const temporary = wide || isTemporaryPage();
       if (
+        temporary &&
+        currentRoute().settings === route &&
+        isMarked(mount) &&
+        caller.current !== null
+      ) {
+        navigate("settings", caller.current, "replace");
+        caller.current = null;
+        after?.();
+        return;
+      }
+      if (
+        !temporary &&
         leaving.current === null &&
         currentRoute().settings === route &&
         isMarked(mount)
@@ -272,7 +292,7 @@ export function useSettingsSheet(section: string): SettingsSheet {
       show(null, null, "replace");
       after?.();
     },
-    [mount, route, show],
+    [mount, route, show, wide],
   );
 
   return { id, view, show, close };

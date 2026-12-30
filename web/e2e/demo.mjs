@@ -238,6 +238,7 @@ import { chromium } from "playwright";
 
 import { LEAD, checkChatExplorer, signInClaude } from "./explorer.mjs";
 import { checkBotLook } from "./look.mjs";
+import { checkTabBackSwipes } from "./gestures.mjs";
 import {
   CLAUDE_CODE,
   CLAUDE_MODELS,
@@ -257,6 +258,7 @@ import {
   validPaneEntry,
 } from "./panes.mjs";
 import { FRAME_COLOR, startMockRfb } from "./rfb.mjs";
+import { checkMarkdownTables } from "./tables.mjs";
 import {
   closeOptions,
   openOptions,
@@ -517,7 +519,7 @@ async function preflight() {
     ["release", "debug"].includes(PROFILE),
     "CROFFLE_E2E_PROFILE must be release or debug",
   );
-  const binaries = ["learning", "keyboard"].includes(
+  const binaries = ["learning", "keyboard", "gestures"].includes(
     process.env.CROFFLE_E2E_ONLY,
   )
     ? [ENGINE_BIN]
@@ -4821,6 +4823,7 @@ async function checkSettings(
       `${label}: the node list offers Withdraw, Revoke, or scopes to choose`,
     );
     const inList = () => new URL(page.url()).pathname === "/settings/nodes";
+    const entries = await page.evaluate(() => globalThis.history.length);
     const details = await openNodeDialog(page, entry, "Details", label, {
       keyboard: true,
     });
@@ -4854,13 +4857,12 @@ async function checkSettings(
     await nodeDialogClosed(access, `${label}: Cancel in a node's access`);
     check(inList(), `${label}: a canceled form stays in the address`);
 
-    // The closed dialogs left no entry behind: Back leaves the list.
-    await page.goBack();
-    await nodes.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
-    await page.goForward();
-    await visible(nodes);
-    await visible(entry);
-    check(inList(), `${label}: Forward does not return to the node list`);
+    // Desktop Settings and its nested dialogs never add browser entries.
+    check(
+      (await page.evaluate(() => globalThis.history.length)) === entries,
+      `${label}: node dialogs added browser history`,
+    );
+    check(inList(), `${label}: closing a node dialog left its list`);
   }
 
   const paired = await settings.show("Devices");
@@ -7663,6 +7665,13 @@ async function demo(work) {
   await question.getByRole("button", { name: "Save choice" }).click();
   await gone(question);
   const unanswered = `e2e unanswered ${tag}`;
+  if (process.env.CROFFLE_E2E_ONLY === "gestures") {
+    await send(page, unanswered);
+    await visible(conversation(page));
+    await checkTabBackSwipes(page, { log });
+    assertNoProblems("after tab and detail swipes");
+    return;
+  }
   if (process.env.CROFFLE_E2E_ONLY === "keyboard") {
     await send(page, unanswered);
     await visible(conversation(page));
@@ -7811,6 +7820,13 @@ async function demo(work) {
   await screenshot(page, shots, "not-connected");
   log("the first message made a chat and failed as signed out");
   await checkPhoneSearch(page, unanswered);
+  await checkMarkdownTables(page, {
+    chat,
+    send,
+    check,
+    until,
+    assertNoHorizontalOverflow,
+  });
 
   // Only a connected node with the Screen scope offers its preview. The
   // idle window has nothing to manage nodes with, stays while the chat is
@@ -8311,6 +8327,7 @@ async function demo(work) {
   await page.setViewportSize(NARROW);
   await backToChats(page);
   await listReady(page, "the paired app (narrow)");
+  await checkTabBackSwipes(page, { log });
   await assertNoHorizontalOverflow(page, "the paired app (narrow)");
   await axe(page, "the paired app (narrow)");
   await screenshot(page, shots, "narrow");

@@ -15,6 +15,7 @@ import {
   ErrorSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import { Input } from "../../ui";
+import { offerDock } from "../screen/dock";
 import type { Place } from "../screen/useCorner";
 import { ViewerFrame } from "../screen/ViewerFrame";
 import { BrowserViewer } from "./BrowserViewer";
@@ -722,7 +723,7 @@ describe("control", () => {
     click(100, 200);
     expect(socket.requests()).toEqual([
       { type: "take" },
-      { type: "pointer", x: 200, y: 400 },
+      { type: "pointer", x: 200, y: 150 },
     ]);
   });
 
@@ -839,6 +840,36 @@ describe("control", () => {
 });
 
 describe("input", () => {
+  it.each(["full", "beside", "phone"] as const)(
+    "clicks only the centered picture in the %s layout",
+    async (layout) => {
+      if (layout === "phone") {
+        vi.stubGlobal("matchMedia", () => ({
+          matches: true,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }));
+      }
+      offerDock(layout === "beside" ? 480 : null);
+      try {
+        const { actions } = await control();
+        expect(surface().closest("[data-layout]")).toHaveAttribute(
+          "data-layout",
+          layout,
+        );
+        click(100, 124.9);
+        click(100, 375);
+        expect(actions()).toEqual([]);
+        click(250, 250);
+        expect(actions()).toEqual([{ type: "pointer", x: 500, y: 250 }]);
+      } finally {
+        act(() => {
+          offerDock(null);
+        });
+      }
+    },
+  );
+
   it("does not click a picture that another tab is replacing", async () => {
     const { socket, actions } = await control();
     fireEvent.click(button("Other"));
@@ -928,7 +959,7 @@ describe("input", () => {
   it("right-clicks the page instead of opening a menu here", async () => {
     const { socket, actions } = await control();
     const press = { pointerId: 1, isPrimary: true, clientX: 100, clientY: 200 };
-    const right = { type: "pointer", x: 200, y: 400, button: "right" };
+    const right = { type: "pointer", x: 200, y: 150, button: "right" };
     fireEvent.pointerDown(surface(), { ...press, button: 2 });
     expect(fireEvent.contextMenu(surface())).toBe(false);
     expect(actions()).toEqual([]);
@@ -945,7 +976,7 @@ describe("input", () => {
     fireEvent.pointerDown(surface(), withControl);
     fireEvent.pointerUp(surface(), withControl);
     expect(actions().slice(1)).toEqual([
-      { type: "pointer", x: 200, y: 400 },
+      { type: "pointer", x: 200, y: 150 },
       right,
     ]);
 
@@ -975,7 +1006,7 @@ describe("input", () => {
     await reply(socket, { type: "ok" });
     expect(actions()).toEqual([
       { type: "type", text: "한" },
-      { type: "pointer", x: 200, y: 400 },
+      { type: "pointer", x: 200, y: 150 },
     ]);
     expect(field()).toHaveValue("");
   });
@@ -1180,7 +1211,7 @@ describe("other tabs", () => {
       { type: "view", tab: "t2" },
       { type: "take" },
       { type: "tab", index: 1 },
-      { type: "pointer", x: 200, y: 400 },
+      { type: "pointer", x: 200, y: 150 },
     ]);
     // The active tab is followed from then on.
     await reply(socket, { type: "ok" });
@@ -1276,12 +1307,12 @@ describe("zoom of the picture", () => {
   };
   /** Two fingers move apart, to twice their distance. */
   const pinch = () => {
-    fireEvent.pointerDown(surface(), finger(1, 100, 100));
-    fireEvent.pointerDown(surface(), finger(2, 200, 100));
-    fireEvent.pointerMove(surface(), finger(1, 50, 100));
-    fireEvent.pointerMove(surface(), finger(2, 250, 100));
-    fireEvent.pointerUp(surface(), finger(1, 50, 100));
-    fireEvent.pointerUp(surface(), finger(2, 250, 100));
+    fireEvent.pointerDown(surface(), finger(1, 100, 250));
+    fireEvent.pointerDown(surface(), finger(2, 200, 250));
+    fireEvent.pointerMove(surface(), finger(1, 50, 250));
+    fireEvent.pointerMove(surface(), finger(2, 250, 250));
+    fireEvent.pointerUp(surface(), finger(1, 50, 250));
+    fireEvent.pointerUp(surface(), finger(2, 250, 250));
   };
 
   beforeEach(() => {
@@ -1305,24 +1336,64 @@ describe("zoom of the picture", () => {
 
   it("clicks the pixel under the finger, and nothing while pinching", async () => {
     const { actions } = await control(NAMED);
-    tap(150, 100);
+    tap(150, 250);
     pinch();
-    expect(actions()).toEqual([{ type: "pointer", x: 300, y: 200 }]);
+    expect(actions()).toEqual([{ type: "pointer", x: 300, y: 250 }]);
     act(() => {
       lastSocket().json({ type: "ok" });
     });
-    // Twice as large around the middle of the pinch, but still at the top, as
-    // the room is just high enough for all of it.
-    tap(150, 100);
+    // Twice as large around the middle of the pinch, now filling the room.
+    tap(150, 250);
     act(() => {
       lastSocket().json({ type: "ok" });
     });
-    tap(250, 150);
+    tap(250, 300);
     expect(actions().slice(1)).toEqual([
-      { type: "pointer", x: 300, y: 100 },
-      { type: "pointer", x: 400, y: 150 },
+      { type: "pointer", x: 300, y: 250 },
+      { type: "pointer", x: 400, y: 300 },
     ]);
   });
+
+  it("keeps a short picture centered while enlarged", async () => {
+    vi.mocked(createImageBitmap).mockResolvedValue({
+      width: 1000,
+      height: 200,
+      close: () => undefined,
+    });
+    const { actions } = await control();
+    pinch();
+    // At twice the fitted scale the 200px-high picture spans y=150..350.
+    tap(150, 149.9);
+    tap(150, 350);
+    expect(actions()).toEqual([]);
+    tap(150, 250);
+    expect(actions()).toEqual([{ type: "pointer", x: 300, y: 100 }]);
+  });
+
+  it.each([
+    { movement: 1000, edge: 0, pixel: 0 },
+    { movement: -1000, edge: 499.9, pixel: 499 },
+  ])(
+    "keeps the page edge $pixel reachable after panning and takeover",
+    async ({ movement, edge, pixel }) => {
+      const { socket } = await open(true, NAMED);
+      tap(250, 250);
+      tap(250, 250);
+      fireEvent.pointerDown(surface(), finger(1, 250, 250));
+      fireEvent.pointerMove(surface(), finger(1, 250, movement));
+      fireEvent.pointerUp(surface(), finger(1, 250, movement));
+      expect(socket.requests()).toEqual([]);
+
+      fireEvent.click(button("Take control"));
+      await reply(socket, { type: "ok" });
+      await frame(socket, NAMED);
+      tap(250, edge);
+      expect(socket.requests()).toEqual([
+        { type: "take" },
+        { type: "pointer", x: 500, y: pixel },
+      ]);
+    },
+  );
 
   it("is only the user's and ends with the tab", async () => {
     const { socket } = await open(true, NAMED);
@@ -1469,7 +1540,7 @@ describe("empty tab", () => {
     await frame(socket);
     expect(start()).not.toBeInTheDocument();
     click(100, 200);
-    expect(actions()).toEqual([opened, { type: "pointer", x: 200, y: 400 }]);
+    expect(actions()).toEqual([opened, { type: "pointer", x: 200, y: 150 }]);
   });
 
   it("moves the focus from the address when control is lost", async () => {
@@ -1588,14 +1659,28 @@ describe("input values", () => {
     }
   });
 
-  it("finds the page pixel of a letterboxed picture and nothing beside it", () => {
-    const box = { left: 10, top: 20, width: 500, height: 500 };
-    const picture = { width: 1000, height: 500 };
-    expect(pagePoint(box, picture, 10, 20)).toEqual({ x: 0, y: 0 });
-    expect(pagePoint(box, picture, 509.9, 269.9)).toEqual({ x: 999, y: 499 });
-    expect(pagePoint(box, picture, 100, 270)).toBeNull();
-    expect(pagePoint(box, picture, 510, 200)).toBeNull();
-  });
+  it.each([
+    { width: 500, height: 500, left: 10, top: 145, scale: 0.5 },
+    { width: 1000, height: 250, left: 260, top: 20, scale: 0.5 },
+    { width: 300, height: 800, left: 10, top: 345, scale: 0.3 },
+  ])(
+    "finds pixels of a centered picture in a $width × $height panel",
+    ({ width, height, left, top, scale }) => {
+      const box = { left: 10, top: 20, width, height };
+      const picture = { width: 1000, height: 500 };
+      const right = left + picture.width * scale;
+      const bottom = top + picture.height * scale;
+      expect(pagePoint(box, picture, left, top)).toEqual({ x: 0, y: 0 });
+      expect(pagePoint(box, picture, right - 0.1, bottom - 0.1)).toEqual({
+        x: 999,
+        y: 499,
+      });
+      expect(pagePoint(box, picture, left - 0.1, top)).toBeNull();
+      expect(pagePoint(box, picture, left, top - 0.1)).toBeNull();
+      expect(pagePoint(box, picture, right, top)).toBeNull();
+      expect(pagePoint(box, picture, left, bottom)).toBeNull();
+    },
+  );
 
   it("cuts long text within the limit without splitting a character", () => {
     const text = "a😀\r\n".repeat(2000);

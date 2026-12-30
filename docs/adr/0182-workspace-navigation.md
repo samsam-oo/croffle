@@ -11,6 +11,13 @@
   are at the top left of the chat pane, search is in the chat list, and recent
   pages are in the search panel. What they do stands.
 
+- Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
+  (proposed): desktop Settings, the desktop bot profile and Inbox's
+  hidden-channel approval or question dialog (at every width) are not Back, Forward or
+  recent-page stops; opening or closing them preserves the Forward branch.
+  Settings temporarily replaces the URL; the other two keep it unchanged.
+  Back and Forward traverse the underlying pages and dismiss the layer.
+
 ## Context
 
 The owner asked for an easy way to go back inside the app, with navigation

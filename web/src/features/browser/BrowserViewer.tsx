@@ -807,7 +807,7 @@ export function BrowserViewer({
                 : t("browser.pictureOf", { tab: tabName(drawnTab) })
             }
             className={cn(
-              "absolute inset-0 h-full w-full object-contain object-top",
+              "absolute inset-0 h-full w-full object-contain",
               page === null && "invisible",
               // Its white would shine through at the round corners, but it
               // still takes the presses.

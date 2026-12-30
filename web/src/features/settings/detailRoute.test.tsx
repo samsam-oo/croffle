@@ -109,6 +109,11 @@ describe("closing a settings sheet", () => {
   }
 
   it("goes back once to the list that opened it, also after Forward", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     const { result } = openAt(LIST);
     act(() => {
       result.current.show(HEX, "access");
@@ -146,6 +151,11 @@ describe("closing a settings sheet", () => {
   ] as const)(
     "returns to %s after closing %s on the shared page",
     async (list, sheet, id) => {
+      vi.stubGlobal("matchMedia", () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
       window.history.replaceState(null, "", `/settings/${list}`);
       const { result } = renderHook(() => ({
         mcp: useSettingsSheet("mcp"),
@@ -162,6 +172,44 @@ describe("closing a settings sheet", () => {
       expect(result.current[sheet].id).toBeNull();
     },
   );
+
+  it("closes a desktop sheet to its exact caller without adding an entry", () => {
+    window.history.replaceState(null, "", "/settings/integrations/items/mcp");
+    const { result } = renderHook(() => useSettingsSheet("mcp"));
+    const entries = window.history.length;
+    act(() => {
+      result.current.show(HEX, "access");
+    });
+    expect(window.location.pathname).toBe(SHEET);
+    const after = vi.fn();
+    act(() => {
+      result.current.close(after);
+    });
+    expect(window.location.pathname).toBe("/settings/integrations/items/mcp");
+    expect(result.current.id).toBeNull();
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(window.history.length).toBe(entries);
+  });
+
+  it("keeps a desktop sheet temporary after resizing to a phone", () => {
+    const { result, rerender } = openAt(LIST);
+    const entries = window.history.length;
+    act(() => {
+      result.current.show(HEX, "access");
+    });
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    rerender();
+    act(() => {
+      result.current.close();
+    });
+    expect(window.location.pathname).toBe(LIST);
+    expect(result.current.id).toBeNull();
+    expect(window.history.length).toBe(entries);
+  });
 
   it("replaces what a link or a reload opened", () => {
     const linked = openAt(SHEET);
@@ -187,6 +235,11 @@ describe("closing a settings sheet", () => {
   });
 
   it("does not go back to another entry than the list", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     const { result } = openAt(LIST);
     act(() => {
       result.current.show(HEX, "access");

@@ -615,7 +615,7 @@ function SettingsBody({
   onExit,
   children,
 }: ShellOptions & {
-  /** The whole window, which a swipe back on the list moves off the app. */
+  /** The whole standalone window, which a swipe on its list can dismiss. */
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
   readonly place: SettingsShellPlace | null;
@@ -886,7 +886,7 @@ function SettingsBody({
     );
   };
 
-  // One swipe goes one step: from a page to the list, from there out.
+  // A page can uncover the list, but a tab never swipes to another tab.
   // The workspace tabs belong to the list, and go with it under a page.
   const beneath = () =>
     [
