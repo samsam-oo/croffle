@@ -52,41 +52,48 @@ Tests run in English. One that shows Korean sets it back with
 
 ## 용어
 
-| English                 | 한국어               |
-| ----------------------- | -------------------- |
-| bot                     | 봇                   |
-| chat, group chat        | 채팅, 그룹 채팅      |
-| message, reply          | 메시지, 답장         |
-| draft                   | 초안                 |
-| folder, pinned          | 폴더, 고정됨         |
-| archive, archived chats | 보관, 보관한 채팅    |
-| Inbox                   | 받은 알림            |
-| notification            | 알림                 |
-| approval, approve, deny | 승인, 승인, 거부     |
-| permission, access      | 권한, 접근 권한      |
-| node                    | 노드                 |
-| device, pair            | 기기, 연결           |
-| engine, server          | 엔진, 서버           |
-| skill                   | 스킬                 |
-| schedule                | 예약                 |
-| memory                  | 기억                 |
-| learning                | 학습                 |
-| Vault                   | 금고                 |
-| account, sign in        | 계정, 로그인         |
-| channel                 | 채널                 |
-| integration, app        | 연동, 앱             |
-| model, effort           | 모델, 추론 강도      |
-| usage, limit            | 사용량, 한도         |
-| member, friend, invite  | 멤버, 친구, 초대     |
-| settings                | 설정                 |
-| browser, screen         | 브라우저, 화면       |
-| pairing link            | 연결 링크            |
-| workspace               | 작업 공간            |
-| control, take control   | 조작, 직접 조작      |
-| revoke, disconnect      | 연결 해제, 연결 끊기 |
-| look, personality       | 모습, 성격           |
-| note, reminder          | 노트, 리마인더       |
-| secure form             | 보안 양식            |
-| live view               | 실시간 보기          |
-| Computer use            | 컴퓨터 사용          |
-| Manual, Auto            | 수동, 자동           |
+| English                    | 한국어               |
+| -------------------------- | -------------------- |
+| bot                        | 봇                   |
+| chat, group chat           | 채팅, 그룹 채팅      |
+| message, reply             | 메시지, 답장         |
+| draft                      | 초안                 |
+| folder, pinned             | 폴더, 고정됨         |
+| archive, archived chats    | 보관, 보관한 채팅    |
+| Inbox                      | 받은 알림            |
+| notification               | 알림                 |
+| approval, approve, deny    | 승인, 승인, 거부     |
+| permission, access         | 권한, 접근 권한      |
+| node                       | 노드                 |
+| device, pair               | 기기, 연결           |
+| engine, server             | 엔진, 서버           |
+| skill                      | 스킬                 |
+| schedule                   | 예약                 |
+| memory                     | 기억                 |
+| learning                   | 학습                 |
+| Vault                      | 금고                 |
+| account, sign in           | 계정, 로그인         |
+| channel                    | 채널                 |
+| integration, app           | 연동, 앱             |
+| model, effort              | 모델, 추론 강도      |
+| usage, limit               | 사용량, 한도         |
+| member, friend, invite     | 멤버, 친구, 초대     |
+| settings                   | 설정                 |
+| browser, screen            | 브라우저, 화면       |
+| pairing link               | 연결 링크            |
+| workspace                  | 작업 공간            |
+| control, take control      | 조작, 직접 조작      |
+| revoke, disconnect         | 연결 해제, 연결 끊기 |
+| look, personality          | 모습, 성격           |
+| note, reminder             | 노트, 리마인더       |
+| secure form                | 보안 양식            |
+| live view                  | 실시간 보기          |
+| Computer use               | 컴퓨터 사용          |
+| Manual, Auto               | 수동, 자동           |
+| provider                   | 제공자               |
+| credentials, secret        | 인증 정보, 비밀값    |
+| context, instructions      | 맥락, 지침           |
+| handoff                    | 다른 봇에 맡기기     |
+| approval mode, asking mode | 승인 방식, 질문 방식 |
+| trusted site               | 신뢰하는 사이트      |
+| withdraw access            | 권한 회수            |
