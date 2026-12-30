@@ -423,19 +423,24 @@ conversation when available, or correct the text. **About you** is shared
 by all your bots. Sharing a bot with a friend does not give them this
 profile, though the bot can reveal private details in a reply.
 
-**Skills** holds procedures the bot follows for a kind of work. Choose
-**New skill** to write one, for **This bot only** or for **All bots**, or open one to
-turn it on or off, edit it or delete it. **Use for all bots** shares a skill with
-every bot you have, those you make later too; **Use for one bot only** takes it back.
-**Settings → Skills** lists the shared ones. If a bot has an active skill of its own
-with the same name, it uses that one. Editing a shared skill or turning it off
-counts for every bot. See [shared skills](docs/documents.md#shared-skills)
-(proposed [ADR 0359](docs/adr/0359-shared-skills.md)).
-The engine also supports a skill for its owner plus **chosen existing bots**
-through the [Skills API](docs/documents.md#skills-api)
-(proposed [ADR 0381](docs/adr/0381-skills-for-chosen-bots.md)). That choice is
-not in the current app. Chosen sharing never includes bots created later;
-existing app text saves and enable switches keep that audience unchanged.
+**Skills** holds procedures a bot follows for a kind of work.
+**Settings → Skill management** brings together skills for one bot, chosen bots
+and all bots. Search by title, summary, content or an eligible bot's name;
+open a skill to read its content and versions, edit, delete, turn it on or off,
+or change which bots use it. Activation and sharing are separate choices.
+Choosing every current bot still means **Chosen bots**; only **All bots**
+includes bots created later. The original bot retains access while it exists.
+If it was deleted, assign another owner. Bots sharing a skill use the same
+content and activation state. A bot's active own skill of the same name still
+wins, and a skill grants no permission. See
+[shared skills](docs/documents.md#shared-skills) and proposed
+[ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md).
+
+The [Skills API](docs/documents.md#skills-api) supports the same chosen
+audience (proposed [ADR 0381](docs/adr/0381-skills-for-chosen-bots.md)).
+Older apps cannot choose recipients, but their text saves and enable switches
+keep an existing chosen audience unchanged. Update the engine and web client
+together; older engines treat a chosen audience as owner-only.
 
 **Forget** archives a note or clears the current text of **Core memory**
 or **About you**. It does not erase chat, sources or earlier versions,
@@ -1410,8 +1415,9 @@ like tabs, in an order you set and your devices share (proposed
   by archive date in either direction, and bounded pages. Chats beneath archived
   folders are included; hidden chats, channel-only chats, deleted chats and
   messages taken back are not. Old unknown archive dates remain unknown; dates are
-  recorded for new archive actions after migration `0179`. This adds no new
-  app view and does not restore a chat or change ordinary search.
+  recorded for new archive actions after migration `0179`. Settings →
+  Archived chats uses this discovery for its details, filters and opt-in
+  message search. Searching does not restore a chat or change ordinary search.
   Reminders and scheduled prompts of an archived chat keep running, and the
   chat comes back each time one does. From an archived folder it moves to the
   top level; the folder's other chats stay hidden. To keep the chat archived,
@@ -1498,9 +1504,10 @@ chats already share a telling topic word. Those other chats never move.
 A chat you placed, including at the root while the helper worked, stays
 there. Ambiguous matches stay loose. Filing adds no AI request or disclosure
 beyond the title helper; its conservative word matching does not understand
-every topic or cross-language match. This is engine/API only; no new
-Settings control is included. See proposed
-[ADR 0383](docs/adr/0383-first-message-title-and-filing.md).
+every topic or cross-language match. Change the combined naming-and-filing
+choice in **Settings → General**. See proposed
+[ADR 0383](docs/adr/0383-first-message-title-and-filing.md) for the engine
+behavior and [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md) for the UI.
 
 Titles and Organize use the **helper model** in Settings → General →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account
@@ -3662,10 +3669,11 @@ the AI cannot turn them on for you.
   all eligible activity and **Muted** silences it. Neither turns on
   notifications or removes anything from Inbox.
 
-**Workspace security notices** are a separate default-off choice. For now,
-active devices use `GET` or `POST /api/notifications/security` with
-`{"enabled":bool}`; there is no settings control yet. OFF hides only Vault use
-rows and their unread bell count, never audit activity or requests, approvals
+**Workspace security notices** are a separate default-off, account-wide choice,
+shown as the security-key-read alert in **Settings → Notifications**. Active
+devices can also use `GET` or `POST /api/notifications/security` with
+`{"enabled":bool}`. OFF hides only Vault use rows and their unread bell count,
+never audit activity or requests, approvals
 and failures. ON covers uses made while enabled, without alerting a backlog.
 Turning it back on restores earlier opted-in rows within the usual retention,
 with their read marks, but not their alerts. Neither this choice nor a

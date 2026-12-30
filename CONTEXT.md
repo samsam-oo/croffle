@@ -97,8 +97,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   bot is deleted. A bot's own active skill of the same name wins. The app can now
   make, edit, turn on and share skills in the profile. Settings → Skill management
   brings together one-bot, chosen-bot and all-bot skills (proposed
-  [0384](docs/adr/0384-settings-as-a-wide-screen.md); chosen-bot sharing needs
-  matching engine support);
+  [0384](docs/adr/0384-settings-as-a-wide-screen.md));
   bots do it with `/skill`, which asks only with "Skills" on Manual. On Auto one
   bot can so [put a procedure into all](docs/security.md#shared-skills). Skill
   Learning never changes shared ones. The engine/API now also support
@@ -107,7 +106,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   proposed; owner-directed 2026-12-31, details drafted). Grants govern ID
   reads and changes, prompt indexes, profiles and learning. Legacy app saves
   do not widen chosen audiences; older engines see them as owner-only.
-  Choosing recipients needs separate client support; this change is engine/API only.
+  Skill management lets the user choose recipients; selecting every current bot
+  still does not include future bots. Update the engine and web client together.
   Not verified with real AI models.
 
 - **Background commands in the app** (owner-directed 2026-12-30 with an approved
@@ -1122,9 +1122,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   a way back. Every page keeps the shared headings, sections, tonal groups,
   rows and controls, held by design lint. Existing autosave, inline failures
   and retry, confirmations, permissions and device conditions stay in force.
-  Automatic topic folders, security-key-read alerts, chosen-bot skills and
-  archive metadata/search need matching engine support. This UI decision
-  defines no API or transport contract and records no verification result.
+  The engine contracts for chosen-bot skills, security notices and automatic
+  naming/filing are recorded in proposed
+  [0381](docs/adr/0381-skills-for-chosen-bots.md),
+  [0382](docs/adr/0382-security-notifications.md) and
+  [0383](docs/adr/0383-first-message-title-and-filing.md). Update the engine
+  and web client together for these features and archive metadata/search.
+  Design confirmation is not a verification result.
 - Select menus in the web client (asked for by the user, 2026-12-22;
   details drafted in the proposed
   [0105](docs/adr/0105-custom-select-menus.md)): every select, in Settings
@@ -2361,8 +2365,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Filing reuses fitting nested folders, creates a root only with two
   recent saved titles as recurring-topic evidence, and moves no other
   chat or user placement. It adds no helper run or disclosure. Ambiguous
-  or wordless matches stay loose. Engine/API only; no new visual setting
-  and no real-model verification.
+  or wordless matches stay loose. Settings → General exposes the combined
+  naming-and-filing switch (0384). No real-model verification is recorded.
   The engine names each new chat, direct or group, in the background
   from its first message while that switch is on, once; a rename by hand always
   wins, and until it has a title the chat shows the start of its first
@@ -2414,7 +2418,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `0095_organize_topics.sql` stores chat keywords for reuse. Organize excludes
   bots' replies, tool output, channel text, commands, connected apps'
   messages and text the secret guard refuses. All archived bot chats
-  are listed, to restore, in Settings → Other → Archived chats.
+  are listed, to restore, in Settings → Archived chats.
   Owner-requested 2026-12-31, a separate read-only engine
   [`POST /api/chat/archived`](docs/security.md) now lists archived private
   bot chats, including descendants of archived folders, with bot names,
@@ -2427,8 +2431,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   either direction. Hidden, channel-only, deleted and retracted records stay out.
   Migration `0179` records future archive transitions; old unknown archive
   times stay unknown. The latest known current chat/ancestor archive marker
-  supplies an inherited archive date. No new UI, restore change or active
-  search change; the API details are drafted defaults, not separately approved.
+  supplies an inherited archive date. Settings → Archived chats uses this
+  discovery for its details, filters and opt-in message search (0384).
+  Restoration and ordinary chat search stay unchanged; the API details are
+  drafted defaults, not separately approved.
   Migration `0039_flat_chats.sql` keeps every chat, member, and history
   and flattens the folders; `0040_chat_organized.sql` stores the last
   Organize for its undo; `0048_independent_chats.sql` drops the group
@@ -3561,7 +3567,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     activity; sent values still never alert. Off-time uses get no notice.
     Earlier opted-in rows and their read marks return on re-enable within
     retention, but never alert again; repeated choices are idempotent.
-    Migration `0177`. Engine/data only; no settings UI or new visual design.
+    Migration `0177`. Settings → Notifications exposes this account-wide
+    choice as the security-key-read alert (0384).
     Not verified with real AI models, providers, push services or devices.
   - **Phone after the computer** (owner direction, 2026-12-29; details
     drafted in proposed

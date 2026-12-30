@@ -73,11 +73,11 @@ optional nested folders shown as cards, search in titles and messages, pins,
 renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
 kept in the engine, archived bot chats restored before they
-open from Settings → Other → Archived chats, a separate read-only
+open from Settings → Archived chats, a separate read-only
 [`POST /api/chat/archived`](security.md) for detailed archive discovery,
 literal title/bot/folder search, opt-in message search and matching snippets,
-filters, sorts and bounded pages (no new UI;
-migration `0179` records future archive dates, old dates stay unknown),
+filters, sorts and bounded pages, used by the archive details and search UI
+(migration `0179` records future archive dates, old dates stay unknown),
 a new private chat that is a draft
 until its first message, starts with every bot of an
 open group chat, and opens to a new bot on the
@@ -270,10 +270,14 @@ implemented. Start with [CONTEXT.md](../CONTEXT.md).
 The confirmed Settings design separates Notifications from General, brings
 one-bot, chosen-bot and all-bot skills into Skill management, and adds archive
 details and filters. Archive message search is opt-in, showing only a short
-snippet of the newest matching message before restoration. Automatic topic
-folders, security-key-read alerts, chosen-bot skills and archive metadata/search
-need matching engine support; design confirmation does not establish a
-verification result. See [0384](adr/0384-settings-as-a-wide-screen.md).
+snippet of the newest matching message before restoration. The engine contracts
+for chosen-bot skills, security notices and automatic naming/filing are recorded
+in [0381](adr/0381-skills-for-chosen-bots.md),
+[0382](adr/0382-security-notifications.md) and
+[0383](adr/0383-first-message-title-and-filing.md). Update the engine and web
+client together for these features and archive metadata/search. Design
+confirmation does not establish a verification result. See
+[0384](adr/0384-settings-as-a-wide-screen.md).
 
 ## Documents
 
@@ -656,6 +660,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0381](adr/0381-skills-for-chosen-bots.md) | Skills for chosen bots | proposed; owner-only, chosen existing bots or all including future bots owner-directed 2026-12-31; engine/API, fail-closed migration, grants and compatibility drafted; no new UI |
 | [0382](adr/0382-security-notifications.md) | Optional Vault use notices | proposed; default OFF workspace security notices owner-directed 2026-12-31; API, retained read marks and read-alert eligibility drafted; sent values still never alert; amends 0292 item 8 and 0322 item 2 in part |
 | [0383](adr/0383-first-message-title-and-filing.md) | First-message title and filing | proposed; optional automatic topic naming and filing, default on, owner-directed 2026-12-31; the combined switch, account API, conservative local matching and race rules drafted; engine/API only |
+| [0384](adr/0384-settings-as-a-wide-screen.md) | Settings as a wide screen | proposed; desktop and mobile design, non-modal Settings closing back to the same chat, an explicit choice of all current bots staying chosen bots, and archive message search only after opt-in with a short snippet owner-confirmed 2026-12-31; unspecified details remain proposed. Notifications separate from General, Skill management, visible shortcut reset and archive details; amends 0026, 0057, 0074, 0168, 0202, 0355 and 0359 in part. No verification result recorded |
 
 ## Adding an ADR
 
