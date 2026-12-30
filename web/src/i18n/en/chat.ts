@@ -16,6 +16,12 @@ export default {
   },
   "chat.activity.replying": "Replying",
   "chat.activity.running": "Running",
+  "chat.activity.botWaiting": "Waiting for {names} to reply",
+  "chat.activity.compacted": "Context compacted",
+  "chat.activity.compactedLabel":
+    "Context compacted. Chat history is unchanged.",
+  "chat.activity.compactedHint":
+    "The context for the next reply was shortened. Your chat history is unchanged.",
   "chat.actor.other": "another device",
   "chat.actor.you": "you",
   "chat.ask.failed": "Could not load a bot's question.",
@@ -336,4 +342,11 @@ export default {
   "chat.time.today": "Today",
   "chat.tools.failed": "failed",
   "chat.tools.lastFailed": "last one failed",
+  "chat.botReply.open": "View {name}'s full reply",
+  "chat.botReply.title": "{name}'s full reply",
+  "chat.botReply.truncated":
+    "The reply was long, so only the beginning was passed to {name}.",
+  "chat.botReply.loading": "Loading the full reply…",
+  "chat.botReply.failed":
+    "Could not load the full reply. Check the connection and try again.",
 } as const satisfies Area<"chat">;

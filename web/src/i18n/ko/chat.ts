@@ -13,6 +13,11 @@ export default {
   "chat.activity.names": "{names} 답장 중",
   "chat.activity.replying": "답장 중",
   "chat.activity.running": "실행 중",
+  "chat.activity.botWaiting": "{names} 답장 대기 중",
+  "chat.activity.compacted": "맥락을 압축했어요",
+  "chat.activity.compactedLabel": "맥락을 압축했어요. 대화 기록은 그대로예요.",
+  "chat.activity.compactedHint":
+    "다음 답장에 쓰는 맥락을 압축했어요. 대화 기록은 그대로예요.",
   "chat.actor.other": "다른 기기",
   "chat.actor.you": "나",
   "chat.ask.failed": "봇의 질문을 불러오지 못했어요.",
@@ -311,4 +316,10 @@ export default {
   "chat.time.today": "오늘",
   "chat.tools.failed": "실패",
   "chat.tools.lastFailed": "마지막 호출 실패",
+  "chat.botReply.open": "{name}의 답장 원문 보기",
+  "chat.botReply.title": "{name}의 답장 원문",
+  "chat.botReply.truncated": "답장이 길어 {name}에게는 앞부분만 전달됐어요.",
+  "chat.botReply.loading": "답장 원문을 불러오는 중…",
+  "chat.botReply.failed":
+    "답장 원문을 불러오지 못했어요. 연결을 확인하고 다시 시도해 주세요.",
 } satisfies Area<"chat">;

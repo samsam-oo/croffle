@@ -34,6 +34,49 @@ function gone(events: readonly ChatEvent[], first: bigint) {
 }
 
 describe("takenBack", () => {
+  it("keeps native compaction with its answering turn across a queued message", () => {
+    const events = logOf([
+      [1, "user", "first"],
+      [2, "ai_started"],
+      [3, "user", "queued"],
+      [4, "context_compacted"],
+      [5, "assistant", "first answer"],
+      [6, "ai_started", "3"],
+      [7, "assistant", "queued answer"],
+    ]);
+    expect(gone(events, 3n)).toEqual({ count: 2, cursors: [3, 6, 7] });
+    expect(gone(events, 1n)).toEqual({
+      count: 4,
+      cursors: [1, 2, 3, 4, 5, 6, 7],
+    });
+  });
+
+  it("takes standalone compaction by position, not another bot's open turn", () => {
+    const events = logOf([
+      [1, "user", "first"],
+      [2, "ai_started"],
+      [3, "user", "queued"],
+      [4, "context_compacted", "", 8],
+      [5, "context_compacted"],
+      [6, "assistant", "first answer"],
+      [7, "context_compacted"],
+    ]);
+    expect(gone(events, 3n)).toEqual({ count: 1, cursors: [3, 4, 7] });
+  });
+
+  it("keeps compaction before a steering boundary but removes it after", () => {
+    const events = logOf([
+      [1, "user", "first"],
+      [2, "ai_started"],
+      [3, "user", "correction"],
+      [4, "context_compacted"],
+      [5, "ai_steered", "3:1"],
+      [6, "context_compacted"],
+      [7, "assistant", "corrected answer"],
+    ]);
+    expect(gone(events, 3n)).toEqual({ count: 1, cursors: [3, 5, 6, 7] });
+  });
+
   it("leaves a reply to an earlier message that was still written", () => {
     // Messages 4 and 5 arrive while the reply to 1 runs, and wait.
     const events = logOf([

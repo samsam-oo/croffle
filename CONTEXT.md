@@ -1700,7 +1700,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   uses a summary or excerpts, up to six recent completed exchanges in
   their original words as space allows, and open task references. This
   can use paid quota and is separate from learning. Real provider
-  compaction and cache behavior are unverified.
+  compaction and cache behavior are unverified. The owner-confirmed divider
+  ([0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md),
+  proposed) marks a durable `context_compacted` event only when shortened
+  context is actually applied, not when it is prepared; older messages remain
+  readable.
 - **[Recall notes and other chats](docs/documents.md#recall-notes-and-other-chats)**
   (the owner approved recalling other chats by default with a switch per
   bot, 2026-12-28; details drafted in proposed
@@ -1980,7 +1984,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   primary direct chat, or in a new chat for each run, through
   `POST /api/ai/dreams`. The app shows
   `reminder` and `scheduled` events as its generic small event line.
-- Check-back reminders and work between bots, engine only (asked for by
+- Check-back reminders and work between bots (asked for by
   the user on 2026-12-20 as the third phase: messages between bots,
   delegation, parallel work, gathering results, and reminders that
   come back to the work instead of only posting "1분 지났어!"; every
@@ -2004,7 +2008,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   has not started. One worker launches every automatic turn, at most 4
   at once per workspace; the app shows the four event kinds as
   expandable plain-text entries ("Reminder", "Message from another
-  bot", "Delegated task", "Task results").
+  bot", "Delegated task", "Task results"). Three chat designs were confirmed
+  by the owner on 2026-12-31 (proposed
+  [0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md)):
+  alternative A places one quiet reply-wait line grouping targets under the
+  requesting bot message; a separate full-reply action for each truncated job
+  result under the reporting message opens it for reading only; applied
+  compaction has a divider in the log.
+  The app needs an upgraded engine with the paired wait and reply APIs.
 - Notices between chats (owner direction, 2026-12-29: a chat's AI tells
   another chat a fact as agents do in Paseo, without being asked, also from
   scheduled turns, shown lightly and never like the user's own message;
