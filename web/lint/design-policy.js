@@ -31,8 +31,7 @@ export const SPACING_STEPS = [
 /** `h-11`/`w-11` (44px) is the allowed touch-target exception. */
 export const TOUCH_STEP = "11";
 
-/** 3.5 (14px) is only for the small buttons under a chat message. */
-export const ICON_SIZES = ["3.5", "4", "5", "6"];
+export const ICON_SIZES = ["4", "5", "6"];
 
 export const DURATIONS = ["100", "150", "200", "300"];
 
@@ -109,6 +108,17 @@ const DISPLAY_VALUES = "flex|grid|block|table";
 /** `h-11`/`min-h-11` only under the `pointer-coarse:` variant (touch targets). */
 const TOUCH_HEIGHT = "(?:min-)?h";
 
+/** @param {string[]} sizes */
+const iconRestriction = (sizes) => ({
+  pattern: cls(`size-(?!${oneOf(sizes)}${IMPORTANT}$).+`),
+  message: `"$0": size-* is for icons only (size-${sizes.join(", size-")}); use h-* and w-*.`,
+});
+
+export const ICON_RESTRICTION = iconRestriction(ICON_SIZES);
+
+/** In its place where 14px icons are allowed too (eslint.config.js). */
+export const SMALL_ICON_RESTRICTION = iconRestriction(["3.5", ...ICON_SIZES]);
+
 /**
  * @typedef {{ pattern: string, message: string }} Restriction
  * @type {Restriction[]}
@@ -158,10 +168,7 @@ export const TOKEN_RESTRICTIONS = [
     message:
       '"$0": sizes must use the spacing steps, fractions, full, screen, min, or max.',
   },
-  {
-    pattern: cls(`size-(?!${oneOf(ICON_SIZES)}${IMPORTANT}$).+`),
-    message: `"$0": size-* is for icons only (size-${ICON_SIZES.join(", size-")}); use h-* and w-*.`,
-  },
+  ICON_RESTRICTION,
   {
     pattern: cls(`-?[a-z]+(?:-[a-z]+)*-${oneOf(PALETTE)}-\\d+(?:\\/\\S+)?`),
     message:
@@ -336,7 +343,7 @@ export const COMMON_SYNTAX = [
     // SVG geometry (<rect width>, ...) is exempt; element and icon sizes are not.
     selector: `:matches(JSXAttribute[name.name='size'], JSXOpeningElement:matches([name.name=/^(?:svg|img|canvas|video|iframe|embed|object)$/], [name.name=/^[A-Z]/], [name.type='JSXMemberExpression']) > JSXAttribute[name.name=/^(?:width|height)$/]):matches([value.type='Literal'][value.value=/^\\d/], [value.expression.type='Literal'][value.expression.raw=/^\\d/])`,
     message:
-      "Numeric size props are not allowed; size icons and elements with token classes (size-3.5, size-4, size-5, size-6, h-*, w-*).",
+      "Numeric size props are not allowed; size icons and elements with token classes (size-4, size-5, size-6, h-*, w-*).",
   },
 ];
 

@@ -5,8 +5,8 @@
  *   custom properties named in the documented allowlist (option `allow`).
  * - croffle/no-raw-color: no raw hex, rgb(), hsl(), or other CSS color
  *   functions in TypeScript sources; colors come from semantic tokens.
- * - croffle/icon-size: lucide-react icons are sized with size-3.5, size-4,
- *   size-5, or size-6 only: no size/width/height props and no h-* or w-* classes.
+ * - croffle/icon-size: lucide-react icons are sized with size-4, size-5, or
+ *   size-6 only: no size/width/height props and no h-* or w-* classes.
  * - croffle/interactive-min-height: raw <button>, <input>, <select>, and
  *   <textarea> elements (only possible in src/ui) carry min-h-8 and
  *   pointer-coarse:min-h-11 and no smaller height.
@@ -318,7 +318,7 @@ const iconSize = {
     type: "problem",
     docs: {
       description:
-        "Size lucide-react icons only with size-3.5, size-4, size-5, or size-6.",
+        "Size lucide-react icons only with size-4, size-5, or size-6.",
     },
     schema: [],
     messages: {

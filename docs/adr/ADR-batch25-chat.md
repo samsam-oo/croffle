@@ -41,8 +41,8 @@ page sliding over the others on a phone, and broken layouts.
    24px buttons. They show while the pointer is on the message or their line,
    not beside it, rise in over 200ms, and name themselves after 300ms. Touch
    sizes are unchanged. This is an exception to the icon sizes and the 32px
-   minimum height of [0013](0013-design-system.md); `croffle/icon-size` now
-   also allows `size-3.5`.
+   minimum height of [0013](0013-design-system.md); the lint
+   allows `size-3.5` in `MessageFoot.tsx` alone.
 5. **Tooltips** are in the top layer, so no scrolling pane cuts them off, and
    flip at the edges of the screen.
 6. **Inbox tab**. Below 64rem it opens and closes at once, like the other tabs.
