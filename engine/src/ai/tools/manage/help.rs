@@ -1,18 +1,14 @@
-//! What the agent is told about `/manage`: [`GUIDE`], the whole reference,
+//! What the agent is told about `/manage`: [`GUIDE`](crate::ai::tools::manual::GUIDE), the whole reference,
 //! which it reads when it needs it. In an app chat, direct or group, the
 //! memory skill (`memory.md`) says what it is for and sends the agent there; a
 //! channel turn gets no memory skill, so the tool's description does.
-
-/// The built-in skill `manage`: every operation `dispatch` knows, with
-/// examples. It holds no data of the engine, so reading it needs no approval.
-pub(crate) const GUIDE: &str = include_str!("guide.md");
 
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
 
-    use super::GUIDE;
     use crate::ai::tools::manage::dispatch::Plan;
+    use crate::ai::tools::manual::GUIDE;
     use crate::channels::registry::Config;
 
     /// The guide's whole requests, with IDs filled in, are ones the engine

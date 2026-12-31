@@ -7,6 +7,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 
 use super::{Item, Sender};
+use crate::chat::reply;
 use crate::chat::tree;
 use crate::http::AppState;
 use crate::notifications::{self, Language};
@@ -210,7 +211,7 @@ const REPLIES: &str = concat!(
     JOIN croffle.events p ON p.session_id = r.session_id AND p.bot_id = r.bot_id \
         AND p.cursor > coalesce(r.turn, r.cursor - 1) AND p.cursor <= r.cursor \
         AND (p.cursor = r.cursor OR p.kind = 'assistant_part' OR ",
-    notifications::splitting!("p"),
+    reply::splitting!("p"),
     ") ORDER BY r.cursor DESC, p.cursor"
 );
 
@@ -219,7 +220,7 @@ async fn replies(state: &AppState, language: Language, items: &mut Vec<Item>) ->
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
         .fetch(&state.pool);
-    let mut reply = notifications::Reply::default();
+    let mut reply = reply::Reply::default();
     let mut caption = None;
     while let Some(row) = rows.try_next().await? {
         let kind = row.try_get("kind")?;
@@ -234,8 +235,8 @@ async fn replies(state: &AppState, language: Language, items: &mut Vec<Item>) ->
             if kind != "assistant" {
                 continue;
             }
-            let body = reply.body(caption.take().as_deref(), language);
-            reply = notifications::Reply::default();
+            let body = notifications::said(&reply, caption.take().as_deref(), language);
+            reply = reply::Reply::default();
             body
         };
         let kind = if row.try_get("scheduled")? {

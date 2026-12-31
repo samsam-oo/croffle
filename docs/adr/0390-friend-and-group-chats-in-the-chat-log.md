@@ -89,7 +89,7 @@ built a second time for it.
   unknown kind appears in today's app as a raw note
   (`web/src/features/chat/timeline.ts`). An unknown *field* ends the app's
   connection (`web/src/features/connection/rpcWire.ts`).
-- All appends of all accounts share one lock (`engine/src/events.rs`, `lock`).
+- All appends of all accounts share one lock (`engine/crates/core/src/events.rs`, `lock`).
 
 **Delivery**
 
@@ -144,7 +144,7 @@ built a second time for it.
   that person (`engine/src/people/ai.rs`, `prompt`).
 - A question card (`/ask`) belongs to a running turn. It is cancelled when the
   user writes a message and closed when the turn ends
-  (`engine/src/ai/tools/asking.rs`, `dismiss`, `end`).
+  (`engine/crates/tools/src/ai/tools/asking.rs`, `dismiss`, `end`).
 
 **"Yes, please ask."** is the fixed text of the post that is created when the
 asker presses "Yes, ask" under a bot's offer to ask its owner
@@ -216,7 +216,7 @@ copy does not know it. Order never depends on a clock.
 More than a hundred places read the log. Under the kinds `user` and
 `assistant`, a friend's post would be recalled in other chats, learned from as
 if the owner had said it, and used to name and file chats. Nothing in recall
-checks the author (`engine/src/ai/compact/recall.rs`,
+checks the author (`engine/crates/ai/src/ai/compact/recall.rs`,
 `engine/src/documents/idle.rs`). A filter in each reader would leak wherever
 one is forgotten; [0365](0365-edit-and-take-back-messages.md) refused that for
 the same reason. So:
@@ -225,25 +225,25 @@ the same reason. So:
   out** (`room_seq = 0`, `room IS NULL`).
 - Two further views, `croffle.chat_events` and `croffle.chat_sessions`, hold
   both. Only the readers marked "both" below move to them.
-- All four stay `security_invoker`, as startup requires (`engine/src/db.rs`).
+- All four stay `security_invoker`, as startup requires (`engine/crates/core/src/db.rs`).
 - The new kinds are a second barrier: a reader moved by mistake still does not
   take a `post` for the owner's message.
 
 | Reader | Reads | Why |
 | --- | --- | --- |
-| App log, replay and history pages (`engine/src/events.rs`), the newest cursor included | both | The chat screen |
-| Chat list, last message and activity (`engine/src/chat/tree.rs`, `latest.rs`) | both | The list. Edits, reactions and notes do not move a chat up |
-| Search by a person (`engine/src/chat/search.rs`) and its indexes | both | Results name the author, not "user" |
+| App log, replay and history pages (`engine/crates/core/src/events.rs`), the newest cursor included | both | The chat screen |
+| Chat list, last message and activity (`engine/crates/records/src/chat/tree.rs`, `latest.rs`) | both | The list. Edits, reactions and notes do not move a chat up |
+| Search by a person (`engine/crates/records/src/chat/search.rs`) and its indexes | both | Results name the author, not "user" |
 | Read marks (`engine/src/chat/read.rs`) | both | Unread counts, item 7 |
 | Alerts (`engine/src/notifications.rs`) | both | Item 7 |
-| Archive list (`engine/src/chat/archived.rs`) | both | Closed chats |
-| Provider replay and summaries (`engine/src/ai/compact.rs`, `ai/group.rs`) | without rooms | Never the owner's words |
-| Recall in other chats (`engine/src/ai/compact/recall.rs`), `/history` (`engine/src/ai/tools/history.rs`) | without rooms | No leak into other chats |
+| Archive list (`engine/crates/records/src/chat/archived.rs`) | both | Closed chats |
+| Provider replay and summaries (`engine/crates/ai/src/ai/compact.rs`, `ai/group.rs`) | without rooms | Never the owner's words |
+| Recall in other chats (`engine/crates/ai/src/ai/compact/recall.rs`), `/history` (`engine/crates/tools/src/ai/tools/history.rs`) | without rooms | No leak into other chats |
 | Notes and skills learned when idle (`engine/src/documents/idle.rs`), dreaming (`engine/src/documents/idle/dream/window.rs`) | without rooms | No leak into memory |
 | Titles and filing (`engine/src/chat/tree/organize.rs`, `title.rs`) | without rooms | A friend's text must not name or move chats |
 | Handoffs, waits, schedules, jobs, approvals, usage, channels | without rooms | They follow turns, and a room has none |
 | Fork and rewind (`engine/src/chat/fork.rs`, `rewind.rs`) | without rooms | Not offered, and refused by the engine |
-| Quotes (`engine/src/chat/quote.rs`) | own reader for posts | By post ID, not cursor |
+| Quotes (`engine/crates/records/src/chat/quote.rs`) | own reader for posts | By post ID, not cursor |
 | Inbox (`engine/src/inbox/social.rs`) | own reader for posts | Requests, offers, answers, mentions |
 | Export | none exists | Any later one must choose |
 
@@ -381,7 +381,7 @@ new is ever sent before the other side has said that it knows it.
 
 **The present checks do not make this safe.** `guard::Stream` holds back an
 unfinished word and looks at up to 256 bytes before it
-(`engine/src/guard.rs`). It knows shapes of credentials, not private facts, and
+(`engine/crates/core/src/guard.rs`). It knows shapes of credentials, not private facts, and
 it cannot take back what it released. A room answer adds more:
 
 - It is one JSON object that may turn out to be an offer, a refusal or a
@@ -617,7 +617,7 @@ counted or deleted rooms of a real installation, so steps 3 to 6 are open.
 ### 12. Asking a friend's bot
 
 Part of stage 1. It works like `/bots delegate` between one's own bots
-(`engine/src/chat/handoff.rs`).
+(`engine/crates/records/src/chat/handoff.rs`).
 
 **The way of a question**
 
@@ -714,7 +714,7 @@ context. This rule is not decided.
   `{"kind":"sent","chat":…,"title":…,"continued":true}`.
 - The engine checks that a named chat is the user's, open and with exactly that
   bot. A wrong one is refused, never replaced by another.
-- **The guidance** (`engine/src/ai/skills/bots.md`, and the tool's own help)
+- **The guidance** (`engine/crates/tools/src/ai/skills/bots.md`, and the tool's own help)
   replaces its present part on friends: follow-ups go to the chat where the topic
   is, so leave the choice out for them; start a new one only when none fits, not
   for every question; the friend's bot sees the earlier messages of that chat, so
@@ -858,10 +858,10 @@ As of 2027-01-01, on the branch `feat/friend-chat`.
 
 | Stage | Built | Main code |
 | --- | --- | --- |
-| 1, storage | A row for each post in every participant's log, the engine's ordered copy, views without rooms, backfill, comparison and the switch | `engine/src/people/log.rs`, `engine/src/chat/posts.rs` |
+| 1, storage | A row for each post in every participant's log, the engine's ordered copy, views without rooms, backfill, comparison and the switch | `engine/src/people/log.rs`, `engine/crates/core/src/events/posts.rs` |
 | 1, servers | The link with its proof, features, held entries, "Not sent" and withheld texts | `engine/src/federation/link.rs`, `outbox.rs`, `signals.rs` |
 | 1, app | The same list, screen, search, archive and hiding as bot chats, read counts, typing, new names, replies, alerts | `web/src/features/people/`, `engine/src/people/reads.rs`, `engine/src/notifications/rooms.rs` |
-| 1, bots | The memory rule, the reply as it is written, question chats, the result turn and the engine's yes/no card | `engine/src/people/parts.rs`, `questions.rs`, `engine/src/chat/handoff.rs` |
+| 1, bots | The memory rule, the reply as it is written, question chats, the result turn and the engine's yes/no card | `engine/src/people/parts.rs`, `questions.rs`, `engine/crates/records/src/chat/handoff.rs` |
 | 2 | Images and files, fetched over the link in parts, with a copy for each participant and one for the room | `engine/src/people/files.rs`, `engine/src/federation/transfers.rs` |
 | 3 | Editing, deleting by hiding, eight reactions | `engine/src/people/edits.rs` |
 | 4 | Inviting someone back, up to 16 people | `engine/src/people/policy.rs` |

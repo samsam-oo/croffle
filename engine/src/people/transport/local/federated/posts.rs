@@ -8,9 +8,9 @@ use super::{
     Fault, Json, Message, PAGE, PgConnection, epoch, files, json, pending, policy, remote, send,
     settings,
 };
+use crate::events::posts::RoomFile;
 use crate::guard;
 use crate::people::Renamed;
-use crate::people::files::RoomFile;
 use serde::Serialize;
 
 /// Stands for a text only this server takes for a credential. The others have

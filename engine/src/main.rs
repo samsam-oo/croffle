@@ -667,7 +667,7 @@ async fn run() -> ExitCode {
         }
     };
     // Read once, before serving; the error names neither path nor content.
-    let web = match config.web_root().load() {
+    let web = match web::load(config.web_root()) {
         Ok(web) => web,
         Err(err) => {
             tracing::error!(error = %err, "cannot load the web UI");

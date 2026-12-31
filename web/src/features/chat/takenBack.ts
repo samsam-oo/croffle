@@ -67,7 +67,7 @@ export interface TakenBack {
 
 /**
  * What taking back the user's message at `first` takes along of a chat's
- * `events`, as the engine does (`engine/src/chat/branch.rs`): the order alone
+ * `events`, as the engine does (`engine/crates/records/src/chat/branch.rs`): the order alone
  * does not tell. A reply goes with the message it answers, wherever its own
  * events stand, and one that took the message in keeps what came before. What
  * a background command tells of itself goes with the turn that began it.

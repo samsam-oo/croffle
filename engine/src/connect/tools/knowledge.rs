@@ -378,7 +378,7 @@ fn locate(text: &str, snippet: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channels::testing::Database;
+    use crate::testing::Database;
 
     /// Matches the words of `text` alone.
     fn words(text: &str) -> Query {

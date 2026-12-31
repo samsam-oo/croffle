@@ -18,8 +18,8 @@
 
 use crate::Fault;
 use crate::accounts::Accounts;
-use crate::chat::posts;
 use crate::db::PgPool;
+use crate::events::posts;
 use crate::people::log;
 
 use super::content::Alert;

@@ -1,12 +1,79 @@
 [workspace]
 resolver = "3"
-members = ["engine", "native", "node", "node/channel", "node/provider", "proto"]
+members = ["engine", "engine/crates/*", "native", "node", "node/channel", "node/provider", "proto"]
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.99.1"
 publish = false
 license = "AGPL-3.0-or-later"
+
+# What the crates of the engine share; each takes only what it uses.
+[workspace.dependencies]
+async-trait = "0.1.92"
+# AES-256-GCM sealing of MCP OAuth grant files, from the same AWS-LC build
+# rustls already uses.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+axum = { version = "0.8.9", default-features = false, features = ["matched-path", "ws"] }
+# Standard base64 of a node's screen observation image for the AI CLI.
+base64 = "0.22.1"
+# Cron schedules: the calendar search, on wall-clock time in an IANA zone.
+chrono = { version = "0.4.42", default-features = false }
+chrono-tz = { version = "0.10.4", default-features = false }
+croffle-engine-channels = { path = "engine/crates/channels" }
+croffle-engine-ai = { path = "engine/crates/ai" }
+croffle-engine-core = { path = "engine/crates/core" }
+croffle-engine-services = { path = "engine/crates/services" }
+croffle-engine-records = { path = "engine/crates/records" }
+croffle-engine-tools = { path = "engine/crates/tools" }
+croffle-channel = { path = "node/channel" }
+croffle-provider = { path = "node/provider" }
+croffle-proto = { path = "proto" }
+croner = { version = "5.1.0", default-features = false, features = ["chrono"] }
+data-encoding = "2"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+getrandom = "0.4.4"
+hex = "0.4.3"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["http1", "server", "service", "tokio"] }
+# Chat pictures are decoded once, only to check them, before they are stored.
+png = "0.18.1"
+# Vendor CLIs run in their own process group, killed as a whole (with
+# every process they spawned) on cancellation, timeout, or drop.
+process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
+prost = { version = "0.14.6", default-features = false, features = ["std"] }
+# Read Markdown events for plain-text notifications; no HTML renderer or CLI.
+pulldown-cmark = { version = "0.13.6", default-features = false }
+# Channel keyword patterns the user writes: linear time and bounded size.
+regex = "1.13.2"
+# `rustls` here is reqwest's rustls backend with the AWS-LC provider; no
+# system proxy, HTTP/2, or decompression.
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "multipart", "query", "rustls", "stream"] }
+# QuickJS, for the programs bots write for their browser. Each runs in a
+# confined process of its own (`script`), never in the engine's.
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+# Safe, nonblocking, no-follow opens of sealed files and the engine key, and
+# the limits of the process that runs a program.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
+# Pins the only crypto provider (AWS-LC), as in the node, so no TLS client
+# depends on an ambiguous process default.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["json", "macros", "migrate", "postgres", "runtime-tokio"] }
+subtle = { version = "2.6", default-features = false }
+# The private, self-removing directory of each attempt's channel helper.
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
+url = "2.5.9"
+# Mozilla's roots compiled in: outbound TLS never reads a system CA store.
+webpki-roots = "1.0.11"
+zeroize = "1.9.1"
+zune-jpeg = "0.5.15"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

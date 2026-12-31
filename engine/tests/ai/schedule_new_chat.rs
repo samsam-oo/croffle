@@ -80,6 +80,25 @@ async fn newest_chat(env: &Env) -> i64 {
         .expect("read newest chat")
 }
 
+/// The prompt of each turn since the last [`Fakes::forget_runs`], in no fixed
+/// order: unlike [`Env::prompt`], turns at the same time keep their own.
+///
+/// [`Fakes::forget_runs`]: crate::fakes::Fakes::forget_runs
+fn prompts(env: &Env) -> Vec<String> {
+    std::fs::read_dir(env.fakes.rec())
+        .expect("read record directory")
+        .map(|entry| entry.expect("record entry").file_name())
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| name.starts_with("run-codex-"))
+        .map(|name| {
+            let line = env.fakes.record(&name);
+            let turn: Value = serde_json::from_str(line.trim_end()).expect("JSON turn record");
+            let text = turn["params"]["input"][0]["text"].as_str();
+            text.expect("prompt text").to_owned()
+        })
+        .collect()
+}
+
 /// The pending failures in the Inbox.
 async fn failures(env: &Env) -> usize {
     let bearer = format!("Authorization: Bearer {}", env.key);
@@ -114,6 +133,7 @@ async fn each_run_gets_a_chat_of_its_own() {
     let mut expected = vec![(once_title, None), (daily_title, Some(daily))];
     for round in 0..2 {
         let before = env.latest().await;
+        env.fakes.forget_runs();
         assert_eq!(env.pass().await, expected.len());
         assert_eq!(env.due(once).await, None);
         assert!(env.after(before).await.is_empty(), "nothing at home");
@@ -143,11 +163,20 @@ async fn each_run_gets_a_chat_of_its_own() {
             assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
             assert!(events.iter().all(|event| event.actor_id == env.other));
         }
-        let prompt = env.prompt();
-        assert!(prompt.starts_with(schedule::PROMPT_PREFIX), "{prompt}");
-        assert!(prompt.contains(schedule::OWN_CHAT), "{prompt}");
-        assert!(prompt.contains(&format!("This is schedule {daily}")));
-        assert!(prompt.ends_with(&format!("\n\n{NEWS}")), "{prompt}");
+        let prompts = prompts(&env);
+        assert_eq!(prompts.len(), opened.len(), "round {round}: {prompts:?}");
+        for prompt in &prompts {
+            assert!(prompt.starts_with(schedule::PROMPT_PREFIX), "{prompt}");
+            assert!(prompt.contains(schedule::OWN_CHAT), "{prompt}");
+            assert!(prompt.ends_with(&format!("\n\n{NEWS}")), "{prompt}");
+        }
+        // Only the repeating one is told which schedule it is.
+        let told: Vec<_> = prompts
+            .iter()
+            .filter(|prompt| prompt.contains("This is schedule"))
+            .collect();
+        assert_eq!(told.len(), 1, "{prompts:?}");
+        assert!(told[0].contains(&format!("This is schedule {daily},")));
         last = opened.last().expect("opened").id;
         env.advance(daily, DAY).await;
         expected = vec![(title(&env, daily).await, Some(daily))];

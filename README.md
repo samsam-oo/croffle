@@ -847,7 +847,7 @@ Compose stack above.
 Web and Rust edits reload differently. Saving a file under `web/`
 updates the open page through hot module replacement, usually without
 a reload. Saving an engine source or migration, a source under
-`proto/`, a Markdown file under `engine/src/` (the AI's instructions and
+`proto/`, a Markdown file under `engine/crates/` (the AI's instructions and
 guides, compiled into the engine), an `engine/` or `proto/` build script,
 the `Cargo.toml` of `engine/`, `proto/`, `native/`, or `node/`, or the root
 `Cargo.toml` or `Cargo.lock` rebuilds the engine in the container and then

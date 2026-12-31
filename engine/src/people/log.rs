@@ -46,16 +46,18 @@ use tokio::sync::Semaphore;
 use tokio::time;
 
 use super::{Message, edits, files, policy, reads, transport};
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, Workspaces as _};
 use crate::db::PgPool;
 use crate::events::{self, Post};
 use crate::http::AppState;
 use crate::{Fault, settings};
 
+pub use crate::events::posts::in_log;
+
 /// Whether friend and group chats are read from the log: one setting for the
 /// whole engine, in the control workspace. Absent means no, until [`worker`]
 /// has verified every copy.
-pub const KEY: &str = "rooms.in_log";
+pub const KEY: &str = settings::ROOMS_IN_LOG;
 
 /// Entries copied in one transaction, which holds the lock of the whole log.
 const PAGE: i64 = 500;
@@ -750,12 +752,6 @@ pub(crate) fn deliver(accounts: &Accounts, room: &str) {
             })
             .await;
     });
-}
-
-/// Whether friend and group chats are read from the log. `control` is the pool
-/// of the primary workspace.
-pub async fn in_log(control: &PgPool) -> Result<bool, Fault> {
-    Ok(settings::get(control, KEY).await? == Some(true.into()))
 }
 
 /// Since when they are, in Unix milliseconds, if they are.

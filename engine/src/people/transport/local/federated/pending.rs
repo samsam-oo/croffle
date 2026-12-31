@@ -12,9 +12,9 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::super::super::{Publication, publish};
 use super::{Fault, Message, Value, files, policy};
+use crate::events::posts::RoomFile;
 use crate::http::AppState;
 use crate::people::edits;
-use crate::people::files::RoomFile;
 
 /// One post, possibly to several bots, or what changes one.
 #[derive(Serialize, sqlx::FromRow)]

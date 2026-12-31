@@ -99,26 +99,28 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::oneshot;
 use tokio::time::{self, MissedTickBehavior};
 
-use super::{Closed, Context, DECISION_POLL, MAX_DOC_ANSWER, MAX_JSON_ACTION};
+use super::{Context, DECISION_POLL, MAX_DOC_ANSWER, MAX_JSON_ACTION};
+use crate::accounts::Workspaces as _;
 use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
+use crate::events::{Companion, Events};
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
 use crate::mcp::oauth::{COMPLETION_LIFETIME, native_port};
 use crate::{Fault, accounts, api, chat, guard, settings};
 
 mod dispatch;
+#[cfg(test)]
 mod help;
 mod setup;
 #[cfg(test)]
 mod tests;
 
 use dispatch::Plan;
-pub(super) use help::GUIDE;
 
-/// Start of the approval text of every request; its operation follows.
-pub(crate) const PREFIX: &str = "/manage ";
+pub(crate) use crate::approvals::MANAGE as PREFIX;
+
 /// The operation the approving page carries out itself.
 const LOCAL: &str = "local";
 /// Longest wait for the page to say whether it did.
@@ -184,7 +186,14 @@ impl Drop for Open {
     }
 }
 
+impl Companion for Pending {}
+
 impl Pending {
+    /// The requests that wait beside `events`.
+    fn of(events: &Events) -> Self {
+        events.companion(|_| Self::default())
+    }
+
     fn lock(&self) -> MutexGuard<'_, Requests> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -298,30 +307,6 @@ async fn permitted(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), F
     } else {
         Err(Fault::Forbidden)
     }
-}
-
-/// Denies every request of `bot` that still waits for an approval, as when
-/// its turn ends; the waiting calls end with `Forbidden`. For the
-/// transaction that takes the permission away, which holds its row locked
-/// and not yet the event log; notify after commit.
-pub(crate) async fn revoke(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
-    // The turn's own bot: in a group, the member that asked.
-    let closed: Vec<Closed> = sqlx::query_as(
-        "WITH open AS (\
-             SELECT a.id, t.bot_id FROM croffle.approvals a \
-             JOIN croffle.events t ON t.cursor = a.ai_turn \
-             WHERE a.state = 'pending' AND starts_with(a.action, $2) AND t.bot_id = $1 \
-             ORDER BY a.id FOR UPDATE OF a) \
-         UPDATE croffle.approvals a \
-         SET state = 'denied', decided_by = a.requested_by, decided_at = now() \
-         FROM open WHERE a.id = open.id \
-         RETURNING a.id, a.requested_by, a.session_id, open.bot_id",
-    )
-    .bind(bot)
-    .bind(PREFIX)
-    .fetch_all(&mut **tx)
-    .await?;
-    super::expired(tx, closed).await
 }
 
 /// Runs `request` once it is approved, or at once where [`setup`] may;
@@ -459,7 +444,7 @@ async fn ask(context: &Context<'_>, plan: Plan) -> Result<String, Fault> {
     super::running(&mut *tx, context).await?;
     permitted(&mut tx, context.bot).await?;
     let (approval, _, open) = super::requested(tx, context, &action, None, |approval| {
-        context.events.manage().open(approval, waiting)
+        Pending::of(context.events).open(approval, waiting)
     })
     .await?;
     let decider = super::decision(context, &auth, approval).await?;
@@ -601,7 +586,7 @@ async fn review(state: &AppState, device: i64, approval: i64) -> Result<Value, F
 /// The caller and review of `approval`, or why there is none; `Conflict`
 /// when its bot may not manage croffle any more.
 async fn waiting(state: &AppState, approval: i64) -> Result<(Caller, Value), Fault> {
-    let Some((caller, review)) = state.events.manage().review(approval) else {
+    let Some((caller, review)) = Pending::of(&state.events).review(approval) else {
         return Err(missing(state, approval).await);
     };
     // Only reads: a change of the permission denies the approval itself.
@@ -634,7 +619,7 @@ async fn complete(
     approval: i64,
     applied: bool,
 ) -> Result<Response, Fault> {
-    let Some(applying) = state.events.manage().applied(approval, device) else {
+    let Some(applying) = Pending::of(&state.events).applied(approval, device) else {
         return Err(missing(state, approval).await);
     };
     applying?.done.send(applied).map_err(|_| Fault::Conflict)?;
@@ -701,7 +686,7 @@ async fn run(
 ) -> Result<Response, Fault> {
     state.chat.approve_management(device, approval).await?;
     let context = caller.context(state);
-    let Some(Waiting { plan, reply, .. }) = state.events.manage().take(approval) else {
+    let Some(Waiting { plan, reply, .. }) = Pending::of(&state.events).take(approval) else {
         // The call ended between the approval and here.
         super::record(&context, device, approval, Err(Fault::Conflict)).await?;
         return Err(Fault::Conflict);
@@ -736,7 +721,7 @@ async fn run(
             // Kept before the call or the page learns of it, so neither the
             // call's end nor the page's answer can come too early.
             let (done, page) = oneshot::channel();
-            let pending = state.events.manage();
+            let pending = Pending::of(&state.events);
             pending.apply(approval, Applying { device, done });
             if reply.send(Ran::Applying(page)).is_ok() {
                 return Ok(response);

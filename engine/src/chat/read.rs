@@ -16,8 +16,8 @@
 use croffle_proto::v1;
 use sqlx::{Postgres, Transaction};
 
-use super::posts;
 use crate::auth::Kind;
+use crate::events::posts;
 use crate::http::AppState;
 use crate::people::{self, log, reads};
 use crate::{Fault, events};

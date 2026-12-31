@@ -12,7 +12,7 @@
 //! before the provider is told that it arrived, once however often it is
 //! delivered. Text of a sender or room the connection does not allow is
 //! never stored. Only what may still get an answer waits for the worker.
-//! Everything else becomes background at once ([`conversation::ambient`]),
+//! Everything else becomes background at once ([`kept::ambient`]),
 //! also while an answer is being written, so talk in a busy room neither
 //! waits nor takes the place of a question. Half of the places are kept for
 //! messages of people that address the bot. An edit changes the message
@@ -41,13 +41,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
-use tokio::sync::{self, Notify, OwnedMutexGuard};
+use tokio::sync::{Notify, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use super::policy::{self, Incoming};
 use super::registry::{self, Connection};
-use super::{MAX_BACKOFF, MIN_BACKOFF, Managed, STABLE, conversation, discord, slack};
+use super::{
+    Inbox, Live, MAX_BACKOFF, MIN_BACKOFF, Managed, STABLE, conversation, discord, kept, slack,
+};
 use crate::http::AppState;
 use crate::{Fault, guard};
 
@@ -77,19 +79,6 @@ const CONNECTED: &str = "connected";
 const DISCONNECTED: &str = "disconnected";
 const DISABLED: &str = "disabled";
 const ERROR: &str = "error";
-
-/// What the rest of the engine sees of a running connection.
-pub(super) struct Live {
-    status: &'static str,
-    /// Wakes the worker after a message was stored.
-    wake: Arc<Notify>,
-    /// The message being answered.
-    answering: Option<Arc<Incoming>>,
-    /// Held while a message is taken out of the inbox until it is stored as
-    /// part of its conversation, and while an edit is applied, which so
-    /// finds the message in one of the two.
-    moving: Arc<sync::Mutex<()>>,
-}
 
 fn live(managed: &Managed) -> MutexGuard<'_, HashMap<String, Live>> {
     managed.live.lock().unwrap_or_else(PoisonError::into_inner)
@@ -149,6 +138,23 @@ pub(crate) fn connected(state: &AppState, id: &str) {
     set(state, id, CONNECTED);
 }
 
+/// The open session of connection `c`.
+struct Open<'a> {
+    state: &'a AppState,
+    c: &'a Connection,
+}
+
+#[async_trait::async_trait]
+impl Inbox for Open<'_> {
+    fn connected(&self) {
+        connected(self.state, &self.c.id);
+    }
+
+    async fn accept(&self, message: Incoming) -> Result<(), Fault> {
+        accept(self.state, self.c, message).await
+    }
+}
+
 /// Runs until the workspace stops. Call once.
 pub(super) async fn supervise(state: AppState) {
     let mut wake = state.events.subscribe();
@@ -199,7 +205,7 @@ struct Running {
     managed: Arc<Managed>,
     revision: i64,
     task: JoinHandle<()>,
-    changes: crate::rpc::changes::Changes,
+    changes: crate::changes::Changes,
 }
 
 // Dropping a JoinHandle alone detaches the provider session. Suspension
@@ -310,7 +316,7 @@ async fn sweep(pool: &PgPool) -> Result<(), Fault> {
     .bind(REMEMBERED)
     .execute(pool)
     .await?;
-    conversation::expire(pool).await
+    kept::expire(pool).await
 }
 
 /// Everything one connection does, in one task, so ending it ends all.
@@ -358,10 +364,11 @@ fn after(ended: Result<(), Fault>) -> &'static str {
 async fn session(state: &AppState, c: &Connection) -> Result<(), Fault> {
     registry::current(&state.pool, c).await?;
     let secrets = registry::secrets(&state.pool, c)?;
+    let inbox = Open { state, c };
     if c.config.provider == "discord" {
-        discord::listen(state, c, &secrets).await
+        discord::listen(&state.channels, &inbox, c, &secrets).await
     } else {
-        slack::listen(state, c, &secrets).await
+        slack::listen(&state.channels, &inbox, c, &secrets).await
     }
 }
 
@@ -479,7 +486,7 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
     .execute(&mut *tx)
     .await?;
     if !admitted {
-        conversation::ambient(&mut tx, c, &m).await?;
+        kept::ambient(&mut tx, c, &m).await?;
     }
     tx.commit().await?;
     if admitted && let Some(live) = live(&state.channels.managed).get(&c.id) {
@@ -614,10 +621,10 @@ async fn revise(state: &AppState, c: &Connection, m: &Incoming) -> Result<(), Fa
         .rows_affected()
             == 1;
         if waits && !keep {
-            conversation::ambient(&mut tx, c, revised).await?;
+            kept::ambient(&mut tx, c, revised).await?;
         }
     } else {
-        conversation::ambient(&mut tx, c, m).await?;
+        kept::ambient(&mut tx, c, m).await?;
     }
     Ok(tx.commit().await?)
 }
@@ -802,7 +809,7 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
         && !process
         && let Some(m) = &message
     {
-        conversation::ambient(&mut tx, c, m).await?;
+        kept::ambient(&mut tx, c, m).await?;
     }
     tx.commit().await?;
     if claimed
@@ -819,8 +826,8 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
 mod tests {
     use serde_json::json;
 
-    use super::super::testing::Database;
     use super::*;
+    use crate::testing::Database;
 
     const ROOM: &str = "C0ROOM";
     const USER: &str = "U0USER";
@@ -1562,9 +1569,7 @@ mod tests {
         assert_eq!(waiting(&db).await, ["2"]);
 
         let mut tx = registry::pin(&db.pool, &c).await.expect("pin");
-        conversation::ambient(&mut tx, &c, &question)
-            .await
-            .expect("store");
+        kept::ambient(&mut tx, &c, &question).await.expect("store");
         tx.commit().await.expect("commit");
         drop(moving);
         late.await.expect("edit");

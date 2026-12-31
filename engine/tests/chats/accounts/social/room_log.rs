@@ -2,7 +2,7 @@
 //! and with exact authors, whatever happened in between, and nothing but the
 //! chat itself reads them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use croffle_engine::db::{self, PgPool};
@@ -706,52 +706,52 @@ async fn an_upgrade_keeps_every_event_and_guards_the_new_columns() {
 /// there: never by what a bot is given, remembers or learns from, nor by what
 /// names or files chats.
 const WIDE: &[&str] = &[
-    // The chat list, archive, search, read marks and quoted posts of the app.
-    "chat/archived.rs",
-    "chat/posts.rs",
-    "chat/quote.rs",
-    "chat/read.rs",
-    "chat/search.rs",
-    "chat/tree.rs",
-    "chat/tree/latest.rs",
     // The chat screen.
-    "events.rs",
+    "crates/core/src/events.rs",
+    "crates/core/src/events/posts.rs",
     // The pictures and files of an event, for the app alone.
-    "files.rs",
-    "images.rs",
+    "crates/core/src/images.rs",
+    // The chat list, archive, search, read marks and quoted posts of the app.
+    "crates/records/src/chat/archived.rs",
+    "crates/records/src/chat/files.rs",
+    "crates/records/src/chat/quote.rs",
+    "crates/records/src/chat/search.rs",
+    "crates/records/src/chat/tree.rs",
+    "crates/records/src/chat/tree/latest.rs",
+    "src/chat/read.rs",
     // What asks for the user, and alerts, which name nobody and quote nothing.
-    "inbox/social.rs",
-    "notifications/rooms.rs",
+    "src/inbox/social.rs",
+    "src/notifications/rooms.rs",
     // Copies the files of posts to those who have the posts.
-    "people/files.rs",
+    "src/people/files.rs",
     // The rooms as the app lists them.
-    "people/heads.rs",
+    "src/people/heads.rs",
     // The chat of a room where the engine itself asks, and what it asks about.
-    "people/questions.rs",
+    "src/people/questions.rs",
     // Numbers of what was read.
-    "people/reads.rs",
+    "src/people/reads.rs",
 ];
 /// These read the tables for what an own chat took back, copied or ended, by
 /// kinds, turns or marks that no entry of a room has.
 const RECORDS: &[&str] = &[
-    "ai/compact.rs",
-    "ai/ledger.rs",
-    "ai/tools/images/tests/generated.rs",
-    "ai/tools/schedule/device.rs",
-    "auth.rs",
-    "chat/branch.rs",
-    "chat/delete.rs",
-    "chat/fork.rs",
-    "chat/handoff.rs",
-    "chat/rewind.rs",
-    "db/importer.rs",
-    "inbox.rs",
-    "integrations/tests/engine.rs",
+    "crates/ai/src/ai/compact.rs",
+    "crates/ai/src/ai/ledger.rs",
+    "crates/core/src/auth.rs",
+    "crates/core/src/db/importer.rs",
+    "crates/records/src/chat/branch.rs",
+    "crates/records/src/chat/handoff.rs",
+    "crates/tools/src/ai/tools/images/tests/generated.rs",
+    "crates/tools/src/ai/tools/schedule/device.rs",
+    "src/chat/delete.rs",
+    "src/chat/fork.rs",
+    "src/chat/rewind.rs",
+    "src/inbox.rs",
     // Writes and compares the copies of rooms, also of what was deleted.
-    "people/log.rs",
+    "src/people/log.rs",
+    "src/tests/integrations/engine.rs",
 ];
 
-fn sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
+fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("source directory") {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
@@ -762,11 +762,45 @@ fn sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The name in the manifest of the crate in `dir`.
+fn package(dir: &Path) -> String {
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).expect("a manifest");
+    let name = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("name = "));
+    name.expect("a package name").to_owned()
+}
+
+/// The names of all crates in the lock file that use the database.
+fn with_database(lock: &str) -> Vec<String> {
+    lock.split("[[package]]")
+        .filter(|package| package.lines().any(|line| line == " \"sqlx\","))
+        .filter_map(|package| {
+            package
+                .lines()
+                .find_map(|line| line.strip_prefix("name = "))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn only_known_files_name_what_holds_the_entries_of_rooms() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut crates = vec![root.to_owned()];
+    for entry in std::fs::read_dir(root.join("crates")).expect("the layers") {
+        crates.push(entry.expect("a layer").path());
+    }
+    // One elsewhere would read them unseen.
+    let mut scanned: Vec<String> = crates.iter().map(|dir| package(dir)).collect();
+    scanned.sort();
+    let lock = std::fs::read_to_string(root.join("../Cargo.lock")).expect("the lock file");
+    assert_eq!(with_database(&lock), scanned);
+
     let mut found = Vec::new();
-    sources(&root, &mut found);
+    for dir in &crates {
+        sources(&dir.join("src"), &mut found);
+    }
     let naming = |names: [&str; 2]| {
         let mut files: Vec<String> = found
             .iter()
@@ -775,7 +809,7 @@ fn only_known_files_name_what_holds_the_entries_of_rooms() {
                 names.iter().any(|name| text.contains(name))
             })
             .map(|path| {
-                let path = path.strip_prefix(&root).expect("below src");
+                let path = path.strip_prefix(root).expect("below the engine");
                 path.to_string_lossy().into_owned()
             })
             .collect();

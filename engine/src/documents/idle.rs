@@ -88,6 +88,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::db::PgPool;
+use crate::documents::newest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgExecutor;
@@ -232,7 +233,7 @@ macro_rules! turns {
             "((SELECT w.* FROM (SELECT a.cursor AS source, a.session_id AS session, \
                  a.created_at_ms, COALESCE(q.created_at_ms, u.created_at_ms) AS requested_at_ms, \
                  CASE WHEN NOT ",
-            forbids_memory!("t.cursor"),
+            crate::documents::forbids_memory!("t.cursor"),
             " THEN COALESCE(q.text, u.text) END AS request, COALESCE(p.text, a.text) AS reply, \
                  p.text IS NOT NULL AS split, NULL::text AS sender \
              FROM croffle.events a \
@@ -267,7 +268,7 @@ macro_rules! turns {
             " AND a.cursor <= ",
             $last,
             " AND ",
-            direct!("a"),
+            $crate::documents::direct!("a"),
             ") w",
             $tail,
             ") UNION ALL (SELECT w.* FROM (SELECT d.reply_cursor AS source, \

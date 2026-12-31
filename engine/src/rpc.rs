@@ -29,7 +29,6 @@ use crate::ingress::ClientAddr;
 use crate::user_agent::Client;
 
 mod calls;
-pub(crate) mod changes;
 mod domain;
 mod log;
 #[cfg(test)]

@@ -2167,14 +2167,24 @@ async fn app_rules(base: &str) {
     // only at the browser's callback, and the app's only through its relay.
     let own = api.addr.port();
     assert_eq!(loopback(own), api.redirect_uri());
-    let start = api.hits().await;
-    let flow = api.start(key, &id, None, None).await;
-    let query = api.approve(&flow).await;
-    let relayed = api.relay(key, own, &query, Some(&flow.cookie)).await;
-    assert_refused("a browser's flow", &relayed, FORBIDDEN);
-    assert_eq!(api.server(key, &id).await, state("connected", true));
-    assert_eq!(tokens(start).await, 0);
-    assert_eq!(api.callback(&query, Some(&flow.cookie)).await, CONNECTED);
+    // The name of a browser's proof is random base64url, while the app's
+    // cookie is named after the server's hex ID. So a proof with a `-` in
+    // its name is already malformed as the app's cookie, and any other one
+    // belongs to no flow of the app. The upgrade reuses these fixed proofs.
+    for (first, refusal) in [("A", FORBIDDEN), ("-", INVALID)] {
+        let rest = "A".repeat(42);
+        let proof = format!("croffle_rpc_oauth_{first}{rest}={}", "B".repeat(42) + "A");
+        *api.proof.lock().expect("browser proof") = Some(proof.clone());
+        let start = api.hits().await;
+        let flow = api.start(key, &id, None, None).await;
+        assert_eq!(flow.cookie, proof, "the upgrade keeps the browser's proof");
+        let query = api.approve(&flow).await;
+        let relayed = api.relay(key, own, &query, Some(&flow.cookie)).await;
+        assert_refused("a browser's flow", &relayed, refusal);
+        assert_eq!(api.server(key, &id).await, state("connected", true));
+        assert_eq!(tokens(start).await, 0);
+        assert_eq!(api.callback(&query, Some(&flow.cookie)).await, CONNECTED);
+    }
     let start = api.hits().await;
     let flow = api.start_in_app(key, &id, own).await;
     let query = api.approve(&flow).await;

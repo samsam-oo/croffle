@@ -33,6 +33,8 @@ done
 readonly pg_user=croffle
 readonly pg_database=croffle_test
 readonly pg_port=5432
+# The major version the Compose stacks run; migration 0032 fails before 17.
+readonly pg_min_major=18
 readonly e2e_database=croffle_e2e
 pg_bin=""
 pg_tmp=""
@@ -103,7 +105,13 @@ find_pg_bindir() {
 start_postgres() {
   ((EUID != 0)) || fail "PostgreSQL refuses to run as root; run the quality gate as an unprivileged user"
   pg_bin=$(find_pg_bindir)
-  printf '    using %s (%s)\n' "$pg_bin" "$("$pg_bin/initdb" --version)"
+  local version major
+  version=$("$pg_bin/initdb" --version)
+  printf '    using %s (%s)\n' "$pg_bin" "$version"
+  [[ $version =~ \(PostgreSQL\)\ ([0-9]+) ]] || fail "cannot read the PostgreSQL version from '$version'"
+  major=${BASH_REMATCH[1]}
+  ((major >= pg_min_major)) ||
+    fail "PostgreSQL $major in $pg_bin is too old; the tests need $pg_min_major or later (set PG_BINDIR)"
 
   pg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-pg.XXXXXX")
   chmod 700 -- "$pg_tmp"
@@ -122,6 +130,10 @@ start_postgres() {
     }
   # Trust auth is safe here: no TCP listener, and the socket lives in a
   # directory only the current user can enter.
+  # Migration 0190 rewrites every table in one transaction and holds about
+  # 3000 locks. Tests that migrate from an empty database run it side by side,
+  # one per test thread, which the default of 64 locks per transaction cannot
+  # hold (SQLSTATE 53200).
   cat >>"$data/postgresql.conf" <<EOF
 
 # croffle quality runner: throwaway local test cluster
@@ -132,6 +144,7 @@ unix_socket_permissions = 0700
 fsync = off
 synchronous_commit = off
 full_page_writes = off
+max_locks_per_transaction = 1024
 EOF
   "$pg_bin/pg_ctl" --pgdata="$data" --log="$pg_tmp/postgres.log" --wait --timeout=60 --silent start ||
     fail "PostgreSQL did not start"
@@ -192,11 +205,12 @@ step "rust: format check" cargo fmt --all --check
 step "web: format check" web run format:check
 step "proto: format check" web exec buf format --diff --exit-code ../proto
 
-step "rust: lint (clippy, warnings denied)" cargo clippy --workspace --all-targets --locked -- -D warnings
+# Clippy runs the same compiler front end as `cargo check`, so this is also the
+# Rust type check (ADR 0389).
+step "rust: lint and type check (clippy, warnings denied)" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "proto: lint" web exec buf lint ../proto
 step "web: lint (incl. design-system rules)" web run lint
 
-step "rust: type check" cargo check --workspace --all-targets --locked
 step "web: type check" web run typecheck
 
 step "rust: tests (ephemeral PostgreSQL)" rust_tests

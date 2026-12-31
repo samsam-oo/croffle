@@ -23,15 +23,18 @@
 use std::collections::HashMap;
 
 use croffle_proto::v1;
-use serde::Serialize;
+use futures_util::future::BoxFuture;
 use sqlx::types::Json;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::edits::Latest;
 use super::{CANCEL, CONFIRM, Member, Message, Timeline, id, transport, turn};
-use crate::ai::tools::{asking, schedule};
-use crate::chat::posts;
+use crate::ai::tools::asking;
+use crate::auth::lock_devices;
+use crate::chat::handoff::Outcome;
+use crate::db::PgPool;
 use crate::events;
+use crate::events::posts;
 use crate::http::AppState;
 use crate::{Fault, guard};
 
@@ -565,7 +568,7 @@ pub(crate) async fn answer(
     confirmed: bool,
 ) -> Result<(), Fault> {
     let mut tx = state.pool.begin().await?;
-    schedule::lock_devices(&mut tx, &[device]).await?;
+    lock_devices(&mut tx, &[device]).await?;
     // The room before the card, as in `settle`.
     let active: Option<String> = sqlx::query_scalar(
         "SELECT r.id FROM croffle.people_rooms r \
@@ -640,25 +643,6 @@ pub(super) async fn respond(
     Ok(true)
 }
 
-/// A card of the engine as a page gets it.
-#[derive(Serialize)]
-pub(crate) struct View {
-    request_id: String,
-    /// The chat that shows it.
-    session_id: String,
-    room: String,
-    offer: String,
-    /// The person to ask, and their bot that offers it.
-    name: String,
-    bot: String,
-    /// Whether everyone in the room will see the answer.
-    shared: bool,
-    question: String,
-    /// `open`, `waiting` for that person, `answered`, `not_asked`, or `closed`
-    /// when the chat ended first.
-    state: &'static str,
-}
-
 #[derive(sqlx::FromRow)]
 struct Told {
     request_id: String,
@@ -676,7 +660,7 @@ struct Told {
 }
 
 /// The open cards, oldest first, after those that ended lately.
-pub(crate) async fn cards(state: &AppState) -> Result<Vec<View>, Fault> {
+pub(crate) async fn cards(pool: &PgPool) -> Result<Vec<asking::Card>, Fault> {
     let told: Vec<Told> = sqlx::query_as(concat!(
         "SELECT * FROM ( \
              SELECT a.request_id, a.session_id, a.room, a.offer, a.status, a.delivery, \
@@ -702,13 +686,13 @@ pub(crate) async fn cards(state: &AppState) -> Result<Vec<View>, Fault> {
     ))
     .bind(TOLD_DAYS)
     .bind(MAX_TOLD)
-    .fetch_all(&state.pool)
+    .fetch_all(pool)
     .await?;
     Ok(told.into_iter().map(Told::view).collect())
 }
 
 impl Told {
-    fn view(self) -> View {
+    fn view(self) -> asking::Card {
         let state = match (self.status.as_str(), self.delivery.as_deref()) {
             (asking::CANCELLED, _) => "not_asked",
             (asking::ANSWERED, Some("decided")) => "answered",
@@ -721,7 +705,7 @@ impl Told {
             let bot = owner.bot_name(self.owner_bot).unwrap_or_default();
             (owner.name.clone(), bot.to_owned())
         });
-        View {
+        asking::Card {
             request_id: self.request_id,
             session_id: self.session_id.to_string(),
             room: self.room,
@@ -735,54 +719,45 @@ impl Told {
     }
 }
 
-/// How a question ended, for the turn that tells its asker.
-pub(crate) struct Outcome {
-    /// The owner of the asked bot, and that bot.
-    pub(crate) owner: String,
-    pub(crate) bot: String,
-    pub(crate) question: String,
-    /// What was answered, and whether by the bot rather than its owner; none
-    /// when the chat ended first.
-    pub(crate) answer: Option<(String, bool)>,
-}
-
 /// The outcome of `question`, which the post `answer` ended, from the copy of
 /// `room`, with what both say now.
-pub(crate) async fn outcome(
-    tx: &mut Transaction<'_, Postgres>,
-    room: &str,
-    question: &str,
-    answer: Option<&str>,
-) -> Result<Outcome, Fault> {
-    let Json(timeline): Json<Timeline> = sqlx::query_scalar(
-        "SELECT croffle.room_document(timeline, past) FROM croffle.people_rooms WHERE id = $1",
-    )
-    .bind(room)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(Fault::Conflict)?;
-    let find = |id: &str| timeline.messages.iter().find(|message| message.id == id);
-    let latest = Latest::of(&timeline.messages);
-    let asked = find(question).ok_or(Fault::Conflict)?;
-    let owner = timeline
-        .members
-        .iter()
-        .find(|member| Some(&member.id) == asked.target.as_ref())
+pub(crate) fn outcome<'a>(
+    db: &'a mut PgConnection,
+    room: &'a str,
+    question: &'a str,
+    answer: Option<&'a str>,
+) -> BoxFuture<'a, Result<Outcome, Fault>> {
+    Box::pin(async move {
+        let Json(timeline): Json<Timeline> = sqlx::query_scalar(
+            "SELECT croffle.room_document(timeline, past) FROM croffle.people_rooms WHERE id = $1",
+        )
+        .bind(room)
+        .fetch_optional(db)
+        .await?
         .ok_or(Fault::Conflict)?;
-    let answer = match answer {
-        Some(id) => {
-            let answer = find(id).ok_or(Fault::Conflict)?;
-            Some((latest.text(answer).to_owned(), answer.via_bot))
-        }
-        None => None,
-    };
-    Ok(Outcome {
-        owner: owner.name.clone(),
-        bot: owner
-            .bot_name(asked.target_bot)
-            .unwrap_or_default()
-            .to_owned(),
-        question: latest.text(asked).to_owned(),
-        answer,
+        let find = |id: &str| timeline.messages.iter().find(|message| message.id == id);
+        let latest = Latest::of(&timeline.messages);
+        let asked = find(question).ok_or(Fault::Conflict)?;
+        let owner = timeline
+            .members
+            .iter()
+            .find(|member| Some(&member.id) == asked.target.as_ref())
+            .ok_or(Fault::Conflict)?;
+        let answer = match answer {
+            Some(id) => {
+                let answer = find(id).ok_or(Fault::Conflict)?;
+                Some((latest.text(answer).to_owned(), answer.via_bot))
+            }
+            None => None,
+        };
+        Ok(Outcome {
+            owner: owner.name.clone(),
+            bot: owner
+                .bot_name(asked.target_bot)
+                .unwrap_or_default()
+                .to_owned(),
+            question: latest.text(asked).to_owned(),
+            answer,
+        })
     })
 }

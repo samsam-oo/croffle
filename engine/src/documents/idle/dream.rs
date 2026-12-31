@@ -365,7 +365,7 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &mut Claim) -> Resu
         consolidate::apply(&mut tx, bot, claim.actor, &memory, &facts, &[], &sources).await?;
     }
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::AiDreamsGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::AiDreamsGet);
     if !facts.is_empty() {
         events.notify();
     }

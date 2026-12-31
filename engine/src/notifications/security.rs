@@ -11,7 +11,7 @@ use sqlx::PgExecutor;
 use crate::http::{self, AppState};
 use crate::{Fault, api, settings};
 
-pub(crate) const KEY: &str = "notifications.security";
+pub(crate) const KEY: &str = settings::SECURITY_ALERTS;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

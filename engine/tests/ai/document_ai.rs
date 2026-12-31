@@ -1823,7 +1823,7 @@ async fn active_skills_reach_every_session_once(provider: &str) {
     let title = "Weekly report";
     let summary = "Writing the <weekly> report";
     let body = "SKILL-BODY-7f3a: gather merged changes, then summarize.";
-    let skill_text = include_str!("../../src/ai/memory.md");
+    let skill_text = include_str!("../../crates/ai/src/ai/memory.md");
 
     env.fakes.plan(provider, TOKEN_A, "tools");
     env.fakes.actions(&[skill(

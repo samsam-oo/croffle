@@ -21,7 +21,10 @@ use tokio::time;
 
 use super::Origin;
 use crate::ai::{self, data, tools};
+use crate::events::posts::Known;
 use crate::http::{self, AppState};
+use crate::services::Services;
+use crate::state::Base;
 use crate::{
     Fault, accounts, api, channels, chat, connect, documents, federation, images, inbox,
     integrations, mcp, nodes, notifications, people, telemetry, usage, vault,
@@ -80,7 +83,7 @@ pub(super) async fn invoke(
     *request.uri_mut() = uri;
     request.extensions_mut().insert(origin.client);
     if origin.rooms.load(Ordering::Acquire) {
-        request.extensions_mut().insert(chat::posts::Known);
+        request.extensions_mut().insert(Known);
     }
 
     // The domain's original bound still applies when the RPC caller grants a
@@ -441,6 +444,11 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
     }
 }
 
+/// The part of `state` the services take.
+fn services(state: &AppState) -> State<Services> {
+    State(Services::clone(state))
+}
+
 /// Box only the selected operation. An async match would embed the largest
 /// unrelated handler future in every call, including simple reads.
 fn dispatch(
@@ -461,9 +469,12 @@ fn dispatch(
         };
     }
     macro_rules! query {
-        ($handler:path) => {{
+        ($handler:path) => {
+            query!($handler, state)
+        };
+        ($handler:path, $state:expr) => {{
             let (parts, _) = request.into_parts();
-            Box::pin($handler(state, parts.headers, parts.uri))
+            Box::pin($handler($state, parts.headers, parts.uri))
         }};
     }
     match method {
@@ -478,39 +489,43 @@ fn dispatch(
         BotCreate => Box::pin(api::create_bot(state, request)),
         BotImport => Box::pin(api::import_bot(state, request)),
         BotDelete => Box::pin(api::delete_bot(state, request)),
-        BotProfile => Box::pin(documents::profile::handle(state, request)),
+        BotProfile => Box::pin(documents::profile::handle(services(&state), request)),
         PeopleGet => Box::pin(people::get(state, request)),
         PeopleChange => Box::pin(people::post(state, request)),
         PeoplePending => Box::pin(people::pending(state, headers!())),
-        NodesList => Box::pin(nodes::list(state, headers!())),
+        NodesList => Box::pin(nodes::list(services(&state), headers!())),
         NodeInvite => Box::pin(api::pair_node(state, request)),
         LinkedNodeGet => Box::pin(api::linked_node(state, headers!())),
         LinkedNodeInvite => Box::pin(api::invite_linked_node(state, request)),
-        NodeSetScopes => Box::pin(nodes::set_scopes(state, target, request)),
-        NodeSetName => Box::pin(nodes::set_name(state, target, request)),
-        NodeBotImport => Box::pin(nodes::bot_import(state, target, request)),
-        NodeMcpCatalog => Box::pin(nodes::mcp::catalog(state, target, headers!())),
+        NodeSetScopes => Box::pin(nodes::set_scopes(services(&state), target, request)),
+        NodeSetName => Box::pin(nodes::set_name(services(&state), target, request)),
+        NodeBotImport => Box::pin(nodes::bot_import(services(&state), target, request)),
+        NodeMcpCatalog => Box::pin(nodes::mcp::catalog(services(&state), target, headers!())),
         DevicesList => Box::pin(api::devices(state, headers!())),
         DeviceRevoke => Box::pin(api::revoke_device(state, target, request)),
         ChatHistory => Box::pin(api::chat_history(state, request)),
-        ChatContext => Box::pin(ai::compact::api::context(state, request)),
-        ChatCompact => Box::pin(ai::compact::api::compact(state, request)),
-        ChatContextSettings => Box::pin(ai::compact::api::settings(state, request)),
-        ChatSearch => Box::pin(chat::search::post(state, request)),
-        ChatQuotes => Box::pin(chat::quote::post(state, request)),
+        ChatContext => Box::pin(ai::compact::api::context(State(state.ai_state()), request)),
+        ChatCompact => Box::pin(ai::compact::api::compact(State(state.ai_state()), request)),
+        ChatContextSettings => {
+            Box::pin(ai::compact::api::settings(State(state.ai_state()), request))
+        }
+        ChatSearch => Box::pin(chat::search::post(services(&state), request)),
+        ChatQuotes => Box::pin(chat::quote::post(services(&state), request)),
         ChatRewind => Box::pin(chat::rewind::post(state, request)),
         ChatRewindUndo => Box::pin(chat::rewind::undo(state, request)),
         ChatFork => Box::pin(chat::fork::post(state, request)),
-        HiddenChatsGet => Box::pin(chat::hidden::get(state, headers!())),
-        HiddenChatsChange => Box::pin(chat::hidden::post(state, request)),
-        ImageUpload => Box::pin(images::upload(state, request)),
-        ImageDownload => Box::pin(images::read(
-            state,
-            Ok(Path((meta.target, meta.index as i16))),
-            headers!(),
-        )),
-        ChatTreeGet => Box::pin(chat::tree::get(state, request)),
-        ChatTreeChange => Box::pin(chat::tree::post(state, request)),
+        HiddenChatsGet => Box::pin(chat::hidden::get(services(&state), headers!())),
+        HiddenChatsChange => Box::pin(chat::hidden::post(services(&state), request)),
+        ImageUpload => Box::pin(images::upload(State(Base::clone(&state)), request)),
+        ImageDownload => {
+            let place = Ok(Path((meta.target, meta.index as i16)));
+            let base = State(Base::clone(&state));
+            let cursor = meta.target;
+            let bring = async move { people::files::bring(&state, cursor).await };
+            Box::pin(images::read(base, place, headers!(), bring))
+        }
+        ChatTreeGet => Box::pin(chat::tree::get(services(&state), request)),
+        ChatTreeChange => Box::pin(chat::tree::organize::post(state, request)),
         TelemetryGet => Box::pin(telemetry::get(state, headers!())),
         TelemetrySet => Box::pin(telemetry::set(state, request)),
         TelemetryReport => Box::pin(telemetry::report(state, request)),
@@ -524,67 +539,71 @@ fn dispatch(
         WebNotificationsSet => Box::pin(notifications::set_web(state, client, request)),
         NotificationBinding => Box::pin(notifications::live::binding(state, headers!())),
         NotificationPreview => Box::pin(notifications::live::preview(state, request)),
-        AiGet => Box::pin(data::list(state, headers!())),
-        AiAccountCreate => Box::pin(data::create(state, request)),
-        AiAccountRename => Box::pin(data::rename(state, request)),
-        AiSettingsSet => Box::pin(data::settings(state, request)),
-        AiHelperGet => Box::pin(data::get_helper(state, headers!())),
-        AiHelperSet => Box::pin(data::set_helper(state, request)),
-        AiImagesGet => Box::pin(data::images(state, headers!())),
-        AiImagesSet => Box::pin(data::set_images(state, request)),
-        AiApprovalsGet => Box::pin(data::approvals(state, headers!())),
-        AiApprovalsSet => Box::pin(data::set_approvals(state, request)),
-        AiLearningGet => Box::pin(data::learning(state, headers!())),
-        AiLearningSet => Box::pin(data::set_learning(state, request)),
-        AiDreamsGet => Box::pin(data::dreams(state, headers!())),
-        AiDreamsChange => Box::pin(data::ideas::handle(state, request)),
-        AiPermissionsGet => Box::pin(data::permissions(state, headers!())),
-        AiPermissionsSet => Box::pin(data::set_permissions(state, request)),
-        AiAskingGet => Box::pin(tools::asking::preferences::get(state, headers!())),
-        AiAskingSet => Box::pin(tools::asking::preferences::set(state, request)),
-        AiAccountRemove => Box::pin(data::remove(state, request)),
-        AiModels => Box::pin(ai::catalog::handle(state, request)),
-        AiLogin => Box::pin(ai::login::handle(state, request)),
+        AiGet => Box::pin(data::list(State(state.ai_state()), headers!())),
+        AiAccountCreate => Box::pin(data::create(State(state.ai_state()), request)),
+        AiAccountRename => Box::pin(data::rename(State(state.ai_state()), request)),
+        AiSettingsSet => Box::pin(data::settings(State(state.ai_state()), request)),
+        AiHelperGet => Box::pin(data::get_helper(State(state.ai_state()), headers!())),
+        AiHelperSet => Box::pin(data::set_helper(State(state.ai_state()), request)),
+        AiImagesGet => Box::pin(data::images(State(state.ai_state()), headers!())),
+        AiImagesSet => Box::pin(data::set_images(State(state.ai_state()), request)),
+        AiApprovalsGet => Box::pin(data::approvals(State(state.ai_state()), headers!())),
+        AiApprovalsSet => Box::pin(data::set_approvals(State(state.ai_state()), request)),
+        AiLearningGet => Box::pin(data::learning(State(state.ai_state()), headers!())),
+        AiLearningSet => Box::pin(data::set_learning(State(state.ai_state()), request)),
+        AiDreamsGet => Box::pin(data::dreams(State(state.ai_state()), headers!())),
+        AiDreamsChange => Box::pin(ai::tools::ideas::handle(State(state.ai_state()), request)),
+        AiPermissionsGet => Box::pin(data::permissions(State(state.ai_state()), headers!())),
+        AiPermissionsSet => Box::pin(data::set_permissions(State(state.ai_state()), request)),
+        AiAskingGet => Box::pin(crate::chat::preferences::get(services(&state), headers!())),
+        AiAskingSet => Box::pin(crate::chat::preferences::set(services(&state), request)),
+        AiAccountRemove => Box::pin(data::remove(State(state.ai_state()), request)),
+        AiModels => Box::pin(ai::catalog::handle(State(state.ai_state()), request)),
+        AiLogin => Box::pin(ai::login::handle(State(state.ai_state()), request)),
         TurnCancel => Box::pin(chat::cancel(state, request)),
-        JobsList => query!(chat::job::api::get),
-        JobGet => Box::pin(chat::job::api::get_one(state, target, headers!())),
-        JobStop => Box::pin(chat::job::api::post_stop(state, target, request)),
+        JobsList => query!(chat::job::api::get, services(&state)),
+        JobGet => Box::pin(chat::job::api::get_one(
+            services(&state),
+            target,
+            headers!(),
+        )),
+        JobStop => Box::pin(chat::job::api::post_stop(services(&state), target, request)),
         UsageGet => query!(usage::api::get),
-        SchedulesGet => Box::pin(tools::schedule::get(state, headers!())),
-        SchedulesChange => Box::pin(tools::schedule::handle(state, request)),
-        Skills => Box::pin(tools::skill::device::handle(state, request)),
+        SchedulesGet => Box::pin(tools::schedule::get(services(&state), headers!())),
+        SchedulesChange => Box::pin(tools::schedule::handle(services(&state), request)),
+        Skills => Box::pin(tools::skill::device::handle(services(&state), request)),
         Manage => Box::pin(tools::manage::handle(state, client, request)),
-        Documents => Box::pin(documents::handle(state, request)),
-        McpGet => Box::pin(mcp::get(state, headers!())),
-        McpChange => Box::pin(mcp::post(state, request)),
-        McpOauthGet => Box::pin(mcp::oauth::get(state, request)),
-        McpOauthChange => Box::pin(mcp::oauth::post(state, request)),
-        IntegrationsGet => Box::pin(integrations::api::get(state, request)),
-        IntegrationsChange => Box::pin(integrations::api::post(state, request)),
-        VaultGet => Box::pin(vault::get(state, request)),
-        VaultChange => Box::pin(vault::post(state, request)),
-        VaultRequestsGet => Box::pin(tools::secret_input::get(state, headers!())),
-        VaultRequestsChange => Box::pin(tools::secret_input::post(state, request)),
-        QuestionsGet => Box::pin(tools::asking::get(state, headers!())),
-        QuestionAnswer => Box::pin(tools::asking::post(state, request)),
+        Documents => Box::pin(documents::handle(services(&state), request)),
+        McpGet => Box::pin(mcp::get(services(&state), headers!())),
+        McpChange => Box::pin(mcp::post(services(&state), request)),
+        McpOauthGet => Box::pin(mcp::oauth::get(services(&state), request)),
+        McpOauthChange => Box::pin(mcp::oauth::post(services(&state), request)),
+        IntegrationsGet => Box::pin(integrations::api::get(services(&state), request)),
+        IntegrationsChange => Box::pin(integrations::api::post(services(&state), request)),
+        VaultGet => Box::pin(vault::get(services(&state), request)),
+        VaultChange => Box::pin(vault::post(services(&state), request)),
+        VaultRequestsGet => Box::pin(tools::secret_input::get(services(&state), headers!())),
+        VaultRequestsChange => Box::pin(tools::secret_input::post(services(&state), request)),
+        QuestionsGet => Box::pin(tools::asking::get(services(&state), headers!())),
+        QuestionAnswer => Box::pin(tools::asking::post(services(&state), request)),
         ChannelsGet => Box::pin(channels::api::get(state, request)),
         ChannelsChange => Box::pin(channels::api::post(state, request)),
         ConnectedApps => Box::pin(connect::manage::handle(state, request)),
         ConnectedAppConsent => Box::pin(connect::oauth::consent(state, client, request)),
-        McpOauthNativeComplete => Box::pin(mcp::oauth::native_callback(state, request)),
-        BotWaitsList => query!(chat::waits::get),
+        McpOauthNativeComplete => Box::pin(mcp::oauth::native_callback(services(&state), request)),
+        BotWaitsList => query!(chat::waits::get, services(&state)),
         BotWaitReply => {
             let (parts, _) = request.into_parts();
             Box::pin(chat::waits::get_reply(
-                state,
+                services(&state),
                 target,
                 parts.headers,
                 parts.uri,
             ))
         }
-        AutoOrganizeGet => Box::pin(chat::auto_organize::get(state, headers!())),
-        AutoOrganizeSet => Box::pin(chat::auto_organize::post(state, request)),
-        ChatArchived => Box::pin(chat::archived::post(state, request)),
+        AutoOrganizeGet => Box::pin(chat::auto_organize::get(services(&state), headers!())),
+        AutoOrganizeSet => Box::pin(chat::auto_organize::post(services(&state), request)),
+        ChatArchived => Box::pin(chat::archived::post(services(&state), request)),
         SecurityNotificationsGet => Box::pin(notifications::security::get(state, headers!())),
         SecurityNotificationsSet => Box::pin(notifications::security::post(state, request)),
     }

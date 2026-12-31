@@ -40,7 +40,8 @@ use crate::ingress::ClientAddr;
 use crate::settings::present;
 use crate::{Fault, api, guard};
 
-use files::{RoomFile, Uploads};
+use crate::events::posts::RoomFile;
+use files::Uploads;
 use heads::Head;
 pub use parts::stream_from_env;
 pub(crate) use policy::{LARGE, MAX_MEMBERS, REJOIN, label, valid_id};
@@ -416,7 +417,7 @@ struct Pending {
     #[serde(skip_serializing_if = "Option::is_none")]
     author_bot: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    files: Vec<files::RoomFile>,
+    files: Vec<RoomFile>,
     draft: String,
 }
 

@@ -14,7 +14,7 @@ const KEY_PAGES: [&str; 2] = [
 ];
 
 /// The hosts of Composio's sign-in pages, the same as the engine's
-/// (`LINK_HOSTS` in `engine/src/integrations/provider.rs`).
+/// (`LINK_HOSTS` in `engine/crates/services/src/integrations/provider.rs`).
 const LINK_HOSTS: [&str; 2] = ["connect.composio.dev", "app.composio.dev"];
 
 /// The page to open for `input`: one of [`KEY_PAGES`] or a sign-in page,

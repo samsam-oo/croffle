@@ -934,7 +934,7 @@ function ChatScreen({
               <BotAvatar name={shownBot.name} botId={shownBot.id} />
             )
           }
-          title={offering(target)}
+          title={<span className="screen-offer">{offering(target)}</span>}
           action={
             <Button
               ref={preview}

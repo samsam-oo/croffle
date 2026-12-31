@@ -12,6 +12,7 @@ use super::{Origin, Outcome, Replies, Session, domain, log};
 use crate::Fault;
 use crate::auth::Kind;
 use crate::http::AppState;
+use crate::people::files::bring;
 
 const MAX_ARGUMENT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REPLY_BYTES: usize = 128 * 1024 * 1024;
@@ -57,12 +58,14 @@ pub(super) async fn run(
                 crate::chat::read::rpc(&state, device, mark).await?;
                 Payload::Ok(v1::RpcOk {})
             }
-            Payload::ListFiles(list) => {
-                Payload::Files(crate::files::rpc::list(&state, list).await?)
-            }
-            Payload::Download(download) => {
-                Payload::Data(crate::files::rpc::download(&state, download).await?)
-            }
+            Payload::ListFiles(list) => Payload::Files({
+                let bring = bring(&state, list.cursor);
+                crate::files::rpc::list(&state, list, bring).await?
+            }),
+            Payload::Download(download) => Payload::Data({
+                let bring = bring(&state, download.cursor);
+                crate::files::rpc::download(&state, download, bring).await?
+            }),
             Payload::Invoke(meta) => {
                 invoke(
                     &state,

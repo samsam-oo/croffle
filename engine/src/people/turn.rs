@@ -22,12 +22,12 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 
+use crate::ai::review::{Attached, PeopleTurn};
 use crate::db::PgPool;
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
-use super::files::Attached;
 use super::parts::{PACE, Parts};
 use super::{Local, Timeline, ai};
 use crate::Fault;
@@ -186,10 +186,17 @@ async fn drive(
     let call = tools::Call::default();
     let context = turn.context(&call);
     let (pieces, mut rx) = mpsc::channel(1);
+    let people = PeopleTurn {
+        pool: context.pool,
+        bot: context.bot,
+        session: context.session,
+        turn: context.turn,
+        approval_mode: context.approval_mode,
+    };
     let live = parts.streams();
     let ai = &state.ai;
     let private = local.room.direct;
-    let mut run = pin!(ai.run_people(&context, prompt, attached, private, live, pieces));
+    let mut run = pin!(ai.run_people(&people, prompt, attached, private, live, pieces));
     let focus = tools::Focus::guarding(tools::repeat_stop());
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();

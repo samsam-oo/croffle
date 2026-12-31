@@ -2422,6 +2422,19 @@
   }
 }
 
+/*
+ * What it offers to open names a computer or a bot, and names have any length.
+ * Two lines leave the smallest card its 16:9 picture.
+ */
+@utility screen-offer {
+  @container screen-page (width < 15rem) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+}
+
 /* The form for the login a computer's screen asks for. */
 @utility screen-login {
   max-width: 16rem;

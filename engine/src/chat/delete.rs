@@ -6,7 +6,7 @@ use futures_util::TryStreamExt;
 use sqlx::{Postgres, Transaction};
 use tokio::time::{Instant, sleep};
 
-use super::{CANCEL_POLL, Chat, event, job, lifecycle, notice, schedule, tree};
+use super::{CANCEL_POLL, Chat, event, job, lifecycle, notice, tree};
 use crate::accounts::social;
 use crate::http::AppState;
 use crate::{Fault, events, settings};
@@ -47,7 +47,7 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     events::append_in(tx, device, event("bot_profile_changed", bot, 0, 0, "")).await?;
     events::append_in(tx, device, tree::notice()).await?;
     if unscheduled {
-        events::append_in(tx, device, schedule::changed()).await?;
+        events::append_in(tx, device, events::schedules_changed()).await?;
     }
     for command in stopping {
         job::announce(tx, command, Some(device)).await?;

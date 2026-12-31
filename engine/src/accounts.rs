@@ -4,12 +4,12 @@
 //! held by workers) have weak handles back to it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::db::PgPool;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use tokio::task::JoinSet;
 
+use crate::channels::Intake as _;
 use crate::documents::idle::learning;
 use crate::http::AppState;
 use crate::notifications::Notifications;
@@ -21,12 +21,14 @@ pub(crate) mod directory;
 pub(crate) mod routing;
 pub(crate) mod social;
 
+pub(crate) use croffle_engine_core::accounts::{
+    Accounts, ROUTE_BYTES, Registry, for_pool, member_id, valid_id,
+};
 pub use database::check_primary;
-pub(crate) use database::member_id;
 
+/// The live services of the workspaces of one [`Registry`].
 #[derive(Default)]
-pub(crate) struct Registry {
-    primary_id: OnceCell<String>,
+pub(crate) struct Live {
     primary: Mutex<Option<AppState>>,
     /// Unset for a bare HTTP router, which does not run background jobs.
     initial: OnceLock<&'static str>,
@@ -41,48 +43,29 @@ struct Workspace {
     workers: AsyncMutex<Option<JoinSet<()>>>,
 }
 
-#[derive(Clone)]
-pub(crate) struct Accounts(Arc<Binding>);
-
-struct Binding {
-    pool: PgPool,
-    control: PgPool,
-    registry: Weak<Registry>,
-    /// The original ID is loaded from the directory, not the owner's role.
-    member: Option<String>,
-}
-
-// Lower-level tools that only have a PgPool must check suspension against
-// the same directory as their caller, even across clones of one pool scope.
-static BINDINGS: Mutex<Vec<Weak<Binding>>> = Mutex::new(Vec::new());
-
-pub(crate) fn for_pool(pool: &PgPool) -> Option<Accounts> {
-    BINDINGS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .rev()
-        .filter_map(Weak::upgrade)
-        .find(|binding| binding.pool.same_workspace(pool))
-        .map(Accounts)
-}
-
 #[derive(sqlx::FromRow)]
-struct Entry {
+pub(crate) struct Entry {
     is_primary: bool,
     provisioned: bool,
     workspace_imported: bool,
     suspended: bool,
 }
 
-impl Registry {
+impl Live {
     // Furnish even a bare AppState with its original workspace. Capture
     // configured services at startup, then freeze that state for workers
     // and the listener together.
-    pub(crate) fn bind(&self, state: impl FnOnce() -> AppState, initial: Option<&'static str>) {
+    pub(crate) fn bind(
+        &self,
+        registry: &Registry,
+        state: impl FnOnce() -> AppState,
+        initial: Option<&'static str>,
+    ) {
         let mut primary = self.primary.lock().unwrap_or_else(PoisonError::into_inner);
         if self.initial.get().is_none() {
-            *primary = Some(state());
+            let state = state();
+            registry.opened(None, state.changes.clone());
+            *primary = Some(state);
             if let Some(initial) = initial {
                 self.initial.get_or_init(|| initial);
             }
@@ -111,63 +94,47 @@ impl Registry {
     }
 }
 
-impl Accounts {
-    pub(crate) fn new(
-        pool: PgPool,
-        control: PgPool,
-        registry: &Arc<Registry>,
-        member: Option<String>,
-    ) -> Self {
-        let binding = Arc::new(Binding {
-            pool,
-            control,
-            registry: Arc::downgrade(registry),
-            member,
-        });
-        let mut bindings = BINDINGS.lock().unwrap_or_else(PoisonError::into_inner);
-        bindings.retain(|known| known.strong_count() != 0);
-        bindings.push(Arc::downgrade(&binding));
-        Self(binding)
-    }
+/// The live workspaces of an [`Accounts`].
+pub(crate) trait Workspaces {
+    fn live(&self) -> Result<Arc<Live>, Fault>;
+    fn state(&self) -> Result<AppState, Fault>;
+    /// The services of participant `id` if its workspace is already open.
+    /// Never opens one and is no source of authority.
+    fn opened(&self, id: &str) -> Option<AppState>;
+    async fn entry(&self, id: &str) -> Result<Entry, Fault>;
+    async fn workspace(&self, id: &str) -> Result<AppState, Fault>;
+    async fn workspace_for_auth(&self, id: &str) -> Result<AppState, Fault>;
+    async fn open(&self, id: &str, entry: &Entry) -> Result<AppState, Fault>;
+    async fn load(&self, id: &str, provisioned: bool) -> Result<AppState, Fault>;
+    async fn start(&self) -> Result<(), Fault>;
+    async fn refresh(&self, id: &str) -> Result<(), Fault>;
+}
 
-    pub(crate) fn control(&self) -> &PgPool {
-        &self.0.control
-    }
-
-    pub(crate) fn is_primary(&self) -> bool {
-        self.0.member.is_none()
-    }
-
-    fn registry(&self) -> Result<Arc<Registry>, Fault> {
-        self.0.registry.upgrade().ok_or(Fault::Unavailable)
+impl Workspaces for Accounts {
+    fn live(&self) -> Result<Arc<Live>, Fault> {
+        self.registry()?.app()
     }
 
     /// The live services of this workspace itself, for what has only its pool
     /// ([`for_pool`]). Never a source of authority.
-    pub(crate) fn state(&self) -> Result<AppState, Fault> {
-        let registry = self.registry()?;
-        match &self.0.member {
-            None => registry.primary(),
+    fn state(&self) -> Result<AppState, Fault> {
+        let live = self.live()?;
+        match self.member() {
+            None => live.primary(),
             Some(id) => {
-                let open = registry.slot(id).state.get().cloned();
+                let open = live.slot(id).state.get().cloned();
                 open.ok_or(Fault::Unavailable)
             }
         }
     }
 
-    /// The services of participant `id` if its workspace is already open.
-    /// Never opens one and is no source of authority.
-    pub(crate) fn opened(&self, id: &str) -> Option<AppState> {
+    fn opened(&self, id: &str) -> Option<AppState> {
         let registry = self.registry().ok()?;
-        if registry
-            .primary_id
-            .get()
-            .is_some_and(|primary| primary == id)
-        {
-            return registry.primary().ok();
+        let live = self.live().ok()?;
+        if registry.is_primary(id) {
+            return live.primary().ok();
         }
-        registry
-            .workspaces
+        live.workspaces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(id)?
@@ -176,31 +143,8 @@ impl Accounts {
             .cloned()
     }
 
-    /// Wake only an already-open participant. Notifications never open a
-    /// workspace, grant authority, or carry another participant's identity.
-    pub(crate) fn changed(&self, id: &str, method: croffle_proto::v1::RpcMethod) {
-        if let Some(state) = self.opened(id) {
-            state.changes.publish(method);
-        }
-    }
-
-    pub(crate) async fn id(&self) -> Result<String, Fault> {
-        if let Some(id) = &self.0.member {
-            return Ok(id.clone());
-        }
-        let registry = self.registry()?;
-        let id = registry
-            .primary_id
-            .get_or_try_init(|| {
-                sqlx::query_scalar("SELECT id FROM croffle.users WHERE is_primary")
-                    .fetch_one(self.control())
-            })
-            .await?;
-        Ok(id.clone())
-    }
-
     async fn entry(&self, id: &str) -> Result<Entry, Fault> {
-        if !database::valid_id(id) {
+        if !valid_id(id) {
             return Err(Fault::Invalid);
         }
         sqlx::query_as(
@@ -215,7 +159,7 @@ impl Accounts {
 
     /// Resolve a participant, never a source of authority. Recheck the
     /// directory even for an already open workspace.
-    pub(crate) async fn workspace(&self, id: &str) -> Result<AppState, Fault> {
+    async fn workspace(&self, id: &str) -> Result<AppState, Fault> {
         let entry = self.entry(id).await?;
         if entry.suspended {
             return Err(Fault::Forbidden);
@@ -225,7 +169,7 @@ impl Accounts {
 
     /// Authentication must be able to distinguish a suspended device from
     /// a revoked one. Opening its workspace does not enable any workers.
-    pub(crate) async fn workspace_for_auth(&self, id: &str) -> Result<AppState, Fault> {
+    async fn workspace_for_auth(&self, id: &str) -> Result<AppState, Fault> {
         self.open(id, &self.entry(id).await?).await
     }
 
@@ -237,21 +181,22 @@ impl Accounts {
             return Err(Fault::Unavailable);
         }
         if entry.is_primary {
-            return self.registry()?.primary();
+            return self.live()?.primary();
         }
         self.load(id, true).await
     }
 
     async fn load(&self, id: &str, provisioned: bool) -> Result<AppState, Fault> {
         let registry = self.registry()?;
-        let slot = registry.slot(id);
+        let live = self.live()?;
+        let slot = live.slot(id);
         let state = slot
             .state
             .get_or_try_init(|| async {
-                let root = registry.primary()?;
+                let root = live.primary()?;
                 let pool = database::open(self.control(), id, provisioned).await?;
                 secrets::check_member(&pool).await?;
-                ai::data::seed(&pool, registry.initial.get().copied().unwrap_or_default()).await?;
+                ai::data::seed(&pool, live.initial.get().copied().unwrap_or_default()).await?;
                 chat::recover(&pool).await?;
                 learning::initialize(&pool).await?;
                 let accounts = Self::new(
@@ -275,6 +220,7 @@ impl Accounts {
                 state.telemetry = root.telemetry;
                 state.live = root.live;
                 state.stream_answers = root.stream_answers;
+                registry.opened(Some(id.to_owned()), state.changes.clone());
                 Ok::<_, Fault>(state)
             })
             .await?;
@@ -283,7 +229,7 @@ impl Accounts {
 
     /// Check every published workspace, including suspended users', before
     /// starting any readers. Unpublished workspaces never run workers.
-    pub(crate) async fn start(&self) -> Result<(), Fault> {
+    async fn start(&self) -> Result<(), Fault> {
         check_primary(self.control()).await?;
         self.id().await?;
         let ids: Vec<String> =
@@ -301,9 +247,9 @@ impl Accounts {
 
     /// Serialize start/stop per workspace, reading the committed status
     /// *after* taking the lock. A delayed resume cannot undo a later ban.
-    pub(crate) async fn refresh(&self, id: &str) -> Result<(), Fault> {
-        let registry = self.registry()?;
-        let slot = registry.slot(id);
+    async fn refresh(&self, id: &str) -> Result<(), Fault> {
+        let live = self.live()?;
+        let slot = live.slot(id);
         let mut workers = slot.workers.lock().await;
         let entry = self.entry(id).await.inspect_err(|_| {
             drop(workers.take());
@@ -320,7 +266,7 @@ impl Accounts {
             // chat's liveness check sees the lost turn and drops its CLI.
             chat::recover(&state.pool).await?;
             state.events.notify();
-        } else if workers.is_none() && registry.initial.get().is_some() {
+        } else if workers.is_none() && live.initial.get().is_some() {
             *workers = Some(start_workers(&state).await?);
         }
         Ok(())

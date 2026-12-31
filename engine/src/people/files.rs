@@ -17,11 +17,9 @@
 //! Several entries are one message to several bots; only the first has the
 //! files ([`of_question`]).
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use croffle_proto::v1;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgExecutor};
 use tokio::sync::Semaphore;
@@ -29,13 +27,15 @@ use tokio::time::{self, Instant};
 
 use super::edits::{self, Latest};
 use super::{Message, policy};
-use crate::accounts::Accounts;
-use crate::ai::compact::json_line;
+use crate::accounts::{Accounts, Workspaces as _};
+use crate::ai::review::Attached;
 use crate::db::PgPool;
+use crate::events::posts::RoomFile;
 use crate::federation;
 use crate::http::AppState;
 use crate::images::{self, MAX_BYTES, MAX_TOTAL, Picture};
-use crate::{Fault, files, guard};
+use crate::text::json_line;
+use crate::{Fault, files};
 
 /// What every server in a room must support for a post with files.
 pub(crate) const FEATURE: &str = "files";
@@ -48,8 +48,6 @@ const MAX_ENTRY: usize = 10_000;
 const LEASE: Duration = Duration::from_secs(60);
 /// Files with a wrong content that are asked for again by themselves.
 const MAX_WRONG: i32 = 5;
-/// What stands for a name that only this server takes for a credential.
-const WITHHELD: &str = "[withheld]";
 
 /// How long a bot waits for the files of its question.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -60,85 +58,25 @@ const MAX_TOLD: usize = 16 * 1024;
 /// Copies whole files between workspaces, which takes their size in memory.
 static COPYING: Semaphore = Semaphore::const_new(4);
 
-/// A picture or file as its post names it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RoomFile {
-    /// Once in a room.
-    pub(crate) id: String,
-    /// A picture has none, as in any other chat.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub(crate) name: String,
-    /// The media type of a picture, else as in `croffle.chat_files`.
-    #[serde(rename = "type")]
-    pub(crate) kind: String,
-    /// Bytes of the original.
-    pub(crate) size: usize,
-    /// Of the original and, after it, its `text`.
-    pub(crate) sha256: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) image: bool,
-    /// Bytes of the text that was taken from a workbook or PDF.
-    #[serde(default, skip_serializing_if = "none")]
-    text: usize,
-    /// Whether that is only the start of it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    truncated: bool,
-}
-
-#[allow(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde passes a reference"
-)]
-fn none(bytes: &usize) -> bool {
-    *bytes == 0
-}
-
-impl RoomFile {
-    pub(crate) fn wire(self) -> v1::PostFile {
-        v1::PostFile {
-            id: self.id,
-            name: self.name,
-            r#type: self.kind,
-            size: self.size as u32,
-            image: self.image,
-        }
-    }
-
-    fn total(&self) -> usize {
-        self.size + self.text
-    }
-
-    fn valid(&self) -> bool {
-        let known = if self.image {
-            images::known(&self.kind).is_some()
-                && self.name.is_empty()
-                && (1..=MAX_BYTES).contains(&self.size)
-                && self.text == 0
-                && !self.truncated
-        } else {
-            files::announced(&self.name, &self.kind, self.size, self.text, self.truncated)
-        };
-        known
-            && policy::valid_id(&self.id)
-            && self.sha256.len() == 64
-            && self
-                .sha256
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            && !self.exposed()
-    }
-
-    pub(super) fn withhold(&mut self) {
-        if self.exposed() {
-            WITHHELD.clone_into(&mut self.name);
-        }
-    }
-
-    /// Whether the name looks like a credential here.
-    pub(super) fn exposed(&self) -> bool {
-        guard::check(&self.name).is_err()
-    }
+/// Whether `file` can be what a post names: what an upload here may be.
+fn valid(file: &RoomFile) -> bool {
+    let known = if file.image {
+        images::known(&file.kind).is_some()
+            && file.name.is_empty()
+            && (1..=MAX_BYTES).contains(&file.size)
+            && file.text == 0
+            && !file.truncated
+    } else {
+        files::announced(&file.name, &file.kind, file.size, file.text, file.truncated)
+    };
+    known
+        && policy::valid_id(&file.id)
+        && file.sha256.len() == 64
+        && file
+            .sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !file.exposed()
 }
 
 /// Uploads of `device` that become the files of a post.
@@ -152,7 +90,7 @@ pub(super) fn check(text: &str, files: &[RoomFile]) -> Result<(), Fault> {
     let entry = serde_json::to_string(&(text, files)).map_err(|_| Fault::Invalid)?;
     let pictures = files.iter().filter(|file| file.image);
     if !(1..=croffle_proto::MAX_CHAT_ATTACHMENTS).contains(&files.len())
-        || !files.iter().all(RoomFile::valid)
+        || !files.iter().all(valid)
         || pictures.map(|file| file.size).sum::<usize>() > MAX_TOTAL
         || entry.len() > MAX_ENTRY
     {
@@ -700,14 +638,6 @@ pub(super) fn of_question<'a>(messages: &'a [Message], question: &'a Message) ->
             .find(|message| message.batch.as_ref() == Some(batch))
     });
     first.unwrap_or(question).files.as_deref().unwrap_or(&[])
-}
-
-/// What a turn gets of the files of its question besides the prompt.
-#[derive(Clone, Default)]
-pub(crate) struct Attached {
-    pub(crate) pictures: Arc<[Picture]>,
-    /// The block before the prompt; empty without any file.
-    pub(crate) told: Arc<str>,
 }
 
 const OPEN: &str = "<croffle-files>\n\

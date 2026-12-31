@@ -154,11 +154,13 @@ owner decision 2026-12-31; the examples are drafted):
   check of what it touches (`cargo check`, `pnpm --dir web run typecheck`),
   format and lint where its files changed, and the tests that exercise the
   changed behavior, for example one engine test binary
-  (`cargo test -p croffle-engine --test chats`), one crate's unit tests, or
+  (`cargo test -p croffle-engine --test chats`), one crate's unit tests
+  (`cargo test -p croffle-engine-ai`; the engine is
+  [several crates](adr/0396-build-the-engine-from-several-crates.md)), or
   the web tests of the changed module. Run each with the commands in the
   [gate table](#gate-commands).
 - **Shared code** includes its dependents. A database migration runs every
-  engine test binary (`cargo test -p croffle-engine`), since each test
+  engine test binary (`cargo test -p 'croffle-engine*'`), since each test
   starts from a template built from all migrations. A protobuf or wire type
   change runs both sides: `cargo test -p croffle-proto`, the engine and node
   tests that use the changed messages, and the web type check and wire
@@ -181,7 +183,9 @@ pnpm quality    # runs bash scripts/quality.sh
 ```
 
 Requirements: Rust 1.99.1 with `rustfmt` and `clippy`, Node 24, pnpm
-12.14.0, and PostgreSQL server binaries (`initdb`, `pg_ctl`, `createdb`).
+12.14.0, and PostgreSQL 18 or later server binaries (`initdb`, `pg_ctl`,
+`createdb`); the runner refuses older ones
+([ADR 0394](adr/0394-test-on-the-deployed-postgresql-version.md), proposed).
 The runner looks for them in `$PG_BINDIR`, then `pg_config --bindir`, then
 `initdb` on `PATH`, then the newest `/usr/lib/postgresql/*/bin`. It must run
 as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
@@ -195,7 +199,7 @@ as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
   once after `pnpm install` with
   `pnpm --dir web exec playwright install --only-shell chromium` (into
   `PLAYWRIGHT_BROWSERS_PATH` or the user cache; a missing browser fails
-  gate 15). The runner installs nothing itself.
+  gate 14). The runner installs nothing itself.
 
 The runner stops at the first failing gate with a non-zero exit code and
 prints a summary of the gates that passed. Gates, in order:
@@ -206,17 +210,16 @@ prints a summary of the gates that passed. Gates, in order:
 | 2 | Format check, Rust | `cargo fmt --all --check` |
 | 3 | Format check, web (Prettier) | `pnpm --dir web run format:check` |
 | 4 | Format check, protobuf | `pnpm --dir web exec buf format --diff --exit-code ../proto` |
-| 5 | Lint, Rust (warnings are errors) | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| 5 | Lint and type check, Rust (Clippy, warnings are errors) | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | 6 | Lint, protobuf | `pnpm --dir web exec buf lint ../proto` |
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
-| 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
-| 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
-| 12 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
-| 13 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
-| 14 | Build, web | `pnpm --dir web run build` |
-| 15 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
+| 8 | Type check, web | `pnpm --dir web run typecheck` |
+| 9 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 10 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
+| 11 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
+| 12 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
+| 13 | Build, web | `pnpm --dir web run build` |
+| 14 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
 
 - **Codegen.** `cargo build`/`test` generate the Rust protobuf types; the web
   `dev`, `build`, `typecheck`, `test`, and `lint` scripts first generate the
@@ -225,16 +228,26 @@ prints a summary of the gates that passed. Gates, in order:
 - **Rust lints.** Workspace lints forbid `unsafe_code` and deny
   `clippy::unwrap_used`, `dbg_macro`, `todo`, and `unimplemented`, in tests
   too.
-- **Test database.** For gate 10 only, the runner creates a throwaway cluster
+- **Rust type check.** Gate 5 is also the type check: Clippy runs the same
+  compiler front end as `cargo check` with the same flags, so a separate
+  `cargo check` gate would repeat it
+  ([ADR 0389](adr/0389-clippy-is-the-rust-type-check-gate.md)). During
+  development `cargo check` stays a valid check.
+- **Test database.** For gate 9 only, the runner creates a throwaway cluster
   in a fresh private directory (`mktemp -d`, mode 0700) with `initdb`, no TCP
   listener (`listen_addresses=''`), a Unix socket in that directory, trust
-  authentication, and `fsync` off, then sets `DATABASE_URL` to
+  authentication, `fsync` off, and `max_locks_per_transaction` at 1024, then
+  sets `DATABASE_URL` to
   `postgres://croffle@localhost:5432/croffle_test?host=<tmp>/socket`. The
+  lock setting is for tests that migrate an empty database side by side:
+  migration 0190 alone holds about 3000 locks, and with PostgreSQL's default
+  of 64 several at once fail with SQLSTATE 53200. Set it in a cluster you
+  keep for your own runs too. The
   cluster is stopped and deleted on exit; if it cannot be stopped, the
   directory is kept and the run fails. The first engine test that needs a
   migrated database applies all migrations to a template,
   `croffle_test_template_<hash of the migrations>`
-  (`engine/src/test_database.rs`), and each test copies it into a database
+  (`engine/crates/core/src/test_database.rs`), and each test copies it into a database
   of its own. In a cluster you keep for your own runs, the templates stay
   for the next run. After migrations change, the old ones can be dropped.
 - **Engine integration tests.** Four test binaries, so that a change to one
@@ -517,7 +530,7 @@ prints a summary of the gates that passed. Gates, in order:
     tests cannot establish delivery through a browser push service, APNs
     or the separately operated gateway.
 - **Node tests.** Unit tests in `node/src/` and integration tests in
-  `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. The `croffle-node`
+  `node/tests/` (`cli.rs`, `client.rs`) run in gate 9. The `croffle-node`
   package builds `croffle`: check help and version, `croffle pair`
   and `croffle run`, and that `croffle channel` cannot act without
   a turn ([ADR 0189](adr/0189-one-cli-for-node-and-channel.md), proposed).
@@ -539,7 +552,7 @@ prints a summary of the gates that passed. Gates, in order:
   the engine and the node check the node wire format against the same
   byte fixtures, written separately into each side's tests.
 - **Native shell.** `native/` is a Cargo workspace member, so gates 2, 5,
-  8, 10, and 13 format, lint, check, test (origin policy, command checks,
+  9, and 12 format, lint and type-check, test (origin policy, command checks,
   which addresses `open_composio` takes,
   [ADR 0095](adr/0095-composio-pages-from-the-app-window.md), proposed,
   which links leave the app,
@@ -631,7 +644,7 @@ prints a summary of the gates that passed. Gates, in order:
   - Change the grant on another device during review. The stale edit must
     not overwrite it or launch a node. Check cancellation, Stop during
     review and an engine that rejects conditional writes as well.
-- **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
+- **Image tests (gate 11 since M4).** `bash image/tests/run.sh` tests the
   node installer, the VM seed builder, first-boot bundle verification,
   and the macOS bundle packager `image/package-macos.sh` (from a fake
   checkout with stand-ins for `cargo`, Apple's tools, and the Cua Driver
@@ -649,7 +662,7 @@ prints a summary of the gates that passed. Gates, in order:
   Dependencies include Python 3 for ZIP fixtures, `jq`, GNU coreutils
   and tar, `gzip`, and glibc `ldd`.
   This does not test vendor signatures, real binaries or Docker mounts.
-- **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
+- **End-to-end demo (gate 14).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
   `croffle-engine` (with `croffle-channel` beside it), the standalone
   `croffle` for the node, and `web/dist`. The runner creates a
@@ -860,7 +873,8 @@ prints a summary of the gates that passed. Gates, in order:
   on any request to another origin, a key or token in a URL or the page,
   a usage report
   request, a page error, or a content security policy violation. The
-  run is bounded to 8 minutes (30 s per step), always stops its browsers
+  run is bounded to 15 minutes (30 s per step; a complete run takes about
+  8 minutes on 4 busy cores), always stops its browsers
   and processes and deletes its
   directory, and redacts 64-hex strings and `pair=` fragments from its
   output. When the script is run on its own, `CROFFLE_E2E_PROFILE=debug`
@@ -893,10 +907,21 @@ prints a summary of the gates that passed. Gates, in order:
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission and a 60-minute
   limit. Before it, the workflow installs the Tauri system packages above
-  with `apt-get`, the web dependencies, and the Playwright Chromium
-  headless shell. It uses the PostgreSQL binaries preinstalled on the
-  runner image, so the major version may differ from the Compose stack.
-  The workflow has not run on GitHub because nothing has been pushed.
+  with `apt-get`, PostgreSQL 18 from PostgreSQL's own apt repository (the
+  major version of the Compose stacks; the runner image has 16, which cannot
+  apply the migrations), the web dependencies, and the Playwright Chromium
+  headless shell.
+  - **Build cache.** `Swatinem/rust-cache` keeps the Cargo registry and the
+    compiled dependencies in `target/`, about 1.7 GB compressed for each
+    combination of toolchain, `Cargo.lock` and manifests (measured
+    2026-12-31; GitHub allows 10 GB for the repository and evicts the least
+    recently used first). It never keeps workspace crates, so every gate
+    still compiles and checks this repository's own code. Pull requests, also
+    from forks, read the cache of `main` and save none. Only a green run on
+    `main` saves: an entry is never overwritten, so one from a run that
+    stopped early would stay incomplete. Nothing in the cached directories is
+    a credential. The pnpm store and the Playwright browser are not cached;
+    downloading them takes seconds.
 - **Mac bundle workflow (manual, not a gate).**
   [`.github/workflows/macos-node.yml`](../.github/workflows/macos-node.yml)
   ([ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md),
@@ -943,7 +968,7 @@ explicit delegation (owner-delegated, 2026-12-19):
   canonical order; no raw form or dialog elements and no primitive imports
   outside `ui/`; no inline `style` outside a documented allowlist.
 - **Rule tests:** every rule has a rule test that proves it fails on a bad
-  sample; they run in `pnpm test:design` and in gate 11.
+  sample; they run in `pnpm test:design` and in gate 10.
 - **Disables:** an `eslint-disable` of a design rule needs a description, no
   blanket file-level disables are allowed, and the gate counts the
   disables.
@@ -1213,7 +1238,7 @@ understand a screen stays unverified until people are tested with it.
   tool must be outside the code-mode script, and a picture that takes over 30
   seconds must arrive before the turn ends. The shell tools must stay off with it.
   A run that only draws must offer no tool but that one: check the other keys of
-  `draw_only` in `engine/src/ai/codex.rs`. Compare the `imageGeneration` items of a
+  `draw_only` in `engine/crates/ai/src/ai/codex.rs`. Compare the `imageGeneration` items of a
   finished, a refused and a limited picture, and the error the model is told, with
   what the engine reads.
 - For [masked secrets and one-time codes](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),
