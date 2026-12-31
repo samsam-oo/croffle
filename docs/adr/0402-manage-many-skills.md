@@ -1,4 +1,4 @@
-# ADR-batch25-skills — Manage many skills
+# 0402 — Manage many skills
 
 - Status: proposed
 - Date: 2026-12-31
@@ -12,7 +12,6 @@
   Skill management. Extends the API of
   [0381](0381-skills-for-chosen-bots.md); audiences, activation, title conflicts
   and approvals stay unchanged.
-- The number is assigned when the branches of this batch are merged.
 
 ## Context
 

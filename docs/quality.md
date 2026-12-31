@@ -337,7 +337,7 @@ prints a summary of the gates that passed. Gates, in order:
   timeout, cancellation, tool calls, calls that wait for their pace beside
   text and Stop, failures in a row that go on, and replies ended for an
   endless loop, web searches included, after a chance to answer
-  ([ADR 0390](adr/0390-tool-calls-wait-instead-of-being-refused.md));
+  ([ADR 0397](adr/0397-tool-calls-wait-instead-of-being-refused.md));
   since
   [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) also
   `POST /api/ai/models` against fake model lists (Codex `model/list`

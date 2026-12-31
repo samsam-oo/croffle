@@ -209,7 +209,7 @@ export default defineConfig([
     },
   },
 
-  // Its icons are 14px for a mouse (docs/adr/ADR-batch25-chat.md, item 4).
+  // Its icons are 14px for a mouse (docs/adr/0398-chat-on-a-phone-and-quiet-activity.md, item 4).
   {
     files: [MESSAGE_FOOT],
     rules: {

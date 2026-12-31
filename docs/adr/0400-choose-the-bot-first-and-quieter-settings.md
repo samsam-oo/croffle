@@ -1,4 +1,4 @@
-# ADR-batch25-settings — Choosing the bot first, and quieter Settings pages
+# 0400 — Choosing the bot first, and quieter Settings pages
 
 - Status: proposed
 - Date: 2026-12-31
@@ -15,7 +15,6 @@
   [0168](0168-settings-navigation.md) items 2, 3 and 5. Reverses the direction
   of 2026-12-20 in [0056](0056-bots-in-the-settings-sidebar.md), bots in the
   sidebar instead of a list on the right.
-- The number is given when the branches are merged.
 
 ## Context
 

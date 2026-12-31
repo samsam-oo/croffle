@@ -1,5 +1,5 @@
 //! Limits on the tool calls of one AI turn
-//! ([ADR 0390](../../../docs/adr/0390-tool-calls-wait-instead-of-being-refused.md)),
+//! ([ADR 0397](../../../docs/adr/0397-tool-calls-wait-instead-of-being-refused.md)),
 //! whatever makes them: a script's loop, retries against a node that is
 //! offline, or a model repeating itself.
 //!

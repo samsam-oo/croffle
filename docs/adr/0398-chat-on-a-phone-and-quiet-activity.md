@@ -1,10 +1,8 @@
-# ADR-batch25-chat — Chat on a phone and quiet activity
+# 0398 — Chat on a phone and quiet activity
 
 - Status: proposed
 - Date: 2026-12-31
 - Deciders: project owner (the designs marked below); the rest is drafted
-
-The number is assigned when the branch is merged.
 
 ## Context
 

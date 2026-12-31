@@ -1,11 +1,9 @@
-# ADR-batch25-browser — Browser view: come forward, sharper, one tab per chat
+# 0401 — Browser view: come forward, sharper, one tab per chat
 
 - Status: proposed
 - Date: 2026-12-31
 - Deciders: project owner (requests and the choices marked owner-decided);
   details drafted
-
-The number is given when the branches of this batch are merged.
 
 ## Context
 

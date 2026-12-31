@@ -605,7 +605,7 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   many times." Each reply counts for itself, also in a group, a schedule,
   work for another bot, and Discord or Slack answers with app tools, which
   then post nothing
-  ([ADR 0390](adr/0390-tool-calls-wait-instead-of-being-refused.md),
+  ([ADR 0397](adr/0397-tool-calls-wait-instead-of-being-refused.md),
   proposed).
 - **The same command failing again and again.** Only in replies nobody waits
   for: scheduled prompts, check-backs, work for another bot and its report,
@@ -1495,7 +1495,7 @@ when you press Enter or leave it
    skipped.
 5. **Choose per bot.** Settings → **Bot settings** lists your bots with the
    first account that answers each; choose one
-   ([ADR-batch25-settings](adr/ADR-batch25-settings.md)). Each bot has four tabs: "General"
+   ([0400](adr/0400-choose-the-bot-first-and-quieter-settings.md)). Each bot has four tabs: "General"
    ("Model order", "Image generation" ([who makes its
    pictures](#image-generation)), "Asking" (step 7), and "Automatic
    learning" (step 8)),

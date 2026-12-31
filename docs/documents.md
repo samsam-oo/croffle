@@ -205,7 +205,7 @@ bot (proposed [ADR 0359](adr/0359-shared-skills.md)):
 - **In a bot's profile, under Skills:** the skills of this bot and those of all
   bots, marked **All bots**.
 - **Under Settings → Skill management:** every skill of all your bots, in one
-  table (proposed [ADR-batch25-skills](adr/ADR-batch25-skills.md)).
+  table (proposed [0402](adr/0402-manage-many-skills.md)).
 
 **In the table** you can search, show only skills that are on or off, that one bot
 can use or that have a certain scope, and sort by last change or title. Turn a

@@ -1,4 +1,4 @@
-# ADR-batch25-list — Folders closed on every device, and fewer reads of the chat list
+# 0399 — Folders closed on every device, and fewer reads of the chat list
 
 - Status: proposed
 - Date: 2026-12-31
@@ -21,7 +21,7 @@ that was still under way was dropped and started over.
 ## Decision
 
 1. `croffle.chat_folders` has a column `closed`, open by default (migration
-   `0193`). The chat tree lists it, and the change
+   `0195`). The chat tree lists it, and the change
    `{"op":"fold","id":n,"closed":bool}` sets it. As with other changes, a
    `chat_tree` event tells the other devices.
 2. Only a folder the user closes or opens by its row or the arrow keys is

@@ -3,7 +3,7 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
-- Amended in part by [ADR-batch25-settings](ADR-batch25-settings.md)
+- Amended in part by [0400](0400-choose-the-bot-first-and-quieter-settings.md)
   (proposed; owner decision 2026-12-31): the bots are listed on the Bot settings
   page again, not in the sidebar.
 - Note: on 2026-12-20 the owner corrected, after seeing a screenshot of

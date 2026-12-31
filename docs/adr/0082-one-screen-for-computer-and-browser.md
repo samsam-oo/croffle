@@ -242,7 +242,7 @@ sent, so it does not prove that anything happened.
      unpins. It never stops the view, connects again, or counts as a
      dismissal.
      *Superseded 2026-12-31 by
-     [ADR-batch25-browser](ADR-batch25-browser.md): a press now makes the
+     [0401](0401-browser-view-with-a-tab-per-chat.md): a press now makes the
      view large or small.*
    - *Switching the source*, or the node, browser, or bot to view, by hand
      pins the view, also when it goes on standby because the other source is

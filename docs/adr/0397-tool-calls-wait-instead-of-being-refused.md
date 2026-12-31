@@ -1,4 +1,4 @@
-# 0390 — Tool calls wait instead of being refused
+# 0397 — Tool calls wait instead of being refused
 
 - Status: proposed
 - Date: 2026-12-31
