@@ -83,6 +83,28 @@ pub(super) async fn retire(
     Ok((schedules > 0, stopping))
 }
 
+/// The work of chats that go while their bots stay. The caller holds them for
+/// update and nothing runs in them.
+pub(super) async fn retire_chats(
+    tx: &mut Transaction<'_, Postgres>,
+    sessions: &[i64],
+) -> Result<(), Fault> {
+    /// IDs start at 1.
+    const NO_BOT: i64 = 0;
+    for statement in [
+        "DELETE FROM croffle.skill_reviews WHERE session_id = ANY ($1)",
+        "DELETE FROM croffle.schedules WHERE session_id = ANY ($1)",
+    ] {
+        sqlx::query(statement)
+            .bind(sessions)
+            .execute(&mut **tx)
+            .await?;
+    }
+    handoff::retire(tx, NO_BOT, sessions).await?;
+    job::retire(tx, NO_BOT, sessions).await?;
+    Ok(())
+}
+
 /// Remove only explicit assignments. Empty still means none; never turn it
 /// into NULL (all bots, including future ones). Announce changes last.
 pub(super) async fn grants(

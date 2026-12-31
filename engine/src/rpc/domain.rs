@@ -475,7 +475,7 @@ fn dispatch(
         BotDelete => Box::pin(api::delete_bot(state, request)),
         BotProfile => Box::pin(documents::profile::handle(state, request)),
         PeopleGet => Box::pin(people::get(state, headers!())),
-        PeopleChange => Box::pin(people::post(state, client, request)),
+        PeopleChange => Box::pin(people::post(state, request)),
         PeoplePending => Box::pin(people::pending(state, headers!())),
         NodesList => Box::pin(nodes::list(state, headers!())),
         NodeInvite => Box::pin(api::pair_node(state, request)),

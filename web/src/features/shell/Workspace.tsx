@@ -1510,10 +1510,9 @@ export function Workspace({
   // shortcut can target exactly the same decision as an Inbox row.
   const backToInbox =
     !wide && fromInbox && !friends && !inInbox && !directReview;
-  const backTo = !directReview
-    ? people.back
-    : // On a wide screen the Inbox is beside it anyway.
-      inboxRail
+  // On a wide screen the Inbox is beside a review anyway.
+  const backTo =
+    !directReview || inboxRail
       ? null
       : {
           label: t(
@@ -1532,8 +1531,8 @@ export function Workspace({
     else navigate("chat", backToInbox ? "inbox" : "list");
   };
 
-  // Only uncover the actual destination. A contact or an external room
-  // setup has its own Back action, not the Chats list.
+  // Only uncover the actual destination. A contact has its own Back action,
+  // not the Chats list.
   const revealInbox = backToInbox || (directReview && reviewSource === "inbox");
   const revealChats = !contactDetail && backTo === null && !revealInbox;
   // On narrow screens Inbox and Friends have a pane of their own, which the

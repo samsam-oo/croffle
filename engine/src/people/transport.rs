@@ -1,6 +1,8 @@
 //! One owner per workspace; only a Timeline and scoped room credentials go on the
 //! wire. The host serializes mutations on the room row. Guests take that
 //! same lock on their own copy when accepting an append-only snapshot.
+//! Rooms of invitation codes can no longer be created or joined; those that
+//! exist go on until an operator deletes them ([`super::invitation_rooms`]).
 
 mod exchange;
 mod guest;
@@ -16,7 +18,7 @@ use crate::http::AppState;
 use crate::{Fault, auth};
 
 pub(crate) use exchange::exchange;
-pub(super) use guest::{join, sync};
+pub(super) use guest::{leave, sync};
 pub(super) use local::authorize_audience;
 pub(crate) use local::refresh;
 pub(crate) use local::{
@@ -25,7 +27,6 @@ pub(crate) use local::{
 };
 
 const MAX_ROOMS: i64 = 32;
-const INVITE: &str = "Croffle-Invite";
 const ROOM: &str = "Croffle-Room";
 
 fn valid_key(key: &str) -> bool {
@@ -35,22 +36,9 @@ fn valid_key(key: &str) -> bool {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Exchange {
-    Join {
-        room: String,
-        member: Member,
-        key_hash: String,
-    },
-    Pull {
-        room: String,
-        known: Option<i32>,
-    },
-    Post {
-        room: String,
-        message: Message,
-    },
-    Close {
-        room: String,
-    },
+    Pull { room: String, known: Option<i32> },
+    Post { room: String, message: Message },
+    Close { room: String },
 }
 
 pub(super) async fn profile(state: &AppState) -> Result<Profile, Fault> {
@@ -87,131 +75,24 @@ pub(super) async fn rename(state: &AppState, device: i64, name: String) -> Resul
     Ok(Profile { id, name })
 }
 
-/// Serialize admission, not ordinary room traffic. Count pending joins and
-/// confirmed rooms from a single database snapshot, since a pending join
-/// becomes a room atomically.
-async fn admission(
-    state: &AppState,
-    bot_id: Option<i64>,
-    allow_bots: bool,
-) -> Result<(Transaction<'_, Postgres>, Member), Fault> {
-    let Profile { id, name } = profile(state).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("LOCK TABLE croffle.people_joining IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM croffle.people_joining WHERE expires_at <= clock_timestamp()")
-        .execute(&mut *tx)
-        .await?;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM croffle.people_rooms \
-                 WHERE local_version IS NULL AND (status <> 'closed' OR close_pending)) \
-                + (SELECT count(*) FROM croffle.people_joining)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if count >= MAX_ROOMS {
-        return Err(Fault::Limited);
-    }
-    let bot = match bot_id {
-        Some(bot) => {
-            let label: String =
-                sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1 FOR SHARE")
-                    .bind(bot)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .ok_or(Fault::Invalid)?;
-            policy::label(&label, 64 * 4)?;
-            Some(label)
-        }
-        None if allow_bots => return Err(Fault::Invalid),
-        None => None,
-    };
-    Ok((
-        tx,
-        Member {
-            id,
-            name,
-            joined_after: 0,
-            left_after: None,
-            bot,
-            allow_bots,
-            bots: Vec::new(),
-        },
-    ))
-}
-
-async fn insert(
-    mut tx: Transaction<'_, Postgres>,
-    room: &Timeline,
-    me: &str,
-    bot_id: Option<i64>,
-    upstream: Option<(&str, &[u8])>,
-) -> Result<(), Fault> {
-    let (origin, digest) = upstream.unzip();
-    sqlx::query(
-        "INSERT INTO croffle.people_rooms (id, me, bot_id, timeline, origin, invite_hash) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
-    )
-    .bind(&room.id)
-    .bind(me)
-    .bind(bot_id)
-    .bind(Json(room))
-    .bind(origin)
-    .bind(digest)
-    .execute(&mut *tx)
-    .await?;
-    // Guest redemption releases admission locks during the network call.
-    // If deletion won, preserve the credential only to close the remote seat.
-    if let (Some(_), Some(bot)) = (origin, bot_id)
-        && sqlx::query("SELECT FROM croffle.bots WHERE id = $1 FOR SHARE")
-            .bind(bot)
-            .fetch_optional(&mut *tx)
-            .await?
-            .is_none()
-    {
-        close_invitations(&mut tx, bot).await?;
-        tx.commit().await?;
-        return Err(Fault::Conflict);
-    }
-    tx.commit().await?;
-    Ok(())
-}
-
 /// Invitation rosters are fixed. End hosted rooms and leave guest rooms
-/// locally now; the existing guest worker retries closure at the host.
-pub(crate) async fn close_invitations(db: &mut PgConnection, bot: i64) -> Result<(), Fault> {
+/// locally now; the existing guest worker retries closure at the host. Those
+/// with `bot`, or all.
+pub(crate) async fn close_invitations(
+    db: &mut PgConnection,
+    bot: Option<i64>,
+) -> Result<(), Fault> {
     sqlx::query(
         "WITH closed AS (UPDATE croffle.people_rooms \
          SET timeline = jsonb_set(timeline, '{status}', '\"closed\"'), close_pending = origin IS NOT NULL \
-         WHERE local_version IS NULL AND bot_id = $1 AND status <> 'closed' RETURNING id) \
+         WHERE local_version IS NULL AND ($1::bigint IS NULL OR bot_id = $1) \
+             AND status <> 'closed' RETURNING id) \
          DELETE FROM croffle.people_invites WHERE room IN (SELECT id FROM closed)",
     )
     .bind(bot)
     .execute(db)
     .await?;
     Ok(())
-}
-
-pub(super) async fn create(
-    state: &AppState,
-    title: String,
-    bot_id: Option<i64>,
-    allow_bots: bool,
-) -> Result<String, Fault> {
-    let (tx, me) = admission(state, bot_id, allow_bots).await?;
-    let room = Timeline {
-        id: id()?,
-        title,
-        host: me.id.clone(),
-        direct: false,
-        status: "open".into(),
-        members: vec![me],
-        messages: Vec::new(),
-    };
-    policy::validate(&room)?;
-    insert(tx, &room, &room.host, bot_id, None).await?;
-    Ok(room.id)
 }
 
 async fn lobby(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Timeline, Fault> {
@@ -235,7 +116,7 @@ async fn save(db: &mut PgConnection, room: &Timeline) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Starting or ending a hosted room invalidates even unused invitations.
+/// Starting or ending a hosted room drops invitations left from before.
 async fn transition(db: &mut PgConnection, room: &mut Timeline, status: &str) -> Result<(), Fault> {
     room.status = status.into();
     sqlx::query("DELETE FROM croffle.people_invites WHERE room = $1")
@@ -243,44 +124,6 @@ async fn transition(db: &mut PgConnection, room: &mut Timeline, status: &str) ->
         .execute(&mut *db)
         .await?;
     save(db, room).await
-}
-
-pub(super) async fn invite(state: &AppState, room: &str, origin: &str) -> Result<String, Fault> {
-    guest::endpoint(origin, true)?;
-    let mut tx = state.pool.begin().await?;
-    let timeline = lobby(&mut tx, room).await?;
-    sqlx::query(
-        "DELETE FROM croffle.people_invites WHERE room = $1 AND expires_at <= clock_timestamp()",
-    )
-    .bind(room)
-    .execute(&mut *tx)
-    .await?;
-    let invites: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM croffle.people_invites WHERE room = $1")
-            .bind(room)
-            .fetch_one(&mut *tx)
-            .await?;
-    if timeline.members.len() >= policy::MAX_MEMBERS || invites >= (policy::MAX_MEMBERS - 1) as i64
-    {
-        return Err(Fault::Limited);
-    }
-    let token = hex::encode(auth::secret()?);
-    sqlx::query("INSERT INTO croffle.people_invites (room, token_hash) VALUES ($1, $2)")
-        .bind(room)
-        .bind(auth::digest(token.as_bytes()).as_slice())
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    // Register only our own hosted room, before giving out its first key.
-    // The mapping is for dispatch, never proof of guest membership.
-    sqlx::query(
-        "INSERT INTO croffle.people_hosts (room, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(room)
-    .bind(&timeline.host)
-    .execute(state.accounts.control())
-    .await?;
-    Ok(format!("{origin}/#room={room}&key={token}"))
 }
 
 pub(super) async fn start(state: &AppState, room: &str) -> Result<(), Fault> {

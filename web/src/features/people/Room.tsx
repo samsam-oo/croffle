@@ -1,14 +1,8 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  LockKeyhole,
-  LogOut,
-} from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, LockKeyhole, LogOut } from "lucide-react";
+import { useId, useRef, type ReactNode } from "react";
 
-import { t, tx, type PlainKey } from "../../i18n";
-import { Button, cn, Input, useParked } from "../../ui";
+import { t, tx } from "../../i18n";
+import { Button, cn, useParked } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
 import {
@@ -184,78 +178,24 @@ function Members({
   );
 }
 
-function Invitation({ local, busy, submit }: Controls) {
-  const [code, setCode] = useState("");
-  const [notice, setNotice] = useState<PlainKey | null>(null);
-  const field = useRef<HTMLInputElement>(null);
-  return (
-    <div className="flex flex-col items-start gap-2">
-      <p>{t("people.invite.limits")}</p>
-      {code !== "" ? (
-        <>
-          <Input
-            ref={field}
-            aria-label={t("people.invite")}
-            readOnly
-            value={code}
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={(event) => {
-              event.currentTarget.select();
-            }}
-          />
-          <Button
-            onClick={() => {
-              const manual = () => {
-                field.current?.select();
-                setNotice("people.invite.copyFailed");
-              };
-              if ("clipboard" in navigator) {
-                navigator.clipboard.writeText(code).then(() => {
-                  setNotice("people.invite.copied");
-                }, manual);
-              } else manual();
-            }}
-          >
-            <Copy aria-hidden="true" className="size-4" />{" "}
-            {t("people.invite.copy")}
-          </Button>
-          <p role="status" className="text-sm text-muted-foreground">
-            {notice && t(notice)}
-          </p>
-        </>
-      ) : null}
-      <Button
-        disabled={busy}
-        variant={code === "" ? "default" : "secondary"}
-        onClick={() => {
-          submit({ op: "invite", room: local.room.id }, ({ code }) => {
-            if (code !== undefined) setCode(code);
-            setNotice(null);
-          });
-        }}
-      >
-        {t(code === "" ? "people.invite.create" : "people.invite.another")}
-      </Button>
-    </div>
-  );
-}
-
+/** An old room of invitation codes that never started. Nobody can join it. */
 function Lobby(props: Controls & MemberProfiles) {
   const { local, busy, submit } = props;
   const { room } = local;
   const host = room.host === local.me;
+  const alone = room.members.length < 2;
   return (
     <>
-      {host ? null : (
-        <p className="text-muted-foreground">{t("people.room.waiting")}</p>
+      {host && !alone ? null : (
+        <p className="text-muted-foreground">
+          {t(host ? "people.room.alone" : "people.room.waiting")}
+        </p>
       )}
-      {host && room.members.length < 8 ? <Invitation {...props} /> : null}
       <Members {...props} />
-      {host ? (
+      {host && !alone ? (
         <Button
           className="w-full rounded-2xl py-4 text-lg leading-tight"
-          disabled={busy || room.members.length < 2}
+          disabled={busy}
           onClick={() => {
             submit({ op: "start", room: room.id });
           }}

@@ -1326,6 +1326,41 @@ profiles and engine keys together. An invitation cannot recover an existing
 account; correct database permissions and retry an unexpired invitation if
 setup failed. Never grant `CREATEDB` to fix member signup.
 
+### Delete legacy invitation rooms
+
+This deletes the [legacy invitation rooms](#legacy-invitation-rooms) of
+**every account** with their history, **for good**. Nothing does it by itself.
+Chats with friends aren't touched.
+
+1. While the engine is running, count the rooms:
+
+   ```sh
+   dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+   dc exec engine croffle-engine delete-invitation-rooms --dry-run
+   ```
+
+   This changes nothing. It shows for each account ID how many rooms were
+   started here or joined, are open or closed and have posts, with the latest
+   date, and the total, but no names or messages.
+2. **Back up the database** and check that you can restore the backup. There is
+   no other way back.
+3. Delete with exactly that total. If the number of rooms has changed, the
+   command stops; count again.
+
+   ```sh
+   dc exec engine croffle-engine delete-invitation-rooms --confirm <TOTAL>
+   ```
+
+It first closes the open rooms and tells the other servers. Those that joined a
+room here have to ask for it themselves, so it waits for them for up to 70
+seconds. It lists every server that didn't confirm; the room may look open
+there for longer. Then it deletes account by account. If it is interrupted,
+each account has either all of its rooms or none: count again and repeat.
+
+It can't delete everything. The log keeps the events of the hidden chats in
+which bots answered these rooms; those chats are marked deleted. Notes a bot
+made, sessions at AI providers, backups and the other people's copies stay too.
+
 ### Pairing and operator commands
 
 Operator commands talk to the database directly and need the migration-owner
@@ -4708,8 +4743,7 @@ acknowledges it. They can **Accept** or **Decline** under **Friend
 requests**.
 Neither person needs a bot or a public server. If they need a new account
 here, an owner or admin can [invite them from Settings](#local-accounts).
-Joining the engine doesn't make you friends. To join an older invitation
-room, choose **Join room** in this dialog.
+Joining the engine doesn't make you friends.
 
 #### Friends on other engines
 
@@ -4718,7 +4752,7 @@ dialog. Enter the address `mina@chat.example.com` **without a leading
 `@`**, or paste their friend link. Check the domain as well as the name,
 then choose **Send request**.
 The other person accepts in **Friend requests** just as a local friend
-would. Don't change servers or exchange pairing links or room invites.
+would. Don't change servers or exchange pairing links.
 
 Both operators must [enable federation](#hosting-a-shared-room) and
 allow each other's domains. It's off by default. A request can be queued
@@ -4915,18 +4949,18 @@ copied, and the original chat stays private.
 
 Upgrading keeps your **Other engines** rooms and history in **Chats**.
 It doesn't make anyone friends or change who can read those rooms.
+You can go on reading, writing and closing them, but **nobody can create or
+join one any more**, and invitations that were never used no longer work.
 For new conversations [add the person](#friends-on-other-engines) instead.
 
-If you still have an unused invitation, verify the host with the sender
-and choose **Join room** in the **Add friend** dialog. Paste the invitation
-there and keep it secret:
-it works once for ten minutes. Don't put it in a browser address bar.
-The host starts the room with two to eight people and at most one bot
-each. If you join with a bot, others can ask it through their bots too.
-Existing bots keep the choices made when they joined. The audience stays
-fixed once the room starts. Leaving closes it for everyone.
+A room that never started can still be started by its host if somebody had
+joined. Existing bots keep the choices made when they joined. The audience
+stays fixed. Leaving closes the room for everyone.
 Only these rooms have the old 256-post or 448 KiB text limit, including
 space reserved to finish outstanding questions.
+
+The operator can [delete all of these rooms](#delete-legacy-invitation-rooms)
+with their history.
 
 #### Questions and private requests
 

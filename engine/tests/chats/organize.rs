@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tracing::subscriber::DefaultGuard;
 
 use crate::fakes::{self, Fakes, TOKEN_A};
-use crate::support::{self, RawResponse, TestDb, TestServer};
+use crate::support::{self, RawResponse, TestDb, TestServer, invitations};
 
 const JSON: &str = "Content-Type: application/json";
 const TREE: &str = "/api/chat/tree";
@@ -212,10 +212,7 @@ impl Env {
 
     /// A shared room's local roster key and public timeline ID.
     async fn room(&self, title: &str) -> (i64, Value) {
-        let create = json!({"op":"create", "title":title, "bot_id":null, "allow_bots":false});
-        let response = self.post("/api/people", &create).await;
-        assert_eq!(response.status, 200, "{response:?}");
-        let public = serde_json::from_str::<Value>(&response.body).expect("room")["room"].take();
+        let public = invitations::own(&self.pool, title).await["id"].take();
         let tree = self.tree().await;
         let local = tree["rooms"]
             .as_array()

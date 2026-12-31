@@ -350,7 +350,7 @@ pub(crate) mod waits;
 use calls::Calls;
 use connected::Connection;
 pub(crate) use connected::connected;
-pub(crate) use delete::{delete_bot, delete_own};
+pub(crate) use delete::{delete_bot, delete_own, retire_hidden};
 pub use drain::{Drain, Pass};
 pub use queue::{MAX_QUEUED, Ticket};
 use queue::{Mark, Open, Queue, Slot, Target, Want};

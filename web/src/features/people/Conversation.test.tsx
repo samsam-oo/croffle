@@ -13,9 +13,9 @@ import { useThreads } from "./threads";
 import type {
   Contact,
   Local,
+  Member,
   Message,
   Pending,
-  Result,
   RoomProps,
   User,
 } from "./types";
@@ -98,7 +98,7 @@ const offer: Message = {
 };
 
 function setup() {
-  const run = vi.fn<RoomProps["run"]>().mockResolvedValue({});
+  const run = vi.fn<RoomProps["run"]>().mockResolvedValue();
   return {
     user: userEvent.setup(),
     props: { run, local, busy: false, pending: [pending] },
@@ -106,9 +106,9 @@ function setup() {
 }
 
 function delayedResult() {
-  let complete!: (value: Result) => void;
+  let complete!: () => void;
   let fail!: (reason: Error) => void;
-  const promise = new Promise<Result>((resolve, reject) => {
+  const promise = new Promise<void>((resolve, reject) => {
     complete = resolve;
     fail = reject;
   });
@@ -1218,7 +1218,7 @@ describe("Shared conversation", () => {
       "motion-safe:animate-send-in",
     );
     await act(async () => {
-      complete({});
+      complete();
       await promise;
     });
     expect(log.getByRole("article", { name: "You" })).toBe(sent);
@@ -1497,6 +1497,60 @@ describe("Shared conversation", () => {
     expect(
       within(heading).getByRole("button", { name: /Trip Kai Chat details$/u }),
     ).toBeVisible();
+  });
+
+  it("starts or closes an old room that is still open, but invites nobody", async () => {
+    const { props, user } = setup();
+    const submit = vi.fn();
+    const lobby = (members: Member[]) => {
+      const room = {
+        ...local.room,
+        host: "lea",
+        status: "open" as const,
+        members,
+        messages: [],
+      };
+      return (
+        <Room
+          {...props}
+          api={null}
+          bots={[]}
+          local={{ ...local, room }}
+          thread={{
+            id: room.id,
+            title: room.title,
+            avatar: "",
+            search: "",
+            summary: "",
+            pending: false,
+            unread: 0,
+          }}
+          inbox={false}
+          pending={[]}
+          onReview={vi.fn()}
+          submit={submit}
+        />
+      );
+    };
+    const lea = { id: "lea", name: "Lea", bot: null, allow_bots: false };
+    const kai = { ...lea, id: "kai", name: "Kai" };
+    const { rerender } = render(lobby([lea]));
+    expect(
+      screen.getByText(/^Nobody can join this room any more/u),
+    ).toBeVisible();
+    // Only closing is left.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    rerender(lobby([lea, kai]));
+    expect(screen.queryByText(/^Nobody can join/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: /invite/iu })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start room" }));
+    await user.click(
+      screen.getByRole("button", { name: "Close for everyone" }),
+    );
+    expect(submit.mock.calls).toEqual([
+      [{ op: "start", room: "room" }],
+      [{ op: "close", room: "room" }],
+    ]);
   });
 
   it("keeps the draft when viewing members and leaves only on an explicit tap", async () => {
@@ -1934,7 +1988,7 @@ describe("Private inbox", () => {
     };
     rerender(<Inbox {...props} pending={[next]} />);
     await act(async () => {
-      complete({});
+      complete();
       await promise;
     });
     expect(screen.getByRole("textbox")).toHaveValue(next.draft);

@@ -4,6 +4,7 @@
 //! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
+pub mod invitation_rooms;
 mod policy;
 mod transport;
 mod turn;
@@ -13,7 +14,6 @@ use std::collections::BTreeMap;
 use std::iter::repeat_n;
 use std::time::Duration;
 
-use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -497,21 +497,6 @@ enum Change {
     Profile {
         name: String,
     },
-    Create {
-        title: String,
-        #[serde(deserialize_with = "Option::deserialize")]
-        bot_id: Option<i64>,
-        allow_bots: bool,
-    },
-    Invite {
-        room: String,
-    },
-    Join {
-        code: String,
-        #[serde(deserialize_with = "Option::deserialize")]
-        bot_id: Option<i64>,
-        allow_bots: bool,
-    },
     Start {
         room: String,
     },
@@ -538,10 +523,8 @@ enum Change {
 impl Change {
     fn validate_ids(&self) -> Result<(), Fault> {
         let (room, references) = match self {
-            Self::Profile { .. } | Self::Create { .. } | Self::Join { .. } => return Ok(()),
-            Self::Invite { room } | Self::Start { room } | Self::Close { room } => {
-                (room, [None, None])
-            }
+            Self::Profile { .. } => return Ok(()),
+            Self::Start { room } | Self::Close { room } => (room, [None, None]),
             Self::Send(send) => (&send.room, [send.target.as_deref(), send.quote.as_deref()]),
             Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
                 (room, [Some(offer.as_str()), None])
@@ -559,40 +542,25 @@ impl Change {
 #[serde(untagged)]
 enum Receipt {
     Profile(Profile),
-    Room { room: String },
-    Invite { code: String },
     Done {},
 }
 
-pub(crate) async fn post(
-    State(state): State<AppState>,
-    Extension(client): Extension<ClientAddr>,
-    request: Request,
-) -> Response {
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let origin = http::own_origin(request.headers(), &client);
     let change = match api::read_json_within(request, http::MAX_PEOPLE_BYTES).await {
         Ok(change) => change,
         Err(response) => return response,
     };
-    let local_client =
-        client.ip().is_loopback() && origin.as_ref().is_some_and(http::loopback_origin);
-    match apply(&state, device, change, origin, local_client).await {
+    match apply(&state, device, change).await {
         Ok(receipt) => api::respond(StatusCode::OK, &receipt),
         Err(fault) => http::fault(fault),
     }
 }
 
-async fn apply(
-    state: &AppState,
-    device: i64,
-    change: Change,
-    origin: Option<url::Url>,
-    local_client: bool,
-) -> Result<Receipt, Fault> {
+async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt, Fault> {
     change.validate_ids()?;
     let _pass = state.drain().interactive()?;
     state.auth.check(device, Kind::Device).await?;
@@ -601,30 +569,6 @@ async fn apply(
         Change::Profile { name } => {
             let profile = transport::rename(state, device, name).await?;
             return Ok(Receipt::Profile(profile));
-        }
-        Change::Create {
-            title,
-            bot_id,
-            allow_bots,
-        } => {
-            let room = transport::create(state, title, bot_id, allow_bots).await?;
-            return Ok(Receipt::Room { room });
-        }
-        Change::Invite { room } => {
-            let origin = origin
-                .filter(|url| url.scheme() == "https" || local_client)
-                .ok_or(Fault::Forbidden)?;
-            let code =
-                transport::invite(state, &room, &origin.origin().ascii_serialization()).await?;
-            return Ok(Receipt::Invite { code });
-        }
-        Change::Join {
-            code,
-            bot_id,
-            allow_bots,
-        } => {
-            let room = transport::join(state, &code, bot_id, allow_bots, local_client).await?;
-            return Ok(Receipt::Room { room });
         }
         Change::Start { room } => transport::start(state, &room).await?,
         Change::Close { room } => transport::close(state, &room).await?,

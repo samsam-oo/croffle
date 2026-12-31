@@ -30,6 +30,11 @@
 //!   - `migrate-workspaces [--dry-run]`: verify and import the former member
 //!     databases into the shared RLS database before starting the engine;
 //!     a dry run rolls all database changes back;
+//!   - `delete-invitation-rooms --dry-run`: count the shared rooms of
+//!     invitation codes in every account and change nothing;
+//!   - `delete-invitation-rooms --confirm <TOTAL>`: close these rooms and
+//!     delete them with their history for good, only if there are exactly
+//!     `TOTAL`. Needs a backup first; nothing brings them back;
 //!   - `devices`: list active devices and nodes as `<id> <kind> active`,
 //!     without key material;
 //!   - `revoke <id>`: revoke a device or node, deleting it;
@@ -57,6 +62,7 @@ use croffle_engine::db::PgPool;
 use croffle_engine::documents::idle::learning;
 use croffle_engine::nodes::{Hub, browser};
 use croffle_engine::notifications::Notifications;
+use croffle_engine::people::invitation_rooms::{self, Stopped};
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
     accounts, ai, chat, db, federation, healthcheck, http, logging, node_wire, nodes, outbound,
@@ -72,6 +78,11 @@ usage: croffle-engine [COMMAND]
   migrate-workspaces [--dry-run]        import existing member workspaces before startup
   pair <device|node> [ORIGIN]           print a one-time pairing link on the origin
                                         the app opens at (default http://localhost:8080)
+  delete-invitation-rooms --dry-run     count the shared rooms of invitation codes
+  delete-invitation-rooms --confirm <TOTAL>
+                                        delete these rooms and their history for good,
+                                        if there are exactly TOTAL; back up the
+                                        database first
   devices                               list paired devices and nodes
   revoke <ID>                           revoke a device or node
   grant <ID> <SCOPES>                   set the scopes of a paired node: none, or a
@@ -90,12 +101,25 @@ const ID_HINT: &str = "IDs are positive whole numbers; list them with `croffle-e
 const KIND_HINT: &str = "pair needs a kind: `device` for a browser or the app, \
                          `node` for a computer running croffle-node";
 
+/// Hint for `delete-invitation-rooms` without a valid choice.
+const ROOMS_HINT: &str = "delete-invitation-rooms deletes for good and needs one of two choices: \
+                          `--dry-run` to count the rooms, or, after a backup of the database, \
+                          `--confirm <TOTAL>` with exactly the total it showed";
+
 /// An operator command run against the database.
 enum Operation {
-    Pair { kind: Kind, origin: String },
+    /// Without a confirmed total only count.
+    DeleteInvitationRooms(Option<i64>),
+    Pair {
+        kind: Kind,
+        origin: String,
+    },
     Devices,
     Revoke(i64),
-    Grant { node: i64, scopes: u32 },
+    Grant {
+        node: i64,
+        scopes: u32,
+    },
 }
 
 enum Command {
@@ -162,6 +186,11 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
             ))?,
         },
         ["pair"] => return Err(Some(KIND_HINT)),
+        ["delete-invitation-rooms", "--dry-run"] => Operation::DeleteInvitationRooms(None),
+        ["delete-invitation-rooms", "--confirm", total] => {
+            Operation::DeleteInvitationRooms(Some(parse_total(total).ok_or(Some(ROOMS_HINT))?))
+        }
+        ["delete-invitation-rooms", ..] => return Err(Some(ROOMS_HINT)),
         ["devices"] => Operation::Devices,
         ["revoke", id] => Operation::Revoke(parse_id(id).ok_or(Some(ID_HINT))?),
         ["revoke"] => return Err(Some(ID_HINT)),
@@ -185,10 +214,14 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
 
 /// A positive decimal ID without sign or other characters.
 fn parse_id(id: &str) -> Option<i64> {
-    Some(id)
-        .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|id| id.parse().ok())
-        .filter(|id| *id > 0)
+    parse_total(id).filter(|id| *id > 0)
+}
+
+/// A decimal number without sign or other characters.
+fn parse_total(total: &str) -> Option<i64> {
+    Some(total)
+        .filter(|total| total.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|total| total.parse().ok())
 }
 
 /// `none`, or a comma-separated set of distinct scope names.
@@ -370,6 +403,14 @@ fn failure_hint(operation: &Operation, fault: Fault) -> Option<&'static str> {
             "too many unused pairing links are waiting; use one, or wait up to 5 minutes for \
              them to expire",
         ),
+        (Operation::DeleteInvitationRooms(_), Fault::Conflict) => Some(
+            "a bot is still answering in one of these rooms; wait until it has ended, count \
+             again with --dry-run, then retry",
+        ),
+        (Operation::DeleteInvitationRooms(_), Fault::Invalid) => Some(
+            "the engine's secret key could not be used; run the command in the engine \
+             container, with the same key and AI home as the engine, then retry",
+        ),
         (Operation::Revoke(_), Fault::Invalid) => {
             Some("no device or node has that ID; list them with `croffle-engine devices`")
         }
@@ -414,6 +455,21 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
             // Only the link goes to stdout, so scripts can capture it.
             println!("{origin}/#pair={token}");
         }
+        Operation::DeleteInvitationRooms(None) => count_rooms(pool).await?,
+        Operation::DeleteInvitationRooms(Some(total)) => {
+            delete_rooms(pool, *total)
+                .await
+                .map_err(|stopped| match stopped {
+                    Stopped::Failed(fault) => Some(fault),
+                    Stopped::Total(found) => {
+                        eprintln!(
+                            "croffle-engine: stopped: there are {found} such rooms now, not {total}"
+                        );
+                        eprintln!("  next: count again with --dry-run and confirm that total");
+                        None
+                    }
+                })?;
+        }
         Operation::Devices => {
             let devices = auth.devices().await?;
             if devices.is_empty() {
@@ -430,6 +486,72 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
         }
         Operation::Grant { node, scopes } => nodes::grant(pool, *node, *scopes).await?,
     }
+    Ok(())
+}
+
+/// The counts go to stdout, one line per account and the total last.
+async fn count_rooms(pool: &PgPool) -> Result<(), Fault> {
+    let accounts = invitation_rooms::survey(pool).await?;
+    for account in &accounts {
+        let rooms = &account.rooms;
+        println!(
+            "account {}: started here {} open, {} closed; joined {} open, {} closed; \
+             with posts {}; latest {}",
+            account.id,
+            rooms.started_open,
+            rooms.started_closed,
+            rooms.joined_open,
+            rooms.joined_closed,
+            rooms.with_posts,
+            rooms.latest.as_deref().unwrap_or("none"),
+        );
+    }
+    let total = invitation_rooms::total(&accounts);
+    println!("total {total}");
+    eprintln!("Nothing was changed.");
+    if total > 0 {
+        eprintln!(
+            "Deleting cannot be undone. Back up the database and check that the backup can be \
+             restored. Then, while the engine is running, run\n  \
+             croffle-engine delete-invitation-rooms --confirm {total}"
+        );
+    }
+    Ok(())
+}
+
+async fn delete_rooms(pool: &PgPool, total: i64) -> Result<(), Stopped> {
+    eprintln!(
+        "Closing the open rooms and telling other servers. This can take a few minutes; nothing \
+         is deleted yet."
+    );
+    let untold = invitation_rooms::close(pool, total, invitation_rooms::GUEST_WAIT).await?;
+    if !untold.is_empty() {
+        println!("These servers did not confirm that a room is closed; it may look open there:");
+        for peer in untold {
+            println!("  {peer}");
+        }
+    }
+    let erased = match invitation_rooms::erase(pool, total).await {
+        Ok(erased) => erased,
+        Err(stopped) => {
+            eprintln!(
+                "Stopped while deleting. Accounts that were done stay done, the others still \
+                 have all their rooms, now closed. Count again with --dry-run before retrying."
+            );
+            return Err(stopped);
+        }
+    };
+    println!("Deleted {} rooms with their history.", erased.rooms);
+    println!(
+        "Not deleted, because this command cannot:\n  \
+         - the events of {} hidden chats in which bots answered these rooms: the chats are \
+         marked deleted, but the log keeps what was said in them\n  \
+         - notes that a bot made from these rooms\n  \
+         - sessions at the AI providers\n  \
+         - backups\n  \
+         - the copies of the other people in these rooms",
+        erased.hidden_chats
+    );
     Ok(())
 }
 
@@ -777,6 +899,16 @@ mod tests {
             (&["revoke"][..], ID_HINT),
             (&["revoke", "x"][..], ID_HINT),
             (&["grant", "0", "shell"][..], ID_HINT),
+            (&["delete-invitation-rooms"][..], ROOMS_HINT),
+            (&["delete-invitation-rooms", "--confirm"][..], ROOMS_HINT),
+            (
+                &["delete-invitation-rooms", "--confirm", "-1"][..],
+                ROOMS_HINT,
+            ),
+            (
+                &["delete-invitation-rooms", "--confirm", "2", "--dry-run"][..],
+                ROOMS_HINT,
+            ),
         ] {
             assert!(
                 matches!(parse(args), Err(Some(text)) if text == hint),

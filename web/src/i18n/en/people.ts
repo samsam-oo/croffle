@@ -252,30 +252,14 @@ export default {
   "people.expand.separate": "Separate group with {bots}",
   "people.expand.start": "Start new chat",
 
-  "people.room.agree": "I trust this host and agree to share with this room",
-  "people.room.bot": "Bring a bot",
-  "people.room.bot.none": "No bot",
+  "people.room.alone":
+    "Nobody can join this room any more. Close it and start a chat with friends instead.",
   "people.room.closeAll": "Close for everyone",
   "people.room.closed": "Room closed.",
-  "people.room.host": "Room host",
-  "people.room.join": "Join room",
   "people.room.leave": "Leave room",
   "people.room.log": "Room messages",
   "people.room.start": "Start room",
-  "people.room.visible":
-    "Everyone sees your name ({name}), account ID, and messages.",
-  "people.room.visibleBot":
-    "Everyone sees your name ({name}), account ID, bot and messages.",
   "people.room.waiting": "Waiting for the host to start.",
-  "people.invite": "One-use invite",
-  "people.invite.another": "Create another invite",
-  "people.invite.copied": "Invite copied.",
-  "people.invite.copy": "Copy invite",
-  "people.invite.copyFailed": "Copy the selected invite manually.",
-  "people.invite.create": "Create invite",
-  "people.invite.invalid":
-    "Paste a complete room invite, not a device pairing link.",
-  "people.invite.limits": "One use · 10 minutes",
 
   "people.problem.addressUnreachable":
     "Could not send the request. Check the address or your server’s federation.",
@@ -310,10 +294,6 @@ export default {
     "This changed on another device. Review the latest version and try again.",
   "people.problem.roomFull":
     "Chat limit reached. Start a new chat to keep talking.",
-  "people.problem.roomInvite":
-    "Use a reachable HTTPS engine address to invite people.",
-  "people.problem.roomJoin":
-    "Could not join. Check the host and ask for a fresh invite.",
   "people.problem.roomLimited": "Limit reached. Check the room and try again.",
   "people.problem.roomRefused":
     "The engine refused this. Remove any keys or secrets from your text.",

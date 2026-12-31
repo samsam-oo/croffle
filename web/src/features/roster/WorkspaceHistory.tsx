@@ -88,8 +88,6 @@ export function chatPageLabel(
       return say("roster.page.inbox");
     case "people":
       return say("roster.page.friends");
-    case "people/join":
-      return say("roster.page.joinRoom");
   }
   const [parent = "", detail] = chat.split(/[/?]/u, 2);
   if (parent === "new") return say("roster.newChat");

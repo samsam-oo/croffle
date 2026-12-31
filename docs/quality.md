@@ -2242,17 +2242,22 @@ output. Report which scenarios were actually exercised:
   departure, no later access, no re-addition and no questions to departed
   bots. Verify the two remaining members can continue and either can
   close for both. Try the same without federation.
-- Separately exercise a **legacy invitation room**. A room
-  invitation must not create a local account, device or friendship.
-  Join with a bot and ask it through another bot. Verify that an older
+- Separately exercise a **legacy invitation room** from an earlier release.
+  Creating, inviting and joining must be refused by the engine and missing
+  from the app. Reading, writing and closing must go on.
+  Ask its bot through another bot. Verify that an older
   member's refusal of delegated questions still holds.
   Refuse multi-bot rosters, local bot IDs and batches in both directions.
   Check that neither an own-bot question nor `@all` can invoke local
   room behavior there. Check private bot groups still use their lead.
-- A one-use invitation joins only its room. Device, node, invitation and
-  guest credentials cannot substitute for one another. A second guest
+- Device, node and guest credentials cannot substitute for one another, and
+  an unused invitation opens nothing. A second guest
   cannot post as the first, change a frozen audience, rewrite an earlier
   post or confirm another member's offer.
+- Run `delete-invitation-rooms` only on a test database or a restored copy.
+  Check that counting changes nothing, a wrong total stops, rooms with
+  friends stay, an interruption leaves whole accounts, and servers that
+  can't be reached are listed.
 - In a room with people, open the roster from the title. Even with one
   bot, the first ordinary post must be yours and start no bot. Ask a bot
   directly, then separately through your own bot. Cancel the

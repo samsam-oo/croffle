@@ -99,7 +99,7 @@ a mention as a [guest](#guest-bots).
 | App / browser ↔ engine | Stolen or brute-forced pairing tokens; replay of a used token; stolen device key; session hijacking; unauthenticated access to the exposed engine port; malicious input reaching the engine. |
 | Local account ↔ other users of the same engine | Pairing to the wrong workspace, a guessed handle, a reused object number, stale permission or background work after suspension, a compromised operator or CLI reading data across workspaces. See [Local accounts](#local-accounts). |
 | Engine ↔ federated domain | Spoofed contacts, public requests triggering outbound connections, stale grants, retained copies and delayed revocation. Trust DNS, TLS, participating operators and the room host. See [Federation](#federation). |
-| Guest engine ↔ room host | A leaked invite, false identity, forged question or confirmation, withheld closure, untrusted input steering a bot, private context in an answer or AI costs imposed on an owner. See [Shared rooms](#shared-rooms). |
+| Guest engine ↔ room host | A false identity, forged question or confirmation, withheld closure, untrusted input steering a bot, private context in an answer or AI costs imposed on an owner. See [Shared rooms](#shared-rooms). |
 | Node → engine (outbound connection) | Rogue node pairing with an engine; impersonation of an approved node; a node exceeding its approved scopes; a compromised engine abusing node access. |
 | Engine ↔ browser service | A compromised browser container answering the engine with forged or oversized replies; anything else that can open the unauthenticated Unix socket controlling every bot's default browser; hostile pages escaping Chromium's sandbox to the bots' sign-ins. See [Browsers for bots](#browsers-for-bots). |
 | Engine ↔ Vault reader ↔ provider | A compromised host, program or node seeing credentials and results, reading more than intended, returning a different account's value or changing originals with a writable token. See [External Vault providers](#external-vault-providers). |
@@ -284,7 +284,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Local accounts and friends | [ADR 0163](adr/0163-local-accounts-and-friends.md) (proposed). `GET`/`POST /api/accounts` and `GET`/`POST /api/social` require an active device; usual origin and JSON rules, POST limits 128 KiB and 544 KiB respectively. See [Local accounts](#local-accounts). |
 | Native app updates | `GET /api/app-versions` is public after ingress, with the usual origin and query restrictions and `Cache-Control: no-store`. Only two minimum versions, no account or installation data. See [Native app updates](#native-app-updates). |
 | Federation | [ADR 0210](adr/0210-friends-across-engines.md) and [ADR 0301](adr/0301-change-the-federation-domain.md) (proposed). `GET`/`POST /api/federation` require a paired device; policy changes require owner or admin. Only `POST /api/federation/exchange` is for peer traffic. See [policy, verification and limits](#federation). |
-| Shared rooms | [ADR 0159](adr/0159-independent-accounts.md) (proposed). `GET`/`POST /api/people` and `GET /api/people/pending` require a paired device. `POST /api/people/exchange` is a separate engine route with an invitation or room credential, no browser `Origin`. Both POST bodies: JSON up to 64 KiB; owner POST up to 120 s, exchange 10 s, exceptions to the general HTTP limits below. See [Shared rooms](#shared-rooms). |
+| Shared rooms | [ADR 0159](adr/0159-independent-accounts.md) (proposed). `GET`/`POST /api/people` and `GET /api/people/pending` require a paired device. `POST /api/people/exchange` is a separate engine route with a room credential, no browser `Origin`. Both POST bodies: JSON up to 64 KiB; owner POST up to 120 s, exchange 10 s, exceptions to the general HTTP limits below. See [Shared rooms](#shared-rooms). |
 | Engine ingress | By default, the client address must be loopback, private IPv4 (the three RFC 1918 ranges), link-local (IPv4 RFC 3927, IPv6 `fe80::/10`), or IPv6 ULA (`fc00::/7`); IPv4-mapped IPv6 is checked as IPv4. Unspecified, multicast, and broadcast addresses are always rejected. `CROFFLE_TRAEFIK_HOST` selects [Dokploy ingress](#dokploy-ingress) instead of the following direct and keyed rules. With `CROFFLE_PROXY_KEY`, non-loopback peers must send exactly one matching `X-Croffle-Proxy-Key` (constant-time compare) and exactly one `X-Forwarded-For` holding one bare IP; peer and client both pass the policy. Without a key, any `X-Croffle-Proxy-Key` or `X-Forwarded-For` is rejected. Both direct and keyed modes reject `Forwarded` and `X-Real-IP` and allow loopback without proof or `X-Forwarded-For`. In every mode, ingress rejections return `403` `{"error":"forbidden"}` and proxy headers are stripped after admission. |
 | Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`, `POST /api/bots/profile`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/pair`, `GET`/`POST /api/nodes/linked` (see Linked node), `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/name`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, `GET /api/sessions/{id}/screenshots`, `GET /api/devices`, `POST /api/devices/{id}/revoke`, `GET`/`POST /api/telemetry`, `POST /api/telemetry/report`, `GET`/`POST /api/notifications`, `GET`/`POST /api/notifications/web`, `GET /api/notifications/binding`, `POST /api/notifications/preview`, `GET /api/ai`, `POST /api/ai/accounts`, `POST /api/ai/settings`, `GET`/`POST /api/ai/learning` and `GET`/`POST /api/ai/dreams` (see Learning settings and Dream ideas), `GET`/`POST /api/ai/permissions` (see Bot permissions), `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/images` (see Accounts for pictures), `POST /api/ai/models`, `POST /api/ai/login`, `POST /api/ai/rename`, `POST /api/ai/remove`, `POST /api/ai/cancel`, `GET /api/jobs`, `GET /api/jobs/{id}` and `POST /api/jobs/{id}/stop` (see Background commands), `POST /api/documents`, `GET`/`POST /api/chat/tree`, `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see Images in chat), `POST /api/chat/files`, `GET /api/chat/files/{cursor}` and `GET /api/chat/files/{cursor}/{index}` (see Files in chat), `GET`/`POST /api/mcp`, `GET /api/mcp/nodes/{id}`, and `GET`/`POST /api/mcp/oauth` (see MCP servers, MCP through a node, and MCP OAuth sign-in), `GET /api/mcp/oauth/callback` and the fixed pages `GET /mcp/oauth/connected` and `/mcp/oauth/failed` (no device key; see MCP OAuth sign-in), `POST /api/mcp/oauth/callback` (device key; see MCP sign-in from the app window), the node link `GET /node`, and, when the web UI is loaded, `GET`/`HEAD` of `/`, the app's page paths, and `/assets/{name}` (see Engine web UI) are described below. Only the `POST` routes accept a body: `application/json` (else `415`; `POST /api/chat/images` takes `image/png` or `image/jpeg` instead), at most 1 KiB (else `413`; `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/bot-import` and both notification registration routes up to 8 KiB, `POST /api/bots/import` up to 32 MiB with notes or chats and 1 MiB otherwise, `POST /api/chat/images` up to 4 MiB, `POST /api/chat/files` up to about 20 MiB, `POST /api/ai/settings` and `POST /api/documents` up to 128 KiB, `POST /api/bots/profile` up to 648 KiB, `POST /api/ai/dreams` up to 64 KiB, `POST /api/chat/tree` up to 4 KiB, see Chat tree, and `POST /api/chat/archived` up to 8 KiB, see Archived chat discovery), unknown fields rejected. On `POST /api/*`, `GET /ws`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, and `GET /api/sessions/{id}/screenshots`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https` or [Dokploy ingress](#dokploy-ingress) validates HTTPS or WSS; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. `POST /api/pair` also uses `422` to request a [profile for first owner setup or a member invitation](#pairing-with-a-profile). Everything else gets a fixed JSON error (`400` query string, except on `GET /api/usage`, `GET /api/jobs` and on a page path (see Engine web UI), `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s, 60 s for `POST /api/chat/images` and `POST /api/pair`, 85 s for `POST /api/vault`, 90 s for `POST /api/chat/tree`, 120 s for `POST /api/bots/import`, 180 s for `POST /api/nodes/{id}/bot-import` and `POST /api/chat/files`). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `nosniff` and `no-referrer` on every response, and `no-store` plus a `default-src 'none'; frame-ancestors 'none'` CSP on every response except where the web UI sets its own (see Engine web UI). No debug endpoints. |
 | Bot import | [Discovery, preview and creation](documents.md#import-api) require an active device in its own workspace. `POST /api/nodes/{id}/bot-import` returns matching folder paths and the names of OpenMausBot bots for discovery or relays matching node files for preview, including whole databases if history is requested. `POST /api/bots/import` creates a new bot, documents and archived private chats from selected text and inline images. See [Bot import](#bot-import) for exposure before and after review. |
@@ -5649,7 +5649,6 @@ only with people who trust its operator and can share its resources.
   results are hidden from ordinary members. Knowing `/settings/members`
   grants nothing. **Friends → Add friend** only sends a friend request.
   No pairing grants friendship. Do not share your own link.
-  A [room invite](#invitations-reach-and-storage) is different.
 - **A device QR code is the secret link itself.** Unlike **My QR code**
   for friends, **Pair another device** grants access to your account,
   not a new member account. Anyone who sees it can race you to redeem
@@ -6351,38 +6350,29 @@ multi-bot rosters or batches through `/api/people/exchange`.
   pending requests omit `rule`. Only the latest 32 closed rooms are
   included alongside the current ones; older history is still stored.
   `GET /api/people/pending` gives just room and bot IDs for
-  pending requests. `POST /api/people` handles `profile`, `create`,
-  `invite`, `join`, `start`, `close`, `send`, `confirm`, `cancel` and
-  `resolve`. Reject `rules` and `preview`. A node key cannot do these.
-  The app talks to its own origin only. Owners passing an invitation
-  see it, not the resulting guest credential. Plain HTTP between an app and
-  its engine can still expose everything, including the invite, device
+  pending requests. `POST /api/people` handles `profile`, `start`, `close`,
+  `send`, `confirm`, `cancel` and `resolve`. Reject `create`, `invite`,
+  `join`, `rules` and `preview`. A node key cannot do these.
+  The app talks to its own origin only. Plain HTTP between an app and
+  its engine can still expose everything, including the device
   key and private requests, regardless of TLS between engines.
-- **Legacy rooms only.** The following invitation, exchange, destination
-  and guest key rules are separate from federation.
-  `<origin>/#room=<ROOM_ID>&key=<INVITE_SECRET>` carries a
-  32-hex room ID and a 64-hex bearer secret. Treat the entire string as a
-  secret. Paste it only into Join room on your own engine. Anyone with a
-  copy can join first. Keep it out of address bars, chat, screenshots,
-  logs and clipboard history. The host stores a hash. At most seven
-  outstanding invites per room, one use each, ten minutes; starting or
-  closing invalidates outstanding invitations.
-  The app joins with `allow_bots: true` when bringing a bot. Existing
+- **Legacy rooms only.** The following exchange, destination
+  and guest key rules are separate from federation. Nobody can create,
+  invite to or join such a room any more; invitations given out earlier
+  open nothing. Existing
   membership choices remain fixed: a bot with `allow_bots: false` cannot
   receive delegated questions.
 - **Exchange.** Only the guest dials the host. The guest sends
-  `Authorization: Croffle-Invite <INVITE_SECRET>` to join, registering a
-  hash of its own guest credential; then `Authorization: Croffle-Room
+  `Authorization: Croffle-Room
   <GUEST_KEY>` to pull, post or close. No query or browser `Origin`. This
   is not a device bearer token. Pull returns the room timeline or `204`
   when unchanged. No local bot ID, private brief or draft is a field
   of that timeline. Keep request headers and bodies out of proxy logs.
-- **Destination.** The host app's request origin supplies the invite
-  address. Guest requests use public HTTPS with checked, pinned addresses,
-  not a private LAN host. For development only, HTTP to `127.0.0.1`,
-  `[::1]` or `localhost` requires loopback at both the local origin and
-  admitted client. Loopback is relative to the engine, not the browser;
-  an untrusted invite can direct a local test engine at a local port.
+- **Destination.** The address is the one in the invitation accepted back
+  then. Guest requests use public HTTPS with checked, pinned addresses,
+  not a private LAN host. HTTP is possible only to `127.0.0.1`,
+  `[::1]` or `localhost`, for development; joining there needed a client
+  on the same machine.
   HTTPS must reach the trusted proxy, which proves the forwarded scheme
   and client address. The regular [ingress policy](#local-network-transport)
   still applies. Restrict public access to `POST /api/people/exchange`;
@@ -6396,6 +6386,13 @@ multi-bot rosters or batches through `/api/people/exchange`.
   the host to close and start a new room. This is not a sealed file whose
   decryption is checked at startup. Room data and pending drafts are in
   clear in PostgreSQL and its backups. Protect both.
+- **Deletion.** `croffle-engine delete-invitation-rooms` deletes these rooms
+  in every account, only with the exact total an operator confirms
+  ([steps](../README.md#delete-legacy-invitation-rooms)). It needs database
+  access and has no HTTP route. The engine key is used to tell hosts. The
+  report names room IDs, host addresses and guests' account IDs, never
+  names or texts. Events of the bots' hidden chats, notes, AI provider
+  sessions, backups and other installations' copies remain.
 - **Earlier private instructions.** Upgrading does not erase instructions
   stored for friends, rooms or pending reviews. Treat this data and its
   backups as sensitive. The engine neither returns these settings nor

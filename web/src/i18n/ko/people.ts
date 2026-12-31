@@ -262,31 +262,14 @@ export default {
   "people.expand.separate": "{bots} 봇과 함께하는 새 그룹 채팅",
   "people.expand.start": "새 채팅 시작",
 
-  "people.room.agree":
-    "이 호스트를 신뢰하고, 이 채팅방에 정보를 공유하는 데 동의해요",
-  "people.room.bot": "함께할 봇",
-  "people.room.bot.none": "봇 없음",
+  "people.room.alone":
+    "이 채팅방에는 이제 아무도 참여할 수 없어요. 닫고 친구와 새 채팅을 시작해 주세요.",
   "people.room.closeAll": "모두 내보내고 닫기",
   "people.room.closed": "닫힌 채팅방이에요.",
-  "people.room.host": "채팅방 호스트",
-  "people.room.join": "채팅방 참여",
   "people.room.leave": "채팅방 나가기",
   "people.room.log": "채팅방 메시지",
   "people.room.start": "채팅방 시작",
-  "people.room.visible":
-    "모든 참여자가 내 이름({name}), 계정 ID, 메시지를 볼 수 있어요.",
-  "people.room.visibleBot":
-    "모든 참여자가 내 이름({name}), 계정 ID, 봇, 메시지를 볼 수 있어요.",
   "people.room.waiting": "호스트가 시작하기를 기다리고 있어요.",
-  "people.invite": "일회용 초대 링크",
-  "people.invite.another": "초대 링크 하나 더 만들기",
-  "people.invite.copied": "초대 링크를 복사했어요.",
-  "people.invite.copy": "초대 링크 복사",
-  "people.invite.copyFailed": "선택된 초대 링크를 직접 복사해 주세요.",
-  "people.invite.create": "초대 링크 만들기",
-  "people.invite.invalid":
-    "기기 연결 링크가 아니라 채팅방 초대 링크 전체를 붙여넣어 주세요.",
-  "people.invite.limits": "한 번만 사용 · 10분 동안 유효",
 
   "people.problem.addressUnreachable":
     "요청을 보내지 못했어요. 주소나 내 서버의 페더레이션 설정을 확인해 주세요.",
@@ -321,10 +304,6 @@ export default {
     "다른 기기에서 바뀌었어요. 최신 내용을 확인하고 다시 시도해 주세요.",
   "people.problem.roomFull":
     "채팅 한도에 도달했어요. 새 채팅을 시작해 이어 가 주세요.",
-  "people.problem.roomInvite":
-    "사람을 초대하려면 밖에서 접속할 수 있는 HTTPS 엔진 주소를 써야 해요.",
-  "people.problem.roomJoin":
-    "참여하지 못했어요. 호스트를 확인하고 새 초대 링크를 받아 주세요.",
   "people.problem.roomLimited":
     "한도에 도달했어요. 채팅방을 확인하고 다시 시도해 주세요.",
   "people.problem.roomRefused":

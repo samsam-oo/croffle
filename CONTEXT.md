@@ -781,7 +781,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   to [legacy invitation rooms](README.md#legacy-invitation-rooms).
   Those keep their history, fixed audience, at most one bot per person
   and one other person's bot per question. There `@all` is literal text.
-  Joining with a bot lets others ask it through their bots. Earlier
+  Nobody can create or join one any more, and the operator can
+  [delete them all](README.md#delete-legacy-invitation-rooms). Earlier
   choices stay fixed. No friendship follows from membership.
   Private chats with one's own bots are distinct from both kinds of room.
   **Ask** as **Myself** in Friends opens a separate one-to-one chat
@@ -4709,7 +4710,7 @@ These items are not decided. Do not treat any of them as a requirement.
 - **Backups.** Backing up engine data and VMs is the OLLO platform's concern,
   not croffle's.
 - **Hosting mutually untrusted tenants.** Local accounts share a trusted
-  installation. A friend request or room invite does not grant a local
+  installation. A friend request does not grant a local
   account. No global account directory or search across installations.
 - **Relay tunnels.** The engine is reached directly through its exposed port.
 

@@ -271,8 +271,7 @@ export interface People {
 }
 
 export type Action =
-  | { op: "join"; code: string; bot_id: number | null; allow_bots: boolean }
-  | { op: "invite" | "start" | "close"; room: string }
+  | { op: "start" | "close"; room: string }
   | {
       op: "send";
       room: string;
@@ -294,17 +293,12 @@ export type Action =
       text: string;
     };
 
-export interface Result {
-  room?: string;
-  code?: string;
-}
-
-/** Simple forms stay in place when the shell reports a refusal. */
-export type Submit = (action: Action, done?: (result: Result) => void) => void;
+/** The shell reports a refusal. */
+export type Submit = (action: Action) => void;
 
 export interface RoomProps {
   readonly local: Local;
   readonly pending: Pending[];
-  readonly run: (action: Action) => Promise<Result>;
+  readonly run: (action: Action) => Promise<void>;
   readonly busy: boolean;
 }

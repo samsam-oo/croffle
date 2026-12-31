@@ -35,7 +35,6 @@ import {
 } from "./api";
 import { Contacts, type Destination } from "./Contacts";
 import { Delegation } from "./Delegation";
-import { RoomForm } from "./Forms";
 import { RoomDrafts } from "./drafts";
 import { Inbox, pendingForBot } from "./Inbox";
 import { Room } from "./Room";
@@ -48,13 +47,11 @@ import {
   type Local,
   type People,
   type PeopleApi,
-  type Result,
   type Submit,
 } from "./types";
 import { usePoll } from "./usePoll";
 
 const HOME = "people";
-const JOIN = "people/join";
 const ROOM_CHANGES = [RpcMethod.PEOPLE_GET];
 const ACCOUNT_CHANGES = [RpcMethod.ACCOUNTS_GET];
 const FEDERATION_CHANGES = [RpcMethod.FEDERATION_GET];
@@ -73,15 +70,6 @@ function show(page: string) {
 function isMembers(settings: string | null) {
   return settings === "members" || settings === "members/items/members";
 }
-
-const backToFriends = {
-  get label() {
-    return t("people.friends.back");
-  },
-  open() {
-    navigate("chat", HOME, "replace");
-  },
-};
 
 export function openThread(id: string) {
   show(`shared/${id}`);
@@ -106,7 +94,7 @@ interface PeopleView {
   threads: SharedThread[];
   busy: boolean;
   posting: boolean;
-  run: (action: Action) => Promise<Result>;
+  run: (action: Action) => Promise<void>;
   submit: Submit;
   api: PeopleApi | null;
   domain: string | null | undefined;
@@ -116,7 +104,6 @@ interface PeopleView {
   showContact: (page: Destination) => void;
   notice: ReactNode;
   membersNotice: ReactNode;
-  back: { label: string; open: () => void } | null;
   review: (id: string) => void;
   drafts: RoomDrafts;
   setReview: (open: boolean) => void;
@@ -149,11 +136,10 @@ export function usePeople(
   const directory = home || members;
   const administration =
     settings === "federation" || settings === "federation/items/federation";
-  const external = route === JOIN;
   // Behind the list on a phone keep the draft, but stop marking messages read.
   const request = destination?.kind === "request" ? destination.target : null;
   const [selected, setSelected] = useState({ room: opened, request });
-  const active = home || external || opened !== null;
+  const active = home || opened !== null;
   const rooms = usePoll(key, online, active, load, ROOM_CHANGES);
   const candidate = route === "list" ? selected.room : opened;
   const current = useMemo(
@@ -272,30 +258,28 @@ export function usePeople(
     const entry: unknown = window.history.state;
     return change(
       async () => {
-        const reply = await post(key, action);
+        await post(key, action);
         // Leaving refreshes the list immediately.
-        if (action.op === "close" && window.history.state === entry)
-          return reply;
-        if (action.op !== "invite") await rooms.refresh();
-        return reply;
+        if (action.op === "close" && window.history.state === entry) return;
+        await rooms.refresh();
       },
       (reason) => problem(reason, action),
-      ({ room }) => {
+      () => {
         if (action.op === "close" && window.history.state === entry) {
           // The wide layout resolves the list from its selection synchronously.
           flushSync(() => {
             setSelected({ room: null, request: null });
             navigate("workspace", "list", "replace");
           });
-        } else if (room !== undefined) openThread(room);
+        }
       },
       setError,
       action.op === "send" ? action.room : null,
     );
   };
-  const submit: Submit = (action, done) => {
-    // Errors are already announced by change; leave the form intact.
-    run(action).then(done, () => undefined);
+  const submit: Submit = (action) => {
+    // Errors are already announced by change.
+    run(action).catch(() => undefined);
   };
   const api: PeopleApi | null =
     users.data === null || social.data === null
@@ -410,7 +394,7 @@ export function usePeople(
         className={cn(
           "flex shrink-0 flex-wrap items-center gap-2 rounded-lg p-2",
           "bg-destructive/10 text-sm text-destructive",
-          !directory && !external && "mx-3 my-2",
+          !directory && "mx-3 my-2",
         )}
       >
         {t(message)}
@@ -454,7 +438,6 @@ export function usePeople(
     drafts,
     data: rooms.data,
     domain: federation.failed ? undefined : federation.data,
-    back: external ? backToFriends : null,
     contactPage,
     showContact,
     entry: (
@@ -715,9 +698,8 @@ export function PeoplePane({
     );
   }
 
-  const home = route === HOME;
-  const root = home && (api === null || contactPage === "home");
-  const title = t(home ? "people.friends" : "people.room.join");
+  const root = api === null || contactPage === "home";
+  const title = t("people.friends");
   const reviewButton = (id: string, title: string) => (
     <Button
       key={id}
@@ -734,23 +716,21 @@ export function PeoplePane({
   const notices = (
     <>
       {people.notice}
-      {home &&
-        threads.map(({ id, title, pending }) =>
-          pending ? reviewButton(id, title) : null,
-        )}
-      {home &&
-        data?.rooms.map((local) => {
-          if (!isDirectReview(local) || local.room.status !== "active")
-            return null;
-          const { id, members } = local.room;
-          const requester = members.find((member) => member.id !== local.me);
-          if (!requester) return null;
-          const bots = roomParticipants(members).map((bot) => bot.label);
-          return reviewButton(
-            id,
-            `${memberLabel(requester, members)} → ${bots.join(", ")}`,
-          );
-        })}
+      {threads.map(({ id, title, pending }) =>
+        pending ? reviewButton(id, title) : null,
+      )}
+      {data?.rooms.map((local) => {
+        if (!isDirectReview(local) || local.room.status !== "active")
+          return null;
+        const { id, members } = local.room;
+        const requester = members.find((member) => member.id !== local.me);
+        if (!requester) return null;
+        const bots = roomParticipants(members).map((bot) => bot.label);
+        return reviewButton(
+          id,
+          `${memberLabel(requester, members)} → ${bots.join(", ")}`,
+        );
+      })}
     </>
   );
 
@@ -774,7 +754,7 @@ export function PeoplePane({
           lg:thread-width lg:px-6 lg:pt-8
         "
       >
-        {home && api !== null ? (
+        {api !== null ? (
           <Contacts
             key={api.accounts.me.id}
             destination={contactPage}
@@ -790,38 +770,24 @@ export function PeoplePane({
         ) : (
           <>
             <div
-              className={cn(
-                `
-                  flex items-center
-                  max-lg:-mx-4
-                  lg:min-h-12 lg:gap-2
-                `,
-                home ? "max-lg:tab-header" : "max-lg:pane-header",
-              )}
+              className="
+                flex items-center
+                max-lg:-mx-4 max-lg:tab-header
+                lg:min-h-12 lg:gap-2
+              "
             >
               {navigation}
               <h2
-                className={cn(
-                  "text-xl font-semibold",
-                  home
-                    ? "max-lg:text-2xl max-lg:tracking-tight"
-                    : "max-lg:text-lg",
-                )}
+                className="
+                  text-xl font-semibold
+                  max-lg:text-2xl max-lg:tracking-tight
+                "
               >
                 {title}
               </h2>
             </div>
             {notices}
             {loading}
-            {home || data === null ? null : (
-              <RoomForm
-                key={data.profile.name}
-                bots={engine.bots}
-                profile={data.profile}
-                submit={submit}
-                busy={busy}
-              />
-            )}
           </>
         )}
       </div>

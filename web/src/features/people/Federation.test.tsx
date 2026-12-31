@@ -211,13 +211,12 @@ describe("Friend addresses", () => {
     ).toBeNull();
   });
 
-  it("keeps room invitations out of the directory and dismisses the dialog without sending", async () => {
+  it("offers no room of invitation codes and dismisses the dialog without sending", async () => {
     const { user, writes } = openFriends();
     const add = await screen.findByRole("button", { name: "Add friend" });
-    expect(screen.queryByRole("button", { name: "Join room" })).toBeNull();
     await user.click(add);
     const dialog = within(screen.getByRole("dialog", { name: "Add friend" }));
-    expect(dialog.getByRole("button", { name: "Join room" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /room/iu })).toBeNull();
     await user.type(dialog.getByRole("textbox", { name: "Username" }), "river");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();

@@ -35,6 +35,7 @@ pub mod accounts;
 pub mod approvals;
 pub mod domain;
 pub mod engine;
+pub mod invitations;
 pub mod log;
 pub mod mcp;
 pub mod node;

@@ -1,5 +1,5 @@
 //! Outbound only: a host never has a callback address or a credential for
-//! this engine. Only the explicitly accepted invitation selects an origin.
+//! this engine. Only the invitation accepted back then selects an origin.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -11,19 +11,20 @@ use sqlx::PgConnection;
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{AppState, Exchange, Fault, INVITE, Message, ROOM, Timeline, auth, policy};
+use super::{AppState, Exchange, Fault, Message, ROOM, Timeline, auth, policy};
+use crate::db::PgPool;
 use crate::mcp::transport::{webhook_client, webhook_endpoint};
 use crate::{guard, outbound, secrets};
 
 /// A canonical origin only. Never accept a supplied path, userinfo, query,
-/// fragment, or alternate spelling of a loopback IP. The loopback exception
-/// is only enabled at join by an owner using a local client on this machine.
-pub(super) fn endpoint(origin: &str, loopback: bool) -> Result<Url, Fault> {
+/// fragment, or alternate spelling of a loopback IP. Only an owner using a
+/// local client on this machine could join a room on loopback.
+fn endpoint(origin: &str) -> Result<Url, Fault> {
     if origin.len() > 1024 {
         return Err(Fault::Invalid);
     }
     guard::check(origin)?;
-    let mut url = if loopback && origin.starts_with("http://") {
+    let mut url = if origin.starts_with("http://") {
         let url = Url::parse(origin).map_err(|_| Fault::Invalid)?;
         if !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")) {
             return Err(Fault::Invalid);
@@ -88,13 +89,7 @@ async fn request(url: Url, key: &str, op: &Exchange) -> Result<Option<Timeline>,
 }
 
 async fn fetch(url: Url, key: &str, op: &Exchange) -> Result<Option<Timeline>, Fault> {
-    let scheme = if matches!(op, Exchange::Join { .. }) {
-        INVITE
-    } else {
-        ROOM
-    };
-    let mut header =
-        HeaderValue::from_str(&format!("{scheme} {key}")).map_err(|_| Fault::Invalid)?;
+    let mut header = HeaderValue::from_str(&format!("{ROOM} {key}")).map_err(|_| Fault::Invalid)?;
     header.set_sensitive(true);
     let mut response = client(&url)
         .await?
@@ -110,9 +105,6 @@ async fn fetch(url: Url, key: &str, op: &Exchange) -> Result<Option<Timeline>, F
             return Ok(None);
         }
         // A remote refusal must never log the local device out.
-        StatusCode::UNAUTHORIZED if matches!(op, Exchange::Join { .. }) => {
-            return Err(Fault::Unauthorized);
-        }
         StatusCode::BAD_REQUEST
         | StatusCode::UNAUTHORIZED
         | StatusCode::FORBIDDEN
@@ -143,100 +135,6 @@ async fn fetch(url: Url, key: &str, op: &Exchange) -> Result<Option<Timeline>, F
     Ok(Some(room))
 }
 
-pub(in crate::people) async fn join(
-    state: &AppState,
-    code: &str,
-    bot_id: Option<i64>,
-    allow_bots: bool,
-    loopback: bool,
-) -> Result<String, Fault> {
-    if code.len() > 2048 {
-        return Err(Fault::Invalid);
-    }
-    let (origin, invitation) = code.trim().split_once("/#room=").ok_or(Fault::Invalid)?;
-    let (room, token) = invitation.split_once("&key=").ok_or(Fault::Invalid)?;
-    if !policy::valid_id(room) || !super::valid_key(token) {
-        return Err(Fault::Invalid);
-    }
-    let url = endpoint(origin, loopback)?;
-    let (mut tx, member) = super::admission(state, bot_id, allow_bots).await?;
-    let invite_hash = auth::digest(token.as_bytes());
-    let key = credential(origin, room, &member.id, &invite_hash)?;
-    let attempt = super::id()?;
-    let reserved = sqlx::query(
-        "INSERT INTO croffle.people_joining (room, attempt) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(room)
-    .bind(&attempt)
-    .execute(&mut *tx)
-    .await?;
-    // Test for an existing room *after* serializing on the slot: the
-    // previous attempt may just have exchanged its slot for a room.
-    if reserved.rows_affected() != 1
-        || sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM croffle.people_rooms WHERE id = $1)",
-        )
-        .bind(room)
-        .fetch_one(&mut *tx)
-        .await?
-    {
-        return Err(Fault::Conflict);
-    }
-    tx.commit().await?;
-
-    let op = Exchange::Join {
-        room: room.into(),
-        member,
-        key_hash: hex::encode(auth::digest(key.as_bytes())),
-    };
-    let result = match request(url, token, &op).await {
-        // The owner may have retried after losing a successful redemption's
-        // reply. A previously enrolled engine can still prove membership;
-        // the invitation never redeems twice, even in that case.
-        Err(Fault::Unauthorized) => {
-            let pull = Exchange::Pull {
-                room: room.into(),
-                known: None,
-            };
-            request(endpoint(origin, loopback)?, &key, &pull).await
-        }
-        other => other,
-    };
-    let mut tx = state.pool.begin().await?;
-    let released =
-        sqlx::query("DELETE FROM croffle.people_joining WHERE room = $1 AND attempt = $2")
-            .bind(room)
-            .bind(attempt)
-            .execute(&mut *tx)
-            .await?;
-    if released.rows_affected() != 1 {
-        return Err(Fault::Conflict);
-    }
-    let (timeline, member) = match (result, op) {
-        (Ok(Some(timeline)), Exchange::Join { member, .. })
-            if timeline.id == room
-                && timeline.status == "open"
-                && timeline.host != member.id
-                && timeline.members.contains(&member) =>
-        {
-            (timeline, member)
-        }
-        (result, _) => {
-            tx.commit().await?;
-            return Err(result.err().unwrap_or(Fault::Invalid));
-        }
-    };
-    super::insert(
-        tx,
-        &timeline,
-        &member.id,
-        bot_id,
-        Some((origin, &invite_hash)),
-    )
-    .await?;
-    Ok(timeline.id)
-}
-
 #[derive(sqlx::FromRow)]
 struct Upstream {
     origin: String,
@@ -248,29 +146,25 @@ struct Upstream {
 }
 
 impl Upstream {
-    async fn get(state: &AppState, room: &str) -> Result<Option<Self>, Fault> {
+    async fn get(pool: &PgPool, room: &str) -> Result<Option<Self>, Fault> {
         Ok(sqlx::query_as(
             "SELECT origin, me, invite_hash, version, status, close_pending \
              FROM croffle.people_rooms WHERE id = $1 AND origin IS NOT NULL",
         )
         .bind(room)
-        .fetch_optional(&state.pool)
+        .fetch_optional(pool)
         .await?)
     }
 
     async fn request(&self, room: &str, op: &Exchange) -> Result<Option<Timeline>, Fault> {
         let key = credential(&self.origin, room, &self.me, &self.invite_hash)?;
-        request(endpoint(&self.origin, true)?, &key, op).await
+        request(endpoint(&self.origin)?, &key, op).await
     }
-}
 
-pub(in crate::people) async fn sync(state: &AppState, room: &str) -> Result<(), Fault> {
-    let Some(peer) = Upstream::get(state, room).await? else {
-        return Ok(());
-    };
-    if peer.close_pending {
+    /// Tell the host of a room that is closed here.
+    async fn leave(&self, pool: &PgPool, room: &str) -> Result<(), Fault> {
         let op = Exchange::Close { room: room.into() };
-        let closed = peer.request(room, &op).await?.ok_or(Fault::Invalid)?;
+        let closed = self.request(room, &op).await?.ok_or(Fault::Invalid)?;
         if closed.id != room || closed.status != "closed" {
             return Err(Fault::Invalid);
         }
@@ -279,8 +173,26 @@ pub(in crate::people) async fn sync(state: &AppState, room: &str) -> Result<(), 
             "UPDATE croffle.people_rooms SET close_pending = false WHERE id = $1 AND close_pending",
         )
         .bind(room)
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
+        Ok(())
+    }
+}
+
+/// Tells the host, unless it knows, that `room` is closed here.
+pub(in crate::people) async fn leave(pool: &PgPool, room: &str) -> Result<(), Fault> {
+    match Upstream::get(pool, room).await? {
+        Some(peer) if peer.close_pending => peer.leave(pool, room).await,
+        _ => Ok(()),
+    }
+}
+
+pub(in crate::people) async fn sync(state: &AppState, room: &str) -> Result<(), Fault> {
+    let Some(peer) = Upstream::get(&state.pool, room).await? else {
+        return Ok(());
+    };
+    if peer.close_pending {
+        peer.leave(&state.pool, room).await?;
     } else if peer.status != "closed" {
         let op = Exchange::Pull {
             room: room.into(),
@@ -325,7 +237,9 @@ pub(super) async fn authorize(
 }
 
 pub(super) async fn send(state: &AppState, room: &str, message: Message) -> Result<(), Fault> {
-    let peer = Upstream::get(state, room).await?.ok_or(Fault::Invalid)?;
+    let peer = Upstream::get(&state.pool, room)
+        .await?
+        .ok_or(Fault::Invalid)?;
     if peer.status != "active" {
         return Err(Fault::Conflict);
     }
@@ -424,17 +338,16 @@ mod tests {
             "http://127.1:3000",
             "http://localhost.example.com:3000",
         ] {
-            assert!(endpoint(origin, true).is_err(), "{origin}");
+            assert!(endpoint(origin).is_err(), "{origin}");
         }
-        assert!(endpoint("http://localhost:3000", false).is_err());
         assert_eq!(
-            endpoint("http://[::1]:3000", true)
+            endpoint("http://[::1]:3000")
                 .expect("local client")
                 .as_str(),
             "http://[::1]:3000/api/people/exchange"
         );
         assert_eq!(
-            endpoint("https://engine.example.com", false)
+            endpoint("https://engine.example.com")
                 .expect("public origin")
                 .as_str(),
             "https://engine.example.com/api/people/exchange"

@@ -25,7 +25,6 @@ import type {
   Pending,
   People,
   Profile,
-  Result,
   Seat,
   SharedBot,
   SocialAction,
@@ -649,41 +648,15 @@ export function directoryProblem(
   }
 }
 
-/** The engine contacts the host. Never follow an invite or send it a device key. */
-export function inviteOrigin(code: string): string | null {
-  if (code.length > 2048 || !URL.canParse(code)) return null;
-  const { origin, protocol, hostname, hash } = new URL(code);
-  const local =
-    hostname === "127.0.0.1" ||
-    hostname === "[::1]" ||
-    hostname === "localhost";
-  if (protocol !== "https:" && !(local && protocol === "http:")) return null;
-  return code === `${origin}/${hash}` &&
-    /^#room=[a-f0-9]{32}&key=[a-f0-9]{64}$/.test(hash)
-    ? origin
-    : null;
-}
-
-export async function post(key: string, action: Action): Promise<Result> {
-  const data = record(
+export async function post(key: string, action: Action): Promise<void> {
+  record(
     await request(RpcMethod.PEOPLE_CHANGE, key, action, undefined, 125_000),
   );
-  switch (action.op) {
-    case "join":
-      return { room: identifier(data["room"]) };
-    case "invite": {
-      const code = text(data["code"]);
-      if (inviteOrigin(code) === null) throw invalid();
-      return { code };
-    }
-    default:
-      return {};
-  }
 }
 
 /**
  * The key of the text for a refusal. Keep refusals local and never display a
- * response body or an invite code.
+ * response body.
  */
 export function problem(error: unknown, action: Action): PlainKey {
   switch (error instanceof RequestError ? error.code : "unavailable") {
@@ -696,8 +669,6 @@ export function problem(error: unknown, action: Action): PlainKey {
     case "forbidden":
     case "invalid":
     case "not_found":
-      if (action.op === "join") return "people.problem.roomJoin";
-      if (action.op === "invite") return "people.problem.roomInvite";
       return "people.problem.roomRefused";
     default:
       return "people.problem.roomUnconfirmed";

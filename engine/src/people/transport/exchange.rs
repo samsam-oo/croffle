@@ -1,6 +1,6 @@
-//! Machine-only ingress. An invitation can add one member; after that the
-//! verifier of a room key, not an author supplied by the client, identifies
-//! a guest. There is no operation for starting a room or changing a grant.
+//! Machine-only ingress. The verifier of a room key, not an author supplied
+//! by the client, identifies a guest. There is no operation for joining or
+//! starting a room or for changing a grant.
 
 use crate::db::PgPool;
 use axum::extract::{Request, State};
@@ -9,13 +9,13 @@ use axum::response::{IntoResponse, Response};
 use sqlx::types::Json;
 use tokio::sync::Semaphore;
 
-use super::{AppState, Exchange, Fault, INVITE, Member, ROOM, Timeline, auth, policy};
+use super::{AppState, Exchange, Fault, ROOM, Timeline, auth};
 use crate::ingress::ClientAddr;
 use crate::{api, http};
 
 static IN_FLIGHT: Semaphore = Semaphore::const_new(32);
 
-fn credentials(request: &Request) -> Result<(bool, [u8; 32]), Fault> {
+fn credentials(request: &Request) -> Result<[u8; 32], Fault> {
     let client = request
         .extensions()
         .get::<ClientAddr>()
@@ -32,15 +32,15 @@ fn credentials(request: &Request) -> Result<(bool, [u8; 32]), Fault> {
         .ok()
         .and_then(|v| v.split_once(' '))
         .ok_or(Fault::Unauthorized)?;
-    if !matches!(scheme, INVITE | ROOM) || !super::valid_key(key) {
+    if scheme != ROOM || !super::valid_key(key) {
         return Err(Fault::Unauthorized);
     }
-    Ok((scheme == INVITE, auth::digest(key.as_bytes())))
+    Ok(auth::digest(key.as_bytes()))
 }
 
 pub(crate) async fn exchange(State(state): State<AppState>, request: Request) -> Response {
-    let (invite, digest) = match credentials(&request) {
-        Ok(auth) => auth,
+    let digest = match credentials(&request) {
+        Ok(digest) => digest,
         Err(fault) => return http::fault(fault),
     };
     let Ok(_permit) = IN_FLIGHT.try_acquire() else {
@@ -50,9 +50,6 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
         Ok(op) => op,
         Err(response) => return response,
     };
-    if invite != matches!(op, Exchange::Join { .. }) {
-        return http::fault(Fault::Unauthorized);
-    }
     match route(&state, op, &digest).await {
         Ok(Some(timeline)) => api::respond(StatusCode::OK, &timeline),
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
@@ -62,17 +59,10 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
 
 /// Find the hosting workspace, not a caller identity. Only server-created
 /// external hosts are registered. Authentication still takes place against
-/// the exact invitation or guest key in that host's database.
+/// the exact guest key in that host's database.
 async fn route(state: &AppState, op: Exchange, digest: &[u8]) -> Result<Option<Timeline>, Fault> {
-    let room = match &op {
-        Exchange::Join { room, .. } => {
-            admit(state.accounts.control()).await?;
-            room
-        }
-        Exchange::Pull { room, .. } | Exchange::Post { room, .. } | Exchange::Close { room } => {
-            room
-        }
-    };
+    let (Exchange::Pull { room, .. } | Exchange::Post { room, .. } | Exchange::Close { room }) =
+        &op;
     let host: String =
         sqlx::query_scalar("SELECT user_id FROM croffle.people_hosts WHERE room = $1")
             .bind(room)
@@ -85,22 +75,13 @@ async fn route(state: &AppState, op: Exchange, digest: &[u8]) -> Result<Option<T
 
 async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Timeline>, Fault> {
     let (room, message) = match op {
-        Exchange::Join {
-            room,
-            member,
-            key_hash,
-        } => {
-            return redeem(pool, &room, member, &key_hash, digest)
-                .await
-                .map(Some);
-        }
         Exchange::Pull { room, known } => {
             let snapshot: Option<Json<Timeline>> = sqlx::query_scalar(
                 "SELECT CASE WHEN r.version = $3 THEN NULL ELSE r.timeline END \
                  FROM croffle.people_guests g JOIN croffle.people_rooms r ON g.room = r.id \
                  WHERE g.room = $1 AND g.key_hash = $2 AND r.origin IS NULL AND r.local_version IS NULL",
             )
-            .bind(room)
+            .bind(&room)
             .bind(digest)
             .bind(known)
             .fetch_optional(pool)
@@ -108,6 +89,9 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
             .ok_or(Fault::Unauthorized)?;
             if snapshot.as_ref().is_some_and(|room| room.direct) {
                 return Err(Fault::Unauthorized);
+            }
+            if snapshot.as_ref().is_some_and(|r| r.status == "closed") {
+                told(pool, &room, digest).await?;
             }
             return Ok(snapshot.map(|json| json.0));
         }
@@ -121,7 +105,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
          JOIN croffle.people_rooms r ON g.room = r.id \
          WHERE g.room = $1 AND g.key_hash = $2 AND r.origin IS NULL AND r.local_version IS NULL FOR UPDATE OF r",
     )
-    .bind(room)
+    .bind(&room)
     .bind(digest)
     .fetch_optional(&mut *tx)
     .await?
@@ -129,6 +113,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
     if timeline.direct {
         return Err(Fault::Unauthorized);
     }
+    let closing = message.is_none();
     if let Some(message) = message {
         if super::append(&mut timeline, &member, message)? {
             super::save(&mut tx, &timeline).await?;
@@ -138,82 +123,25 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
     }
     tx.commit().await?;
     crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
+    if closing {
+        told(pool, &room, digest).await?;
+    }
     Ok(Some(timeline))
 }
 
-/// An independent, bounded redemption budget. Even failed guesses count;
-/// they cannot consume any part of the device-pairing allowance.
-async fn admit(pool: &PgPool) -> Result<(), Fault> {
-    let result = sqlx::query(
-        "INSERT INTO croffle.people_redemptions AS r (minute, attempts) \
-         VALUES (date_trunc('minute', clock_timestamp()), 1) \
-         ON CONFLICT (workspace_id, singleton) DO UPDATE SET minute = excluded.minute, \
-         attempts = CASE WHEN excluded.minute > r.minute THEN 1 ELSE r.attempts + 1 END \
-         WHERE excluded.minute > r.minute OR r.attempts < 100",
+/// Notes that this guest's engine got the closed room, the last thing it ever
+/// asks for: a host has no address to tell it at
+/// ([`crate::people::invitation_rooms`]). A host sends no posts to itself, so
+/// in its rooms `people_sent` has only these marks, by member.
+async fn told(pool: &PgPool, room: &str, digest: &[u8]) -> Result<(), Fault> {
+    sqlx::query(
+        "INSERT INTO croffle.people_sent (room, id, digest) \
+         SELECT room, member, key_hash FROM croffle.people_guests \
+         WHERE room = $1 AND key_hash = $2 ON CONFLICT DO NOTHING",
     )
+    .bind(room)
+    .bind(digest)
     .execute(pool)
     .await?;
-    if result.rows_affected() == 0 {
-        return Err(Fault::Limited);
-    }
     Ok(())
-}
-
-async fn redeem(
-    pool: &PgPool,
-    room: &str,
-    member: Member,
-    key_hash: &str,
-    digest: &[u8],
-) -> Result<Timeline, Fault> {
-    if !super::valid_key(key_hash) || !member.bots.is_empty() || member.joined_after != 0 {
-        return Err(Fault::Invalid);
-    }
-    let mut tx = pool.begin().await?;
-    // The room lock precedes any write to an invite, including expiry and
-    // the host starting the room. Check expiry again *after* acquiring it.
-    let Json(mut timeline): Json<Timeline> = sqlx::query_scalar(
-        "SELECT r.timeline FROM croffle.people_rooms r JOIN croffle.people_invites i ON i.room = r.id \
-         WHERE r.id = $1 AND i.token_hash = $2 AND r.origin IS NULL AND r.local_version IS NULL FOR UPDATE OF r",
-    )
-    .bind(room)
-    .bind(digest)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(Fault::Unauthorized)?;
-    let used = sqlx::query(
-        "DELETE FROM croffle.people_invites WHERE room = $1 AND token_hash = $2 \
-         AND expires_at > clock_timestamp()",
-    )
-    .bind(room)
-    .bind(digest)
-    .execute(&mut *tx)
-    .await?;
-    if used.rows_affected() != 1 || timeline.status != "open" {
-        return Err(Fault::Unauthorized);
-    }
-    if timeline.members.len() >= policy::MAX_MEMBERS {
-        return Err(Fault::Limited);
-    }
-    if timeline.members.iter().any(|m| m.id == member.id) {
-        return Err(Fault::Conflict);
-    }
-    timeline.members.push(member);
-    policy::validate(&timeline)?;
-    let result = sqlx::query(
-        "INSERT INTO croffle.people_guests (room, member, key_hash) \
-         VALUES ($1, $2, decode($3, 'hex')) ON CONFLICT DO NOTHING",
-    )
-    .bind(room)
-    .bind(&timeline.members.last().ok_or(Fault::Invalid)?.id)
-    .bind(key_hash)
-    .execute(&mut *tx)
-    .await?;
-    if result.rows_affected() != 1 {
-        return Err(Fault::Conflict);
-    }
-    super::save(&mut tx, &timeline).await?;
-    tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
-    Ok(timeline)
 }

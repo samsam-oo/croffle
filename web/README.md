@@ -98,8 +98,7 @@ On wide screens the friends icon beside Settings opens **Friends**
 locally and `mina@chat.example.com` without a leading `@` for a
 [friend on another engine](../README.md#friends-on-other-engines).
 A request to a remote friend can be queued; the dialog returns to Friends
-with a short queued status. **Join room** is a secondary action in this
-dialog for legacy invitation rooms.
+with a short queued status.
 Choose **My QR code** beside your profile to open the sharing dialog:
 copy your address or friend link, share it through the OS, or scan the QR.
 Opening a friend link only prefills the address. A link such as
@@ -137,10 +136,8 @@ only to its own engine.
 `/chats/shared/<room ID>` and use `PeopleGet`/`PeopleChange` for messages
 and private decisions. `local: true` identifies chats with friends, including
 federated ones; it doesn't mean the audience is on one server.
-**Join room** in the **Add friend** dialog (`/chats/people/join`) is for
-legacy invitations.
 An existing invitation room keeps its audience and history, not a new
-friendship. A room ID is not an invitation. The owner's private requests
+friendship. Nobody can create or join one any more. The owner's private requests
 and delegated questions also appear in the direct chat with their bot
 ([ADR 0163](../docs/adr/0163-local-accounts-and-friends.md), proposed).
 

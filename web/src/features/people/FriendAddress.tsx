@@ -1,4 +1,4 @@
-import { Copy, DoorOpen, Link, QrCode, Share2, X } from "lucide-react";
+import { Copy, Link, QrCode, Share2, X } from "lucide-react";
 import {
   useId,
   useLayoutEffect,
@@ -22,7 +22,6 @@ import {
   Tooltip,
 } from "../../ui";
 import { PlainText } from "../chat/PlainText";
-import { navigate } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { friendInput, friendLink } from "./address";
 import { ProfileAvatar } from "./ProfileAvatar";
@@ -350,26 +349,15 @@ export function FriendRequest({
             </div>
           )}
         </div>
-        <FriendActions>
-          <Button
-            variant="secondary"
-            className="min-w-0 rounded-xl px-2 whitespace-normal"
-            onClick={() => {
-              close();
-              navigate("chat", "people/join");
-            }}
-          >
-            <DoorOpen aria-hidden="true" className="size-4" />{" "}
-            {t("people.room.join")}
-          </Button>
+        <div className="border-t border-border pt-4">
           <Button
             type="submit"
-            className="min-w-0 rounded-xl px-2 whitespace-normal"
+            className="w-full rounded-xl px-2 whitespace-normal"
             disabled={api.busy || username === null}
           >
             {t("people.add.send")}
           </Button>
-        </FriendActions>
+        </div>
       </form>
     </FriendPanel>
   );

@@ -41,7 +41,7 @@ impl Deletion {
     }
 
     pub(crate) async fn commit(mut self, bot: i64) -> Result<(), Fault> {
-        people::close_invitations(self.workspace(), bot).await?;
+        people::close_invitations(self.workspace(), Some(bot)).await?;
         let recipients: Vec<String> = sqlx::query_scalar(
             "SELECT friend_id FROM croffle.bot_shares WHERE owner_id = $1 AND bot_id = $2",
         )
