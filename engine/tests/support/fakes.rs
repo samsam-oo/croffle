@@ -405,7 +405,9 @@ if [ "$plan" != title ]; then
     printf '%s\n' "$line" >> "$REC/review-codex-$tag"
   else
     printf '%s\n' "$web" >> "$REC/web-codex-$tag"
+    # The last turn of the account, and this run's alone.
     printf '%s\n' "$line" > "$REC/turn-codex-$tag"
+    printf '%s\n' "$line" > "$REC/run-codex-$tag-$$-turn"
   fi
 fi
 say "{\"id\":$(rid "$line"),\"result\":{\"turn\":{\"id\":\"u1\",\"items\":[],\"status\":\"inProgress\",\"error\":null}}}"
@@ -548,13 +550,18 @@ steer)
   # `reject` (a JSON-RPC error, as for a turn that can no longer take
   # input), `garbled` (a result naming another turn: neither accepted nor
   # refused), or `silent` (no answer; the run hangs until stopped).
-  # The reply then ends.
+  # `hold` accepts once the test opens the gate. The reply then ends.
   delta m1 'held 😀 '
   take
   case "$line" in *'"method":"turn/steer"'*) ;; *) exit 3 ;; esac
   need "\"threadId\":\"$thread\"" '"expectedTurnId":"u1"' '"input":[{' '"type":"text"'
   printf '%s\n' "$line" >> "$REC/steer-codex-$tag"
-  case "$(cat "$REC/steering-codex-$tag" 2>/dev/null || printf accept)" in
+  how=$(cat "$REC/steering-codex-$tag" 2>/dev/null || printf accept)
+  if [ "$how" = hold ]; then
+    while [ ! -f "$REC/gate" ]; do sleep 0.05; done
+    how=accept
+  fi
+  case "$how" in
   accept)
     say "{\"id\":$(rid "$line"),\"result\":{\"turnId\":\"u1\"}}"
     delta m1 'steered' ;;
@@ -1020,7 +1027,8 @@ steer)
   # release, the stream is aborted, the command starts, and the model goes
   # on with the steered message in view), `reject` (the command is
   # cancelled; the reply goes on), or `silent` (no answer; the run hangs
-  # until stopped). It first runs `$REC/action`, if any.
+  # until stopped). `hold` accepts once the test opens the gate. It first
+  # runs `$REC/action`, if any.
   if [ -f "$REC/action" ]; then
     action=$(cat "$REC/action")
     mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d4b04 "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":2}"
@@ -1032,7 +1040,12 @@ steer)
   uuid=$(printf '%s\n' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
   [ -n "$uuid" ] || exit 3
   printf '%s\n' "$line" >> "$REC/steer-claude-$tag"
-  case "$(cat "$REC/steering-claude-$tag" 2>/dev/null || printf accept)" in
+  how=$(cat "$REC/steering-claude-$tag" 2>/dev/null || printf accept)
+  if [ "$how" = hold ]; then
+    while [ ! -f "$REC/gate" ]; do sleep 0.05; done
+    how=accept
+  fi
+  case "$how" in
   accept)
     say "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"terminal_reason\":\"aborted_streaming\",\"queued_turn_count\":1,\"duration_ms\":1,\"num_turns\":1,\"session_id\":\"$session\"}"
     say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"queued\"}"
@@ -1340,8 +1353,9 @@ impl Fakes {
 
     /// How every later `steer` run of `provider` answers the engine's
     /// steering of the account holding `token`: `accept` (the default),
-    /// `reject`, `garbled` (Codex only; neither), or `silent` (no answer
-    /// until the run is stopped).
+    /// `hold` (accepts after [`Fakes::open_gate`]), `reject`, `garbled`
+    /// (Codex only; neither), or `silent` (no answer until the run is
+    /// stopped).
     pub fn steering(&self, provider: &str, token: &str, answer: &str) {
         fs::write(
             self.rec()
