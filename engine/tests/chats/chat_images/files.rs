@@ -350,6 +350,8 @@ async fn files_share_the_room_in_the_prompt() {
 async fn steers_with_files(provider: &str) {
     let env = Env::on(provider).await;
     env.fakes.plan(provider, TOKEN_A, "steer");
+    // The reply must not end before the list is read.
+    env.fakes.steering(provider, TOKEN_A, "hold");
     let mut page = env.page(&env.key).await;
     page.send(env.session, "first", &[]).await;
     page.until(env.session, |event| event.kind == "ai_delta")
@@ -370,6 +372,7 @@ async fn steers_with_files(provider: &str) {
         "{latest}"
     );
     assert!(latest.get("image_count").is_none(), "{latest}");
+    env.fakes.open_gate();
     let log = page.until(env.session, ends).await;
     assert_eq!(of_kind(&log, "ai_steered").len(), 1, "{:?}", kinds(&log));
     let steered = env.fakes.lines(&format!("steer-{provider}-alpha"));
