@@ -869,7 +869,12 @@ function SheetHandle() {
   const { close } = useContext(DialogContext);
   const held = useRef<Pull | null>(null);
 
-  const grab = (panel: HTMLElement, pointerId: number | null, y: number) => {
+  const grab = (
+    panel: HTMLElement,
+    pointerId: number | null,
+    y: number,
+    at: number,
+  ) => {
     // Catch a returning sheet where it is. Its translate is only ever vertical
     // and in pixels; the entrance animation uses transform independently.
     const translate = getComputedStyle(panel).getPropertyValue("translate");
@@ -877,14 +882,13 @@ function SheetHandle() {
       pointerId,
       startY: y,
       offset: Number.parseFloat(translate.split(" ")[1] ?? "0") || 0,
-      trail: [{ y, at: performance.now() }],
+      trail: [{ y, at }],
     };
     panel.style.setProperty("transition", "none");
     panel.style.setProperty("translate", translate);
   };
 
-  const move = (panel: HTMLElement, pull: Pull, y: number) => {
-    const at = performance.now();
+  const move = (panel: HTMLElement, pull: Pull, y: number, at: number) => {
     pull.trail.push({ y, at });
     while (pull.trail.length > 2 && at - (pull.trail[0]?.at ?? at) > 100) {
       pull.trail.shift();
@@ -894,13 +898,17 @@ function SheetHandle() {
   };
 
   /** Lets go at `y`, or returns to rest if that is null. */
-  const drop = (panel: HTMLElement, pull: Pull, y: number | null) => {
+  const drop = (
+    panel: HTMLElement,
+    pull: Pull,
+    y: number | null,
+    at: number,
+  ) => {
     held.current = null;
     // Closed meanwhile, such as with Escape: it leaves from where it is held.
     if (panel.dataset["state"] === "closed") return;
     const first = pull.trail[0];
-    const elapsed =
-      first === undefined ? 0 : Math.max(1, performance.now() - first.at);
+    const elapsed = first === undefined ? 0 : Math.max(1, at - first.at);
     const speed =
       first === undefined || y === null ? 0 : (y - first.y) / elapsed;
     const dismissed =
@@ -934,13 +942,13 @@ function SheetHandle() {
   const attach = useCallback((handle: HTMLDivElement) => {
     const panel = handle.parentElement;
     if (panel === null) return;
-    let start: { x: number; y: number } | null = null;
+    let start: { x: number; y: number; at: number } | null = null;
     const onStart = (event: TouchEvent) => {
       const { target } = event;
       const finger = event.touches[0];
       const mine = held.current?.pointerId === null;
       if (mine && held.current !== null) {
-        pulls.current.drop(panel, held.current, null);
+        pulls.current.drop(panel, held.current, null, event.timeStamp);
       }
       start =
         finger !== undefined &&
@@ -949,7 +957,7 @@ function SheetHandle() {
         !handle.contains(target) &&
         panel.getAttribute("aria-busy") !== "true" &&
         !takesPull(target, panel)
-          ? { x: finger.clientX, y: finger.clientY }
+          ? { x: finger.clientX, y: finger.clientY, at: event.timeStamp }
           : null;
     };
     const onMove = (event: TouchEvent) => {
@@ -966,7 +974,7 @@ function SheetHandle() {
           held.current === null &&
           !scrolled(target, panel)
         ) {
-          pulls.current.grab(panel, null, start.y);
+          pulls.current.grab(panel, null, start.y, start.at);
         }
         start = null;
       }
@@ -974,7 +982,7 @@ function SheetHandle() {
       if (pull === null) return;
       if (event.cancelable) event.preventDefault();
       if (pull.pointerId === null) {
-        pulls.current.move(panel, pull, finger.clientY);
+        pulls.current.move(panel, pull, finger.clientY, event.timeStamp);
       }
     };
     const onEnd = (event: TouchEvent) => {
@@ -989,7 +997,7 @@ function SheetHandle() {
       if (y !== null && y !== pull.startY && event.cancelable) {
         event.preventDefault();
       }
-      pulls.current.drop(panel, pull, y);
+      pulls.current.drop(panel, pull, y, event.timeStamp);
     };
     panel.addEventListener("touchstart", onStart, { passive: true });
     panel.addEventListener("touchmove", onMove, { passive: false });
@@ -1013,7 +1021,12 @@ function SheetHandle() {
     const panel = event.currentTarget.parentElement;
     const pull = held.current;
     if (!panel || pull?.pointerId !== event.pointerId) return;
-    drop(panel, pull, event.type === "pointerup" ? event.clientY : null);
+    drop(
+      panel,
+      pull,
+      event.type === "pointerup" ? event.clientY : null,
+      event.timeStamp,
+    );
   };
 
   return (
@@ -1035,13 +1048,13 @@ function SheetHandle() {
           return;
         }
         event.currentTarget.setPointerCapture(event.pointerId);
-        grab(panel, event.pointerId, event.clientY);
+        grab(panel, event.pointerId, event.clientY, event.timeStamp);
       }}
       onPointerMove={(event) => {
         const panel = event.currentTarget.parentElement;
         const pull = held.current;
         if (!panel || pull?.pointerId !== event.pointerId) return;
-        move(panel, pull, event.clientY);
+        move(panel, pull, event.clientY, event.timeStamp);
       }}
       onPointerUp={release}
       onPointerCancel={release}

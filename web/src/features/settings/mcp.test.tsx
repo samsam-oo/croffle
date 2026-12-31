@@ -1915,7 +1915,12 @@ describe("editing an MCP server", () => {
 
     // Its own name is no conflict.
     await retype(user, name, " DOCS ");
-    await user.click(saveButton(dialog));
+    // As Enter does in a browser, for a button outside the form.
+    const { form } = name as HTMLInputElement;
+    expect(saveButton(dialog)).toHaveAttribute("form", form?.id);
+    act(() => {
+      form?.requestSubmit();
+    });
     expect(await dialog.findByText("Saved.")).toBeInTheDocument();
     expect(changes()).toEqual([
       { op: "update", id: idOf(0), name: "DOCS", url: DOCS_URL },

@@ -1,4 +1,5 @@
 import {
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -502,16 +503,43 @@ describe("Closing a dialog", () => {
     });
   };
 
-  /** One finger, straight down by `distance`, starting on `target`. */
-  function drag(target: Element, distance: number) {
-    const finger = (clientY: number) => ({ clientX: 100, clientY });
-    fireEvent.touchStart(target, { touches: [finger(100)] });
-    fireEvent.touchMove(target, { touches: [finger(100 + distance)] });
-    fireEvent.touchEnd(target, {
-      touches: [],
-      changedTouches: [finger(100 + distance)],
-    });
+  /** One finger, straight down by `distance` in `ms`, from `target` on. */
+  function drag(target: Element, distance: number, ms = 1000) {
+    const touch = (
+      kind: "touchStart" | "touchMove" | "touchEnd",
+      y: number,
+      at: number,
+    ) => {
+      const finger = { clientX: 100, clientY: y };
+      const event = createEvent[kind](target, {
+        touches: kind === "touchEnd" ? [] : [finger],
+        changedTouches: [finger],
+      });
+      Object.defineProperty(event, "timeStamp", { value: 5000 + at });
+      fireEvent(target, event);
+    };
+    touch("touchStart", 100, 0);
+    touch("touchMove", 100 + distance, ms);
+    touch("touchEnd", 100 + distance, ms);
   }
+
+  it("tells a flick from a slow pull of the same length", () => {
+    phone();
+    render(<EditName />);
+    const text = screen.getByText("Shown to friends.");
+    drag(text, 45, 300);
+    expect(form()).toBeInTheDocument();
+    drag(text, 45, 60);
+    expect(form()).toBeNull();
+  });
+
+  it("asks when a flick would drop changes", () => {
+    phone();
+    render(<EditName />);
+    type("Mocha");
+    drag(screen.getByText("Shown to friends."), 45, 60);
+    expect(question()).toBeInTheDocument();
+  });
 
   it("asks before it drops changes, and keeps them if told to", async () => {
     const user = userEvent.setup();
