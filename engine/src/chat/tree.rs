@@ -59,6 +59,9 @@
 //!   `{"chat_id":n,"cursor":n,"end":n}` a forked chat (module `fork`): the
 //!   chat it was copied from, the message there after which it goes its own
 //!   way, and the last copied event in it.
+//!   `history`, only there in a chat with friends that had entries before the
+//!   user came, is the cursor of the last of them. Like what a fork copied,
+//!   they are in the chat's history alone.
 //!   `last_message` is the newest message of the user or a bot, its `text`
 //!   the start of it on one line, at most 120 characters, of a reply that
 //!   steps split the start of its last message (module `latest`);
@@ -214,7 +217,10 @@ const FRIENDS: &str = concat!(
     "SELECT s.id, 0::bigint AS bot_id, s.members, s.title, s.folder_id, s.pinned, s.archived, \
          s.hidden, ",
     activity!(posts),
-    " AS activity, false AS connected, NULL::jsonb AS fork, s.room \
+    " AS activity, false AS connected, NULL::jsonb AS fork, s.room, \
+         CASE WHEN s.history_end > 0 THEN (SELECT e.cursor FROM croffle.event_records e \
+             WHERE e.session_id = s.id AND e.room_seq > 0 AND e.room_seq <= s.history_end \
+             ORDER BY e.room_seq DESC LIMIT 1) END AS history \
      FROM croffle.chat_sessions s WHERE s.room IS NOT NULL AND NOT s.channel_only",
 );
 
@@ -305,6 +311,10 @@ struct Chat {
     connected: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     fork: Option<Json<Fork>>,
+    /// The last entry of a room from before the user came.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history: Option<i64>,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     last_message: Option<latest::Last>,

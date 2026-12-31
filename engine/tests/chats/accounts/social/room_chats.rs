@@ -555,6 +555,14 @@ async fn everyone_in_a_room_and_nobody_else_learns_how_far_each_has_read() {
     setup.synced().await;
     let view = heads(&mut stranger).await;
     assert_eq!(view["rooms"][0]["reads"], json!({bob.user.clone():3}));
+    // Pages do not get what was there before as it comes, so they are told.
+    let carols = setup.pool(&setup.carol);
+    let joined = tree(&mut stranger).await;
+    assert_eq!(
+        entry(&joined, room).expect("shown")["history"],
+        cursor(&carols, room, 3).await
+    );
+    assert!(entry(&tree(&mut hers).await, room).expect("hers")["history"].is_null());
     // Who left is not told any more.
     bob.post(PEOPLE, &json!({"op":"close", "room":room})).await;
     setup.synced().await;

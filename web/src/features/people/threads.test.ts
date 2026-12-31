@@ -361,3 +361,44 @@ it("counts nothing that came while I was not in the chat", () => {
   rerender({ people: people(6, { joined_after: 5, earlier }) });
   expect(result.current[0]).toMatchObject({ closed: false, unread: 1 });
 });
+
+it("calls each question chat with a friend's bot by its question", () => {
+  const direct = (id: string): Local => {
+    const local = friendsRoom(id, "Scout", [["Kai"]]);
+    const [me, kai] = local.room.members;
+    if (me === undefined || kai === undefined) throw new Error("No members");
+    return {
+      ...local,
+      room: {
+        ...local.room,
+        direct: true,
+        members: [me, { ...kai, bot: "Scout" }],
+      },
+    };
+  };
+  const people = {
+    profile: { id: "me", name: "Jo" },
+    rooms: [direct("one"), direct("two")],
+    pending: [],
+  };
+  const chat = (id: number, room: string, title: string) => ({
+    id,
+    room,
+    title,
+    botId: 0,
+    members: [],
+    folderId: null,
+    pinned: false,
+    archived: false,
+    activity: 0,
+  });
+  const tree = {
+    chats: [chat(1, "one", "When does it open?"), chat(2, "two", "Scout")],
+    folders: [],
+  };
+  const { result } = renderHook(() => useThreads(people, null, null, { tree }));
+  expect(result.current.map(({ title, aside }) => [title, aside])).toEqual([
+    ["When does it open?", "Scout"],
+    ["Scout", undefined],
+  ]);
+});

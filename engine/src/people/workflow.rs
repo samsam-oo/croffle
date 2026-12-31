@@ -401,7 +401,7 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
                     if updated.rows_affected() != 0 {
                         state
                             .changes
-                            .publish(croffle_proto::v1::RpcMethod::PeoplePending);
+                            .publish(croffle_proto::v1::RpcMethod::PeopleChange);
                     }
                     continue;
                 }

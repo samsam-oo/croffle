@@ -62,6 +62,11 @@ export interface ChatRoom {
   /** Absent for a chat that is no fork. */
   readonly fork?: ChatFork | undefined;
   /**
+   * The last event of a friend or group chat from before the user came, which
+   * `Engine.history` alone has, as what a fork copied. Absent without any.
+   */
+  readonly history?: bigint | undefined;
+  /**
    * The chat of a connected app, which can neither be forked nor have
    * messages taken back. Absent: it is not.
    */

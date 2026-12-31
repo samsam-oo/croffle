@@ -582,7 +582,9 @@ function build(
   tail: bigint | null,
   paged: boolean,
 ): View {
-  const last = live.at(-1)?.cursor ?? 0n;
+  const newest = live.at(-1)?.cursor ?? 0n;
+  // Nothing may have come since what the history alone has.
+  const last = tail !== null && tail > newest ? tail - 1n : newest;
   if (!paged) {
     const own = live.filter((event) => event.sessionId === state.sessionId);
     return {

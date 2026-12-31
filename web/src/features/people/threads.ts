@@ -1,8 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { t, useLocale } from "../../i18n";
 import { attachmentsLabel } from "../chat/text";
 import type { Engine, LastMessage } from "../connection";
+import { Kept } from "../chat/kept";
 import { directLabel, displayLabels, type ChatLabel } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
@@ -133,6 +134,8 @@ function thread(
   local: Local,
   friends: Map<string, Contact>,
   repeated: ReadonlySet<string>,
+  /** What the chat tree calls it. */
+  asked: string | undefined,
 ) {
   const { room, me } = local;
   const others = room.members.filter(
@@ -172,8 +175,11 @@ function thread(
   const direct = room.direct === true;
   const oneToOne = direct || (others.length === 1 && !group);
   let label: ChatLabel;
-  if (direct) label = { heading: botNames };
-  else if (oneToOne) {
+  if (direct) {
+    // The engine names one by its first question, once there is one.
+    const own = oneLine(asked ?? "");
+    label = directLabel(botNames, own === room.title ? null : own || null);
+  } else if (oneToOne) {
     const name = peerLabel ?? oneLine(names.join(", "));
     label = directLabel(
       bots.length === 0 ? name : `${name} · ${botNames}`,
@@ -254,7 +260,8 @@ export function useThreads(
   {
     roomReads: reads = NO_READS,
     markRead,
-  }: Pick<Engine, "roomReads" | "markRead"> = {},
+    tree,
+  }: Pick<Engine, "roomReads" | "markRead" | "tree"> = {},
 ): SharedThread[] {
   // The summaries have texts of the app in them.
   const locale = useLocale();
@@ -275,8 +282,21 @@ export function useThreads(
     if (reading !== null && seen > 0)
       markRead?.({ room: reading, count: seen });
   }, [markRead, reading, seen]);
+  const [kept] = useState(() => new Kept<ReadonlyMap<string, string>>());
+  const titles = useMemo(
+    () =>
+      kept.of(
+        new Map(
+          tree?.chats.flatMap(({ room, title }) =>
+            room === undefined ? [] : [[room, title]],
+          ),
+        ),
+      ),
+    [kept, tree?.chats],
+  );
   const [last, setLast] = useState({
     people: null as People | null,
+    titles,
     contacts,
     reading,
     reads,
@@ -287,6 +307,7 @@ export function useThreads(
   if (people === null) return NONE;
   if (
     people === last.people &&
+    titles === last.titles &&
     contacts === last.contacts &&
     reading === last.reading &&
     reads === last.reads &&
@@ -337,7 +358,7 @@ export function useThreads(
         unread++;
     }
     threads.push({
-      ...thread(local, friends, repeated),
+      ...thread(local, friends, repeated, titles.get(id)),
       closed,
       history: closed && local.log === undefined ? local : undefined,
       log: local.log === undefined ? undefined : local,
@@ -348,6 +369,15 @@ export function useThreads(
   const labels = displayLabels(threads, ({ title }) => title);
   for (const entry of threads)
     entry.title = labels.get(entry.id) ?? entry.title;
-  setLast({ people, contacts, reading, reads, locale, counts, threads });
+  setLast({
+    people,
+    titles,
+    contacts,
+    reading,
+    reads,
+    locale,
+    counts,
+    threads,
+  });
   return threads;
 }

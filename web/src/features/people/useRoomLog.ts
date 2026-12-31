@@ -167,7 +167,9 @@ export function useRoomLog(
       : asked.startsWith(CURSOR)
         ? BigInt(asked.slice(CURSOR.length))
         : (known.get(asked)?.cursor ?? null);
-  const history = useChatHistory(engine, session, histories, cursor);
+  const { history: before = 0n } =
+    engine.tree?.chats.find(({ id }) => BigInt(id) === session) ?? {};
+  const history = useChatHistory(engine, session, histories, cursor, before);
   // Events of other chats make them another list with the same content.
   const [kept] = useState(() => ({
     events: new Kept<readonly ChatEvent[]>(),

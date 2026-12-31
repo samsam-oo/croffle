@@ -2541,7 +2541,11 @@ export function Workspace({
                   <NothingChosen state={inbox} />
                 </PaneContent>
               ) : peoplePane && !people.archived ? (
-                <PaneContent key={pageId}>
+                <PaneContent
+                  key={pageId}
+                  // Friends, a review and what still loads have no such header.
+                  floating={people.local !== null && !directReview}
+                >
                   <PeoplePane
                     people={people}
                     engine={engine}

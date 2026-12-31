@@ -371,6 +371,7 @@ function room(value: Json): ChatRoom {
   const last = fields["last_message"] ?? null;
   // Absent without, as in older engines.
   const source = fields["fork"] ?? null;
+  const before = fields["history"] ?? null;
   const connected = flag(fields["connected"] ?? false);
   if (members.length > MAX_MEMBERS) {
     throw invalid();
@@ -389,6 +390,7 @@ function room(value: Json): ChatRoom {
     activity: count(fields["activity"]),
     ...(last === null ? {} : { lastMessage: lastMessage(last) }),
     ...(source === null ? {} : { fork: fork(source) }),
+    ...(before === null ? {} : { history: int64(before, 1n) }),
     ...(connected ? { connected } : {}),
   };
 }

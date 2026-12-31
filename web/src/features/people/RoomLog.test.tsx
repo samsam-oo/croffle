@@ -103,6 +103,7 @@ interface Options {
   readonly log?: Partial<RoomHead>;
   readonly direct?: boolean;
   readonly posts?: Engine["posts"];
+  readonly also?: Partial<Engine>;
 }
 
 /** The chat of Lea with Kai and Ben, whose posts are in the log. */
@@ -113,6 +114,7 @@ function open(
     log = {},
     direct = false,
     posts,
+    also = {},
     asking = NO_ASKS,
   }: Options = {},
 ) {
@@ -153,6 +155,7 @@ function open(
       ...engineWith(events),
       uploadImage: () => Promise.resolve("1".repeat(32)),
       uploadFile: () => Promise.resolve("2".repeat(32)),
+      ...also,
     };
     const stream: RoomStream = {
       engine: posts === undefined ? engine : { ...engine, posts },
@@ -363,6 +366,42 @@ describe("the posts of a chat with friends in the log", () => {
     expect(log().queryByText("yes, please go on")).not.toBeInTheDocument();
     expect(log().queryByText(WITHHELD)).not.toBeInTheDocument();
     expect(log().getByText(/Hidden, because/u)).toBeVisible();
+  });
+
+  it("loads what was there before the user came, which the live log leaves out", async () => {
+    const history = vi.fn<NonNullable<Engine["history"]>>().mockResolvedValue({
+      events: [entry(1, "The first plan"), entry(2, "The second")],
+      more: false,
+    });
+    const { log } = open([], {
+      members: [{ ...LEA, joined_after: 2 }, KAI, BEN],
+      log: { last: 2 },
+      also: {
+        history,
+        // The log was followed from before that was copied for them.
+        tail: 50n,
+        tree: {
+          chats: [
+            {
+              id: SESSION,
+              room: "room",
+              botId: 0,
+              members: [],
+              title: "Weekend",
+              folderId: null,
+              pinned: false,
+              archived: false,
+              activity: 102,
+              history: 102n,
+            },
+          ],
+          folders: [],
+        },
+      },
+    });
+    expect(await log().findByText("The first plan")).toBeVisible();
+    expect(log().getByText("You joined")).toBeVisible();
+    expect(history).toHaveBeenCalledWith(BigInt(SESSION), { before: 103n });
   });
 
   it("reads the post an answer quotes when it is not loaded", async () => {
