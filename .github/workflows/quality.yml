@@ -29,6 +29,21 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
           rustup default 1.99.1
 
+      # Restores the Cargo registry and the compiled dependencies in target/;
+      # workspace crates are never cached, so the gates always compile and
+      # check this repository's own code. The key covers the toolchain,
+      # Cargo.lock, and the manifests. Only green runs on main save: a key is
+      # written once, so a run that stopped at an early gate would leave a
+      # partial cache for that key, and pull requests only read the cache.
+      # ~/.cargo/bin and Cargo's credentials file are not in the cached paths.
+      # pnpm and Playwright downloads take a few seconds and are not cached.
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          cache-on-failure: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Install Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -900,6 +900,17 @@ prints a summary of the gates that passed. Gates, in order:
   major version of the Compose stacks; the runner image has 16, which cannot
   apply the migrations), the web dependencies, and the Playwright Chromium
   headless shell.
+  - **Build cache.** `Swatinem/rust-cache` keeps the Cargo registry and the
+    compiled dependencies in `target/`, about 1.7 GB compressed for each
+    combination of toolchain, `Cargo.lock` and manifests (measured
+    2026-12-31; GitHub allows 10 GB for the repository and evicts the least
+    recently used first). It never keeps workspace crates, so every gate
+    still compiles and checks this repository's own code. Pull requests, also
+    from forks, read the cache of `main` and save none. Only a green run on
+    `main` saves: an entry is never overwritten, so one from a run that
+    stopped early would stay incomplete. Nothing in the cached directories is
+    a credential. The pnpm store and the Playwright browser are not cached;
+    downloading them takes seconds.
 - **Mac bundle workflow (manual, not a gate).**
   [`.github/workflows/macos-node.yml`](../.github/workflows/macos-node.yml)
   ([ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md),
