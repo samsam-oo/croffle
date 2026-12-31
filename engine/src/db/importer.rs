@@ -476,10 +476,12 @@ fn validate_tables(destination: &[Table], source: &[Table]) -> Result<()> {
         return Err(failure("import_schema_tables"));
     }
     for (destination, source) in destination.iter().zip(source) {
-        let expected = destination.columns.iter().filter(|column| {
-            column.name != "workspace_id"
-                && !(destination.name == "users" && column.name == "workspace_imported")
-        });
+        // What comes from 0190 on is newer than any source, `workspace_id`
+        // first. Copied rows take the defaults of those columns.
+        let expected = destination
+            .columns
+            .iter()
+            .take_while(|column| column.name != "workspace_id");
         if !expected.eq(source.columns.iter()) {
             return Err(failure("import_schema_columns"));
         }
