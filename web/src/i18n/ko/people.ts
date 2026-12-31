@@ -287,7 +287,10 @@ export default {
   "people.expand.failed": "멤버와 봇을 불러오지 못했어요.",
   "people.expand.history": "새 멤버도 지난 채팅 기록을 모두 볼 수 있어요.",
   "people.expand.loading": "멤버와 봇을 불러오는 중…",
+  "people.expand.left": "이 채팅에서 나간 적 있음",
   "people.expand.none": "추가할 수 있는 친구나 봇이 없어요.",
+  "people.expand.older":
+    "아직 추가할 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.expand.private": "비공개 채팅",
   "people.expand.reload": "목록 다시 불러오기",
   "people.expand.separate": "{bots} 봇과 함께하는 새 그룹 채팅",
@@ -325,6 +328,8 @@ export default {
     "모두가 서로 친구이고, 각 봇이 모두에게 공유되어 있어야 해요.",
   "people.problem.filesOldServer":
     "보내지 못했어요. 상대방의 Croffle 서버를 업데이트해야 이미지와 파일을 받을 수 있어요.",
+  "people.problem.oldServer":
+    "상대방의 Croffle 서버를 업데이트해야 쓸 수 있어요.",
   "people.problem.privateDenied":
     "이 비공개 채팅에 접근할 수 없어요. 새로고침하고 다시 시도해 주세요.",
   "people.problem.privateUnsupported":

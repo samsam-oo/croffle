@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use super::{Fault, Message, Timeline, id, normalize_roster, policy};
+use super::{Fault, Member, Message, Timeline, id, normalize_roster, normalize_seats, policy};
 use crate::federation::{enqueue_needing, settings, supports};
 use crate::people::files;
 
@@ -153,7 +153,14 @@ pub(crate) async fn simplify(db: &mut PgConnection, body: &mut Value) -> Result<
                 .await?;
         strip(message, if free { &ADDITIONS } else { &["sent_at"] });
     }
-    Ok(needs(&action["messages"]).is_empty())
+    Ok(needs(&action["messages"]).is_empty() && roster_needs(action).is_empty())
+}
+
+/// What every server must support that takes the roster an `offer` brings.
+fn roster_needs(action: &Value) -> Vec<&'static str> {
+    <Vec<Member>>::deserialize(&action["proposal"]["header"]["members"])
+        .map(|members| policy::needed(&members).collect())
+        .unwrap_or_default()
 }
 
 /// The names of those of `users` whose server cannot store what the room
@@ -164,20 +171,30 @@ async fn outdated(
     timeline: &Timeline,
     users: &[&str],
 ) -> Result<Vec<String>, Fault> {
+    let mut messages = json!(timeline.messages);
+    for message in messages.as_array_mut().into_iter().flatten() {
+        strip(message, &ADDITIONS);
+    }
+    let mut needed = needs(&messages).to_vec();
+    needed.extend(policy::needed(&timeline.members));
+    behind(db, users, &needed).await
+}
+
+/// The names of those of `users` whose server does not support all `needed`.
+async fn behind(
+    db: &mut PgConnection,
+    users: &[&str],
+    needed: &[&str],
+) -> Result<Vec<String>, Fault> {
+    if needed.is_empty() {
+        return Ok(Vec::new());
+    }
     let remote: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, domain FROM croffle.remote_people WHERE id = ANY($1) ORDER BY name, id",
     )
     .bind(users)
     .fetch_all(&mut *db)
     .await?;
-    if remote.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut messages = json!(timeline.messages);
-    for message in messages.as_array_mut().into_iter().flatten() {
-        strip(message, &ADDITIONS);
-    }
-    let needed = needs(&messages);
     let mut names = Vec::new();
     for (name, domain) in remote {
         for feature in needed {
@@ -190,16 +207,29 @@ async fn outdated(
     Ok(names)
 }
 
-/// [`outdated`] of the audience `members` that `me` wants for `room`.
-/// Admission checks everything else, and this again.
+/// [`behind`] for a new chat of `me` with `others`, who bring as many `bots`
+/// together.
+pub(crate) async fn outdated_crowd(
+    db: &mut PgConnection,
+    others: &[(String, Vec<i64>)],
+    bots: usize,
+) -> Result<Vec<String>, Fault> {
+    let users: Vec<&str> = others.iter().map(|(user, _)| user.as_str()).collect();
+    let needed: Vec<&str> = policy::large(others.len() + 1, bots).into_iter().collect();
+    behind(db, &users, &needed).await
+}
+
+/// Whose servers keep `room` from getting the audience `members` that `me`
+/// wants, by name, or nothing when none does. Nobody may be left on one that
+/// only orders the room. Admission checks everything else, and this again.
 pub(crate) async fn outdated_guests(
     db: &mut PgConnection,
     room: &str,
     me: &str,
     members: &[(String, Vec<i64>)],
-) -> Result<Vec<String>, Fault> {
-    let timeline: Option<Json<Timeline>> = sqlx::query_scalar(
-        "SELECT r.timeline FROM croffle.local_rooms r \
+) -> Result<Option<Vec<String>>, Fault> {
+    let found: Option<(Json<Timeline>, Option<String>)> = sqlx::query_as(
+        "SELECT r.timeline, r.origin FROM croffle.local_rooms r \
          JOIN croffle.local_members m ON m.room = r.id AND m.user_id = $2 AND NOT m.departed \
          WHERE r.id = $1 AND r.status = 'active'",
     )
@@ -207,11 +237,40 @@ pub(crate) async fn outdated_guests(
     .bind(me)
     .fetch_optional(&mut *db)
     .await?;
-    let Some(Json(timeline)) = timeline else {
-        return Ok(Vec::new());
+    let Some((Json(timeline), origin)) = found else {
+        return Ok(None);
     };
     let users: Vec<&str> = members.iter().map(|(user, _)| user.as_str()).collect();
-    outdated(db, &timeline, &users).await
+    let mut messages = json!(timeline.messages);
+    for message in messages.as_array_mut().into_iter().flatten() {
+        strip(message, &ADDITIONS);
+    }
+    let mut needed = needs(&messages).to_vec();
+    needed.extend(policy::needed(&timeline.members));
+    // Whoever left and stays away still counts, with their bots.
+    let mut people = members.len();
+    let mut bots = members.iter().map(|(_, ids)| ids.len()).sum();
+    for member in timeline.members.iter().filter(|m| m.left_after.is_some()) {
+        if users.contains(&member.id.as_str()) {
+            needed.push(policy::REJOIN);
+        } else {
+            people += 1;
+            bots += usize::from(member.bot.is_some()) + member.bots.len();
+        }
+    }
+    needed.extend(policy::large(people, bots));
+    let names = behind(db, &users, &needed).await?;
+    if !names.is_empty() {
+        return Ok(Some(names));
+    }
+    if let Some(origin) = origin {
+        for feature in needed {
+            if !supports(db, &origin, feature).await? {
+                return Ok(Some(names));
+            }
+        }
+    }
+    Ok(None)
 }
 
 async fn send(
@@ -221,10 +280,11 @@ async fn send(
     epoch: &str,
     action: Value,
 ) -> Result<(), Fault> {
-    let needs = needs(&action["messages"]);
+    let mut needs = needs(&action["messages"]).to_vec();
+    needs.extend(roster_needs(&action));
     let mut body = json!({"room": room, "epoch": epoch});
     body["action"] = action;
-    enqueue_needing(db, domain, "room", body, needs).await
+    enqueue_needing(db, domain, "room", body, &needs).await
 }
 
 async fn epoch(db: &mut PgConnection, room: &str, origin: Option<&str>) -> Result<String, Fault> {
@@ -388,6 +448,16 @@ mod tests {
     fn only_entries_older_servers_refuse_need_a_newer_one() {
         assert!(needs(&Value::Null).is_empty());
         assert!(needs(&json!([message(), message()])).is_empty());
+        let member =
+            |id: &str| json!({"id":id.repeat(32), "name":"Robin", "bot":null, "allow_bots":false});
+        let roster = |members: &[Value]| json!({"proposal":{"header":{"members":members}}});
+        let mut members = vec![member("a"); 8];
+        assert!(roster_needs(&roster(&members)).is_empty());
+        members[0]["joined_after"] = json!(4);
+        members[0]["earlier"] = json!([{"joined_after":0, "left_after":2, "bots":[]}]);
+        assert_eq!(roster_needs(&roster(&members)), ["rejoin"]);
+        members.push(member("b"));
+        assert_eq!(roster_needs(&roster(&members)), ["rejoin", "large_rooms"]);
         for (key, value) in [("kind", json!("note")), ("quote", json!("a"))] {
             let mut newer = message();
             newer[key] = value;

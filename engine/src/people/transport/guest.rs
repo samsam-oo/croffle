@@ -361,6 +361,7 @@ mod tests {
             name: id.to_owned(),
             joined_after: 0,
             left_after: None,
+            earlier: Vec::new(),
             bot: None,
             allow_bots: false,
             bots: Vec::new(),

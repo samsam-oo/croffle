@@ -98,17 +98,14 @@ fn asked<'a>(room: &'a Timeline, me: &str) -> Vec<Asked<'a>> {
         .collect()
 }
 
-/// Whether `question` can still be answered: the room is open, and both its
-/// author and the owner of the asked bot are there.
+/// Whether `question` can still be answered: the room is open, and neither its
+/// author nor the owner of the asked bot has left since.
 fn open(room: &Timeline, question: &Message) -> bool {
-    let present = |id: &str| {
-        room.members
-            .iter()
-            .any(|member| member.id == id && member.left_after.is_none())
-    };
     room.status == "active"
-        && present(&question.author)
-        && question.target.as_deref().is_some_and(present)
+        && question
+            .target
+            .as_deref()
+            .is_some_and(|owner| room.stayed(question, &[&question.author, owner]))
 }
 
 #[derive(sqlx::FromRow)]
@@ -684,11 +681,8 @@ impl Told {
         };
         let owner = self.members.0.iter().find(|member| member.id == self.owner);
         let (name, bot) = owner.map_or_else(Default::default, |owner| {
-            let bot = owner.bot.clone().or_else(|| {
-                let bot = owner.bots.iter().find(|bot| Some(bot.id) == self.owner_bot);
-                bot.map(|bot| bot.name.clone())
-            });
-            (owner.name.clone(), bot.unwrap_or_default())
+            let bot = owner.bot_name(self.owner_bot).unwrap_or_default();
+            (owner.name.clone(), bot.to_owned())
         });
         View {
             request_id: self.request_id,
@@ -736,13 +730,6 @@ pub(crate) async fn outcome(
         .iter()
         .find(|member| Some(&member.id) == asked.target.as_ref())
         .ok_or(Fault::Conflict)?;
-    let bot = owner.bot.as_ref().or_else(|| {
-        let bot = owner
-            .bots
-            .iter()
-            .find(|bot| Some(bot.id) == asked.target_bot);
-        bot.map(|bot| &bot.name)
-    });
     let answer = match answer {
         Some(id) => {
             let answer = find(id).ok_or(Fault::Conflict)?;
@@ -752,7 +739,10 @@ pub(crate) async fn outcome(
     };
     Ok(Outcome {
         owner: owner.name.clone(),
-        bot: bot.cloned().unwrap_or_default(),
+        bot: owner
+            .bot_name(asked.target_bot)
+            .unwrap_or_default()
+            .to_owned(),
         question: asked.text.clone(),
         answer,
     })

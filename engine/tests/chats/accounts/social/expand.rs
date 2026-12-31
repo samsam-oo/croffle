@@ -12,7 +12,7 @@ fn roster(id: &Value) -> Value {
     json!({"op":"roster", "room":id})
 }
 
-async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
+pub(super) async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
     let response = viewer.post(SOCIAL, &roster(id)).await;
     let members = response["members"].as_array().expect("local roster");
     assert_eq!(members.len(), expected.len());

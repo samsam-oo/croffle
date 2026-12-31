@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{
     Fault, Json, Message, PAGE, Postgres, Proposal, Selection, Timeline, Transaction, files, json,
-    normalize_roster, pending, policy, posts, send,
+    normalize_roster, normalize_seats, pending, policy, posts, send,
 };
 
 fn active(proposal: &Proposal) -> Result<Selection, Fault> {
@@ -36,6 +36,7 @@ fn active(proposal: &Proposal) -> Result<Selection, Fault> {
             || member
                 .left_after
                 .is_some_and(|n| n < member.joined_after || n > proposal.prior)
+            || policy::former(member).is_err()
             || member.allow_bots
             || member.bots.iter().any(|b| b.allow_bots)
             || (ids.len() == 1) != member.bot.is_some()
@@ -79,7 +80,78 @@ struct Admission {
     active: Selection,
     missing: Vec<i64>,
     current: Option<Timeline>,
+    /// The closed copy of a room that everyone here had left.
+    vacated: Option<Timeline>,
     locals: Vec<String>,
+}
+
+/// Whether nobody of this engine is left in `room`, so that its copy ended
+/// with them and not with the room.
+async fn deserted(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM croffle.local_members m \
+         JOIN croffle.users u ON u.id = m.user_id WHERE m.room = $1 AND NOT m.departed)",
+    )
+    .bind(room)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// What the host says of the people of this engine who are still away is what
+/// they left with. Whoever comes back is checked with the new audience.
+async fn still_away(
+    tx: &mut Transaction<'_, Postgres>,
+    old: &Timeline,
+    header: &Timeline,
+    returning: &[String],
+) -> Result<(), Fault> {
+    let both = header.members.iter().chain(&old.members);
+    let ids: Vec<&str> = both.map(|m| m.id.as_str()).collect();
+    let own: Vec<String> = sqlx::query_scalar("SELECT id FROM croffle.users WHERE id = ANY($1)")
+        .bind(&ids)
+        .fetch_all(&mut **tx)
+        .await?;
+    let known = |member: &&Member| own.contains(&member.id) && !returning.contains(&member.id);
+    let away =
+        |room: &Timeline| -> Vec<Member> { room.members.iter().filter(known).cloned().collect() };
+    if away(header) != away(old) {
+        return Err(Fault::Forbidden);
+    }
+    Ok(())
+}
+
+/// The posts that this engine had before everyone here left stay as they are.
+/// Only the number of a bot may be added, which the roster left out then: a
+/// person of this engine has the bot `seats` says.
+fn resume(
+    old: Vec<Message>,
+    mut history: Vec<Message>,
+    seats: &[(String, Vec<i64>)],
+) -> Result<Vec<Message>, Fault> {
+    if old.len() > history.len() {
+        return Err(Fault::Conflict);
+    }
+    let bot = |owner: Option<&str>, had: Option<i64>, has: Option<i64>| {
+        let own = seats.iter().find(|(id, _)| Some(id.as_str()) == owner);
+        match (had, has) {
+            (None, Some(bot)) => own.is_none_or(|(_, ids)| *ids == [bot]),
+            _ => had == has,
+        }
+    };
+    for (had, has) in old.into_iter().zip(&mut history) {
+        if had.id != has.id
+            || !bot(Some(&had.author), had.author_bot, has.author_bot)
+            || !bot(had.target.as_deref(), had.target_bot, has.target_bot)
+        {
+            return Err(Fault::Forbidden);
+        }
+        *has = Message {
+            author_bot: has.author_bot,
+            target_bot: has.target_bot,
+            ..had
+        };
+    }
+    Ok(history)
 }
 
 async fn review(
@@ -136,6 +208,7 @@ async fn review(
     } else {
         labels(actor, &ids.1)
     };
+    let mut vacated = None;
     let mut current = match existing {
         Some(old)
             if old.origin.as_deref() == Some(domain)
@@ -145,6 +218,18 @@ async fn review(
                 && old.timeline.host == header.host =>
         {
             Some(old.timeline)
+        }
+        Some(old)
+            if old.origin.as_deref() == Some(domain)
+                && old.timeline.status == "closed"
+                && old.timeline.messages.len() <= proposal.prior
+                && !header.direct
+                && old.timeline.host == header.host
+                && deserted(tx, room).await? =>
+        {
+            still_away(tx, &old.timeline, header, &locals).await?;
+            vacated = Some(old.timeline);
+            None
         }
         Some(_) => return Err(Fault::Conflict),
         None => {
@@ -178,15 +263,13 @@ async fn review(
     };
     let (mut next, missing) =
         admit(tx, &audience, names, &actor.id, &owned, current.as_ref()).await?;
+    let mut former = expand::former(tx, room).await?;
     let mut added = Vec::new();
     for member in &mut next {
-        let previous = current
-            .as_ref()
+        let previous = (current.as_ref().or(vacated.as_ref()))
             .and_then(|r| r.members.iter().find(|old| old.id == member.id));
-        if previous.is_some_and(|old| old.left_after.is_some()) {
-            return Err(Fault::Forbidden);
-        }
-        if previous.is_none() {
+        let left = previous.is_some_and(|old| old.left_after.is_some());
+        if previous.is_none() || left || vacated.is_some() {
             let proposed = header
                 .members
                 .iter()
@@ -197,9 +280,23 @@ async fn review(
                     return Err(Fault::Forbidden);
                 }
                 added.push(member.id.as_str());
+                if let Some(old) = previous {
+                    member.earlier.clone_from(&old.earlier);
+                    member.earlier.extend(expand::ended(old, &former)?);
+                }
             } else {
                 // Previously admitted contacts can have frozen names.
                 member.name.clone_from(&proposed.name);
+                // Whoever left before this engine got the room has no seat
+                // here, and the host alone knows which bot was theirs.
+                if left
+                    && !former.iter().any(|(id, _)| *id == member.id)
+                    && let Some(period) = proposed.earlier.last()
+                {
+                    let ids = period.bots.iter().map(|bot| bot.id).collect();
+                    former.push((member.id.clone(), ids));
+                }
+                member.earlier.clone_from(&proposed.earlier);
             }
             member.joined_after = proposed.joined_after;
             if *member != *proposed {
@@ -227,7 +324,7 @@ async fn review(
         {
             return Err(Fault::Invalid);
         }
-        expand::merge(old, &known, next)?;
+        expand::merge(old, &known, &former, next)?;
         if old.members != header.members || old.title != header.title {
             return Err(Fault::Conflict);
         }
@@ -237,6 +334,7 @@ async fn review(
         active: members,
         missing,
         current,
+        vacated,
         locals,
     })
 }
@@ -251,7 +349,7 @@ pub(super) async fn offer(
     if proposal.header.id != room {
         return Err(Fault::Invalid);
     }
-    normalize_roster(&mut proposal.seats)?;
+    normalize_seats(&mut proposal.seats)?;
     review(tx, domain, &proposal).await?;
     let inserted = sqlx::query(
         "INSERT INTO croffle.room_offers (room, origin, epoch, proposal) SELECT $1, $2, $3, $4 \
@@ -290,7 +388,7 @@ pub(super) async fn install(
 ) -> Result<(), Fault> {
     let stage: Stage = sqlx::query_as(
         "SELECT o.proposal, jsonb_array_length(o.messages) AS received, \
-         EXISTS (SELECT FROM croffle.local_rooms WHERE id = o.room) AS existing \
+         EXISTS (SELECT FROM croffle.local_rooms WHERE id = o.room AND status = 'active') AS existing \
          FROM croffle.room_offers o WHERE o.room = $1 AND o.origin = $2 AND o.epoch = $3 FOR UPDATE",
     ).bind(room).bind(domain).bind(token).fetch_optional(&mut **tx).await?.ok_or(Fault::Conflict)?;
     let proposal = stage.proposal;
@@ -361,6 +459,27 @@ pub(super) async fn install(
         .execute(&mut **tx)
         .await
         .map_err(conflict)?;
+    } else if let Some(old) = approved.vacated {
+        let mut timeline = proposal.header;
+        let seats: Selection = sqlx::query_as(
+            "SELECT m.user_id, m.bot_ids FROM croffle.local_members m \
+             JOIN croffle.users u ON u.id = m.user_id WHERE m.room = $1",
+        )
+        .bind(room)
+        .fetch_all(&mut **tx)
+        .await?;
+        timeline.messages = resume(old.messages, history, &seats)?;
+        policy::validate_local(&timeline)?;
+        reseat(tx, room, &proposal.seats, &approved.active).await?;
+        sqlx::query(
+            "UPDATE croffle.local_rooms SET timeline = $2, dm = NULL, federation_epoch = $3 \
+             WHERE id = $1",
+        )
+        .bind(room)
+        .bind(Json(&timeline))
+        .bind(token)
+        .execute(&mut **tx)
+        .await?;
         files::expect(tx, room, &timeline.messages).await?;
     } else {
         let mut timeline = proposal.header;
@@ -395,6 +514,31 @@ pub(super) async fn install(
     }
     grant_missing(tx, room, &proposal.actor, &approved.missing).await?;
     pending::strand(tx, Some(room), Some(token)).await
+}
+
+/// The seats of a room that goes on here: of everyone in it, and of the people
+/// of other engines whom this one knew, with the bots they had last. The
+/// document then tells who of them has left since.
+async fn reseat(
+    tx: &mut Transaction<'_, Postgres>,
+    room: &str,
+    seats: &Selection,
+    active: &Selection,
+) -> Result<(), Fault> {
+    let known: Vec<String> = sqlx::query_scalar(
+        "SELECT m.user_id FROM croffle.local_members m \
+         JOIN croffle.remote_people p ON p.id = m.user_id WHERE m.room = $1",
+    )
+    .bind(room)
+    .fetch_all(&mut **tx)
+    .await?;
+    let seats: Selection = seats
+        .iter()
+        .filter(|(user, _)| known.contains(user) || active.iter().any(|(id, _)| id == user))
+        .cloned()
+        .collect();
+    let audience = Audience::new(&seats);
+    expand::replace_seats(tx, room, &audience, &audience.users).await
 }
 
 fn conflict(error: sqlx::Error) -> Fault {

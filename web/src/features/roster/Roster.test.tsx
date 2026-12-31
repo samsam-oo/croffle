@@ -787,7 +787,7 @@ describe("Roster", () => {
 
     it("says who must update before it can be renamed", async () => {
       const user = userEvent.setup();
-      const { rename } = list(["Kai"]);
+      const { rename } = list(["kai"]);
       const menu = await menuOf(user, "Weekend");
       await user.click(menu.getByRole("menuitem", { name: "Rename" }));
       expect(

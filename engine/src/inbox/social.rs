@@ -133,8 +133,10 @@ const POSTS: &str = "\
            floor(extract(epoch FROM a.received_at) * 1000)::bigint AS at, \
            CASE WHEN a.post->>'via_bot' = 'true' THEN \
                CASE WHEN a.post ? 'author_bot' THEN ( \
-                   SELECT b->>'name' FROM jsonb_array_elements(m->'bots') b \
-                   WHERE b->'id' = a.post->'author_bot' \
+                   SELECT b->>'name' FROM ( \
+                       SELECT jsonb_array_elements(m->'bots') AS b UNION ALL \
+                       SELECT jsonb_path_query(m, '$.earlier[*].bots[*]')) known \
+                   WHERE b->'id' = a.post->'author_bot' LIMIT 1 \
                ) ELSE m->>'bot' END \
            ELSE m->>'name' END AS sender, \
            a.post->>'via_bot' IS NOT DISTINCT FROM 'true' AS bot, \

@@ -723,8 +723,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   takes `mina` or `@mina` locally or a full address. Joining the engine
   doesn't make anyone friends.
   In New chat, choose friends and bots in any order. Across all engines,
-  two to eight mutual friends (including you) can chat with zero to eight
-  bots total. Several or all can belong to one person
+  two to twenty mutual friends (including you) can chat with zero to eight
+  bots total; more than eight need a new version on every server. Several or all can belong to one person
   ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md), proposed).
   New chat starts a separate conversation even with the same recipients.
   "Open existing chat" separately offers an exact match for the selected
@@ -4770,7 +4770,8 @@ These items are not decided. Do not treat any of them as a requirement.
   start there but can reach anything that user can.
 - **bot**: An agent configured in the engine, with its own chats,
   memory, routines, and its own ordered AI steps (accounts and models).
-- **shared room**: A direct or group chat for two to eight people.
+- **shared room**: A direct or group chat for two to twenty people
+  (eight with an older server in it).
   Friends can include up to eight bots total, even from one owner.
   Bringing your bots gives people access here, not in other chats.
   Any current member can add people or bots with access to past posts.

@@ -30,11 +30,7 @@ fn child<'a>(local: &'a Local, parent: &str) -> Option<&'a Message> {
 fn addressed(local: &Local, question: &Message) -> bool {
     question.kind == "message"
         && question.target.as_ref() == Some(&local.me)
-        && !local
-            .room
-            .members
-            .iter()
-            .any(|m| m.id == question.author && m.left_after.is_some())
+        && local.room.stayed(question, &[&question.author, &local.me])
 }
 
 fn active_question(local: &Local, question: &Message) -> bool {

@@ -48,8 +48,26 @@ function roster(members: readonly Member[]): Roster {
     ...bot,
     label: labels.get(bot.id) ?? bot.name,
   }));
+  // Bots of someone who came back with others keep the names they had.
+  const former: RoomParticipant[] = [];
+  for (const member of members) {
+    for (const bot of member.earlier?.flatMap((stay) => stay.bots) ?? []) {
+      const key = `${member.id}:${String(bot.id)}`;
+      if ([...participants, ...former].some((item) => item.key === key))
+        continue;
+      former.push({
+        id: -1 - bots.length - former.length,
+        key,
+        name: bot.name,
+        label: bot.name,
+        owner: member.id,
+        ownerLabel: memberLabel(member, members),
+        bot,
+      });
+    }
+  }
   const result = {
-    all: participants,
+    all: former.length === 0 ? participants : [...participants, ...former],
     active: members.some((member) => member.left_after !== undefined)
       ? participants.filter((bot) =>
           members.some(

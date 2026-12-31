@@ -4,8 +4,8 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    AppState, Audience, Fault, Member, RoomBot, Timeline, admit, capacity, default_title, dm_key,
-    federated, grant_missing, lock_users, policy,
+    AppState, Audience, Fault, Member, Message, Period, RoomBot, Timeline, admit, capacity,
+    default_title, dm_key, federated, grant_missing, lock_users, policy,
 };
 
 /// A snapshot for review, not admission. The owner of a private Ask has a
@@ -112,8 +112,13 @@ pub(super) async fn expand_as(
     if !joined.is_empty() {
         capacity(tx, &joined).await?;
     }
-    merge(&mut timeline, &known, next)?;
-    policy::validate_local(&timeline)?;
+    let former = former(tx, room).await?;
+    // Another ordering engine builds the new audience itself. This one may not
+    // know the bot of someone who left before it got the room.
+    if origin.is_none() || timeline.members.iter().all(|m| ended(m, &former).is_ok()) {
+        merge(&mut timeline, &known, &former, next)?;
+        policy::validate_local(&timeline)?;
+    }
     if let Some(origin) = origin {
         return federated::expand(tx, &origin, room, me, &known, &members, &owned).await;
     }
@@ -143,11 +148,68 @@ pub(super) async fn expand_as(
     federated::audience(tx, room, me).await
 }
 
+/// The seats of whoever left, with the bots they had then.
+pub(super) async fn former(
+    tx: &mut Transaction<'_, Postgres>,
+    room: &str,
+) -> Result<Vec<(String, Vec<i64>)>, Fault> {
+    Ok(sqlx::query_as(
+        "SELECT user_id, bot_ids FROM croffle.local_members WHERE room = $1 AND departed",
+    )
+    .bind(room)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// The membership of `member` that ended, once they are invited again. `former`
+/// has the number of a bot that the roster names without one.
+pub(super) fn ended(
+    member: &Member,
+    former: &[(String, Vec<i64>)],
+) -> Result<Option<Period>, Fault> {
+    let Some(left_after) = member.left_after else {
+        return Ok(None);
+    };
+    let bots = match &member.bot {
+        None => member.bots.clone(),
+        Some(name) => {
+            let Some(&[id]) = selection(former, &member.id) else {
+                return Err(Fault::Conflict);
+            };
+            vec![RoomBot {
+                id,
+                name: name.clone(),
+                allow_bots: false,
+            }]
+        }
+    };
+    Ok(Some(Period {
+        joined_after: member.joined_after,
+        left_after,
+        bots,
+    }))
+}
+
+/// Writes the number of the only bot of `owner` into the messages that leave
+/// it out, before that can mean another one.
+fn number(messages: &mut [Message], owner: &str, bot: i64) {
+    for message in messages {
+        if message.via_bot && message.author == owner {
+            message.author_bot.get_or_insert(bot);
+        }
+        if message.kind == "message" && message.target.as_deref() == Some(owner) {
+            message.target_bot.get_or_insert(bot);
+        }
+    }
+}
+
 /// Keep existing names, order (including the host) and custom titles. Only
-/// newly admitted identities take their labels from the directory or owner.
+/// newly admitted identities take their labels from the directory or owner,
+/// and those who come back, with whatever bots they bring now.
 pub(super) fn merge(
     timeline: &mut Timeline,
     known: &[(String, Vec<i64>)],
+    former: &[(String, Vec<i64>)],
     mut next: Vec<Member>,
 ) -> Result<(), Fault> {
     let retitle = !policy::noted(timeline)
@@ -155,14 +217,24 @@ pub(super) fn merge(
             || (next.len() > known.len()
                 && timeline.title == default_title(&timeline.members, false)?));
     for member in &mut timeline.members {
-        if member.left_after.is_some() {
+        let index = next.iter().position(|m| m.id == member.id);
+        if let Some(ended) = ended(member, former)? {
+            let Some(index) = index else { continue };
+            if member.bot.is_some()
+                && let [bot] = ended.bots.as_slice()
+            {
+                number(&mut timeline.messages, &member.id, bot.id);
+            }
+            let mut earlier = std::mem::take(&mut member.earlier);
+            earlier.push(ended);
+            *member = Member {
+                joined_after: timeline.messages.len(),
+                earlier,
+                ..next.remove(index)
+            };
             continue;
         }
-        let index = next
-            .iter()
-            .position(|m| m.id == member.id)
-            .ok_or(Fault::Conflict)?;
-        let added = next.remove(index);
+        let added = next.remove(index.ok_or(Fault::Conflict)?);
         if !member.has_bots() {
             member.bot = added.bot;
             member.bots = added.bots;
@@ -182,14 +254,7 @@ pub(super) fn merge(
                 name,
                 allow_bots: false,
             });
-            for message in &mut timeline.messages {
-                if message.via_bot && message.author == member.id {
-                    message.author_bot = Some(id);
-                }
-                if message.kind == "message" && message.target.as_ref() == Some(&member.id) {
-                    message.target_bot = Some(id);
-                }
-            }
+            number(&mut timeline.messages, &member.id, id);
         }
         for bot in added.bots {
             if !member.bots.iter().any(|old| old.id == bot.id) {
@@ -210,8 +275,9 @@ pub(super) fn merge(
     Ok(())
 }
 
-/// Selections are immutable per row. Only new seats start at version zero
-/// with no delivery; changed seats keep every counter from the previous row.
+/// Selections are immutable per row. Only new seats start at version zero;
+/// changed seats keep every counter from the previous row. Those of people who
+/// come back had no delivery of the present membership, like new ones.
 pub(super) async fn replace_seats(
     tx: &mut Transaction<'_, Postgres>,
     room: &str,
@@ -220,7 +286,7 @@ pub(super) async fn replace_seats(
 ) -> Result<(), Fault> {
     sqlx::query(
         "WITH prior AS (DELETE FROM croffle.local_members WHERE room = $1 AND user_id = ANY($2) \
-             RETURNING user_id, version, delivered, policy, read_seq), \
+             RETURNING user_id, version, CASE WHEN departed THEN -1 ELSE delivered END AS delivered, policy, read_seq), \
          seats AS (SELECT user_id, ARRAY(SELECT bot_id FROM \
                       unnest($3::text[], $4::bigint[]) AS chosen(owner_id, bot_id) \
                       WHERE owner_id = user_id ORDER BY bot_id) AS ids \

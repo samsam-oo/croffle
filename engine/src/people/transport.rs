@@ -24,8 +24,8 @@ pub(super) use local::authorize_audience;
 pub(crate) use local::refresh;
 pub(crate) use local::{
     Ask, ChatMode, Place, Spot, ask, chat_bots, closures, deliverable, expand, normalize_roster,
-    outdated_guests, private_chats, receive, rejected, review, roster, sever, shared_rooms,
-    simplify, withdrawn,
+    outdated_crowd, outdated_guests, private_chats, receive, rejected, review, roster, sever,
+    shared_rooms, simplify, withdrawn,
 };
 pub(super) use local::{PendingPost, discard, posted, resend, unnamed, unsent, waiting};
 

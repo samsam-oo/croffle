@@ -1,20 +1,12 @@
 //! Pictures and files between servers: a post names them, and the other server
 //! fetches them over the link.
 
+use super::super::super::rejoin::close;
 use super::super::super::room_files::{
     cursor, events, file, photo, picture, report, stage_file, stage_picture, with,
 };
 use super::super::super::{expand, room_files};
 use super::*;
-
-/// `person` of another server and the owner of `node` become friends.
-async fn acquaint(node: &Node, person: &Device, home: &Node, username: &str) {
-    let address = format!("{username}@{}", node.domain());
-    person.post(SOCIAL, &request(&address)).await;
-    rounds(&[home, node]).await;
-    node.owner().post(SOCIAL, &action("accept", person)).await;
-    rounds(&[node, home]).await;
-}
 
 impl Node {
     async fn ready(&self) {
@@ -276,9 +268,9 @@ async fn a_server_that_joins_after_the_author_left_gets_the_files_from_the_order
     let mut c = Node::new("carol").await;
     let dave = a.owner().invite("dave").await;
     friends(a.owner(), &dave, "dave").await;
-    acquaint(&b, &dave, &a, "bob").await;
-    acquaint(&c, &dave, &a, "carol").await;
-    acquaint(&c, a.owner(), &a, "carol").await;
+    super::rejoin::acquaint(&b, &dave, &a, "bob").await;
+    super::rejoin::acquaint(&c, &dave, &a, "carol").await;
+    super::rejoin::acquaint(&c, a.owner(), &a, "carol").await;
     let mut trip = fresh(b.owner());
     trip["members"]
         .as_array_mut()
@@ -296,9 +288,7 @@ async fn a_server_that_joins_after_the_author_left_gets_the_files_from_the_order
     let post = with(send(room, None, "Look", false), &[&id], &[]);
     b.owner().post(PEOPLE, &post).await;
     a.whole(&id).await;
-    b.owner()
-        .post(PEOPLE, &json!({"op":"close", "room":room}))
-        .await;
+    b.owner().post(PEOPLE, &close(room)).await;
     until("bob left", async || {
         let view = a.owner().get(PEOPLE).await;
         !member(super::super::room(&view, room), b.owner())["left_after"].is_null()

@@ -142,6 +142,8 @@ export interface PeopleApi {
 }
 
 export const MAX_ROOM_BOTS = 8;
+/** Most people in a friends chat, if all their servers take so many. */
+export const MAX_ROOM_PEOPLE = 20;
 
 interface MemberBot extends SharedBot {
   allow_bots: boolean;
@@ -155,6 +157,15 @@ export interface Member extends Profile {
   joined_after?: number;
   /** A departed seat stays available for attributing earlier messages. */
   left_after?: number;
+  /** When they were here before, if they left and came back. */
+  earlier?: readonly Stay[];
+}
+
+/** A time in a chat that ended. Its posts always number the bots. */
+export interface Stay {
+  joined_after: number;
+  left_after: number;
+  bots: readonly MemberBot[];
 }
 
 export function activeMembers(members: readonly Member[]): readonly Member[] {
@@ -178,6 +189,19 @@ export function roomBot(
     return member.bots.find((bot) => bot.id === id);
   if (id !== undefined || member.bot === null) return undefined;
   return { id, name: member.bot, allow_bots: member.allow_bots };
+}
+
+/** A bot that took part only while its owner was in the chat before. */
+export function formerBot(
+  member: Member,
+  id: number | undefined,
+): RoomBot | undefined {
+  if (id === undefined) return undefined;
+  for (const { bots } of member.earlier ?? []) {
+    const bot = bots.find((item) => item.id === id);
+    if (bot !== undefined) return bot;
+  }
+  return undefined;
 }
 
 const NO_BOTS: readonly RoomBot[] = [];
@@ -260,7 +284,7 @@ export interface RoomHead {
   /** By account ID, the number of the last entry each person has read. */
   readonly reads: ReadonlyMap<string, number>;
   readonly can: ReadonlySet<RoomAbility>;
-  /** Names of the people whose server is older. */
+  /** Account IDs of the people whose server is older. */
   readonly behind: readonly string[];
   readonly pending: readonly PendingPost[];
 }

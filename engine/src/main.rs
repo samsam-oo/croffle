@@ -20,7 +20,9 @@
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
 //! - operator commands, which work on the database named by `DATABASE_URL`
-//!   (applying pending migrations first) and never go through HTTP:
+//!   (applying pending migrations first, except for those that only read:
+//!   `delete-invitation-rooms --dry-run` and `rooms-in-log status` refuse a
+//!   database with any) and never go through HTTP:
 //!   - `pair <device|node> [ORIGIN]`: issue a single-use pairing token and
 //!     print the pairing link `<origin>/#pair=<token>` on stdout. The first
 //!     device link also sets up the owner's profile. The token
@@ -93,6 +95,8 @@ usage: croffle-engine [COMMAND]
   grant <ID> <SCOPES>                   set the scopes of a paired node: none, or a
                                         comma-separated set of shell, files, screen,
                                         browser, and mcp
+delete-invitation-rooms --dry-run and rooms-in-log status change nothing. After
+an update they need the new engine to have started once.
 Operator commands use the database in DATABASE_URL. With Docker Compose, run
 them in the engine container, where it is set:
   docker compose exec engine croffle-engine pair device";
@@ -130,6 +134,16 @@ enum Operation {
         node: i64,
         scopes: u32,
     },
+}
+
+impl Operation {
+    /// Those that promise to change nothing leave even pending migrations.
+    fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Self::RoomsInLog(None) | Self::DeleteInvitationRooms(None)
+        )
+    }
 }
 
 enum Command {
@@ -368,7 +382,25 @@ async fn operate(operation: Operation) -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
-    if let Err(failure) = db::migrate(&pool).await {
+    if operation.only_reads() {
+        let problem = match db::is_current(&pool).await {
+            Ok(true) => None,
+            Ok(false) => Some((
+                "the database is not on the version of this engine; nothing was changed".to_owned(),
+                "start the updated engine once, which updates the database, then retry",
+            )),
+            Err(failure) => Some((
+                format!("cannot read the version of the database: {failure}"),
+                "DATABASE_URL must use the engine's own database role; retry with it",
+            )),
+        };
+        if let Some((problem, next)) = problem {
+            eprintln!("croffle-engine: {problem}");
+            eprintln!("  next: {next}");
+            pool.close().await;
+            return ExitCode::FAILURE;
+        }
+    } else if let Err(failure) = db::migrate(&pool).await {
         eprintln!("croffle-engine: database migration failed: {failure}");
         eprintln!(
             "  next: DATABASE_URL must use the engine's own database role, which owns the \

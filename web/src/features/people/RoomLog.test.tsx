@@ -300,6 +300,52 @@ describe("the posts of a chat with friends in the log", () => {
     expect(order).toEqual(order.toSorted((a, b) => a - b));
   });
 
+  it("keeps who said what when somebody comes back with another bot", () => {
+    const { log } = open(
+      [
+        entry(1, "Scout, lunch?", { author: "lea", to: "kai", toBot: 9 }),
+        entry(2, "At noon", { authorBot: 9, step: "reply", answers: "p1" }),
+        entry(3, "Never answered", { author: "lea", to: "kai", toBot: 9 }),
+        entry(4, "Kai is gone", { author: "ben" }),
+        entry(5, "Back with another", { authorBot: 12 }),
+        entry(6, "Atlas, dinner?", { author: "lea", to: "kai", toBot: 12 }),
+      ],
+      {
+        members: [
+          LEA,
+          BEN,
+          person("kai", "Kai", {
+            bot: "Atlas",
+            joined_after: 4,
+            earlier: [
+              {
+                joined_after: 0,
+                left_after: 3,
+                bots: [{ id: 9, name: "Scout", allow_bots: false }],
+              },
+            ],
+          }),
+        ],
+      },
+    );
+    const said = rows();
+    const at = (text: string) => said.findIndex((row) => row.includes(text));
+    const order = [
+      "At noon",
+      "Kai left",
+      "Kai is gone",
+      "Kai joined",
+      "Back with another",
+    ].map(at);
+    expect(order).not.toContain(-1);
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+    expect(said[at("At noon")]).toContain("Scout");
+    expect(said[at("Back with another")]).toContain("Atlas");
+    // What was open when Kai left has ended, and only the new question waits.
+    expect(log().getAllByText(/Waiting for/u)).toHaveLength(1);
+    expect(log().getByText(/Waiting for/u)).toHaveTextContent("Atlas");
+  });
+
   it("leaves out what only the servers need, and says what was withheld", () => {
     const { log } = open([
       entry(1, "Lunch?", { author: "lea", to: "kai" }),
@@ -421,8 +467,9 @@ describe("who has read a post", () => {
 
   it("tells who did, who did not, and whose server does not say", async () => {
     const { user } = open([entry(1, "One", { author: "lea" })], {
-      members: [LEA, KAI, BEN, person("ida", "Ida")],
-      log: { reads: new Map([["kai", 1]]), behind: ["Ida"] },
+      // Another Kai, whose server is older: only the ID tells them apart.
+      members: [LEA, KAI, BEN, person("ida", "Kai")],
+      log: { reads: new Map([["kai", 1]]), behind: ["ida"] },
     });
     const button = waiting();
     if (button === null) throw new Error("No count");
@@ -432,7 +479,7 @@ describe("who has read a post", () => {
       dialog.getByRole("list", { name }).textContent;
     expect(list("Read")).toContain("Kai");
     expect(list("Not read yet")).toContain("Ben");
-    expect(dialog.getByText(/Not known for Ida/u)).toBeVisible();
+    expect(dialog.getByText(/Not known for Kai \(2\)/u)).toBeVisible();
   });
 });
 
@@ -528,7 +575,7 @@ describe("images and files", () => {
 
   it("are not taken while someone's server is older, and it says whose", () => {
     open([entry(1, "Hello")], {
-      log: { can: new Set(["room_log"]), behind: ["Ben"] },
+      log: { can: new Set(["room_log"]), behind: ["ben"] },
     });
     fireEvent.drop(screen.getByRole("log"), chosen);
     expect(screen.getByRole("alert")).toHaveTextContent(

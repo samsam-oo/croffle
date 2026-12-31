@@ -2178,7 +2178,7 @@ output. Report which scenarios were actually exercised:
   owner history appears. Close or revoke access with
   work pending; verify no late reply, stale review or reopened history.
 - Exercise the [local API](security.md#addressing-bots-on-the-same-engine)
-  with eight mutual friends and eight bots, then an extra person or bot
+  with twenty mutual friends and eight bots, then an extra person or bot
   separately. Try all bots with one owner and repeated numbers and names
   across owners. Reverse two people's order and reorder the same bots:
   reuse without `fresh`, create separately with `fresh: true`. Reject
@@ -2242,8 +2242,13 @@ output. Report which scenarios were actually exercised:
   Compare complete history across engines. Stop the host, queue a guest
   post, restart and check ordering, no duplicate and no rewritten history.
 - With three active members, leave as a bot owner. Check history up to
-  departure, no later access, no re-addition and no questions to departed
-  bots. Verify the two remaining members can continue and either can
+  departure, no later access and no questions to departed
+  bots. Then be added back with another bot: the same chat leaves the archive
+  with everything posted meanwhile, nothing alerts or is unread, old answers
+  keep the name of the old bot, and old open questions stay unanswered.
+  Leave again. Remove a friendship while away: adding back is refused. With
+  an older server in the chat the dialog names whose it is. Repeat with nine
+  people on two servers. Verify the two remaining members can continue and either can
   close for both. Try the same without federation.
 - Separately exercise a **legacy invitation room** from an earlier release.
   Creating, inviting and joining must be refused by the engine and missing

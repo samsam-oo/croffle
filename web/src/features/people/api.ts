@@ -33,11 +33,13 @@ import type {
   Seat,
   SharedBot,
   SocialAction,
+  Stay,
   User,
 } from "./types";
 import {
   MAX_ROOM_BOTS,
   activeMembers,
+  formerBot,
   isDirectReview,
   roomBot,
   roomBots,
@@ -95,7 +97,31 @@ function member(value: Json): Member {
     }
     result.bots = bots;
   }
+  if (fields["earlier"] !== undefined)
+    result.earlier = stays(fields["earlier"]);
   return result;
+}
+
+/** Most memberships a room ever has, with those that ended. */
+const MAX_STAYS = 64;
+
+function stays(value: Json): Stay[] {
+  let end = 0;
+  return list(value, MAX_STAYS).map((item) => {
+    const fields = record(item);
+    const joined = count(fields["joined_after"] ?? null);
+    const left = count(fields["left_after"] ?? null);
+    if (joined < end || left < joined) throw invalid();
+    end = left;
+    return {
+      joined_after: joined,
+      left_after: left,
+      bots: list(fields["bots"] ?? null, MAX_ROOM_BOTS).map((value) => {
+        const bot = record(value);
+        return { ...sharedBot(bot), allow_bots: flag(bot["allow_bots"]) };
+      }),
+    };
+  });
 }
 
 /** An omitted bot ID is unambiguous only for a single-bot owner. */
@@ -115,7 +141,8 @@ function address(
     return undefined;
   }
   const botId = id(value);
-  if (roomBot(person, botId) === undefined) throw invalid();
+  if ((roomBot(person, botId) ?? formerBot(person, botId)) === undefined)
+    throw invalid();
   return botId;
 }
 
@@ -250,7 +277,7 @@ function head(fields: Record<string, Json>): RoomHead | undefined {
     can: new Set(
       list(fields["can"] ?? []).flatMap((name) => ABILITIES[text(name)] ?? []),
     ),
-    behind: list(fields["behind"] ?? []).map((name) => text(name)),
+    behind: list(fields["behind"] ?? []).map(identifier),
     pending: list(fields["pending"] ?? [], MAX_PENDING_POSTS).map(pendingPost),
   };
 }
@@ -301,7 +328,7 @@ function local(value: Json): Local {
     (!friends && messages.length > MAX_INVITE_MESSAGES)
   )
     throw invalid();
-  const members = list(room["members"] ?? null, 8).map(member);
+  const members = list(room["members"] ?? null, MAX_STAYS).map(member);
   const last = log?.last ?? messages.length;
   let seats = 0;
   for (const person of members) {
@@ -325,7 +352,15 @@ function local(value: Json): Local {
       (!friends || (person.bots.length === 1 && !(direct && botId !== null)))
     )
       throw invalid();
-    seats += person.bots?.length ?? (person.bot === null ? 0 : 1);
+    if (
+      person.earlier !== undefined &&
+      (!friends ||
+        direct ||
+        (person.earlier.at(-1)?.left_after ?? 0) > (person.joined_after ?? 0))
+    )
+      throw invalid();
+    if (person.left_after === undefined)
+      seats += person.bots?.length ?? (person.bot === null ? 0 : 1);
   }
   if (seats > MAX_ROOM_BOTS) throw invalid();
   const result: Local = {
@@ -668,6 +703,16 @@ export async function changeContacts(
   return room;
 }
 
+/** The people whose older server is why the directory refused, if it is. */
+export function olderServers(error: unknown): string | null {
+  if (!(error instanceof RequestError) || error.code !== "old_server")
+    return null;
+  const { people } = error.details;
+  return Array.isArray(people)
+    ? people.filter((name) => typeof name === "string").join(", ")
+    : "";
+}
+
 /** Why the directory refused `action`, as the key of the text. */
 export function directoryProblem(
   error: unknown,
@@ -703,6 +748,7 @@ export function directoryProblem(
       ? "people.problem.directUnverified"
       : "people.problem.privateUnverified";
   }
+  if (olderServers(error) !== null) return "people.problem.oldServer";
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
       if (action.op === "update") return "people.problem.usernameTaken";
@@ -741,7 +787,7 @@ export function problem(error: unknown, action: Action): PlainKey {
     case "old_server":
       return action.op === "send"
         ? "people.problem.filesOldServer"
-        : "people.problem.roomUnconfirmed";
+        : "people.problem.oldServer";
     case "conflict":
       return "people.problem.roomChanged";
     case "limited":

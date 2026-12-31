@@ -6237,8 +6237,11 @@ and earlier posts remain.
 **Voluntary departure.** With three or more active people, `close`
 removes the caller and their bots from future participation. The
 departed member's `left_after` marks the end of their visible history.
-Keep attribution, not access to later posts. A former participant can't
-be added back. Their seats and bots still count toward the room limits.
+Keep attribution, not access to later posts. Anyone in the chat can
+[add them back](#adding-people-and-bots), with the same or other bots. They
+then see everything, also what was posted while they were away, as history
+without alerts, and nobody asks them first. A question that was open when its
+author or the owner of the asked bot left stays unanswered.
 With two active people the chat closes for both. This does not change
 private Ask or legacy room closure.
 
@@ -6285,13 +6288,22 @@ closed rooms, legacy invitation rooms or personal bot sessions.
   `{"room":"<ROOM_ID>"}`. Keep earlier attribution, including when an
   owner now has several bots.
 - Recheck the [New chat requirements](#what-other-people-learn): two to
-  eight mutual friends, up to eight bots total, counting departed seats
-  toward both caps. Keep existing
+  twenty mutual friends and up to eight bots at the same time, and 64 times
+  that anyone joined. Someone who left needs the same friendships and shared
+  bots as a new member. Keep existing
   bot–recipient pairs in **this** room. Only the caller can authorize
   [room-only access](#local-room-access) to their own bots, whether
   adding bots or adding people. For another owner's bot, every new
   recipient needs a standing grant from that owner. Apply all additions
   together or none.
+
+- **Older servers.** Adding someone back, and more than eight people, need a
+  new version on every server in the chat. Until then the old rules hold:
+  nobody comes back, and eight people and eight bots include those who left.
+  The answer is `409` `{"error":"old_server","people":["<NAME>"]}` and nothing
+  changes. When everyone of a server had left, that server compares the
+  history it gets with the posts it kept and keeps its own text. For what came
+  in between it trusts the server that orders the chat, as a new member's does.
 
 **Private Ask exception.** Only the requester may read or expand this
 roster. Its two entries identify the requester (no bots) and the friend

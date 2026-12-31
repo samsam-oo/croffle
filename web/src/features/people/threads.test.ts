@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { postPreview, useThreads } from "./threads";
-import type { Contact, Local, Message, People } from "./types";
+import type { Contact, Local, Member, Message, People } from "./types";
 
 afterEach(() => {
   cleanup();
@@ -316,4 +316,48 @@ it("keeps invitations live but stops counting messages and requests on closure",
     pending: false,
     unread: 0,
   });
+});
+
+it("counts nothing that came while I was not in the chat", () => {
+  const profile = { id: "me", name: "Jo" };
+  const post = (n: number) => ({
+    id: `post${String(n)}`,
+    author: "kai",
+    kind: "message" as const,
+    target: null,
+    reply_to: null,
+    text: "Hello",
+    via_bot: false,
+  });
+  const people = (count: number, mine: Partial<Member>): People => ({
+    profile,
+    pending: [],
+    rooms: [
+      {
+        local: true,
+        me: "me",
+        bot_id: null,
+        revision: 1,
+        room: {
+          id: "weekend",
+          title: "Weekend",
+          host: "kai",
+          status: mine.left_after === undefined ? "active" : "closed",
+          members: [
+            { id: "kai", name: "Kai", bot: null, allow_bots: false },
+            { id: "ida", name: "Ida", bot: null, allow_bots: false },
+            { ...profile, bot: null, allow_bots: false, ...mine },
+          ],
+          messages: Array.from({ length: count }, (_, n) => post(n)),
+        },
+      },
+    ],
+  });
+  const { result, rerender } = renderHook(
+    ({ people }) => useThreads(people, null, null),
+    { initialProps: { people: people(2, { left_after: 2 }) } },
+  );
+  const earlier = [{ joined_after: 0, left_after: 2, bots: [] }];
+  rerender({ people: people(6, { joined_after: 5, earlier }) });
+  expect(result.current[0]).toMatchObject({ closed: false, unread: 1 });
 });

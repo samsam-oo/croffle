@@ -5,8 +5,10 @@ import type { SendAction, Sent } from "./roomRows";
 import {
   type Attached,
   activeMembers,
+  formerBot,
   type Local,
   type Member,
+  memberLabel,
   type Message,
   type PendingPost,
 } from "./types";
@@ -21,17 +23,25 @@ const STEPS: Readonly<Record<string, Message["kind"]>> = {
 };
 
 /**
- * The bot numbered `bot` by its owner as the roster of a room names it: one
- * who has a single bot there has it without a number.
+ * The bot numbered `bot` by its owner as the roster of a room names it in the
+ * entry `seq`: one who has a single bot there has it without a number. Before
+ * someone left and came back, their bots always have one.
  */
 export function rosterBot(
   members: readonly Member[],
   owner: string,
   bot: number,
+  seq: number | null,
 ): number | undefined {
-  return members.find(({ id }) => id === owner)?.bots === undefined
-    ? undefined
-    : bot;
+  const member = members.find(({ id }) => id === owner);
+  if (member === undefined) return undefined;
+  if (member.bots !== undefined) return bot;
+  const before =
+    seq === null
+      ? // Only its name is wanted, and that is the same whenever it was.
+        formerBot(member, bot) !== undefined
+      : member.earlier !== undefined && seq <= (member.joined_after ?? 0);
+  return before ? bot : undefined;
 }
 
 /** What a server puts in place of a text that its check refused. */
@@ -88,14 +98,16 @@ export function postOf(
         : undefined;
   if (kind === undefined) return null;
   const by = Number(post.authorBot);
-  const author = by === 0 ? undefined : rosterBot(members, post.author, by);
+  const seq = Number(post.roomSeq);
+  const author =
+    by === 0 ? undefined : rosterBot(members, post.author, by, seq);
   const to =
     post.to === ""
       ? undefined
-      : rosterBot(members, post.to, Number(post.toBot));
+      : rosterBot(members, post.to, Number(post.toBot), seq);
   return {
     id: post.id,
-    seq: Number(post.roomSeq),
+    seq,
     cursor,
     author: post.author,
     ...(author === undefined ? {} : { author_bot: author }),
@@ -132,30 +144,36 @@ export function withPosts(head: Local, events: readonly ChatEvent[]): Local {
   };
 }
 
+/** Who is here from an older server, by name; "" when nobody is. */
+export function olderNames({ room, log }: Local): string {
+  return activeMembers(room.members)
+    .filter(({ id }) => log?.behind.includes(id) === true)
+    .map((member) => memberLabel(member, room.members))
+    .join(", ");
+}
+
 /** Why the room cannot be renamed now; null when it can. */
 export function renameBlocked(local: Local | undefined): string | null {
   if (local?.log === undefined || local.room.status !== "active")
     return t("people.rename.unavailable");
-  const { can, behind } = local.log;
-  if (can.has("room_log")) return null;
-  return behind.length === 0
+  if (local.log.can.has("room_log")) return null;
+  const names = olderNames(local);
+  return names === ""
     ? t("people.rename.unavailable")
-    : t("people.rename.older", { names: behind.join(", ") });
+    : t("people.rename.older", { names });
 }
 
 /**
  * Why no image or file can be sent now, null when they can; undefined where a
  * chat has none at all, as its posts are not in the log.
  */
-export function filesBlocked(
-  { log }: Local,
-  say = t,
-): string | null | undefined {
-  if (log === undefined) return undefined;
-  if (log.can.has("files")) return null;
-  return log.behind.length === 0
+export function filesBlocked(local: Local, say = t): string | null | undefined {
+  if (local.log === undefined) return undefined;
+  if (local.log.can.has("files")) return null;
+  const names = olderNames(local);
+  return names === ""
     ? say("people.files.unavailable")
-    : say("people.files.older", { names: log.behind.join(", ") });
+    : say("people.files.older", { names });
 }
 
 /** The new name a note tells of; null when it is not about one. */
@@ -294,9 +312,9 @@ export function readersOf(
   const unread: Member[] = [];
   const untold: Member[] = [];
   for (const member of activeMembers(room.members)) {
-    const { id, name, joined_after: joined = 0 } = member;
+    const { id, joined_after: joined = 0 } = member;
     if (id === me || (id === author && !viaBot) || seq <= joined) continue;
-    if (log.behind.includes(name)) untold.push(member);
+    if (log.behind.includes(id)) untold.push(member);
     else if (Math.max(reads.get(id) ?? 0, log.reads.get(id) ?? 0) >= seq)
       read.push(member);
     else unread.push(member);

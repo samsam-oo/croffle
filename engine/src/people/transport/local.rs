@@ -14,13 +14,13 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::super::files::{self, Uploads};
-use super::super::{Local, RoomBot, log};
+use super::super::{Local, Period, RoomBot, log};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
 pub(crate) use expand::{expand, roster};
 pub(crate) use federated::{
-    PendingPost, closures, deliverable, discard, outdated_guests, receive, rejected, resend, sever,
-    simplify, unsent, waiting, withdrawn,
+    PendingPost, closures, deliverable, discard, outdated_crowd, outdated_guests, receive,
+    rejected, resend, sever, simplify, unsent, waiting, withdrawn,
 };
 pub(in crate::people) use questions::posted;
 pub(crate) use questions::{Ask, Place, Spot, ask, private_chats, review, shared_rooms};
@@ -67,8 +67,18 @@ fn dm_key(members: &[(String, Vec<i64>)], direct: bool) -> Result<String, Fault>
 }
 
 pub(crate) fn normalize_roster(members: &mut [(String, Vec<i64>)]) -> Result<(), Fault> {
-    if !(2..=policy::MAX_MEMBERS).contains(&members.len())
+    if members.len() > policy::MAX_MEMBERS
         || members.iter().map(|(_, ids)| ids.len()).sum::<usize>() > policy::MAX_BOTS
+    {
+        return Err(Fault::Invalid);
+    }
+    normalize_seats(members)
+}
+
+/// The same for everyone who is or was in a room.
+fn normalize_seats(members: &mut [(String, Vec<i64>)]) -> Result<(), Fault> {
+    if !(2..=policy::MAX_PERIODS).contains(&members.len())
+        || members.iter().any(|(_, ids)| ids.len() > policy::MAX_BOTS)
     {
         return Err(Fault::Invalid);
     }
@@ -204,7 +214,10 @@ async fn admit(
             let name = label
                 .or_else(|| selected.map(|(_, name)| name.clone()))
                 .or_else(|| {
-                    let member = current?.members.iter().find(|m| m.id == id)?;
+                    let member = current?
+                        .members
+                        .iter()
+                        .find(|m| m.id == id && m.left_after.is_none())?;
                     member.bot.clone().or_else(|| {
                         member
                             .bots
@@ -229,6 +242,7 @@ async fn admit(
             name,
             joined_after: 0,
             left_after: None,
+            earlier: Vec::new(),
             bot,
             allow_bots: false,
             bots,
@@ -608,6 +622,12 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             state
                 .changes
                 .publish(croffle_proto::v1::RpcMethod::PeopleChange);
+            if history {
+                // The chat of whoever comes back leaves the archive.
+                state
+                    .changes
+                    .publish(croffle_proto::v1::RpcMethod::ChatTreeChange);
+            }
         }
         sqlx::query(
             "UPDATE croffle.local_members SET delivered = $3 \

@@ -23,7 +23,7 @@ import type { RoomDrafts } from "./drafts";
 import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
 import { ProfileAvatar } from "./ProfileAvatar";
-import { renameBlocked } from "./roomLog";
+import { olderNames, renameBlocked } from "./roomLog";
 import { chatParticipants, type RoomParticipant } from "./roomMentions";
 import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
@@ -309,6 +309,7 @@ export function Room({
   const asideId = useId();
   const reviewId = useId();
   const controls = { local, busy, submit };
+  const older = olderNames(local);
   const members = activeMembers(room.members);
   const active = room.status === "active";
   const owner = active ? members.find(({ id }) => id === local.me) : undefined;
@@ -532,12 +533,9 @@ export function Room({
             ) : null
           }
         />
-        {local.log === undefined || local.log.behind.length === 0 ? null : (
+        {older === "" ? null : (
           <p className="px-4 text-base wrap-anywhere text-muted-foreground">
-            <PlainText
-              text={t("people.older", { names: local.log.behind.join(", ") })}
-              strict
-            />
+            <PlainText text={t("people.older", { names: older })} strict />
           </p>
         )}
         {listed === undefined ? null : <ListingDetails listing={listing} />}

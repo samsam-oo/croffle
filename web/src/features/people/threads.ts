@@ -95,7 +95,7 @@ export function postSpeaker(
   const bot =
     authorBot === 0
       ? undefined
-      : rosterBot(local.room.members, author, authorBot);
+      : rosterBot(local.room.members, author, authorBot, null);
   return speakerOf(
     local,
     {
@@ -302,16 +302,15 @@ export function useThreads(
     if (isDirectReview(local)) continue;
     const { id, messages, status } = local.room;
     const closed = status === "closed";
-    // A mark can be ahead of the messages polled here so far.
+    // A mark can be ahead of the messages polled here so far. What came before
+    // I did, also when I came back, is history.
     const before = Math.max(
       reads.get(id) ?? 0,
+      local.room.members.find((member) => member.id === local.me)
+        ?.joined_after ?? 0,
       closed || last.people === null || reading === id
         ? messages.length
-        : (last.counts.get(id) ??
-            // A first delivery can contain both history and new posts.
-            local.room.members.find((member) => member.id === local.me)
-              ?.joined_after ??
-            0),
+        : (last.counts.get(id) ?? 0),
     );
     counts.set(id, before);
     // A poll can include a post I sent before leaving the chat. As in the

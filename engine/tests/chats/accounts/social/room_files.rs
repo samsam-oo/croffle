@@ -226,7 +226,7 @@ async fn files_reach_everyone_in_the_room_whoever_joins_later_and_nobody_else() 
     }
 
     // The author leaves, and Dave, who joins then, still gets them.
-    bob.post(PEOPLE, &json!({"op":"close", "room":id})).await;
+    bob.post(PEOPLE, &rejoin::close(id)).await;
     let known = [expand::seat(&alice, &[]), expand::seat(&carol, &[])];
     let all = [
         expand::seat(&alice, &[]),

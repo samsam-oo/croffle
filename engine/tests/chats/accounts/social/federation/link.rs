@@ -35,6 +35,7 @@ use crate::support::domain;
 
 mod asks;
 mod files;
+mod rejoin;
 
 const LINK: &str = "/api/federation/link";
 const EXCHANGE: &str = "/api/federation/exchange";
@@ -1181,7 +1182,7 @@ async fn names_and_read_numbers_cross_servers_that_know_them() {
         parsed(answer, 200)["rooms"][0].clone()
     };
     let known = head(&mut page).await;
-    assert_eq!(known["reads"], json!({bob:1}));
+    assert_eq!(known["reads"], json!({bob.clone():1}));
     assert_eq!(known["behind"], json!([]));
 
     // An older server would close the room over a name, so nobody gives one.
@@ -1194,7 +1195,7 @@ async fn names_and_read_numbers_cross_servers_that_know_them() {
     let refusal: Value = serde_json::from_str(&refused.body).expect("reason");
     assert_eq!(refusal, json!({"error":"old_server", "people":["bob"]}));
     let known = head(&mut page).await;
-    assert_eq!(known["behind"], json!(["bob"]));
+    assert_eq!(known["behind"], json!([bob]));
     assert_eq!(known["can"], json!(["live"]));
     a.finish().await;
     b.finish().await;

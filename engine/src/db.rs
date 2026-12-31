@@ -437,6 +437,30 @@ pub fn migrator() -> Migrator {
     migrator
 }
 
+/// Whether the database has exactly the migrations of this version. Only
+/// reads, also from a database that has none.
+pub async fn is_current(pool: &PgPool) -> Result<bool, DbFailure> {
+    let started: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(MIGRATIONS_TABLE)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| DbFailure::from_sqlx(&err))?;
+    if !started {
+        return Ok(false);
+    }
+    let applied: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM public._sqlx_migrations WHERE success ORDER BY version",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|err| DbFailure::from_sqlx(&err))?;
+    let migrator = migrator();
+    Ok(migrator
+        .iter()
+        .map(|migration| migration.version)
+        .eq(applied))
+}
+
 /// Applies all pending migrations.
 pub async fn migrate(pool: &PgPool) -> Result<(), DbFailure> {
     migrator()

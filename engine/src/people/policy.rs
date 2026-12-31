@@ -9,8 +9,19 @@ use croffle_proto::MAX_CREATED_AT_MS;
 use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text, files};
 use crate::Fault;
 
-pub(super) const MAX_MEMBERS: usize = 8;
+/// Most people in a room at once. Provisional until
+/// tests/chats/accounts/social/load.rs has measured it.
+pub(crate) const MAX_MEMBERS: usize = 20;
+/// The same where a server does not support [`LARGE`], and in a room of an
+/// invitation code. There whoever left still counts, and so do their bots.
+pub(super) const OLD_MEMBERS: usize = 8;
 pub(super) const MAX_BOTS: usize = 8;
+/// Most memberships a room ever has, counting those of whoever came back.
+pub(super) const MAX_PERIODS: usize = 64;
+/// What a server supports that knows several memberships of one person.
+pub(crate) const REJOIN: &str = "rejoin";
+/// The same for more than [`OLD_MEMBERS`] people.
+pub(crate) const LARGE: &str = "large_rooms";
 pub(super) const MAX_MESSAGES: usize = 256;
 const MAX_TEXT: usize = 4096;
 /// The kind of a room event, which nobody can answer.
@@ -63,8 +74,21 @@ fn direct_audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
 
 fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     direct_audience(room, scope)?;
+    let active = room.members.iter().filter(|m| m.left_after.is_none());
+    let (people, seats) = if scope == Scope::Exchange {
+        (OLD_MEMBERS, OLD_MEMBERS)
+    } else {
+        (MAX_MEMBERS, MAX_PERIODS)
+    };
     if !valid_id(&room.id)
-        || !(1..=MAX_MEMBERS).contains(&room.members.len())
+        || active.count() > people
+        || !(1..=seats).contains(
+            &room
+                .members
+                .iter()
+                .map(|m| 1 + m.earlier.len())
+                .sum::<usize>(),
+        )
         || room.members[0].id != room.host
     {
         return Err(Fault::Invalid);
@@ -81,14 +105,19 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
                     || end < member.joined_after
                     || end > room.messages.len()
             })
+            || (!member.earlier.is_empty() && (room.direct || scope == Scope::Exchange))
             || room.members[..index].iter().any(|m| m.id == member.id)
             || (member.allow_bots && (room.direct || member.bot.is_none()))
         {
             return Err(Fault::Invalid);
         }
         label(&member.name, 80)?;
-        bots += usize::from(member.bot.is_some()) + member.bots.len();
-        if bots > MAX_BOTS {
+        former(member)?;
+        let own = usize::from(member.bot.is_some()) + member.bots.len();
+        if member.left_after.is_none() {
+            bots += own;
+        }
+        if own.max(bots) > MAX_BOTS {
             return Err(Fault::Invalid);
         }
         if !member.bots.is_empty() {
@@ -110,8 +139,60 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     Ok(())
 }
 
+/// The earlier memberships of one person come one after the other, before the
+/// present one.
+pub(super) fn former(member: &Member) -> Result<(), Fault> {
+    let mut end = 0;
+    for period in &member.earlier {
+        if period.joined_after < end
+            || period.left_after < period.joined_after
+            || period.bots.len() > MAX_BOTS
+        {
+            return Err(Fault::Invalid);
+        }
+        end = period.left_after;
+        let mut previous = 0;
+        for bot in &period.bots {
+            if bot.id <= previous || bot.allow_bots {
+                return Err(Fault::Invalid);
+            }
+            bot_name(&bot.name)?;
+            previous = bot.id;
+        }
+    }
+    if end > member.joined_after {
+        return Err(Fault::Invalid);
+    }
+    Ok(())
+}
+
+/// What every server must support that keeps a room with `members`.
+pub(super) fn needed(members: &[Member]) -> impl Iterator<Item = &'static str> {
+    let bots = members
+        .iter()
+        .map(|m| usize::from(m.bot.is_some()) + m.bots.len())
+        .sum();
+    let returned = members.iter().any(|m| !m.earlier.is_empty());
+    (returned.then_some(REJOIN).into_iter()).chain(large(members.len(), bots))
+}
+
+/// The same for the number of people who are or were there, and their bots.
+pub(super) fn large(people: usize, bots: usize) -> Option<&'static str> {
+    (people > OLD_MEMBERS || bots > MAX_BOTS).then_some(LARGE)
+}
+
 // Never interpret an omitted selector as the first bot of a multi-bot owner.
-fn check_bot(member: &Member, id: Option<i64>) -> Result<(), Fault> {
+fn check_bot(member: &Member, id: Option<i64>, at: usize) -> Result<(), Fault> {
+    let then = member
+        .earlier
+        .iter()
+        .find(|period| (period.joined_after..period.left_after).contains(&at));
+    if let Some(period) = then {
+        return match id {
+            Some(id) if period.bots.iter().any(|bot| bot.id == id) => Ok(()),
+            _ => Err(Fault::Invalid),
+        };
+    }
     match id {
         Some(id) if member.bots.iter().any(|bot| bot.id == id) => Ok(()),
         Some(_) => Err(Fault::Invalid),
@@ -128,7 +209,7 @@ fn sender(
     via_bot: bool,
     author_bot: Option<i64>,
     target_bot: Option<i64>,
-    scope: Scope,
+    (scope, at): (Scope, usize),
 ) -> Result<(), Fault> {
     if (!via_bot && author_bot.is_some())
         || (scope == Scope::Exchange && (author_bot.is_some() || target_bot.is_some()))
@@ -163,9 +244,9 @@ fn sender(
     if author == target && (scope == Scope::Exchange || via_bot) {
         return Err(Fault::Forbidden);
     }
-    check_bot(to, target_bot)?;
+    check_bot(to, target_bot, at)?;
     if via_bot {
-        check_bot(from, author_bot)?;
+        check_bot(from, author_bot, at)?;
         if scope == Scope::Exchange && !to.allow_bots {
             return Err(Fault::Forbidden);
         }
@@ -235,7 +316,16 @@ pub(super) fn can_address(
         Scope::Exchange
     };
     direct_audience(room, scope)?;
-    sender(room, author, target, via_bot, author_bot, target_bot, scope)?;
+    let at = room.messages.len();
+    sender(
+        room,
+        author,
+        target,
+        via_bot,
+        author_bot,
+        target_bot,
+        (scope, at),
+    )?;
     if !local {
         usage(room)?.start(target.is_some(), if via_bot { MAX_TEXT } else { 1 })?;
     }
@@ -307,11 +397,14 @@ fn note(room: &Timeline, msg: &Message, scope: Scope) -> Result<(), Fault> {
 
 /// Only an original message can address a bot. For subsequent steps the
 /// exact parent determines both the next allowed kind and who can send it.
+///
+/// `at` is the place of `msg`, and `prior` finds an earlier one with its own.
 fn transition<'a>(
     room: &Timeline,
     msg: &Message,
     scope: Scope,
-    prior: impl Fn(&str) -> Option<&'a Message>,
+    at: usize,
+    prior: impl Fn(&str) -> Option<(usize, &'a Message)>,
 ) -> Result<(), Fault> {
     if !valid_id(&msg.id)
         || (scope == Scope::Exchange
@@ -342,7 +435,7 @@ fn transition<'a>(
     if let Some(quote) = &msg.quote
         && (msg.kind != "message"
             || msg.via_bot
-            || prior(quote).is_none_or(|post| post.kind == NOTE))
+            || prior(quote).is_none_or(|(_, post)| post.kind == NOTE))
     {
         return Err(Fault::Invalid);
     }
@@ -357,7 +450,7 @@ fn transition<'a>(
             msg.via_bot,
             msg.author_bot,
             msg.target_bot,
-            scope,
+            (scope, at),
         );
     };
     if msg.target.is_some()
@@ -367,16 +460,20 @@ fn transition<'a>(
     {
         return Err(Fault::Invalid);
     }
-    let parent = prior(parent_id).ok_or(Fault::Invalid)?;
-    if scope == Scope::LocalPost
+    let (asked, parent) = prior(parent_id).ok_or(Fault::Invalid)?;
+    // Leaving ends what is open, also for whoever comes back.
+    if scope != Scope::Exchange
         && room
             .members
             .iter()
-            .any(|m| m.left_after.is_some() && (m.id == msg.author || m.id == parent.author))
+            .any(|m| (m.id == msg.author || m.id == parent.author) && !m.stayed(asked, at))
     {
         return Err(Fault::Forbidden);
     }
-    let previous = || parent.reply_to.as_deref().and_then(prior);
+    let previous = || {
+        let (_, message) = prior(parent.reply_to.as_deref()?)?;
+        Some(message)
+    };
     let allowed = match (parent.kind.as_str(), msg.kind.as_str()) {
         ("message", "offer" | "reply") => {
             msg.via_bot
@@ -419,8 +516,8 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     if msg.batch.is_some() {
         return Err(Fault::Invalid);
     }
-    let prior = |id: &str| room.messages.iter().find(|m| m.id == id);
-    if let Some(first) = prior(&msg.id) {
+    let prior = |id: &str| room.messages.iter().enumerate().find(|(_, m)| m.id == id);
+    if let Some((_, first)) = prior(&msg.id) {
         // The author never sends the time the room got.
         let again = Message {
             sent_at: first.sent_at,
@@ -437,7 +534,7 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     {
         return Err(Fault::Conflict);
     }
-    transition(room, &msg, scope, prior)?;
+    transition(room, &msg, scope, room.messages.len(), prior)?;
     unshared(room.messages.iter().chain([&msg]))?;
     if scope == Scope::Exchange && msg.kind == "message" {
         usage(room)?.record(&msg)?;
@@ -526,8 +623,8 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
         {
             return Err(Fault::Conflict);
         }
-        transition(room, msg, Scope::LocalPost, |id| {
-            room.messages.iter().find(|m| m.id == id)
+        transition(room, msg, Scope::LocalPost, room.messages.len(), |id| {
+            room.messages.iter().enumerate().find(|(_, m)| m.id == id)
         })?;
     }
     unshared(room.messages.iter().chain(&messages))?;
@@ -570,31 +667,30 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
         return Err(Fault::Limited);
     }
     let mut usage = Usage::default();
-    let mut seen: HashMap<&str, (&Message, bool)> = HashMap::with_capacity(room.messages.len());
+    let mut seen: HashMap<&str, (usize, &Message, bool)> =
+        HashMap::with_capacity(room.messages.len());
     for (position, msg) in room.messages.iter().enumerate() {
         let absent = |id: &str| {
             scope == Scope::LocalHistory
-                && room.members.iter().any(|m| {
-                    m.id == id
-                        && (position < m.joined_after
-                            || m.left_after.is_some_and(|end| position >= end))
-                })
+                && room
+                    .members
+                    .iter()
+                    .any(|m| m.id == id && !m.stayed(position, position))
         };
         if absent(&msg.author) || msg.target.as_deref().is_some_and(absent) {
             return Err(Fault::Forbidden);
         }
         if let Some(parent) = msg.reply_to.as_deref() {
-            let (prior, answered) = seen.get_mut(parent).ok_or(Fault::Invalid)?;
-            if absent(&prior.author) {
-                return Err(Fault::Forbidden);
-            }
+            let (_, _, answered) = seen.get_mut(parent).ok_or(Fault::Invalid)?;
             if *answered {
                 return Err(Fault::Conflict);
             }
             *answered = true;
         }
-        transition(room, msg, scope, |id| seen.get(id).map(|&(m, _)| m))?;
-        if seen.insert(&msg.id, (msg, false)).is_some() {
+        transition(room, msg, scope, position, |id| {
+            seen.get(id).map(|&(at, m, _)| (at, m))
+        })?;
+        if seen.insert(&msg.id, (position, msg, false)).is_some() {
             return Err(Fault::Conflict);
         }
         if scope == Scope::Exchange {
@@ -607,7 +703,7 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::people::RoomBot;
+    use crate::people::{Period, RoomBot};
 
     const HOST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const GUEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -627,6 +723,7 @@ mod tests {
                     name: "Robin".into(),
                     joined_after: 0,
                     left_after: None,
+                    earlier: Vec::new(),
                     bot: (id != OTHER).then(|| "봇".repeat(64)),
                     allow_bots: id == GUEST,
                     bots: Vec::new(),
@@ -1180,6 +1277,104 @@ mod tests {
         let mut member = serde_json::to_value(&room.members[2]).expect("member");
         member["joined_after"] = serde_json::json!(0);
         assert!(serde_json::from_value::<Member>(member).is_err());
+    }
+
+    /// GUEST left after two posts with bot 5 and is back since the third.
+    fn returned() -> Timeline {
+        let mut room = room();
+        room.members[1].allow_bots = false;
+        room.members[1].joined_after = 3;
+        room.members[1].earlier = vec![Period {
+            joined_after: 0,
+            left_after: 2,
+            bots: vec![bot(5)],
+        }];
+        room.messages = vec![
+            ask(1, GUEST, 5),
+            post(2, GUEST, "message", None),
+            post(3, OTHER, "message", None),
+        ];
+        room
+    }
+
+    #[test]
+    fn each_membership_has_its_own_bots_and_what_was_open_ends_with_it() {
+        let mut room = returned();
+        validate_local(&room).expect("history of both");
+        assert!(validate(&room).is_err());
+        reject_local(&mut room, answer(4, "reply", 1, 5));
+        reject_local(&mut room, post(4, GUEST, "reply", Some(1)));
+        reject_local(&mut room, ask(4, GUEST, 5));
+        let now = Message {
+            target: Some(GUEST.into()),
+            ..post(4, HOST, "message", None)
+        };
+        append_local(&mut room, now).expect("the bot of now");
+        append_local(&mut room, post(5, GUEST, "reply", Some(4))).expect("its answer");
+        validate_local(&room).expect("history");
+        for change in [
+            |room: &mut Timeline| room.messages[0].target_bot = None,
+            |room: &mut Timeline| room.messages[2].author = GUEST.into(),
+            |room: &mut Timeline| room.members[1].joined_after = 1,
+            |room: &mut Timeline| room.members[1].earlier[0].left_after = 1,
+            |room: &mut Timeline| room.members[1].earlier[0].bots[0].id = 6,
+            |room: &mut Timeline| {
+                let period = room.members[1].earlier[0].clone();
+                room.members[1].earlier.push(period);
+            },
+        ] {
+            let mut wrong = room.clone();
+            change(&mut wrong);
+            assert!(validate_local(&wrong).is_err());
+        }
+        let old = serde_json::to_value(&room.members[0]).expect("member");
+        assert!(
+            old.get("earlier").is_none(),
+            "an old server knows no such field"
+        );
+    }
+
+    #[test]
+    fn whoever_left_takes_no_place_but_an_old_server_counts_them() {
+        let mut room = returned();
+        assert!(needed(&room.members).eq([REJOIN]));
+        room.members[1].earlier.clear();
+        let other = room.members[2].clone();
+        let person = |n: usize| Member {
+            id: message_id(n),
+            ..other.clone()
+        };
+        let mut members: Vec<Member> = (0..MAX_MEMBERS).map(person).collect();
+        let more = person(MAX_MEMBERS);
+        assert_eq!(needed(&members[..OLD_MEMBERS]).next(), None);
+        assert!(needed(&members[..=OLD_MEMBERS]).eq([LARGE]));
+        room.host.clone_from(&members[0].id);
+        room.messages.clear();
+        std::mem::swap(&mut room.members, &mut members);
+        validate_local(&room).expect("as many as there can be");
+        room.members.push(more);
+        assert!(validate_local(&room).is_err());
+        room.members[3].left_after = Some(0);
+        validate_local(&room).expect("one of them left");
+        let mut former = room.members[3].clone();
+        for n in room.members.len()..MAX_PERIODS {
+            former.id = message_id(n);
+            room.members.push(former.clone());
+        }
+        validate_local(&room).expect("as many as there ever can be");
+        former.id = message_id(MAX_PERIODS);
+        room.members.push(former);
+        assert!(validate_local(&room).is_err());
+        let mut exchange = super::tests::room();
+        let other = exchange.members[2].clone();
+        exchange.members.extend((3..=OLD_MEMBERS).map(|n| Member {
+            id: message_id(n),
+            ..other.clone()
+        }));
+        assert!(
+            validate(&exchange).is_err(),
+            "no large room of an invitation code"
+        );
     }
 
     #[test]

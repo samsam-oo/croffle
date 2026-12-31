@@ -42,12 +42,12 @@ use crate::{Fault, api, guard};
 use files::{RoomFile, Uploads};
 use heads::Head;
 pub use parts::stream_from_env;
-pub(crate) use policy::{label, valid_id};
+pub(crate) use policy::{LARGE, MAX_MEMBERS, REJOIN, label, valid_id};
 use transport::Publication;
 pub(crate) use transport::{
     Ask, ChatMode, Place, Spot, ask, chat_bots, closures, deliverable, exchange, expand,
-    normalize_roster, outdated_guests, private_chats, receive, rejected, review, roster, sever,
-    shared_rooms, simplify, withdrawn,
+    normalize_roster, outdated_crowd, outdated_guests, private_chats, receive, rejected, review,
+    roster, sever, shared_rooms, simplify, withdrawn,
 };
 pub(crate) use transport::{close_invitations, refresh};
 
@@ -83,6 +83,14 @@ struct Member {
         skip_serializing_if = "Option::is_none"
     )]
     left_after: Option<usize>,
+    /// Memberships before the present one, of someone who came back. Only
+    /// rooms whose servers all support [`policy::REJOIN`] have any.
+    #[serde(
+        default,
+        deserialize_with = "periods",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    earlier: Vec<Period>,
     #[serde(deserialize_with = "Option::deserialize")]
     bot: Option<String>,
     allow_bots: bool,
@@ -104,9 +112,49 @@ fn joined_after<'de, D: serde::Deserializer<'de>>(de: D) -> Result<usize, D::Err
     Ok(std::num::NonZeroUsize::deserialize(de)?.get())
 }
 
+// Absent for whoever never came back, as an older server knows it.
+fn periods<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Period>, D::Error> {
+    let periods = Vec::deserialize(de)?;
+    if !(1..policy::MAX_PERIODS).contains(&periods.len()) {
+        return Err(serde::de::Error::custom("invalid membership count"));
+    }
+    Ok(periods)
+}
+
+/// A membership that ended before its owner was invited again. The messages of
+/// that time always name the exact bot, also when there was only one.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Period {
+    joined_after: usize,
+    left_after: usize,
+    bots: Vec<RoomBot>,
+}
+
 impl Member {
     fn has_bots(&self) -> bool {
         self.bot.is_some() || !self.bots.is_empty()
+    }
+
+    /// Whether they were there from the place `from` in the timeline to `at`,
+    /// without a break.
+    fn stayed(&self, from: usize, at: usize) -> bool {
+        (self.joined_after <= from && self.left_after.is_none_or(|end| at < end))
+            || self
+                .earlier
+                .iter()
+                .any(|period| period.joined_after <= from && at < period.left_after)
+    }
+
+    /// The name of the bot a post calls `id`, whenever it took part.
+    fn bot_name(&self, id: Option<i64>) -> Option<&str> {
+        let former = self.earlier.iter().flat_map(|period| &period.bots);
+        self.bots
+            .iter()
+            .chain(former)
+            .find(|bot| Some(bot.id) == id)
+            .map(|bot| bot.name.as_str())
+            .or(self.bot.as_deref())
     }
 }
 
@@ -239,6 +287,26 @@ struct Timeline {
     status: String,
     members: Vec<Member>,
     messages: Vec<Message>,
+}
+
+impl Timeline {
+    /// Whether everyone in `people` has been there ever since `message`.
+    /// Leaving ends what is open, and coming back does not open it again.
+    fn stayed(&self, message: &Message, people: &[&str]) -> bool {
+        // Most rooms can tell without looking for the message.
+        let mut place = None;
+        self.members
+            .iter()
+            .filter(|member| people.contains(&member.id.as_str()))
+            .all(|member| {
+                member.left_after.is_none()
+                    && (member.joined_after == 0
+                        || (*place.get_or_insert_with(|| {
+                            self.messages.iter().position(|m| m.id == message.id)
+                        }))
+                        .is_some_and(|at| member.joined_after <= at))
+            })
+    }
 }
 
 #[derive(Serialize, sqlx::FromRow)]

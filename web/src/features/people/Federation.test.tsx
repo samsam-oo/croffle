@@ -624,6 +624,26 @@ describe("Friends snapshots", () => {
     expect(result.room.messages.at(-1)?.text).toBe("Post 257");
     expect(result.room.members.at(-1)?.left_after).toBe(0);
     expect(await roster("device", result)).toEqual(seats);
+    const back = {
+      ...member,
+      id: departed,
+      name: "Sky",
+      joined_after: 3,
+      earlier: [
+        {
+          joined_after: 0,
+          left_after: 2,
+          bots: [{ id: 7, name: "Scout", allow_bots: false }],
+        },
+      ],
+    };
+    chat.room.members[2] = back;
+    expect(
+      (await load("device", null))?.data.rooms[0]?.room.members[2],
+    ).toEqual(back);
+    // They cannot come back before they left.
+    chat.room.members[2] = { ...back, joined_after: 1 };
+    await expect(load("device", null)).rejects.toThrow("invalid");
     chat.local = false;
     chat.room.members.pop();
     await expect(load("device", null)).rejects.toThrow("invalid");

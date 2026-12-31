@@ -284,7 +284,10 @@ export default {
   "people.expand.failed": "Couldn’t load members and bots.",
   "people.expand.history": "New members can see the full chat history.",
   "people.expand.loading": "Loading members and bots…",
+  "people.expand.left": "Left this chat before",
   "people.expand.none": "No other friends or bots are available.",
+  "people.expand.older":
+    "These people can’t be added yet. The Croffle server of {names} needs an update first.",
   "people.expand.private": "Private chat",
   "people.expand.reload": "Reload choices",
   "people.expand.separate": "Separate group with {bots}",
@@ -322,6 +325,8 @@ export default {
     "Everyone must be friends, with each bot shared with everyone.",
   "people.problem.filesOldServer":
     "Not sent. Someone’s Croffle server needs an update before it takes images and files.",
+  "people.problem.oldServer":
+    "Someone’s Croffle server needs an update before this works.",
   "people.problem.privateDenied":
     "No access to this private chat. Refresh and try again.",
   "people.problem.privateUnsupported":

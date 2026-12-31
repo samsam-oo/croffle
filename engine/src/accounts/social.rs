@@ -164,7 +164,7 @@ enum Receipt {
         members: Vec<Seat>,
     },
     /// Nothing was done: the servers of these people cannot store what the
-    /// room holds.
+    /// room holds, or would.
     Outdated {
         error: &'static str,
         people: Vec<String>,
@@ -271,6 +271,14 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             let bots = selected_bots(bot_id, bot_ids)?;
             let members = audience(&me, members, bots.len())?;
             changed.extend(members.iter().map(|(user, _)| user.clone()));
+            let count = members.iter().map(|(_, ids)| ids.len()).sum::<usize>() + bots.len();
+            let people = people::outdated_crowd(writer.control(), &members, count).await?;
+            if !people.is_empty() {
+                return Ok(Receipt::Outdated {
+                    error: "old_server",
+                    people,
+                });
+            }
             let owned = if fresh {
                 owned_bots(&mut writer, &me, &members, &bots).await?
             } else {
@@ -332,8 +340,9 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 .iter()
                 .find(|(user, _)| user == &me)
                 .ok_or(Fault::Invalid)?;
-            let people = people::outdated_guests(writer.control(), &room, &me, &members).await?;
-            if !people.is_empty() {
+            if let Some(people) =
+                people::outdated_guests(writer.control(), &room, &me, &members).await?
+            {
                 return Ok(Receipt::Outdated {
                     error: "old_server",
                     people,
@@ -403,7 +412,7 @@ fn audience(
     members: Vec<Object<Member>>,
     mut bot_count: usize,
 ) -> Result<Vec<(String, Vec<i64>)>, Fault> {
-    if !(1..=7).contains(&members.len()) {
+    if !(1..people::MAX_MEMBERS).contains(&members.len()) {
         return Err(Fault::Invalid);
     }
     let mut others = Vec::with_capacity(members.len() + 1);

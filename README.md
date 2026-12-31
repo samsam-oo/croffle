@@ -1339,7 +1339,8 @@ Chats with friends aren't touched.
    dc exec engine croffle-engine delete-invitation-rooms --dry-run
    ```
 
-   This changes nothing. It shows for each account ID how many rooms were
+   This changes nothing. After an update, start the new engine once first, or
+   the command refuses. It shows for each account ID how many rooms were
    started here or joined, are open or closed and have posts, with the latest
    date, and the total, but no names or messages.
 2. **Back up the database** and check that you can restore the backup. There is
@@ -1364,8 +1365,10 @@ made, sessions at AI providers, backups and the other people's copies stay too.
 ### Pairing and operator commands
 
 Operator commands talk to the database directly and need the migration-owner
-`DATABASE_URL`. Ordinary commands apply pending migrations first;
-`migrate-workspaces [--dry-run]` owns the offline transactional upgrade above.
+`DATABASE_URL`. Ordinary commands apply pending migrations first.
+`delete-invitation-rooms --dry-run` and `rooms-in-log status` don't: they change
+nothing, and after an update they refuse to run until the new engine has started
+once. `migrate-workspaces [--dry-run]` owns the offline transactional upgrade above.
 With the installation's `DATABASE_URL`, ordinary commands operate on the
 **original account**, even after an ownership transfer.
 Device and node numbers may repeat in other workspaces. Use the app to
@@ -4802,8 +4805,8 @@ apply.** Upgrading doesn't erase them.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
-A group can have **two to eight people including you**, plus **up to
-eight bots**. You can bring several of your own, include bots from
+A group can have **two to twenty people including you**, plus **up to
+eight bots**. If someone's server isn't updated yet, eight people is the limit. You can bring several of your own, include bots from
 different friends or chat without any bots. Everyone must be friends
 with everyone else. To include a friend's bot, its owner must already
 have shared it with everyone else in the group.
@@ -4846,9 +4849,10 @@ reach other engines.
 
 **Leave chat** in **Chat details** takes effect with one tap, without
 confirmation. **With just two people, this ends the chat for both.**
-With three or more people, only you and your bots leave. You can't be
-added back to the same chat; earlier members and bots still count toward
-the limits. Once you leave, you return to **Chats**. You keep the history
+With three or more people, only you and your bots leave. Anyone still in
+it can add you back with **Add people or bots**: the chat returns to **Chats**
+with everything you missed, and none of that alerts you. If a server in the
+chat is too old for it, the app says whose. Once you leave, you return to **Chats**. You keep the history
 up to that point, not later messages. Leaving doesn't revoke sharing in
 Friends.
 
@@ -4870,7 +4874,7 @@ If you don't want to share that history, use
 1. Select the chat name to open **Chat details**, then choose **Add
    people or bots**. Pick one or more friends or bots. Choosing a friend's
    bot includes that friend too.
-   The same limits apply: eight people including you and eight bots total.
+   The same limits apply: twenty people including you and eight bots total.
    Everyone must already be friends with everyone else. You can include
    your bots for this chat only. For someone else's bot, anyone who
    can't already ask it here needs access from its owner in

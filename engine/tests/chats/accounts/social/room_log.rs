@@ -18,7 +18,7 @@ use crate::support::{TestDb, engine};
 const PROMPT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
-struct Row {
+pub(super) struct Row {
     room_seq: i64,
     kind: String,
     actor_id: i64,
@@ -30,9 +30,15 @@ struct Row {
     post: Value,
 }
 
+impl Row {
+    pub(super) fn author_bot(&self) -> i64 {
+        self.author_bot
+    }
+}
+
 /// The rows of the only chat for `room` in the workspace of `pool`: the
 /// account's, or with `ordering` the engine's own.
-async fn rows(pool: &PgPool, room: &Value, ordering: bool) -> Vec<Row> {
+pub(super) async fn rows(pool: &PgPool, room: &Value, ordering: bool) -> Vec<Row> {
     sqlx::query_as(
         "SELECT e.room_seq, e.kind, e.actor_id, e.bot_id, e.author, e.author_bot, e.text, \
              e.created_at_ms, e.post \
@@ -50,10 +56,10 @@ async fn rows(pool: &PgPool, room: &Value, ordering: bool) -> Vec<Row> {
 pub(super) struct Chat {
     pub(super) id: i64,
     title: String,
-    archived: bool,
+    pub(super) archived: bool,
     channel_only: bool,
     folder_id: Option<i64>,
-    history_end: i64,
+    pub(super) history_end: i64,
 }
 
 pub(super) async fn chat(pool: &PgPool, room: &Value) -> Option<Chat> {
@@ -78,7 +84,7 @@ pub(super) fn workspace(harness: &Harness, owner: &Device, person: &Device) -> P
 
 /// Compares `rows` with the document that `viewer` gets, by another way than
 /// the engine's own verification.
-fn expect_document(rows: &[Row], viewer: &Value, room: &Value) {
+pub(super) fn expect_document(rows: &[Row], viewer: &Value, room: &Value) {
     let copy = copy(viewer, room);
     let messages = copy["room"]["messages"].as_array().expect("messages");
     assert_eq!(rows.len(), messages.len());

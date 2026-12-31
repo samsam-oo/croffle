@@ -114,7 +114,7 @@ other way round.
 `PeopleGet` takes an optional body `{"log":true}`. Rooms in the log then come
 with empty `messages`, `sent_at` and `quotes`, and with `session` (the chat),
 `last_seq`, `reads` (account to post number), `named`, `can` and `behind` (what
-every server there supports, and the names of people whose server is older) and
+every server there supports, and the accounts of people whose server is older) and
 `pending` (own posts without a number). `PeopleChange` has these operations for
 them:
 

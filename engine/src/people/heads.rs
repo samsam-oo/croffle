@@ -30,15 +30,11 @@ pub(super) struct Head {
     /// What every server in it supports.
     #[sqlx(skip)]
     can: Vec<String>,
-    /// The names of the people whose server is older.
+    /// The accounts of the people whose server is older.
     #[sqlx(skip)]
     behind: Vec<String>,
     #[sqlx(skip)]
     pending: Vec<PendingPost>,
-    /// The people of `behind`.
-    #[serde(skip)]
-    #[sqlx(skip)]
-    older: HashSet<String>,
 }
 
 /// What another server that takes part in a room supports, and who is there.
@@ -77,7 +73,7 @@ pub(super) async fn load(state: &AppState, rooms: &[String]) -> Result<Vec<Head>
             .filter(|&&feature| peers.iter().all(|peer| supports(peer, feature)))
             .map(|&feature| feature.to_owned())
             .collect();
-        head.older = older(peers);
+        head.behind = older(peers);
         if waiting.contains(&head.room) {
             head.pending = transport::unsent(state, &head.room).await?;
             head.pending.retain(|post| post.kind == "message");
@@ -90,12 +86,15 @@ fn supports(peer: &Peer, feature: &str) -> bool {
     peer.features.iter().any(|known| known == feature)
 }
 
-fn older(peers: Vec<Peer>) -> HashSet<String> {
-    peers
+/// In one order, whatever that of the peers: it is part of the stamp.
+fn older(peers: Vec<Peer>) -> Vec<String> {
+    let mut people: Vec<String> = peers
         .into_iter()
         .filter(|peer| !BASIC.iter().all(|feature| supports(peer, feature)))
         .flat_map(|peer| peer.people)
-        .collect()
+        .collect();
+    people.sort_unstable();
+    people
 }
 
 /// The other servers in `rooms`, with that which orders one even when all its
@@ -123,14 +122,11 @@ impl Head {
     /// Adds what the roster of the room tells.
     pub(super) fn complete(&mut self, local: &Local) {
         self.named |= !transport::unnamed(&local.room);
-        self.behind = names(local, &self.older);
     }
 
     /// Everything of it that changes without the room.
     pub(super) fn stamp(&self) -> Result<Vec<u8>, Fault> {
-        let mut older: Vec<&String> = self.older.iter().collect();
-        older.sort_unstable();
-        serde_json::to_vec(&(self, older)).map_err(|_| Fault::Unavailable)
+        serde_json::to_vec(self).map_err(|_| Fault::Unavailable)
     }
 }
 

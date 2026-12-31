@@ -415,7 +415,9 @@ pub(crate) async fn deliverable(
         .bind(&body["action"]["owned"]).bind(domain).fetch_one(db).await?),
         Some("ready" | "more") => Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM croffle.room_offers o WHERE o.room = $1 AND o.origin = $2 AND o.epoch = $3 \
-             AND NOT EXISTS (SELECT FROM croffle.local_rooms WHERE id = o.room AND status = 'closed'))",
+             AND NOT EXISTS (SELECT FROM croffle.local_rooms r WHERE r.id = o.room AND r.status = 'closed' \
+                 AND EXISTS (SELECT FROM croffle.local_members m JOIN croffle.users u ON u.id = m.user_id \
+                     WHERE m.room = r.id AND NOT m.departed)))",
         ).bind(room).bind(domain).bind(token).fetch_one(db).await?),
         _ => Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM croffle.local_rooms WHERE id = $1 AND status = 'active' \

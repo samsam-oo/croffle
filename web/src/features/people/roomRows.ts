@@ -250,6 +250,8 @@ function changesOf({ me, room: { id, members } }: Local) {
     );
     const other = lines[at]?.line;
     if (other !== undefined && other.kind !== "renamed") {
+      // Gone and back more than once without a post between.
+      if (other.members.includes(member)) return;
       lines[at] = {
         id: `${kind}:${id}:${String(after)}`,
         line: { kind, members: [...other.members, member] },
@@ -264,8 +266,13 @@ function changesOf({ me, room: { id, members } }: Local) {
     }
   };
   for (const member of members) {
-    if (member.joined_after !== undefined)
-      add("joined", member.joined_after, member);
+    const { earlier = [] } = member;
+    for (const { joined_after: joined, left_after: left } of earlier) {
+      if (joined > 0) add("joined", joined, member);
+      add("left", left, member);
+    }
+    if (member.joined_after !== undefined || earlier.length > 0)
+      add("joined", member.joined_after ?? 0, member);
     if (member.left_after !== undefined) add("left", member.left_after, member);
   }
   return changes;
@@ -307,6 +314,15 @@ export function roomRows(
     !older,
   );
   const byId = new Map(messages.map((message) => [message.id, message]));
+  /** Leaving ended a question, also for someone who is back. */
+  const hasEnded = (question: Message) =>
+    local.room.members.some(
+      (member) =>
+        member.earlier !== undefined &&
+        (member.id === question.author || member.id === question.target) &&
+        (question.seq ?? messages.indexOf(question) + 1) <=
+          (member.joined_after ?? 0),
+    );
   const changes = local.log === undefined ? null : changesOf(local);
   const inOrder = [...(changes ?? [])].sort(([a], [b]) => a - b);
   const rows: LogRow[] = [];
@@ -373,13 +389,14 @@ export function roomRows(
       askedAt: question && times.get(question.id),
       adjacent: question !== undefined && question === before,
       // What answers it may be among the posts that are not loaded.
-      waits: newer
-        ? []
-        : posts.flatMap((post) => {
-            const own = said.get(post.id);
-            if (own !== undefined) return answered.has(own.id) ? [] : [own];
-            return answered.has(post.id) ? [] : [post];
-          }),
+      waits:
+        newer || (question !== undefined && hasEnded(question))
+          ? []
+          : posts.flatMap((post) => {
+              const own = said.get(post.id);
+              if (own !== undefined) return answered.has(own.id) ? [] : [own];
+              return answered.has(post.id) ? [] : [post];
+            }),
     });
   }
   if (!newer && local.log !== undefined) tell(local.log.last);
@@ -396,7 +413,7 @@ export function liveRows(
   return answers.flatMap((live, index) => {
     const { question, author, bot, text } = live;
     if (answered.has(question)) return [];
-    const number = rosterBot(members, author, bot);
+    const number = rosterBot(members, author, bot, Infinity);
     const message: Message = {
       id: answerId(question),
       author,

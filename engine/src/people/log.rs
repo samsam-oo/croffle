@@ -127,7 +127,7 @@ impl Replica {
     fn source(self) -> Source {
         match self {
             Self::Member => Source {
-                lock: "SELECT (version / 100)::bigint FROM croffle.people_rooms \
+                lock: "SELECT cardinality(sent_at)::bigint FROM croffle.people_rooms \
                        WHERE id = $1 AND local_version IS NOT NULL FOR UPDATE",
                 open: "INSERT INTO croffle.session_records \
                            (is_primary, placed_by_hand, room, channel_only, title, folder_id, \
@@ -185,7 +185,7 @@ impl Replica {
             Self::Member => behind!(
                 "people_rooms r",
                 "r.local_version IS NOT NULL",
-                "r.version / 100",
+                "cardinality(r.sent_at)",
                 "false"
             ),
             Self::Ordering => behind!("local_rooms r", "true", "r.last_seq", "true"),
@@ -219,8 +219,22 @@ struct Record {
     post: Post,
 }
 
-/// The document names an only bot whose owner has several by now, so it is
-/// older than the directory.
+impl Record {
+    /// Whether this is what was stored for `entry`. The number of a bot can
+    /// become known only when its owner comes back.
+    fn holds(&self, mut entry: Self) -> bool {
+        if self.author_bot == UNNUMBERED_BOT {
+            entry.author_bot = UNNUMBERED_BOT;
+        }
+        if self.post.to_bot == Some(UNNUMBERED_BOT) && entry.post.to_bot.is_some() {
+            entry.post.to_bot = Some(UNNUMBERED_BOT);
+        }
+        *self == entry
+    }
+}
+
+/// The document names an only bot whose owner has several or another by now, so
+/// it is older than the directory.
 struct Outdated;
 
 /// The author's and the asked bot of a message.
@@ -229,8 +243,9 @@ type Bots = (Option<i64>, Option<i64>);
 /// Exact numbers for what a document leaves out.
 #[derive(Default)]
 struct Seats {
-    /// Of everybody who took part while this server did.
-    bots: HashMap<String, Vec<i64>>,
+    /// Of everybody who took part while this server did, with the number of
+    /// entries before their present membership.
+    bots: HashMap<String, (Vec<i64>, i64)>,
     /// Those that messages of the ordered document state, by post ID; read
     /// only for an [`Outdated`] copy.
     known: Option<HashMap<String, Bots>>,
@@ -238,13 +253,20 @@ struct Seats {
 
 impl Seats {
     async fn load(control: &PgPool, room: &str) -> Result<Self, Fault> {
-        let bots: Vec<(String, Vec<i64>)> =
-            sqlx::query_as("SELECT user_id, bot_ids FROM croffle.local_members WHERE room = $1")
-                .bind(room)
-                .fetch_all(control)
-                .await?;
+        let bots: Vec<(String, Vec<i64>, i64)> = sqlx::query_as(
+            "SELECT m.user_id, m.bot_ids, coalesce((person->>'joined_after')::bigint, 0) \
+             FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
+             JOIN jsonb_array_elements(r.timeline->'members') person ON person->>'id' = m.user_id \
+             WHERE m.room = $1",
+        )
+        .bind(room)
+        .fetch_all(control)
+        .await?;
         Ok(Self {
-            bots: bots.into_iter().collect(),
+            bots: bots
+                .into_iter()
+                .map(|(user, bots, before)| (user, (bots, before)))
+                .collect(),
             known: None,
         })
     }
@@ -267,10 +289,10 @@ impl Seats {
         Ok(())
     }
 
-    /// The bot of `owner` in `message`: as it says, else their only one.
+    /// The bot of `owner` in entry `seq`: as `message` says, else their only one.
     fn exact(
         &self,
-        message: &Message,
+        (seq, message): (i64, &Message),
         owner: &str,
         stated: Option<i64>,
         known: impl Fn(&Bots) -> Option<i64>,
@@ -278,7 +300,14 @@ impl Seats {
         if let Some(bot) = stated {
             return Ok(bot);
         }
-        match (self.bots.get(owner).map(Vec::as_slice), &self.known) {
+        // Another bot may have been theirs before they left and came back.
+        let seat = self.bots.get(owner).map(
+            |(bots, before)| {
+                if seq > *before { bots.as_slice() } else { &[] }
+            },
+        );
+        match (seat, &self.known) {
+            (Some([]), None) => Err(Outdated),
             (Some([bot]), _) => Ok(*bot),
             (Some([_, _, ..]), None) => Err(Outdated),
             (_, Some(ordered)) => Ok(ordered
@@ -299,14 +328,19 @@ impl Entry {
             quote,
         } = self;
         let author_bot = if message.via_bot {
-            seats.exact(&message, &message.author, message.author_bot, |known| {
-                known.0
-            })?
+            seats.exact(
+                (seq, &message),
+                &message.author,
+                message.author_bot,
+                |known| known.0,
+            )?
         } else {
             0
         };
         let to_bot = match &message.target {
-            Some(owner) => Some(seats.exact(&message, owner, message.target_bot, |known| known.1)?),
+            Some(owner) => {
+                Some(seats.exact((seq, &message), owner, message.target_bot, |known| known.1)?)
+            }
             None => None,
         };
         let kind = if message.kind == policy::NOTE {
@@ -764,7 +798,7 @@ async fn matches(
             || !entries
                 .into_iter()
                 .zip(&stored)
-                .all(|(entry, stored)| entry.record(seats).is_ok_and(|entry| entry == *stored))
+                .all(|(entry, stored)| entry.record(seats).is_ok_and(|entry| stored.holds(entry)))
         {
             return Ok(Compared::Different);
         }

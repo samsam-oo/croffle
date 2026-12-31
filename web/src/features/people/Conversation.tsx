@@ -96,6 +96,7 @@ import {
 import type { SharedThread } from "./threads";
 import {
   activeMembers,
+  formerBot,
   memberLabel,
   roomBots,
   type Local,
@@ -412,7 +413,9 @@ function PostAvatar({
     <BotAvatar
       name={name}
       botId={
-        owner?.left_after !== undefined
+        owner !== undefined &&
+        (owner.left_after !== undefined ||
+          formerBot(owner, message.author_bot) !== undefined)
           ? roomBotPhotoId(local, owner.id, message.author_bot)
           : bot?.botId
       }

@@ -434,7 +434,7 @@ export function roomHeads(): readonly unknown[] {
     ),
     ...head(CLUB, IVY, [person(ME, "Alex"), person(IVY, "Ivy")], {
       can: [],
-      behind: ["Ivy"],
+      behind: [IVY],
       pending: [
         {
           id: "cd".repeat(16),
