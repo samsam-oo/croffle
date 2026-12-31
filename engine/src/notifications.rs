@@ -155,7 +155,7 @@ use crate::events::Events;
 use crate::http::{self, AppState, MAX_NOTIFICATIONS_BYTES};
 use crate::ingress::ClientAddr;
 use crate::mcp::oauth::store::{Stored, Vault};
-use crate::secrets;
+use crate::secrets::{self, NOTIFICATION_DIR as DIR, NOTIFICATION_DOMAIN as DOMAIN, VAPID_DOMAIN};
 
 mod apple;
 mod content;
@@ -166,7 +166,7 @@ pub(crate) mod live;
 pub(crate) mod policy;
 pub(crate) mod security;
 mod web_push;
-pub(crate) use content::reply::{Reply, splitting};
+pub(crate) use content::reply::said;
 pub(crate) use content::text::{body, named, title};
 pub(crate) use language::Language;
 pub use web_push::SUBJECT as WEB_PUSH_SUBJECT;
@@ -174,14 +174,6 @@ use web_push::Subscription;
 
 /// Name of the variable holding the gateway's HTTPS origin.
 pub const GATEWAY_URL: &str = "CROFFLE_GATEWAY_URL";
-
-/// Directory of the token files inside the AI home; never a profile name of
-/// an AI account (32 hex digits).
-pub(crate) const DIR: &str = "notifications";
-/// Leads the associated data of every sealed token and names its key.
-pub(crate) const DOMAIN: &[u8] = b"croffle.notifications.token.v1";
-/// The Web Push signing identity, separate from the sealing key.
-pub(crate) const VAPID_DOMAIN: &[u8] = b"croffle.notifications.vapid.v1";
 
 /// Starts every send token and names its format. The gateway's revoke
 /// tokens start differently and are never accepted here.

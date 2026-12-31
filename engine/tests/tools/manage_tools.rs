@@ -13,7 +13,7 @@
 //! grants. Channel
 //! connections, which need a platform, and requests from a channel are in
 //! `src/ai/tools/manage/tests.rs`, lookups at an integration provider in
-//! `src/integrations/tests.rs`, and connected apps in `connect/ask.rs`.
+//! `src/tests/integrations.rs`, and connected apps in `connect/ask.rs`.
 //! Nested in [`super`] for its [`Setup`].
 
 use croffle_engine::node_wire::ALL;

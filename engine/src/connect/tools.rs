@@ -374,7 +374,7 @@ async fn receive(
     recheck(&mut tx, grant).await?;
     let id = pending(&mut tx, grant, kind, text, None).await?;
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
     Ok(json!({"id": id}))
 }
 
@@ -405,7 +405,7 @@ async fn reply(
     }
     let id = pending(&mut tx, grant, "reply", text, Some(id)).await?;
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
     Ok(json!({"id": id}))
 }
 

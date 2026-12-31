@@ -28,7 +28,7 @@ use std::time::Duration;
 use croffle_engine::Fault;
 use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
-use croffle_engine::channels::{Adapter, Channels, Command, Incoming, Sink};
+use croffle_engine::channels::{Adapter, Channels, Command, Incoming, Intake as _, Sink};
 use croffle_engine::chat::{Action, Chat};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::db::PgPool;

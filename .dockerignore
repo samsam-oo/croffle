@@ -37,7 +37,7 @@ web/playwright-report/
 **/*.p12
 **/secrets/
 # Except this engine source file; anything else in that directory stays out.
-!engine/src/secrets/migration.rs
+!engine/crates/services/src/secrets/migration.rs
 **/.croffle-ai/
 **/*.secrets/
 **/.DS_Store

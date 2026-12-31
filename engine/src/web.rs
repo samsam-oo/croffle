@@ -30,11 +30,10 @@
 //! redirects to the same address without it.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -43,13 +42,10 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 
 use crate::Fault;
-use crate::config::{ConfigError, read_var};
+use crate::config::WebRoot;
+pub use crate::config::{DEFAULT_WEB_ROOT, WEB_ROOT};
 use crate::http;
 
-/// Variable naming the directory of the built web UI (optional).
-pub const WEB_ROOT: &str = "CROFFLE_WEB_ROOT";
-/// Web root used when [`WEB_ROOT`] is not set.
-pub const DEFAULT_WEB_ROOT: &str = "web/dist";
 /// Content security policy of the UI document.
 pub const DOCUMENT_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' data:; font-src 'self'; \
@@ -111,7 +107,6 @@ const PEOPLE: &str = "/chats/people";
 const JOIN_ROOM: &str = "/chats/people/join";
 /// Start of the query field naming the bots a new chat is for, lead first.
 const BOTS_FIELD: &str = "bots=";
-const WEB_ROOT_MAX_LEN: usize = 4096;
 /// Longest section name in a Settings address, in bytes.
 const MAX_SECTION_LEN: usize = 32;
 /// Length of the hexadecimal ID of a shared room, channel, MCP server, or integration.
@@ -169,34 +164,17 @@ const CROSS_ORIGIN_OPENER_POLICY: HeaderName =
 const CROSS_ORIGIN_RESOURCE_POLICY: HeaderName =
     HeaderName::from_static("cross-origin-resource-policy");
 
-/// Where the web UI is read from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WebRoot {
-    /// [`WEB_ROOT`] is unset: [`DEFAULT_WEB_ROOT`], skipped when absent.
-    Default,
-    /// [`WEB_ROOT`] names this directory, which must load.
-    Configured(PathBuf),
-}
-
-impl WebRoot {
-    /// Reads [`WEB_ROOT`] through `lookup`.
-    pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
-        Ok(read_var(lookup, WEB_ROOT, WEB_ROOT_MAX_LEN)?
-            .map_or(Self::Default, |path| Self::Configured(path.into())))
-    }
-
-    /// Loads the UI: `Ok(None)` only for an absent default root.
-    pub fn load(&self) -> Result<Option<WebAssets>, WebError> {
-        match self {
-            Self::Default => {
-                let root = Path::new(DEFAULT_WEB_ROOT);
-                match fs::metadata(root) {
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-                    _ => WebAssets::load(root).map(Some),
-                }
+/// Loads the UI from `root`: `Ok(None)` only for an absent default root.
+pub fn load(root: &WebRoot) -> Result<Option<WebAssets>, WebError> {
+    match root {
+        WebRoot::Default => {
+            let root = Path::new(DEFAULT_WEB_ROOT);
+            match fs::metadata(root) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                _ => WebAssets::load(root).map(Some),
             }
-            Self::Configured(root) => WebAssets::load(root).map(Some),
         }
+        WebRoot::Configured(root) => WebAssets::load(root).map(Some),
     }
 }
 
@@ -596,7 +574,11 @@ fn file(body: Bytes, media_type: &'static str) -> Response {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::config::ConfigError;
 
     /// A fresh directory under the system temp directory, removed on drop.
     struct TempDir(PathBuf);
@@ -664,8 +646,7 @@ mod tests {
     #[test]
     fn broken_roots_fail_without_naming_paths() {
         let dir = TempDir::new();
-        let missing = WebRoot::Configured(dir.0.join("missing"))
-            .load()
+        let missing = load(&WebRoot::Configured(dir.0.join("missing")))
             .expect_err("a missing configured root fails");
         assert_eq!(missing, WebError::Unreadable(io::ErrorKind::NotFound));
         let shown = missing.to_string();

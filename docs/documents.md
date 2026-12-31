@@ -400,7 +400,7 @@ proposed).
 
 Separately from these mutable notes, the engine gives every normal chat
 turn one fixed **memory skill** that explains how the agent uses its
-memory. It is bundled in the engine (`engine/src/ai/memory.md`), the
+memory. It is bundled in the engine (`engine/crates/ai/src/ai/memory.md`), the
 same for every bot, contains no user data, and is not a document: it is
 not stored in the database and nobody can edit or delete it. Claude Code
 gets it as `--append-system-prompt` with `--system-prompt-snapshot off`

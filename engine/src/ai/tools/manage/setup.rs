@@ -34,6 +34,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::super::{Context, approved, refused, running};
 use super::{Plan, permitted, told};
+use crate::accounts::Workspaces as _;
 use crate::config::ApprovalMode;
 use crate::settings::Approvals;
 use crate::{Fault, accounts, events, integrations, settings};
@@ -124,7 +125,7 @@ pub(super) async fn alone(context: &Context<'_>, plan: &Plan) -> Result<Option<S
     tx.commit().await?;
     context.events.notify();
     if !plan.only_reads() {
-        crate::rpc::changes::publish(context.pool, v1::RpcMethod::Manage);
+        crate::changes::publish(context.pool, v1::RpcMethod::Manage);
     }
     Ok(Some(answer))
 }

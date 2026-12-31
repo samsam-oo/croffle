@@ -14,6 +14,7 @@ use crate::Fault;
 use crate::ai::draw::Drawn;
 use crate::ai::tools::{self, Call, Context, Drawing, Focus};
 use crate::auth::Kind;
+use crate::auth::lock_devices;
 use crate::chat::chain::{self, Step};
 use crate::chat::runaway::Limits;
 use crate::chat::{self, Lease, event, leave};
@@ -201,8 +202,8 @@ impl Turn {
     /// A transaction in which the turn runs and its device is active.
     async fn live(&self) -> Result<Transaction<'static, Postgres>, Fault> {
         let mut tx = self.pool.begin().await?;
-        tools::schedule::lock_devices(&mut tx, &[self.device]).await?;
-        tools::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
+        lock_devices(&mut tx, &[self.device]).await?;
+        crate::chat::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
         Ok(tx)
     }
 

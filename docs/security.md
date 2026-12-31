@@ -2283,7 +2283,7 @@ settings, and that connecting work from Discord too. The limits are drafted.
 
 ## M2 risky actions
 
-The `risk` module (`engine/src/risk.rs`, whose module documentation is the
+The `risk` module (`engine/crates/core/src/risk.rs`, whose module documentation is the
 detailed reference) classifies actions with
 [ADR 0016](adr/0016-m2-core-pairing-events-chat-approvals.md) item 6 as
 the default. The owner directed that only classified risks need approval,

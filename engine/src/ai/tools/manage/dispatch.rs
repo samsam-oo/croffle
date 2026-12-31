@@ -39,6 +39,11 @@
 //! to the device; the model learns which of them were shown.
 
 mod local;
+/// The part of `state` the services take.
+fn services(state: &AppState) -> State<Services> {
+    State(Services::clone(state))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +71,7 @@ use crate::http::{
     TREE_TIMEOUT,
 };
 use crate::ingress::ClientAddr;
+use crate::services::Services;
 use crate::settings::{self, McpStdio, present};
 use crate::{Fault, api, chat, connect, guard, integrations, mcp, node_wire, nodes, telemetry};
 
@@ -697,7 +703,7 @@ impl Plan {
             Op::Ai => value(data::listing(pool).await?),
             Op::ImageAccounts => value(data::every_images(pool).await?),
             Op::Helper => value(data::helper(pool).await?),
-            Op::Approvals => value(data::every_approvals(state).await?),
+            Op::Approvals => value(data::every_approvals(&state.ai_state()).await?),
             Op::Learning => value(data::every_learning(pool).await?),
             Op::Telemetry => value(telemetry::status(state).await?),
             Op::McpNode => {
@@ -710,7 +716,7 @@ impl Plan {
             Op::History => value(api::history(state, parse(Value::Object(body))?).await?),
             Op::Models => {
                 let asked = parse(Value::Object(body))?;
-                let models = catalog::look_up(state, asked, Instant::now()).await?;
+                let models = catalog::look_up(&state.ai_state(), asked, Instant::now()).await?;
                 Ok(json!({"models": *models}))
             }
             Op::Schedules => schedule::manage(pool, device, body).await,
@@ -810,7 +816,7 @@ impl Plan {
         let (parts, body) = answered.into_parts();
         refused(parts.status)?;
         if !self.only_reads() {
-            crate::rpc::changes::publish(&pool, croffle_proto::v1::RpcMethod::Manage);
+            crate::changes::publish(&pool, croffle_proto::v1::RpcMethod::Manage);
         }
         // The engine's own answer, bounded by what it stores.
         let bytes = to_bytes(body, usize::MAX)
@@ -908,33 +914,33 @@ impl Plan {
     ) -> Response {
         let node = Ok(Path(self.id.unwrap_or_default()));
         match self.op {
-            Op::Mcp => mcp::get(state, request.into_parts().0.headers).await,
-            Op::McpOauth => mcp::oauth::get(state, request).await,
-            Op::Integrations => integrations::api::get(state, request).await,
+            Op::Mcp => mcp::get(services(&state), request.into_parts().0.headers).await,
+            Op::McpOauth => mcp::oauth::get(services(&state), request).await,
+            Op::Integrations => integrations::api::get(services(&state), request).await,
             Op::CreateBot => api::create_bot(state, request).await,
             Op::DeleteBot => api::delete_bot(state, request).await,
             Op::PairNode => api::pair_node(state, request).await,
-            Op::NodeScopes => nodes::set_scopes(state, node, request).await,
-            Op::NodeName => nodes::set_name(state, node, request).await,
+            Op::NodeScopes => nodes::set_scopes(services(&state), node, request).await,
+            Op::NodeName => nodes::set_name(services(&state), node, request).await,
             Op::RevokeDevice => api::revoke_device(state, node, request).await,
-            Op::Chat => chat::tree::post(state, request).await,
+            Op::Chat => chat::tree::organize::post(state, request).await,
             Op::CancelTurn => chat::cancel(state, request).await,
-            Op::Schedules => schedule::handle(state, request).await,
-            Op::AddAccount => data::create(state, request).await,
-            Op::RenameAccount => data::rename(state, request).await,
-            Op::RemoveAccount => data::remove(state, request).await,
-            Op::Login => login::handle(state, request).await,
-            Op::SetAi => data::settings(state, request).await,
-            Op::SetImageAccounts => data::set_images(state, request).await,
-            Op::SetHelper => data::set_helper(state, request).await,
-            Op::SetApprovals => data::set_approvals(state, request).await,
-            Op::SetLearning => data::set_learning(state, request).await,
+            Op::Schedules => schedule::handle(services(&state), request).await,
+            Op::AddAccount => data::create(State(state.ai_state()), request).await,
+            Op::RenameAccount => data::rename(State(state.ai_state()), request).await,
+            Op::RemoveAccount => data::remove(State(state.ai_state()), request).await,
+            Op::Login => login::handle(State(state.ai_state()), request).await,
+            Op::SetAi => data::settings(State(state.ai_state()), request).await,
+            Op::SetImageAccounts => data::set_images(State(state.ai_state()), request).await,
+            Op::SetHelper => data::set_helper(State(state.ai_state()), request).await,
+            Op::SetApprovals => data::set_approvals(State(state.ai_state()), request).await,
+            Op::SetLearning => data::set_learning(State(state.ai_state()), request).await,
             Op::SetTelemetry => telemetry::set(state, request).await,
-            Op::ChangeMcp => mcp::post(state, request).await,
+            Op::ChangeMcp => mcp::post(services(&state), request).await,
             Op::ChangeMcpOauth => {
-                mcp::oauth::post_with_completion(state, request, completion).await
+                mcp::oauth::post_with_completion(services(&state), request, completion).await
             }
-            Op::ChangeIntegrations => integrations::api::post(state, request).await,
+            Op::ChangeIntegrations => integrations::api::post(services(&state), request).await,
             Op::ChangeChannels => channels::api::post(state, request).await,
             Op::ConnectedApps => connect::manage::handle(state, request).await,
             // Answered before anything is called: the page's own action, and

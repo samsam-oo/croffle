@@ -7,7 +7,6 @@
 //! no text of a chat is near.
 
 pub(crate) mod api;
-pub(crate) mod prices;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +17,7 @@ use serde::Serialize;
 use sqlx::FromRow;
 
 use crate::Fault;
+pub(crate) use croffle_engine_core::usage::prices;
 
 /// The kind of all calls a CLI makes beside the conversation, whatever the
 /// run was for.

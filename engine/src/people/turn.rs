@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 
+use crate::ai::review::PeopleTurn;
 use crate::db::PgPool;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
@@ -171,7 +172,14 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
     let call = tools::Call::default();
     let context = turn.context(&call);
     let (pieces, mut rx) = mpsc::channel(1);
-    let mut run = pin!(state.ai.run_people(&context, prompt, private, pieces));
+    let people = PeopleTurn {
+        pool: context.pool,
+        bot: context.bot,
+        session: context.session,
+        turn: context.turn,
+        approval_mode: context.approval_mode,
+    };
+    let mut run = pin!(state.ai.run_people(&people, prompt, private, pieces));
     let focus = tools::Focus::guarding(tools::repeat_stop());
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();

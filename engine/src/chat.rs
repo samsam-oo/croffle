@@ -288,13 +288,15 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::ai::state::{Chats, Reserved};
 use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+pub use croffle_engine_records::chat::*;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use futures_util::FutureExt;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::{mpsc, oneshot};
@@ -307,12 +309,11 @@ use crate::ai::draw::Drawn;
 use crate::ai::tools::{self, Access, Context, Drawing, asking};
 use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, steer};
 use crate::api;
-use crate::auth::{Auth, Kind};
+use crate::auth::{Auth, Kind, lock_devices};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
 use crate::documents::import::BotImport;
-use crate::events::{self, Events, import::Transcript};
-use crate::files;
+use crate::events::{self, Events};
 use crate::guard;
 use crate::http::{self, AppState};
 use crate::images::{self, Picture};
@@ -320,44 +321,37 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk;
 use crate::settings;
 
-pub(crate) mod archived;
-pub(crate) mod auto_organize;
-mod branch;
 mod calls;
-pub(crate) mod chain;
 pub(crate) mod channel;
 mod connected;
 mod delete;
 mod drain;
 pub(crate) mod fork;
-pub(crate) mod handoff;
-pub(crate) mod hidden;
-pub mod job;
 mod lifecycle;
-pub(crate) mod notice;
 mod queue;
-pub(crate) mod quote;
 pub(crate) mod read;
 pub(crate) mod rewind;
-pub(crate) mod room;
 pub(crate) mod runaway;
 pub mod schedule;
-pub(crate) mod search;
 mod title;
-pub(crate) mod tree;
-pub(crate) mod waits;
+/// The chat list, and [`organize`], which has the AI sort it.
+pub mod tree {
+    pub(crate) mod organize;
+
+    pub use croffle_engine_records::chat::tree::*;
+}
 
 use calls::Calls;
 use connected::Connection;
 pub(crate) use connected::connected;
 pub(crate) use delete::{delete_bot, delete_own};
 pub use drain::{Drain, Pass};
+use import::Transcript;
 pub use queue::{MAX_QUEUED, Ticket};
 use queue::{Mark, Open, Queue, Slot, Target, Want};
 use room::Responder;
 use runaway::{Limits, Verdict};
 
-const MAX_NAME_CHARS: usize = 64;
 const MAX_BOTS: i64 = 64;
 /// Longest one AI turn may run, a minute past the adapter's own limit for
 /// one account.
@@ -377,15 +371,6 @@ pub const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// Pieces buffered between the adapter and the turn.
 const PIECE_QUEUE: usize = 32;
-/// What the AI is asked when a message is images without text.
-const IMAGES_ONLY: &str = "Describe the attached images.";
-/// The same when it has files, alone or beside images.
-const FILES_ONLY: &str = "Summarize what is attached to this message.";
-/// The `ai_failed` code [`recover`] stores for a turn that the engine
-/// stopped in the middle of (restart, reload, crash, or stop), as opposed
-/// to a [`Fault`] of the turn itself.
-pub const INTERRUPTED: &str = "interrupted";
-
 /// A bot and its session, as listed to every active device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Bot {
@@ -410,16 +395,6 @@ pub(crate) async fn bots(db: impl PgExecutor<'_>) -> Result<Vec<Bot>, Fault> {
             session_id,
         })
         .collect())
-}
-
-/// A node action that may be dispatched: allowed by the risk classifier or
-/// the approval mode, or approved by an active device. `text` is the
-/// original action text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Action {
-    pub session_id: i64,
-    pub bot_id: i64,
-    pub text: String,
 }
 
 /// A chat message as a socket or connected app sends it.
@@ -510,10 +485,29 @@ pub struct Chat {
     repeat_stop: Option<u32>,
 }
 
+impl Chats for Chat {
+    fn approval_default(&self) -> ApprovalMode {
+        Self::approval_default(self)
+    }
+
+    fn queued_or_running(&self, session: i64) -> bool {
+        Self::queued_or_running(self, session)
+    }
+
+    fn reserve(&self, session: i64) -> BoxFuture<'_, Result<Box<dyn Reserved>, Fault>> {
+        async move {
+            let lease = self.compaction_lease(session).await?;
+            Ok(Box::new(lease) as Box<dyn Reserved>)
+        }
+        .boxed()
+    }
+}
+
 impl Chat {
     /// Chat in the default [`ApprovalMode::Auto`] for bots without a stored
     /// approval policy.
     pub fn new(pool: PgPool, events: Events, ai: Ai, nodes: Hub) -> Self {
+        tools::attach_engine();
         Self {
             auth: Auth::new(pool.clone()),
             pool,
@@ -639,7 +633,7 @@ impl Chat {
             documents.write(&mut tx, bot, session, device).await?;
             events::imported_notes(&mut tx, device, bot, &notes).await?;
             if !chats.is_empty() {
-                events::import::append(&mut tx, device, bot, &ids, &chats).await?;
+                import::append(&mut tx, device, bot, &ids, &chats).await?;
                 events::append_in(&mut tx, device, tree::notice()).await?;
             }
         }
@@ -1677,8 +1671,8 @@ impl Chat {
     ) -> Result<(), Fault> {
         self.auth.active().await?;
         let mut tx = self.pool.begin().await?;
-        tools::schedule::lock_devices(&mut tx, &[running.device]).await?;
-        tools::turn_runs(&mut *tx, running.session, running.bot, running.turn).await?;
+        lock_devices(&mut tx, &[running.device]).await?;
+        turn_runs(&mut *tx, running.session, running.bot, running.turn).await?;
         reply.mark(&mut tx, running, at).await?;
         let call = v1::Event {
             text: label,
@@ -1950,32 +1944,7 @@ impl Chat {
     /// queued messages still follow. `Conflict` when that turn is no
     /// longer running, `Invalid` for an unknown session.
     pub async fn cancel(&self, device: i64, session: i64, turn: i64) -> Result<(), Fault> {
-        if session <= 0 || turn <= 0 {
-            return Err(Fault::Invalid);
-        }
-        self.active(device).await?;
-        let cancelled = sqlx::query(
-            "UPDATE croffle.sessions SET cancel_requested = true \
-             WHERE id = $1 AND (ai_turn = $2 OR $2 = ANY (parallel_turns))",
-        )
-        .bind(session)
-        .bind(turn)
-        .execute(&self.pool)
-        .await?;
-        if cancelled.rows_affected() == 1 {
-            return Ok(());
-        }
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only)",
-        )
-        .bind(session)
-        .fetch_one(&self.pool)
-        .await?;
-        Err(if exists {
-            Fault::Conflict
-        } else {
-            Fault::Invalid
-        })
+        decision::cancel(&self.pool, &self.auth, device, session, turn).await
     }
 
     /// Approves or denies a pending approval on behalf of any active device.
@@ -1996,7 +1965,14 @@ impl Chat {
         approval_id: i64,
         approve: bool,
     ) -> Result<Option<Action>, Fault> {
-        self.settle(device, approval_id, approve, false).await
+        decision::settle(
+            (&self.pool, &self.events, &self.auth),
+            device,
+            approval_id,
+            approve,
+            false,
+        )
+        .await
     }
 
     /// Approves the pending `/manage` request `approval_id`, and nothing
@@ -2008,87 +1984,15 @@ impl Chat {
         device: i64,
         approval_id: i64,
     ) -> Result<(), Fault> {
-        self.settle(device, approval_id, true, true).await.map(drop)
-    }
-
-    /// Stores a decision; an approval only of an action that is a `/manage`
-    /// request exactly when `management` is set, else `Forbidden`.
-    async fn settle(
-        &self,
-        device: i64,
-        approval_id: i64,
-        approve: bool,
-        management: bool,
-    ) -> Result<Option<Action>, Fault> {
-        if approval_id <= 0 {
-            return Err(Fault::Invalid);
-        }
-        self.active(device).await?;
-        let (state, kind) = if approve {
-            ("approved", "approval_approved")
-        } else {
-            ("denied", "approval_denied")
-        };
-        let mut tx = self.pool.begin().await?;
-        // The session row is locked first, as by the end of a turn, so its
-        // turn cannot end between this check and the commit. The asking bot
-        // is the one its `approval_requested` event names; without one,
-        // only a direct chat's own bot, never a group's lead.
-        let decided: Option<(i64, i64, String, bool)> = sqlx::query_as(
-            "WITH s AS (\
-                 SELECT ss.id, ss.ai_turn, ss.parallel_turns, ss.cancel_requested, \
-                     COALESCE((\
-                         SELECT e.bot_id FROM croffle.events e \
-                         WHERE e.approval_id = pa.id AND e.session_id = pa.session_id \
-                           AND e.kind = 'approval_requested' \
-                         ORDER BY e.cursor LIMIT 1), \
-                         CASE WHEN cardinality(ss.members) = 0 THEN ss.bot_id END) AS bot_id \
-                 FROM croffle.sessions ss JOIN croffle.approvals pa ON pa.session_id = ss.id \
-                 WHERE pa.id = $1 FOR SHARE OF ss) \
-             UPDATE croffle.approvals a \
-             SET state = $2, decided_by = $3, decided_at = now() \
-             FROM s \
-             WHERE a.id = $1 AND a.state = 'pending' AND s.id = a.session_id \
-               AND s.bot_id IS NOT NULL \
-               AND ($4 OR starts_with(a.action, $5) = $6) \
-               AND (a.ai_turn IS NULL OR (\
-                   (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
-                   AND NOT s.cancel_requested)) \
-             RETURNING a.session_id, s.bot_id, a.action, a.ai_turn IS NOT NULL",
+        decision::settle(
+            (&self.pool, &self.events, &self.auth),
+            device,
+            approval_id,
+            true,
+            true,
         )
-        .bind(approval_id)
-        .bind(state)
-        .bind(device)
-        .bind(!approve)
-        .bind(tools::manage::PREFIX)
-        .bind(management)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((session_id, bot_id, text, ai)) = decided else {
-            let managed: Option<bool> = sqlx::query_scalar(
-                "SELECT starts_with(action, $2) FROM croffle.approvals WHERE id = $1",
-            )
-            .bind(approval_id)
-            .bind(tools::manage::PREFIX)
-            .fetch_optional(&mut *tx)
-            .await?;
-            return Err(match managed {
-                None => Fault::Invalid,
-                Some(managed) if approve && managed != management => Fault::Forbidden,
-                Some(_) => Fault::Conflict,
-            });
-        };
-        // The approval row stays locked until commit: a revocation that
-        // landed after the first check still voids this decision.
-        self.active(device).await?;
-        let decision = event(kind, bot_id, session_id, approval_id, "");
-        events::append_in(&mut tx, device, decision).await?;
-        self.commit(tx).await?;
-        Ok((approve && !ai).then_some(Action {
-            session_id,
-            bot_id,
-            text,
-        }))
+        .await
+        .map(drop)
     }
 
     async fn active(&self, device: i64) -> Result<(), Fault> {
@@ -2239,31 +2143,6 @@ async fn leave(tx: &mut Transaction<'_, Postgres>, session: i64, turn: i64) -> R
     Ok(())
 }
 
-/// Retrieve the initiating message even if the provider lost its thread.
-/// A queued turn names the exact earlier message, not necessarily the last
-/// one before the turn; so does a group member's follow-up, whose message
-/// carries the first member's `bot_id`. Automatic turns have no initiating
-/// user message, and one of images alone has no text to retrieve.
-async fn original_request(
-    tx: &mut Transaction<'_, Postgres>,
-    session: i64,
-    turn: i64,
-) -> Result<Option<String>, Fault> {
-    let text: Option<String> = sqlx::query_scalar(
-        "SELECT u.text FROM croffle.events t JOIN croffle.events u \
-             ON u.session_id = t.session_id AND u.actor_id = t.actor_id \
-         WHERE t.session_id = $1 AND t.cursor = $2 AND t.kind = 'ai_started' \
-           AND u.kind = 'user' AND u.cursor < t.cursor \
-           AND (t.text = '' OR t.text = u.cursor::text) \
-         ORDER BY u.cursor DESC LIMIT 1",
-    )
-    .bind(session)
-    .bind(turn)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(text.filter(|text| !text.is_empty()))
-}
-
 /// Why `running` has to stop, if it does, as `query`, `live_turn!` with any
 /// lock, tells.
 async fn stopped<'e>(
@@ -2374,11 +2253,6 @@ fn prompt<'a>(text: &'a str, uploads: Uploads<'_>) -> &'a str {
     }
 }
 
-/// Whether `prompt` stands in for the text of a message without any.
-pub(crate) fn wordless(prompt: &str) -> bool {
-    matches!(prompt, IMAGES_ONLY | FILES_ONLY)
-}
-
 /// Stores `ai_started` of a new turn in `session` and makes it the
 /// session's turn; returns its cursor. `cause` is the cursor of the event
 /// the turn answers when stored earlier (a queued `user` or an automatic
@@ -2459,15 +2333,6 @@ fn parse<'a>(
         return Err(Fault::Invalid);
     }
     Ok(request)
-}
-
-/// The same one-line name at creation and on a later profile change.
-pub(crate) fn bot_name(name: &str) -> Result<&str, Fault> {
-    let name = name.trim();
-    if !(1..=MAX_NAME_CHARS).contains(&name.chars().count()) || name.chars().any(char::is_control) {
-        return Err(Fault::Invalid);
-    }
-    Ok(name)
 }
 
 /// Checks chat text before anything is stored: `Invalid` when empty, too
@@ -2702,29 +2567,6 @@ impl Reply {
     }
 }
 
-/// `text` cut into event texts of at most [`MAX_CHAT_TEXT_BYTES`], each
-/// after its last whitespace where there is one, so that no cut splits a
-/// word.
-fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
-    std::iter::from_fn(move || {
-        if text.is_empty() {
-            return None;
-        }
-        let mut end = text.floor_char_boundary(MAX_CHAT_TEXT_BYTES);
-        if end < text.len()
-            && let Some((at, space)) = text[..end]
-                .char_indices()
-                .rev()
-                .find(|(_, c)| c.is_whitespace())
-        {
-            end = at + space.len_utf8();
-        }
-        let (chunk, rest) = text.split_at(end);
-        text = rest;
-        Some(chunk)
-    })
-}
-
 /// Insert the bot before its documents and chats, still under the roster lock.
 async fn add_bot(
     tx: &mut Transaction<'_, Postgres>,
@@ -2738,17 +2580,6 @@ async fn add_bot(
     .bind(device)
     .fetch_one(&mut **tx)
     .await?)
-}
-
-fn event(kind: &str, bot_id: i64, session_id: i64, approval_id: i64, text: &str) -> v1::Event {
-    v1::Event {
-        kind: kind.to_owned(),
-        bot_id,
-        session_id,
-        approval_id,
-        text: text.to_owned(),
-        ..v1::Event::default()
-    }
 }
 
 /// Exclusive right to run one turn in a session. Released explicitly after
@@ -2830,6 +2661,16 @@ impl Lease {
         free(&self.pool, self.session, self.token()).await;
         self.token = None;
         drop(self.slot.take());
+    }
+}
+
+impl Reserved for Lease {
+    fn token(&self) -> i64 {
+        Self::token(self)
+    }
+
+    fn release(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Self::release(*self).boxed()
     }
 }
 

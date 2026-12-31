@@ -1,0 +1,43 @@
+[package]
+name = "croffle-engine-services"
+version = "0.0.0"
+description = "croffle engine: MCP servers, vaults, nodes, integrations, and the secret key"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Helpers for the tests of the engine crates; never part of a build that runs.
+testing = ["croffle-engine-core/testing"]
+
+[dependencies]
+aws-lc-rs.workspace = true
+axum.workspace = true
+base64.workspace = true
+croffle-engine-core.workspace = true
+croffle-proto.workspace = true
+croffle-provider.workspace = true
+data-encoding.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+croffle-engine-core = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

@@ -61,7 +61,7 @@ const LEAKED: &str = "refresh_token";
 /// The one argument that turns Claude Code's Fast mode on.
 const FAST_SETTINGS: &str = r#"--settings={"fastMode":true}"#;
 /// The memory skill the engine hands every chat turn, as built in.
-const MEMORY_SKILL: &str = include_str!("../../src/ai/memory.md");
+const MEMORY_SKILL: &str = include_str!("../../crates/ai/src/ai/memory.md");
 /// What every Claude Code run without Fast mode switches off.
 const CLAUDE_DISABLED: [&str; 2] = [
     "DISABLE_AUTOUPDATER",
