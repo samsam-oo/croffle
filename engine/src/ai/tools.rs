@@ -1371,10 +1371,10 @@ async fn logged(context: &Context<'_>, action: &str) -> Result<i64, Fault> {
 async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<i64, Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
-    let cursor = events::append_in(&mut tx, device, event).await?.cursor;
+    let event = events::append_in(&mut tx, device, event).await?;
     tx.commit().await?;
-    context.events.notify();
-    Ok(cursor)
+    context.events.notify_of(&event.kind);
+    Ok(event.cursor)
 }
 
 /// Closes every approval `turn` left pending, and any an earlier AI turn of

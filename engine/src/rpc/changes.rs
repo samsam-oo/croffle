@@ -283,11 +283,16 @@ mod tests {
     fn streamed_deltas_do_not_invalidate_reads() {
         let changes = Changes::default();
         let mut receiver = changes.subscribe();
-        changes.event("ai_delta");
+        for kind in ["ai_delta", "ai_tool", "ai_screen", "chat_tree"] {
+            changes.event(kind);
+        }
         changes.publish(RpcMethod::Unspecified);
         changes.publish(RpcMethod::ImageUpload);
         changes.publish(RpcMethod::TelemetryReport);
         assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+        // Reading a chat changes nothing in the list.
+        changes.event("chat_read");
+        assert_eq!(receiver.try_recv(), Ok(RpcMethod::InboxGet));
         changes.event("job_state");
         assert_eq!(receiver.try_recv(), Ok(RpcMethod::JobsList));
         assert_eq!(receiver.try_recv(), Ok(RpcMethod::JobGet));
