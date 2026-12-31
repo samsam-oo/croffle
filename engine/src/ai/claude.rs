@@ -576,8 +576,8 @@ async fn call(params: &Value, turn: &Turn<'_>) -> Value {
     };
     let output = match outcome {
         Ok(output) => output,
-        Err(fault) => {
-            return json!({"content": [{"type": "text", "text": told(fault)}], "isError": true});
+        Err(failure) => {
+            return json!({"content": [{"type": "text", "text": told(failure)}], "isError": true});
         }
     };
     let mut content = vec![object([
@@ -1011,7 +1011,7 @@ mod tests {
                     let outcome = if action == "/run ls" {
                         Ok("listing".to_owned().into())
                     } else {
-                        Err(Fault::Forbidden)
+                        Err(Fault::Forbidden.into())
                     };
                     actions.push(action);
                     let _sent = reply.send(outcome);

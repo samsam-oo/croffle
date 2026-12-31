@@ -794,8 +794,10 @@ async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
     live.db.drop().await;
 }
 
-/// An answer that runs away with tool calls, or retries an offline node, is
-/// ended without a post, and the next message is answered.
+/// More calls than may start at once wait, and failures leave the answer to be
+/// posted, also after a refusal the model heeds. One that repeats a failing
+/// call against every refusal is ended without a post, and the next message is
+/// answered.
 #[tokio::test]
 async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
     let live = with_setup(false, "auto").await;
@@ -804,33 +806,60 @@ async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
         fs::remove_file(live.dir.path().join("replies")).expect("forget the replies");
         replies
     };
+    let failed = |reply: &Result<String, String>, fault: &str| {
+        reply.as_ref().is_err_and(|told| told.starts_with(fault))
+    };
+    let posts = |live: &Live| {
+        let calls = live.calls();
+        calls.iter().any(|(_, body)| body["content"] == "Done.")
+    };
 
-    live.look_up(&[READ_GUIDE; 138]);
+    live.look_up(&[READ_GUIDE; 23]);
     let start = tokio::time::Instant::now();
-    let ended = live.process(&live.state, &connect_request("700")).await;
+    live.process(&live.state, &connect_request("700"))
+        .await
+        .expect("an answer after a quick batch");
+    assert!(start.elapsed() >= Duration::from_secs(3));
+    let replies = ran(&live);
+    assert_eq!(replies.len(), 23);
+    assert!(replies.iter().all(Result::is_ok), "{replies:?}");
+    assert!(posts(&live));
+
+    let reads: Vec<String> = (0..12).map(|n| format!("/run ls {n}")).collect();
+    live.look_up(&reads.iter().map(String::as_str).collect::<Vec<_>>());
+    live.process(&live.state, &connect_request("701"))
+        .await
+        .expect("an answer after failures");
+    let replies = ran(&live);
+    assert!(replies.iter().all(|reply| failed(reply, "unavailable")));
+    let noted = |reply: &&Result<String, String>| **reply != Err("unavailable".to_owned());
+    assert_eq!(
+        (replies.len(), replies.iter().filter(noted).count()),
+        (12, 3)
+    );
+    assert!(posts(&live));
+
+    live.look_up(&["/run ls"; 21]);
+    live.process(&live.state, &connect_request("702"))
+        .await
+        .expect("an answer after a refusal");
+    let replies = ran(&live);
+    assert!(
+        replies[..20]
+            .iter()
+            .all(|reply| failed(reply, "unavailable"))
+    );
+    assert!(failed(&replies[20], "runaway: "), "{replies:?}");
+    assert!(posts(&live));
+
+    live.look_up(&["/run ls"; 300]);
+    let ended = live.process(&live.state, &connect_request("703")).await;
     assert_eq!(ended.err(), Some(Fault::Runaway));
     let replies = ran(&live);
-    let ran_at_most = 8 + (start.elapsed().as_secs() / 2) as usize;
-    let answered = replies.iter().filter(|reply| reply.is_ok()).count();
-    assert!(
-        (8..=ran_at_most).contains(&answered),
-        "{answered} calls ran"
-    );
-    let refused = replies
-        .iter()
-        .filter(|reply| {
-            reply
-                .as_ref()
-                .is_err_and(|told| told.starts_with("runaway: "))
-        })
-        .count();
-    assert_eq!(refused, 2);
-    assert_eq!(replies.len(), answered + refused);
-
-    live.look_up(&["/run ls"; 40]);
-    let ended = live.process(&live.state, &connect_request("701")).await;
-    assert_eq!(ended.err(), Some(Fault::Runaway));
-    assert_eq!(ran(&live), vec![Err("unavailable".to_owned()); 3]);
+    let refused = replies[20..].len();
+    assert!((5..=200).contains(&refused), "{refused}");
+    assert!(replies[20..].iter().all(|reply| failed(reply, "runaway: ")));
+    assert!(!posts(&live));
 
     let endings: Vec<String> = sqlx::query_scalar(
         "SELECT text FROM croffle.events WHERE kind = 'ai_failed' ORDER BY cursor",
@@ -838,7 +867,7 @@ async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
     .fetch_all(&live.db.pool)
     .await
     .expect("endings");
-    assert_eq!(endings, ["runaway", "runaway"]);
+    assert_eq!(endings, ["runaway"]);
     let open: i64 =
         sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE ai_turn IS NOT NULL")
             .fetch_one(&live.db.pool)
@@ -847,7 +876,7 @@ async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
     assert_eq!(open, 0);
 
     fs::remove_file(live.dir.path().join("lookup")).expect("no more tool calls");
-    live.process(&live.state, &connect_request("702"))
+    live.process(&live.state, &connect_request("704"))
         .await
         .expect("the next answer");
     live.db.drop().await;
@@ -855,7 +884,7 @@ async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
 
 /// Searches of the CLI's own have already run, so a quick batch of them, even
 /// after a full burst of tool calls and with failures in a row, leaves the
-/// answer to be posted. Only the total of 200 ends it.
+/// answer to be posted. Only going on past the total of 1000 ends it.
 #[tokio::test]
 async fn a_fast_batch_of_web_searches_is_answered_up_to_the_total() {
     let live = with_setup(false, "auto").await;
@@ -897,10 +926,10 @@ async fn a_fast_batch_of_web_searches_is_answered_up_to_the_total() {
     assert_eq!(live.calls().pop().expect("a post").1["content"], "Done.");
 
     fs::remove_file(live.dir.path().join("lookup")).expect("no more tool calls");
-    search(201);
+    search(1201);
     let ended = live.process(&live.state, &connect_request("711")).await;
     assert_eq!(ended.err(), Some(Fault::Runaway));
-    assert_eq!(logged("ai_tool").await, 28 + 200);
+    assert!(logged("ai_tool").await <= 28 + 1200);
     let calls = live.calls();
     assert!(
         calls.iter().all(|(_, body)| body.get("content").is_none()),

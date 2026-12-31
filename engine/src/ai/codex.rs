@@ -1118,9 +1118,9 @@ async fn call(params: &Value, thread: Option<&str>, turn: &Turn<'_>) -> Value {
     };
     let output = match outcome {
         Ok(output) => output,
-        Err(fault) => {
+        Err(failure) => {
             return json!({
-                "contentItems": [{"type": "inputText", "text": told(fault)}],
+                "contentItems": [{"type": "inputText", "text": told(failure)}],
                 "success": false,
             });
         }
@@ -1309,7 +1309,7 @@ mod tests {
                         let outcome = if action == "/run ls" {
                             Ok("listing".to_owned().into())
                         } else {
-                            Err(Fault::Forbidden)
+                            Err(Fault::Forbidden.into())
                         };
                         seen.push(format!("tool:{action}"));
                         let _sent = reply.send(outcome);

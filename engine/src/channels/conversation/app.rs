@@ -483,10 +483,17 @@ async fn run_leased(
                         match limits.arrived(Instant::now()) {
                             Verdict::Run => {}
                             Verdict::Refuse => {
-                                let _ = reply.send(Err(Fault::Runaway));
+                                let _ = reply.send(Err(Fault::Runaway.into()));
                                 continue;
                             }
                             Verdict::End => return Err(lease.overrun(&limits)),
+                        }
+                        {
+                            let place = pin!(async {
+                                limits.paced().await;
+                                Ok(())
+                            });
+                            watched(source, lease, &mut noticed, place).await??;
                         }
                         typing.step(Step::Check);
                         let verb = action.split_whitespace().next();
@@ -547,12 +554,12 @@ async fn run_leased(
                             },
                             Err(fault) => Err(fault),
                         };
-                        if limits.finished(&result) || limits.repeated(focus.repeated()) {
+                        if limits.repeated(focus.repeated()) {
                             return Err(lease.overrun(&limits));
                         }
                         // Once set it stays: what ran must not run again.
                         acted = acted || result.is_err() || !reads_skill(&action);
-                        let _ = reply.send(result);
+                        let _ = reply.send(limits.finished(tools::identity(&action), result));
                         typing.step(Step::Answer);
                     }
                     Some(Piece::Web { label, failed }) => {
@@ -560,7 +567,7 @@ async fn run_leased(
                         // counts only toward the turn's total.
                         acted = true;
                         text.clear();
-                        if limits.web_ran() {
+                        if limits.web_ran(Instant::now()) {
                             return Err(lease.overrun(&limits));
                         }
                         let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);

@@ -679,7 +679,7 @@ async fn a_target_that_runs_away_ends_its_job() {
         .iter()
         .filter(|event| event.kind == "ai_tool")
         .count();
-    assert_eq!(calls, 4, "stop on the fourth offline call");
+    assert_eq!(calls, 20, "nothing runs once the same call failed 20 times");
     assert_eq!(
         (ending.kind.as_str(), ending.text.as_str()),
         ("ai_failed", "runaway")

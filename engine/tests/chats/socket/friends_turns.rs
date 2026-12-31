@@ -270,3 +270,40 @@ async fn an_interrupted_question_and_one_over_the_limit_run_nothing() {
     );
     shared.finish().await;
 }
+
+/// More calls than may start at once wait, and failures leave the friend an
+/// answer. Only a turn that repeats one failing call against every refusal
+/// ends without one.
+#[tokio::test]
+async fn a_turn_of_many_failing_calls_answers_unless_it_only_repeats_itself() {
+    let shared = Shared::start(ApprovalMode::Auto).await;
+    let reads: Vec<String> = (0..22).map(|file| format!("/read@999 {file}")).collect();
+    shared.fakes.people(&reads);
+    shared.reply("I found nothing.");
+    shared.ask("Where are the lanterns?").await;
+    let start = std::time::Instant::now();
+    shared.tick().await;
+    assert!(start.elapsed() >= std::time::Duration::from_secs(2));
+    assert_eq!(shared.messages().await[1]["text"], "I found nothing.");
+    let answers = shared.fakes.lines(ANSWERS);
+    let count = |answers: &[String], what: &str| {
+        answers
+            .iter()
+            .filter(|answer| answer.contains(what))
+            .count()
+    };
+    assert_eq!(count(&answers, "invalid"), 22);
+    assert_eq!(count(&answers, "Engine note"), 5);
+
+    shared
+        .fakes
+        .people(&vec!["/read@999 lanterns".to_owned(); 300]);
+    shared.ask("Look again?").await;
+    shared.tick().await;
+    assert_eq!(shared.messages().await[3]["text"], DECLINE);
+    let answers = &shared.fakes.lines(ANSWERS)[22..];
+    assert_eq!(count(answers, "invalid"), 20);
+    let refused = count(answers, "runaway: too many tool calls");
+    assert!((5..=200).contains(&refused), "{refused}");
+    shared.finish().await;
+}

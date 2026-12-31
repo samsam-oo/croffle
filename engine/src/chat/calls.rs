@@ -26,7 +26,7 @@ use tokio::sync::watch;
 
 use super::{Answer, ToolCall};
 use crate::Fault;
-use crate::ai::tools::{Access, MAX_SHARED};
+use crate::ai::tools::{Access, Identity, MAX_SHARED};
 use crate::nodes::ToolOutput;
 
 /// Most calls of one turn that run at the same time, cards apart.
@@ -52,6 +52,7 @@ struct Open {
     call: usize,
     /// What it uses; `None` for a question card.
     access: Option<Access>,
+    identity: Identity,
     answer: Answer,
 }
 
@@ -73,13 +74,14 @@ impl<'a> Calls<'a> {
     }
 
     /// Runs `call`, which uses `access`, `None` for a question card. `logged`
-    /// tells when it logged its first event, and `answer` is where its
-    /// outcome goes.
+    /// tells when it logged its first event, `identity` which call it is, and
+    /// `answer` is where its outcome goes.
     pub(super) fn start(
         &mut self,
         call: ToolCall<'a>,
         access: Option<Access>,
         logged: watch::Receiver<Option<i64>>,
+        identity: Identity,
         answer: Answer,
     ) {
         let number = self.started;
@@ -88,6 +90,7 @@ impl<'a> Calls<'a> {
         self.open.push(Open {
             call: number,
             access,
+            identity,
             answer,
         });
         self.starting = Some(logged);
@@ -105,9 +108,10 @@ impl<'a> Calls<'a> {
         self.starting = None;
     }
 
-    /// The next outcome and where it goes, or `None` once the call started
-    /// last is [`Calls::settled`]. Never ready without a call. Cancel safe.
-    pub(super) async fn next(&mut self) -> Option<(Outcome, Answer)> {
+    /// The next outcome, of which call it is and where it goes, or `None` once
+    /// the call started last is [`Calls::settled`]. Never ready without a
+    /// call. Cancel safe.
+    pub(super) async fn next(&mut self) -> Option<(Outcome, Identity, Answer)> {
         let ended = match self.ended.pop_front() {
             Some(ended) => ended,
             None => tokio::select! {
@@ -118,7 +122,8 @@ impl<'a> Calls<'a> {
         };
         let (number, outcome) = ended;
         let open = self.open.iter().position(|open| open.call == number)?;
-        Some((outcome, self.open.swap_remove(open).answer))
+        let open = self.open.swap_remove(open);
+        Some((outcome, open.identity, open.answer))
     }
 
     /// Runs `work` of the turn while its calls go on. Their outcomes are
