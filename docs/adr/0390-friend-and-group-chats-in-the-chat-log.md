@@ -401,7 +401,7 @@ AI providers, the room shows "<Bot> is answering…" instead.
 
 - **One chat screen.** Rooms use the same screen, message field, list, folders,
   pin, hide, archive and search as chats with bots. What belongs to rooms stays:
-  addressing, offers, members. `chat_order.room_id` and `people_rooms.folder_id`
+  addressing and members. `chat_order.room_id` and `people_rooms.folder_id`
   move to the chat. Mentions, not a default bot, decide who answers. In a
   private chat with a friend's bots, plain text still asks them.
 - **Alerts.** Every new post by someone else, one alert each, with the most
