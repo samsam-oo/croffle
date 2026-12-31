@@ -73,6 +73,7 @@ use super::slack::stop;
 use super::{MAX_RECENT_TEXT_BYTES, UNTRUSTED, fit, valid_id};
 use crate::ai::ledger::Kind;
 use crate::ai::lookup::Requests;
+use crate::ai::silence;
 use crate::ai::tools::MAX_DOC_ANSWER;
 use crate::chat::tree::{MAX_CHATS, MAX_TITLE_CHARS};
 use crate::config::ApprovalMode;
@@ -387,6 +388,8 @@ enum Outcome {
     Posted(String, String),
     /// The pictures posted meanwhile are the whole answer.
     Pictures,
+    /// The bot chose to give no answer.
+    Silent,
     /// The sender stopped it before anything was posted.
     Stopped,
 }
@@ -760,6 +763,7 @@ async fn respond(
             let followed = policy::participated(pool, c, m, decision).await;
             (rules.completed.as_str(), recorded.and(followed))
         }
+        Ok(Outcome::Silent) => ("", note(state, c, m, &turn, "silent", "").await),
         Ok(Outcome::Stopped) => ("", note(state, c, m, &turn, "stopped", "").await),
         Err(halt) => (rules.failed.as_str(), fail(state, c, m, &turn, halt).await),
     };
@@ -829,7 +833,11 @@ async fn reply(
         written = answer(state, source, &typing) => Some(written),
     };
     let text = match written {
-        Some(Ok(text)) => text,
+        Some(Ok(Some(text))) => text,
+        Some(Ok(None)) => {
+            typing.clear().await;
+            return Ok(Outcome::Silent);
+        }
         Some(Err(halt)) => {
             typing.clear().await;
             return Err(halt);
@@ -861,8 +869,13 @@ async fn reply(
 /// each step. With `live_updates` a first run ends as soon as there is news,
 /// and the answer is written anew. The second one is final, however busy the
 /// place is: an answer costs at most two runs, whatever they look up. Empty
-/// only when pictures were posted instead of a text.
-async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Result<String, Halt> {
+/// only when pictures were posted instead of a text; `None` when the bot
+/// chose to give no answer.
+async fn answer(
+    state: &AppState,
+    source: &Source<'_>,
+    typing: &Typing,
+) -> Result<Option<String>, Halt> {
     let Source {
         pool,
         c,
@@ -895,7 +908,7 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
     let mut known = source.read().await?;
     let mut last = !rules.live_updates;
 
-    let text = 'written: loop {
+    let (text, silent) = 'written: loop {
         let mut data = json!({
             "bot": turn.bot,
             "platform": c.config.provider,
@@ -926,6 +939,7 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
         known.fill(&mut data);
         memory::add(pool, c, m, rules, &mut data).await?;
         let mut guide = guide.to_owned();
+        guide.push_str(silence::GUIDE);
         if c.config.provider == "discord" && !m.automated() && memory::shared(c, m, rules).0 {
             guide.push_str(LEARNING_GUIDE);
         }
@@ -956,13 +970,13 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
                 }
                 Some(run) => {
                     pictured = run.pictured;
-                    let text = run.text;
+                    let written = (run.text, run.silent);
                     if last || run.acted {
-                        break 'written text;
+                        break 'written written;
                     }
                     let later = source.read().await?;
                     if !known.outdated(&later) {
-                        break 'written text;
+                        break 'written written;
                     }
                     known = later;
                     typing.step(Step::Refresh);
@@ -983,13 +997,13 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
         known = loop {
             tokio::select! {
                 text = &mut run => {
-                    let text = text?;
+                    let written = silence::strip(&text?);
                     if last {
-                        break 'written text;
+                        break 'written written;
                     }
                     let later = source.read().await?;
                     if !known.outdated(&later) {
-                        break 'written text;
+                        break 'written written;
                     }
                     break later;
                 }
@@ -1002,16 +1016,19 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
         typing.step(Step::Refresh);
         last = true;
     };
+    if silent && !pictured {
+        return Ok(None);
+    }
     typing.step(Step::Check);
     let limit = if c.config.provider == "slack" {
         MAX_SLACK
     } else {
         MAX_DISCORD
     };
-    let text = shorten(text, limit);
-    if text.trim().is_empty() {
+    let text = shorten(text.trim().to_owned(), limit);
+    if text.is_empty() {
         return if pictured {
-            Ok(String::new())
+            Ok(Some(String::new()))
         } else {
             Err(Fault::Invalid.into())
         };
@@ -1024,7 +1041,7 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
             return Err(Halt::Approval);
         }
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 /// Runs the owner's instructions over one webhook event, and nothing of any
@@ -1057,7 +1074,7 @@ async fn hook(
 }
 
 /// What the bot says to the webhook event of `source`, empty if it only did
-/// something.
+/// something or chose to say nothing.
 async fn handle(state: &AppState, source: &Source<'_>) -> Result<String, Fault> {
     let Source {
         pool,
@@ -1071,11 +1088,17 @@ async fn handle(state: &AppState, source: &Source<'_>) -> Result<String, Fault> 
         "bot": turn.bot, "event": clean(&m.text, MAX_MESSAGE), "now": now(),
     });
     memory::add(pool, c, m, rules, &mut data).await?;
-    let prompt = prompt(HOOK_GUIDE, &c.config.instructions, &data);
+    let guide = format!("{HOOK_GUIDE}{}", silence::GUIDE);
+    let prompt = prompt(&guide, &c.config.instructions, &data);
     let mut lookups = Lookups::new(source);
     let run = app::run(state, source, &prompt, None, &mut lookups, &Typing::none()).await?;
-    let app::Answer { text, acted, .. } = run.ok_or(Fault::Conflict)?;
-    if text.is_empty() && !acted {
+    let app::Answer {
+        text,
+        acted,
+        silent,
+        ..
+    } = run.ok_or(Fault::Conflict)?;
+    if text.is_empty() && !acted && !silent {
         return Err(Fault::Invalid);
     }
     guard::check(&text)?;

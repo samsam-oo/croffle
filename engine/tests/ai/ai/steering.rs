@@ -518,3 +518,34 @@ async fn a_group_member_named_alone_takes_steering() {
     );
     env.finish(&[]).await;
 }
+
+/// A bot with nothing to add to a message it took into its reply keeps what it
+/// had said before.
+async fn has_nothing_to_add(provider: &str) {
+    let env = env_on(provider, "steer").await;
+    env.fakes.steered("NO_REPLY");
+    let start = env.events.latest().await.expect("latest cursor");
+    let mut ws = connect(env.addr(), &env.key, start).await;
+    let mut log = hold(&mut ws, env.session, "first", HELD).await;
+    ws.send(send_chat(env.session, "thanks", None)).await;
+    let (more, errors) = gather(&mut ws, env.session, |events, _| {
+        events.last().is_some_and(|event| event.kind == "assistant")
+    })
+    .await;
+    assert!(errors.is_empty(), "{errors:?}");
+    log.extend(more);
+    assert!(has(&log, "ai_steered"), "{:?}", kinds_of(&log));
+    assert_eq!(reply_of(&log), HELD);
+    assert!(!log.iter().any(|event| event.text.contains("NO_")));
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_has_nothing_to_add_to_a_steering() {
+    has_nothing_to_add("codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_has_nothing_to_add_to_a_steering() {
+    has_nothing_to_add("claude").await;
+}

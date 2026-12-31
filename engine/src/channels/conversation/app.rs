@@ -38,7 +38,7 @@ use super::commands::{self, Operation};
 use super::registry;
 use super::typing::{Step, Typing, WAIT};
 use crate::ai::tools::Loss;
-use crate::ai::{Piece, tools};
+use crate::ai::{Piece, silence, tools};
 use crate::chat::channel::Turn;
 use crate::chat::runaway::{Limits, Verdict};
 use crate::documents::Unique;
@@ -62,6 +62,8 @@ pub(super) struct Answer {
     pub(super) acted: bool,
     /// Whether it posted pictures, which can be an answer without a text.
     pub(super) pictured: bool,
+    /// Whether the bot chose to give no answer; `text` is then empty.
+    pub(super) silent: bool,
 }
 
 /// Runs one provider attempt sequence. Text before a tool call is working
@@ -457,7 +459,7 @@ async fn run_leased(
     ));
     let focus = lease.focus();
     let mut limits = Limits::new(Instant::now());
-    let mut text = String::new();
+    let mut text = silence::Answer::default();
     let (mut acted, mut pictured) = (false, false);
     // Why the latest picture of the model is missing, unless one came after it.
     let mut lost = None;
@@ -476,6 +478,7 @@ async fn run_leased(
             piece = rx.recv() => {
                 match piece {
                     Some(Piece::Text(part)) => text.push_str(&part),
+                    Some(Piece::Ended) => text.end(),
                     Some(Piece::Fallback(_)) => {},
                     Some(Piece::Tool { action, reply }) => {
                         // Drop partial prose, which may be private working notes.
@@ -604,14 +607,17 @@ async fn run_leased(
                             None => run.await,
                         };
                         result?;
+                        let (text, silent) = text.finish();
                         let mut text = text.trim().to_owned();
+                        // A picture that is missing is always told.
+                        let silent = silent && lost.is_none();
                         if let Some(loss) = lost {
                             if !text.is_empty() {
                                 text.push_str("\n\n");
                             }
                             text.push_str(loss.note(korean(source)));
                         }
-                        return Ok(Some(Answer { text, acted, pictured }));
+                        return Ok(Some(Answer { text, acted, pictured, silent }));
                     }
                 }
             }

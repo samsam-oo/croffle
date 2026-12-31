@@ -557,7 +557,7 @@ steer)
   case "$(cat "$REC/steering-codex-$tag" 2>/dev/null || printf accept)" in
   accept)
     say "{\"id\":$(rid "$line"),\"result\":{\"turnId\":\"u1\"}}"
-    delta m1 'steered' ;;
+    delta m1 "$(cat "$REC/steered" 2>/dev/null || printf steered)" ;;
   reject)
     say "{\"id\":$(rid "$line"),\"error\":{\"code\":-32600,\"message\":\"no active turn to steer\"}}"
     delta m1 'released' ;;
@@ -624,6 +624,25 @@ tools|people)
   else
     delta m1 'tools done'
   fi
+  finish ;;
+deltas)
+  # One text delta per line of `$REC/deltas-<tag>`, or else `$REC/deltas`
+  # (JSON string content), or a croffle call for a line starting with `/`,
+  # its answer appended to the record; the text after one is a new message.
+  pieces="$REC/deltas-$tag"
+  [ -f "$pieces" ] || pieces="$REC/deltas"
+  n=0
+  while IFS= read -r piece <&3; do
+    case "$piece" in
+    /*)
+      n=$((n + 1))
+      say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$piece\"}}}"
+      take
+      printf '%s\n' "$line" >> "$REC/tool-codex-$tag" ;;
+    !) fail '"internalServerError"'; exit 0 ;;
+    *) delta "m$n" "$piece" ;;
+    esac
+  done 3< "$pieces"
   finish ;;
 loop|heed)
   # The croffle call of `$REC/action` over and over, each answer appended to
@@ -1037,7 +1056,7 @@ steer)
     say "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"terminal_reason\":\"aborted_streaming\",\"queued_turn_count\":1,\"duration_ms\":1,\"num_turns\":1,\"session_id\":\"$session\"}"
     say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"queued\"}"
     say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"started\"}"
-    delta 'steered'
+    delta "$(cat "$REC/steered" 2>/dev/null || printf steered)"
     say "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$uuid\",\"state\":\"completed\"}"
     finish 'steered' ;;
   reject)
@@ -1158,6 +1177,7 @@ deltas)
       n=$((n + 1))
       mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d6$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$piece\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
       printf '%s\n' "$line" >> "$REC/tool-claude-$tag" ;;
+    !) fail 500; exit 0 ;;
     *) delta "$piece" ;;
     esac
   done 3< "$pieces"
@@ -1270,7 +1290,7 @@ impl Fakes {
     /// (search, read, failed search), `webfail` (limit after search starts),
     /// `searches` (as many as [`Fakes::searches`] says),
     /// `helper` (runs [`Fakes::helper`]), `deltas`
-    /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
+    /// (streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). `overflow` exceeds a resumed
     /// context only. Codex `measured` supports manual compaction,
     /// `auto-native` reports one mid-turn, `auto-native-many` reports two
@@ -1315,8 +1335,8 @@ impl Fakes {
     }
 
     /// The text deltas a `deltas` plan streams, in order; each is JSON
-    /// string content on one line, or a tool action when it starts with
-    /// `/`.
+    /// string content on one line, a tool action when it starts with `/`,
+    /// or `!`, which fails the turn there.
     pub fn deltas(&self, pieces: &[&str]) {
         fs::write(self.rec().join("deltas"), pieces.join("\n") + "\n").expect("write deltas");
     }
@@ -1336,6 +1356,12 @@ impl Fakes {
     pub fn pictures(&self, words: &str, pictures: &[&str]) {
         fs::write(self.rec().join("words"), escaped(words)).expect("write words");
         fs::write(self.rec().join("pictures"), pictures.join("\n") + "\n").expect("write pictures");
+    }
+
+    /// What an accepted `steer` run says after the steering, `steered` unless
+    /// set.
+    pub fn steered(&self, words: &str) {
+        fs::write(self.rec().join("steered"), words).expect("write steered words");
     }
 
     /// How every later `steer` run of `provider` answers the engine's

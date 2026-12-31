@@ -92,6 +92,8 @@ pub(crate) struct ConnectedReply {
     /// name, or the stored output of the node action it typed. Empty while
     /// that action waits for `approval_id`.
     pub(crate) answer: String,
+    /// Whether the bot ended without a reply in words.
+    pub(crate) silent: bool,
     /// The pending approval of the node action it typed. Once a device
     /// approves it, the outcome is only stored in the chat.
     pub(crate) approval_id: Option<i64>,
@@ -150,6 +152,11 @@ async fn answer(
         .chat
         .queued(ticket, device, Some(connection), message, &state.channels)
         .await?;
+    let silent = match &answered {
+        Answered::Turn(ending) => ending.silent(),
+        Answered::Batch(endings) => endings.iter().all(|(_, ending)| ending.silent()),
+        _ => false,
+    };
     let (answer, approval_id) = match answered {
         Answered::Turn(Ending::Reply(reply)) => (reply, None),
         Answered::Turn(ending) => return Err(unanswered(&ending)),
@@ -169,6 +176,7 @@ async fn answer(
     Ok(ConnectedReply {
         id,
         answer,
+        silent,
         approval_id,
     })
 }
@@ -204,8 +212,10 @@ async fn together(pool: &PgPool, endings: &[(i64, Ending)]) -> Result<String, Fa
                 .find(|(id, _)| id == bot)
                 .map_or("Deleted bot", |(_, name)| name.as_str());
             match ending {
-                Ending::Reply(reply) => format!("{name}:\n{reply}"),
-                Ending::Failed(_) | Ending::Cancelled => format!("{name}: (no reply)"),
+                Ending::Reply(reply) if !ending.silent() => format!("{name}:\n{reply}"),
+                Ending::Reply(_) | Ending::Failed(_) | Ending::Cancelled => {
+                    format!("{name}: (no reply)")
+                }
             }
         })
         .collect();

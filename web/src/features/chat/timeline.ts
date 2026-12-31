@@ -1136,7 +1136,7 @@ function readLog(
       // The complete text holds the pieces; one cut off at the front lines
       // up by where its pieces sit in it.
       const at =
-        current.aligned || current.streamed === ""
+        current.aligned || current.streamed === "" || whole === ""
           ? 0
           : whole.indexOf(current.streamed);
       if (at !== -1) {

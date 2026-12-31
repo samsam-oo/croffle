@@ -501,6 +501,12 @@ keep it on but silent, turn off **Answer automatically** on the
 **Answers** tab: the bot then answers nobody. Messages that would start an
 answer are still stored on the engine, for good, without using its AI.
 
+A bot may also leave a single message without an answer when none is needed,
+or when its instructions say so. Nothing is posted then; the typing sign and
+the processing reaction go. Where answers go in a thread, Discord keeps the
+empty thread it opened for the answer
+([ADR 0395](adr/0395-turns-that-end-without-a-reply.md), proposed).
+
 The one-time upgrade opens the 12 memory, context, and app-tools defaults for
 existing managed Discord and Slack connections and channel overrides, without
 changing enabled state, access lists, grants, or triggers. There is no Apply

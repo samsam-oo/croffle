@@ -206,6 +206,7 @@ pub(crate) mod ledger;
 pub mod login;
 pub(crate) mod lookup;
 mod review;
+pub(crate) mod silence;
 pub(crate) mod steer;
 pub mod tools;
 mod warm;
@@ -354,6 +355,9 @@ pub enum Piece {
     /// Pictures the model itself produced, 1 to [`MAX_IMAGES`] in order,
     /// shown as one gallery.
     Images(Vec<Picture>),
+    /// The message so far is a whole answer, and another one follows in the
+    /// same turn, as once a call in the background is done.
+    Ended,
     /// The CLI began to make a picture of its own, which it calls `id`. A
     /// [`Piece::Drawn`] of the same `id` follows unless the turn ends first.
     Drawing { id: String },
@@ -1636,6 +1640,14 @@ impl<'a> Turn<'a> {
         self.acted.store(true, Ordering::Relaxed);
         self.tx
             .send(Piece::Text(text.to_owned()))
+            .await
+            .map_err(|_| Fault::Unavailable)
+    }
+
+    /// Tells that the message so far is complete and the turn goes on.
+    async fn ended(&self) -> Result<(), Fault> {
+        self.tx
+            .send(Piece::Ended)
             .await
             .map_err(|_| Fault::Unavailable)
     }

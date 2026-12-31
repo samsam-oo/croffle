@@ -68,6 +68,12 @@
 //!   whole reply, or `ai_cancelled` with empty text, or `ai_failed` with a
 //!   [`Fault`] code.
 //!
+//! A bot with nothing to say ends its turn with [`silence::MARK`] alone. No
+//! event ever holds that mark: the turn ends with an empty `assistant`, or
+//! with what it said before the last message it took (`ai_steered`), and
+//! drops its notes since then. Its tool events and images stay, and a failure
+//! or a stop is still stored as one.
+//!
 //! Streamed text passes [`guard::Stream`] before it is stored; before a tool
 //! call, the last word it holds back is released with the text before the
 //! call when [`guard::Stream::pause`] finds it safe. A turn ends
@@ -245,12 +251,12 @@
 //! turn there, may bring other members in for it once: those it called with
 //! `/room call` ([`tools::Calls`], kept by the running turn) and those its
 //! reply starts by asking, mentions followed by a question as `room`
-//! describes, each once. Once its reply is stored as a nonblank `assistant`
-//! without a cancellation, they start one batch as above in the same lease,
+//! describes, each once. Once its reply is stored as an `assistant`, blank or
+//! not, without a cancellation, they start one batch as above in the same lease,
 //! renewed for the new turns, and the same line place, with the same device as
 //! actor and `ai_started` texts naming the same `user` or automatic event, and
 //! answer the same text. They bring in nobody again, nor does a member
-//! answering with others; a failed, cancelled, revoked, or empty first reply
+//! answering with others; a failed, cancelled, or revoked first reply
 //! brings in nobody, and any other reply text is just text.
 //!
 //! # Connected apps
@@ -305,7 +311,7 @@ use crate::ai::compact::Completion;
 use crate::ai::data::{self, BotModel};
 use crate::ai::draw::Drawn;
 use crate::ai::tools::{self, Access, Context, Drawing, asking};
-use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, steer};
+use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, silence, steer};
 use crate::api;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
@@ -1143,8 +1149,8 @@ impl Chat {
     /// with `reply`: the other members that `reply` asks
     /// and those the turn `called` answer the same event in one batch of
     /// concurrent turns, by the same device, under the same lease `token`,
-    /// renewed so that it outlives this batch too. Nothing starts after a
-    /// blank reply or when the lease is lost, and they bring in nobody.
+    /// renewed so that it outlives this batch too. Nothing starts when the
+    /// lease is lost, and they bring in nobody.
     async fn follow_up(
         &self,
         first: &Running<'_>,
@@ -1153,9 +1159,6 @@ impl Chat {
         called: &[i64],
         token: Option<i64>,
     ) -> Result<(), Fault> {
-        if reply.trim().is_empty() {
-            return Ok(());
-        }
         let bots = room::brought_in(&self.pool, first.session, first.bot, reply, called).await?;
         if bots.is_empty() {
             return Ok(());
@@ -1486,6 +1489,13 @@ impl Chat {
                             flush_at = None;
                             calls.beside(self.steered(running, reply, steered)).await
                         }
+                        Some(Piece::Ended) => {
+                            // An answer of its own, whatever comes next.
+                            flush_at = None;
+                            reply.pause();
+                            reply.keep = reply.guarded;
+                            calls.beside(self.flush(running, reply)).await
+                        }
                         Some(Piece::Tool { action, reply: answer }) => {
                             match limits.arrived(Instant::now()) {
                                 Verdict::Run => {
@@ -1790,6 +1800,7 @@ impl Chat {
         steered: Steered,
     ) -> Result<(), Fault> {
         reply.pause();
+        reply.keep = reply.guarded;
         self.flush(running, reply).await?;
         let mut tx = self.pool.begin().await?;
         let at = format!("{}:{}", steered.user(), reply.units);
@@ -2637,13 +2648,28 @@ enum Ending {
     Cancelled,
 }
 
+impl Ending {
+    /// Whether the turn finished without a reply in words.
+    fn silent(&self) -> bool {
+        matches!(self, Self::Reply(text) if text.trim().is_empty())
+    }
+}
+
 /// Text of a running reply: what the guard released so far, and how much
 /// of it is stored as `ai_delta`.
 #[derive(Default)]
 struct Reply {
     /// A candidate private app session, not durable until `assistant`.
     completion: Option<Completion>,
+    /// Takes out what says that there is no reply, before anything counts
+    /// or shows it.
+    silence: silence::Filter,
     guard: guard::Stream,
+    /// Bytes the guard got.
+    guarded: usize,
+    /// How many of them stay even if the turn ends in silence: what it said
+    /// before it took the user's latest message or went on after an answer.
+    keep: usize,
     text: String,
     stored: usize,
     /// Bytes received from the adapter, released or held back.
@@ -2663,15 +2689,23 @@ impl Reply {
         if self.received > MAX_REPLY_BYTES {
             return Err(Fault::Limited);
         }
+        let piece = self.silence.push(piece);
+        self.check(&piece)
+    }
+
+    fn check(&mut self, piece: &str) -> Result<(), Fault> {
         let released = self.guard.push(piece)?;
         self.text.push_str(&released);
+        self.guarded += piece.len();
         self.units += piece.chars().map(char::len_utf16).sum::<usize>();
         Ok(())
     }
 
-    /// Takes what the guard lets go of where the reply pauses, before a tool
-    /// call.
+    /// Takes what is let go of where the reply pauses, before a tool call.
     fn pause(&mut self) {
+        let held = self.silence.pause();
+        // Should the guard refuse it, it refuses the end of the reply too.
+        let _ = self.check(&held);
         self.text.push_str(&self.guard.pause());
     }
 
@@ -2694,10 +2728,17 @@ impl Reply {
         &self.text[self.stored..]
     }
 
-    /// The whole reply, once the guard released the rest.
-    fn finish(self) -> Result<String, Fault> {
+    /// The whole reply, once the guard released the rest. One that ends in
+    /// silence takes along what led up to it, such as notes between tool
+    /// calls.
+    fn finish(mut self) -> Result<String, Fault> {
+        let (held, silent) = std::mem::take(&mut self.silence).finish();
+        self.check(&held)?;
         let mut text = self.text;
         text.push_str(&self.guard.finish()?);
+        if silent {
+            text.truncate(self.keep);
+        }
         Ok(text)
     }
 }

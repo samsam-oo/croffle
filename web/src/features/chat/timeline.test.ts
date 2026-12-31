@@ -361,6 +361,26 @@ describe("buildTimeline", () => {
     expect(activityOf(items)).toBe("idle");
   });
 
+  it("keeps the steps but no words of a turn that ends in silence", () => {
+    const turn = [
+      event(1, "ai_started"),
+      event(2, "ai_delta", "Let me look."),
+      event(3, "ai_boundary", "12"),
+      event(4, "ai_tool", "/schedule list"),
+      event(5, "result", "none"),
+      event(6, "assistant"),
+    ];
+    // Whole, and with a log that begins inside it.
+    for (const events of [turn, turn.slice(1), turn.slice(2)]) {
+      const items = timeline(events);
+      expect(shown(items)).toEqual([["4", "tool", "/schedule list"]]);
+      expect(activityOf(items)).toBe("idle");
+    }
+    expect(timeline([event(1, "ai_started"), event(2, "assistant")])).toEqual(
+      [],
+    );
+  });
+
   it("shows a failure after a tool once, below the call", () => {
     const start = [
       event(1, "ai_started"),

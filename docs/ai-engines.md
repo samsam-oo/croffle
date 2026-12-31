@@ -116,6 +116,11 @@ the sign-in prompt is unverified until the
   ID is stored per chat and account and normally resumed on the next
   turn. [Compaction and recovery](#context-in-long-chats) can replace
   that session without replacing the chat.
+- **No reply.** A bot that has nothing to say ends its turn with `NO_REPLY`
+  as its whole final message. The engine takes it out before anything is
+  stored or posted and ends the turn with an empty `assistant` event. An
+  empty message would not do: Claude Code asks the model again for visible
+  text ([ADR 0395](adr/0395-turns-that-end-without-a-reply.md), proposed).
 - **Tools.** The CLIs get no shell, file, or other built-in tool on the
   engine. Their only tool is croffle's own, which carries one node command
   (`/run`, `/read`, `/write`, `/computer`) through the same risk

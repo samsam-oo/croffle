@@ -234,7 +234,7 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
                     });
                 }
                 // A room holds only text.
-                Some(Piece::Images(_) | Piece::Fallback(_)) => {}
+                Some(Piece::Images(_) | Piece::Fallback(_) | Piece::Ended) => {}
                 // Nothing steers this turn.
                 Some(Piece::Steered(_)) => return Err(Fault::Forbidden),
                 None => {

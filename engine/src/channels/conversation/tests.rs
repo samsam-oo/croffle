@@ -1895,3 +1895,86 @@ async fn past_the_cap_no_conversation_starts_and_none_is_reused() {
     assert_eq!(title, "Team · Channel 1");
     db.drop().await;
 }
+
+/// A bot that has nothing to say posts nothing, and what showed that it was
+/// thinking goes, with the app's tools or without.
+#[tokio::test]
+async fn a_silent_answer_leaves_nothing_in_the_channel() {
+    let mut live = Live::with("NO_REPLY", "slack", typing_rules("thread")).await;
+    live.c.config.rules.processing = "eyes".to_owned();
+    live.c.config.rules.completed = "white_check_mark".to_owned();
+    let post = "chat.postMessage";
+    for (app_tools, id) in [(false, "1700000000.000200"), (true, "1700000000.000300")] {
+        live.c.config.rules.app_tools = app_tools;
+        // Its status is a message, for want of anything else.
+        live.fake.refuse(SESSION, "missing_scope");
+        live.fake.refuse(STATUS, "missing_scope");
+        let draft = json!({ "ok": true, "ts": DRAFT });
+        live.fake.answer(post, Duration::ZERO, draft);
+        let (_, done) = live.think(&live.state, &asked_as(id), post, 1).await;
+        assert_eq!(done, Ok(()), "{app_tools}");
+        let after = live.calls();
+        assert_eq!(names(&after), ["chat.delete", "reactions.remove"]);
+        assert_eq!(after[0].1["ts"], DRAFT);
+        let bot = bot_name(&live.db.pool, live.c.config.owner)
+            .await
+            .expect("bot");
+        let last = shown(&live.db).await.pop().expect("an event");
+        assert_eq!(last.1, format!("slack {id} silent {bot}\n"));
+    }
+    let marked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE text LIKE '%NO_REPLY%'")
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("events");
+    assert_eq!(marked, 0);
+    let quoted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.channel_history WHERE bot_id IS NOT NULL")
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("history");
+    assert_eq!(quoted, 0);
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn a_silent_answer_only_ends_typing_on_discord() {
+    let live = Live::with("NO_REPLY", "discord", typing_rules("same")).await;
+    let m = Incoming {
+        room: GUILD_ROOM.to_owned(),
+        ..message("201", GUILD_USER, "ㅇㅋ")
+    };
+    let typed = "channels/100/typing";
+    let (_, done) = live.think(&live.state, &m, typed, 1).await;
+    assert_eq!(done, Ok(()));
+    sleep(typing::RENEW * 3).await;
+    let mut after = live.calls();
+    // One may have been under way.
+    after.retain(|(method, _)| method != typed);
+    assert!(after.is_empty(), "{after:?}");
+    live.db.drop().await;
+}
+
+#[tokio::test]
+async fn a_webhook_event_may_need_no_words() {
+    let live = Live::start("NO_REPLY").await;
+    let pool = &live.db.pool;
+    let config = json!({
+        "name": "Builds", "provider": "incoming", "owner": live.c.config.owner, "enabled": true,
+    });
+    let config = serde_json::from_value(config).expect("config");
+    let secrets = Secrets {
+        token: "fake-signing-key".to_owned(),
+        app_token: String::new(),
+    };
+    let c = registry::insert(pool, live.c.sponsor, config, secrets, "")
+        .await
+        .expect("add a webhook");
+    let event = delivery("d-1", r#"{"build":"alpha"}"#);
+    assert_eq!(process(&live.state, &c, &event).await, Ok(()));
+    let bot = bot_name(pool, c.config.owner).await.expect("bot");
+    let last = shown(&live.db).await.pop().expect("an event");
+    assert_eq!(last.1, format!("incoming d-1 out {bot}\n"));
+    assert!(live.calls().is_empty());
+    live.db.drop().await;
+}

@@ -13,6 +13,10 @@ use crate::{Fault, guard};
 pub(super) const TAIL: usize = 6;
 const EARLIER: usize = 32;
 
+/// Stands for a reply without text or images: the bot chose to say nothing
+/// ([`crate::ai::silence`]).
+const SILENT: &str = "(chose to give no reply)";
+
 /// Newest first, including within an exchange: the reply, any accepted
 /// corrections in reverse order, then what the turn answered: the user's
 /// question, or the event that started an automatic turn, whose role never
@@ -216,7 +220,9 @@ impl<'a> Line<'a> {
         if !message.answers.is_empty() {
             prefix.push_str(&format!("\"reply_to\":{},", message.answers));
         }
-        Self::new(prefix, &message.role, &message.text)
+        let silent = message.role == "assistant" && images == 0 && message.text.trim().is_empty();
+        let text = if silent { SILENT } else { &message.text };
+        Self::new(prefix, &message.role, text)
     }
 
     fn new(mut prefix: String, role: &str, text: &'a str) -> Self {
