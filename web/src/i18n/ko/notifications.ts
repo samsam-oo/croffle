@@ -67,6 +67,7 @@ export default {
   "notifications.kind.approval": "승인 필요",
   "notifications.kind.scheduled": "예약",
   "notifications.kind.reply": "새 답장",
+  "notifications.kind.message": "새 메시지",
   "notifications.kind.inbox": "받은 알림",
   "notifications.openChat": "채팅 열기",
   "notifications.openInbox": "받은 알림 열기",

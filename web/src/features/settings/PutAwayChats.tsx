@@ -58,7 +58,9 @@ export function chatDetail(
   const bots = recipients(chat, names).names.join(", ");
   return inFolder(
     t,
-    t("settings.chats.chat", { bots }),
+    chat.room === undefined
+      ? t("settings.chats.chat", { bots })
+      : t("settings.chats.friends"),
     folders,
     chat.folderId,
   );

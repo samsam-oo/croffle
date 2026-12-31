@@ -1,0 +1,441 @@
+import { create } from "@bufbuild/protobuf";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  EventSchema,
+  PostSchema,
+} from "../../generated/croffle/v1/envelope_pb";
+import { ChatHistories } from "../chat/histories";
+import type { ChatEvent, Engine, RoomSignal } from "../connection";
+import { engineWith } from "../../test/engine";
+import { Conversation } from "./Conversation";
+import { RoomDrafts } from "./drafts";
+import { LiveRooms } from "./live";
+import type { Local, Member, RoomHead, RoomProps } from "./types";
+import type { RoomStream } from "./useRoomLog";
+
+const SESSION = 40;
+const WITHHELD = "[withheld: credential-shaped text]";
+
+const person = (
+  id: string,
+  name: string,
+  more: Partial<Member> = {},
+): Member => ({ id, name, bot: null, allow_bots: false, ...more });
+
+const LEA = person("lea", "Lea", {
+  bots: [
+    { id: 1, name: "Echo", allow_bots: false },
+    { id: 2, name: "Note", allow_bots: false },
+  ],
+});
+const KAI = person("kai", "Kai", { bot: "Scout" });
+const BEN = person("ben", "Ben");
+
+interface PostFields {
+  readonly id?: string;
+  readonly author?: string;
+  readonly authorBot?: number;
+  readonly step?: string;
+  readonly to?: string;
+  readonly toBot?: number;
+  readonly answers?: string;
+  readonly quote?: string;
+  readonly batch?: string;
+}
+
+/** The entry numbered `seq` of the room, an hour before noon by default. */
+function entry(
+  seq: number,
+  text: string,
+  { id = `p${String(seq)}`, author = "kai", ...fields }: PostFields = {},
+): ChatEvent {
+  const { authorBot = 0, toBot = 0, step = "message", ...post } = fields;
+  return create(EventSchema, {
+    cursor: BigInt(100 + seq),
+    kind: step === "note" ? "post_note" : "post",
+    sessionId: BigInt(SESSION),
+    text,
+    createdAtMs: BigInt(Date.UTC(2026, 4, 4, 11, seq)),
+    post: create(PostSchema, {
+      id,
+      author,
+      roomSeq: BigInt(seq),
+      authorBot: BigInt(authorBot),
+      toBot: BigInt(toBot),
+      step,
+      ...post,
+    }),
+  });
+}
+
+interface Options {
+  readonly members?: readonly Member[];
+  readonly log?: Partial<RoomHead>;
+  readonly direct?: boolean;
+  readonly posts?: Engine["posts"];
+}
+
+/** The chat of Lea with Kai and Ben, whose posts are in the log. */
+function open(
+  first: readonly ChatEvent[],
+  { members = [LEA, KAI, BEN], log = {}, direct = false, posts }: Options = {},
+) {
+  let events = first;
+  let head = log;
+  const run = vi.fn<RoomProps["run"]>().mockResolvedValue();
+  const onTyping = vi.fn();
+  const live = new LiveRooms();
+  const drafts = new RoomDrafts();
+  const histories = new ChatHistories();
+  const view = () => {
+    const local: Local = {
+      local: true,
+      me: "lea",
+      bot_id: null,
+      revision: 1,
+      room: {
+        id: "room",
+        title: "Weekend",
+        host: "kai",
+        status: "active",
+        members: [...members],
+        messages: [],
+        ...(direct ? { direct: true } : {}),
+      },
+      replies: true,
+      log: {
+        session: SESSION,
+        last: Number(events.at(-1)?.post?.roomSeq ?? 0n),
+        reads: new Map(),
+        can: new Set(["room_log", "live"]),
+        behind: [],
+        pending: [],
+        ...head,
+      },
+    };
+    const engine = engineWith(events);
+    const stream: RoomStream = {
+      engine: posts === undefined ? engine : { ...engine, posts },
+      histories,
+      live,
+      cursor: null,
+      visits: 0,
+      onTyping,
+      onLatest: vi.fn(),
+    };
+    return (
+      <Conversation
+        local={local}
+        run={run}
+        busy={false}
+        pending={[]}
+        drafts={drafts}
+        stream={stream}
+      />
+    );
+  };
+  const { rerender } = render(view());
+  return {
+    user: userEvent.setup(),
+    run,
+    onTyping,
+    field: () => screen.getByRole<HTMLTextAreaElement>("textbox"),
+    log: () => within(screen.getByRole("log")),
+    show: (next: readonly ChatEvent[], change: Partial<RoomHead> = head) => {
+      events = next;
+      head = change;
+      rerender(view());
+    },
+    hear: (signal: RoomSignal) => {
+      act(() => {
+        live.hear(signal);
+      });
+    },
+  };
+}
+
+const rows = () =>
+  within(screen.getByRole("log"))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
+
+describe("the posts of a chat with friends in the log", () => {
+  it("names the others beside their posts and never the user", () => {
+    const { log } = open([
+      entry(1, "Hello"),
+      entry(2, "Hi there", { author: "lea" }),
+      entry(3, "All fine", {
+        author: "kai",
+        authorBot: 9,
+        step: "reply",
+        answers: "p1",
+      }),
+    ]);
+    expect(log().getByRole("article", { name: "Kai" })).toHaveTextContent(
+      "Hello",
+    );
+    expect(log().getByRole("article", { name: "You" })).toHaveTextContent(
+      "Hi there",
+    );
+    // The number is its owner's business: Kai has one bot here.
+    expect(
+      log().getByRole("article", { name: /Scout.*Kai/u }),
+    ).toHaveTextContent("All fine");
+  });
+
+  it("shows a question to several bots once, with an answer from each", () => {
+    const batch = { author: "lea", to: "lea", batch: "both" };
+    const { log } = open([
+      entry(1, "Ready?", { ...batch, id: "a", toBot: 1 }),
+      entry(2, "Ready?", { ...batch, id: "b", toBot: 2 }),
+      entry(3, "Echo is", {
+        author: "lea",
+        authorBot: 1,
+        step: "reply",
+        answers: "a",
+      }),
+    ]);
+    expect(log().getAllByRole("article", { name: "You" })).toHaveLength(1);
+    expect(log().getByText("Echo is")).toBeVisible();
+    expect(log().getAllByText(/Waiting for/u)).toHaveLength(1);
+    expect(log().getByText(/Waiting for/u)).toHaveTextContent("Note");
+  });
+
+  it("tells between the posts who came, who left and the new name", () => {
+    open(
+      [
+        entry(1, "One"),
+        entry(2, '{"title":true,"from":"Kai","to":"Trip"}', { step: "note" }),
+        entry(3, "Two"),
+        entry(4, "Three"),
+      ],
+      {
+        members: [
+          LEA,
+          KAI,
+          { ...BEN, joined_after: 3 },
+          person("ida", "Ida", { left_after: 1 }),
+        ],
+      },
+    );
+    const said = rows();
+    const at = (text: string) => said.findIndex((row) => row.includes(text));
+    const order = [
+      "One",
+      "Ida left",
+      "Kai named the chat Trip",
+      "Two",
+      "Ben joined",
+      "Three",
+    ].map(at);
+    expect(order).not.toContain(-1);
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+  });
+
+  it("leaves out what only the servers need, and says what was withheld", () => {
+    const { log } = open([
+      entry(1, "Lunch?", { author: "lea", to: "kai" }),
+      entry(2, "Shall I ask?", { authorBot: 9, step: "offer", answers: "p1" }),
+      entry(3, "yes, please go on", {
+        author: "lea",
+        step: "confirm",
+        answers: "p2",
+      }),
+      entry(4, WITHHELD),
+    ]);
+    expect(log().queryByText("yes, please go on")).not.toBeInTheDocument();
+    expect(log().queryByText(WITHHELD)).not.toBeInTheDocument();
+    expect(log().getByText(/Hidden, because/u)).toBeVisible();
+  });
+
+  it("reads the post an answer quotes when it is not loaded", async () => {
+    const posts = vi
+      .fn<NonNullable<Engine["posts"]>>()
+      .mockResolvedValue([entry(1, "The old plan", { id: "old" })]);
+    const { log } = open([entry(90, "I agree", { quote: "old" })], { posts });
+    expect(await log().findByText("The old plan")).toBeVisible();
+    expect(posts).toHaveBeenCalledExactlyOnceWith(BigInt(SESSION), ["old"]);
+  });
+
+  it("never offers to take back, edit or fork a post", async () => {
+    const { user, log } = open([entry(1, "Mine", { author: "lea" })]);
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: log().getByText("Mine"),
+    });
+    const names = (await screen.findAllByRole("menuitem")).map(
+      (item) => item.textContent,
+    );
+    expect(names.join()).toMatch(/Read by/u);
+    expect(names.join()).not.toMatch(/take back|edit|fork|rewind/iu);
+  });
+});
+
+describe("a post on its way", () => {
+  const pending = (state: "sending" | "not_sent") => ({
+    pending: [{ id: "new", text: "See you", state }],
+  });
+
+  it("stays the same element until the room has it", async () => {
+    const { user, field, log, show } = open([entry(1, "Hello")]);
+    await user.type(field(), "See you{Enter}");
+    const row = log().getByText("See you").closest("li");
+    show([entry(1, "Hello")], pending("sending"));
+    show(
+      [entry(1, "Hello"), entry(2, "See you", { id: "new", author: "lea" })],
+      { pending: [] },
+    );
+    expect(log().getAllByText("See you")).toHaveLength(1);
+    expect(log().getByText("See you").closest("li")).toBe(row);
+  });
+
+  it("says that it was not sent, and sends it again", async () => {
+    const { user, log, run } = open([entry(1, "Hello")], {
+      log: pending("not_sent"),
+    });
+    expect(log().getByText("See you")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /send again/iu }));
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "resend",
+      room: "room",
+      id: "new",
+    });
+  });
+
+  it("goes back to the field, or away, on request", async () => {
+    const { user, log, run, field, show } = open([entry(1, "Hello")], {
+      log: pending("not_sent"),
+    });
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: log().getByText("See you"),
+    });
+    await user.click(await screen.findByRole("menuitem", { name: /edit/iu }));
+    expect(field()).toHaveValue("See you");
+    await waitFor(() => {
+      expect(run).toHaveBeenCalledExactlyOnceWith({
+        op: "discard",
+        room: "room",
+        id: "new",
+      });
+    });
+    show([entry(1, "Hello")], { pending: [] });
+    expect(log().queryByText("See you")).not.toBeInTheDocument();
+  });
+});
+
+describe("who has read a post", () => {
+  const waiting = () =>
+    within(screen.getByRole("article", { name: "You" })).queryByRole("button", {
+      name: /n’t read this/u,
+    });
+
+  it("counts those it was there for, as they read it", () => {
+    const { hear } = open(
+      [entry(1, "One"), entry(2, "Two", { author: "lea" })],
+      {
+        members: [
+          LEA,
+          KAI,
+          BEN,
+          person("ida", "Ida", { joined_after: 2 }),
+          person("sam", "Sam", { left_after: 2 }),
+        ],
+        log: { reads: new Map([["kai", 1]]) },
+      },
+    );
+    expect(waiting()).toHaveTextContent("2");
+    hear({ kind: "read", room: "room", author: "kai", seq: 2 });
+    expect(waiting()).toHaveTextContent("1");
+    hear({ kind: "read", room: "room", author: "ben", seq: 2 });
+    expect(waiting()).not.toBeInTheDocument();
+  });
+
+  it("tells who did, who did not, and whose server does not say", async () => {
+    const { user } = open([entry(1, "One", { author: "lea" })], {
+      members: [LEA, KAI, BEN, person("ida", "Ida")],
+      log: { reads: new Map([["kai", 1]]), behind: ["Ida"] },
+    });
+    const button = waiting();
+    if (button === null) throw new Error("No count");
+    await user.click(button);
+    const dialog = within(screen.getByRole("dialog"));
+    const list = (name: string) =>
+      dialog.getByRole("list", { name }).textContent;
+    expect(list("Read")).toContain("Kai");
+    expect(list("Not read yet")).toContain("Ben");
+    expect(dialog.getByText(/Not known for Ida/u)).toBeVisible();
+  });
+});
+
+describe("typing", () => {
+  it("shows whoever types until their post is there", () => {
+    const { hear, show } = open([entry(1, "Hello")]);
+    hear({ kind: "typing", room: "room", author: "kai" });
+    expect(screen.getByText("Kai is typing…")).toBeVisible();
+    show([entry(1, "Hello"), entry(2, "Here")]);
+    expect(screen.queryByText("Kai is typing…")).not.toBeInTheDocument();
+  });
+
+  it("is told to the others only where every server passes it on", async () => {
+    const first = open([entry(1, "Hello")]);
+    await first.user.type(first.field(), "a");
+    expect(first.onTyping).toHaveBeenCalled();
+  });
+
+  it("is not told to older servers", async () => {
+    const { user, field, onTyping } = open([entry(1, "Hello")], {
+      log: { can: new Set(["room_log"]) },
+    });
+    await user.type(field(), "a");
+    expect(onTyping).not.toHaveBeenCalled();
+  });
+
+  it("is not told in a private chat with a friend's bot, which says what the friend learns", async () => {
+    const { user, field, onTyping } = open([], {
+      members: [person("lea", "Lea"), KAI],
+      direct: true,
+    });
+    expect(
+      screen.getByText(/^Your friend may learn what this is about/u),
+    ).toBeVisible();
+    await user.type(field(), "a");
+    expect(onTyping).not.toHaveBeenCalled();
+  });
+});
+
+describe("the answer of a bot while it is written", () => {
+  const asked = entry(1, "Lunch?", { id: "asked", author: "lea", to: "kai" });
+  const signal = { room: "room", question: "asked", author: "kai", bot: 9 };
+
+  it("grows, and becomes its post", () => {
+    const { hear, log, show } = open([asked]);
+    expect(log().getByText(/Waiting for/u)).toBeVisible();
+    hear({ kind: "part", ...signal, at: 0, text: "" });
+    expect(log().getByText(/is answering…/u)).toHaveTextContent("Scout");
+    expect(log().queryByText(/Waiting for/u)).not.toBeInTheDocument();
+    hear({ kind: "part", ...signal, at: 0, text: "At noon" });
+    const row = log().getByText("At noon").closest("li");
+    show([
+      asked,
+      entry(2, "At noon, by the river", {
+        authorBot: 9,
+        step: "reply",
+        answers: "asked",
+      }),
+    ]);
+    expect(log().getByText("At noon, by the river").closest("li")).toBe(row);
+    expect(log().queryByText("At noon")).not.toBeInTheDocument();
+  });
+
+  it("goes when nothing comes of it", () => {
+    const { hear, log } = open([asked]);
+    hear({ kind: "part", ...signal, at: 0, text: "At noon" });
+    hear({ kind: "gone", ...signal });
+    expect(log().queryByText("At noon")).not.toBeInTheDocument();
+    expect(log().getByText(/Waiting for/u)).toBeVisible();
+  });
+});

@@ -24,7 +24,10 @@ import type {
   Message,
   Pending,
   People,
+  PendingPost,
   Profile,
+  RoomAbility,
+  RoomHead,
   Seat,
   SharedBot,
   SocialAction,
@@ -221,6 +224,41 @@ function sentAt(value: Json): number {
   return time;
 }
 
+const ABILITIES: Readonly<Record<string, RoomAbility>> = {
+  room_log: "room_log",
+  live: "live",
+};
+/** Posts that wait for another server at once, far more than one person has. */
+const MAX_PENDING_POSTS = 1024;
+
+/** What comes with a room in the log; undefined for any other. */
+function head(fields: Record<string, Json>): RoomHead | undefined {
+  if (fields["session"] === undefined) return undefined;
+  return {
+    session: id(fields["session"]),
+    last: count(fields["last_seq"]),
+    reads: new Map(
+      Object.entries(record(fields["reads"] ?? {})).map(([user, seq]) => [
+        identifier(user),
+        count(seq),
+      ]),
+    ),
+    // An engine may know more than this page.
+    can: new Set(
+      list(fields["can"] ?? []).flatMap((name) => ABILITIES[text(name)] ?? []),
+    ),
+    behind: list(fields["behind"] ?? []).map((name) => text(name)),
+    pending: list(fields["pending"] ?? [], MAX_PENDING_POSTS).map(pendingPost),
+  };
+}
+
+function pendingPost(value: Json): PendingPost {
+  const fields = record(value);
+  const state = fields["state"];
+  if (state !== "sending" && state !== "not_sent") throw invalid();
+  return { id: identifier(fields["id"]), text: text(fields["text"]), state };
+}
+
 function local(value: Json): Local {
   const fields = record(value);
   const room = record(fields["room"] ?? null);
@@ -230,26 +268,29 @@ function local(value: Json): Local {
   const friends = flag(fields["local"] ?? false);
   const direct = room["direct"] !== undefined && flag(room["direct"]);
   const botId = fields["bot_id"] === null ? null : id(fields["bot_id"]);
+  const log = head(fields);
   // Friends chats keep their full history. Bound the response bytes instead.
-  const messages = room["messages"];
+  // Those in the log come without.
+  const messages = room["messages"] ?? (log === undefined ? null : []);
   if (
     !Array.isArray(messages) ||
     (!friends && messages.length > MAX_INVITE_MESSAGES)
   )
     throw invalid();
   const members = list(room["members"] ?? null, 8).map(member);
+  const last = log?.last ?? messages.length;
   let seats = 0;
   for (const person of members) {
     if (
       person.joined_after !== undefined &&
-      (!friends || direct || person.joined_after > messages.length)
+      (!friends || direct || person.joined_after > last)
     )
       throw invalid();
     if (
       person.left_after !== undefined &&
       (!friends ||
         direct ||
-        person.left_after > messages.length ||
+        person.left_after > last ||
         person.left_after < (person.joined_after ?? 0))
     )
       throw invalid();
@@ -296,6 +337,10 @@ function local(value: Json): Local {
     );
   }
   if (fields["replies"] !== undefined) result.replies = flag(fields["replies"]);
+  if (log !== undefined) {
+    result.log = log;
+    result.replies = log.can.has("room_log");
+  }
   return result;
 }
 
@@ -336,9 +381,16 @@ export interface Snapshot<T> {
   etag: string | null;
 }
 
-export async function load(
+export const load = (key: string, etag: string | null) => read(key, etag);
+
+/** Leaves out the posts of the rooms that have them in the log. */
+export const loadHeads = (key: string, etag: string | null) =>
+  read(key, etag, { log: true });
+
+async function read(
   key: string,
   etag: string | null,
+  body?: { readonly log: true },
 ): Promise<Snapshot<People> | null> {
   const reply = await requestIfChanged(
     RpcMethod.PEOPLE_GET,
@@ -346,6 +398,7 @@ export async function load(
     etag,
     MAX_BYTES,
     READ_MS,
+    body,
   );
   if (reply === null) return null;
   const fields = record(reply.value);

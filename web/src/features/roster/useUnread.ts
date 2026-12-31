@@ -13,13 +13,65 @@ import {
 } from "react";
 
 import { setUnreadCount } from "../../nativeNotifications";
-import { type ChatEvent, type Engine, readMark } from "../connection";
+import {
+  type ChatEvent,
+  type Engine,
+  isShownPost,
+  readMark,
+} from "../connection";
 import type { SharedThread } from "../people/threads";
 import type { Explorer } from "./explorer";
 
 type Counts = ReadonlyMap<number, number>;
 
 const NONE: Counts = new Map();
+
+/** Who the user is in a room, and the number of the last post before that. */
+interface RoomSeat {
+  readonly me: string;
+  readonly joinedAfter: number;
+}
+
+/** By the chat of each room. */
+export type RoomSeats = ReadonlyMap<number, RoomSeat>;
+
+const NO_SEATS: RoomSeats = new Map();
+
+/** The seats of those `threads` whose posts are in the log. */
+export function roomSeats(threads: readonly SharedThread[]): RoomSeats {
+  return new Map(
+    threads.flatMap(({ log: local }) => {
+      if (local?.log === undefined) return [];
+      const own = local.room.members.find(({ id }) => id === local.me);
+      return [
+        [
+          local.log.session,
+          { me: local.me, joinedAfter: own?.joined_after ?? 0 },
+        ],
+      ];
+    }),
+  );
+}
+
+/** A message not read yet; a post in a room counts once its room is known. */
+interface Waiting {
+  readonly cursor: bigint;
+  readonly post?: {
+    readonly author: string;
+    readonly byBot: boolean;
+    readonly seq: number;
+  };
+}
+
+/** Whether it is by someone else, and no history from before the user came. */
+function counts({ post }: Waiting, seat: RoomSeat | undefined): boolean {
+  return (
+    post === undefined ||
+    (seat !== undefined &&
+      post.seq > seat.joinedAfter &&
+      (post.byBot || post.author !== seat.me))
+  );
+}
 
 /** Words to show, not white space alone. */
 const WORDS = /\S/u;
@@ -43,6 +95,13 @@ function isIncoming(
       return true;
     case "assistant":
       return WORDS.test(event.text) || before?.kind === "assistant_part";
+    case "post": {
+      const batch = event.post?.batch ?? "";
+      // One post to several bots is an entry for each.
+      return (
+        isShownPost(event) && (batch === "" || before?.post?.batch !== batch)
+      );
+    }
     default:
       return false;
   }
@@ -53,7 +112,12 @@ function isIncoming(
  * as something to read: any device's message or what a bot answered.
  */
 function isMessage({ kind }: ChatEvent): boolean {
-  return kind === "user" || kind === "assistant" || kind === "assistant_images";
+  return (
+    kind === "user" ||
+    kind === "assistant" ||
+    kind === "assistant_images" ||
+    kind === "post"
+  );
 }
 
 /**
@@ -63,8 +127,9 @@ function isMessage({ kind }: ChatEvent): boolean {
 class UnreadCounts {
   /** What `#unread` counts to, replaced when it changes. */
   #counts = NONE;
-  /** Cursors of the unread messages per chat, oldest first, never empty. */
-  readonly #unread = new Map<number, bigint[]>();
+  /** The unread messages per chat, oldest first, never empty. */
+  readonly #unread = new Map<number, Waiting[]>();
+  #seats = NO_SEATS;
   /** The generation of the log counted, or null before the first. */
   #log: number | null = null;
   /** Newest event looked at, or null until the first replay is complete. */
@@ -101,10 +166,12 @@ class UnreadCounts {
     tail: bigint | null,
     readingId: number | null,
     markRead: Engine["markRead"],
+    seats: RoomSeats,
   ): void {
     this.#readingId = readingId;
     this.#markRead = markRead;
-    let changed = false;
+    let changed = seats !== this.#seats && this.#unread.size > 0;
+    this.#seats = seats;
     if (log !== this.#log) {
       this.#log = log;
       this.#cursor = null;
@@ -144,9 +211,21 @@ class UnreadCounts {
         if (id === reading) {
           arrived ||= isMessage(event);
         } else if (isIncoming(event, events[index - 1], deviceId)) {
-          const cursors = this.#unread.get(id);
-          if (cursors === undefined) this.#unread.set(id, [event.cursor]);
-          else cursors.push(event.cursor);
+          const { cursor, post } = event;
+          const message: Waiting =
+            post === undefined
+              ? { cursor }
+              : {
+                  cursor,
+                  post: {
+                    author: post.author,
+                    byBot: post.authorBot !== 0n,
+                    seq: Number(post.roomSeq),
+                  },
+                };
+          const messages = this.#unread.get(id);
+          if (messages === undefined) this.#unread.set(id, [message]);
+          else messages.push(message);
           changed = true;
         }
       }
@@ -165,10 +244,10 @@ class UnreadCounts {
 
   /** Clears chat `id` up to `cursor`; false when that held nothing unread. */
   #clear(id: number, cursor: bigint): boolean {
-    const cursors = this.#unread.get(id);
-    if (cursors === undefined) return false;
-    const later = cursors.filter((unread) => unread > cursor);
-    if (later.length === cursors.length) return false;
+    const messages = this.#unread.get(id);
+    if (messages === undefined) return false;
+    const later = messages.filter((unread) => unread.cursor > cursor);
+    if (later.length === messages.length) return false;
     if (later.length === 0) this.#unread.delete(id);
     else this.#unread.set(id, later);
     return true;
@@ -198,9 +277,13 @@ class UnreadCounts {
     ) {
       return;
     }
-    const counts = new Map<number, number>();
-    for (const [id, { length }] of this.#unread) counts.set(id, length);
-    this.#counts = counts;
+    const unread = new Map<number, number>();
+    for (const [id, messages] of this.#unread) {
+      const seat = this.#seats.get(id);
+      const count = messages.filter((message) => counts(message, seat)).length;
+      if (count > 0) unread.set(id, count);
+    }
+    this.#counts = unread;
     for (const listener of this.#listeners) {
       listener();
     }
@@ -223,12 +306,14 @@ export function useUnread(
     markRead,
   }: Pick<Engine, "events" | "deviceId" | "log" | "tail" | "markRead">,
   readingId: number | null,
+  /** The same map while it reads the same. */
+  seats = NO_SEATS,
 ): ReadonlyMap<number, number> {
   const [unread] = useState(() => new UnreadCounts());
   // Before the browser paints, so an opened chat never shows its old count.
   useLayoutEffect(() => {
-    unread.follow(events, deviceId, log, tail, readingId, markRead);
-  }, [unread, events, deviceId, log, tail, readingId, markRead]);
+    unread.follow(events, deviceId, log, tail, readingId, markRead, seats);
+  }, [unread, events, deviceId, log, tail, readingId, markRead, seats]);
   return useSyncExternalStore(unread.subscribe, unread.getSnapshot);
 }
 

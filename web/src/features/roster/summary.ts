@@ -25,6 +25,7 @@ import {
   type Activity,
   type Item,
 } from "../chat/timeline";
+import { postPreview, type SharedThread } from "../people/threads";
 import type { Mood } from "../bots/mood";
 import { moodsIn } from "../chat/moods";
 import type { ChatState } from "./explorer";
@@ -58,6 +59,7 @@ export interface ChatSummary {
 export type Latest = Pick<ChatSummary, "preview" | "createdAtMs">;
 
 const NOTHING: Latest = { preview: null, createdAtMs: 0 };
+const NO_EVENTS: readonly ChatEvent[] = [];
 
 /** At most `units` of the start of `text`, without cutting a surrogate pair. */
 function startOf(text: string, units: number): string {
@@ -477,6 +479,9 @@ interface Source {
   readonly botId: number;
   readonly members: readonly number[];
   readonly lastMessage: ChatRoom["lastMessage"];
+  /** The ID of a chat with friends, and who is in it. */
+  readonly room: string | undefined;
+  readonly thread: SharedThread | undefined;
   readonly bots: readonly Bot[];
   readonly deviceId: bigint;
   /** Another function in another language. */
@@ -488,6 +493,8 @@ function sameSource(a: Source, b: Source): boolean {
     a.botId === b.botId &&
     a.members === b.members &&
     a.lastMessage === b.lastMessage &&
+    a.room === b.room &&
+    a.thread === b.thread &&
     a.bots === b.bots &&
     a.deviceId === b.deviceId &&
     a.say === b.say &&
@@ -554,7 +561,8 @@ export class Summaries {
  * another chat of the same bot. A chat whose messages are not in the log
  * previews the one the engine lists with it. With the `last` summaries, only
  * those whose chat changed are made again. What keeps them gives its own
- * `say`, from `useT`.
+ * `say`, from `useT`. A chat with friends has its latest post from the list
+ * alone, and in `threads` who wrote it.
  */
 export function summarize(
   events: readonly ChatEvent[],
@@ -563,23 +571,27 @@ export function summarize(
   who: Pick<Engine, "deviceId">,
   last = new Summaries(),
   say = t,
+  threads: readonly SharedThread[] = [],
 ): ReadonlyMap<number, ChatSummary> {
+  const byRoom = new Map(threads.map((thread) => [thread.id, thread]));
   const sessions = new Map<bigint, ChatEvent[]>();
-  for (const chat of chats) {
-    sessions.set(BigInt(chat.id), []);
+  for (const { id, room } of chats) {
+    if (room === undefined) sessions.set(BigInt(id), []);
   }
   for (const event of events) {
     sessions.get(event.sessionId)?.push(event);
   }
   const { deviceId } = who;
   const sources = new Map(
-    chats.map(({ id, botId, members, lastMessage }) => [
+    chats.map(({ id, botId, members, lastMessage, room }) => [
       id,
       {
-        events: sessions.get(BigInt(id)) ?? [],
+        events: sessions.get(BigInt(id)) ?? NO_EVENTS,
         botId,
         members,
         lastMessage,
+        room,
+        thread: room === undefined ? undefined : byRoom.get(room),
         bots,
         deviceId,
         say,
@@ -588,7 +600,22 @@ export function summarize(
   );
   return last.of(
     sources,
-    (id, { events: own, botId, members, lastMessage }, { timeline, moods }) => {
+    (
+      id,
+      { events: own, botId, members, lastMessage, room, thread },
+      { timeline, moods },
+    ) => {
+      if (room !== undefined) {
+        return {
+          state: thread?.pending === true ? "asking" : "idle",
+          moods: NO_MOODS,
+          preview:
+            lastMessage === undefined
+              ? null
+              : postPreview(thread, lastMessage, say),
+          createdAtMs: Number(lastMessage?.createdAtMs ?? 0n),
+        };
+      }
       const participants = participantsOf(botId, members, bots, say);
       const items = timeline.of(own, BigInt(id), participants);
       const speakers: Speakers = { who, participants, say };

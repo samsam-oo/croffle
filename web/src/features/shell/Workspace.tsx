@@ -1116,8 +1116,9 @@ export function Workspace({
   const canStart =
     engine.changeTree !== undefined && tree !== null && last !== undefined;
   const named = useNewChatRecipients();
-  // The chat of the message or screen the address names, if it names one.
-  const routeId = parseRouteId(route);
+  // The chat of the message or screen the address names, if it names one with
+  // bots: `people` has the others.
+  const routeId = people.room === null ? parseRouteId(route) : null;
   const routeSession = BigInt(routeId ?? 0);
   const cursor = useMessageCursor(routeSession);
   const viewer = useViewerRoute(routeSession);
@@ -1135,7 +1136,9 @@ export function Workspace({
   }
   const missing = tree !== null && (people.archived || linked !== reached);
   const explanation = people.archived
-    ? ARCHIVED_FOLDER
+    ? people.chat?.archived === true
+      ? "shell.archived.chat"
+      : ARCHIVED_FOLDER
     : missing
       ? archiveExplanation(tree, bots, linked)
       : null;
@@ -1314,6 +1317,8 @@ export function Workspace({
   );
 
   const reading = chatVisible && exposed;
+  /** The open room among the chats, where its posts are in the log. */
+  const openRoom = people.archived ? undefined : people.chat?.id;
   const view = !reading
     ? null
     : people.local !== null && people.local.room.status !== "open"
@@ -1779,7 +1784,11 @@ export function Workspace({
   const openChat = (id: number | string, focusComposer = false) => {
     newBot.forget();
     botTrigger.current = null;
-    const target = typeof id === "number" ? String(id) : `shared/${id}`;
+    const room =
+      typeof id === "string"
+        ? id
+        : tree?.chats.find((entry) => entry.id === id)?.room;
+    const target = room === undefined ? String(id) : `shared/${room}`;
     composerTarget.current = focusComposer && target !== page ? target : null;
     // Also from the Settings tab, by a shortcut.
     navigate("workspace", target);
@@ -1792,6 +1801,7 @@ export function Workspace({
     if (routeSession === BigInt(id) && cursor === message) {
       setRevisit((count) => count + 1);
     }
+    if (id === openRoom && people.stream?.cursor === message) people.revisit();
     navigate("chat", messagePage(BigInt(id), message));
   };
 
@@ -2260,15 +2270,17 @@ export function Workspace({
                   />
                 }
                 tree={tree ?? NO_TREE}
-                selectedId={selectedId}
+                selectedId={openRoom ?? selectedId}
                 shared={{
                   threads: rosterThreads,
-                  selected: people.room,
+                  // One in the log is a chat like any other there.
+                  selected: openRoom === undefined ? people.room : null,
                   hasFriends,
                   admin,
                   open: openChat,
+                  rename: people.rename,
                 }}
-                readingId={reading ? selectedId : null}
+                readingId={reading ? (openRoom ?? selectedId) : null}
                 appBadge={appBadge}
                 asking={askingChats}
                 selectedRef={selectedRow}
@@ -2529,6 +2541,9 @@ export function Workspace({
                     people={people}
                     engine={engine}
                     navigation={friends && !wide ? null : back}
+                    onListed={(id, hidden) => {
+                      setRelisted({ id, hidden });
+                    }}
                   />
                 </PaneContent>
               ) : creatingBot ? (

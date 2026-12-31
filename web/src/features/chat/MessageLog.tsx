@@ -176,7 +176,7 @@ export function JumpToLatest({
   /** The chat is in sight, so the button arrives softly. */
   readonly arriving: boolean;
   /** Called on the way, before the log takes the focus. */
-  readonly onJump?: () => void;
+  readonly onJump?: (() => void) | undefined;
 }) {
   const t = useT();
   return (

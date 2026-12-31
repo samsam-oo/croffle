@@ -1772,7 +1772,7 @@ export class Timeline {
   #log: Reader | null = null;
   #items: readonly Item[] = [];
   readonly #participants = new Kept<readonly Participant[] | undefined>();
-  readonly #kept = new KeptList<Item>();
+  readonly #kept = new KeptList<Item>(({ key }) => key);
 
   of(
     events: readonly ChatEvent[],

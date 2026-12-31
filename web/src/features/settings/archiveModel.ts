@@ -59,10 +59,16 @@ export function archiveItems(
     ).reverse();
     return [t("roster.chats"), ...path].join(" › ");
   };
-  const eligible =
-    tree?.chats.filter(
-      (chat) => chat.hidden !== true && !isUnusedPrimary(chat, bots),
-    ) ?? [];
+  const closedIds = new Set(closed.map(({ id }) => id));
+  /** The closed rooms whose posts are in the log, by their IDs. */
+  const logged = new Map<string, ChatRoom>();
+  const eligible: ChatRoom[] = [];
+  for (const chat of tree?.chats ?? []) {
+    if (chat.room !== undefined && closedIds.has(chat.room))
+      logged.set(chat.room, chat);
+    else if (chat.hidden !== true && !isUnusedPrimary(chat, bots))
+      eligible.push(chat);
+  }
   const outerArchive = new Map<number, number>();
   for (const folder of folders.values()) {
     for (const ancestor of folderChain(folders, folder.id)) {
@@ -72,7 +78,6 @@ export function archiveItems(
   const contentsByFolder = new Map<number, ChatRoom[]>();
   const returningByFolder = new Map<number, number>();
   const sharedFolders = new Set<number>();
-  const closedIds = new Set(closed.map(({ id }) => id));
   const placements = new Map(tree?.rooms?.map((room) => [room.roomId, room]));
   for (const chat of eligible) {
     const outer =
@@ -182,10 +187,13 @@ export function archiveItems(
   }
   for (const room of closed) {
     const placement = placements.get(room.id);
-    let messageCount = room.history === undefined ? undefined : 0;
-    let created: number | undefined;
-    let active: number | undefined;
-    let match: ArchiveItem["match"];
+    const chat = logged.get(room.id);
+    const record = chat && byId.get(chat.id);
+    let messageCount = room.history === undefined ? record?.message_count : 0;
+    let created = record?.first_message_at_ms ?? undefined;
+    let active = record?.last_message_at_ms ?? undefined;
+    let match: ArchiveItem["match"] =
+      (chat && hitById.get(chat.id)) ?? undefined;
     const words = bodyTerm?.split(/\s+/u);
     const messages = room.history?.room.messages ?? [];
     for (let at = 0; at < messages.length; at += 1) {
@@ -219,9 +227,11 @@ export function archiveItems(
       title: shownTitle(room.title, t),
       detail: t("roster.archiveUi.closed"),
       location:
-        placement === undefined
-          ? t("roster.archiveUi.unknown")
-          : location(placement.folderId),
+        chat !== undefined
+          ? location(chat.folderId)
+          : placement === undefined
+            ? t("roster.archiveUi.unknown")
+            : location(placement.folderId),
       bots: (room.bots ?? []).map((name, at) => ({
         id: room.botIds?.[at],
         name,

@@ -71,6 +71,7 @@ export default {
   "notifications.kind.approval": "Approval needed",
   "notifications.kind.scheduled": "Scheduled",
   "notifications.kind.reply": "New reply",
+  "notifications.kind.message": "New message",
   "notifications.kind.inbox": "Inbox",
   "notifications.openChat": "Open chat",
   "notifications.openInbox": "Open Inbox",

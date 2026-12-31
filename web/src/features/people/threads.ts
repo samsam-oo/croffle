@@ -1,11 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { t, useLocale } from "../../i18n";
-import type { Engine } from "../connection";
+import type { Engine, LastMessage } from "../connection";
 import { directLabel, displayLabels, type ChatLabel } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
 import { handle } from "./address";
+import { rosterBot, shownText } from "./roomLog";
 import { chatParticipants, roomBotLabel } from "./roomMentions";
 import {
   isDirectReview,
@@ -13,6 +14,7 @@ import {
   repeatedNames,
   type Contact,
   type Local,
+  type Message,
   type People,
   type Timeline,
 } from "./types";
@@ -38,6 +40,8 @@ export interface SharedThread {
   closed?: boolean;
   /** Closed-room history only; kept by reference for explicit archive search. */
   readonly history?: Pick<Local, "room" | "sent_at"> | undefined;
+  /** The room, where its posts are in the log. */
+  readonly log?: Local | undefined;
   pending: boolean;
   unread: number;
 }
@@ -59,6 +63,66 @@ function givenTitle(
   )
     ? null
     : oneLine(title);
+}
+
+/** Who wrote a post, as the chat list says it. */
+function speakerOf(
+  { me, room: { members } }: Pick<Local, "me" | "room">,
+  {
+    author,
+    author_bot: bot,
+    via_bot: viaBot,
+  }: Pick<Message, "author" | "author_bot" | "via_bot">,
+  say = t,
+): string {
+  if (viaBot)
+    return say("people.chat.previewBot", {
+      name: roomBotLabel(members, author, bot, say),
+    });
+  if (author === me) return say("people.you");
+  const member = members.find(({ id }) => id === author);
+  return member === undefined ? "" : memberLabel(member, members);
+}
+
+/** Who wrote a post of the log; empty while the room is not known. */
+export function postSpeaker(
+  local: Local | undefined,
+  { author = "", authorBot = 0 }: Pick<LastMessage, "author" | "authorBot">,
+  say = t,
+): string {
+  if (local === undefined) return "";
+  const bot =
+    authorBot === 0
+      ? undefined
+      : rosterBot(local.room.members, author, authorBot);
+  return speakerOf(
+    local,
+    {
+      author,
+      via_bot: authorBot !== 0,
+      ...(bot === undefined ? {} : { author_bot: bot }),
+    },
+    say,
+  );
+}
+
+/**
+ * The latest post of a chat on one line, led by who wrote it, but for the
+ * other person where there is nobody else.
+ */
+export function postPreview(
+  thread: SharedThread | undefined,
+  post: LastMessage,
+  say = t,
+): string {
+  const local = thread?.log;
+  const text = shownText(post.text, say);
+  const alone =
+    thread?.oneToOne === true &&
+    thread.bots?.length === 0 &&
+    post.author !== local?.me;
+  const speaker = alone ? "" : postSpeaker(local, post, say);
+  return oneLine(speaker === "" ? text : `${speaker}: ${text}`);
 }
 
 /** A legacy invitation host can name any ID. Only Friends chats claim contacts. */
@@ -123,22 +187,21 @@ function thread(
   }
   const directOwner = direct ? (peerLabel ?? names[0]) : undefined;
   const message = room.messages.at(-1);
-  const author = room.members.find(({ id }) => id === message?.author);
-  const speaker = message?.via_bot
-    ? t("people.chat.previewBot", {
-        name: roomBotLabel(room.members, message.author, message.author_bot),
-      })
-    : author?.id === me
-      ? t("people.you")
-      : author && (peer === undefined || bots.length > 0)
-        ? memberLabel(author, room.members)
-        : undefined;
+  const speaker =
+    message === undefined ||
+    // The other person, where there is nobody else.
+    (!message.via_bot &&
+      message.author !== me &&
+      peer !== undefined &&
+      bots.length === 0)
+      ? ""
+      : speakerOf(local, message);
   const preview =
     message === undefined
       ? room.status === "open"
         ? t("people.chat.inviting")
         : t("people.chat.empty")
-      : oneLine(speaker ? `${speaker}: ${message.text}` : message.text);
+      : oneLine(speaker === "" ? message.text : `${speaker}: ${message.text}`);
   return {
     id: room.id,
     title: label.heading,
@@ -265,7 +328,8 @@ export function useThreads(
     threads.push({
       ...thread(local, friends, repeated),
       closed,
-      history: closed ? local : undefined,
+      history: closed && local.log === undefined ? local : undefined,
+      log: local.log === undefined ? undefined : local,
       pending: !closed && pending.has(id),
       unread,
     });

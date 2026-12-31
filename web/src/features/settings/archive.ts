@@ -55,7 +55,8 @@ export interface ArchiveQuery {
 export interface ArchiveMessageMatch {
   readonly cursor: number;
   readonly bot_id: number;
-  readonly role: "user" | "assistant";
+  /** A `post` is in a chat with friends. */
+  readonly role: "user" | "assistant" | "post";
   readonly created_at_ms: number;
   readonly snippet: string;
 }
@@ -138,7 +139,8 @@ function cursor(value: Json): ArchiveCursor {
 function match(value: Json): ArchiveMessageMatch {
   const fields = record(value);
   const role = fields["role"];
-  if (role !== "user" && role !== "assistant") throw invalid();
+  if (role !== "user" && role !== "assistant" && role !== "post")
+    throw invalid();
   return {
     cursor: id(fields["cursor"]),
     bot_id: count(fields["bot_id"]),
@@ -153,9 +155,11 @@ function chat(value: Json, searchMessages: boolean): ArchivedChat {
   const archived = flag(fields["archived"]);
   const archivedByFolder = flag(fields["archived_by_folder"]);
   if (!archived && !archivedByFolder) throw invalid();
+  // A chat with friends has no bot of its own.
+  const bot = fields["bot_id"] ?? 0n;
   return {
     id: id(fields["id"]),
-    bot_id: id(fields["bot_id"]),
+    bot_id: count(bot),
     members: list(fields["members"] ?? false, 64).map(id),
     bots: list(fields["bots"] ?? false, 64).map((value) => {
       const bot = record(value);

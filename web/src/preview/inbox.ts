@@ -1,6 +1,7 @@
 import type { AskRequest } from "../features/chat/asking/types";
 import type { Bot, ChatEvent, ChatRoom } from "../features/connection";
 import type { Item, Sender } from "../features/inbox/api";
+import { changeRoom, roomHeads } from "./rooms";
 
 /**
  * Design preview only: what the Inbox lists, the question that waits in it,
@@ -356,9 +357,12 @@ export function inbox(
             quotes: { [posts[1]?.id ?? ""]: posts[0]?.id },
             replies: true,
           },
+          ...roomHeads(),
         ],
         pending: [],
       };
+    case "POST /api/people":
+      return changeRoom(JSON.parse(sent) as Parameters<typeof changeRoom>[0]);
     case "GET /api/accounts":
       return {
         me: { ...user(ME, "Alex", "alex"), role: "owner", suspended: false },

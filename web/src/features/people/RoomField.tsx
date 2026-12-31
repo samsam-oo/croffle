@@ -94,6 +94,7 @@ export function RoomField({
   label,
   mentions,
   quotedOf,
+  onTyping,
   send,
 }: {
   readonly ref?: Ref<RoomFieldHandle>;
@@ -104,6 +105,8 @@ export function RoomField({
   readonly mentions?: RoomMentions | undefined;
   /** The post with that ID, stable; left out while none can be answered. */
   readonly quotedOf?: ((id: string) => Quoted) | undefined;
+  /** Told as the user writes, however often. */
+  readonly onTyping?: (() => void) | undefined;
   readonly send: (
     text: string,
     targets: readonly RoomParticipant[],
@@ -179,6 +182,7 @@ export function RoomField({
     onText: (next) => {
       setChoosing(null);
       write(next);
+      if (next.trim() !== "") onTyping?.();
     },
     busy: locked,
     suggest: (caret) => {

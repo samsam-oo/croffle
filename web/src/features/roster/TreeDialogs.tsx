@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import { t } from "../../i18n";
 import type { ChatTree, Engine, TreeChange } from "../connection";
+import { invalid } from "../connection/http";
 import { shownTitle } from "../labels";
 import { useWide } from "../shell/useWide";
 import {
@@ -171,7 +172,7 @@ function Footer({
   );
 }
 
-/** Shown when the item a dialog is about no longer exists. */
+/** Shown when nothing can be done about the item a dialog is about. */
 function Gone({
   title,
   text,
@@ -327,11 +328,13 @@ function RenameDialog({
   dialog,
   engine,
   tree,
+  shared,
   onClose,
 }: {
   readonly dialog: Extract<TreeDialog, { op: "rename" }>;
   readonly engine: Pick<Engine, "changeTree">;
   readonly tree: ChatTree;
+  readonly shared?: SharedRename | undefined;
   readonly onClose: () => void;
 }) {
   const stored =
@@ -349,15 +352,34 @@ function RenameDialog({
         )}
       />
     );
+  if (shared !== undefined && shared.blocked !== null)
+    return <Gone title={renameTitle(dialog.kind)} text={shared.blocked} />;
   return (
     <RenameForm
-      engine={engine}
+      engine={
+        shared === undefined
+          ? engine
+          : {
+              changeTree: async (change) => {
+                if (change.op !== "rename") throw invalid();
+                await shared.rename(change.title);
+                return change.id;
+              },
+            }
+      }
       kind={dialog.kind}
       id={dialog.id}
       current={dialog.kind === "chat" ? shownTitle(stored) : stored}
       onDone={onClose}
     />
   );
+}
+
+/** A friend or group chat has its name from the people in it, not the tree. */
+export interface SharedRename {
+  /** Why it cannot be renamed now; null when it can. */
+  readonly blocked: string | null;
+  readonly rename: (title: string) => Promise<void>;
 }
 
 /**
@@ -369,6 +391,8 @@ export function TreeDialogs(props: {
   readonly dialog: TreeDialog;
   readonly engine: Pick<Engine, "changeTree">;
   readonly tree: ChatTree;
+  /** Of the chat to rename, where that is one with friends. */
+  readonly shared?: SharedRename | undefined;
   readonly onClose: () => void;
 }) {
   return (

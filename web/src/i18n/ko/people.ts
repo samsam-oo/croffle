@@ -203,6 +203,37 @@ export default {
   "people.field.toEveryone": "모두에게 메시지 보내기",
   "people.field.toOne": "{name}에게 메시지 보내기",
 
+  "people.field.friendsBot": "친구 봇이 작업하면 친구가 내용을 알 수 있어요",
+
+  "people.answering": "{bot} 답장 중…",
+  "people.typing": "{names} 님이 입력하고 있어요…",
+  "people.typing.several": "여러 명이 입력하고 있어요…",
+  "people.withheld": "비밀번호나 키가 들어 있는 것 같아 숨겼어요.",
+
+  "people.line.joined": "{names} 님이 들어왔어요",
+  "people.line.joined.you": "채팅에 들어왔어요",
+  "people.line.left": "{names} 님이 나갔어요",
+  "people.line.left.you": "채팅에서 나갔어요",
+  "people.line.renamed": "{who} 님이 채팅 이름을 바꿨어요: {name}",
+  "people.line.renamed.you": "채팅 이름을 바꿨어요: {name}",
+
+  "people.read.open": "읽은 사람",
+  "people.read.read": "읽음",
+  "people.read.title": "읽은 사람",
+  "people.read.unread": "아직 안 읽음",
+  "people.read.untold":
+    "{names} 님은 알 수 없어요. 서버의 Croffle 버전이 오래됐어요.",
+  "people.read.waiting": "{count}명이 아직 안 읽었어요",
+
+  "people.notSent.why":
+    "보내는 동안 누가 들어오거나 나갔어요. 지금 있는 사람들에게 다시 보내 주세요.",
+
+  "people.older":
+    "아직 쓸 수 없는 기능이 있어요. {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.rename.older":
+    "아직 이 채팅의 이름을 바꿀 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.rename.unavailable": "지금은 이 채팅의 이름을 바꿀 수 없어요.",
+
   "people.review": "비공개 요청",
   "people.review.allow": "한 번 허용",
   "people.review.askedIn": "{room} 채팅에서 온 {who}의 질문",

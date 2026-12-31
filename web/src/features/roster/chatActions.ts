@@ -32,6 +32,7 @@ export function canFork(
     branches !== undefined &&
     branches !== null &&
     chat.connected !== true &&
+    chat.room === undefined &&
     chat.activity > 0
   );
 }

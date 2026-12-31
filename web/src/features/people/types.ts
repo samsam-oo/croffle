@@ -204,9 +204,14 @@ export function memberLabel(
 
 export interface Message {
   id: string;
+  /** Its number in the room and its event, where the room is in the log. */
+  seq?: number;
+  cursor?: bigint;
   author: string;
   author_bot?: number;
-  kind: "message" | "reply" | "offer" | "confirm" | "cancel" | "decision";
+  /** A `note` tells of a new name of the room, and only in the log. */
+  kind:
+    "message" | "reply" | "offer" | "confirm" | "cancel" | "decision" | "note";
   target: string | null;
   target_bot?: number;
   batch?: string;
@@ -225,6 +230,30 @@ export interface Timeline {
   messages: Message[];
 }
 
+/** What every server in a room supports, as far as the app shows it. */
+export type RoomAbility = "room_log" | "live";
+
+/** A post of mine that another server has yet to put in the room. */
+export interface PendingPost {
+  readonly id: string;
+  readonly text: string;
+  readonly state: "sending" | "not_sent";
+}
+
+/** What a room whose posts are in the log comes with instead of them. */
+export interface RoomHead {
+  /** The chat that has them. */
+  readonly session: number;
+  /** Number of its latest entry. */
+  readonly last: number;
+  /** By account ID, the number of the last entry each person has read. */
+  readonly reads: ReadonlyMap<string, number>;
+  readonly can: ReadonlySet<RoomAbility>;
+  /** Names of the people whose server is older. */
+  readonly behind: readonly string[];
+  readonly pending: readonly PendingPost[];
+}
+
 export interface Local {
   /** Friends chats use verified contact IDs. Legacy invitation rooms do not. */
   local?: boolean;
@@ -238,6 +267,8 @@ export interface Local {
   quotes?: ReadonlyMap<string, string>;
   /** Whether a post may name another one now. */
   replies?: boolean;
+  /** Absent for a room whose posts are here, in `room.messages`. */
+  log?: RoomHead;
 }
 
 /** The bot owner gets a pending review, never the requester's chat. */
@@ -285,6 +316,9 @@ export type Action =
       via_bot: boolean;
     }
   | { op: "confirm" | "cancel"; room: string; offer: string }
+  | { op: "rename"; room: string; title: string }
+  | { op: "typing"; room: string }
+  | { op: "resend" | "discard"; room: string; id: string }
   | {
       op: "resolve";
       room: string;

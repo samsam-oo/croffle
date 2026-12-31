@@ -2,6 +2,7 @@ import { LockKeyhole, UserRound, Users } from "lucide-react";
 import {
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -12,15 +13,22 @@ import { flushSync } from "react-dom";
 
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, type PlainKey } from "../../i18n";
+import { ChatHistories } from "../chat/histories";
 import { Button, cn, Tooltip } from "../../ui";
-import type { Bot, ChatTree, Engine } from "../connection";
+import type { Bot, ChatRoom, ChatTree, Engine } from "../connection";
 import { getFederation } from "../connection/federation";
 import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
 import { archiveIndex } from "../roster/explorer";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
-import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
+import {
+  currentRoute,
+  navigate,
+  parseRouteId,
+  useMessageCursor,
+  useRouteParam,
+} from "../shell/navigation";
 import { validDomain } from "./address";
 import {
   accounts,
@@ -29,6 +37,7 @@ import {
   contacts,
   directoryProblem,
   load,
+  loadHeads,
   post,
   problem,
   roster,
@@ -37,6 +46,7 @@ import { Contacts, type Destination } from "./Contacts";
 import { Delegation } from "./Delegation";
 import { RoomDrafts } from "./drafts";
 import { Inbox, pendingForBot } from "./Inbox";
+import { LiveRooms, TYPING_PACE_MS } from "./live";
 import { Room } from "./Room";
 import { roomParticipants } from "./roomMentions";
 import { useThreads, type SharedThread } from "./threads";
@@ -50,6 +60,7 @@ import {
   type Submit,
 } from "./types";
 import { usePoll } from "./usePoll";
+import type { RoomStream } from "./useRoomLog";
 
 const HOME = "people";
 const ROOM_CHANGES = [RpcMethod.PEOPLE_GET];
@@ -78,6 +89,8 @@ export function openThread(id: string) {
 /** A shared link or suggestion can arrive independently of the roster. */
 export function roomInArchive(tree: ChatTree | undefined, id: string): boolean {
   if (tree === undefined) return false;
+  const chat = tree.chats.find(({ room }) => room === id);
+  if (chat !== undefined) return archiveIndex(tree.folders).archivedChat(chat);
   const folder = tree.rooms?.find((room) => room.roomId === id)?.folderId;
   return (
     folder !== undefined && archiveIndex(tree.folders).hiddenFolder(folder)
@@ -108,6 +121,13 @@ interface PeopleView {
   drafts: RoomDrafts;
   setReview: (open: boolean) => void;
   inbox: boolean;
+  /** The open room in the chat tree, where its posts are in the log. */
+  chat: ChatRoom | undefined;
+  stream: RoomStream | undefined;
+  /** Goes again to the message the address names in the open room. */
+  revisit: () => void;
+  /** Names a room for everyone in it; the caller tells of a failure. */
+  rename: (room: string, title: string) => Promise<void>;
 }
 
 /** The workspace, and thus all account data, is keyed by the pairing. No
@@ -118,9 +138,16 @@ export function usePeople(
   destination: PeopleView["destination"],
   exposed: boolean,
 ): PeopleView {
-  const { key } = engine;
+  const { key, tree } = engine;
   const online = engine.status === "online";
-  const opened = /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ?? null;
+  // A link to one of its messages names a room by its chat, as any other.
+  const routeId = parseRouteId(route);
+  const opened =
+    /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ??
+    (routeId === null
+      ? undefined
+      : tree?.chats.find(({ id }) => id === routeId)?.room) ??
+    null;
   const settings = useRouteParam("settings");
   const members = isMembers(settings);
   const home = route === HOME;
@@ -140,7 +167,13 @@ export function usePeople(
   const request = destination?.kind === "request" ? destination.target : null;
   const [selected, setSelected] = useState({ room: opened, request });
   const active = home || opened !== null;
-  const rooms = usePoll(key, online, active, load, ROOM_CHANGES);
+  const rooms = usePoll(
+    key,
+    online,
+    active,
+    engine.chatRooms === true ? loadHeads : load,
+    ROOM_CHANGES,
+  );
   const candidate = route === "list" ? selected.room : opened;
   const current = useMemo(
     () =>
@@ -156,10 +189,30 @@ export function usePeople(
     current !== null &&
     (isDirectReview(current) || current.room.status === "closed");
   const archived = useMemo(
-    () =>
-      !history && candidate !== null && roomInArchive(engine.tree, candidate),
-    [candidate, engine.tree, history],
+    () => !history && candidate !== null && roomInArchive(tree, candidate),
+    [candidate, tree, history],
   );
+  const chat = useMemo(
+    () =>
+      candidate === null
+        ? undefined
+        : tree?.chats.find((entry) => entry.room === candidate),
+    [candidate, tree],
+  );
+  // One that is put away while it is open is left, as any other chat is.
+  const listed = chat !== undefined && !archived && chat.hidden !== true;
+  const [shown, setShown] = useState({ room: candidate, listed });
+  if (shown.room !== candidate || (listed && !shown.listed))
+    setShown({ room: candidate, listed });
+  const putAway =
+    opened !== null &&
+    chat !== undefined &&
+    !listed &&
+    shown.room === candidate &&
+    shown.listed;
+  useLayoutEffect(() => {
+    if (putAway) navigate("chat", "list", "replace");
+  }, [putAway]);
   const dismiss = archived || (route === "list" && history);
   const local = dismiss ? null : current;
   const room = dismiss ? null : candidate;
@@ -195,6 +248,33 @@ export function usePeople(
     engine,
   );
   const [drafts] = useState(() => new RoomDrafts());
+  const [live] = useState(() => new LiveRooms());
+  const [histories] = useState(() => new ChatHistories());
+  const { roomSignals } = engine;
+  useEffect(() => roomSignals?.subscribe(live.hear), [roomSignals, live]);
+  const cursor = useMessageCursor(BigInt(chat?.id ?? 0));
+  const [visits, setVisits] = useState(0);
+  const typed = useRef({ room: "", at: 0 });
+  const onTyping = useCallback(() => {
+    if (room === null) return;
+    const now = Date.now();
+    if (typed.current.room === room && now - typed.current.at < TYPING_PACE_MS)
+      return;
+    typed.current = { room, at: now };
+    // Nobody waits for it: the next one tells the same.
+    post(key, { op: "typing", room }).catch(() => undefined);
+  }, [key, room]);
+  const onLatest = useCallback(() => {
+    if (room !== null && cursor !== null)
+      navigate("chat", `shared/${room}`, "replace");
+  }, [room, cursor]);
+  const stream = useMemo<RoomStream | undefined>(
+    () =>
+      local?.log === undefined
+        ? undefined
+        : { engine, histories, live, cursor, visits, onTyping, onLatest },
+    [local, engine, histories, live, cursor, visits, onTyping, onLatest],
+  );
   const [pendingWrite, setPendingWrite] = useState<{
     sendingTo: string | null;
   } | null>(null);
@@ -275,6 +355,22 @@ export function usePeople(
       },
       setError,
       action.op === "send" ? action.room : null,
+    );
+  };
+  const rename = async (id: string, title: string) => {
+    const action = { op: "rename", room: id, title } as const;
+    await change(
+      async () => {
+        try {
+          await post(key, action);
+        } finally {
+          // Refused, it may tell whose server is older.
+          await rooms.refresh();
+        }
+      },
+      (reason) => problem(reason, action),
+      undefined,
+      () => undefined,
     );
   };
   const submit: Submit = (action) => {
@@ -436,6 +532,12 @@ export function usePeople(
       openThread(id);
     },
     drafts,
+    chat,
+    stream,
+    revisit: () => {
+      setVisits((count) => count + 1);
+    },
+    rename,
     data: rooms.data,
     domain: federation.failed ? undefined : federation.data,
     contactPage,
@@ -566,10 +668,13 @@ export function PeoplePane({
   people,
   engine,
   navigation,
+  onListed,
 }: {
   readonly people: PeopleView;
   readonly engine: Engine;
   readonly navigation: ReactNode;
+  /** The open chat was hidden from the list or shown there again. */
+  readonly onListed?: ((id: number, hidden: boolean) => void) | undefined;
 }) {
   const { api, data, route, room, threads, submit, run, busy } = people;
   const pane = useRef<HTMLElement>(null);
@@ -665,6 +770,11 @@ export function PeoplePane({
         ) : (
           <Room
             api={api}
+            engine={engine}
+            chat={people.chat}
+            stream={people.stream}
+            rename={(title) => people.rename(room, title)}
+            onListed={onListed}
             bots={engine.bots}
             thread={thread}
             navigation={navigation}

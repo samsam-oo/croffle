@@ -11,9 +11,11 @@ import {
   DetailMember,
   useChatDetails,
 } from "../chat/ChatDetails";
+import { ListingDetails, useChatListing } from "../chat/ChatListing";
 import { PlainText } from "../chat/PlainText";
 import { ChatHeader, HeadingPill } from "../chat/ChatHeader";
-import type { Bot } from "../connection";
+import { useChatMenu } from "../chat/useChatMenu";
+import type { Bot, ChatRoom, Engine } from "../connection";
 import { useWide } from "../shell/useWide";
 import { handle } from "./address";
 import { Conversation } from "./Conversation";
@@ -21,6 +23,7 @@ import type { RoomDrafts } from "./drafts";
 import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
 import { ProfileAvatar } from "./ProfileAvatar";
+import { renameBlocked } from "./roomLog";
 import { chatParticipants, type RoomParticipant } from "./roomMentions";
 import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
@@ -33,6 +36,7 @@ import {
   type RoomProps,
   type Submit,
 } from "./types";
+import type { RoomStream } from "./useRoomLog";
 
 type Controls = Pick<RoomProps, "local" | "busy"> & { readonly submit: Submit };
 
@@ -239,6 +243,11 @@ function CloseRoom({ local, busy, submit }: Controls) {
 
 export function Room({
   api,
+  engine,
+  chat,
+  stream,
+  rename,
+  onListed,
   bots: available,
   thread,
   navigation,
@@ -254,6 +263,12 @@ export function Room({
   ...props
 }: RoomProps & {
   readonly api: PeopleApi | null;
+  readonly engine: Pick<Engine, "status" | "tree" | "changeTree" | "branches">;
+  /** The room among the chats, where its posts are in the log. */
+  readonly chat?: ChatRoom | undefined;
+  readonly stream?: RoomStream | undefined;
+  readonly rename?: ((title: string) => Promise<void>) | undefined;
+  readonly onListed?: ((id: number, hidden: boolean) => void) | undefined;
   readonly bots: readonly Bot[];
   readonly thread: SharedThread;
   readonly navigation?: ReactNode;
@@ -273,6 +288,22 @@ export function Room({
   const details = useChatDetails();
   const pane = useRef<HTMLDivElement>(null);
   useParked(pane, details.open);
+  // A closed room is history, and in the archive for good.
+  const listed = room.status === "active" ? chat : undefined;
+  const listing = useChatListing(engine, listed, (hidden) => {
+    if (listed !== undefined) onListed?.(listed.id, hidden);
+  });
+  const menu = useChatMenu({
+    engine,
+    room: listed,
+    name: thread.title,
+    listing: details.open ? { ...listing, problem: null } : listing,
+    onAbout: details.show,
+    onFork: () => undefined,
+    ...(rename === undefined
+      ? {}
+      : { shared: { blocked: renameBlocked(local), rename } }),
+  });
   const title = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const asideId = useId();
@@ -350,7 +381,12 @@ export function Room({
                   </span>
                 }
                 detail={detail}
-                opens={t("people.chat.details")}
+                opens={t(
+                  menu.open === undefined
+                    ? "people.chat.details"
+                    : "chat.menu.open",
+                )}
+                menu={menu.open}
                 onClick={room.status === "open" ? undefined : details.show}
               />
             ) : room.status === "open" ? (
@@ -365,12 +401,13 @@ export function Room({
               <Button
                 ref={title}
                 variant="ghost"
+                aria-haspopup={menu.open === undefined ? undefined : "menu"}
                 className="
                   -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
                   text-foreground cut-background
                   sm:gap-3
                 "
-                onClick={details.show}
+                onClick={menu.open ?? details.show}
               >
                 <ThreadAvatar thread={thread} large />
                 <span className="flex min-w-0 flex-col">
@@ -383,11 +420,18 @@ export function Room({
                   </span>{" "}
                   {subtitle}
                 </span>{" "}
-                <span className="sr-only">{t("people.chat.details")}</span>
+                <span className="sr-only">
+                  {t(
+                    menu.open === undefined
+                      ? "people.chat.details"
+                      : "chat.menu.open",
+                  )}
+                </span>
               </Button>
             )}
           </h2>
         </ChatHeader>
+        {menu.overlays}
         {/* The header floats over the log, so what stands between them, if
             anything does, has to clear it by itself. */}
         <div
@@ -453,6 +497,7 @@ export function Room({
             peers={thread.authors ?? thread.peers}
             message={message ?? null}
             drafts={drafts}
+            stream={stream}
             panelLabel={reviewing ? t("people.review") : undefined}
           >
             {reviewing ? (
@@ -487,6 +532,15 @@ export function Room({
             ) : null
           }
         />
+        {local.log === undefined || local.log.behind.length === 0 ? null : (
+          <p className="px-4 text-base wrap-anywhere text-muted-foreground">
+            <PlainText
+              text={t("people.older", { names: local.log.behind.join(", ") })}
+              strict
+            />
+          </p>
+        )}
+        {listed === undefined ? null : <ListingDetails listing={listing} />}
         {notice}
         {owner ? <CloseRoom {...controls} /> : null}
       </ChatDetails>

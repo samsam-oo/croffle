@@ -194,6 +194,44 @@ export default {
   "people.field.toEveryone": "Message everyone",
   "people.field.toOne": "Message {name}",
 
+  "people.field.friendsBot":
+    "Your friend may learn what this is about when their bot works on it.",
+
+  "people.answering": "{bot} is answering…",
+  "people.typing": {
+    one: "{names} is typing…",
+    other: "{names} are typing…",
+  },
+  "people.typing.several": "Several people are typing…",
+  "people.withheld": "Hidden, because it looks like it has a password or key.",
+
+  "people.line.joined": "{names} joined",
+  "people.line.joined.you": "You joined",
+  "people.line.left": "{names} left",
+  "people.line.left.you": "You left",
+  "people.line.renamed": "{who} named the chat {name}",
+  "people.line.renamed.you": "You named the chat {name}",
+
+  "people.read.open": "Read by",
+  "people.read.read": "Read",
+  "people.read.title": "Who has read this",
+  "people.read.unread": "Not read yet",
+  "people.read.untold":
+    "Not known for {names}. Their server has an older version of Croffle.",
+  "people.read.waiting": {
+    one: "{count} person hasn’t read this",
+    other: "{count} people haven’t read this",
+  },
+
+  "people.notSent.why":
+    "Someone joined or left while this was on its way. Send it again to the people who are here now.",
+
+  "people.older":
+    "Some features aren’t available here yet. The Croffle server of {names} needs an update.",
+  "people.rename.older":
+    "This chat can’t be renamed yet. The Croffle server of {names} needs an update first.",
+  "people.rename.unavailable": "This chat can’t be renamed right now.",
+
   "people.review": "Private requests",
   "people.review.allow": "Allow once",
   "people.review.askedIn": "{who} asked in {room}",

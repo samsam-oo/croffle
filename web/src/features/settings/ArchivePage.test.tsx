@@ -162,6 +162,32 @@ it("shows only outermost archives, excluding hidden chats and separately archive
   ).toHaveAccessibleDescription("Folder · 2 chats · In Work › Plans");
 });
 
+it("lists a room once: closed for good, or to be restored", async () => {
+  const user = userEvent.setup();
+  const id = "a".repeat(32);
+  const room = chat(11, "Trip", { botId: 0, room: id });
+  api.mockResolvedValue({ chats: [record(room, { bots: [] })], next: null });
+  const shown = (closed: boolean) => (
+    <ClosedChats value={closed ? [{ id, title: "Trip" }] : []}>
+      {page({ chats: [room], folders: [] })}
+    </ClosedChats>
+  );
+  const { rerender } = render(shown(true));
+  const trip = () => list().getByRole("button", { name: /^Trip(?: |$)/u });
+  await user.click(trip());
+  expect(
+    screen.getByRole("button", { name: "View history: Trip" }),
+  ).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Restore Trip" }),
+  ).not.toBeInTheDocument();
+  rerender(shown(false));
+  await user.click(trip());
+  expect(
+    await screen.findByRole("button", { name: "Restore Trip" }),
+  ).toBeInTheDocument();
+});
+
 it("searches titles, folder paths and bot names by default without exposing message text", async () => {
   const user = userEvent.setup();
   const tree: ChatTree = {

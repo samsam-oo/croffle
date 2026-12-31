@@ -90,6 +90,7 @@ export default {
   "settings.archived.restored": "Restored {title}.",
   "settings.archived.failed": "Couldn't restore {title}. {problem}",
   "settings.archived.historyOf": "View history: {title}",
+  "settings.chats.friends": "Chat with friends",
   "settings.chats.chat": "Chat · {bots}",
   "settings.chats.folder": "Folder",
   "settings.chats.folderOf": {

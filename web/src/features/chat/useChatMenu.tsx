@@ -4,7 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import type { ChatRoom, Engine, TreeChange } from "../connection";
 import { canFork, chatActions } from "../roster/chatActions";
 import { changeProblem, forkProblem } from "../roster/TreeDialogModel";
-import { TreeDialogs } from "../roster/TreeDialogs";
+import { TreeDialogs, type SharedRename } from "../roster/TreeDialogs";
 import { useWide } from "../shell/useWide";
 import type { ChatListing } from "./ChatListing";
 import { t } from "../../i18n";
@@ -31,6 +31,7 @@ export function useChatMenu({
   listing,
   onAbout,
   onFork,
+  shared,
 }: {
   readonly engine: Pick<Engine, "status" | "tree" | "changeTree" | "branches">;
   readonly room: ChatRoom | undefined;
@@ -42,6 +43,8 @@ export function useChatMenu({
   readonly onAbout: (() => void) | undefined;
   /** Opens the chat just forked. */
   readonly onFork: (sessionId: bigint) => void;
+  /** How a chat with friends is renamed. */
+  readonly shared?: SharedRename;
 }): {
   /** Absent where the chat has no such actions, so that a press does `onAbout`. */
   readonly open: ((event: MenuEvent) => void) | undefined;
@@ -93,8 +96,8 @@ export function useChatMenu({
       ? undefined
       : (event: MenuEvent) => {
           const actions = () => {
-            const { id, pinned, members } = known;
-            const group = members.length > 0;
+            const { id, pinned, members, room: friends } = known;
+            const group = members.length > 0 || friends !== undefined;
             // The list shows its Undo, where the list is in sight. Asked for
             // now, as nothing in the workspace acts under an open menu.
             const listed = wide ? workspaceAction("archiveChat") : null;
@@ -187,6 +190,7 @@ export function useChatMenu({
               dialog={{ op: "rename", kind: "chat", id: renaming }}
               engine={engine}
               tree={tree}
+              shared={shared}
               onClose={() => {
                 setRenaming(null);
               }}

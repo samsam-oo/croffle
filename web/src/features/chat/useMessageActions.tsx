@@ -70,6 +70,7 @@ export function useMessageActions<T extends MessageTarget>({
   answers,
   onReply,
   branching,
+  others,
 }: {
   /** The link to the message with that key; null, or left out, for none. */
   readonly urlOf?: (key: string) => string | null;
@@ -79,6 +80,8 @@ export function useMessageActions<T extends MessageTarget>({
   readonly onReply?: ((target: T) => void) | undefined;
   /** Left out where the chat can neither be forked nor go back. */
   readonly branching?: Branching | undefined;
+  /** What else a kind of chat offers for a message, stable. */
+  readonly others?: ((target: T) => readonly MessageAction[]) | undefined;
 }): {
   readonly open: (event: MessageMenuEvent, target: T) => void;
   readonly barOf: (target: T) => MessageBar;
@@ -176,6 +179,7 @@ export function useMessageActions<T extends MessageTarget>({
                 },
               },
             ]),
+        ...(unsent === undefined ? (others?.(target) ?? []) : []),
         ...(branching === undefined ||
         key === undefined ||
         !branching.forks(key)
@@ -231,7 +235,7 @@ export function useMessageActions<T extends MessageTarget>({
             ]),
       ];
     },
-    [t, urlOf, answers, onReply, branching, copy, copyLink, tell],
+    [t, urlOf, answers, onReply, branching, others, copy, copyLink, tell],
   );
   const open = useCallback(
     (event: MessageMenuEvent, target: T) => {

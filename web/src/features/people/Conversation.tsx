@@ -1,3 +1,4 @@
+import { Eye } from "lucide-react";
 import {
   Activity,
   Fragment,
@@ -5,24 +6,31 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 
-import { t, tx, useLocale, useT } from "../../i18n";
+import { listFormat, t, tx, useLocale, useT } from "../../i18n";
 import { Badge, Button, cn, useWorkspaceShortcut } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { bubble } from "../chat/bubble";
 import { LogEdges } from "../chat/ChatHeader";
 import { DayDivider } from "../chat/DayDivider";
 import { dayKey } from "../chat/days";
-import { Kept } from "../chat/kept";
+import { Kept, KeptList } from "../chat/kept";
 import { whileMarked } from "../chat/linked";
+import { LoadFailed, LogNotice } from "../chat/LogNotice";
 import { FieldBox, FieldDock } from "../chat/MessageField";
-import { MessageTime, type MessageBar } from "../chat/MessageFoot";
+import {
+  MessageTime,
+  type MessageAction,
+  type MessageBar,
+} from "../chat/MessageFoot";
 import {
   EmptyLog,
   JumpToLatest,
@@ -31,31 +39,47 @@ import {
   MessageLog,
 } from "../chat/MessageLog";
 import { MessageRow, Sender } from "../chat/MessageRow";
+import { MessageSkeleton } from "../chat/MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "../chat/MessageText";
 import { PlainText } from "../chat/PlainText";
 import { quoteText } from "../chat/quoteText";
 import { ReplyQuote, type Quoted } from "../chat/ReplyQuote";
-import { Sending } from "../chat/SendState";
+import { NotSent, Sending, SendProblem } from "../chat/SendState";
 import { reveal } from "../chat/text";
+import type { ChatHistoryWindow } from "../chat/useChatHistory";
 import { useLatestRows } from "../chat/useLatestRows";
+import { useLogPages } from "../chat/useLogPages";
 import {
   useMessageActions,
   type MessageTarget,
 } from "../chat/useMessageActions";
 import { useMessageLog } from "../chat/useMessageLog";
-import { useRouteParam } from "../shell/navigation";
+import { messageUrl, useRouteParam } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { BriefField } from "./BriefField";
 import { RoomDrafts } from "./drafts";
+import { QUIET, type RoomNow } from "./live";
 import { ProfileAvatar } from "./ProfileAvatar";
+import { ReadBy, UnreadCount } from "./ReadBy";
 import { RoomField, type RoomFieldHandle } from "./RoomField";
+import { outgoing, readersOf, shownText } from "./roomLog";
 import {
   chatParticipants,
   roomBotLabel,
   roomBotPhotoId,
   type RoomParticipant,
 } from "./roomMentions";
-import { roomRows, type RoomRow, type SendAction, type Sent } from "./roomRows";
+import { RoomNote } from "./RoomNote";
+import {
+  isLine,
+  liveRows,
+  roomRows,
+  type KnownPosts,
+  type LogRow,
+  type RoomRow,
+  type SendAction,
+  type Sent,
+} from "./roomRows";
 import type { SharedThread } from "./threads";
 import {
   activeMembers,
@@ -65,6 +89,17 @@ import {
   type Message,
   type RoomProps,
 } from "./types";
+import {
+  cursorKey,
+  isAsked,
+  useJump,
+  useRoomLog,
+  type Jump,
+  type RoomLogWindow,
+  type RoomStream,
+} from "./useRoomLog";
+
+const andList = listFormat();
 
 /** Also shown beside a private decision, before the owner releases a reply. */
 export function Audience({ local }: { readonly local: Local }) {
@@ -246,10 +281,11 @@ export function Waiting({
 /** The post that another one answers by name; null for one that is gone. */
 function quotedPost(
   { me, room: { members } }: Local,
-  post: Message | null,
+  post: Message | "loading" | null,
   say = t,
 ): Quoted {
   if (post === null) return { state: "gone" };
+  if (post === "loading") return { state: "loading" };
   const { author, author_bot: bot, via_bot: viaBot, text } = post;
   const owner = members.find(({ id }) => id === author);
   return {
@@ -261,12 +297,23 @@ function quotedPost(
         : owner === undefined
           ? ""
           : memberLabel(owner, members),
-    text: quoteText(text),
+    text: quoteText(shownText(text, say)),
   };
+}
+
+/** What to do with a post that was not sent. */
+interface Unsent {
+  readonly online: boolean;
+  readonly retry: (entry: Sent) => void;
+  readonly edit: (entry: Sent) => void;
+  readonly discard: (entry: Sent) => void;
 }
 
 /** What a room's rows get besides their own, the same for all. */
 interface PostContext extends Controls {
+  readonly unsent: Unsent;
+  /** Tells who has read a post. */
+  readonly onReaders: (post: string) => void;
   readonly peers: SharedThread["authors"];
   /** Opens the menu of a post. */
   readonly onActions: (event: MessageMenuEvent, target: MessageTarget) => void;
@@ -360,16 +407,32 @@ const Post = memo(function Post({
   onReply,
   onMention,
   onOpen,
-  row: { posts, start, end, at, quoted, question, askedAt, adjacent, answered },
+  unsent,
+  onReaders,
+  row: {
+    posts,
+    start,
+    end,
+    at,
+    quoted,
+    question,
+    askedAt,
+    adjacent,
+    waits,
+    live,
+  },
   sending,
+  unread,
   arriving,
   sought,
   linked,
   onSendMount,
 }: PostContext & {
   readonly row: RoomRow;
-  /** The room does not have it yet. */
-  readonly sending: boolean;
+  /** What the room does not have yet. */
+  readonly sending: Sent | undefined;
+  /** How many have yet to read it, where the row says so. */
+  readonly unread: number;
   /** Goes to the post with that ID. */
   readonly onOpen: (post: string) => void;
   /** How it arrives in sight, if it does. */
@@ -400,11 +463,21 @@ const Post = memo(function Post({
     ? undefined
     : members.find(({ id }) => id === message.author);
   const name = owner === undefined ? "" : memberLabel(owner, members);
+  const text = shownText(message.text);
+  const refused = sending?.pending?.state === "not_sent" ? sending : undefined;
   const target: MessageTarget = {
     // Without an ID of the room's own, nothing can answer it yet.
-    ...(sending ? {} : { key: message.id }),
-    text: message.text,
+    ...(sending === undefined ? { key: message.id } : {}),
+    text,
     at,
+    unsent: refused && {
+      edit: () => {
+        unsent.edit(refused);
+      },
+      discard: () => {
+        unsent.discard(refused);
+      },
+    },
   };
   const targets = posts.map((item, position) =>
     item.target === null ? null : (
@@ -424,6 +497,38 @@ const Post = memo(function Post({
     () => arriving !== null && !document.hidden,
   );
   if (fresh && arriving === null) setFresh(false);
+  const time = at === undefined ? null : <MessageTime time={at} mine={mine} />;
+  const count =
+    unread === 0 ? null : (
+      <UnreadCount
+        count={unread}
+        onOpen={() => {
+          onReaders(message.id);
+        }}
+      />
+    );
+  let state: ReactNode = null;
+  if (refused !== undefined) {
+    state = (
+      <NotSent
+        problem={t("people.notSent.why")}
+        online={unsent.online}
+        onRetry={() => {
+          unsent.retry(refused);
+        }}
+      />
+    );
+  } else if (sending !== undefined) {
+    state = end ? <Sending since={at ?? 0} /> : null;
+  } else if (count !== null || (end && time !== null)) {
+    state = (
+      <>
+        {mine ? count : null}
+        {end ? time : null}
+        {mine ? null : count}
+      </>
+    );
+  }
   return (
     <MessageRow
       ref={fresh && arriving === "send" ? onSendMount : undefined}
@@ -455,32 +560,26 @@ const Post = memo(function Post({
             : label(name)
       }
       sought={sought}
-      state={
-        !end || at === undefined ? null : sending ? (
-          <Sending since={at} />
-        ) : (
-          <MessageTime time={at} mine={mine} />
-        )
-      }
+      state={state}
       note={
-        status === "active" && question !== undefined
-          ? posts.map((item) =>
-              answered.has(item.id) ? null : (
-                <Waiting
-                  key={item.id}
-                  local={local}
-                  run={run}
-                  busy={busy}
-                  message={item}
-                  question={item.reply_to === null ? item : question}
-                />
-              ),
-            )
-          : null
+        refused !== undefined ? (
+          <SendProblem text={t("people.notSent.why")} />
+        ) : status === "active" && question !== undefined ? (
+          waits.map((item) => (
+            <Waiting
+              key={item.id}
+              local={local}
+              run={run}
+              busy={busy}
+              message={item}
+              question={item.reply_to === null ? item : question}
+            />
+          ))
+        ) : null
       }
-      barOf={() => barOf(target)}
+      barOf={live === undefined ? () => barOf(target) : undefined}
       onSwipe={
-        onReply === undefined || sending
+        onReply === undefined || sending !== undefined || live !== undefined
           ? undefined
           : () => {
               onReply(target);
@@ -529,11 +628,11 @@ const Post = memo(function Post({
             ),
           })}
           <MessageText
-            text={question.text}
+            text={shownText(question.text)}
             onQuickActions={(event) => {
               onActions(event, {
                 key: question.id,
-                text: question.text,
+                text: shownText(question.text),
                 at: askedAt,
               });
             }}
@@ -541,50 +640,138 @@ const Post = memo(function Post({
           />
         </blockquote>
       ) : null}
-      <MessageText
-        text={message.text}
-        participants={mentionable}
-        allMentions={local.local === true}
-        quote={
-          quoted === undefined ? undefined : (
-            <ReplyQuote
-              quoted={quotedPost(local, quoted)}
-              onOpen={
-                quoted === null
-                  ? undefined
-                  : () => {
-                      onOpen(quoted.id);
-                    }
-              }
-            />
-          )
-        }
-        linked={linked}
-        onQuickActions={(event) => {
-          onActions(event, target);
-        }}
-        className={cn(bubble(mine, end))}
-      />
+      {live?.text === null ? (
+        <p className={cn(bubble(mine, end), "text-muted-foreground")}>
+          {tx("people.answering", {
+            bot: (
+              <bdi>
+                <PlainText
+                  text={roomBotLabel(
+                    members,
+                    message.author,
+                    message.author_bot,
+                  )}
+                  strict
+                />
+              </bdi>
+            ),
+          })}
+        </p>
+      ) : (
+        <MessageText
+          text={text}
+          writing={live !== undefined}
+          participants={mentionable}
+          allMentions={local.local === true}
+          quote={
+            quoted === undefined ? undefined : (
+              <ReplyQuote
+                quoted={quotedPost(local, quoted)}
+                onOpen={
+                  quoted === null || quoted === "loading"
+                    ? undefined
+                    : () => {
+                        onOpen(quoted.id);
+                      }
+                }
+              />
+            )
+          }
+          linked={linked}
+          onQuickActions={(event) => {
+            if (live === undefined) onActions(event, target);
+          }}
+          className={cn(bubble(mine, end))}
+        />
+      )}
     </MessageRow>
   );
 });
 
+const NO_POSTS: KnownPosts = new Map();
+
+/** Of a room whose posts are all here. */
+const NO_HISTORY: ChatHistoryWindow = {
+  events: [],
+  older: false,
+  olderCursor: null,
+  newer: false,
+  loading: null,
+  failed: null,
+  full: true,
+  loadOlder: () => undefined,
+  loadNewer: () => undefined,
+  jumpToLatest: () => undefined,
+  revision: 0n,
+};
+
+/** The room without what is in its log, for what its rows show of it. */
+function withoutPosts(local: Local): Local {
+  const { me, bot_id, revision, room } = local;
+  return {
+    me,
+    bot_id,
+    revision: local.log === undefined ? revision : 0,
+    room: { ...room, messages: [] },
+    ...(local.local === undefined ? {} : { local: local.local }),
+  };
+}
+
 /** The posts of a room, on the log every chat has (useMessageLog). */
 function RoomLog({
+  local,
   sent,
-  target,
+  jump: { asked, goal, onOpen },
+  loaded,
+  stream,
   onCopy,
-  ...context
-}: PostContext & {
+  ...rest
+}: Omit<PostContext, "local"> & {
+  /** With its posts. */
+  readonly local: Local;
   readonly sent: readonly Sent[];
   /** The post a link asks for. */
-  readonly target: string | null;
+  readonly jump: Jump;
+  /** Only the part of its log that is loaded. */
+  readonly loaded: RoomLogWindow | undefined;
+  readonly stream: RoomStream | undefined;
   /** Copies a text, as its Quick actions do. */
   readonly onCopy: (text: string) => void;
 }) {
-  const { local } = context;
   const { id, status, direct } = local.room;
-  const rows = useMemo(() => roomRows(local, sent), [local, sent]);
+  const { history = NO_HISTORY, known = NO_POSTS } = loaded ?? {};
+  const { older, newer } = history;
+  const now = useLiveRoom(stream, id);
+  const [keptRows] = useState(() => ({
+    list: new KeptList<LogRow>((row) => row.id),
+    room: new Kept<Local>(),
+  }));
+  const posts = useMemo(
+    () => keptRows.list.of(roomRows(local, sent, { older, newer, known })),
+    [keptRows, local, sent, older, newer, known],
+  );
+  const answers = useMemo(
+    () => (newer ? [] : liveRows(local, now.answers)),
+    [local, now.answers, newer],
+  );
+  const rows = useMemo<readonly LogRow[]>(() => {
+    if (answers.length === 0) return posts;
+    // An answer that is being written says itself what the chat waits for.
+    const written = new Set(answers.map(({ live }) => live?.question));
+    return [
+      ...posts.map((row) =>
+        isLine(row) || !row.waits.some(({ id }) => written.has(id))
+          ? row
+          : { ...row, waits: row.waits.filter(({ id }) => !written.has(id)) },
+      ),
+      ...answers,
+    ];
+  }, [posts, answers]);
+  const room = useMemo(
+    () => keptRows.room.of(withoutPosts(local)),
+    [keptRows, local],
+  );
+  const context: PostContext = { ...rest, local: room };
   // A phone keeps the room mounted behind the chat list.
   const wide = useWide();
   const listOpen = useRouteParam("chat") === "list";
@@ -607,21 +794,7 @@ function RoomLog({
   );
   // The first ones are just there; the others come in.
   const [opened] = useState(rows.length);
-
-  // A quote pressed goes to its post as a link does, until another link does.
-  // Each press is a goal of its own, so the same post is gone to again.
-  const [jump, setJump] = useState({
-    post: null as string | null,
-    turn: 0,
-    under: target,
-  });
-  if (jump.under !== target) setJump({ ...jump, post: null, under: target });
-  const onOpen = useCallback((post: string) => {
-    setJump((last) => ({ ...last, post, turn: last.turn + 1 }));
-  }, []);
-  const asked = jump.post ?? target;
-  const goal =
-    jump.post === null ? target : `${jump.post}:${String(jump.turn)}`;
+  const [last] = useState(local.log?.last ?? 0);
 
   // The goal gone to, once its post is no longer marked.
   const [seen, setSeen] = useState<string | null>(null);
@@ -629,8 +802,19 @@ function RoomLog({
   const found =
     asked === null
       ? undefined
-      : rows.find(({ posts }) => posts.some((post) => post.id === asked));
+      : rows.find((row) =>
+          isLine(row)
+            ? row.id === asked
+            : row.posts.some((post) => isAsked(post, asked)),
+        );
   const marked = found !== undefined && goal !== seen;
+  /** How it stands with a post not found yet; null with nothing to say. */
+  const seeking =
+    asked === null || found !== undefined || goal === seen
+      ? null
+      : known.get(asked) === null
+        ? "missing"
+        : (history.seeking ?? null);
   useEffect(
     () =>
       marked
@@ -657,6 +841,11 @@ function RoomLog({
     [kept, shown],
   );
   const blank = rows.length === 0;
+  const { pages, stalled, step, retry } = useLogPages({
+    history,
+    joining: earlier,
+    waiting: seeking === "loading",
+  });
   const log = useMessageLog({
     chat: id,
     keys,
@@ -664,23 +853,104 @@ function RoomLog({
     pin: !blank,
     goal,
     linkedKey: marked ? found.id : null,
+    writing: answers.some(({ live }) => live?.text !== null),
     glides: true,
     joining: earlier,
     showEarlier,
+    pages: loaded === undefined ? undefined : pages,
   });
   const { onSendMount, short, away } = log;
   const skipped = rows.length - shown.length;
+  const loading = blank && (older || history.loading !== null);
+  const unreadOf = (row: LogRow | undefined): number => {
+    const post = isLine(row) ? undefined : row?.posts.at(-1);
+    return post === undefined
+      ? 0
+      : (readersOf(local, now.reads, post)?.unread.length ?? 0);
+  };
+  const cameIn = (row: RoomRow, index: number, own: Sent | undefined) => {
+    const [{ seq, author, via_bot: bot }] = row.posts;
+    if (
+      !visible ||
+      (local.log === undefined
+        ? skipped + index < opened
+        : newer || (seq !== undefined && seq <= last))
+    )
+      return null;
+    // One that waits since before is just there.
+    if (own !== undefined) return own.atMs === 0 ? null : "send";
+    return author === local.me && !bot ? "rise" : "fade";
+  };
+  const button = (direction: "older" | "newer") => (
+    <Button
+      variant="ghost"
+      size="sm"
+      className={cn(
+        "pointer-events-auto shrink-0 self-center rounded-full",
+        // Over a short log, not in it, so below the header by itself.
+        direction === "older" &&
+          short &&
+          `
+            lg:mt-12
+            chat-narrow:mt-20
+          `,
+      )}
+      disabled={history.loading !== null}
+      onClick={() => {
+        log.release();
+        step(direction);
+        log.focus();
+      }}
+    >
+      {t(
+        direction === "older" ? "chat.log.earlier.load" : "chat.log.newer.load",
+      )}
+    </Button>
+  );
+  const above =
+    older &&
+    (short ? history.full || newer : stalled) &&
+    history.failed !== "older" &&
+    seeking === null
+      ? button("older")
+      : null;
   return (
     <LogArea>
+      {short ? above : null}
       <MessageLog
         log={log}
         label={t(direct ? "people.chat.log" : "people.room.log")}
+        busy={loading || seeking === "loading"}
+        older={older}
+        runway={
+          history.loading === "older" ? (
+            <span aria-hidden="true" className="text-xs text-muted-foreground">
+              {t("common.loading")}
+            </span>
+          ) : (
+            above
+          )
+        }
         blank={blank}
-        empty={status === "active" ? <EmptyLog /> : null}
+        empty={status === "active" && !loading ? <EmptyLog /> : null}
       >
         {shown.map((row, index) => {
+          if (isLine(row)) {
+            return (
+              <Fragment key={row.id}>
+                {row.day === undefined ? null : <DayDivider time={row.day} />}
+                <RoomNote
+                  line={row.line}
+                  me={local.me}
+                  members={room.room.members}
+                  linked={marked && row === found}
+                />
+              </Fragment>
+            );
+          }
           const own = sent.find(({ key }) => key === row.id);
-          const [{ id: post, author, via_bot: bot }] = row.posts;
+          const [{ id: post }] = row.posts;
+          const unread = unreadOf(row);
           return (
             <Fragment key={row.id}>
               {row.day === undefined ? null : <DayDivider time={row.day} />}
@@ -688,16 +958,13 @@ function RoomLog({
                 {...context}
                 row={row}
                 // The room's own post has an ID of its own.
-                sending={own?.key === post}
-                arriving={
-                  !visible || skipped + index < opened
-                    ? null
-                    : own !== undefined
-                      ? "send"
-                      : author === local.me && !bot
-                        ? "rise"
-                        : "fade"
+                sending={own?.key === post ? own : undefined}
+                // As with its time, the last of a run speaks for the others
+                // that as many have read.
+                unread={
+                  row.end || unread !== unreadOf(shown[index + 1]) ? unread : 0
                 }
+                arriving={cameIn(row, index, own)}
                 sought={row === found}
                 linked={marked && row === found}
                 onOpen={onOpen}
@@ -707,13 +974,146 @@ function RoomLog({
           );
         })}
       </MessageLog>
+      {loading ? <MessageSkeleton named={direct !== true} /> : null}
       <LogEdges />
-      {away ? (
+      <p role="status" className="sr-only">
+        {seeking === "loading"
+          ? t("chat.log.linked.opening")
+          : history.loading === "older"
+            ? t("chat.log.earlier.loading")
+            : history.loading === "newer"
+              ? t("chat.log.newer.loading")
+              : null}
+      </p>
+      {!loading && (history.loading !== null || seeking === "loading") ? (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "absolute inset-x-0 z-sticky progress-strip text-primary",
+            history.loading === "newer" ? "bottom-0" : "top-0",
+          )}
+        />
+      ) : null}
+      {history.failed === "older" ||
+      seeking === "failed" ||
+      seeking === "missing" ? (
+        <div
+          className="
+            pointer-events-none absolute inset-x-0 top-2 z-sticky flex flex-wrap
+            justify-center gap-2 px-4
+            lg:top-16
+            chat-narrow:top-24
+          "
+        >
+          {seeking === "failed" || seeking === "missing" ? (
+            <LogNotice
+              text={t(
+                seeking === "failed"
+                  ? "chat.log.linked.failed"
+                  : "chat.log.linked.missing",
+              )}
+            >
+              <span className="flex">
+                {seeking === "failed" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="rounded-full"
+                    aria-label={t("chat.log.linked.retry")}
+                    onClick={() => {
+                      history.retryTarget?.();
+                      log.focus();
+                    }}
+                  >
+                    {t("chat.retry")}
+                  </Button>
+                ) : null}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="rounded-full"
+                  onClick={() => {
+                    log.giveUp();
+                    setSeen(goal);
+                    log.focus();
+                  }}
+                >
+                  {t("chat.log.dismiss")}
+                </Button>
+              </span>
+            </LogNotice>
+          ) : null}
+          {history.failed === "older" ? (
+            <LoadFailed
+              what="earlier"
+              onRetry={() => {
+                retry("older");
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {away || newer || history.failed === "newer" ? (
         <LogFoot short={short}>
-          <JumpToLatest log={log} arriving={visible} />
+          {history.failed === "newer" ? (
+            <LoadFailed
+              what="newer"
+              onRetry={() => {
+                retry("newer");
+              }}
+            />
+          ) : short && newer ? (
+            button("newer")
+          ) : null}
+          {away || newer ? (
+            <JumpToLatest
+              log={log}
+              arriving={visible}
+              onJump={stream?.onLatest}
+            />
+          ) : null}
         </LogFoot>
       ) : null}
     </LogArea>
+  );
+}
+
+const NEVER = () => () => undefined;
+
+/** What goes on in the room; the same object until that changes. */
+function useLiveRoom(stream: RoomStream | undefined, room: string): RoomNow {
+  return useSyncExternalStore(stream?.live.subscribe ?? NEVER, () =>
+    stream === undefined ? QUIET : stream.live.of(room),
+  );
+}
+
+/** Who is typing. Its line is always there, so nothing moves. */
+function TypingLine({
+  local: { me, room },
+  stream,
+}: {
+  readonly local: Local;
+  readonly stream: RoomStream;
+}) {
+  useLocale();
+  const { typing } = useLiveRoom(stream, room.id);
+  const names = activeMembers(room.members)
+    .filter(({ id }) => id !== me && typing.includes(id))
+    .map((member) => label(memberLabel(member, room.members)));
+  return (
+    <p
+      role="status"
+      className="
+        mx-auto h-5 w-full thread-width shrink-0 truncate px-1 text-xs
+        text-muted-foreground
+      "
+    >
+      {names.length === 0
+        ? null
+        : names.length > 2
+          ? t("people.typing.several")
+          : t("people.typing", { count: names.length, names: andList(names) })}
+    </p>
   );
 }
 
@@ -828,19 +1228,94 @@ interface Brief {
   readonly botId: number | null;
 }
 
-function Messages({
-  local,
-  run,
-  busy,
-  target,
-  peers,
-  drafts,
-}: Controls & {
+interface MessagesProps extends Controls {
   readonly target: string | null;
   readonly peers: SharedThread["authors"];
   readonly drafts: RoomDrafts;
+}
+
+/** The posts of a room that came with it. */
+function HeldMessages(props: MessagesProps) {
+  return <Messages {...props} jump={useJump(props.target)} />;
+}
+
+/** The posts of a room as they are loaded from the log. */
+function LoggedMessages({
+  session,
+  stream,
+  ...props
+}: MessagesProps & {
+  readonly session: number;
+  readonly stream: RoomStream;
+}) {
+  const { local: head, drafts, target } = props;
+  const { cursor, live, visits } = stream;
+  const room = head.room.id;
+  const draft = useSyncExternalStore(
+    drafts.subscribe,
+    () => drafts.get(room)?.quote,
+  );
+  const jump = useJump(cursor === null ? target : cursorKey(cursor), visits);
+  const { onOpen, ...loaded } = useRoomLog(
+    head,
+    BigInt(session),
+    stream,
+    jump,
+    draft,
+  );
+  const { latest } = loaded;
+  // Whoever just posted types no more, and an answer posted is written.
+  const told = useRef(0);
+  useEffect(() => {
+    for (const {
+      seq = 0,
+      author,
+      via_bot: bot,
+      reply_to: question,
+    } of latest) {
+      if (seq <= told.current) continue;
+      told.current = seq;
+      if (!bot) live.posted(room, author);
+      else if (question !== null) live.posted(room, author, question);
+    }
+  }, [latest, live, room]);
+  return (
+    <Messages
+      {...props}
+      local={loaded.local}
+      jump={{ ...jump, onOpen }}
+      loaded={loaded}
+      stream={stream}
+    />
+  );
+}
+
+const NO_LATEST: readonly Message[] = [];
+
+function Messages({
+  local,
+  run: post,
+  busy,
+  jump,
+  peers,
+  drafts,
+  loaded,
+  stream,
+}: Omit<MessagesProps, "target"> & {
+  readonly jump: Jump;
+  readonly loaded?: RoomLogWindow;
+  readonly stream?: RoomStream;
 }) {
   const { id, direct, status } = local.room;
+  // The rows keep one that does as the latest, without rendering for it.
+  const latestRun = useRef(post);
+  useLayoutEffect(() => {
+    latestRun.current = post;
+  });
+  const run = useCallback<Controls["run"]>(
+    (action) => latestRun.current(action),
+    [],
+  );
   const participants = chatParticipants(local);
   // A multi-bot Ask must not become literal one-to-one mode when a bot
   // leaves: that would silently send a stale reference to a different bot.
@@ -856,22 +1331,75 @@ function Messages({
   const [brief, setBrief] = useState<Brief | null>(null);
   const posted = useRef(0);
   const [outbox, setOutbox] = useState<readonly Sent[]>([]);
+  const latest = loaded?.latest ?? NO_LATEST;
+  const sent = useMemo(
+    () => outgoing(local, outbox, latest),
+    [local, outbox, latest],
+  );
+  // What became of each is found out once: the log moves on.
+  const learned = outbox.map((entry) => {
+    const next = sent.find(({ key }) => key === entry.key);
+    return next === undefined ||
+      (next.post === entry.post && next.pending?.id === entry.pending?.id)
+      ? entry
+      : next;
+  });
+  if (learned.some((entry, at) => entry !== outbox[at])) setOutbox(learned);
   async function publish(action: SendAction) {
     posted.current += 1;
     const entry = {
       key: `sent:${String(posted.current)}`,
       action,
-      after: local.room.messages.length,
+      after:
+        local.log === undefined
+          ? local.room.messages.length
+          : Math.max(local.log.last, latest.at(-1)?.seq ?? 0),
       atMs: Date.now(),
     };
     setOutbox((current) => [...current, entry]);
     try {
       await run(action);
     } catch (error) {
-      setOutbox((current) => current.filter((other) => other !== entry));
+      setOutbox((current) =>
+        current.filter((other) => other.key !== entry.key),
+      );
       throw error;
     }
   }
+  const unsent = useMemo<Unsent>(() => {
+    const act = (op: "resend" | "discard", { key, pending }: Sent) => {
+      if (pending === undefined) return;
+      // The room shell reports failures.
+      run({ op, room: id, id: pending.id }).then(
+        () => {
+          if (op === "discard")
+            setOutbox((now) => now.filter((entry) => entry.key !== key));
+        },
+        () => undefined,
+      );
+    };
+    return {
+      online: !busy,
+      retry: (entry) => {
+        act("resend", entry);
+      },
+      edit: (entry) => {
+        // Never over what is written meanwhile.
+        if ((drafts.get(id)?.text ?? "") !== "") return;
+        drafts.set(id, {
+          text: entry.action.text,
+          bots: undefined,
+          quote: entry.action.quote,
+        });
+        act("discard", entry);
+        field.current?.focus();
+      },
+      discard: (entry) => {
+        act("discard", entry);
+      },
+    };
+  }, [busy, drafts, id, run]);
+  const [reading, setReading] = useState<string | null>(null);
   // Only a public message answers a post, and only while one can be written.
   const writing = status === "active" && !brief;
   const answers = local.replies === true;
@@ -889,24 +1417,62 @@ function Messages({
   );
   const onReply = writing && answers ? reply : undefined;
   const say = useT();
+  const known = loaded?.known;
   const quotedOf = useCallback(
     (post: string) =>
       quotedPost(
         local,
-        local.room.messages.find((message) => message.id === post) ?? null,
+        local.room.messages.find((message) => message.id === post) ??
+          (known === undefined || known.has(post)
+            ? (known?.get(post) ?? null)
+            : "loading"),
         say,
       ),
-    [local, say],
+    [local, known, say],
   );
   const mention = useCallback((bot: RoomParticipant) => {
     field.current?.mention(bot);
   }, []);
+  // The posts as loaded, for what a row asks of one only once it is pressed.
+  const pressed = useRef(local);
+  useLayoutEffect(() => {
+    pressed.current = local;
+  });
+  const session = local.log?.session;
+  const urlOf = useCallback(
+    (key: string) => {
+      const cursor = pressed.current.room.messages.find(
+        (message) => message.id === key,
+      )?.cursor;
+      return session === undefined || cursor === undefined
+        ? null
+        : messageUrl(BigInt(session), cursor);
+    },
+    [session],
+  );
+  const logged = session !== undefined && direct !== true;
+  const others = useCallback(
+    ({ key }: MessageTarget): readonly MessageAction[] =>
+      logged && key !== undefined
+        ? [
+            {
+              id: "readers",
+              label: say("people.read.open"),
+              icon: Eye,
+              run: () => {
+                setReading(key);
+              },
+            },
+          ]
+        : [],
+    [logged, say],
+  );
   const {
     open: onActions,
     barOf,
     copy,
     overlays,
-  } = useMessageActions({ onReply });
+  } = useMessageActions({ onReply, urlOf, others });
   const timeline = (
     <>
       <RoomLog
@@ -914,14 +1480,29 @@ function Messages({
         peers={peers}
         busy={busy}
         run={run}
-        target={target}
-        sent={outbox}
+        jump={jump}
+        loaded={loaded}
+        stream={stream}
+        sent={sent}
+        unsent={unsent}
+        onReaders={setReading}
         onCopy={copy}
         onActions={onActions}
         barOf={barOf}
         onReply={onReply}
         onMention={writing && !soleBot ? mention : null}
       />
+      {reading === null || stream === undefined ? null : (
+        <Readership
+          local={local}
+          stream={stream}
+          post={reading}
+          peers={peers}
+          onClose={() => {
+            setReading(null);
+          }}
+        />
+      )}
       {overlays}
     </>
   );
@@ -968,11 +1549,26 @@ function Messages({
         (bot.bot.id ?? local.bot_id) === brief.botId,
     );
   if (brief && !sender) setBrief(null);
+  // A friend with a bot here does not see this chat, so nobody is told.
+  const live = !direct && local.log?.can.has("live") === true;
 
   return (
     <>
       {timeline}
       <FieldDock scrolls={brief !== null}>
+        {live && stream !== undefined ? (
+          <TypingLine local={local} stream={stream} />
+        ) : null}
+        {direct && local.log !== undefined ? (
+          <p
+            className="
+              mx-auto w-full thread-width px-1 pb-2 text-xs wrap-anywhere
+              text-muted-foreground
+            "
+          >
+            {t("people.field.friendsBot")}
+          </p>
+        ) : null}
         {/* Keep the unsent public draft for Cancel, never as a brief. */}
         <Activity mode={brief ? "hidden" : "visible"}>
           <RoomField
@@ -1006,6 +1602,7 @@ function Messages({
                   : t("people.field.toEveryone")
             }
             quotedOf={answers ? quotedOf : undefined}
+            onTyping={live ? stream?.onTyping : undefined}
             send={(text, targets, quote) => {
               const answered = quote === undefined ? {} : { quote };
               if (targets.length > 1) {
@@ -1060,6 +1657,34 @@ function Messages({
   );
 }
 
+/** Who has read the post `post`, as it changes. */
+function Readership({
+  local,
+  stream,
+  post,
+  peers,
+  onClose,
+}: {
+  readonly local: Local;
+  readonly stream: RoomStream;
+  readonly post: string;
+  readonly peers: SharedThread["authors"];
+  readonly onClose: () => void;
+}) {
+  const { reads } = useLiveRoom(stream, local.room.id);
+  const message = local.room.messages.find(({ id }) => id === post);
+  const readers = message && readersOf(local, reads, message);
+  return message === undefined || !readers ? null : (
+    <ReadBy
+      post={message}
+      readers={readers}
+      members={local.room.members}
+      peers={peers}
+      onClose={onClose}
+    />
+  );
+}
+
 export function Conversation({
   local,
   peers,
@@ -1069,6 +1694,7 @@ export function Conversation({
   panelLabel,
   message = null,
   drafts,
+  stream,
 }: RoomProps & {
   readonly children?: ReactNode;
   readonly peers?: SharedThread["authors"];
@@ -1076,12 +1702,22 @@ export function Conversation({
   readonly message?: string | null;
   /** Unsent messages by room, kept above the chat for this page only. */
   readonly drafts?: RoomDrafts | undefined;
+  /** Where a room in the log has its posts from. */
+  readonly stream?: RoomStream | undefined;
 }) {
   const [ownDrafts] = useState(() => new RoomDrafts());
   const { id, status } = local.room;
   // A direct bot owner gets only the confirmed request in Inbox, never a chat.
   if (status === "open" || (local.room.direct && local.bot_id !== null))
     return null;
+  const messages = {
+    local,
+    peers: local.local ? peers : undefined,
+    busy,
+    run,
+    target: message,
+    drafts: drafts ?? ownDrafts,
+  };
   return (
     <div
       key={`${id}:${local.me}`}
@@ -1101,14 +1737,15 @@ export function Conversation({
       >
         <div className="mx-auto thread-width">{children}</div>
       </div>
-      <Messages
-        local={local}
-        peers={local.local ? peers : undefined}
-        busy={busy}
-        run={run}
-        target={message}
-        drafts={drafts ?? ownDrafts}
-      />
+      {local.log === undefined || stream === undefined ? (
+        <HeldMessages {...messages} />
+      ) : (
+        <LoggedMessages
+          {...messages}
+          session={local.log.session}
+          stream={stream}
+        />
+      )}
     </div>
   );
 }

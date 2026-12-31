@@ -2,10 +2,13 @@ import { create } from "@bufbuild/protobuf";
 import { act, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import {
+  EventSchema,
+  PostSchema,
+} from "../../generated/croffle/v1/envelope_pb";
 import type { ChatEvent, ChatRoom, Engine } from "../connection";
 import { setUnreadCount } from "../../nativeNotifications";
-import { useUnread, useUnreadBadge } from "./useUnread";
+import { useUnread, useUnreadBadge, type RoomSeats } from "./useUnread";
 
 vi.mock(import("../../nativeNotifications"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -23,7 +26,7 @@ function event(
   cursor: number,
   kind: string,
   extra: Partial<
-    Pick<ChatEvent, "text" | "actorId" | "botId" | "imageCount">
+    Pick<ChatEvent, "text" | "actorId" | "botId" | "imageCount" | "post">
   > & {
     readonly room?: number;
   } = {},
@@ -64,13 +67,17 @@ function follow(
     markRead,
   };
   let readingId = reading;
+  let seats: RoomSeats | undefined;
   const { result, rerender } = renderHook(
-    (props: { readonly feed: Feed; readonly readingId: number | null }) =>
-      useUnread(props.feed, props.readingId),
-    { initialProps: { feed, readingId } },
+    (props: {
+      readonly feed: Feed;
+      readonly readingId: number | null;
+      readonly seats: RoomSeats | undefined;
+    }) => useUnread(props.feed, props.readingId, props.seats),
+    { initialProps: { feed, readingId, seats } },
   );
   const show = () => {
-    rerender({ feed, readingId });
+    rerender({ feed, readingId, seats });
   };
   return {
     /** The chats told as read so far, each with the cursor. */
@@ -91,6 +98,10 @@ function follow(
     },
     read: (id: number | null) => {
       readingId = id;
+      show();
+    },
+    seat: (next: RoomSeats) => {
+      seats = next;
       show();
     },
   };
@@ -187,6 +198,42 @@ describe("useUnread", () => {
       event(3, "ai_failed", { text: "unavailable" }),
     );
     expect(unread.counts()).toEqual({});
+  });
+
+  it("counts what others post in a room since the user came, once the room is known", () => {
+    const post = (
+      cursor: number,
+      author: string,
+      { authorBot = 0n, step = "message", batch = "" } = {},
+    ) =>
+      event(cursor, step === "note" ? "post_note" : "post", {
+        botId: 0n,
+        post: create(PostSchema, {
+          id: String(cursor),
+          author,
+          authorBot,
+          step,
+          batch,
+          roomSeq: BigInt(cursor),
+        }),
+      });
+    const { arrive, counts, seat, read } = follow([]);
+    arrive(
+      post(1, "kai"),
+      post(2, "kai"),
+      post(3, "me"),
+      post(4, "me", { authorBot: 1n, step: "reply" }),
+      post(5, "kai", { batch: "both" }),
+      post(6, "kai", { batch: "both" }),
+      post(7, "kai", { step: "confirm" }),
+      post(8, "kai", { step: "note" }),
+    );
+    expect(counts()).toEqual({});
+    // The first was there before the user.
+    seat(new Map([[OTHER, { me: "me", joinedAfter: 1 }]]));
+    expect(counts()).toEqual({ [OTHER]: 3 });
+    read(OTHER);
+    expect(counts()).toEqual({});
   });
 
   it("counts images a bot sent without words", () => {

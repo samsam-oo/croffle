@@ -53,7 +53,8 @@ import { Button, ContextMenu, Input, WindowDragStrip } from "./ui";
 
 /**
  * The bots of the chat a live alert is about, named as in the chat list, the
- * lead first; none while the tree loads or without that chat.
+ * lead first, or that it is with friends; none while the tree loads or
+ * without that chat.
  */
 function alertRecipients(
   sessionId: string | undefined,
@@ -65,7 +66,10 @@ function alertRecipients(
     id === null ? undefined : tree?.chats.find((entry) => entry.id === id);
   return chat === undefined
     ? { names: [], botIds: [] }
-    : recipients(chat, new Map(bots.map((bot) => [bot.id, bot.name])));
+    : {
+        ...recipients(chat, new Map(bots.map((bot) => [bot.id, bot.name]))),
+        friends: chat.room !== undefined,
+      };
 }
 
 /**

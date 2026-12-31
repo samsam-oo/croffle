@@ -3,6 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { engineWith } from "../../test/engine";
 import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 import { Delegation } from "./Delegation";
@@ -1409,6 +1410,7 @@ describe("Shared conversation", () => {
       if (!thread) throw new Error("Missing room");
       return (
         <Room
+          engine={engineWith()}
           {...props}
           local={chat}
           api={{
@@ -1473,6 +1475,7 @@ describe("Shared conversation", () => {
     };
     render(
       <Room
+        engine={engineWith()}
         {...props}
         api={null}
         bots={[]}
@@ -1512,6 +1515,7 @@ describe("Shared conversation", () => {
       };
       return (
         <Room
+          engine={engineWith()}
           {...props}
           api={null}
           bots={[]}
@@ -1558,6 +1562,7 @@ describe("Shared conversation", () => {
     const submit = vi.fn();
     render(
       <Room
+        engine={engineWith()}
         {...props}
         api={null}
         bots={[]}
@@ -1624,6 +1629,7 @@ describe("Shared conversation", () => {
       const [review, setReview] = useState(false);
       return (
         <Room
+          engine={engineWith()}
           {...props}
           api={null}
           bots={[]}

@@ -739,6 +739,8 @@ function locate(
   target: ChatEvent,
   apart: boolean,
 ): bigint | null {
+  // An entry of a friend or group chat stands for itself.
+  if (target.post !== undefined) return target.cursor;
   const items = buildTimeline(events, target.sessionId);
   const passed = (events[0]?.cursor ?? 0n) > target.cursor;
   const message = passed
