@@ -4007,6 +4007,9 @@ the title comes first. **Unread only**, beside the
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
 
+On a phone, **Inbox** opens at once, like the other tabs. A chat's
+notifications are in the menu under its title.
+
 On a wide screen, Inbox slides over the chat list from the left. Choose an item to
 open its chat beside it and write there right away; Inbox stays, so you can go
 on to the next one. The arrow beside the title, the bell or the search shortcut

@@ -147,8 +147,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   show one grouped wait below the requesting message and a separate full-reply
   reader for each truncated target result below the reporting message.
   Reading never sends or reruns work; snapshots refresh after chat events and
-  reconnect. A durable `context_compacted` event shows a divider only when
-  shorter context actually takes effect, leaving earlier history readable.
+  reconnect. A durable `context_compacted` event shows a quiet line only
+  when shorter context actually takes effect, leaving earlier history
+  readable. It joins the activity around it on one vertical line
+  ([ADR-batch25-chat](docs/adr/ADR-batch25-chat.md)).
   Update the engine and web client together. Real AI, full app transport
   from pairing through a live job, native apps and real devices are unverified.
 
@@ -1896,9 +1898,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   uses a summary or excerpts, up to six recent completed exchanges in
   their original words as space allows, and open task references. This
   can use paid quota and is separate from learning. Real provider
-  compaction and cache behavior are unverified. The owner-confirmed divider
+  compaction and cache behavior are unverified. An activity line
   ([0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md),
-  proposed) marks a durable `context_compacted` event only when shortened
+  drawn as in [ADR-batch25-chat](docs/adr/ADR-batch25-chat.md), proposed) marks a durable `context_compacted` event only when shortened
   context is actually applied, not when it is prepared; older messages remain
   readable.
 - **[Recall notes and other chats](docs/documents.md#recall-notes-and-other-chats)**
@@ -2210,7 +2212,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   alternative A places one quiet reply-wait line grouping targets under the
   requesting bot message; a separate full-reply action for each truncated job
   result under the reporting message opens it for reading only; applied
-  compaction has a divider in the log.
+  compaction has a line of its own in the log.
   The app needs an upgraded engine with the paired wait and reply APIs.
 - Notices between chats (owner direction, 2026-12-29: a chat's AI tells
   another chat a fact as agents do in Paseo, without being asked, also from
@@ -4723,6 +4725,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Finding service tools before the browser | proposed | Reported by the user on 2026-12-22 and approved as a fix ([0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md)): a bot asked for GitHub pull requests should use its service's tools first and not read page after page of them. Drafted, not approved one by one: service names in every normal turn, the exceptions for browser and screen, `query` with at most 5 matches, reading limits, a cache for one turn, an approval per page for a server entered as a command, and Composio's tool catalog with a few general words. Open: whether the limits fit real servers, whether the data notice should name the search words, and a cache for servers a node calls. Amends 0062 item 8, 0070 items 8 and 9, and 0100 item 1. |
 | The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included (exceptions in 0140, 0235, 0274 and 0331), credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. Amended by 0336: changes run at once on Auto. |
 | Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", originally off by default (changed by 0252); an approval for each request (exceptions in 0140, 0235, 0274 and 0331); only for the user's own messages in the app (and people in Discord or Slack, per 0279), never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. Every turn may use `/manage` since 0336; the switch stays. |
+| Chat on a phone and activity in the log | proposed | Owner direction, 2026-12-31 ([ADR-batch25-chat](docs/adr/ADR-batch25-chat.md)): the phone chat header becomes floating parts with a pill in the middle, a long press lifts the message with its menu beside it, consecutive activity is joined by one vertical line without rules, the buttons under a message are smaller, and the Inbox tab no longer slides on a phone. Real devices are unverified |
 | One "All" checkbox for bot access | proposed | Directed by the user on 2026-12-24 ([0145](docs/adr/0145-one-all-checkbox-for-bot-access.md)): no confirmation when all bots get access, and checkboxes with one "All" instead of the buttons "Selected bots" and "All bots". Drafted, not agreed one by one: the same list for connected accounts and nodes, what clearing "All" or one bot does, every bot checked not being "All", and the way around the limit of 128 bots. Supersedes 0062 item 10, 0070 item 3, and 0117 item 6 in part. |
 | Details of integration providers | open | [0070](docs/adr/0070-optional-integration-providers.md) is accepted; its drafted details and open questions are not settled: an approval category of their own for integration calls, Manual by default for writes; an account chosen for a schedule; and what the check with real accounts shows. Importing accounts that already exist in a Composio project is drafted in [0091](docs/adr/0091-use-existing-composio-connections.md) (proposed). |
 | AI delta retention | open | Every coalesced `ai_delta` event stays in the append-only log; retention or compaction is not decided ([0003](docs/adr/0003-transport-and-wire-format.md), [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
