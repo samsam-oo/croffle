@@ -1326,8 +1326,8 @@ mod tests {
         room.direct = true;
         room.messages.clear();
         room.title = "Trip".into();
-        reject_local(&mut room, renamed(1, GUEST, "Camping", "Lakes"));
-        append_local(&mut room, renamed(1, HOST, "Camping", "Lakes")).expect("the asker");
+        reject_local(&mut room, renamed(1, GUEST, "Trip", "Lakes"));
+        append_local(&mut room, renamed(1, HOST, "Trip", "Lakes")).expect("the asker");
     }
 
     #[test]
