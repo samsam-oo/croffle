@@ -167,10 +167,8 @@ interface Arrival {
   readonly inboxRail: boolean;
   /** On a narrow one, into or out of a detail. Tabs are peers. */
   readonly slide: PaneSlide | null;
-  /** The Inbox, over the chat list or another tab from the left, or off it. */
+  /** The Inbox on a wide one, over the chat list from the left or off it. */
   readonly sweep: PaneSlide | null;
-  /** That tab is Friends, which has to stay under the Inbox meanwhile. */
-  readonly overFriends: boolean;
 }
 
 /** How the page and the Inbox move from `last` to `next`. */
@@ -182,7 +180,7 @@ function arrive(
 ): Arrival {
   const { surface, wide, inboxRail } = next;
   const from = last.surface;
-  const still = { ...next, slide: null, sweep: null, overFriends: false };
+  const still = { ...next, slide: null, sweep: null };
   if (wide !== last.wide) return still;
   if (wide) {
     if (inboxRail === last.inboxRail) return { ...still, sweep: last.sweep };
@@ -192,31 +190,14 @@ function arrive(
     };
   }
   // Another page in the same pane doesn't stop the pane.
-  if (surface === from) {
-    const { slide, sweep, overFriends } = last;
-    return { ...next, slide, sweep, overFriends };
-  }
+  if (surface === from) return { ...still, slide: last.slide };
   // Settings lies over the other tabs, which stay as they are.
   if (surface === "settings" || from === "settings") return still;
-  if (surface === "chat" || from === "chat") {
-    // A contact is no step of the browser's.
-    if (pageShown && last.page !== next.page) return still;
-    return {
-      ...next,
-      slide: paneSlide(from === "chat"),
-      // On its way out it goes on. One coming in moves aside with the chat.
-      sweep: last.sweep?.leaves === true ? last.sweep : null,
-      overFriends: last.sweep !== null && last.overFriends,
-    };
-  }
-  if (pageShown) return still;
-  if (surface !== "inbox" && from !== "inbox")
-    return { ...still, sweep: last.sweep };
-  return {
-    ...still,
-    sweep: paneSlide(from === "inbox", "left"),
-    overFriends: from === "friends",
-  };
+  // The tabs take each other's place at once.
+  if (surface !== "chat" && from !== "chat") return still;
+  // A contact is no step of the browser's.
+  if (pageShown && last.page !== next.page) return still;
+  return { ...still, slide: paneSlide(from === "chat") };
 }
 
 /**
@@ -1221,7 +1202,6 @@ export function Workspace({
     inboxRail,
     slide: null,
     sweep: null,
-    overFriends: false,
   });
   // Decided before anything below that holds on to the page before it.
   let arrival = settledArrival;
@@ -1551,8 +1531,7 @@ export function Workspace({
           : null,
     entering,
   );
-  const friendsShown =
-    rootTab === "friends" || (arrival.overFriends && (sliding || sweeping));
+  const friendsShown = rootTab === "friends";
   const railCovered = !wide && focusView !== "list";
   const railHidden = railCovered || inboxRail || settingsOpen;
   /** The chat pane is off to the side, under no other. */
@@ -1566,22 +1545,16 @@ export function Workspace({
   const beneath = () =>
     (rootActive && !leaving
       ? [rail.current]
-      : [
-          rail.current,
-          tabs.current,
-          friendsPane.current,
-          inboxLeaving ? null : inboxPane.current,
-        ]
+      : [rail.current, tabs.current, friendsPane.current, inboxPane.current]
     ).filter((pane) => pane !== null);
   usePaneSlide(chatPane, beneath, arrival.slide, () => {
     setArrival((current) =>
       current.slide === null ? current : { ...current, slide: null },
     );
   });
-  // After the chat's, which takes over an Inbox it comes to lie on.
   usePaneSlide(
     inboxPane,
-    () => [rail.current, friendsPane.current].filter((pane) => pane !== null),
+    () => [rail.current].filter((pane) => pane !== null),
     arrival.sweep,
     () => {
       setArrival((current) =>
@@ -1609,7 +1582,6 @@ export function Workspace({
           inboxRail,
           slide: null,
           sweep: null,
-          overFriends: false,
         });
       });
     },
@@ -2461,7 +2433,7 @@ export function Workspace({
               data-edge-back:shadow-md
             "
           >
-            <Hold still={entering || rootTab !== "friends"}>
+            <Hold still={entering}>
               <PaneContent>
                 <PeoplePane
                   people={{ ...people, contactPage: "home" }}
@@ -2472,7 +2444,7 @@ export function Workspace({
             </Hold>
           </div>
         ) : null}
-        {!wide && (rootTab === "inbox" || inboxLeaving) ? (
+        {rootTab === "inbox" ? (
           <div
             ref={inboxPane}
             role={inboxActive ? "main" : undefined}
@@ -2480,13 +2452,12 @@ export function Workspace({
             aria-hidden={!inboxActive || settingsOpen || undefined}
             tabIndex={-1}
             className="
-              inbox-over isolate col-start-1 row-start-1 flex min-h-0 min-w-0
-              flex-col edge-top edge-right edge-left bg-sidebar pane-layer
+              isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+              edge-top edge-right edge-left bg-sidebar pane-layer
               focus:outline-none
-              data-edge-back:shadow-md
             "
           >
-            <Hold still={entering || inboxLeaving}>
+            <Hold still={entering}>
               <PaneContent>{inboxContent}</PaneContent>
             </Hold>
           </div>
