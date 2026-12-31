@@ -10,7 +10,7 @@ use crate::db::PgPool;
 const CAPACITY: usize = 64;
 
 #[derive(Clone)]
-pub(crate) struct Changes {
+pub struct Changes {
     sender: broadcast::Sender<RpcMethod>,
 }
 
@@ -24,21 +24,21 @@ impl Default for Changes {
 impl Changes {
     /// Publish only after a committed mutation. Multi-action callers must first
     /// exclude query operations; otherwise a refresh could invalidate itself.
-    pub(crate) fn publish(&self, method: RpcMethod) {
+    pub fn publish(&self, method: RpcMethod) {
         for &read in affected(method) {
             // No listeners is normal. There is no retained/unbounded backlog.
             let _ = self.sender.send(read);
         }
     }
 
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<RpcMethod> {
+    pub fn subscribe(&self) -> broadcast::Receiver<RpcMethod> {
         self.sender.subscribe()
     }
 
     /// Transactional event writers that do not retain the event kinds call
     /// this after commit. Streaming appenders use `event` instead, so deltas
     /// never cause settings/history refresh storms.
-    pub(crate) fn committed(&self) {
+    pub fn committed(&self) {
         use RpcMethod::*;
         for method in [
             BotsList,
@@ -62,7 +62,7 @@ impl Changes {
         }
     }
 
-    pub(crate) fn event(&self, kind: &str) {
+    pub fn event(&self, kind: &str) {
         use RpcMethod::*;
         let methods: &[RpcMethod] = match kind {
             "ai_delta" | "ai_tool" | "ai_screen" | "result" | "error" => &[],
@@ -90,7 +90,7 @@ impl Changes {
 
 /// Resolve a lower-level producer's exact workspace, never its control pool.
 /// Closed workspaces have no subscribers; opening one gets a fresh snapshot.
-pub(crate) fn publish(pool: &PgPool, method: RpcMethod) {
+pub fn publish(pool: &PgPool, method: RpcMethod) {
     if let Some(accounts) = crate::accounts::for_pool(pool)
         && let Some(changes) = accounts.changes()
     {
@@ -99,7 +99,7 @@ pub(crate) fn publish(pool: &PgPool, method: RpcMethod) {
 }
 
 /// Match the directory snapshot's visibility, not every open workspace.
-pub(crate) async fn account_viewers(
+pub async fn account_viewers(
     db: &mut sqlx::PgConnection,
     user: &str,
 ) -> Result<Vec<String>, crate::Fault> {

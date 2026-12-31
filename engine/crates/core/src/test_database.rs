@@ -35,7 +35,7 @@ const RENEW: &str = "
 ";
 
 /// Creates the database `name` in `cluster` with all of `migrations` applied.
-pub(crate) async fn create(cluster: &PgConnectOptions, name: &str, migrations: Migrator) {
+pub async fn create(cluster: &PgConnectOptions, name: &str, migrations: Migrator) {
     // Only the name outlives the test that gets here first: a connection
     // would belong to the runtime of that test.
     static TEMPLATE: OnceCell<String> = OnceCell::const_new();

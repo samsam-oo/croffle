@@ -62,7 +62,7 @@ use crate::{Fault, guard};
 
 mod shot;
 
-pub(crate) use shot::Shot;
+pub use shot::Shot;
 
 /// Event kind of a changed document, with only its database ID as text.
 pub const DOCUMENT_CHANGED: &str = "document_changed";
@@ -250,7 +250,7 @@ const NEWER: &str = "\
 
 /// Direction and exclusive cursor of an [`Events::history`] page.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Bound {
+pub enum Bound {
     /// Events with a smaller cursor; positive.
     Before(i64),
     /// Events with a greater cursor; not negative.
@@ -259,7 +259,7 @@ pub(crate) enum Bound {
 
 /// What waits in this process beside the event log and is never stored, such
 /// as requests that wait for an approval. Its clones share one state.
-pub(crate) trait Companion: Any + Send + Sync {
+pub trait Companion: Any + Send + Sync {
     /// The vault was locked or its key replaced.
     fn vault_closed(&self) {}
 }
@@ -281,7 +281,7 @@ impl Events {
         Self::with_changes(pool, Changes::default())
     }
 
-    pub(crate) fn with_changes(pool: PgPool, changes: Changes) -> Self {
+    pub fn with_changes(pool: PgPool, changes: Changes) -> Self {
         let (wake, _) = broadcast::channel(WAKE_CAPACITY);
         let (shots, _) = broadcast::channel(shot::CAPACITY);
         Self {
@@ -335,7 +335,7 @@ impl Events {
     /// before them is such an extra event; older history comes from
     /// [`Events::history`]. Continue with [`Events::visible`] from the
     /// cursor returned, which is past any events left out at the end.
-    pub(crate) async fn recent(&self) -> Result<(Vec<v1::Event>, i64), Fault> {
+    pub async fn recent(&self) -> Result<(Vec<v1::Event>, i64), Fault> {
         // Read first: cursors commit in order, so the later snapshot holds
         // every event up to it.
         let latest = self.latest().await?;
@@ -352,7 +352,7 @@ impl Events {
     /// cursor order, and the cursor to continue from. That cursor also
     /// passes hidden events, so it can move on without any event returned;
     /// it equals `after` only when nothing newer is stored.
-    pub(crate) async fn visible(&self, after: i64) -> Result<(Vec<v1::Event>, i64), Fault> {
+    pub async fn visible(&self, after: i64) -> Result<(Vec<v1::Event>, i64), Fault> {
         // Read first, as in `recent`.
         let latest = self.latest().await?;
         if latest <= after {
@@ -377,7 +377,7 @@ impl Events {
     /// session has more of them in that direction. `Invalid` for a session
     /// ID or bound out of range or a session that does not exist or that
     /// only a channel uses.
-    pub(crate) async fn history(
+    pub async fn history(
         &self,
         session_id: i64,
         bound: Bound,
@@ -409,7 +409,7 @@ impl Events {
 
     /// Whether session `session_id` exists and devices may see it: not one
     /// that only a channel uses.
-    pub(crate) async fn shows(&self, session_id: i64) -> Result<bool, Fault> {
+    pub async fn shows(&self, session_id: i64) -> Result<bool, Fault> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS ( \
                  SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
@@ -422,7 +422,7 @@ impl Events {
 
     /// Whether `cursor` is an AI action of session `session_id` that devices
     /// may see: an `ai_tool` or `approval_requested` event.
-    pub(crate) async fn shows_action(&self, session_id: i64, cursor: i64) -> Result<bool, Fault> {
+    pub async fn shows_action(&self, session_id: i64, cursor: i64) -> Result<bool, Fault> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS ( \
                  SELECT 1 FROM croffle.events e \
@@ -455,7 +455,7 @@ impl Events {
 
     /// A streaming log append needs no resource refresh: the subscription
     /// already carries its delta. Never use this for resource mutations.
-    pub(crate) fn wake(&self) {
+    pub fn wake(&self) {
         // An error only means nobody is subscribed, so nobody needs waking.
         self.wake.send(()).ok();
     }
@@ -465,7 +465,7 @@ impl Events {
     /// committed `ai_tool` or `approval_requested` event; `browser` tells a
     /// browser from a computer. Never waits, stores nothing, and does no
     /// work while no page is connected.
-    pub(crate) fn screenshot(&self, session: i64, cursor: i64, browser: bool, image: &Image) {
+    pub fn screenshot(&self, session: i64, cursor: i64, browser: bool, image: &Image) {
         if self.shots.receiver_count() == 0 {
             return;
         }
@@ -477,13 +477,13 @@ impl Events {
 
     /// Receiver of the pictures of every session from now on. Its reader
     /// checks what a device may see.
-    pub(crate) fn screenshots(&self) -> broadcast::Receiver<Shot> {
+    pub fn screenshots(&self) -> broadcast::Receiver<Shot> {
         self.shots.subscribe()
     }
 
     /// The [`Companion`] of type `T` that every clone of this handle shares,
     /// made from the handle's [`Changes`] the first time it is asked for.
-    pub(crate) fn companion<T: Companion + Clone>(&self, make: impl FnOnce(&Changes) -> T) -> T {
+    pub fn companion<T: Companion + Clone>(&self, make: impl FnOnce(&Changes) -> T) -> T {
         let mut companions = self
             .companions
             .lock()
@@ -500,7 +500,7 @@ impl Events {
     }
 
     /// Tells every [`Companion`] that what the vault had allowed ended.
-    pub(crate) fn vault_closed(&self) {
+    pub fn vault_closed(&self) {
         let companions = self
             .companions
             .lock()
@@ -519,7 +519,7 @@ impl Events {
 }
 
 /// Serialize every allocation of an event cursor until commit.
-pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(WRITE_LOCK)
         .execute(&mut **tx)
@@ -528,7 +528,7 @@ pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault
 }
 
 /// Announce a batch of new notes, each with only its database ID as text.
-pub(crate) async fn imported_notes(
+pub async fn imported_notes(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     bot: i64,
@@ -554,7 +554,7 @@ pub(crate) async fn imported_notes(
 
 /// The event that tells devices to read `GET /api/schedules` again: everything
 /// but its kind empty, so it shows in no chat and names no schedule.
-pub(crate) fn schedules_changed() -> v1::Event {
+pub fn schedules_changed() -> v1::Event {
     v1::Event {
         kind: "schedules_changed".to_owned(),
         ..v1::Event::default()

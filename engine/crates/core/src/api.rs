@@ -17,7 +17,7 @@ use crate::state::Base;
 
 /// A field that may be absent but must otherwise be a JSON object: neither
 /// `null` nor an array, which a derived struct alone would also accept.
-pub(crate) fn optional_object<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+pub fn optional_object<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -25,7 +25,7 @@ where
     object(de).map(Some)
 }
 
-pub(crate) fn object<'de, D, T>(de: D) -> Result<T, D::Error>
+pub fn object<'de, D, T>(de: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -49,7 +49,7 @@ where
 
 /// The active device named by exactly one `Authorization: Bearer <key>`, or
 /// the one the engine itself calls the handler for ([`AppState::acting`]).
-pub(crate) async fn device(state: &Base, headers: &HeaderMap) -> Result<i64, Fault> {
+pub async fn device(state: &Base, headers: &HeaderMap) -> Result<i64, Fault> {
     if let Some(device) = state.device {
         state.auth.check(device, Kind::Device).await?;
         return Ok(device);
@@ -61,7 +61,7 @@ pub(crate) async fn device(state: &Base, headers: &HeaderMap) -> Result<i64, Fau
     Ok(principal.id)
 }
 
-pub(crate) fn bearer(headers: &HeaderMap) -> Result<&str, Fault> {
+pub fn bearer(headers: &HeaderMap) -> Result<&str, Fault> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(Fault::Unauthorized);
@@ -76,13 +76,13 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<&str, Fault> {
 /// Reads a JSON object of at most [`MAX_JSON_BYTES`] into `T`, rejecting
 /// other media types, other JSON values, unknown or duplicate fields, and
 /// trailing data.
-pub(crate) async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+pub async fn read_json<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     read_json_within(request, MAX_JSON_BYTES).await
 }
 
 /// [`read_json`] for a route that takes a body of at most `limit` bytes,
 /// the limit [`http`] lets through for that route.
-pub(crate) async fn read_json_within<T: DeserializeOwned>(
+pub async fn read_json_within<T: DeserializeOwned>(
     request: Request,
     limit: usize,
 ) -> Result<T, Response> {
@@ -96,7 +96,7 @@ pub(crate) async fn read_json_within<T: DeserializeOwned>(
 
 /// The body of a JSON request of at most `limit` bytes, not yet parsed;
 /// other media types are refused.
-pub(crate) async fn read_json_bytes(request: Request, limit: usize) -> Result<Bytes, Response> {
+pub async fn read_json_bytes(request: Request, limit: usize) -> Result<Bytes, Response> {
     let is_json = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -128,7 +128,7 @@ pub(crate) async fn read_json_bytes(request: Request, limit: usize) -> Result<By
         })
 }
 
-pub(crate) fn respond(status: StatusCode, body: &impl Serialize) -> Response {
+pub fn respond(status: StatusCode, body: &impl Serialize) -> Response {
     match serde_json::to_vec(body) {
         Ok(bytes) => http::json(status, bytes),
         Err(_) => http::fault(Fault::Unavailable),

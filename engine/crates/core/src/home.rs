@@ -12,7 +12,7 @@ use crate::Fault;
 /// Absolute directory holding the account profiles.
 pub const HOME: &str = "CROFFLE_AI_HOME";
 
-pub(crate) fn root_from(lookup: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Fault> {
+pub fn root_from(lookup: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, Fault> {
     if let Some(dir) = lookup(HOME) {
         let dir = PathBuf::from(dir);
         return if dir.is_absolute() {
@@ -38,7 +38,7 @@ pub(crate) fn root_from(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Pat
 }
 
 /// Profile directory names are generated, never taken from users.
-pub(crate) fn valid_dir_name(dir: &str) -> bool {
+pub fn valid_dir_name(dir: &str) -> bool {
     dir.len() == 32
         && dir
             .bytes()
@@ -47,7 +47,7 @@ pub(crate) fn valid_dir_name(dir: &str) -> bool {
 
 /// Never a primary CLI's profile (bare hex) or one of its vaults. Check
 /// both directory components before any member can read, erase or sweep.
-pub(crate) fn member_home(root: &Path, id: &str) -> Result<PathBuf, Fault> {
+pub fn member_home(root: &Path, id: &str) -> Result<PathBuf, Fault> {
     if !valid_dir_name(id) {
         return Err(Fault::Invalid);
     }
@@ -57,7 +57,7 @@ pub(crate) fn member_home(root: &Path, id: &str) -> Result<PathBuf, Fault> {
     Ok(home)
 }
 
-pub(crate) fn ensure_root(root: &Path) -> Result<(), Fault> {
+pub fn ensure_root(root: &Path) -> Result<(), Fault> {
     if !root.is_absolute() {
         return Err(Fault::Invalid);
     }
@@ -74,7 +74,7 @@ pub(crate) fn ensure_root(root: &Path) -> Result<(), Fault> {
 }
 
 /// Creates `dir` as `0700` if missing, then checks it.
-pub(crate) fn private_dir(dir: &Path) -> Result<(), Fault> {
+pub fn private_dir(dir: &Path) -> Result<(), Fault> {
     match DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
@@ -84,7 +84,7 @@ pub(crate) fn private_dir(dir: &Path) -> Result<(), Fault> {
 }
 
 /// A real directory (not a link) closed to group and others.
-pub(crate) fn owner_only(dir: &Path) -> Result<(), Fault> {
+pub fn owner_only(dir: &Path) -> Result<(), Fault> {
     let meta = fs::symlink_metadata(dir).map_err(|_| Fault::Unavailable)?;
     if meta.is_dir() && meta.permissions().mode() & 0o077 == 0 {
         Ok(())

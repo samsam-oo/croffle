@@ -1,0 +1,44 @@
+[package]
+name = "croffle-engine-core"
+version = "0.0.0"
+description = "croffle engine: configuration, database, accounts, events, settings, and guards"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Helpers for the tests of the engine crates; never part of a build that runs.
+testing = []
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+croffle-proto.workspace = true
+croffle-provider.workspace = true
+croner.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+png.workspace = true
+prost.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+webpki-roots.workspace = true
+zune-jpeg.workspace = true
+
+[lints]
+workspace = true

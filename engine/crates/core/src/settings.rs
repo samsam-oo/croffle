@@ -111,14 +111,15 @@ use crate::guard;
 use crate::text::invisible;
 
 /// Settings key of whether chats that apps and bots start are hidden.
-pub(crate) const HIDDEN_CHATS: &str = "chats.hidden";
+pub const HIDDEN_CHATS: &str = "chats.hidden";
 /// Settings key of first-message titles and filing.
-pub(crate) const AUTO_ORGANIZE: &str = "chats.auto_organize";
+pub const AUTO_ORGANIZE: &str = "chats.auto_organize";
 /// Settings key of the alerts about security changes.
-pub(crate) const SECURITY_ALERTS: &str = "notifications.security";
+pub const SECURITY_ALERTS: &str = "notifications.security";
 
 /// SQL condition that the session aliased `$session` may hold turns to learn
 /// from: a direct chat of the app, or the chat of a Discord conversation.
+#[macro_export]
 macro_rules! learnable {
     ($session:literal) => {
         concat!(
@@ -134,7 +135,7 @@ macro_rules! learnable {
         )
     };
 }
-pub(crate) use learnable;
+pub use learnable;
 
 /// AI provider of a bot or an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -155,7 +156,7 @@ impl Provider {
     }
 
     /// The provider of a stored account; anything else is a broken row.
-    pub(crate) fn stored(text: &str) -> Result<Self, Fault> {
+    pub fn stored(text: &str) -> Result<Self, Fault> {
         match text {
             "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
@@ -788,7 +789,7 @@ where
 
 /// Makes an `Option` field reject `null`; absence (with `default`) is the
 /// only way to leave it out.
-pub(crate) fn present<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+pub fn present<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -1288,10 +1289,7 @@ impl Restart {
 
 /// Holds off a revocation of `device` until `tx` ends. `Unauthorized`
 /// unless it is an active paired device, `Forbidden` for a node.
-pub(crate) async fn lock_writer(
-    tx: &mut Transaction<'_, Postgres>,
-    device: i64,
-) -> Result<(), Fault> {
+pub async fn lock_writer(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
     let node: bool =
         sqlx::query_scalar("SELECT kind = 'node' FROM croffle.devices WHERE id = $1 FOR SHARE")
             .bind(device)

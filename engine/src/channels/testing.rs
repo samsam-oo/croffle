@@ -9,25 +9,23 @@ use std::fs;
 use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::db::PgPool;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use sqlx::postgres::PgConnectOptions;
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use url::Url;
 
+pub(crate) use croffle_engine_core::testing::Database;
+
 use crate::auth::{Auth, Kind};
 use crate::http::{self, AppState};
 use crate::ingress::IngressPolicy;
 use crate::node_wire::{self, Frame, SCREEN};
-use crate::{db, nodes, server, test_database};
+use crate::{nodes, server};
 
 /// A picture as a node may send it: start of image, a marker, bytes that are
 /// no text, end of image.
@@ -60,56 +58,6 @@ impl Loopback {
 impl Drop for Loopback {
     fn drop(&mut self) {
         PLATFORMS.set(None);
-    }
-}
-
-pub(crate) struct Database {
-    cluster: PgConnectOptions,
-    name: String,
-    pub(crate) pool: PgPool,
-}
-
-impl Database {
-    pub(crate) async fn create() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let url = std::env::var("DATABASE_URL").expect(
-            "DATABASE_URL must point at an isolated, disposable PostgreSQL cluster whose role \
-             can create databases",
-        );
-        let cluster = PgConnectOptions::from_str(&url).expect("DATABASE_URL parses");
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        let name = format!(
-            "croffle_test_channels_{}_{nanos}_{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        test_database::create(&cluster, &name, db::migrator()).await;
-        let pool = db::connect(cluster.clone().database(&name))
-            .await
-            .expect("connect to the test database");
-        Self {
-            cluster,
-            name,
-            pool,
-        }
-    }
-
-    pub(crate) async fn drop(self) {
-        self.pool.close().await;
-        let drop = format!(r#"DROP DATABASE IF EXISTS "{}" WITH (FORCE)"#, self.name);
-        administer(&self.cluster, drop).await;
-    }
-
-    /// The ID of a new active device.
-    pub(crate) async fn pair(&self) -> i64 {
-        let auth = Auth::new(self.pool.clone());
-        let token = auth.issue(Kind::Device).await.expect("issue a token");
-        auth.redeem(&token, Kind::Device, IpAddr::from([127, 0, 0, 1]))
-            .await
-            .expect("pair a device")
-            .id
     }
 }
 
@@ -266,15 +214,4 @@ pub(crate) fn uploaded<'a>(body: &'a [u8], name: &str) -> Option<&'a [u8]> {
     let start = find(named, b"\r\n\r\n")? + 4;
     let end = find(start, &[b"\r\n".as_slice(), boundary].concat())?;
     Some(&body[start..end])
-}
-
-async fn administer(cluster: &PgConnectOptions, statement: String) {
-    let mut admin = PgConnection::connect_with(cluster)
-        .await
-        .expect("connect to the test cluster");
-    sqlx::raw_sql(AssertSqlSafe(statement))
-        .execute(&mut admin)
-        .await
-        .expect("administer the test cluster");
-    admin.close().await.expect("close the admin connection");
 }

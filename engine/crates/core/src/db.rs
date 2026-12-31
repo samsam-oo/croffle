@@ -97,7 +97,7 @@ impl PgPool {
 
     /// Whether two handles address the same workspace in the same backing pool.
     /// Equal workspace IDs alone never equate separate installations.
-    pub(crate) fn same_workspace(&self, other: &Self) -> bool {
+    pub fn same_workspace(&self, other: &Self) -> bool {
         std::ptr::eq(self.inner.options(), other.inner.options())
             && self.member_id() == other.member_id()
     }
@@ -430,7 +430,7 @@ async fn validate_runtime(pool: &PgPool) -> Result<(), DbFailure> {
 /// PostgreSQL advisory lock, so engines starting side by side during a
 /// rolling update do not race.
 pub fn migrator() -> Migrator {
-    let mut migrator = sqlx::migrate!("./migrations");
+    let mut migrator = sqlx::migrate!("../../migrations");
     // "dangerous" only when renaming the table after migrations were
     // recorded; this name has been used since the first migration.
     migrator.dangerous_set_table_name(MIGRATIONS_TABLE);
@@ -448,7 +448,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), DbFailure> {
 /// A transaction for a short lookup nobody should wait for: the server
 /// itself cancels each of its statements after `limit`, so that giving up
 /// on one also ends its work.
-pub(crate) async fn bounded(
+pub async fn bounded(
     pool: &PgPool,
     limit: Duration,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
@@ -480,14 +480,14 @@ pub struct DbFailure {
 }
 
 impl DbFailure {
-    pub(crate) fn new(kind: &'static str) -> Self {
+    pub fn new(kind: &'static str) -> Self {
         Self {
             kind,
             sqlstate: None,
         }
     }
 
-    pub(crate) fn from_sqlx(err: &sqlx::Error) -> Self {
+    pub fn from_sqlx(err: &sqlx::Error) -> Self {
         let kind = match err {
             sqlx::Error::Configuration(_) => "configuration",
             sqlx::Error::Database(_) => "database",

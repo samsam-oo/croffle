@@ -12,19 +12,19 @@
 //! table, also for runs of earlier days.
 
 /// The day the tables were compared with their sources.
-pub(crate) const AS_OF: &str = "2026-12-30";
+pub const AS_OF: &str = "2026-12-30";
 
 /// Token counts to price; `None` was not reported and costs nothing here.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Counts {
+pub struct Counts {
     /// Input that was neither read from nor written to the cache.
-    pub(crate) input: Option<i64>,
-    pub(crate) cache_write: Option<i64>,
+    pub input: Option<i64>,
+    pub cache_write: Option<i64>,
     /// The part of `cache_write` that is kept for an hour.
-    pub(crate) cache_write_1h: Option<i64>,
-    pub(crate) cache_read: Option<i64>,
+    pub cache_write_1h: Option<i64>,
+    pub cache_read: Option<i64>,
     /// Output, reasoning included.
-    pub(crate) output: Option<i64>,
+    pub output: Option<i64>,
 }
 
 /// US dollars for a million tokens of standard speed and a short prompt.
@@ -175,7 +175,7 @@ const OPENAI_SHORT_FAST: Option<Long> = Some(Long {
 
 /// The name a model is priced and grouped by: without the context size
 /// (`[1m]`) and the release date that a CLI may append.
-pub(crate) fn canonical(name: &str) -> &str {
+pub fn canonical(name: &str) -> &str {
     let name = match name.split_once('[') {
         Some((name, size)) if size.ends_with(']') => name,
         _ => name,
@@ -209,7 +209,7 @@ fn price(model: &str) -> Option<&'static Price> {
 
 /// Whether one call of `model` with `prompt` tokens, cached ones included,
 /// is priced as a long one.
-pub(crate) fn long(model: &str, prompt: i64) -> bool {
+pub fn long(model: &str, prompt: i64) -> bool {
     price(model)
         .and_then(|price| price.long)
         .is_some_and(|long| prompt > long.over)
@@ -217,7 +217,7 @@ pub(crate) fn long(model: &str, prompt: i64) -> bool {
 
 /// US dollars at list price; `None` where there is none for this model at
 /// this speed.
-pub(crate) fn cost(model: &str, fast: bool, long: bool, counts: Counts) -> Option<f64> {
+pub fn cost(model: &str, fast: bool, long: bool, counts: Counts) -> Option<f64> {
     let price = price(model)?;
     let speed = if fast { price.fast? } else { 1.0 };
     let (input, output) = match price.long.filter(|_| long) {

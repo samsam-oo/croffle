@@ -29,7 +29,7 @@ const MAX_PROFILE: usize = 512 * 1024;
 
 /// Why a picture could not be made to fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unfit {
+pub enum Unfit {
     TooLarge,
     /// Not a complete PNG or JPEG.
     Broken,
@@ -334,15 +334,16 @@ impl Write for Bounded {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// Pictures for the tests of the engine crates.
+#[cfg(any(test, feature = "testing"))]
+pub mod samples {
     use png::BitDepth;
 
     use super::*;
 
     /// A PNG of `width` by `height` pixels of `color` in `depth` bits, whose
     /// rows are `data`, hardly compressed.
-    fn file(
+    pub(super) fn file(
         (width, height): (u32, u32),
         color: ColorType,
         depth: BitDepth,
@@ -361,7 +362,7 @@ pub(crate) mod tests {
     }
 
     /// Bytes that no compression makes smaller.
-    fn noise(len: usize) -> Vec<u8> {
+    pub(super) fn noise(len: usize) -> Vec<u8> {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         (0..len)
             .map(|_| {
@@ -374,7 +375,7 @@ pub(crate) mod tests {
     }
 
     /// A PNG over [`MAX_BYTES`] that only a smaller picture can replace.
-    pub(crate) fn oversized() -> Vec<u8> {
+    pub fn oversized() -> Vec<u8> {
         let data = noise(1300 * 1200 * 3);
         let size = (1300, 1200);
         let file = file(
@@ -387,6 +388,14 @@ pub(crate) mod tests {
         assert!(file.len() > MAX_BYTES && file.len() <= MAX_INPUT);
         file
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use png::BitDepth;
+
+    use super::samples::{file, oversized};
+    use super::*;
 
     /// The decoded pixels of a picture that must be valid for a chat.
     fn shown(picture: &Picture) -> Pixels {

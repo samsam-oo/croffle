@@ -3,7 +3,7 @@
 /// Control characters, line and paragraph separators, and characters that
 /// change or hide how text around them reads (bidirectional controls,
 /// zero-width and filler characters, variation selectors, tags).
-pub(crate) fn invisible(c: char) -> bool {
+pub fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

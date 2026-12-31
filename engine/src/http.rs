@@ -36,9 +36,7 @@ use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{Fault, api, chat, connect, db, federation, mcp, nodes, people, vault, viewer};
 
-mod reply;
-
-pub use reply::*;
+pub use croffle_engine_core::http::*;
 
 /// One shared room AI call plus database and host requests.
 pub const PEOPLE_TIMEOUT: Duration = people::AI_TIMEOUT.saturating_add(Duration::from_secs(30));

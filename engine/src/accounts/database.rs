@@ -2,7 +2,7 @@
 //! imported account or the single pending setup slot can open a member scope.
 
 use crate::Fault;
-use crate::accounts::binding::valid_id;
+use crate::accounts::valid_id;
 use crate::db::PgPool;
 
 /// Never boot a listener or issue operator credentials against a member scope

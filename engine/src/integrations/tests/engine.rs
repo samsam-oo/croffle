@@ -22,7 +22,7 @@ use crate::auth::{Auth, Credentials, Kind};
 use crate::config::ApprovalMode;
 use crate::http::{AppState, router};
 use crate::ingress::IngressPolicy;
-use crate::{Fault, db, secrets, server, test_database};
+use crate::{Fault, db, secrets, server};
 
 /// Longest wait for a state change or a tool call.
 pub(super) const WAIT: Duration = Duration::from_secs(20);
@@ -51,7 +51,7 @@ impl Database {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let name = format!("croffle_test_apps_{}_{nanos}", std::process::id());
-        test_database::create(&cluster, &name, db::migrator()).await;
+        croffle_engine_core::test_database::create(&cluster, &name, db::migrator()).await;
         let pool = db::connect(cluster.clone().database(&name))
             .await
             .expect("connect to the test database");

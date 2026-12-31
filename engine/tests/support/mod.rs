@@ -38,7 +38,7 @@ pub mod engine;
 pub mod log;
 pub mod mcp;
 pub mod node;
-#[path = "../../src/test_database.rs"]
+#[path = "../../crates/core/src/test_database.rs"]
 mod test_database;
 
 /// How far [`pass`] moves the clock at once in a view of a browser. The engine

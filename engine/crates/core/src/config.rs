@@ -213,7 +213,7 @@ fn database_from_lookup(
 
 /// Returns `Ok(None)` when the variable is unset; every other defect is an
 /// error, including an empty value.
-pub(crate) fn read_var(
+pub fn read_var(
     lookup: impl Fn(&str) -> Option<OsString>,
     name: &'static str,
     max_len: usize,

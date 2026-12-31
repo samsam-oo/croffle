@@ -15,17 +15,17 @@ const HEADER: usize = size_of::<i64>() + 1;
 
 /// A picture on its way to the pages showing `session`.
 #[derive(Clone)]
-pub(crate) struct Shot {
-    pub(crate) session: i64,
-    pub(crate) cursor: i64,
+pub struct Shot {
+    pub session: i64,
+    pub cursor: i64,
     /// The whole message, shared by every connection.
-    pub(crate) message: Bytes,
+    pub message: Bytes,
 }
 
 impl Shot {
     /// The picture `image` of the action logged at `cursor`; `None` only for
     /// data that is not base64, which no [`Image`] of a node or browser is.
-    pub(crate) fn new(session: i64, cursor: i64, browser: bool, image: &Image) -> Option<Self> {
+    pub fn new(session: i64, cursor: i64, browser: bool, image: &Image) -> Option<Self> {
         let mut message =
             Vec::with_capacity(HEADER + base64::decoded_len_estimate(image.data.len()));
         message.extend_from_slice(&cursor.to_be_bytes());

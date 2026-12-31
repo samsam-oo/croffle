@@ -15,13 +15,14 @@ use crate::notifications::Notifications;
 use crate::{Fault, ai, chat, documents, outbound, people, secrets, vault};
 
 pub(crate) mod api;
-pub(crate) mod binding;
 mod database;
 pub(crate) mod directory;
 pub(crate) mod routing;
 pub(crate) mod social;
 
-pub(crate) use binding::{Accounts, ROUTE_BYTES, Registry, for_pool, member_id};
+pub(crate) use croffle_engine_core::accounts::{
+    Accounts, ROUTE_BYTES, Registry, for_pool, member_id, valid_id,
+};
 pub use database::check_primary;
 
 /// The live services of the workspaces of one [`Registry`].
@@ -124,7 +125,7 @@ impl Workspaces for Accounts {
     }
 
     async fn entry(&self, id: &str) -> Result<Entry, Fault> {
-        if !binding::valid_id(id) {
+        if !valid_id(id) {
             return Err(Fault::Invalid);
         }
         sqlx::query_as(

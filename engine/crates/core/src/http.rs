@@ -24,9 +24,9 @@ pub const MAX_BOT_PROFILE_BYTES: usize = 648 * 1024;
 /// Largest BotImport domain input with chats or notes, in bytes.
 pub const MAX_BOT_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 /// Imports of only personality, memory and skills retain their smaller bound.
-pub(crate) const MAX_BOT_PROFILE_IMPORT_BYTES: usize = 1024 * 1024;
+pub const MAX_BOT_PROFILE_IMPORT_BYTES: usize = 1024 * 1024;
 /// The selected folder and optional file path of a node preview.
-pub(crate) const MAX_NODE_IMPORT_BYTES: usize = 8 * 1024;
+pub const MAX_NODE_IMPORT_BYTES: usize = 8 * 1024;
 /// Largest AiSettingsSet domain input, in bytes:
 /// a bot's largest AI order ([`MAX_STEPS`](crate::settings::MAX_STEPS)
 /// steps of the longest provider, account IDs, models, and efforts, all in
@@ -86,9 +86,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Accepting a member invitation can create and migrate a PostgreSQL database.
 pub const ACCOUNTS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Receive the reviewed history, check pictures and commit the import.
-pub(crate) const BOT_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
+pub const BOT_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
 /// A node preview can transfer a database in chunks over the node link.
-pub(crate) const NODE_IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
+pub const NODE_IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// Upper bound for MCP OAuth operations and the redirect target, which
 /// contact an MCP server's authorization server.
 pub const MCP_OAUTH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -122,7 +122,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
 
 /// Only the admitted client address can qualify for plain HTTP, never
 /// the Host. Require a valid Host even when the client omits Origin.
-pub(crate) fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool {
+pub fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool {
     (client.https() || client.is_local()) && requested(headers, client).is_some()
 }
 
@@ -131,7 +131,7 @@ pub(crate) fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool 
 /// the client used (HTTPS only when the trusted proxy says so) and the
 /// `Host` authority, with default ports normalized. `Origin: null`, opaque,
 /// malformed, or duplicated values are refused.
-pub(crate) fn same_origin(headers: &HeaderMap, client: &ClientAddr) -> bool {
+pub fn same_origin(headers: &HeaderMap, client: &ClientAddr) -> bool {
     let mut origins = headers.get_all(header::ORIGIN).iter();
     let Some(origin) = origins.next() else {
         return true;
@@ -169,12 +169,12 @@ fn requested(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
 
 /// [`requested`] when OAuth or a room invitation may use it: HTTPS, or plain HTTP to
 /// `localhost` or a loopback address.
-pub(crate) fn own_origin(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
+pub fn own_origin(headers: &HeaderMap, client: &ClientAddr) -> Option<url::Url> {
     let url = requested(headers, client)?;
     (client.https() || loopback_origin(&url)).then_some(url)
 }
 
-pub(crate) fn loopback_origin(url: &url::Url) -> bool {
+pub fn loopback_origin(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(name)) => name == "localhost",
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -185,7 +185,7 @@ pub(crate) fn loopback_origin(url: &url::Url) -> bool {
 
 /// Responds with the JSON body `{"error":"<code>"}` and the status that
 /// matches `fault`.
-pub(crate) fn fault(fault: Fault) -> Response {
+pub fn fault(fault: Fault) -> Response {
     match fault {
         Fault::Invalid => json(StatusCode::BAD_REQUEST, r#"{"error":"invalid"}"#),
         Fault::Unauthorized => json(StatusCode::UNAUTHORIZED, r#"{"error":"unauthorized"}"#),
@@ -201,12 +201,12 @@ pub(crate) fn fault(fault: Fault) -> Response {
 }
 
 /// The answer to a request that took too long.
-pub(crate) fn timed_out() -> Response {
+pub fn timed_out() -> Response {
     json(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"timeout"}"#)
 }
 
 /// Responds with a fixed JSON document.
-pub(crate) fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Response {
+pub fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Response {
     (
         status,
         [(
@@ -220,7 +220,7 @@ pub(crate) fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Res
 
 /// Adds every security header the handler did not set itself; only the web
 /// UI sets its own `Cache-Control` and content security policy.
-pub(crate) fn add_security_headers(response: &mut Response) {
+pub fn add_security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     for (name, value) in SECURITY_HEADERS {
         if !headers.contains_key(&name) {
@@ -231,7 +231,7 @@ pub(crate) fn add_security_headers(response: &mut Response) {
 
 /// Response for a request the ingress policy denies: the same for every
 /// reason, with the security headers of every other response.
-pub(crate) fn forbidden() -> Response {
+pub fn forbidden() -> Response {
     let mut response = json(StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#);
     add_security_headers(&mut response);
     response
@@ -239,7 +239,7 @@ pub(crate) fn forbidden() -> Response {
 
 /// Standard methods are logged by name; extension methods are client
 /// controlled and logged only as `OTHER`.
-pub(crate) fn method_label(method: &Method) -> &'static str {
+pub fn method_label(method: &Method) -> &'static str {
     match *method {
         Method::GET => "GET",
         Method::HEAD => "HEAD",

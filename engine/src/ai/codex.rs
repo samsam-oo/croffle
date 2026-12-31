@@ -1911,7 +1911,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
     /// as such without ending the turn.
     #[tokio::test]
     async fn no_picture_is_too_large_to_be_answered() {
-        let large = STANDARD.encode(crate::images::fit::tests::oversized());
+        let large = STANDARD.encode(crate::images::fit::samples::oversized());
         let lines = [
             begun("g1"),
             finished("g1", &large),

@@ -126,7 +126,7 @@ pub const MAX_FRAME: usize = MAX_IMAGE + 131_072;
 /// Largest `task` or `result` text, in UTF-8 bytes.
 pub const MAX_TEXT: usize = 32_768;
 /// Largest private provider request, including its serialized credentials.
-pub(crate) const MAX_VAULT_REQUEST: usize = 120 * 1024;
+pub const MAX_VAULT_REQUEST: usize = 120 * 1024;
 /// Largest `mcp_result` text, in UTF-8 bytes: 1 MiB of the MCP server's
 /// result and its JSON-RPC envelope.
 pub const MAX_MCP_RESULT: usize = 1024 * 1024 + 1024;

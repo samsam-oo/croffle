@@ -200,7 +200,7 @@ impl From<ListedRow> for DeviceInfo {
 
 /// Share-locks `devices` until commit; `Unauthorized` unless every one is
 /// an active device.
-pub(crate) async fn lock_devices(
+pub async fn lock_devices(
     tx: &mut Transaction<'_, Postgres>,
     devices: &[i64],
 ) -> Result<(), Fault> {
@@ -241,7 +241,7 @@ impl Auth {
 
     /// Always read suspension from the control database, not from a copy of
     /// the directory schema that happens to exist in a member workspace.
-    pub(crate) async fn active(&self) -> Result<(), Fault> {
+    pub async fn active(&self) -> Result<(), Fault> {
         let active: bool = match &self.accounts {
             None if crate::accounts::member_id(&self.pool).is_some() => {
                 return Err(Fault::Unavailable);
@@ -273,7 +273,7 @@ impl Auth {
 
     /// Random value bound to this workspace for delivery through the one
     /// public listener. Non-routed secrets continue to use `secret()`.
-    pub(crate) async fn credential(&self) -> Result<[u8; SECRET_BYTES], Fault> {
+    pub async fn credential(&self) -> Result<[u8; SECRET_BYTES], Fault> {
         let mut bytes = secret()?;
         if let Some(accounts) = &self.accounts
             && !accounts.is_primary()
@@ -327,7 +327,7 @@ impl Auth {
     }
 
     /// Stores a routed credential inside the caller's device/invitation lock.
-    pub(crate) async fn issue_in(
+    pub async fn issue_in(
         conn: &mut sqlx::PgConnection,
         kind: Kind,
         token: [u8; SECRET_BYTES],
@@ -454,7 +454,7 @@ impl Auth {
 
     /// Pair inside the signup transaction without an intermediate token.
     /// Only additional workspaces need a routing prefix.
-    pub(crate) async fn first_device(
+    pub async fn first_device(
         conn: &mut sqlx::PgConnection,
         route: Option<&[u8]>,
         Contact { ip, client }: Contact,
@@ -479,7 +479,7 @@ impl Auth {
         })
     }
 
-    pub(crate) async fn redeem_admitted(
+    pub async fn redeem_admitted(
         &self,
         hash: &[u8; 32],
         kind: Kind,
@@ -624,7 +624,7 @@ impl Auth {
     /// A secure operation may hold a device share lock until its value reaches
     /// a node; that must not prevent a fresh connection from requesting a lock
     /// or revocation. `false` defers metadata only, never authentication.
-    pub(crate) async fn try_connected(
+    pub async fn try_connected(
         &self,
         device_id: i64,
         from: impl Into<Contact>,
@@ -736,7 +736,7 @@ impl Auth {
     /// Counts one redemption attempt from `ip`, or refuses it with
     /// `Limited` when the source or the engine as a whole used up the
     /// current window. Refused attempts are not counted.
-    pub(crate) async fn admit(&self, ip: IpAddr) -> Result<(), Fault> {
+    pub async fn admit(&self, ip: IpAddr) -> Result<(), Fault> {
         let source = source(ip);
         let pool = self.accounts.as_ref().map_or(&self.pool, Accounts::control);
         let mut tx = pool.begin().await?;
@@ -776,19 +776,19 @@ impl Auth {
     }
 }
 
-pub(crate) fn secret() -> Result<[u8; SECRET_BYTES], Fault> {
+pub fn secret() -> Result<[u8; SECRET_BYTES], Fault> {
     let mut bytes = [0; SECRET_BYTES];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(bytes)
 }
 
-pub(crate) fn digest(secret: &[u8]) -> [u8; 32] {
+pub fn digest(secret: &[u8]) -> [u8; 32] {
     Sha256::digest(secret).into()
 }
 
 /// Digest of a token or key in its only accepted form: exactly 64
 /// lowercase hex characters.
-pub(crate) fn decode(text: &str) -> Option<[u8; 32]> {
+pub fn decode(text: &str) -> Option<[u8; 32]> {
     if text.len() != SECRET_BYTES * 2
         || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
@@ -801,7 +801,7 @@ pub(crate) fn decode(text: &str) -> Option<[u8; 32]> {
 
 /// Limiter key: the IPv4 address (also when IPv4-mapped), or the IPv6 /64
 /// network, since one IPv6 host usually controls a whole /64.
-pub(crate) fn source(ip: IpAddr) -> [u8; 16] {
+pub fn source(ip: IpAddr) -> [u8; 16] {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
         IpAddr::V6(v6) => {

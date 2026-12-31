@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["engine", "native", "node", "node/channel", "node/provider", "proto"]
+members = ["engine", "engine/crates/*", "native", "node", "node/channel", "node/provider", "proto"]
 
 [workspace.package]
 edition = "2024"
@@ -20,6 +20,7 @@ base64 = "0.22.1"
 # Cron schedules: the calendar search, on wall-clock time in an IANA zone.
 chrono = { version = "0.4.42", default-features = false }
 chrono-tz = { version = "0.10.4", default-features = false }
+croffle-engine-core = { path = "engine/crates/core" }
 croffle-channel = { path = "node/channel" }
 croffle-provider = { path = "node/provider" }
 croffle-proto = { path = "proto" }

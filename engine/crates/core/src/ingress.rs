@@ -333,7 +333,7 @@ fn flag(
 
 /// Whether `path` is exactly `/hooks/<connection ID>`, an ID being 32
 /// lowercase hex digits.
-pub(crate) fn is_hook(path: &str) -> bool {
+pub fn is_hook(path: &str) -> bool {
     path.strip_prefix("/hooks/").is_some_and(|id| {
         id.len() == HOOK_ID_DIGITS
             && id
@@ -450,7 +450,7 @@ impl ClientAddr {
     }
 
     /// Whether the client meets the default local-network address policy.
-    pub(crate) fn is_local(&self) -> bool {
+    pub fn is_local(&self) -> bool {
         is_private(self.ip)
     }
 

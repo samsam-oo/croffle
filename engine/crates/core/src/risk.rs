@@ -377,7 +377,7 @@ impl Lexer {
 /// the classifier this follows `sh` in escapes, comments, and here-documents,
 /// whose bodies are left out. `None` when the text cannot be split for
 /// certain.
-pub(crate) fn commands(command: &str) -> Option<impl Iterator<Item = Vec<String>>> {
+pub fn commands(command: &str) -> Option<impl Iterator<Item = Vec<String>>> {
     let segments = lex(command, true)?;
     Some(segments.into_iter().map(|words| {
         words
@@ -539,7 +539,7 @@ fn segment_risky(words: &[Word], cwd_outside: &mut bool) -> bool {
     }
 }
 
-pub(crate) fn is_assignment(word: &str) -> bool {
+pub fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -547,7 +547,7 @@ pub(crate) fn is_assignment(word: &str) -> bool {
 }
 
 /// Lower-case program name without directory or Windows executable suffix.
-pub(crate) fn command_name(word: &str) -> String {
+pub fn command_name(word: &str) -> String {
     let mut name = word
         .rsplit(['/', '\\'])
         .next()
@@ -811,7 +811,7 @@ fn secret_variable(word: &str) -> bool {
 /// characters, credential words, key markers, URLs with credentials,
 /// secret variables, credential paths, croffle key-shaped hex runs (also
 /// inside `#pair=` links), or opaque token-like runs.
-pub(crate) fn text_sensitive(text: &str) -> bool {
+pub fn text_sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     has_control(text)
         || [
@@ -849,7 +849,7 @@ pub(crate) fn text_sensitive(text: &str) -> bool {
 
 /// Whether text holds a croffle key-shaped hex run or an opaque token-like
 /// run.
-pub(crate) fn key_shaped(text: &str) -> bool {
+pub fn key_shaped(text: &str) -> bool {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '=')))
         .any(|run| {
             run.len() >= MIN_OPAQUE_TOKEN

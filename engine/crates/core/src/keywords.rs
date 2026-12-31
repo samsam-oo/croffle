@@ -4,17 +4,17 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 /// Most [`terms`] of one message.
-pub(crate) const MAX_TERMS: usize = 8;
+pub const MAX_TERMS: usize = 8;
 
 /// Korean particles dropped from the end of a word, longest first.
-pub(crate) const PARTICLES: [&str; 21] = [
+pub const PARTICLES: [&str; 21] = [
     "에서", "으로", "에게", "까지", "부터", "처럼", "보다", "하고", "을", "를", "이", "가", "은",
     "는", "의", "에", "로", "와", "과", "도", "만",
 ];
 
 /// Words that say nothing about a chat's subject: function words, requests,
 /// greetings, and dates.
-pub(crate) const FILLER: &str = "\
+pub const FILLER: &str = "\
     about after all also and any are because before but can chat chats could did does doesn doing \
     don for from get give had has have hello her hey him his how into isn its let make making \
     may more most much need new not now off one onto our out over please she should some tell \
@@ -72,7 +72,7 @@ const STEMS: [&str; 16] = [
 /// most [`MAX_TERMS`], without filler and Korean particles. A code such as
 /// `KR-77-3105` or `v2.3.1` stays one term, punctuation included; all other
 /// terms are letters and digits only.
-pub(crate) fn terms(input: &str) -> Vec<String> {
+pub fn terms(input: &str) -> Vec<String> {
     let mut terms = Vec::new();
     for run in input.split(|c: char| !c.is_alphanumeric() && !joins(c)) {
         let run = run.trim_matches(joins);

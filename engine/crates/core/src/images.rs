@@ -47,18 +47,18 @@ use crate::http;
 use crate::state::Base;
 use crate::{Fault, api};
 
-pub(crate) mod fit;
+pub mod fit;
 
 use fit::Unfit;
 
 /// Most pictures of one event.
-pub(crate) const MAX_IMAGES: usize = croffle_proto::MAX_CHAT_IMAGES;
+pub const MAX_IMAGES: usize = croffle_proto::MAX_CHAT_IMAGES;
 /// Largest picture, in bytes of its file.
-pub(crate) const MAX_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Largest file [`Picture::fitted`] takes, in bytes.
-pub(crate) const MAX_INPUT: usize = 9 * 1024 * 1024 + 512 * 1024;
+pub const MAX_INPUT: usize = 9 * 1024 * 1024 + 512 * 1024;
 /// Most bytes of all pictures of one event.
-pub(crate) const MAX_TOTAL: usize = 8 * 1024 * 1024;
+pub const MAX_TOTAL: usize = 8 * 1024 * 1024;
 /// Longest side of a picture in pixels, the most Claude takes.
 const MAX_SIDE: usize = 8000;
 /// Most pixels of a picture, which bounds the memory it takes to show it.
@@ -70,6 +70,7 @@ const LIFETIME_MINUTES: i32 = 10;
 
 /// The cursor of the event whose pictures and files the event `$event` shows:
 /// its own, or that of the first original of a copy.
+#[macro_export]
 macro_rules! original {
     ($event:literal) => {
         concat!(
@@ -83,7 +84,7 @@ macro_rules! original {
         )
     };
 }
-pub(crate) use original;
+pub use original;
 
 const PNG: &str = "image/png";
 const JPEG: &str = "image/jpeg";
@@ -101,8 +102,8 @@ pub struct Picture {
 }
 
 impl Picture {
-    #[cfg(test)]
-    pub(crate) fn new(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn new(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
         Self::checked(known(mime).ok_or(Fault::Invalid)?, data, MAX_SIDE)
     }
 
@@ -122,16 +123,12 @@ impl Picture {
     /// Checks `data` by decoding it as `mime`: another type, a broken or
     /// truncated file, or one beyond [`MAX_BYTES`], [`MAX_SIDE`], or
     /// [`MAX_PIXELS`] is `Invalid`. Decode off the async threads, one at a time.
-    pub(crate) async fn decode(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
+    pub async fn decode(mime: &str, data: Vec<u8>) -> Result<Self, Fault> {
         Self::decode_bounded(mime, data, MAX_SIDE).await
     }
 
     /// Smaller pictures such as avatars need a tighter bound before decoding.
-    pub(crate) async fn decode_bounded(
-        mime: &str,
-        data: Vec<u8>,
-        max_side: usize,
-    ) -> Result<Self, Fault> {
+    pub async fn decode_bounded(mime: &str, data: Vec<u8>, max_side: usize) -> Result<Self, Fault> {
         let mime = known(mime).ok_or(Fault::Invalid)?;
         let permit = DECODING.acquire().await.map_err(|_| Fault::Unavailable)?;
         tokio::task::spawn_blocking(move || {
@@ -147,7 +144,7 @@ impl Picture {
     /// a chat, and whether it was. More than [`MAX_INPUT`] or 64 million pixels
     /// is `TooLarge`. Works off the async threads, one at a time with
     /// [`Picture::decode`].
-    pub(crate) async fn fitted(data: Vec<u8>) -> Result<(Self, bool), Unfit> {
+    pub async fn fitted(data: Vec<u8>) -> Result<(Self, bool), Unfit> {
         let permit = DECODING.acquire().await.map_err(|_| Unfit::Broken)?;
         tokio::task::spawn_blocking(move || {
             // Held to the end even when the caller stops waiting.
@@ -165,16 +162,16 @@ impl Picture {
     }
 
     /// `image/png` or `image/jpeg`.
-    pub(crate) fn mime(&self) -> &str {
+    pub fn mime(&self) -> &str {
         self.mime
     }
 
     /// The file as it came.
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         &self.data
     }
 
-    pub(crate) fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Vec<u8> {
         self.data
     }
 }
@@ -256,7 +253,7 @@ struct Uploaded {
 }
 
 /// `POST /api/chat/images`.
-pub(crate) async fn upload(State(state): State<Base>, request: Request) -> Response {
+pub async fn upload(State(state): State<Base>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -293,7 +290,7 @@ fn media_type(headers: &HeaderMap) -> Option<&'static str> {
 }
 
 /// `GET /api/chat/images/{cursor}/{index}`.
-pub(crate) async fn read(
+pub async fn read(
     State(state): State<Base>,
     place: Result<Path<(i64, i16)>, PathRejection>,
     headers: HeaderMap,
@@ -329,7 +326,7 @@ async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Faul
 
 /// Picture `index` of the event at `cursor`, if that is a message of chat
 /// `session` with pictures: one of the user's, or pictures a bot showed there.
-pub(crate) async fn of_chat(
+pub async fn of_chat(
     pool: &PgPool,
     session: i64,
     cursor: i64,
@@ -351,7 +348,7 @@ pub(crate) async fn of_chat(
 }
 
 /// A new random ID of an upload.
-pub(crate) fn upload_id() -> Result<String, Fault> {
+pub fn upload_id() -> Result<String, Fault> {
     let mut random = [0; croffle_proto::UPLOAD_ID_BYTES / 2];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
     Ok(hex::encode(random))
@@ -360,10 +357,7 @@ pub(crate) fn upload_id() -> Result<String, Fault> {
 /// Holds `device` while `tx` stores an upload of it. It can have been revoked
 /// while the upload arrived, and the lock makes its uploads count one after
 /// another.
-pub(crate) async fn hold_device(
-    tx: &mut Transaction<'_, Postgres>,
-    device: i64,
-) -> Result<(), Fault> {
+pub async fn hold_device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
     let active: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'device' FOR NO KEY UPDATE",
     )
@@ -413,7 +407,7 @@ async fn stage(pool: &PgPool, device: i64, picture: &Picture) -> Result<String, 
 /// Copies the pictures of the event at `cursor`, also of one just taken back,
 /// to new uploads of `device` and names them in order. They do not have to fit
 /// into [`MAX_STAGED`]. The caller holds the device ([`hold_device`]).
-pub(crate) async fn restage(
+pub async fn restage(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     cursor: i64,
@@ -457,7 +451,7 @@ pub(crate) async fn restage(
 /// repeated, or of another device, or more than [`MAX_TOTAL`] bytes, is
 /// `Invalid`; the caller then rolls `tx` back, which leaves the others
 /// usable. The event's `image_count` must be the number of `ids`.
-pub(crate) async fn attach(
+pub async fn attach(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     cursor: i64,
@@ -489,7 +483,7 @@ pub(crate) async fn attach(
 /// Stores `pictures`, in order, as those of the `assistant_images` event at
 /// `cursor`, whose `image_count` must be their number. More than
 /// [`MAX_IMAGES`] or [`MAX_TOTAL`] bytes are `Invalid`.
-pub(crate) async fn save(
+pub async fn save(
     tx: &mut Transaction<'_, Postgres>,
     cursor: i64,
     pictures: &[Picture],
@@ -515,7 +509,7 @@ pub(crate) async fn save(
 
 /// One bounded batch of imported messages with pictures. The message
 /// limits and image bytes were checked before opening the transaction.
-pub(crate) async fn save_imported(
+pub async fn save_imported(
     tx: &mut Transaction<'_, Postgres>,
     cursors: &[i64],
     messages: &[&[Picture]],
@@ -548,7 +542,7 @@ pub(crate) async fn save_imported(
 
 /// The pictures of the event at `cursor`, in order; none for an event
 /// without any.
-pub(crate) async fn load(pool: &PgPool, cursor: i64) -> Result<Vec<Picture>, Fault> {
+pub async fn load(pool: &PgPool, cursor: i64) -> Result<Vec<Picture>, Fault> {
     let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(concat!(
         "SELECT i.mime, i.data FROM croffle.events e \
          JOIN croffle.chat_images i ON i.event_cursor = ",

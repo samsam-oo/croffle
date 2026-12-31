@@ -12,17 +12,17 @@ use crate::events::Events;
 pub struct Base {
     /// The device the engine itself acts for; set only for an operation it
     /// runs without a key.
-    pub(crate) device: Option<i64>,
-    pub(crate) accounts: Accounts,
-    pub(crate) pool: PgPool,
-    pub(crate) auth: Auth,
-    pub(crate) events: Events,
+    pub device: Option<i64>,
+    pub accounts: Accounts,
+    pub pool: PgPool,
+    pub auth: Auth,
+    pub events: Events,
     /// Workspace-local resource invalidations shared by all app sessions.
-    pub(crate) changes: Changes,
+    pub changes: Changes,
 }
 
 impl Base {
-    pub(crate) fn new(pool: PgPool, accounts: Accounts) -> Self {
+    pub fn new(pool: PgPool, accounts: Accounts) -> Self {
         let changes = Changes::default();
         Self {
             device: None,

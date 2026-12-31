@@ -7,20 +7,17 @@ use crate::{Fault, events};
 
 /// Start of the approval text of every `/manage` request; its operation
 /// follows.
-pub(crate) const MANAGE: &str = "/manage ";
+pub const MANAGE: &str = "/manage ";
 /// Text of the `approval_denied` event that closes an approval whose turn
 /// ended before anyone decided it.
 pub const EXPIRED: &str = "expired";
 
 /// An approval closed without a decision: its ID, the device that requested
 /// it, its session, and the bot that asked.
-pub(crate) type Closed = (i64, i64, i64, i64);
+pub type Closed = (i64, i64, i64, i64);
 
 /// Appends the `approval_denied` event [`EXPIRED`] of each of `closed`.
-pub(crate) async fn expired(
-    tx: &mut Transaction<'_, Postgres>,
-    closed: Vec<Closed>,
-) -> Result<(), Fault> {
+pub async fn expired(tx: &mut Transaction<'_, Postgres>, closed: Vec<Closed>) -> Result<(), Fault> {
     for (approval, device, session, bot) in closed {
         let denied = v1::Event {
             kind: "approval_denied".to_owned(),
