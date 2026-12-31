@@ -116,10 +116,7 @@ export function NotificationCategories({
   );
   return (
     <>
-      <SettingsSection
-        title={t("notifications.categories")}
-        description={t("notifications.categories.hint")}
-      >
+      <SettingsSection title={t("notifications.categories")}>
         <SettingsGroup>
           {children}
           {value !== null &&

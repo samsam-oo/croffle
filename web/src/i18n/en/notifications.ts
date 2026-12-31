@@ -5,8 +5,6 @@ export default {
   "notifications.about": "Choose the notifications you receive on this device.",
   "notifications.device": "This device",
   "notifications.categories": "Notifications to receive",
-  "notifications.categories.hint":
-    "Change alerts for one chat from its bell menu.",
   "notifications.phone": "Notify your phone",
   "notifications.security": "Security · key-read alerts",
   "notifications.security.hint":

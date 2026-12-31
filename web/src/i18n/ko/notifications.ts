@@ -5,8 +5,6 @@ export default {
   "notifications.about": "이 기기에서 받을 알림을 선택하세요.",
   "notifications.device": "이 기기",
   "notifications.categories": "받을 알림",
-  "notifications.categories.hint":
-    "채팅별 알림은 각 대화의 알림 메뉴에서 바꿀 수 있어요.",
   "notifications.phone": "휴대폰으로 알리기",
   "notifications.security": "보안 · 키 읽기 알림",
   "notifications.security.hint": "봇이 금고의 키를 읽으면 알려 드려요.",
