@@ -181,7 +181,9 @@ pnpm quality    # runs bash scripts/quality.sh
 ```
 
 Requirements: Rust 1.99.1 with `rustfmt` and `clippy`, Node 24, pnpm
-12.14.0, and PostgreSQL server binaries (`initdb`, `pg_ctl`, `createdb`).
+12.14.0, and PostgreSQL 18 or later server binaries (`initdb`, `pg_ctl`,
+`createdb`); the runner refuses older ones
+([ADR 0394](adr/0394-test-on-the-deployed-postgresql-version.md), proposed).
 The runner looks for them in `$PG_BINDIR`, then `pg_config --bindir`, then
 `initdb` on `PATH`, then the newest `/usr/lib/postgresql/*/bin`. It must run
 as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
@@ -864,7 +866,8 @@ prints a summary of the gates that passed. Gates, in order:
   on any request to another origin, a key or token in a URL or the page,
   a usage report
   request, a page error, or a content security policy violation. The
-  run is bounded to 8 minutes (30 s per step), always stops its browsers
+  run is bounded to 15 minutes (30 s per step; a complete run takes about
+  8 minutes on 4 busy cores), always stops its browsers
   and processes and deletes its
   directory, and redacts 64-hex strings and `pair=` fragments from its
   output. When the script is run on its own, `CROFFLE_E2E_PROFILE=debug`
@@ -897,10 +900,21 @@ prints a summary of the gates that passed. Gates, in order:
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission and a 60-minute
   limit. Before it, the workflow installs the Tauri system packages above
-  with `apt-get`, the web dependencies, and the Playwright Chromium
-  headless shell. It uses the PostgreSQL binaries preinstalled on the
-  runner image, so the major version may differ from the Compose stack.
-  The workflow has not run on GitHub because nothing has been pushed.
+  with `apt-get`, PostgreSQL 18 from PostgreSQL's own apt repository (the
+  major version of the Compose stacks; the runner image has 16, which cannot
+  apply the migrations), the web dependencies, and the Playwright Chromium
+  headless shell.
+  - **Build cache.** `Swatinem/rust-cache` keeps the Cargo registry and the
+    compiled dependencies in `target/`, about 1.7 GB compressed for each
+    combination of toolchain, `Cargo.lock` and manifests (measured
+    2026-12-31; GitHub allows 10 GB for the repository and evicts the least
+    recently used first). It never keeps workspace crates, so every gate
+    still compiles and checks this repository's own code. Pull requests, also
+    from forks, read the cache of `main` and save none. Only a green run on
+    `main` saves: an entry is never overwritten, so one from a run that
+    stopped early would stay incomplete. Nothing in the cached directories is
+    a credential. The pnpm store and the Playwright browser are not cached;
+    downloading them takes seconds.
 - **Mac bundle workflow (manual, not a gate).**
   [`.github/workflows/macos-node.yml`](../.github/workflows/macos-node.yml)
   ([ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md),

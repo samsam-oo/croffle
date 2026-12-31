@@ -33,6 +33,8 @@ done
 readonly pg_user=croffle
 readonly pg_database=croffle_test
 readonly pg_port=5432
+# The major version the Compose stacks run; migration 0032 fails before 17.
+readonly pg_min_major=18
 readonly e2e_database=croffle_e2e
 pg_bin=""
 pg_tmp=""
@@ -103,7 +105,13 @@ find_pg_bindir() {
 start_postgres() {
   ((EUID != 0)) || fail "PostgreSQL refuses to run as root; run the quality gate as an unprivileged user"
   pg_bin=$(find_pg_bindir)
-  printf '    using %s (%s)\n' "$pg_bin" "$("$pg_bin/initdb" --version)"
+  local version major
+  version=$("$pg_bin/initdb" --version)
+  printf '    using %s (%s)\n' "$pg_bin" "$version"
+  [[ $version =~ \(PostgreSQL\)\ ([0-9]+) ]] || fail "cannot read the PostgreSQL version from '$version'"
+  major=${BASH_REMATCH[1]}
+  ((major >= pg_min_major)) ||
+    fail "PostgreSQL $major in $pg_bin is too old; the tests need $pg_min_major or later (set PG_BINDIR)"
 
   pg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-pg.XXXXXX")
   chmod 700 -- "$pg_tmp"
