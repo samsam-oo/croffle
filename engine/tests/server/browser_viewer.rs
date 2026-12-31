@@ -872,6 +872,30 @@ async fn a_browser_from_before_watch_is_asked_for_single_pictures() {
 }
 
 /// The page data of a browser whose active tab is `t1`, with `t2` open too.
+/// The width of a page at 100 % goes to the viewer as the browser says it.
+#[tokio::test]
+async fn a_picture_comes_with_the_width_of_its_page_if_that_is_known() {
+    let setup = Setup::start().await;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    viewer.watch().await;
+    let mut seen = "";
+    for (next, width) in [("a", None), ("b", Some(1536))] {
+        let call = service.look(setup.bot, seen).await;
+        let mut page = json!({ "url": URL, "tabs": [] });
+        if let Some(width) = width {
+            page["width"] = json!(width);
+        }
+        let text = self::seen(&page, next);
+        service.reply(call, &text, false, &JPEG).await;
+        assert_eq!(viewer.answer().await, framed(&page));
+        assert_eq!(viewer.0.bytes().await, JPEG);
+        viewer.send(&json!({ "type": "shown" })).await;
+        seen = next;
+    }
+    setup.harness.finish().await;
+}
+
 fn two_tabs() -> Value {
     json!({ "url": URL, "back": true, "forward": false, "tabs": [
         { "index": 0, "title": "One", "active": true, "id": "t1", "url": URL },

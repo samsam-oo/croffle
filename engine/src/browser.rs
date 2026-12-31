@@ -23,7 +23,9 @@
 //!   that does not change sends nothing. A tab also has an `id`, which names
 //!   it for as long as this browser runs, and its `url`, both left out by a
 //!   service or node from before them. `back` and `forward` beside `tabs` tell
-//!   whether the tab in the picture can go there, if that is known.
+//!   whether the tab in the picture can go there, if that is known, and
+//!   `width` how many pixels wide a picture is at 100 % zoom; 1280 where it is
+//!   left out.
 //! - The viewer sends `{"type":"view","tab":"…"}` to look at the tab with that
 //!   `id` and `{"type":"view","tab":null}` to follow the active one again,
 //!   which every view does at first. It is not answered, needs no control, and
@@ -67,10 +69,12 @@
 //! `{"type":"zoom","percent":80}` changes the page's resolution like the zoom
 //! of a desktop browser. `percent` is 50, 67, 75, 80, 90, 100, 110, 125, 150,
 //! 175, or 200; any other is `invalid`. At 100 the page, and so the picture,
-//! is 1280 pixels wide, at 50 it is 2560, always in the same proportions. It
+//! is `width` pixels wide, 1536, at 50 it is 3072, always in the same
+//! proportions. It
 //! applies to every tab, stays when control is given back, and ends with the
 //! bot's next look at its browser, which is at 100 again. An engine from
 //! before `zoom` answers `invalid`, an older service or node `unavailable`.
+//! One from before `width` is 1280 pixels wide at 100.
 //!
 //! `{"type":"pointer","x":3,"y":4}` is a left click at a pixel of the picture,
 //! and with `"button":"right"` a right one, for a page with a menu of its own.

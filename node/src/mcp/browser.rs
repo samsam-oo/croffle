@@ -111,14 +111,16 @@ const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// Chrome keeps session cookies over a restart only when it also restores the
 /// last session. [`forget_tabs`] leaves no tabs in that to restore.
 ///
-/// A headless Chrome's screen is 800x600, smaller than agent-browser's window.
+/// A headless Chrome's screen is 800x600, smaller than the window, whose size
+/// is [`zoom::WINDOW`].
 const CHROME_ARGS: &str = "--host-resolver-rules=MAP localhost ~NOTFOUND,\
     MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
     MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
     MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND\n\
     --disable-blink-features=AutomationControlled\n\
     --restore-last-session\n\
-    --screen-info={1920x1080}";
+    --screen-info={1920x1080}\n\
+    --window-size=1536,864";
 
 /// Milliseconds without a command after which a bot's Chrome closes.
 const IDLE_MS: &str = "600000";
@@ -154,9 +156,11 @@ const MAX_PAGE: usize = 30 * 1024;
 const MAX_ID: usize = 64;
 
 /// Where the pointer rests before anything has moved it: about the middle of
-/// agent-browser's 1280x720 window, so a scroll reaches the main content.
-/// At another zoom it is scaled.
-const CENTER: (u64, u64) = (640, 300);
+/// the 1536x864 window, so a scroll reaches the main content. At another zoom
+/// it is scaled.
+const CENTER: (u64, u64) = (768, 360);
+/// JPEG quality of every picture, for viewers and the AI.
+const QUALITY: u8 = 80;
 
 const KEYS: [&str; 14] = [
     "Enter",
@@ -1129,7 +1133,7 @@ impl Browser {
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_MS)
             .env("AGENT_BROWSER_ARGS", CHROME_ARGS)
             .env("AGENT_BROWSER_SCREENSHOT_FORMAT", "jpeg")
-            .env("AGENT_BROWSER_SCREENSHOT_QUALITY", "70")
+            .env("AGENT_BROWSER_SCREENSHOT_QUALITY", QUALITY.to_string())
             .env("AGENT_BROWSER_NO_WEBMCP", "1")
             .env("AGENT_BROWSER_NO_VERSION_CHECK", "1")
             .envs(
@@ -1362,7 +1366,7 @@ fn overview(mut tabs: Vec<Tab>, status: Option<&Value>, guard: &guard::Guard) ->
 
 /// The same for a viewer, with more: the picture is of the tab `shown`, or
 /// else of the active one, and `history` tells whether that can go back and
-/// forward.
+/// forward. `width` is that of the picture at 100 % zoom.
 fn page(
     tabs: &[Tab],
     shown: Option<&Tab>,
@@ -1386,7 +1390,8 @@ fn page(
         });
         let list: Vec<Value> = list.collect();
         let url = shown.map(|tab| cut(&tab.url, MAX_ACTIVE_URL));
-        let mut page = json!({"url": url.unwrap_or_default(), "tabs": list});
+        let width = zoom::WINDOW.0;
+        let mut page = json!({"url": url.unwrap_or_default(), "tabs": list, "width": width});
         if let Some(other) = other {
             page["shown"] = other.id.as_str().into();
         }
@@ -2521,7 +2526,7 @@ mod tests {
             assert_eq!(image, b"jpeg");
             assert_eq!(
                 serde_json::from_str::<Value>(&text).unwrap_or_default(),
-                json!({"url": "https://two.example/", "tabs": [
+                json!({"url": "https://two.example/", "width": 1536, "tabs": [
                     {"index": 0, "title": "One", "active": false, "id": "t4",
                         "url": "https://one.example/"},
                     {"index": 1, "title": "Two", "active": true, "id": "t9",
@@ -2588,9 +2593,9 @@ mod tests {
 
         #[tokio::test]
         async fn a_zoom_is_a_resolution_that_the_bots_next_look_sets_back() {
-            // A picture of 1280 by 633 pixels, as Debian's Chromium takes it.
+            // A picture of 1536 by 777 pixels, as Debian's Chromium takes it.
             let picture =
-                r"printf '\377\330\377\300\000\021\010\002\171\005\000' > run/bot-140.jpg";
+                r"printf '\377\330\377\300\000\021\010\003\011\006\000' > run/bot-140.jpg";
             let body = format!("cd \"$HOME\"; case $n in 1) {picture};; esac");
             let done = format!("[{},{TABS},{NO_DIALOG}]", ok("{}"));
             let page = ok(r#"{"origin":"https://two.example/","snapshot":"","refs":{}}"#);
@@ -2622,14 +2627,14 @@ mod tests {
             ] {
                 assert!(fake.run(140, action.clone()).await.is_ok(), "{action}");
             }
-            assert_eq!(fake.input(2)[0], json!(["set", "viewport", "1910", "945"]));
-            assert_eq!(fake.input(3)[0], json!(["mouse", "move", "955", "448"]));
-            let reset = json!(["set", "viewport", "1280", "633"]);
+            assert_eq!(fake.input(2)[0], json!(["set", "viewport", "2293", "1160"]));
+            assert_eq!(fake.input(3)[0], json!(["mouse", "move", "1146", "537"]));
+            let reset = json!(["set", "viewport", "1536", "777"]);
             assert_eq!(fake.input(5)[0], reset);
             assert_eq!(fake.input(8)[0], reset);
             assert_eq!(fake.input(9)[0][0], "snapshot");
             // The pointer may have rested outside the smaller page.
-            assert_eq!(fake.input(10)[0], json!(["mouse", "move", "640", "300"]));
+            assert_eq!(fake.input(10)[0], json!(["mouse", "move", "768", "360"]));
             // Nothing is left to set back.
             assert_eq!(fake.read("starts").len(), answers.len());
         }
@@ -2659,11 +2664,11 @@ mod tests {
                 assert!(fake.run(141, action.clone()).await.is_ok(), "{action}");
             }
             // Without a picture yet the page counts as high as the window.
-            assert_eq!(fake.input(1)[0], json!(["set", "viewport", "2560", "1440"]));
+            assert_eq!(fake.input(1)[0], json!(["set", "viewport", "3072", "1728"]));
             // The other tab follows the window.
-            assert_eq!(fake.input(4)[0], json!(["set", "viewport", "640", "360"]));
+            assert_eq!(fake.input(4)[0], json!(["set", "viewport", "768", "432"]));
             assert_eq!(fake.input(6)[0], json!(["tab", "t9"]));
-            assert_eq!(fake.input(7)[0], json!(["set", "viewport", "640", "360"]));
+            assert_eq!(fake.input(7)[0], json!(["set", "viewport", "768", "432"]));
         }
 
         #[tokio::test]
@@ -2702,7 +2707,7 @@ mod tests {
             ] {
                 assert!(fake.run(142, action.clone()).await.is_ok(), "{action}");
             }
-            let reset = json!(["set", "viewport", "1280", "720"]);
+            let reset = json!(["set", "viewport", "1536", "864"]);
             assert_eq!(fake.input(8)[0], reset);
             assert_eq!(fake.input(11)[0], json!(["tab", "t10"]));
             assert_eq!(fake.input(12)[0], reset);

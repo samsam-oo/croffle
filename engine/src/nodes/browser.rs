@@ -840,6 +840,9 @@ pub(crate) struct Page {
     back: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forward: Option<bool>,
+    /// The width in pixels of a picture at 100 % zoom, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
 }
 
 impl Page {
