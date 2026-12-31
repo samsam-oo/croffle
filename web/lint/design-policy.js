@@ -31,7 +31,8 @@ export const SPACING_STEPS = [
 /** `h-11`/`w-11` (44px) is the allowed touch-target exception. */
 export const TOUCH_STEP = "11";
 
-export const ICON_SIZES = ["4", "5", "6"];
+/** 3.5 (14px) is only for the small buttons under a chat message. */
+export const ICON_SIZES = ["3.5", "4", "5", "6"];
 
 export const DURATIONS = ["100", "150", "200", "300"];
 
@@ -335,7 +336,7 @@ export const COMMON_SYNTAX = [
     // SVG geometry (<rect width>, ...) is exempt; element and icon sizes are not.
     selector: `:matches(JSXAttribute[name.name='size'], JSXOpeningElement:matches([name.name=/^(?:svg|img|canvas|video|iframe|embed|object)$/], [name.name=/^[A-Z]/], [name.type='JSXMemberExpression']) > JSXAttribute[name.name=/^(?:width|height)$/]):matches([value.type='Literal'][value.value=/^\\d/], [value.expression.type='Literal'][value.expression.raw=/^\\d/])`,
     message:
-      "Numeric size props are not allowed; size icons and elements with token classes (size-4, size-5, size-6, h-*, w-*).",
+      "Numeric size props are not allowed; size icons and elements with token classes (size-3.5, size-4, size-5, size-6, h-*, w-*).",
   },
 ];
 

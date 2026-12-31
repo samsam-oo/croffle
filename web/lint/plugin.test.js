@@ -148,6 +148,9 @@ test("croffle/icon-size", () => {
         code: "import { Plus } from 'lucide-react';\n<Plus className='size-4' />",
       },
       {
+        code: "import { Plus } from 'lucide-react';\n<Plus className='size-3.5 pointer-coarse:size-4' />",
+      },
+      {
         code: "import { Plus } from 'lucide-react';\n<Plus className={cn('size-5', on && 'text-primary')} />",
       },
       {
@@ -173,6 +176,10 @@ test("croffle/icon-size", () => {
       },
       {
         code: "import { Plus } from 'lucide-react';\n<Plus />",
+        errors: [{ messageId: "missingSize" }],
+      },
+      {
+        code: "import { Plus } from 'lucide-react';\n<Plus className='size-3' />",
         errors: [{ messageId: "missingSize" }],
       },
       {
