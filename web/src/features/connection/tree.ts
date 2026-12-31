@@ -1,3 +1,4 @@
+import { same, sameElements } from "../chat/kept";
 import type { Bot, ChatFolder, ChatRoot, ChatTree, TreeChange } from "./types";
 
 /** Title of each bot's primary direct chat. */
@@ -31,6 +32,47 @@ export function primaryTree(bots: readonly Bot[]): ChatTree {
     })),
     folders: [],
   };
+}
+
+/**
+ * `next` with each item that reads as it did in `last` the same object, and
+ * `last` itself when all of it does.
+ */
+export function keepById<T extends { readonly id: number }>(
+  last: readonly T[],
+  next: readonly T[],
+): readonly T[] {
+  // Only what moved has to be looked for.
+  let known: Map<number, T> | undefined;
+  const list = next.map((item, at) => {
+    let before = last[at];
+    if (before?.id !== item.id) {
+      known ??= new Map(last.map((entry) => [entry.id, entry]));
+      before = known.get(item.id);
+    }
+    return before !== undefined && same(before, item) ? before : item;
+  });
+  return sameElements(last, list) ? last : list;
+}
+
+/** As `keepById`, for a whole tree. */
+export function keepTree(last: ChatTree | null, next: ChatTree): ChatTree {
+  if (last === null) return next;
+  const chats = keepById(last.chats, next.chats);
+  const folders = keepById(last.folders, next.folders);
+  const rooms = next.rooms && keepById(last.rooms ?? [], next.rooms);
+  const order = same(last.order, next.order) ? last.order : next.order;
+  return chats === last.chats &&
+    folders === last.folders &&
+    rooms === last.rooms &&
+    order === last.order
+    ? last
+    : {
+        chats,
+        folders,
+        ...(rooms === undefined ? {} : { rooms }),
+        ...(order === undefined ? {} : { order }),
+      };
 }
 
 /** Every parent chain must reach the root in at most eight steps. */

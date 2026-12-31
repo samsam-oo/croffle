@@ -4859,6 +4859,75 @@ describe("chat tree", () => {
     });
   });
 
+  it("reads once more for all that changed during a read", async () => {
+    const { socket } = await online();
+    const answers: ((response: Response) => void)[] = [];
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    socket.changed(RpcMethod.CHAT_TREE_GET);
+    expect(answers).toHaveLength(1);
+    const before = treeLoads();
+    for (let at = 0; at < 5; at += 1) socket.changed(RpcMethod.CHAT_TREE_GET);
+    await settle();
+    expect(treeLoads()).toBe(before);
+    answers[0]?.(new Response(treeReply([chatRow(1)]), { status: 200 }));
+    await settle();
+    expect(treeLoads()).toBe(before + 1);
+  });
+
+  it("shows the read after a failed one without telling of the failure", async () => {
+    const { state, socket } = await online();
+    const answers: ((response: Response) => void)[] = [];
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    socket.changed(RpcMethod.CHAT_TREE_GET);
+    route("GET", TREE, 200, treeReply([chatRow(1, { title: "Plans" })]));
+    socket.changed(RpcMethod.CHAT_TREE_GET);
+    answers[0]?.(new Response(`{"error":"unavailable"}`, { status: 503 }));
+    await settle();
+    expect(state()).toMatchObject({
+      error: null,
+      tree: { chats: [{ title: "Plans" }] },
+    });
+  });
+
+  it("renders nothing for a read that finds all as it was, and else keeps what is", async () => {
+    const folders = [{ id: 5, title: "Work", archived: false, closed: true }];
+    const rows = (title: string) =>
+      treeReply([chatRow(1), chatRow(2, { title })], folders);
+    route("GET", TREE, 200, rows("Plans"));
+    const { engine, state, socket } = await online();
+    const before = state();
+    const told = vi.fn();
+    const stop = engine.subscribe(told);
+    socket.changed(
+      RpcMethod.BOTS_LIST,
+      RpcMethod.NODES_LIST,
+      RpcMethod.DEVICES_LIST,
+      RpcMethod.CHAT_TREE_GET,
+    );
+    await settle();
+    expect(told).not.toHaveBeenCalled();
+    expect(state()).toBe(before);
+
+    route("GET", TREE, 200, rows("Trips"));
+    socket.changed(RpcMethod.CHAT_TREE_GET);
+    await settle();
+    stop();
+    const after = state().tree;
+    expect(after?.chats[1]?.title).toBe("Trips");
+    expect(after?.chats[0]).toBe(before.tree?.chats[0]);
+    expect(after?.folders).toBe(before.tree?.folders);
+  });
+
   it("loads chats with several bots and the order of chats and folders", async () => {
     route(
       "GET",
