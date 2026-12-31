@@ -44,7 +44,7 @@ pub use croffle_engine_core::{
     user_agent,
 };
 use croffle_engine_core::{
-    approvals, changes, home, hosts, images, keywords, schedule_cron, state, text,
+    approvals, changes, hosts, images, keywords, schedule_cron, state, text,
 };
 use croffle_engine_records::chat::files;
 use croffle_engine_services::{integrations, mcp, names, services, vault};

@@ -890,6 +890,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "croffle-channel",
+ "croffle-engine-ai",
  "croffle-engine-channels",
  "croffle-engine-core",
  "croffle-engine-records",
@@ -926,6 +927,35 @@ dependencies = [
  "webpki-roots 1.0.11",
  "zeroize",
  "zune-jpeg",
+]
+
+[[package]]
+name = "croffle-engine-ai"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "croffle-channel",
+ "croffle-engine-channels",
+ "croffle-engine-core",
+ "croffle-engine-records",
+ "croffle-engine-services",
+ "croffle-proto",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "process-wrap",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

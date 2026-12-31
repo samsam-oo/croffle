@@ -53,7 +53,7 @@ const JSON: &str = "Content-Type: application/json";
 const TREE: &str = "/api/chat/tree";
 const INVALID: &str = r#"{"error":"invalid"}"#;
 /// The memory skill every direct chat turn gets, as built in.
-const MEMORY_SKILL: &str = include_str!("../../src/ai/memory.md");
+const MEMORY_SKILL: &str = include_str!("../../crates/ai/src/ai/memory.md");
 /// Shaped like a GitHub token: the guard refuses it as a title.
 const SHAPED: &str = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
 /// The user asks the lead, `croffle`, to ask the participant `테스트`.
