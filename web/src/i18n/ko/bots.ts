@@ -328,13 +328,8 @@ export default {
   "bots.look.shy": "수줍음",
   "bots.look.cool": "시크함",
   "bots.look.quirky": "엉뚱함",
-  "bots.hidden.description":
-    "목록 밖에서 이어지는 앱과 봇의 대화를 살펴보세요.",
   "bots.hidden.search": "제목, 봇, 메시지 검색",
   "bots.hidden.count": "숨긴 채팅 {count}",
   "bots.hidden.noMatches": "검색과 일치하는 숨긴 채팅이 없어요.",
-  "bots.hidden.explanation":
-    "숨겨도 대화와 검색은 계속돼요. 승인·질문·실패·리마인더는 받은 알림에 표시돼요. 직접 메시지를 보내면 목록에 돌아와요.",
-  "bots.settings.description": "이 봇의 대화 방식과 연결, 권한을 관리해요.",
-  "bots.settings.workspace": "나의 봇 · 개인 작업 공간",
+  "bots.hidden.explanation": "메시지를 보내면 목록에 돌아와요.",
 } satisfies Area<"bots">;

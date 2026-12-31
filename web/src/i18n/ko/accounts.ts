@@ -2,10 +2,7 @@ import type { Area } from "../messages";
 
 export default {
   "accounts.title": "AI 계정",
-  "accounts.description": "로그인한 AI 계정을 봇의 모델로 연결해요.",
   "accounts.connected": "연결된 계정",
-  "accounts.description.order":
-    "같은 제공자의 계정도 여러 개 연결할 수 있어요. 사용할 모델과 계정 순서는 봇마다 정해요.",
   "accounts.add": "계정 추가",
   "accounts.empty": "아직 계정이 없어요.",
   "accounts.stale": "AI 계정을 새로 불러오지 못했어요.",

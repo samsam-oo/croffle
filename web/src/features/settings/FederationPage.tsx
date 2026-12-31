@@ -281,7 +281,6 @@ function Policy({
   return (
     <SettingsPage
       title={t("settings.page.federation")}
-      description={t("people.federation.description")}
       action={
         changed ? (
           <Button
@@ -351,7 +350,7 @@ function Policy({
               aria-expanded={expanded}
               aria-controls={expanded ? accessId : undefined}
               className="
-                w-full justify-start gap-2 rounded-xl px-3 text-left
+                w-full justify-start gap-2 rounded-2xl px-3 text-left
                 whitespace-normal text-foreground
                 hover:bg-secondary
               "
@@ -441,10 +440,7 @@ export function FederationPage({ engineKey }: { readonly engineKey: string }) {
   return initial !== null ? (
     <Policy initial={initial} engineKey={engineKey} />
   ) : (
-    <SettingsPage
-      title={t("settings.page.federation")}
-      description={t("people.federation.description")}
-    >
+    <SettingsPage title={t("settings.page.federation")}>
       <SettingsSection
         busy={!failed}
         description={failed ? undefined : t("settings.federation.loading")}

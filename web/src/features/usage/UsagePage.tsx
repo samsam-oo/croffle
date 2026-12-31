@@ -260,7 +260,6 @@ export function UsagePage({
   return (
     <SettingsPage
       title={t("settings.page.usage")}
-      description={t("usage.description")}
       tabs={
         <ChannelTabs
           base={base}

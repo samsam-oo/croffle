@@ -24,6 +24,8 @@ export const SettingsJumpContext = createContext<{
    * with null, and leaves the page where it is.
    */
   readonly name: (id: string | null) => void;
+  /** Opens the page `id` of a section that lists pages of its own. */
+  readonly openPage: (id: number) => void;
 } | null>(null);
 
 /** The setting opened on this page, until another page or setting is. */
