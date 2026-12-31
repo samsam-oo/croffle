@@ -178,7 +178,12 @@ function showAt(id: string | null) {
     const current = useSyncExternalStore(subscribe, () => target);
     return (
       <SettingsJumpContext
-        value={{ target: current, jump, name: () => undefined }}
+        value={{
+          target: current,
+          jump,
+          name: () => undefined,
+          openPage: () => undefined,
+        }}
       >
         <ConnectedApps engineKey={KEY} botId={BOT} />
       </SettingsJumpContext>

@@ -2590,8 +2590,7 @@ describe("bot AI effort and Fast mode", () => {
         icon: BotIcon,
         items: [],
         subpages: {
-          label: "Bots",
-          empty: "No bots yet.",
+          all: "All bots",
           entries: BOTS.map((bot) => ({ id: bot.id, title: bot.name })),
         },
       },
@@ -2617,16 +2616,15 @@ describe("bot AI effort and Fast mode", () => {
       </SettingsShell>,
     );
 
-    const bots = screen.getByRole("list", { name: "Recent bots" });
-    await user.click(within(bots).getByRole("button", { name: "Second" }));
+    const search = screen.getByRole("searchbox", { name: "Search settings" });
+    await user.type(search, "Second{Enter}");
     await screen.findByRole("region", { name: "Second" });
     expectDetail("Second");
-    await user.click(within(bots).getByRole("button", { name: "Helper" }));
+    await user.clear(search);
+    await user.type(search, "Helper{Enter}");
     await screen.findByRole("region", { name: "Helper" });
     expectDetail("Helper");
-    expect(
-      within(bots).getByRole("button", { name: "Helper" }),
-    ).toHaveAttribute("aria-current", "page");
+    await user.clear(search);
     await waitFor(() => {
       expect(shownSteps()).toEqual([[WORK, "Fake Beta"]]);
     });
@@ -2697,13 +2695,14 @@ describe("bot AI effort and Fast mode", () => {
 
     // Another bot from the menu, inside Settings, which stays open; the
     // saved level stays with its own bot.
-    await user.click(within(bots).getByRole("button", { name: "Second" }));
+    await user.type(search, "Second{Enter}");
     await screen.findByRole("region", { name: "Second" });
     expectDetail("Second");
     await findAccount(1);
     expect(shownSteps()).toEqual([[HOME, AUTO_LABEL]]);
     expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
-    await user.click(within(bots).getByRole("button", { name: "Helper" }));
+    await user.clear(search);
+    await user.type(search, "Helper{Enter}");
     await screen.findByRole("region", { name: "Helper" });
     expectDetail("Helper");
     await findAccount(1);
@@ -3173,7 +3172,12 @@ describe("bot settings tabs", () => {
     const settings = new AiSettings(KEY);
     const page = (target: SettingsTarget | null, botId = 1) => (
       <SettingsJumpContext
-        value={{ target, jump: () => undefined, name: () => undefined }}
+        value={{
+          target,
+          jump: () => undefined,
+          name: () => undefined,
+          openPage: () => undefined,
+        }}
       >
         <AiSection
           settings={settings}
