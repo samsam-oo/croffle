@@ -21,13 +21,25 @@ pub(super) async fn choose(
     prefix: &str,
     token: &str,
 ) {
+    choose_from("codex", device, bot, pool, fakes, prefix, token).await;
+}
+
+pub(super) async fn choose_from(
+    provider: &str,
+    device: &Device,
+    bot: i64,
+    pool: &PgPool,
+    fakes: &Fakes,
+    prefix: &str,
+    token: &str,
+) {
     let bearer = format!("Authorization: Bearer {}", device.key);
     let response = request_with_body(
         device.addr,
         "POST",
         "/api/ai/accounts",
         &["Content-Type: application/json", &bearer],
-        r#"{"provider":"codex","label":"Main"}"#,
+        &json!({"provider":provider, "label":"Main"}).to_string(),
     )
     .await;
     assert_eq!(response.status, 201);
@@ -39,9 +51,9 @@ pub(super) async fn choose(
         .fetch_one(pool)
         .await
         .expect("profile");
-    fakes.sign_in("codex", &format!("{prefix}{dir}"), token);
+    fakes.sign_in(provider, &format!("{prefix}{dir}"), token);
     let settings =
-        json!({"bot_id":bot, "steps":[{"provider":"codex", "account_id":id, "model":""}]});
+        json!({"bot_id":bot, "steps":[{"provider":provider, "account_id":id, "model":""}]});
     device.post("/api/ai/settings", &settings).await;
 }
 

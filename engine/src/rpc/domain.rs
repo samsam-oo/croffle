@@ -6,6 +6,7 @@
 //! The authenticated workspace is fixed before this module is entered.
 
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Extension;
@@ -78,6 +79,9 @@ pub(super) async fn invoke(
     *request.headers_mut() = headers;
     *request.uri_mut() = uri;
     request.extensions_mut().insert(origin.client);
+    if origin.rooms.load(Ordering::Acquire) {
+        request.extensions_mut().insert(chat::posts::Known);
+    }
 
     // The domain's original bound still applies when the RPC caller grants a
     // longer deadline. Collection is inside it too, including node databases.
@@ -142,7 +146,7 @@ fn validate(method: RpcMethod, meta: &RpcInvoke, size: usize) -> Result<(), Faul
         || (!meta.cookie.is_empty() && method != McpOauthNativeComplete)
         || meta.cookie.len() > MAX_COOKIE
         || (method == McpOauthNativeComplete && meta.port == 0)
-        || (read_only(method) && !queried(method) && size != 0)
+        || (read_only(method) && !queried(method) && method != PeopleGet && size != 0)
     {
         return Err(Fault::Invalid);
     }
@@ -403,7 +407,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
     }
     let field = match method {
         BotProfile | Skills | Documents | SchedulesChange | ChannelsChange | ConnectedApps
-        | ConnectedAppConsent | IntegrationsChange | VaultChange => "op",
+        | ConnectedAppConsent | IntegrationsChange | VaultChange | PeopleChange => "op",
         Manage | AiLogin | VaultRequestsChange => "action",
         _ => return true,
     };
@@ -431,6 +435,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
         | (IntegrationsChange, Some("apps" | "existing" | "poll"))
         | (VaultChange, Some("browse_provider"))
         | (VaultRequestsChange, Some("other_logins"))
+        | (PeopleChange, Some("typing" | "unsent"))
         | (AiLogin, Some("poll" | "check")) => false,
         _ => true,
     }
@@ -474,7 +479,7 @@ fn dispatch(
         BotImport => Box::pin(api::import_bot(state, request)),
         BotDelete => Box::pin(api::delete_bot(state, request)),
         BotProfile => Box::pin(documents::profile::handle(state, request)),
-        PeopleGet => Box::pin(people::get(state, headers!())),
+        PeopleGet => Box::pin(people::get(state, request)),
         PeopleChange => Box::pin(people::post(state, request)),
         PeoplePending => Box::pin(people::pending(state, headers!())),
         NodesList => Box::pin(nodes::list(state, headers!())),
@@ -504,7 +509,7 @@ fn dispatch(
             Ok(Path((meta.target, meta.index as i16))),
             headers!(),
         )),
-        ChatTreeGet => Box::pin(chat::tree::get(state, headers!())),
+        ChatTreeGet => Box::pin(chat::tree::get(state, request)),
         ChatTreeChange => Box::pin(chat::tree::post(state, request)),
         TelemetryGet => Box::pin(telemetry::get(state, headers!())),
         TelemetrySet => Box::pin(telemetry::set(state, request)),

@@ -33,6 +33,7 @@ use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::{IngressPolicy, PROXY_KEY};
 use croffle_engine::nodes::Hub;
 use croffle_engine::notifications::{GATEWAY_URL, Notifications, Timing, WEB_PUSH_SUBJECT};
+use croffle_engine::people;
 use croffle_engine::{db, outbound, secrets};
 use croffle_proto::v1;
 use serde_json::{Value, json};
@@ -1492,6 +1493,393 @@ async fn room_mentions_are_important_but_direct_messages_follow_reply_settings()
             fx.alerts(&tab, json!({"tab":"tab","view":key})).await;
             assert_eq!(preview(&direct).await.status, 400);
             assert_eq!(preview(&mention).await.status, 400);
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+/// A group chat of the owner with a friend, as this engine keeps it, once
+/// posts are read from the log.
+struct Group {
+    pool: PgPool,
+    state: AppState,
+    id: String,
+    me: String,
+    friend: String,
+}
+
+impl Group {
+    /// With one post from before the owner joined and one from before the
+    /// switch. The owner has bot 7, the friend bot 9.
+    async fn start(fx: &Engine) -> Self {
+        let me: String = sqlx::query_scalar("SELECT id FROM croffle.users WHERE is_primary")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("owner");
+        let group = Self {
+            pool: fx.pool.clone(),
+            state: fx.state.clone(),
+            id: "a".repeat(32),
+            me,
+            friend: "b".repeat(32),
+        };
+        let seat = |id: &str, bot: i64, joined: i64| {
+            json!({"id":id, "name":"Someone", "joined_after":joined,
+                   "bots":[{"id":bot.to_string(), "name":"Guide", "role":"Assistant"}]})
+        };
+        let timeline = json!({
+            "id":group.id, "title":"Private room", "status":"active", "host":group.me,
+            "members":[seat(&group.me, 7, 1), seat(&group.friend, 9, 0)],
+            "messages":[group.message('0', &group.friend, &json!({"text":"@owner before you"})),
+                        group.message('1', &group.friend, &json!({"text":"@owner before the log"}))]
+        });
+        sqlx::query(
+            "INSERT INTO croffle.people_rooms (id, me, timeline, sent_at, local_version, local_policy) \
+             VALUES ($1, $2, $3, '{0, 1}', 1, 0)",
+        )
+        .bind(&group.id)
+        .bind(&group.me)
+        .bind(timeline)
+        .execute(&group.pool)
+        .await
+        .expect("room");
+        group.copy().await;
+        group
+    }
+
+    async fn copy(&self) {
+        assert_eq!(people::log::settle(&self.state).await, Ok(true));
+    }
+
+    /// Post `digit` by `author`, a plain message but for what `other` says.
+    fn message(&self, digit: char, author: &str, other: &Value) -> Value {
+        let mut message = json!({"id":digit.to_string().repeat(32), "author":author,
+            "kind":"message", "target":null, "reply_to":null, "text":PRIVATE_REPLY, "via_bot":false});
+        let fields = message.as_object_mut().expect("message");
+        fields.extend(other.as_object().expect("fields").clone());
+        message
+    }
+
+    /// Adds `messages`, which arrive now, and returns the cursor of the first.
+    async fn arrive(&self, messages: &[Value]) -> i64 {
+        let count: i32 = sqlx::query_scalar(
+            "UPDATE croffle.people_rooms SET \
+                 timeline = jsonb_set(timeline, '{messages}', timeline->'messages' || $2), \
+                 sent_at = sent_at || array_fill( \
+                     floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint, \
+                     ARRAY[jsonb_array_length($2)]), \
+                 local_version = local_version + 1 \
+             WHERE id = $1 RETURNING cardinality(sent_at)",
+        )
+        .bind(&self.id)
+        .bind(json!(messages))
+        .fetch_one(&self.pool)
+        .await
+        .expect("add posts");
+        self.copy().await;
+        let first = usize::try_from(count).expect("count") - messages.len() + 1;
+        self.cursor(first).await
+    }
+
+    async fn cursor(&self, seq: usize) -> i64 {
+        sqlx::query_scalar(
+            "SELECT e.cursor FROM croffle.chat_events e \
+             JOIN croffle.chat_sessions s ON s.id = e.session_id AND s.room = $1 \
+             WHERE e.room_seq = $2",
+        )
+        .bind(&self.id)
+        .bind(i64::try_from(seq).expect("seq"))
+        .fetch_one(&self.pool)
+        .await
+        .expect("entry")
+    }
+
+    async fn session(&self) -> i64 {
+        sqlx::query_scalar("SELECT id FROM croffle.chat_sessions WHERE room = $1")
+            .bind(&self.id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("chat")
+    }
+}
+
+#[tokio::test]
+async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
+    isolated(
+        "a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news",
+        async {
+            let fx = Engine::start().await;
+            let group = Group::start(&fx).await;
+            let (me, friend) = (group.me.as_str(), group.friend.as_str());
+            let tab = pair(&fx.pool, Kind::Device).await;
+            let id = |digit: char| digit.to_string().repeat(32);
+            let shows = async |cursor: i64| fx.preview(&tab, cursor).await.status == 200;
+            assert!(
+                !shows(group.cursor(1).await).await,
+                "from before the owner joined"
+            );
+            assert!(
+                !shows(group.cursor(2).await).await,
+                "from before the switch"
+            );
+
+            let bot = |text: &str| json!({"via_bot":true, "author_bot":9, "text":text});
+            let step = |kind: &str, to: char, mut other: Value| {
+                other["kind"] = json!(kind);
+                other["reply_to"] = json!(id(to));
+                other
+            };
+            // Whether it alerts at all, and also without alerts for replies.
+            for (what, author, digit, other, news, important) in [
+                ("a post", friend, '2', json!({}), true, false),
+                ("one's own", me, '3', json!({}), false, false),
+                (
+                    "a mention",
+                    friend,
+                    '4',
+                    json!({"text":"look, @owner!"}),
+                    true,
+                    true,
+                ),
+                ("a friend's bot", friend, '5', bot("Hello"), true, false),
+                (
+                    "one's own bot",
+                    me,
+                    '6',
+                    json!({"via_bot":true, "author_bot":7}),
+                    false,
+                    false,
+                ),
+                (
+                    "one's question",
+                    me,
+                    '7',
+                    json!({"target":friend, "target_bot":9}),
+                    false,
+                    false,
+                ),
+                (
+                    "its offer",
+                    friend,
+                    '8',
+                    step("offer", '7', bot("Ask?")),
+                    true,
+                    true,
+                ),
+                (
+                    "one's confirmation",
+                    me,
+                    '9',
+                    step("confirm", '8', json!({})),
+                    false,
+                    false,
+                ),
+                (
+                    "an answer",
+                    friend,
+                    'a',
+                    step("reply", '9', json!({})),
+                    true,
+                    false,
+                ),
+                (
+                    "a friend's question",
+                    friend,
+                    'b',
+                    json!({"target":me, "target_bot":7}),
+                    true,
+                    false,
+                ),
+                (
+                    "one's bot's offer",
+                    me,
+                    'c',
+                    step("offer", 'b', json!({"via_bot":true, "author_bot":7})),
+                    true,
+                    false,
+                ),
+                (
+                    "a confirmation",
+                    friend,
+                    'd',
+                    step("confirm", 'c', json!({"text":"@owner"})),
+                    false,
+                    false,
+                ),
+                (
+                    "a refusal",
+                    friend,
+                    'e',
+                    step("cancel", 'c', json!({})),
+                    false,
+                    false,
+                ),
+                (
+                    "a new name",
+                    friend,
+                    'f',
+                    json!({"kind":"note", "text":r#"{"from":"Private room","to":"@owner"}"#}),
+                    false,
+                    false,
+                ),
+            ] {
+                let cursor = group.arrive(&[group.message(digit, author, &other)]).await;
+                fx.alerts(&tab, json!({"replies":true})).await;
+                assert_eq!(shows(cursor).await, news, "{what}");
+                fx.alerts(&tab, json!({"replies":false})).await;
+                assert_eq!(
+                    shows(cursor).await,
+                    important,
+                    "{what}, only what is important"
+                );
+            }
+
+            // One message to two bots.
+            let to = |digit: char, bot: i64| {
+                let other = json!({"target":friend, "target_bot":bot, "batch":id('0')});
+                let mut message = group.message('0', friend, &other);
+                message["id"] = json!(format!("{digit}{}", "0".repeat(31)));
+                message
+            };
+            let both = group.arrive(&[to('1', 9), to('2', 10)]).await;
+            fx.alerts(&tab, json!({"replies":true})).await;
+            assert!(shows(both).await);
+            let second: i64 = sqlx::query_scalar(
+                "SELECT min(cursor) FROM croffle.chat_events WHERE kind = 'post' AND cursor > $1",
+            )
+            .bind(both)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("the second entry");
+            assert!(!shows(second).await);
+
+            // What the user set for the chat, and what they look at.
+            let post = group.cursor(3).await;
+            let mention = group.cursor(5).await;
+            let chat = format!("room:{}", group.id);
+            let session = group.session().await;
+            let alert = live_alert(fx.preview(&tab, mention).await);
+            assert_eq!(alert["session_id"], session.to_string());
+            assert_eq!(alert["kind"], "answer_needed");
+            assert_eq!(alert["title"], "Croffle");
+            assert_eq!(alert["body"], "Open the chat to see what’s new.");
+            fx.alerts(&tab, json!({"chat":chat, "mode":"muted"})).await;
+            assert!(!shows(mention).await, "muted is for mentions too");
+            fx.alerts(&tab, json!({"replies":false})).await;
+            fx.alerts(&tab, json!({"chat":chat, "mode":"always"})).await;
+            assert!(shows(post).await);
+            fx.alerts(&tab, json!({"chat":chat, "mode":"default"}))
+                .await;
+            fx.alerts(&tab, json!({"tab":"one", "view":chat})).await;
+            assert!(!shows(mention).await, "it is on the screen");
+            let other = pair(&fx.pool, Kind::Device).await;
+            assert_eq!(
+                fx.preview(&other, mention).await.status,
+                200,
+                "but not there"
+            );
+            fx.alerts(&tab, json!({"tab":"one", "view":null})).await;
+            fx.alerts(&tab, json!({"replies":true})).await;
+            sqlx::query("UPDATE croffle.chat_sessions SET hidden = true WHERE id = $1")
+                .bind(session)
+                .execute(&fx.pool)
+                .await
+                .expect("hide");
+            assert!(!shows(post).await);
+            assert!(shows(mention).await);
+
+            // The Inbox lists what asks for the user, and nothing alerts twice.
+            // An offer is there until it is answered, as the one above was.
+            let (question, offer) = (
+                format!("3{}", "0".repeat(31)),
+                format!("4{}", "0".repeat(31)),
+            );
+            let asks = json!({"id":question, "target":friend, "target_bot":9});
+            let offers = json!({"id":offer, "kind":"offer", "reply_to":question,
+                                "via_bot":true, "author_bot":9});
+            group
+                .arrive(&[
+                    group.message('3', me, &asks),
+                    group.message('4', friend, &offers),
+                ])
+                .await;
+            let inbox =
+                support::request(fx.engine.addr(), "GET", "/api/inbox", &[&bearer(&tab.key)]).await;
+            assert_eq!(inbox.status, 200, "{}", inbox.body);
+            let listed = |post: &str| inbox.body.contains(&format!("room:{}:{post}", group.id));
+            assert!(listed(&offer));
+            for digit in ['4', 'a'] {
+                assert!(listed(&id(digit)), "{digit}");
+            }
+            for digit in ['2', '5', '8', 'b', 'f'] {
+                assert!(!listed(&id(digit)), "{digit}");
+            }
+            let item = json!({"item":format!("room:{}:{}", group.id, id('4'))});
+            assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 400);
+
+            people::log::set_in_log(&fx.pool, false).await.expect("off");
+            assert!(!shows(mention).await);
+            assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 200);
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn posts_are_pushed_once_in_the_language_of_the_phone_without_their_text() {
+    isolated(
+        "posts_are_pushed_once_in_the_language_of_the_phone_without_their_text",
+        async {
+            let mut fx = Fixture::start().await;
+            let group = Group::start(&fx).await;
+            let phone = fx.phone(&token('a')).await;
+            fx.alerts(&phone, json!({"language":"ko"})).await;
+            fx.watch().await;
+            fx.no_call(QUIET).await;
+            let friend = &group.friend;
+            // Two in one step of the log, one of them also for the Inbox, and
+            // a reply of a bot between them and the next.
+            let mention = json!({"text":"look, @owner"});
+            group
+                .arrive(&[
+                    group.message('2', friend, &json!({})),
+                    group.message('3', friend, &mention),
+                    group.message('4', &group.me, &json!({})),
+                ])
+                .await;
+            let session = group.session().await.to_string();
+            for _ in 0..2 {
+                let call = fx.call().await;
+                assert_eq!(call.kind, "answer_needed");
+                let alert = call.decrypt(&PREVIEW_KEY);
+                assert_eq!(alert["session_id"], session);
+                assert_eq!(alert["title"], "Croffle");
+                assert_eq!(alert["body"], "채팅에서 새 소식을 확인해 주세요.");
+            }
+            fx.no_call(QUIET).await;
+            fx.reply().await;
+            assert_eq!(fx.call().await.kind, "reply_finished");
+            group
+                .arrive(&[group.message('5', friend, &json!({}))])
+                .await;
+            assert_eq!(fx.call().await.kind, "answer_needed");
+            fx.alerts(
+                &phone,
+                json!({"chat":format!("room:{}", group.id), "mode":"muted"}),
+            )
+            .await;
+            group.arrive(&[group.message('6', friend, &mention)]).await;
+            fx.no_call(QUIET).await;
+            // What was no news in the log is none for the Inbox either.
+            people::log::set_in_log(&fx.pool, false).await.expect("off");
+            fx.alerts(
+                &phone,
+                json!({"chat":format!("room:{}", group.id), "mode":"always"}),
+            )
+            .await;
+            fx.no_call(QUIET).await;
             fx.finish().await;
         },
     )

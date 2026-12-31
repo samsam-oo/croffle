@@ -828,6 +828,7 @@ async fn rpc_watch_invalidations_are_subscription_scoped_and_do_not_cross_worksp
                 Payload::Subscribe(v1::RpcSubscribe {
                     after: 0,
                     recent: true,
+                    rooms: false,
                 }),
             )
             .await;
@@ -939,6 +940,7 @@ async fn rpc_default_browser_availability_pushes_nodes_list_changes() {
             Payload::Subscribe(v1::RpcSubscribe {
                 after: 0,
                 recent: true,
+                rooms: false,
             }),
         )
         .await;
@@ -1157,6 +1159,7 @@ async fn rpc_recent_snapshot_keeps_pending_hidden_approvals_and_resumes_exclusiv
             Payload::Subscribe(v1::RpcSubscribe {
                 after: 0,
                 recent: true,
+                rooms: false,
             }),
         )
         .await;
@@ -1180,6 +1183,7 @@ async fn rpc_recent_snapshot_keeps_pending_hidden_approvals_and_resumes_exclusiv
             Payload::Subscribe(v1::RpcSubscribe {
                 after: messages[102].cursor,
                 recent: true,
+                rooms: false,
             }),
         )
         .await;
@@ -1295,6 +1299,7 @@ async fn rpc_handshake_guards_and_device_authentication_are_fail_closed() {
         Payload::Subscribe(v1::RpcSubscribe {
             after: 0,
             recent: false,
+            rooms: false,
         }),
     )
     .await;
@@ -1383,6 +1388,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             Payload::Subscribe(v1::RpcSubscribe {
                 after: 0,
                 recent: false,
+                rooms: false,
             }),
         )
         .await;
@@ -1410,6 +1416,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             Payload::Subscribe(v1::RpcSubscribe {
                 after: racing.cursor,
                 recent: false,
+                rooms: false,
             }),
         )
         .await;
@@ -1425,6 +1432,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             Payload::Subscribe(v1::RpcSubscribe {
                 after: 0,
                 recent: false,
+                rooms: false,
             }),
         )
         .await;
@@ -1449,6 +1457,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             Payload::Subscribe(v1::RpcSubscribe {
                 after: applied.cursor,
                 recent: false,
+                rooms: false,
             }),
         )
         .await;
@@ -1474,6 +1483,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             Payload::Subscribe(v1::RpcSubscribe {
                 after: ready + 10_000,
                 recent: false,
+                rooms: false,
             }),
         )
         .await;
@@ -1485,6 +1495,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             Payload::Subscribe(v1::RpcSubscribe {
                 after: -1,
                 recent: false,
+                rooms: false,
             }),
         ))
         .await;
@@ -1689,6 +1700,7 @@ async fn rpc_limits_cancel_timeout_and_disconnect_release_pending_work_without_w
             Payload::Subscribe(v1::RpcSubscribe {
                 after: message.cursor,
                 recent: false,
+                rooms: false,
             }),
         )
         .await;
@@ -2363,6 +2375,7 @@ async fn rpc_routes_by_account_key_not_overlapping_device_chat_or_file_cursor_an
         Payload::Subscribe(v1::RpcSubscribe {
             after: 0,
             recent: false,
+            rooms: false,
         }),
     )
     .await;

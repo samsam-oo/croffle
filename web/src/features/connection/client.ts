@@ -64,10 +64,16 @@ import {
   isChatText,
   isKey,
   isModelOverride,
+  isShownPost,
   pairingToken,
   chatMessage,
 } from "./protocol";
 import { ReadReports, readMark } from "./reads";
+import {
+  parseRoomSignal,
+  type RoomSignal,
+  type RoomSignalListener,
+} from "./roomSignals";
 import { replyTail } from "./replyTail";
 import {
   NEW_CHAT_TITLE,
@@ -223,6 +229,8 @@ export interface Snapshot {
   chatReplies: boolean;
   /** Whether chats can be forked and messages taken back. */
   chatBranches: boolean;
+  /** Whether friend and group chats are in the log. */
+  chatRooms: boolean;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
@@ -311,6 +319,7 @@ export class EngineClient {
   #snapshot: Snapshot;
   #settled: Snapshot;
   readonly #listeners = new Set<() => void>();
+  readonly #roomListeners = new Set<RoomSignalListener>();
 
   #running = false;
   #loading: Promise<Blocked> | null = null;
@@ -433,6 +442,8 @@ export class EngineClient {
   #chatReplies = false;
   /** Whether it announced forks and taking messages back. */
   #chatBranches = false;
+  /** Whether it announced friend and group chats in the log. */
+  #chatRooms = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   #cursor = 0n;
@@ -456,6 +467,17 @@ export class EngineClient {
       this.#listeners.delete(listener);
     };
   };
+
+  readonly subscribeRooms = (listener: RoomSignalListener): (() => void) => {
+    this.#roomListeners.add(listener);
+    return () => {
+      this.#roomListeners.delete(listener);
+    };
+  };
+
+  #tellRooms(signal: RoomSignal | null): void {
+    for (const listener of this.#roomListeners) listener(signal);
+  }
 
   readonly getSnapshot = (): Snapshot => this.#snapshot;
 
@@ -1239,6 +1261,12 @@ export class EngineClient {
     throw new api.RequestError(0, "stale");
   };
 
+  readonly posts = (
+    sessionId: bigint,
+    ids: readonly string[],
+  ): Promise<readonly Event[]> =>
+    this.#branch((key) => api.loadPosts(key, sessionId, ids));
+
   readonly fork = async (
     sessionId: bigint,
     cursor: bigint,
@@ -1384,6 +1412,7 @@ export class EngineClient {
       chatFiles: this.#chatFiles,
       chatReplies: this.#chatReplies,
       chatBranches: this.#chatBranches,
+      chatRooms: this.#chatRooms,
       roomReads: this.#roomReads,
     };
   }
@@ -1842,6 +1871,7 @@ export class EngineClient {
     this.#chatFiles = false;
     this.#chatReplies = false;
     this.#chatBranches = false;
+    this.#chatRooms = false;
     this.#bots = [];
     this.#botsRead = false;
     this.#nodes = [];
@@ -1956,6 +1986,11 @@ export class EngineClient {
       },
       {
         recent: true,
+        rooms: true,
+        onRoomSignal: (json) => {
+          const signal = current() ? parseRoomSignal(json) : null;
+          if (signal !== null) this.#tellRooms(signal);
+        },
         onReady: (ready) => {
           if (!current()) return;
           this.#connected(ready, !connected);
@@ -1968,6 +2003,7 @@ export class EngineClient {
           this.#accountOverride = false;
           this.#outbox.closed();
           this.#reads.closed();
+          this.#tellRooms(null);
           this.#failures += 1;
           if (this.#error === null || this.#error === "connection.unanswered") {
             this.#error = "connection.unreachable";
@@ -2007,6 +2043,7 @@ export class EngineClient {
     this.#accountOverride = false;
     this.#outbox.closed();
     this.#reads.closed();
+    this.#tellRooms(null);
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
     unsubscribe?.();
@@ -2019,6 +2056,7 @@ export class EngineClient {
     this.#chatFiles = ready.chatFiles;
     this.#chatReplies = ready.chatReplies;
     this.#chatBranches = ready.chatBranches;
+    this.#chatRooms = ready.rooms;
     this.#failures = 0;
     this.#error = null;
     this.#deviceId = ready.deviceId;
@@ -2078,7 +2116,11 @@ export class EngineClient {
     }
     const room = Number(event.sessionId);
     const first = room > 0 && !this.#activity.has(room);
-    if (room > 0 && TREE_CHANGES[event.kind] !== true) {
+    if (
+      room > 0 &&
+      TREE_CHANGES[event.kind] !== true &&
+      (event.post === undefined || isShownPost(event))
+    ) {
       this.#activity.set(room, Number(event.cursor));
     }
     const notification = this.#trackTurn(event);
@@ -2105,7 +2147,8 @@ export class EngineClient {
       ) {
         this.#fetch("bots");
       }
-      if (TREE_CHANGES[event.kind] === true) {
+      // A note tells of a new name.
+      if (TREE_CHANGES[event.kind] === true || event.kind === "post_note") {
         this.#fetch("tree");
       } else if (PIECES[event.kind] !== true) {
         this.#touch(room, event.kind, first);
@@ -2184,6 +2227,8 @@ export class EngineClient {
     if (kind === "approval_requested" || kind === "ask_requested") {
       return this.#ready && event.botId !== 0n;
     }
+    // The engine knows whose post it is, and who is told of it.
+    if (kind === "post") return this.#ready && isShownPost(event);
     if (kind === "ai_started") {
       this.#open.set(turnKey(event), {
         cursor: event.cursor,
@@ -2229,7 +2274,20 @@ export class EngineClient {
    * message of the reply it ends.
    */
   #remember(room: number, event: Event): void {
-    const { kind, imageCount, fileCount } = event;
+    const { kind, imageCount, fileCount, post } = event;
+    if (post !== undefined && isShownPost(event)) {
+      this.#messages.set(room, {
+        cursor: event.cursor,
+        kind: "post",
+        author: post.author,
+        authorBot: Number(post.authorBot),
+        botId: 0n,
+        actorId: 0n,
+        createdAtMs: event.createdAtMs,
+        text: api.messageHead(event.text.trimStart()),
+      });
+      return;
+    }
     if (
       room <= 0 ||
       (kind !== "user" && kind !== "assistant" && kind !== "assistant_images")

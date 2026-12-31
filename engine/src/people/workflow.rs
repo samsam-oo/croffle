@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use sqlx::types::Json;
 use tokio::time::{self, MissedTickBehavior};
 
+use super::parts::Parts;
 use super::{
     Local, MAX_TEXT, Message, Notice, Pending, ai, check_text, id, locked, transport, turn,
 };
@@ -70,6 +71,8 @@ fn message(
         reply_to: Some(parent.to_owned()),
         text,
         via_bot,
+        quote: None,
+        sent_at: None,
     })
 }
 
@@ -167,6 +170,8 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
     .bind(&question.id)
     .fetch_optional(&mut *tx)
     .await?;
+    // Dropped before the answer is posted, they take back what is shown.
+    let mut parts = None;
     let answer = if let Some(claim) = claim {
         if let Some(Json(response)) = claim.response {
             if !response.via_bot || response.author_bot != question.target_bot {
@@ -203,9 +208,11 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
         .await?;
         let admitted = turn::admit(&mut tx, room).await?;
         tx.commit().await?;
+        let bot = local.acting(question.target_bot)?;
+        let shown = parts.insert(Parts::new(state, &local, question, bot));
         let result = if admitted {
             tokio::select! {
-                result = ai::answer(state, &local, question) => result,
+                result = ai::answer(state, &local, question, bot, shown) => result,
                 fault = lapsed(state, &local, question) => Err(fault),
             }
         } else {
@@ -213,6 +220,7 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
         };
         if let Err(fault) = &result {
             tracing::warn!(people.fault = fault.code(), "shared room answer failed");
+            shown.gone();
         }
         if local.local_policy.is_some() {
             transport::refresh(state).await?;
@@ -225,6 +233,9 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
         }
         result.ok().filter(|_| local.revision == revision)
     };
+    if answer.is_none() {
+        parts = None;
+    }
     let ai::Answer { text, offer } = answer.unwrap_or_else(|| ai::Answer {
         text: ai::DECLINE.to_owned(),
         offer: None,
@@ -248,6 +259,9 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
     tx.commit().await?;
     if saved.rows_affected() == 1 {
         transport::post_at_revision(state, room, response, Some(local.revision)).await?;
+        if let Some(parts) = parts {
+            parts.posted();
+        }
     }
     Ok(())
 }
@@ -267,7 +281,7 @@ impl Sent {
             && self.response.author == local.me
             && self.response.via_bot
             && self.response.author_bot == self.question.target_bot
-            && child(local, &self.question.id) == Some(&self.response.0)
+            && child(local, &self.question.id).is_some_and(|m| m.numbered(&self.response))
     }
 
     fn consent<'a>(&self, local: &'a Local) -> Option<&'a Message> {
@@ -344,7 +358,7 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
                         outgoing.get_or_insert(decision);
                         continue;
                     };
-                    if delivered != &decision {
+                    if !delivered.numbered(&decision) {
                         return Err(Fault::Conflict);
                     }
                 } else {

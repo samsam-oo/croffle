@@ -5,6 +5,7 @@
 
 mod admission;
 mod delivery;
+mod pending;
 mod posts;
 
 use serde::{Deserialize, Serialize};
@@ -13,9 +14,10 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{Fault, Message, Timeline, id, normalize_roster, policy};
-use crate::federation::{enqueue, settings};
+use crate::federation::{enqueue_needing, settings, supports};
 
 pub(super) use delivery::{audience, broadcast, departure};
+pub(crate) use pending::{PendingPost, discard, resend, unsent, waiting};
 pub(super) use posts::{expand, leave, submit};
 
 type Selection = Vec<(String, Vec<i64>)>;
@@ -83,6 +85,130 @@ enum Action {
     End,
 }
 
+/// What a server without links decodes, and refuses with anything beside it.
+const OLD_KINDS: [&str; 6] = ["message", "reply", "offer", "confirm", "cancel", "decision"];
+const OLD_FIELDS: [&str; 10] = [
+    "id",
+    "author",
+    "kind",
+    "target",
+    "reply_to",
+    "text",
+    "via_bot",
+    "target_bot",
+    "author_bot",
+    "batch",
+];
+
+/// What every server must support that stores `messages`, a JSON array.
+fn needs(messages: &Value) -> &'static [&'static str] {
+    let old = |message: &Value| {
+        message["kind"]
+            .as_str()
+            .is_some_and(|kind| OLD_KINDS.contains(&kind))
+            && message
+                .as_object()
+                .is_some_and(|fields| fields.keys().all(|key| OLD_FIELDS.contains(&key.as_str())))
+    };
+    match messages.as_array() {
+        Some(messages) if !messages.iter().all(old) => &["room_log"],
+        _ => &[],
+    }
+}
+
+/// Without these an entry stays the same one under the same number. An older
+/// server uses the time of arrival and shows no quoted post.
+const ADDITIONS: [&str; 2] = ["sent_at", "quote"];
+
+fn strip(message: &mut Value, fields: &[&str]) {
+    if let Some(message) = message.as_object_mut() {
+        for field in fields {
+            message.remove(*field);
+        }
+    }
+}
+
+/// Leaves [`ADDITIONS`] out of a queued delivery. Whether every version then
+/// takes it. The proof of an author elsewhere covers the quote, and the
+/// receiver would refuse a post without it: only history, which needs no
+/// proof, and posts of people here can lose theirs.
+pub(crate) async fn simplify(db: &mut PgConnection, body: &mut Value) -> Result<bool, Fault> {
+    let action = &mut body["action"];
+    let op = action["op"].as_str().unwrap_or_default();
+    let (history, append) = (op == "install", op == "append");
+    for message in action["messages"].as_array_mut().into_iter().flatten() {
+        let free = history
+            || append
+                && !message["quote"].is_null()
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT FROM croffle.users WHERE id = $1)",
+                )
+                .bind(message["author"].as_str())
+                .fetch_one(&mut *db)
+                .await?;
+        strip(message, if free { &ADDITIONS } else { &["sent_at"] });
+    }
+    Ok(needs(&action["messages"]).is_empty())
+}
+
+/// The names of those of `users` whose server cannot store what the room
+/// holds, besides [`ADDITIONS`]. Leaving entries out for them would give one
+/// post two numbers.
+async fn outdated(
+    db: &mut PgConnection,
+    timeline: &Timeline,
+    users: &[&str],
+) -> Result<Vec<String>, Fault> {
+    let remote: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, domain FROM croffle.remote_people WHERE id = ANY($1) ORDER BY name, id",
+    )
+    .bind(users)
+    .fetch_all(&mut *db)
+    .await?;
+    if remote.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut messages = json!(timeline.messages);
+    for message in messages.as_array_mut().into_iter().flatten() {
+        strip(message, &ADDITIONS);
+    }
+    let needed = needs(&messages);
+    let mut names = Vec::new();
+    for (name, domain) in remote {
+        for feature in needed {
+            if !supports(db, &domain, feature).await? {
+                names.push(name);
+                break;
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// [`outdated`] of the audience `members` that `me` wants for `room`.
+/// Admission checks everything else, and this again.
+pub(crate) async fn outdated_guests(
+    db: &mut PgConnection,
+    room: &str,
+    me: &str,
+    members: &[(String, Vec<i64>)],
+) -> Result<Vec<String>, Fault> {
+    let timeline: Option<Json<Timeline>> = sqlx::query_scalar(
+        "SELECT r.timeline FROM croffle.local_rooms r \
+         JOIN croffle.local_members m ON m.room = r.id AND m.user_id = $2 AND NOT m.departed \
+         WHERE r.id = $1 AND r.status = 'active'",
+    )
+    .bind(room)
+    .bind(me)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(Json(timeline)) = timeline else {
+        return Ok(Vec::new());
+    };
+    let users: Vec<&str> = members.iter().map(|(user, _)| user.as_str()).collect();
+    outdated(db, &timeline, &users).await
+}
+
 async fn send(
     db: &mut PgConnection,
     domain: &str,
@@ -90,9 +216,10 @@ async fn send(
     epoch: &str,
     action: Value,
 ) -> Result<(), Fault> {
+    let needs = needs(&action["messages"]);
     let mut body = json!({"room": room, "epoch": epoch});
     body["action"] = action;
-    enqueue(db, domain, "room", body).await
+    enqueue_needing(db, domain, "room", body, needs).await
 }
 
 async fn epoch(db: &mut PgConnection, room: &str, origin: Option<&str>) -> Result<String, Fault> {
@@ -241,4 +368,25 @@ pub(crate) async fn receive(
 
 /// The wire worker runs these hooks inside the control transaction. A
 /// revoked room must not drain its old messages before its closure notice.
-pub(crate) use delivery::{closures, deliverable, rejected, sever};
+pub(crate) use delivery::{closures, deliverable, rejected, sever, withdrawn};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message() -> Value {
+        json!({"id":"a", "author":"b", "kind":"message", "target":null, "reply_to":null,
+               "text":"Hello", "via_bot":false, "target_bot":2, "batch":"c"})
+    }
+
+    #[test]
+    fn only_entries_older_servers_refuse_need_a_newer_one() {
+        assert!(needs(&Value::Null).is_empty());
+        assert!(needs(&json!([message(), message()])).is_empty());
+        for (key, value) in [("kind", json!("note")), ("quote", json!("a"))] {
+            let mut newer = message();
+            newer[key] = value;
+            assert_eq!(needs(&json!([message(), newer])), ["room_log"], "{key}");
+        }
+    }
+}

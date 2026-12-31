@@ -89,12 +89,14 @@ impl Ai {
     /// Runs the `turn` that answers a friend or a shared room, with the
     /// bot's model choices and every tool, in a provider session that is
     /// never resumed or stored. A `private` question must not advance
-    /// `last_check` in the owner's app.
+    /// `last_check` in the owner's app. With `live` the text comes as it is
+    /// written, and an account that wrote any is the last one tried.
     pub(crate) async fn run_people(
         &self,
         turn: &tools::Context<'_>,
         prompt: &str,
         private: bool,
+        live: bool,
         tx: mpsc::Sender<Piece>,
     ) -> Result<(), Fault> {
         if prompt.len() > MAX_PROMPT {
@@ -112,6 +114,7 @@ impl Ai {
             } else {
                 Source::Channel
             },
+            live,
             kind: Kind::People,
             stream: steer::Stream {
                 tx,

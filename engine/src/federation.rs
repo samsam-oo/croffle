@@ -5,8 +5,15 @@
 //! challenge. Only the sender has the digest of the exact nonce-bearing
 //! delivery needed to answer it. Responses from a generic echo endpoint,
 //! proofs for other recipients and proofs from earlier attempts do not work.
+//!
+//! Servers that share an open chat also keep a [`link`] to each other. It
+//! carries the same numbered deliveries as the exchange, as soon as they are
+//! committed, and what a room shows without storing it.
 
+pub(crate) mod link;
+mod outbox;
 pub(crate) mod settings;
+mod signals;
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -14,14 +21,13 @@ use std::time::Duration;
 use crate::db::PgPool;
 use aws_lc_rs::hmac;
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, future, stream};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::types::Json;
-use sqlx::{Acquire, PgConnection};
+use sqlx::Acquire;
 use tokio::sync::Semaphore;
 use tokio::time::{self, MissedTickBehavior};
 use url::Url;
@@ -32,12 +38,18 @@ use crate::ingress::ClientAddr;
 use crate::mcp::transport::{webhook_client, webhook_endpoint};
 use crate::{Fault, api, auth, outbound, people};
 
+pub(crate) use link::FEATURES;
+use outbox::{Attempt, Outcome};
+pub(crate) use outbox::{enqueue, enqueue_needing, room_supports, supports};
+
 pub(crate) const EXCHANGE: &str = "/api/federation/exchange";
 const MAX_PAYLOAD: usize = 1024 * 1024;
 pub(crate) const MAX_BYTES: usize = MAX_PAYLOAD + 1024;
 const MAX_REPLY: usize = 1024;
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(12);
+/// First wait after a failed exchange, in seconds.
+const BACK_OFF: f64 = 2.0;
 static IN_FLIGHT: Semaphore = Semaphore::const_new(32);
 // Leave room to serve proofs even if every active callback is waiting.
 static CALLBACKS: Semaphore = Semaphore::const_new(8);
@@ -82,6 +94,34 @@ struct Receipt {
     proof: String,
 }
 
+impl Delivery {
+    fn check(&self) -> Result<(), Fault> {
+        if self.seq <= 0
+            || auth::decode(&self.nonce).is_none()
+            || !matches!(self.kind.as_str(), "social" | "room")
+        {
+            return Err(Fault::Invalid);
+        }
+        Ok(())
+    }
+}
+
+impl Receipt {
+    fn new(key: &[u8], accepted: bool) -> Self {
+        let proof = sign(key, decision(accepted));
+        Self { accepted, proof }
+    }
+
+    fn outcome(&self, key: &[u8]) -> Result<Outcome, Fault> {
+        verify(key, decision(self.accepted), &self.proof)?;
+        Ok(if self.accepted {
+            Outcome::Accepted
+        } else {
+            Outcome::Rejected
+        })
+    }
+}
+
 fn sign(key: &[u8], input: &[u8]) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, key);
     hex::encode(hmac::sign(&key, input))
@@ -99,13 +139,31 @@ fn decision(accepted: bool) -> &'static [u8] {
     if accepted { b"accepted" } else { b"rejected" }
 }
 
-fn endpoint(domain: &str) -> Result<Url, Fault> {
+fn endpoint(domain: &str, path: &str) -> Result<Url, Fault> {
     settings::validate(domain)?;
     if domain.starts_with("127.0.0.1:") {
-        Url::parse(&format!("http://{domain}{EXCHANGE}")).map_err(|_| Fault::Invalid)
+        Url::parse(&format!("http://{domain}{path}")).map_err(|_| Fault::Invalid)
     } else {
-        webhook_endpoint(&format!("https://{domain}{EXCHANGE}"))
+        webhook_endpoint(&format!("https://{domain}{path}"))
     }
+}
+
+/// A client pinned to the checked public addresses of `peer`, right after
+/// checking the pair once more.
+async fn dial(
+    pool: &PgPool,
+    peer: &str,
+    own: &str,
+    path: &str,
+) -> Result<(reqwest::Client, Url), Fault> {
+    let url = endpoint(peer, path)?;
+    let client = if url.scheme() == "https" {
+        webhook_client(&url).await?
+    } else {
+        outbound::client()?
+    };
+    authorize(pool, peer, own).await?;
+    Ok((client, url))
 }
 
 /// Check both before DNS and immediately before transmission. No database
@@ -128,13 +186,7 @@ async fn post<T: DeserializeOwned>(
 ) -> Result<T, Fault> {
     time::timeout(timeout, async {
         // Callers checked the pair when preparing this delivery or challenge.
-        let url = endpoint(peer)?;
-        let client = if url.scheme() == "https" {
-            webhook_client(&url).await?
-        } else {
-            outbound::client()?
-        };
-        authorize(pool, peer, own).await?;
+        let (client, url) = dial(pool, peer, own, EXCHANGE).await?;
         let mut response = client
             .post(url)
             .header(header::CONTENT_TYPE, "application/json")
@@ -193,18 +245,25 @@ async fn admit(pool: &PgPool, client: ClientAddr) -> Result<(), Fault> {
     Ok(())
 }
 
+/// The origin a peer addressed, over TLS except between loopback hosts and
+/// never with a device credential.
+fn arrival(headers: &HeaderMap, client: &ClientAddr) -> Result<Url, Fault> {
+    if headers.contains_key(header::AUTHORIZATION)
+        || (!client.https() && !client.ip().is_loopback())
+    {
+        return Err(Fault::Forbidden);
+    }
+    http::own_origin(headers, client).ok_or(Fault::Forbidden)
+}
+
 pub(crate) async fn exchange(State(state): State<AppState>, request: Request) -> Response {
     let Some(client) = request.extensions().get::<ClientAddr>().copied() else {
         return http::fault(Fault::Forbidden);
     };
-    let Some(origin) = http::own_origin(request.headers(), &client) else {
-        return http::fault(Fault::Forbidden);
+    let origin = match arrival(request.headers(), &client) {
+        Ok(origin) => origin,
+        Err(fault) => return http::fault(fault),
     };
-    if request.headers().contains_key(header::AUTHORIZATION)
-        || (!client.https() && !client.ip().is_loopback())
-    {
-        return http::fault(Fault::Forbidden);
-    }
     let Ok(_permit) = IN_FLIGHT.try_acquire() else {
         return http::fault(Fault::Limited);
     };
@@ -216,67 +275,68 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
-    match handle(pool, &origin, &bytes).await {
+    match handle(pool, &state.links, &origin, &bytes).await {
         Ok(response) => response,
         Err(fault) => http::fault(fault),
     }
 }
 
-async fn handle(pool: &PgPool, origin: &Url, bytes: &[u8]) -> Result<Response, Fault> {
+async fn handle(
+    pool: &PgPool,
+    links: &link::Links,
+    origin: &Url,
+    bytes: &[u8],
+) -> Result<Response, Fault> {
     let exchange: Exchange = serde_json::from_slice(bytes).map_err(|_| Fault::Invalid)?;
     let (peer, own) = match &exchange {
         Exchange::Deliver(event) => (&event.from, &event.to),
         Exchange::Verify(query) => (&query.from, &query.to),
     };
-    if endpoint(own)?.origin() != origin.origin() {
+    if endpoint(own, EXCHANGE)?.origin() != origin.origin() {
         return Err(Fault::Forbidden);
     }
     authorize(pool, peer, own).await?;
     match exchange {
         Exchange::Verify(query) => {
             let challenge = auth::decode(&query.challenge).ok_or(Fault::Invalid)?;
-            let key: Vec<u8> = sqlx::query_scalar(
-                "SELECT proof FROM croffle.federation_outbox WHERE domain = $1 \
-                 AND proof IS NOT NULL AND due > clock_timestamp()",
-            )
-            .bind(&query.from)
-            .fetch_optional(pool)
-            .await?
-            .ok_or(Fault::Unauthorized)?;
-            if hex::encode(auth::digest(&key)) != query.commitment {
-                return Err(Fault::Unauthorized);
-            }
+            let key = match links.key(&query.from, &query.to, &query.commitment) {
+                Some(key) => key.to_vec(),
+                None => sqlx::query_scalar(
+                    "SELECT proof FROM croffle.federation_outbox WHERE domain = $1 \
+                     AND proof IS NOT NULL AND due > clock_timestamp()",
+                )
+                .bind(&query.from)
+                .fetch_optional(pool)
+                .await?
+                .filter(|key: &Vec<u8>| hex::encode(auth::digest(key)) == query.commitment)
+                .ok_or(Fault::Unauthorized)?,
+            };
             let proof = sign(&key, &challenge);
             Ok(api::respond(StatusCode::OK, &Proof { proof }))
         }
         Exchange::Deliver(event) => {
-            if event.seq <= 0
-                || auth::decode(&event.nonce).is_none()
-                || !matches!(event.kind.as_str(), "social" | "room")
-            {
-                return Err(Fault::Invalid);
-            }
+            event.check()?;
             // Hash the original bytes, not a reserialization of a JSONB value.
             let key = auth::digest(bytes);
-            authenticate(pool, &event, &key).await?;
+            authenticate(pool, &event.from, &event.to, &key).await?;
             let accepted = receive(pool, event).await?;
-            let proof = sign(&key, decision(accepted));
-            Ok(api::respond(StatusCode::OK, &Receipt { accepted, proof }))
+            Ok(api::respond(StatusCode::OK, &Receipt::new(&key, accepted)))
         }
     }
 }
 
-async fn authenticate(pool: &PgPool, event: &Delivery, key: &[u8]) -> Result<(), Fault> {
+/// Whether the server at `peer` really sent the bytes with the digest `key`.
+async fn authenticate(pool: &PgPool, peer: &str, own: &str, key: &[u8]) -> Result<(), Fault> {
     let _permit = CALLBACKS.try_acquire().map_err(|_| Fault::Limited)?;
     let challenge = auth::secret()?;
     let query = Exchange::Verify(Challenge {
-        from: event.to.clone(),
-        to: event.from.clone(),
+        from: own.to_owned(),
+        to: peer.to_owned(),
         commitment: hex::encode(auth::digest(key)),
         challenge: hex::encode(challenge),
     });
     let bytes = serde_json::to_vec(&query).map_err(|_| Fault::Invalid)?;
-    let reply: Proof = post(pool, &event.from, &event.to, bytes, CALLBACK_TIMEOUT).await?;
+    let reply: Proof = post(pool, peer, own, bytes, CALLBACK_TIMEOUT).await?;
     verify(key, &auth::digest(&challenge), &reply.proof)
 }
 
@@ -302,6 +362,7 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
         return Ok(event.seq == seq && accepted);
     }
     let mut work = tx.begin().await?;
+    let room = event.body["room"].as_str().map(str::to_owned);
     let result = match event.kind.as_str() {
         "social" => social::receive(&mut work, &event.from, event.body).await,
         "room" => people::receive(&mut work, &event.from, event.body)
@@ -327,6 +388,9 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
     if let Ok(recipients) = &result
         && let Some(accounts) = crate::accounts::for_pool(pool)
     {
+        if let Some(room) = room {
+            people::log::deliver(&accounts, &room);
+        }
         for participant in recipients {
             accounts.changed(participant, croffle_proto::v1::RpcMethod::SocialGet);
         }
@@ -334,141 +398,50 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
     Ok(result.is_ok())
 }
 
-/// Enqueue in the application transaction. A local revocation must work
-/// even while delivery is disabled or the destination is denied.
-pub(crate) async fn enqueue(
-    db: &mut PgConnection,
-    domain: &str,
-    kind: &str,
-    body: Value,
-) -> Result<(), Fault> {
-    settings::validate(domain)?;
-    let body = serde_json::to_string(&body).map_err(|_| Fault::Invalid)?;
-    if body.len() > MAX_PAYLOAD {
-        return Err(Fault::Invalid);
-    }
-    sqlx::query(
-        "WITH next AS (INSERT INTO croffle.federation_sent AS s (domain, last_sent) VALUES ($1, 1) \
-         ON CONFLICT (workspace_id, domain) DO UPDATE SET last_sent = s.last_sent + 1 RETURNING last_sent) \
-         INSERT INTO croffle.federation_outbox (domain, seq, kind, body) \
-         SELECT $1, last_sent, $2, $3::text::jsonb FROM next",
+/// A post of someone here lost its way: tells their open pages, and brings
+/// everyone up to date in case the room ended with it.
+async fn changed(pool: &PgPool, room: &str) -> Result<(), Fault> {
+    let Some(accounts) = crate::accounts::for_pool(pool) else {
+        return Ok(());
+    };
+    let members: Vec<String> = sqlx::query_scalar(
+        "SELECT u.id FROM croffle.local_members m JOIN croffle.users u ON u.id = m.user_id \
+         WHERE m.room = $1",
     )
-    .bind(domain)
-    .bind(kind)
-    .bind(body)
-    .execute(db)
+    .bind(room)
+    .fetch_all(pool)
     .await?;
+    for member in members {
+        accounts.changed(&member, croffle_proto::v1::RpcMethod::PeopleChange);
+    }
+    people::log::deliver(&accounts, room);
     Ok(())
 }
 
-struct Attempt {
-    own: String,
-    key: [u8; 32],
-    bytes: Vec<u8>,
+async fn send(pool: &PgPool, peer: &str, attempt: Attempt) -> Result<(), Fault> {
+    let Attempt { own, bytes, lease } = attempt;
+    let outcome = post(pool, peer, &own, bytes, DELIVERY_TIMEOUT)
+        .await
+        .and_then(|receipt: Receipt| receipt.outcome(&lease.key));
+    let failure = outcome.as_ref().err().copied();
+    let outcome = outcome.unwrap_or(Outcome::Deferred(BACK_OFF));
+    outbox::settle(pool, peer, &lease, outcome).await?;
+    failure.map_or(Ok(()), Err)
 }
 
-/// Never skip a busy or backed-off head to lease a later message. A new
-/// attempt changes both the nonce and the digest, fencing an old worker.
-async fn claim(pool: &PgPool, peer: &str) -> Result<Option<Attempt>, Fault> {
-    let mut tx = pool.begin().await?;
-    let own = match settings::check(&mut tx, peer).await {
-        Ok(own) => own,
-        Err(Fault::Forbidden) => return Ok(None),
-        Err(fault) => return Err(fault),
-    };
-    // A long offline period can leave a backlog of withdrawn messages.
-    // Bound the number of locks held while pruning it.
-    for _ in 0..32 {
-        let head: Option<(i64, String, Json<Value>)> = sqlx::query_as(
-            "SELECT seq, kind, body FROM croffle.federation_outbox WHERE domain = $1 \
-             AND seq = (SELECT min(seq) FROM croffle.federation_outbox WHERE domain = $1) \
-             AND due <= clock_timestamp() FOR UPDATE SKIP LOCKED",
-        )
-        .bind(peer)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((seq, kind, Json(body))) = head else {
-            break;
-        };
-        let current = match kind.as_str() {
-            "social" => social::deliverable(&mut tx, peer, &body).await?,
-            "room" => people::deliverable(&mut tx, peer, &body).await?,
-            _ => return Err(Fault::Invalid),
-        };
-        if current {
-            let bytes = serde_json::to_vec(&Exchange::Deliver(Delivery {
-                from: own.clone(),
-                to: peer.to_owned(),
-                seq,
-                nonce: hex::encode(auth::secret()?),
-                kind,
-                body,
-            }))
-            .map_err(|_| Fault::Invalid)?;
-            let key = auth::digest(&bytes);
-            sqlx::query("UPDATE croffle.federation_outbox SET proof = $3, due = clock_timestamp() + interval '20 seconds' WHERE domain = $1 AND seq = $2")
-                .bind(peer).bind(seq).bind(key.as_slice()).execute(&mut *tx).await?;
-            tx.commit().await?;
-            return Ok(Some(Attempt { own, key, bytes }));
-        }
-        sqlx::query("DELETE FROM croffle.federation_outbox WHERE domain = $1 AND seq = $2")
-            .bind(peer)
-            .bind(seq)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
-    Ok(None)
-}
-
-async fn send(pool: &PgPool, peer: &str, attempt: Attempt) -> Result<bool, Fault> {
-    let receipt: Receipt = post(pool, peer, &attempt.own, attempt.bytes, DELIVERY_TIMEOUT).await?;
-    verify(&attempt.key, decision(receipt.accepted), &receipt.proof)?;
-    Ok(receipt.accepted)
-}
-
+/// Over the exchange, which has no way to say what the other server supports:
+/// only what every version knows goes out.
 async fn flush(pool: &PgPool, peer: &str) -> Result<(), Fault> {
     for _ in 0..32 {
-        let Some(attempt) = claim(pool, peer).await? else {
+        let Some(attempt) = outbox::claim(pool, peer, &[]).await? else {
             break;
         };
-        let key = attempt.key;
-        match send(pool, peer, attempt).await {
-            Ok(true) => {
-                sqlx::query(
-                    "DELETE FROM croffle.federation_outbox WHERE domain = $1 AND proof = $2",
-                )
-                .bind(peer)
-                .bind(key.as_slice())
-                .execute(pool)
-                .await?;
-            }
-            Ok(false) => {
-                let mut tx = pool.begin().await?;
-                let rejected: Option<(String, Json<Value>)> = sqlx::query_as(
-                    "DELETE FROM croffle.federation_outbox WHERE domain = $1 AND proof = $2 RETURNING kind, body",
-                ).bind(peer).bind(key.as_slice()).fetch_optional(&mut *tx).await?;
-                if let Some((kind, Json(body))) = rejected
-                    && kind == "room"
-                {
-                    people::rejected(&mut tx, peer, body).await?;
-                }
-                tx.commit().await?;
-            }
-            Err(fault) => {
-                tracing::debug!(
-                    federation.fault = fault.code(),
-                    "federation delivery deferred"
-                );
-                // Only a verified receipt is terminal. Offline, refused,
-                // timed out and malformed responses are all recoverable.
-                sqlx::query(
-                    "UPDATE croffle.federation_outbox SET proof = NULL, attempts = least(attempts + 1, 8), \
-                     due = clock_timestamp() + make_interval(secs => (2 << least(attempts, 7))) \
-                     WHERE domain = $1 AND proof = $2",
-                ).bind(peer).bind(key.as_slice()).execute(pool).await?;
-                break;
-            }
+        if let Err(fault) = send(pool, peer, attempt).await {
+            tracing::debug!(
+                federation.fault = fault.code(),
+                "federation delivery deferred"
+            );
+            break;
         }
     }
     Ok(())
@@ -488,9 +461,10 @@ pub(crate) async fn tick(state: &AppState) -> Result<(), Fault> {
     tx.commit().await?;
     let peers: Vec<String> = sqlx::query_scalar(
         "SELECT domain FROM (SELECT DISTINCT ON (domain) domain, due FROM croffle.federation_outbox \
-         ORDER BY domain, seq) heads WHERE due <= now() ORDER BY due",
+         WHERE NOT held OR proof IS NOT NULL OR attempts > 0 ORDER BY domain, seq) heads \
+         WHERE due <= now() ORDER BY due",
     ).fetch_all(pool).await?;
-    let mut work = stream::iter(peers)
+    let mut work = stream::iter(peers.into_iter().filter(|peer| !state.links.open(peer)))
         .map(|peer| async move { flush(pool, &peer).await })
         .buffer_unordered(4);
     let mut result = Ok(());
@@ -501,12 +475,24 @@ pub(crate) async fn tick(state: &AppState) -> Result<(), Fault> {
 }
 
 /// One installation-wide worker, independent of account and bot polling.
-/// Dropping this future on listener shutdown cancels all pending requests.
+/// Dropping this future on listener shutdown cancels all pending requests and
+/// closes the links.
 pub async fn worker(state: &AppState) -> Infallible {
+    future::join3(poll(state), link::supervise(state), link::listen(state))
+        .await
+        .0
+}
+
+/// The exchange, for destinations without a link. A commit wakes it; it also
+/// looks by itself, since a wake-up can be lost.
+async fn poll(state: &AppState) -> Infallible {
     let mut poll = time::interval(Duration::from_secs(2));
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        poll.tick().await;
+        tokio::select! {
+            _ = poll.tick() => {}
+            () = state.links.exchange() => {}
+        }
         if let Err(fault) = tick(state).await {
             tracing::warn!(
                 federation.fault = fault.code(),

@@ -214,6 +214,15 @@ fn expected(name: &str) -> v1::RpcFrame {
                 ..Default::default()
             }),
         ),
+        "subscribe-rooms" => frame(
+            1,
+            5000,
+            Payload::Subscribe(v1::RpcSubscribe {
+                recent: true,
+                rooms: true,
+                ..Default::default()
+            }),
+        ),
         "subscribed-snapshot" => frame(
             1,
             0,
@@ -291,6 +300,13 @@ fn expected(name: &str) -> v1::RpcFrame {
                 ],
             }),
         ),
+        "room-signal" => frame(
+            1,
+            0,
+            Payload::RoomSignal(v1::RoomSignal {
+                json: r#"{"kind":"typing","room":"r","author":"a"}"#.to_owned(),
+            }),
+        ),
         _ => panic!("unrecognized valid fixture {name}"),
     }
 }
@@ -325,6 +341,7 @@ fn shared_vectors_encode_and_decode_exactly() {
                     "invoke-unknown-method" => "method",
                     "invoke-short-inline" | "reply-short-data" => "data",
                     "changed-duplicate" => "methods",
+                    "room-signal-empty" => "json",
                     "event-zero-actor" => "actor_id",
                     "event-image-count" => "image_count",
                     "error-code" => "code",

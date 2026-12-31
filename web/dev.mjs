@@ -69,7 +69,7 @@ export async function startWeb() {
       proxy: {
         // Bootstrap, peer exchanges and the external OAuth callback stay HTTP.
         // Typed RPC includes media; retired paired /api and /ws never reach the engine.
-        "^/(?:api/(?:pair|app-versions|people/exchange|federation/exchange|mcp/oauth/callback)(?:[?]|$)|rpc(?:[/?]|$)|node(?:[?]|$)|healthz(?:[?]|$))":
+        "^/(?:api/(?:pair|app-versions|people/exchange|federation/(?:exchange|link)|mcp/oauth/callback)(?:[?]|$)|rpc(?:[/?]|$)|node(?:[?]|$)|healthz(?:[?]|$))":
           {
             target: engine,
             ws: true,

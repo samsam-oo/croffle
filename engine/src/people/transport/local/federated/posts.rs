@@ -5,9 +5,43 @@
 
 use super::super::{Publication, append_remote, current};
 use super::{
-    Fault, Json, Message, PAGE, PgConnection, epoch, json, policy, remote, send, settings,
+    Fault, Json, Message, PAGE, PgConnection, epoch, json, pending, policy, remote, send, settings,
 };
+use crate::guard;
+use crate::people::Renamed;
 use serde::Serialize;
+
+/// Stands for a text only this server takes for a credential. The others have
+/// the original under the same number, so the room can go on.
+const WITHHELD: &str = "[withheld: credential-shaped text]";
+
+pub(super) fn withhold(message: &mut Message) {
+    if guard::check(&message.text).is_ok() {
+        return;
+    }
+    if message.kind == policy::NOTE
+        && let Ok(Renamed { from, .. }) = serde_json::from_str(&message.text)
+        && guard::check(&from).is_ok()
+        && let Ok(text) = serde_json::to_string(&Renamed {
+            from,
+            to: WITHHELD.to_owned(),
+        })
+    {
+        message.text = text;
+        return;
+    }
+    WITHHELD.clone_into(&mut message.text);
+}
+
+/// What the author's engine sent and vouches for: the ordering engine adds
+/// the time.
+fn as_sent(messages: &[Message]) -> Vec<Message> {
+    let undated = |message: &Message| Message {
+        sent_at: None,
+        ..message.clone()
+    };
+    messages.iter().map(undated).collect()
+}
 
 pub(super) fn digest<T: Serialize + ?Sized>(value: &T) -> Result<String, Fault> {
     let bytes = serde_json::to_vec(value).map_err(|_| Fault::Invalid)?;
@@ -66,12 +100,13 @@ pub(in super::super) async fn submit(
     let token = guest(db, host, room).await?;
     let messages = &timeline.messages[before..];
     let first = messages.first().ok_or(Fault::Invalid)?;
+    let action = json!({"op":"submit","messages":messages});
     let hash = digest(messages)?;
     // Worker retries of the same response must not keep extending the queue
     // while the ordering engine is offline.
     let result = sqlx::query(
-        "INSERT INTO croffle.room_approvals (room, epoch, author, item, digest, policy) \
-         SELECT room, $2, user_id, $4, $5, CASE WHEN $6 THEN policy END FROM croffle.local_members \
+        "INSERT INTO croffle.room_approvals (room, epoch, author, item, digest, policy, post) \
+         SELECT room, $2, user_id, $4, $5, CASE WHEN $6 THEN policy END, $7 FROM croffle.local_members \
          WHERE room = $1 AND user_id = $3 AND NOT departed ON CONFLICT DO NOTHING",
     )
     .bind(room)
@@ -80,20 +115,14 @@ pub(in super::super) async fn submit(
     .bind(&first.id)
     .bind(&hash)
     .bind(first.via_bot)
+    .bind(pending::kept(db, room, messages).await?.map(Json))
     .execute(&mut *db)
     .await?;
     if result.rows_affected() == 0 {
         return Ok(());
     }
     witness(db, host, room, &token, &first.author, &first.id, &hash).await?;
-    send(
-        db,
-        host,
-        room,
-        &token,
-        json!({"op":"submit","messages":messages}),
-    )
-    .await
+    send(db, host, room, &token, action).await
 }
 
 pub(super) async fn proof(
@@ -136,7 +165,7 @@ pub(super) async fn post(
     let author = messages.first().ok_or(Fault::Invalid)?.author.clone();
     remote(db, domain, &author).await?;
     let publication = if messages.len() == 1 {
-        Publication::Single(messages.pop().ok_or(Fault::Invalid)?)
+        Publication::Single(messages.pop().ok_or(Fault::Invalid)?.into())
     } else {
         Publication::Batch(messages)
     };
@@ -185,9 +214,17 @@ pub(super) async fn append(
     if at != timeline.messages.len() || !(1..=PAGE).contains(&messages.len()) {
         return Err(Fault::Conflict);
     }
+    // The author's proof is about the original, whatever is stored here.
+    let original = messages
+        .iter()
+        .any(|m| m.sent_at.is_some() || guard::check(&m.text).is_err())
+        .then(|| as_sent(&messages));
     timeline.messages.extend(messages);
+    timeline.messages[at..].iter_mut().for_each(withhold);
+    policy::retitle(&mut timeline, at);
     policy::validate_local(&timeline)?;
-    for group in timeline.messages[at..].chunk_by(|a, b| a.batch.is_some() && a.batch == b.batch) {
+    let sent = original.as_deref().unwrap_or(&timeline.messages[at..]);
+    for group in sent.chunk_by(|a, b| a.batch.is_some() && a.batch == b.batch) {
         let first = &group[0];
         verify(db, room, token, &first.author, &first.id, group).await?;
         // Check access at the target's home, even when neither the author
@@ -332,11 +369,7 @@ pub(super) async fn left(
     .bind(next)
     .execute(&mut *db)
     .await?;
-    sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1 AND epoch = $2")
-        .bind(room)
-        .bind(token)
-        .execute(&mut *db)
-        .await?;
+    pending::strand(db, Some(room), Some(next)).await?;
     if !remaining {
         // A final local departure is not an all-room revocation.
         sqlx::query("DELETE FROM croffle.room_closures WHERE room = $1")

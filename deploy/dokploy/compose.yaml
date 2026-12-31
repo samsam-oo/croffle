@@ -96,6 +96,8 @@ services:
       CROFFLE_GATEWAY_URL: ${CROFFLE_GATEWAY_URL-https://gw.croffle.app}
       # Limits on token use; empty means the defaults in docs/ai-engines.md.
       CROFFLE_CLAUDE_AUTOCOMPACT: ${CROFFLE_CLAUDE_AUTOCOMPACT:-}
+      # 1 shows people in a shared chat a bot's reply while it is written.
+      CROFFLE_STREAM_ROOM_ANSWERS: ${CROFFLE_STREAM_ROOM_ANSWERS:-}
       CROFFLE_MCP_RESULT_BUDGET: ${CROFFLE_MCP_RESULT_BUDGET:-}
       CROFFLE_UNATTENDED_REPEAT_STOP: ${CROFFLE_UNATTENDED_REPEAT_STOP:-}
     labels:

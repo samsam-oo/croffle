@@ -37,10 +37,12 @@ pub(crate) mod testing;
 
 /// Only admitted, sanitized HTTP upgrade context may reach domain methods.
 /// An invoke cannot supply headers or select another client address.
-#[derive(Clone)]
 pub(super) struct Origin {
     pub(super) headers: HeaderMap,
     pub(super) client: ClientAddr,
+    /// Whether the last subscription here took friend and group chats, so that
+    /// the page knows them in the answers to later calls too.
+    pub(super) rooms: AtomicBool,
 }
 
 pub const PROTOCOL: &str = "croffle.rpc.v1";
@@ -77,6 +79,7 @@ pub async fn upgrade(
     let origin = Arc::new(Origin {
         headers,
         client: address,
+        rooms: AtomicBool::new(false),
     });
     let mut response = upgrade
         .max_message_size(MAX_RPC_BYTES)
@@ -434,6 +437,12 @@ fn dispatch(
     }
     *highest = id;
     let subscription = matches!(&payload, Payload::Subscribe(_));
+    if let Payload::Subscribe(subscribe) = &payload {
+        session
+            .origin
+            .rooms
+            .store(subscribe.rooms, Ordering::Release);
+    }
     let upload = matches!(&payload, Payload::Upload(_))
         || matches!(&payload, Payload::Invoke(meta) if meta.size as usize > croffle_proto::RPC_CHUNK_BYTES);
     if calls.len() >= MAX_CALLS

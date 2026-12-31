@@ -39,6 +39,7 @@ pub mod invitations;
 pub mod log;
 pub mod mcp;
 pub mod node;
+pub mod rooms;
 #[path = "../../src/test_database.rs"]
 mod test_database;
 

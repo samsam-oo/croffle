@@ -51,6 +51,9 @@ pub(crate) struct Item {
     chat: Option<String>,
     unread: i64,
     action: Option<String>,
+    /// It is about a post in the log, whose own cursor alerts.
+    #[serde(skip)]
+    pub(crate) logged: bool,
 }
 
 #[derive(Serialize)]
@@ -214,6 +217,7 @@ async fn dispatches(
             chat: None,
             unread: 1,
             action: None,
+            logged: false,
         });
     }
     Ok(())

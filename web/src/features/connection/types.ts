@@ -1,6 +1,7 @@
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
 import type { Key } from "../../i18n";
 import type { BotImport } from "../bots/botImport";
+import type { RoomSignalListener } from "./roomSignals";
 
 export type { Event as ChatEvent } from "../../generated/croffle/v1/envelope_pb";
 
@@ -17,10 +18,14 @@ export interface Bot {
  * and `createdAtMs` 0 mean unknown. A gallery the AI showed counts as an
  * `assistant` message with its caption. `text` may be empty only with
  * images or files; `imageCount` and `fileCount` are absent without any.
+ * A `post` in a friend or group chat has an `author` instead, an account ID,
+ * and `authorBot`, numbered by its owner, or 0 for the person.
  */
 export interface LastMessage {
   readonly cursor: bigint;
-  readonly kind: "user" | "assistant";
+  readonly kind: "user" | "assistant" | "post";
+  readonly author?: string;
+  readonly authorBot?: number;
   readonly botId: bigint;
   readonly actorId: bigint;
   readonly createdAtMs: bigint;
@@ -36,9 +41,11 @@ export interface LastMessage {
  * 0 when nothing happened in it since it was created. `lastMessage` stands
  * in for messages `Engine.events` no longer or never held; absent when
  * there is none or the engine does not tell.
+ * A friend or group chat is one too: `room` is its ID, `botId` 0.
  */
 export interface ChatRoom {
   readonly id: number;
+  readonly room?: string | undefined;
   readonly botId: number;
   readonly members: readonly number[];
   readonly title: string;
@@ -285,7 +292,10 @@ export interface MessageHit {
   readonly cursor: bigint;
   readonly sessionId: number;
   readonly botId: number;
-  readonly role: "user" | "assistant";
+  /** `post` in a friend or group chat, by `author` as in `LastMessage`. */
+  readonly role: "user" | "assistant" | "post";
+  readonly author?: string;
+  readonly authorBot?: number;
   /** 0 when unknown. */
   readonly createdAtMs: number;
   /** Plain text around the first match, on one line. */
@@ -634,6 +644,24 @@ export interface Engine {
     sessionId: bigint,
     cursors: readonly bigint[],
   ) => Promise<readonly Quote[]>;
+  /**
+   * The engine, as last connected, has friend and group chats in the log.
+   * Absent (fixtures): it has not.
+   */
+  readonly chatRooms?: boolean;
+  /**
+   * Reads the posts with those IDs, 1 to `MAX_QUOTES` different ones, of the
+   * friend or group chat `sessionId`, each with only the start of its text.
+   * One that is not in it is left out. Rejects as `history` does.
+   */
+  readonly posts?: (
+    sessionId: bigint,
+    ids: readonly string[],
+  ) => Promise<readonly Event[]>;
+  /** What happens in friend and group chats and is not stored. */
+  readonly roomSignals?: {
+    readonly subscribe: (listener: RoomSignalListener) => () => void;
+  };
   /**
    * Null while the engine, as last connected, knows no forks and takes no
    * message back. Absent (fixtures): as null.

@@ -75,7 +75,7 @@ pub(super) async fn arrange(
     if !visible.keys().any(|entry| entry.kind == Item::Folder) {
         return Ok(Vec::new());
     }
-    let mut order = tree::entries(tx).await?;
+    let mut order = tree::entries(tx, false).await?;
     let watched = filed
         .iter()
         .map(|&id| Entry {
@@ -136,7 +136,7 @@ pub(super) async fn restore(
     if placements.is_empty() {
         return Ok(());
     }
-    let mut order = tree::entries(tx).await?;
+    let mut order = tree::entries(tx, false).await?;
     let current = parents(tx, true).await?;
     let len = order.len();
     for p in placements {

@@ -23,6 +23,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             ".croffle.v1.RpcField",
             ".croffle.v1.RpcMediaOpen",
         ])
+        // Few events have one.
+        .boxed(".croffle.v1.Event.post")
         .compile_protos(
             &[
                 "croffle/v1/envelope.proto",

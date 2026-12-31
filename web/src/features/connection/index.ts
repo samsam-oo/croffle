@@ -44,6 +44,7 @@ export {
   MAX_IMAGES,
   MAX_IMAGES_BYTES,
   MAX_QUOTES,
+  isShownPost,
   takeConnectFragment,
   takeNotificationFragment,
   takePairingFragment,
@@ -55,5 +56,6 @@ export {
   primaryTree,
 } from "./tree";
 export { isPendingId } from "./outbox";
+export type { RoomSignal } from "./roomSignals";
 export { readMark } from "./reads";
 export { useEngine, useLive } from "./useEngine";

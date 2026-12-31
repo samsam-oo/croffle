@@ -95,7 +95,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
             }
             return Ok(snapshot.map(|json| json.0));
         }
-        Exchange::Post { room, message } => (room, Some(message)),
+        Exchange::Post { room, message } => (room, Some(*message)),
         Exchange::Close { room } => (room, None),
     };
 

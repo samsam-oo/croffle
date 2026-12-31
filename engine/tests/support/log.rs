@@ -25,6 +25,7 @@ pub struct Client {
     replay: Option<i64>,
     subscription: Option<u32>,
     device: Option<i64>,
+    rooms: bool,
 }
 
 impl Client {
@@ -35,7 +36,14 @@ impl Client {
             replay: None,
             subscription: None,
             device: None,
+            rooms: false,
         }
+    }
+
+    /// Subscribes to the entries of friend and group chats too.
+    pub fn with_rooms(mut self) -> Self {
+        self.rooms = true;
+        self
     }
 
     pub async fn open(addr: SocketAddr) -> Self {
@@ -177,6 +185,7 @@ impl Client {
                                 rpc_frame::Payload::Subscribe(v1::RpcSubscribe {
                                     after,
                                     recent: after == 0,
+                                    rooms: self.rooms,
                                 }),
                             )
                             .await;

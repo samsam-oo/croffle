@@ -12,11 +12,14 @@ use serde::Deserialize;
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
-use super::super::{Local, RoomBot};
+use super::super::{Local, RoomBot, log};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
 pub(crate) use expand::{expand, roster};
-pub(crate) use federated::{closures, deliverable, receive, rejected, sever};
+pub(crate) use federated::{
+    PendingPost, closures, deliverable, discard, outdated_guests, receive, rejected, resend, sever,
+    simplify, unsent, waiting, withdrawn,
+};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum ChatMode {
@@ -287,6 +290,12 @@ fn default_title(roster: &[Member], direct: bool) -> Result<String, Fault> {
     Ok(title)
 }
 
+/// Whether nobody chose the name of `room`, so that it lists who is there.
+pub(in crate::people) fn unnamed(room: &Timeline) -> bool {
+    !policy::noted(room)
+        && default_title(&room.members, room.direct).is_ok_and(|title| title == room.title)
+}
+
 async fn capacity(tx: &mut Transaction<'_, Postgres>, users: &[&str]) -> Result<(), Fault> {
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.local_members m \
@@ -451,6 +460,8 @@ struct Delivery {
     #[sqlx(json)]
     quotes: BTreeMap<String, String>,
     replies: bool,
+    /// How far each member has read, for everyone still there.
+    reads: serde_json::Value,
 }
 
 /// A scalar bot gaining a sibling now has an explicit address, including
@@ -487,7 +498,10 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
                 CASE WHEN m.departed THEN '[]'::jsonb ELSE (SELECT jsonb_agg(jsonb_build_object( \
                     'user_id', p.user_id, 'bot_ids', p.bot_ids)) \
                     FROM croffle.local_members p WHERE p.room = m.room) END AS members, \
-                r.sent_at, r.quotes, NOT m.departed AND croffle.room_quotable(r.id) AS replies \
+                r.sent_at, r.quotes, NOT m.departed AND croffle.room_quotable(r.id) AS replies, \
+                coalesce((SELECT jsonb_object_agg(p.user_id, p.read_seq) FROM croffle.local_members p \
+                    WHERE p.room = m.room AND NOT m.departed AND NOT p.departed AND p.read_seq > 0), \
+                    '{}') AS reads \
          FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
          WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
     )
@@ -514,10 +528,11 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         let upsert = sqlx::query(
             "INSERT INTO croffle.people_rooms AS p \
              (id, me, bot_id, timeline, local_version, local_policy, created_at, \
-              sent_at, quotes, replies) \
-             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9, $10) \
+              sent_at, quotes, replies, reads) \
+             VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9, $10, $11) \
              ON CONFLICT (workspace_id, id) DO UPDATE SET timeline = excluded.timeline, \
                sent_at = excluded.sent_at, quotes = excluded.quotes, replies = excluded.replies, \
+               reads = croffle.merge_reads(p.reads, excluded.reads), \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
                bot_id = excluded.bot_id, \
                revision = p.revision + (p.local_policy <> excluded.local_policy)::int \
@@ -532,7 +547,8 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         .bind(item.created)
         .bind(&item.sent_at)
         .bind(Json(&item.quotes))
-        .bind(item.replies);
+        .bind(item.replies)
+        .bind(&item.reads);
         let history = item.delivered < 0 && owner.joined_after != 0;
         let addresses = item.bot_id.is_some()
             && item.policy > 0
@@ -562,6 +578,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             changed |= upsert.execute(&state.pool).await?.rows_affected() != 0;
         }
         if changed {
+            log::follow(state, &item.timeline.id).await;
             state
                 .changes
                 .publish(croffle_proto::v1::RpcMethod::PeopleChange);
@@ -598,6 +615,7 @@ pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
         depart(&mut tx, room, &me).await?;
     }
     tx.commit().await?;
+    log::deliver(&state.accounts, room);
     Ok(())
 }
 
@@ -698,7 +716,7 @@ pub(crate) async fn post_question(
         room,
         author,
         Authority::Proposal,
-        Publication::Single(message),
+        Publication::Single(message.into()),
         None,
     )
     .await?;
@@ -766,11 +784,15 @@ async fn append_as(
     .fetch_all(&mut *db)
     .await?;
     check_members(&timeline, &members)?;
+    // Whether every server in the room takes notes, quotes and times inside a
+    // message.
+    let capable = crate::federation::room_supports(db, room, "room_log").await?;
     if let Some(quote) = quote {
-        let allowed: bool = sqlx::query_scalar("SELECT croffle.room_quotable($1)")
-            .bind(room)
-            .fetch_one(&mut *db)
-            .await?;
+        let allowed = capable
+            || sqlx::query_scalar::<_, bool>("SELECT croffle.room_quotable($1)")
+                .bind(room)
+                .fetch_one(&mut *db)
+                .await?;
         if !allowed {
             return Err(Fault::Forbidden);
         }
@@ -778,18 +800,27 @@ async fn append_as(
             return Err(Fault::Invalid);
         }
     }
+    let now = if capable && origin.is_none() {
+        sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+            .fetch_one(&mut *db)
+            .await?
+    } else {
+        None
+    };
     let before = timeline.messages.len();
     match publication {
-        Publication::Single(msg) => {
+        Publication::Single(mut msg) => {
             if msg.author != author {
                 return Err(Fault::Forbidden);
             }
-            policy::append_local(&mut timeline, msg)?;
+            policy::equip(std::slice::from_mut(&mut *msg), capable, quote, now)?;
+            policy::append_local(&mut timeline, *msg)?;
         }
-        Publication::Batch(messages) => {
+        Publication::Batch(mut messages) => {
             if messages.iter().any(|msg| msg.author != author) {
                 return Err(Fault::Forbidden);
             }
+            policy::equip(&mut messages, capable, quote, now)?;
             policy::append_batch_local(&mut timeline, messages)?;
         }
     }

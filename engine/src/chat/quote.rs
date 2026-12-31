@@ -25,6 +25,11 @@
 //!   "image_count":n,"file_count":n}]}` in the order asked. `text` is the
 //!   start of the message, at most [`SHOWN_CHARS`] characters as written. A
 //!   cursor that names no message showing in that chat is left out.
+//! - With `"posts":["…",…]`, as many IDs of posts in place of `cursors`, it
+//!   answers `{"posts":[{"cursor":n,"created_at_ms":n,"text":"…","post":{…}}]}`
+//!   for a chat with friends, whose posts name each other by ID. `post` is as in
+//!   `POST /api/chat/history`. One that is not in that chat is left out. Only
+//!   devices read these: no bot is told of them here.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,8 +41,9 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::compact::json_line;
+use crate::api::HistoryPost;
 use crate::http::{self, AppState};
-use crate::{Fault, api, guard};
+use crate::{Fault, api, events, guard, people};
 
 /// Most messages one request asks for.
 const MAX_CURSORS: usize = 40;
@@ -543,13 +549,49 @@ async fn asked(pool: &PgPool, turn: i64) -> Result<i64, Fault> {
 #[serde(deny_unknown_fields)]
 struct Asked {
     session_id: i64,
-    cursors: Vec<i64>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    cursors: Option<Vec<i64>>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    posts: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
-struct Quotes {
-    quotes: Vec<Shown>,
+#[serde(untagged)]
+enum Answer {
+    Quotes { quotes: Vec<Shown> },
+    Posts { posts: Vec<ShownPost> },
 }
+
+/// A post as devices get it.
+#[derive(Serialize)]
+struct ShownPost {
+    cursor: i64,
+    created_at_ms: i64,
+    text: String,
+    post: HistoryPost,
+}
+
+#[derive(sqlx::FromRow)]
+struct PostRow {
+    cursor: i64,
+    created_at_ms: i64,
+    text: String,
+    room_seq: i64,
+    author: String,
+    author_bot: i64,
+    #[sqlx(json)]
+    post: events::Post,
+}
+
+/// The posts `$2` of chat `$1`, by `events_room_post`, with the first `$3`
+/// characters of each.
+const POSTS: &str = "\
+    SELECT e.cursor, e.created_at_ms, left(e.text, $3) AS text, e.room_seq, e.author, \
+           e.author_bot, e.post \
+    FROM croffle.chat_events e \
+    JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
+    WHERE e.session_id = $1 AND e.kind = 'post' AND e.post->>'id' = ANY ($2) \
+    ORDER BY e.cursor";
 
 /// A [`Quote`] as devices get it.
 #[derive(Serialize)]
@@ -587,7 +629,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     match shown(&state.pool, &asked).await {
-        Ok(quotes) => api::respond(StatusCode::OK, &quotes),
+        Ok(answer) => api::respond(StatusCode::OK, &answer),
         Err(fault) => http::fault(fault),
     }
 }
@@ -597,19 +639,55 @@ async fn shown(
     Asked {
         session_id,
         cursors,
+        posts,
     }: &Asked,
-) -> Result<Quotes, Fault> {
-    let distinct = |(at, cursor): (usize, &i64)| *cursor > 0 && !cursors[..at].contains(cursor);
-    if *session_id <= 0
-        || !(1..=MAX_CURSORS).contains(&cursors.len())
-        || !cursors.iter().enumerate().all(distinct)
-    {
+) -> Result<Answer, Fault> {
+    if *session_id <= 0 {
         return Err(Fault::Invalid);
     }
-    let quotes = load(pool, *session_id, cursors, SHOWN_CHARS).await?;
-    Ok(Quotes {
-        quotes: quotes.into_iter().map(Shown::from).collect(),
-    })
+    match (cursors, posts) {
+        (Some(cursors), None) if distinct(cursors) && cursors.iter().all(|cursor| *cursor > 0) => {
+            let quotes = load(pool, *session_id, cursors, SHOWN_CHARS).await?;
+            Ok(Answer::Quotes {
+                quotes: quotes.into_iter().map(Shown::from).collect(),
+            })
+        }
+        (None, Some(ids)) if distinct(ids) && ids.iter().all(|id| people::valid_id(id)) => {
+            let rows: Vec<PostRow> = sqlx::query_as(POSTS)
+                .bind(session_id)
+                .bind(ids)
+                .bind(SHOWN_CHARS as i32)
+                .fetch_all(pool)
+                .await?;
+            Ok(Answer::Posts {
+                posts: rows.into_iter().map(ShownPost::from).collect(),
+            })
+        }
+        _ => Err(Fault::Invalid),
+    }
+}
+
+/// Whether there are as many as one request may ask for, each once.
+fn distinct<T: PartialEq>(items: &[T]) -> bool {
+    (1..=MAX_CURSORS).contains(&items.len())
+        && items
+            .iter()
+            .enumerate()
+            .all(|(at, item)| !items[..at].contains(item))
+}
+
+impl From<PostRow> for ShownPost {
+    fn from(row: PostRow) -> Self {
+        Self {
+            cursor: row.cursor,
+            created_at_ms: row.created_at_ms,
+            text: row.text,
+            post: row
+                .post
+                .wire(row.room_seq, row.author, row.author_bot)
+                .into(),
+        }
+    }
 }
 
 #[cfg(test)]

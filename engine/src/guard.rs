@@ -181,6 +181,44 @@ pub fn check(text: &str) -> Result<(), Fault> {
     }
 }
 
+/// [`check`] for text that readers see decoded: also refuses a credential
+/// that only a resolved backslash escape shows, such as `\u0042earer …` or
+/// Markdown's `ghp\_…`.
+pub fn check_shown(text: &str) -> Result<(), Fault> {
+    check(text)?;
+    if text.contains('\\') {
+        check(&unescaped(text))?;
+    }
+    Ok(())
+}
+
+/// `text` with its `\uXXXX`, `\n`, `\r`, `\t`, and escaped punctuation
+/// resolved; any other backslash stays.
+fn unescaped(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\\') {
+        plain.push_str(before);
+        let coded = after
+            .strip_prefix('u')
+            .and_then(|code| code.get(..4))
+            .and_then(|code| u32::from_str_radix(code, 16).ok())
+            .and_then(char::from_u32);
+        let (character, taken) = match (coded, after.chars().next()) {
+            (Some(character), _) => (character, 5),
+            (None, Some('n')) => ('\n', 1),
+            (None, Some('r')) => ('\r', 1),
+            (None, Some('t')) => ('\t', 1),
+            (None, Some(mark)) if mark.is_ascii_punctuation() => (mark, 1),
+            _ => ('\\', 0),
+        };
+        plain.push(character);
+        rest = &after[taken..];
+    }
+    plain.push_str(rest);
+    plain
+}
+
 /// Refuses the arguments of a program that carry a secret with
 /// [`Fault::Invalid`]. Beyond [`check`] of them all, in order, any value
 /// counts, also a short one or a placeholder: after a secret option
@@ -814,6 +852,22 @@ fn literal(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_escapes_hide_no_credential() {
+        for shown in [
+            r"\u0042earer fake123456789012",
+            r"api\_key = fake123456789012",
+            r#"{\"token\":\"fake123456789012\"}"#,
+        ] {
+            assert_eq!(check(shown), Ok(()), "{shown}");
+            assert_eq!(check_shown(shown), Err(Fault::Invalid), "{shown}");
+        }
+        for plain in [r"C:\new\u12", r"a \ b\", r"\한\u00e9 \ud800"] {
+            assert_eq!(check_shown(plain), Ok(()), "{plain}");
+        }
+        assert_eq!(unescaped(r"\u00e9\_\n\한\"), "é_\n\\한\\");
+    }
 
     #[test]
     fn program_arguments_never_give_a_secret_a_value() {

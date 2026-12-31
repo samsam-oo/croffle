@@ -1572,7 +1572,10 @@ does [`/manage`](#agent-tool-manage). Common rules:
   risks are in [security.md](security.md#guest-bots).
 - **Every turn has all of these,** whatever started it: your message, a schedule,
   another bot, a notice, a channel, a webhook, a connected app or a friend
-  ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). Schedules,
+  ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). Only
+  changes to what the bot remembers are `forbidden` in a turn that a friend or a
+  shared room started, and in whatever it starts
+  ([more](security.md#who-can-do-what)). Schedules,
   bot jobs, waking notices and [background commands](#agent-tool-job) that automatic
   turns start are `limited` after 4 steps or 24 items together, counted from your last message or each run of a repeating
   schedule ([more](security.md#chains-of-automatic-turns)).

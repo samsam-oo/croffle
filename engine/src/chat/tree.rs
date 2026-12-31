@@ -31,6 +31,16 @@
 //! An external app the user lets chat with a bot has one direct chat of its
 //! own ([`connected_session`]), listed and changed like any other.
 //!
+//! A page that knows friend and group chats in the log gets each shared room
+//! as one of the chats (module [`super::posts`]), with `"room":"…"`, its ID,
+//! `bot_id` 0 and no members. Its latest message is `{"cursor":n,
+//! "author":"…","author_bot":n,"text":"…","at":n}`, and notes, edits and
+//! reactions are no activity. It is moved, pinned, hidden, archived and
+//! ordered as a chat, but its name is everyone's and changes in the room
+//! ([`crate::people`]), and one that is over stays in the archive. Its folder
+//! and its place in the order are kept with the room, so another page finds
+//! them there.
+//!
 //! - `GET /api/chat/tree` answers `{"folders":[{"id":n,"title":"…",
 //!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,"hidden":bool,
@@ -105,14 +115,14 @@
 //! above.
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use croffle_proto::v1;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
-use super::hidden;
+use super::{hidden, posts};
 use crate::ai::catalog::invisible;
 use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
@@ -130,6 +140,15 @@ macro_rules! activity {
         "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
          AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
              'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), 0)"
+    };
+    // Of a chat with friends: its newest message.
+    (posts) => {
+        concat!(
+            "coalesce((SELECT max(e.cursor) FROM croffle.chat_events e \
+             WHERE e.session_id = s.id AND ",
+            crate::chat::posts::shown!("e"),
+            "), 0)"
+        )
     };
 }
 pub(crate) use activity;
@@ -188,32 +207,55 @@ const CHATS: &str = concat!(
      FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
 );
 
+/// [`CHATS`] for the chats with friends.
+const FRIENDS: &str = concat!(
+    "SELECT s.id, 0::bigint AS bot_id, s.members, s.title, s.folder_id, s.pinned, s.archived, \
+         s.hidden, ",
+    activity!(posts),
+    " AS activity, false AS connected, NULL::jsonb AS fork, s.room \
+     FROM croffle.chat_sessions s WHERE s.room IS NOT NULL AND NOT s.channel_only",
+);
+
 const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
 
+/// With `$1`, only the rooms that are none of [`FRIENDS`].
 const ROOMS: &str = "\
-    SELECT roster_id AS id, id AS room_id, folder_id FROM croffle.roster_rooms ORDER BY roster_id";
+    SELECT r.roster_id AS id, r.id AS room_id, r.folder_id FROM croffle.roster_rooms r \
+    WHERE NOT $1 OR NOT EXISTS (SELECT 1 FROM croffle.chat_sessions s WHERE s.room = r.id) \
+    ORDER BY r.roster_id";
 
 /// Every listed item once: those missing in `chat_order`, the newest first,
 /// then the others in their order. Kinds are the discriminants of [`Item`].
+/// With `$1`, chats with friends are chats, whose place is that of the room.
 const ORDER: &str = "\
     SELECT kind, id FROM ( \
         SELECT o.position, s.created_at, 0 AS kind, s.id \
         FROM croffle.sessions s LEFT JOIN croffle.chat_order o ON o.chat_id = s.id \
         WHERE NOT s.channel_only \
         UNION ALL \
+        SELECT o.position, s.created_at, 0, s.id \
+        FROM croffle.chat_sessions s JOIN croffle.people_rooms r ON r.id = s.room \
+        LEFT JOIN croffle.chat_order o ON o.room_id = r.roster_id \
+        WHERE $1 AND NOT s.channel_only \
+        UNION ALL \
         SELECT o.position, f.created_at, 1, f.id \
         FROM croffle.chat_folders f LEFT JOIN croffle.chat_order o ON o.folder_id = f.id \
         UNION ALL \
         SELECT o.position, r.created_at, 2, r.roster_id \
         FROM croffle.roster_rooms r LEFT JOIN croffle.chat_order o ON o.room_id = r.roster_id \
+        WHERE NOT $1 OR NOT EXISTS (SELECT 1 FROM croffle.chat_sessions s WHERE s.room = r.id) \
     ) items ORDER BY position NULLS FIRST, created_at DESC, kind, id DESC";
 
-/// One ID per position, in the column of its [`Item`] kind.
+/// One ID per position, in the column of its [`Item`] kind, but for a chat
+/// with friends that of its room.
 const SET_ORDER: &str = "\
     INSERT INTO croffle.chat_order (position, chat_id, folder_id, room_id) \
-    SELECT (n - 1)::integer, CASE WHEN kind = 0 THEN id END, \
-        CASE WHEN kind = 1 THEN id END, CASE WHEN kind = 2 THEN id END \
-    FROM unnest($1::integer[], $2::bigint[]) WITH ORDINALITY AS items (kind, id, n)";
+    SELECT (n - 1)::integer, CASE WHEN kind = 0 AND r.roster_id IS NULL THEN items.id END, \
+        CASE WHEN kind = 1 THEN items.id END, \
+        CASE WHEN kind = 2 THEN items.id ELSE r.roster_id END \
+    FROM unnest($1::integer[], $2::bigint[]) WITH ORDINALITY AS items (kind, id, n) \
+    LEFT JOIN croffle.chat_sessions s ON kind = 0 AND s.id = items.id AND s.room IS NOT NULL \
+    LEFT JOIN croffle.people_rooms r ON r.id = s.room";
 
 #[derive(Serialize)]
 struct Tree {
@@ -244,6 +286,11 @@ struct Folder {
 #[derive(Serialize, sqlx::FromRow)]
 struct Chat {
     id: i64,
+    /// The room of a chat with friends.
+    #[sqlx(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    room: Option<String>,
+    /// Zero for a chat with friends.
     bot_id: i64,
     members: Vec<i64>,
     title: String,
@@ -258,7 +305,7 @@ struct Chat {
     fork: Option<Json<Fork>>,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_message: Option<latest::Message>,
+    last_message: Option<latest::Last>,
 }
 
 /// Where a forked chat comes from.
@@ -362,7 +409,7 @@ impl Editable {
     fn archive(self) -> &'static str {
         match self {
             Self::Chat => {
-                "UPDATE croffle.sessions SET archived = $2, hidden = hidden AND NOT $2 \
+                "UPDATE croffle.chat_sessions SET archived = $2, hidden = hidden AND NOT $2 \
                  WHERE id = $1 AND NOT channel_only"
             }
             Self::Folder => "UPDATE croffle.chat_folders SET archived = $2 WHERE id = $1",
@@ -370,15 +417,15 @@ impl Editable {
     }
 }
 
-const MOVE_CHAT: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_hand = true \
+const MOVE_CHAT: &str = "UPDATE croffle.chat_sessions SET folder_id = $2, placed_by_hand = true \
      WHERE id = $1 AND NOT channel_only";
 /// Updating the view excludes closed rooms and worker copies just as on read.
 const MOVE_ROOM: &str = "UPDATE croffle.roster_rooms SET folder_id = $2 WHERE roster_id = $1";
-const PIN: &str = "UPDATE croffle.sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
+const PIN: &str = "UPDATE croffle.chat_sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
 /// Shown again, a chat leaves an archived folder for the root, as
 /// [`UNARCHIVE`] does, or it would go from one hidden place to another.
 const HIDE: &str = "\
-    UPDATE croffle.sessions s SET hidden = $2, archived = s.archived AND NOT $2, \
+    UPDATE croffle.chat_sessions s SET hidden = $2, archived = s.archived AND NOT $2, \
         folder_id = CASE WHEN s.hidden AND NOT $2 AND EXISTS ( \
             SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id \
         ) THEN NULL ELSE s.folder_id END \
@@ -416,10 +463,11 @@ struct Changed {
 }
 
 /// `GET /api/chat/tree`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
     let read = async {
-        api::device(&state, &headers).await?;
-        load(&state).await
+        api::device(&state, &parts.headers).await?;
+        load(&state, posts::listed(&state, &parts.extensions).await?).await
     };
     match read.await {
         Ok(tree) => api::respond(StatusCode::OK, &tree),
@@ -433,6 +481,10 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
+    let friends = match posts::listed(&state, request.extensions()).await {
+        Ok(friends) => friends,
+        Err(fault) => return http::fault(fault),
+    };
     let change: Change = match api::read_json_within(request, MAX_TREE_BYTES).await {
         Ok(change) => change,
         Err(response) => return response,
@@ -442,7 +494,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         // the AI answers.
         Change::Organize {} => organize::run(&state, device).await,
         Change::UndoOrganize { id } => organize::undo(&state, device, id).await,
-        change => apply(&state, device, change).await,
+        change => apply(&state, device, change, friends).await,
     };
     match changed {
         Ok(id) => api::respond(StatusCode::OK, &Changed { id }),
@@ -451,8 +503,9 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
 }
 
 /// Folders, chats with their latest messages, room IDs and the order from
-/// one snapshot, as [`get`] answers them.
-pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
+/// one snapshot, as [`get`] answers them. `friends` is whether those with
+/// friends are among the chats.
+pub(crate) async fn load(state: &AppState, friends: bool) -> Result<impl Serialize, Fault> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -463,9 +516,20 @@ pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
         .bind(MAX_TITLE_CHARS as i32)
         .fetch_all(&mut *tx)
         .await?;
-    latest::fill(&mut tx, &mut chats).await?;
-    let rooms = sqlx::query_as(ROOMS).fetch_all(&mut *tx).await?;
-    let order = entries(&mut tx).await?;
+    if friends {
+        chats.extend(
+            sqlx::query_as::<_, Chat>(FRIENDS)
+                .fetch_all(&mut *tx)
+                .await?,
+        );
+        chats.sort_unstable_by_key(|chat| chat.id);
+    }
+    latest::fill(&mut tx, &mut chats, friends).await?;
+    let rooms = sqlx::query_as(ROOMS)
+        .bind(friends)
+        .fetch_all(&mut *tx)
+        .await?;
+    let order = entries(&mut tx, friends).await?;
     tx.commit().await?;
     Ok(Tree {
         folders,
@@ -475,11 +539,62 @@ pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
     })
 }
 
+/// Refuses `change` when it is about a chat with friends that the page does
+/// not know (`friends`) or that cannot change so: its name is that of the
+/// room, and one that is over stays in the archive.
+async fn check_friends(
+    tx: &mut Transaction<'_, Postgres>,
+    change: &Change,
+    friends: bool,
+) -> Result<(), Fault> {
+    let (Change::Rename {
+        kind: Editable::Chat,
+        id,
+        ..
+    }
+    | Change::Move {
+        kind: Item::Chat,
+        id,
+        ..
+    }
+    | Change::Archive {
+        kind: Editable::Chat,
+        id,
+        ..
+    }
+    | Change::Pin { id, .. }
+    | Change::Hide { id, .. }) = change
+    else {
+        return Ok(());
+    };
+    let over: Option<bool> = sqlx::query_scalar(
+        "SELECT r.status = 'closed' FROM croffle.chat_sessions s \
+         JOIN croffle.people_rooms r ON r.id = s.room WHERE s.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match (over, change) {
+        (None, _) => Ok(()),
+        (Some(_), Change::Rename { .. }) => Err(Fault::Invalid),
+        (Some(_), _) if !friends => Err(Fault::Invalid),
+        (
+            Some(true),
+            Change::Archive {
+                archived: false, ..
+            }
+            | Change::Hide { hidden: true, .. },
+        ) => Err(Fault::Conflict),
+        (Some(_), _) => Ok(()),
+    }
+}
+
 /// Applies `change` for `device` with its `chat_tree` event; returns the
-/// ID of the item created or changed.
-async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fault> {
+/// ID of the item created or changed. `friends` is as in [`load`].
+async fn apply(state: &AppState, device: i64, change: Change, friends: bool) -> Result<i64, Fault> {
     let mut tx = state.pool.begin().await?;
     lock(&mut tx).await?;
+    check_friends(&mut tx, &change, friends).await?;
     // A move may take chats into an archived folder.
     let hides = matches!(
         change,
@@ -525,7 +640,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
                 kind: target_kind,
                 id: target_id,
             };
-            reorder(&mut tx, Entry { kind, id }, target, after).await?
+            reorder(&mut tx, Entry { kind, id }, target, after, friends).await?
         }
         Change::Pin { id, pinned } => update(&mut tx, PIN, id, pinned).await?,
         Change::Archive { kind, id, archived } => {
@@ -752,7 +867,7 @@ pub(super) async fn forked_chat(
         kind: Item::Chat,
         id,
     });
-    reorder(tx, fork, source, true).await?;
+    reorder(tx, fork, source, true, true).await?;
     Ok(chat)
 }
 
@@ -981,14 +1096,15 @@ async fn create_folder(tx: &mut Transaction<'_, Postgres>, title: &str) -> Resul
 
 /// Places `item` just after or before `target` in the order and stores the
 /// whole order; returns the ID of `item`. `Invalid` when either does not
-/// exist or both are the same.
+/// exist or both are the same. `friends` is as in [`load`].
 async fn reorder(
     tx: &mut Transaction<'_, Postgres>,
     item: Entry,
     target: Entry,
     after: bool,
+    friends: bool,
 ) -> Result<i64, Fault> {
-    let mut order = entries(tx).await?;
+    let mut order = entries(tx, friends).await?;
     let from = order
         .iter()
         .position(|entry| *entry == item)
@@ -1021,9 +1137,13 @@ async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &[Entry]) -> Resu
     Ok(())
 }
 
-/// Every listed item once, in order (see [`ORDER`]).
-async fn entries(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Entry>, Fault> {
-    Ok(sqlx::query_as(ORDER).fetch_all(&mut **tx).await?)
+/// Every listed item once, in order (see [`ORDER`]). `friends` is as in
+/// [`load`].
+async fn entries(tx: &mut Transaction<'_, Postgres>, friends: bool) -> Result<Vec<Entry>, Fault> {
+    Ok(sqlx::query_as(ORDER)
+        .bind(friends)
+        .fetch_all(&mut **tx)
+        .await?)
 }
 
 /// Runs `statement`, which sets the item `$1` to `$2`, and returns `id`;

@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::ai::tools::asking::schema::{self, Quick};
 use crate::chat::tree;
+use crate::http::AppState;
 use crate::{Fault, guard};
 
 pub(super) mod reply;
@@ -15,6 +16,7 @@ pub(super) mod text;
 
 use super::language::Language;
 use super::policy::{self, Category, Topic};
+use super::{extras, rooms};
 
 /// The title of a bot's main chat until someone renames it. The app shows
 /// the bot's name alone for it (`web/src/features/labels.ts`).
@@ -111,9 +113,9 @@ const SOURCE: &str = concat!(
         ELSE false END"
 );
 
-/// What an alert is about.
+/// What an alert of a chat with bots is about.
 #[derive(Clone, Copy)]
-enum Subject {
+enum Matter {
     Reply,
     Question,
     Approval,
@@ -142,7 +144,56 @@ pub(super) struct Source {
     caption: Option<String>,
 }
 
-pub(super) async fn source(
+/// An event that a device is alerted for.
+pub(super) enum Subject {
+    /// Of a chat with bots.
+    Chat(Source),
+    Post(rooms::Post),
+}
+
+/// The event at `cursor` while `device` wants an alert for it.
+pub(super) async fn subject(
+    state: &AppState,
+    cursor: i64,
+    with_text: bool,
+    device: i64,
+) -> Result<Option<Subject>, Fault> {
+    if let Some(source) = source(&state.pool, cursor, with_text, device).await? {
+        return Ok(Some(Subject::Chat(source)));
+    }
+    let post = rooms::source(&state.pool, &state.accounts, cursor, device).await?;
+    Ok(post.map(Subject::Post))
+}
+
+impl Subject {
+    pub(super) fn topic(&self) -> Topic {
+        match self {
+            Self::Chat(source) => source.topic(),
+            Self::Post(post) => post.topic(),
+        }
+    }
+
+    pub(super) fn kind(&self) -> &'static str {
+        match self {
+            Self::Chat(source) => source.kind(),
+            Self::Post(_) => extras::KIND,
+        }
+    }
+
+    pub(super) async fn alert(
+        self,
+        pool: &PgPool,
+        binding: String,
+        language: Language,
+    ) -> Result<Alert, Fault> {
+        match self {
+            Self::Chat(source) => source.alert(pool, binding, language).await,
+            Self::Post(post) => Ok(post.alert(binding, language)),
+        }
+    }
+}
+
+async fn source(
     pool: &PgPool,
     cursor: i64,
     with_text: bool,
@@ -167,27 +218,27 @@ impl Source {
     pub(super) fn topic(&self) -> Topic {
         Topic {
             chat: (self.session_id != 0).then(|| format!("chat:{}", self.session_id)),
-            category: match self.subject() {
-                Subject::Reply if self.scheduled => Category::Scheduled,
-                Subject::Reply => Category::Replies,
+            category: match self.matter() {
+                Matter::Reply if self.scheduled => Category::Scheduled,
+                Matter::Reply => Category::Replies,
                 _ => Category::Important,
             },
             at_ms: self.created_at_ms,
         }
     }
 
-    fn subject(&self) -> Subject {
+    fn matter(&self) -> Matter {
         match self.kind.as_str() {
-            "ask_requested" => Subject::Question,
-            "approval_requested" => Subject::Approval,
-            _ => Subject::Reply,
+            "ask_requested" => Matter::Question,
+            "approval_requested" => Matter::Approval,
+            _ => Matter::Reply,
         }
     }
 
     pub(super) fn kind(&self) -> &'static str {
-        match self.subject() {
-            Subject::Reply => "reply_finished",
-            Subject::Question | Subject::Approval => "answer_needed",
+        match self.matter() {
+            Matter::Reply => "reply_finished",
+            Matter::Question | Matter::Approval => "answer_needed",
         }
     }
 
@@ -219,26 +270,26 @@ impl Source {
         language: Language,
     ) -> Result<Alert, Fault> {
         let texts = language.texts();
-        let subject = self.subject();
-        let label = match subject {
-            Subject::Reply => texts.reply_finished,
-            Subject::Question => texts.answer_needed,
-            Subject::Approval => texts.approval_needed,
+        let matter = self.matter();
+        let label = match matter {
+            Matter::Reply => texts.reply_finished,
+            Matter::Question => texts.answer_needed,
+            Matter::Approval => texts.approval_needed,
         };
-        let scheduled = self.scheduled && matches!(subject, Subject::Reply);
+        let scheduled = self.scheduled && matches!(matter, Matter::Reply);
         let title = text::title(
             self.bot.as_deref().unwrap_or_default(),
             self.chat(texts.new_chat),
-            match subject {
-                Subject::Reply => scheduled.then_some(texts.scheduled),
+            match matter {
+                Matter::Reply => scheduled.then_some(texts.scheduled),
                 _ => Some(label),
             },
         );
-        let (body, mode) = match subject {
-            Subject::Reply => (reply::body(pool, &self, language).await?, None),
+        let (body, mode) = match matter {
+            Matter::Reply => (reply::body(pool, &self, language).await?, None),
             // Its words may tell of a conversation that the app does not show.
-            Subject::Question if self.session_id == 0 => (texts.answer_in_app.to_owned(), None),
-            Subject::Question => match self.quick() {
+            Matter::Question if self.session_id == 0 => (texts.answer_in_app.to_owned(), None),
+            Matter::Question => match self.quick() {
                 Some((body, mode)) => (body, Some(mode)),
                 None => (
                     text::body(self.question.as_deref().unwrap_or_default(), label),
@@ -246,8 +297,8 @@ impl Source {
                 ),
             },
             // The action is only shown in the app, where it is decided.
-            Subject::Approval if self.session_id == 0 => (texts.review_in_app.to_owned(), None),
-            Subject::Approval => (texts.review_in_chat.to_owned(), None),
+            Matter::Approval if self.session_id == 0 => (texts.review_in_app.to_owned(), None),
+            Matter::Approval => (texts.review_in_chat.to_owned(), None),
         };
         // Stripping markup or hidden characters can join guarded fragments
         // into a credential. Keep the click target with safe, generic text,
@@ -265,7 +316,7 @@ impl Source {
             title,
             body,
             scheduled,
-            approval: matches!(subject, Subject::Approval),
+            approval: matches!(matter, Matter::Approval),
             question: self
                 .request_id
                 .zip(mode)

@@ -399,6 +399,7 @@ fn item(
         chat,
         unread: 1,
         action: None,
+        logged: false,
     })
 }
 

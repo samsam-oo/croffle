@@ -689,15 +689,15 @@ impl<'t, 'a> Rpc<'t, 'a> {
                     // Separate the turn's messages, for example progress
                     // notes before a tool call and the final answer.
                     if item.as_deref() != Some(item_id) {
-                        if !turn.channel && item.is_some() {
+                        if turn.live {
+                            turn.another().await?;
+                        } else if !turn.channel && item.is_some() {
                             self.turn.text("\n\n").await?;
                         }
                         item = Some(item_id.to_owned());
-                        if turn.channel {
-                            final_text.clear();
-                        }
+                        final_text.clear();
                     }
-                    if turn.channel {
+                    if turn.held() {
                         final_text.push_str(delta);
                     } else {
                         self.turn.text(delta).await?;
@@ -770,7 +770,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
                         _ => Err(Fault::Unavailable),
                     };
                     self.settle_late(&mut steer).await;
-                    if outcome.is_ok() && turn.channel {
+                    if outcome.is_ok() && turn.held() {
                         turn.text(&final_text).await?;
                     }
                     return outcome;
@@ -1321,6 +1321,7 @@ mod tests {
                             .collect();
                         seen.push(format!("images:{}", encoded.join(",")));
                     }
+                    Piece::Another => seen.push("another".to_owned()),
                     Piece::Drawing { id } => seen.push(format!("drawing:{id}")),
                     Piece::Drawn { id, made } => seen.push(match made {
                         Ok(made) if made.reduced => format!("drawn:{id}:reduced"),
@@ -1466,7 +1467,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                     Piece::Text(text) => seen.push(text),
                     Piece::Web { label, .. } => seen.push(label),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
-                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
+                    Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Steered(steered) => {
                         seen.push(steered.user().to_string());
@@ -1687,7 +1688,7 @@ read -r l
                         steered.accept();
                     }
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
-                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
+                    Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(format!("fallback:{next}")),
                 }
             }

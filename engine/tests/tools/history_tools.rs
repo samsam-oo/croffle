@@ -23,7 +23,7 @@ use croffle_engine::nodes::Hub;
 use croffle_proto::v1;
 use serde_json::{Value, json};
 
-use crate::support::TestDb;
+use crate::support::{TestDb, rooms};
 
 mod files;
 
@@ -315,6 +315,28 @@ async fn a_user_message_names_the_message_it_answers() {
         let read = setup.search(json!({"op": "read", "id": id})).await;
         assert_eq!(read["message"].get("reply_to"), reply_to.as_ref(), "{read}");
     }
+    setup.finish().await;
+}
+
+/// A bot asked elsewhere never comes upon what a friend wrote in a room.
+#[tokio::test(flavor = "multi_thread")]
+async fn neither_history_nor_recall_finds_a_friends_post() {
+    let mut setup = Setup::start().await;
+    let (_, post) = rooms::friend_post(&setup.pool, "The windmill key is under the mat").await;
+    let earlier = setup.add("user", "windmill photos").await;
+    setup.add("user", "now").await;
+    setup.run("").await;
+    let found = setup.search(json!({"op":"search", "q":"windmill"})).await;
+    assert_eq!(hits(&found), [user(earlier)]);
+    let recalled = setup.search(json!({"op":"recall", "q":"windmill"})).await;
+    assert!(
+        !recalled.to_string().contains("under the mat"),
+        "{recalled}"
+    );
+    assert_eq!(
+        setup.call(json!({"op":"read", "id":post})).await,
+        Err(Fault::Invalid)
+    );
     setup.finish().await;
 }
 

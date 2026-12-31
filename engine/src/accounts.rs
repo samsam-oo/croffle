@@ -155,27 +155,31 @@ impl Accounts {
         }
     }
 
-    /// Wake only an already-open participant. Notifications never open a
-    /// workspace, grant authority, or carry another participant's identity.
-    pub(crate) fn changed(&self, id: &str, method: croffle_proto::v1::RpcMethod) {
-        let Ok(registry) = self.registry() else {
-            return;
-        };
+    /// The services of participant `id` if its workspace is already open.
+    /// Never opens one and is no source of authority.
+    pub(crate) fn opened(&self, id: &str) -> Option<AppState> {
+        let registry = self.registry().ok()?;
         if registry
             .primary_id
             .get()
             .is_some_and(|primary| primary == id)
         {
-            if let Ok(state) = registry.primary() {
-                state.changes.publish(method);
-            }
-            return;
+            return registry.primary().ok();
         }
-        let workspaces = registry
+        registry
             .workspaces
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(state) = workspaces.get(id).and_then(|slot| slot.state.get()) {
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)?
+            .state
+            .get()
+            .cloned()
+    }
+
+    /// Wake only an already-open participant. Notifications never open a
+    /// workspace, grant authority, or carry another participant's identity.
+    pub(crate) fn changed(&self, id: &str, method: croffle_proto::v1::RpcMethod) {
+        if let Some(state) = self.opened(id) {
             state.changes.publish(method);
         }
     }
@@ -269,6 +273,8 @@ impl Accounts {
                 // default browser socket or notification acknowledgements.
                 state.notifications = Notifications::for_member(outbound::client()?, &state.pool)?;
                 state.telemetry = root.telemetry;
+                state.live = root.live;
+                state.stream_answers = root.stream_answers;
                 Ok::<_, Fault>(state)
             })
             .await?;

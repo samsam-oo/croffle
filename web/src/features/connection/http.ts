@@ -1,5 +1,5 @@
 /** Typed paired-domain RPC adapters. Pairing alone remains HTTP bootstrap. */
-import { create } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 
 import type { BotImport } from "../bots/botImport";
 import type {
@@ -27,7 +27,10 @@ import type {
   TreeChange,
 } from "./types";
 
-import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import {
+  EventSchema,
+  type PostSchema,
+} from "../../generated/croffle/v1/envelope_pb";
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { invoke } from "./domainRpc";
 import { RpcError } from "./rpc";
@@ -40,6 +43,7 @@ import {
   isFileCount,
   isImageCount,
   isKey,
+  isPost,
   isReplyTo,
   isUploadId,
 } from "./protocol";
@@ -315,6 +319,18 @@ function lastMessage(value: Json): LastMessage {
   // Absent without images or files.
   const imageCount = count(fields["image_count"] ?? 0n);
   const fileCount = count(fields["file_count"] ?? 0n);
+  if (fields["author"] !== undefined) {
+    const at = fields["at"] ?? null;
+    return {
+      cursor: int64(fields["cursor"], 1n),
+      kind: "post",
+      ...postAuthor(fields),
+      botId: 0n,
+      actorId: 0n,
+      createdAtMs: at === null ? 0n : unixMs(at),
+      text: messageHead(head),
+    };
+  }
   if (
     (kind !== "user" && kind !== "assistant") ||
     messageHead(head) !== head ||
@@ -334,8 +350,20 @@ function lastMessage(value: Json): LastMessage {
   };
 }
 
+/** Who wrote something in a friend or group chat. */
+function postAuthor(fields: Record<string, Json>) {
+  const author = text(fields["author"]);
+  // -1 is an only bot whose number the engine never learned.
+  const authorBot = int64(fields["author_bot"] ?? 0n, -1n);
+  if (!isUploadId(author)) throw invalid();
+  return { author, authorBot: Number(authorBot) };
+}
+
 function room(value: Json): ChatRoom {
   const fields = record(value);
+  // Absent for a chat with bots.
+  const shared = optional(fields["room"] ?? null, text);
+  if (shared !== null && !isUploadId(shared)) throw invalid();
   const members = list(fields["members"] ?? null);
   // Null without a message, absent from older engines.
   const last = fields["last_message"] ?? null;
@@ -347,7 +375,9 @@ function room(value: Json): ChatRoom {
   }
   return {
     id: id(fields["id"]),
-    botId: id(fields["bot_id"]),
+    ...(shared === null
+      ? { botId: id(fields["bot_id"]) }
+      : { botId: 0, room: shared }),
     members: members.map((member) => id(member)),
     title: text(fields["title"]),
     folderId: optional(fields["folder_id"], id),
@@ -646,8 +676,9 @@ export async function requestIfChanged(
   etag: string | null,
   maxBytes: number,
   limitMs: number,
+  body?: Readonly<Record<string, Body>>,
 ): Promise<{ value: Json; etag: string | null } | null> {
-  const reply = await exchange(method, key, undefined, maxBytes, limitMs, etag);
+  const reply = await exchange(method, key, body, maxBytes, limitMs, etag);
   return reply.unchanged
     ? null
     : { value: parse(reply.raw), etag: reply.etag || null };
@@ -992,7 +1023,8 @@ function int64(value: Json | undefined, min: bigint): bigint {
  * absent `created_at_ms`, from an engine before event times, is unknown (0),
  * an absent `image_count` or `file_count`, from one before images or files,
  * is none, and an absent `call_id` or `reply_to`, from one that did not name
- * the call an outcome or the message another one answers, is 0.
+ * the call an outcome or the message another one answers, is 0. An entry of a
+ * friend or group chat has a `post`.
  */
 function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const fields = record(value);
@@ -1002,6 +1034,7 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const imageCount = count(fields["image_count"] ?? 0n);
   const fileCount = count(fields["file_count"] ?? 0n);
   const replyTo = int64(fields["reply_to"] ?? 0n, 0n);
+  const post = fields["post"];
   if (
     !CODE.test(kind) ||
     !isReplyTo(kind, replyTo) ||
@@ -1012,7 +1045,7 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   ) {
     throw invalid();
   }
-  return create(EventSchema, {
+  const event = create(EventSchema, {
     cursor: int64(fields["cursor"], 1n),
     kind,
     botId: int64(fields["bot_id"], 0n),
@@ -1020,12 +1053,32 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
     text: body,
     approvalId: int64(fields["approval_id"], 0n),
     callId: int64(fields["call_id"] ?? 0n, 0n),
-    actorId: int64(fields["actor_id"], 1n),
+    actorId: int64(fields["actor_id"], 0n),
     createdAtMs: createdAtMs === undefined ? 0n : unixMs(createdAtMs),
     imageCount,
     fileCount,
     replyTo,
+    ...(post === undefined ? {} : { post: chatPost(post) }),
   });
+  if (!isPost(event)) throw invalid();
+  return event;
+}
+
+/** The `post` of an entry; a missing field is one it does not have. */
+function chatPost(value: Json): MessageInitShape<typeof PostSchema> {
+  const fields = record(value);
+  return {
+    roomSeq: int64(fields["room_seq"], 1n),
+    author: text(fields["author"]),
+    authorBot: int64(fields["author_bot"], -1n),
+    id: text(fields["id"]),
+    step: text(fields["step"]),
+    to: text(fields["to"] ?? ""),
+    toBot: int64(fields["to_bot"] ?? 0n, -1n),
+    answers: text(fields["answers"] ?? ""),
+    quote: text(fields["quote"] ?? ""),
+    batch: text(fields["batch"] ?? ""),
+  };
 }
 
 /**
@@ -1321,6 +1374,57 @@ export async function loadQuotes(
 }
 
 /**
+ * `ChatQuotes` for a friend or group chat: its posts with those `ids`, each
+ * with the start of its text, without those it does not have. One not asked
+ * for, or told twice, is refused.
+ */
+export async function loadPosts(
+  key: string,
+  sessionId: bigint,
+  ids: readonly string[],
+): Promise<readonly ChatEvent[]> {
+  const left = new Set(ids);
+  if (
+    sessionId <= 0n ||
+    sessionId > MAX_INT64 ||
+    left.size !== ids.length ||
+    left.size === 0 ||
+    left.size > MAX_QUOTES ||
+    !ids.every(isUploadId)
+  ) {
+    throw invalid();
+  }
+  const fields = record(
+    await request(
+      RpcMethod.CHAT_QUOTES,
+      key,
+      { session_id: sessionId, posts: ids },
+      undefined,
+      QUOTES_LIMIT_MS,
+    ),
+  );
+  return list(fields["posts"] ?? null, MAX_QUOTES).map((item) => {
+    const event = chatEvent(
+      {
+        ...record(item),
+        kind: "post",
+        bot_id: 0n,
+        approval_id: 0n,
+        actor_id: 0n,
+      },
+      sessionId,
+    );
+    if (
+      !left.delete(event.post?.id ?? "") ||
+      Array.from(event.text).length > MAX_QUOTE_CHARS
+    ) {
+      throw invalid();
+    }
+    return event;
+  });
+}
+
+/**
  * `ChatFork`: copies the chat up to the message at `cursor`, or
  * all of it for 0; resolves to the new chat's ID.
  */
@@ -1445,17 +1549,19 @@ export async function searchMessages(
   const hits = list(fields["results"] ?? null, SEARCH_PAGE).map((item) => {
     const hit = record(item);
     const role = hit["role"];
+    const found = {
+      cursor: int64(hit["cursor"], 1n),
+      sessionId: id(hit["session_id"]),
+      createdAtMs: time(hit["created_at_ms"]),
+      snippet: text(hit["snippet"]),
+    };
+    if (hit["author"] !== undefined) {
+      return { ...found, botId: 0, role: "post", ...postAuthor(hit) } as const;
+    }
     if (role !== "user" && role !== "assistant") {
       throw invalid();
     }
-    return {
-      cursor: int64(hit["cursor"], 1n),
-      sessionId: id(hit["session_id"]),
-      botId: count(hit["bot_id"]),
-      role,
-      createdAtMs: time(hit["created_at_ms"]),
-      snippet: text(hit["snippet"]),
-    } as const;
+    return { ...found, botId: count(hit["bot_id"]), role } as const;
   });
   const next = optional(fields["next"], (value) => int64(value, 1n));
   if (next !== null && before !== null && next >= before) {

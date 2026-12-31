@@ -13,6 +13,8 @@ mod direct;
 mod expand;
 mod federation;
 mod group;
+mod room_chats;
+mod room_log;
 
 fn contact<'a>(snapshot: &'a Value, peer: &Device) -> &'a Value {
     snapshot["contacts"]

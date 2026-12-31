@@ -152,6 +152,8 @@ services:
       # CROFFLE_AI: AI provider for a fresh database (codex or claude).
       # CROFFLE_CLAUDE_AUTOCOMPACT: context size at which Claude Code
       # compacts during a turn; by model while unset.
+      # CROFFLE_STREAM_ROOM_ANSWERS: 1 shows people in a shared chat a bot's
+      # reply while it is written; only that it answers while unset.
       # CROFFLE_MCP_ENDPOINTS: exact comma-separated MCP server URLs that
       # may be on a loopback or private address; none while unset.
       # CROFFLE_MCP_RESULT_BUDGET: characters of one MCP tool result the AI
@@ -166,6 +168,7 @@ services:
       # .env.hot or the repository.
       CROFFLE_AI:
       CROFFLE_CLAUDE_AUTOCOMPACT:
+      CROFFLE_STREAM_ROOM_ANSWERS:
       CROFFLE_VAULT_PROVIDERS:
       CROFFLE_MCP_ENDPOINTS:
       CROFFLE_MCP_RESULT_BUDGET:

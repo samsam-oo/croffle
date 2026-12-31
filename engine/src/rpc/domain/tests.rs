@@ -13,7 +13,11 @@ fn origin(mut headers: HeaderMap) -> Origin {
             &mut headers,
         )
         .expect("admitted local client");
-    Origin { headers, client }
+    Origin {
+        headers,
+        client,
+        rooms: false.into(),
+    }
 }
 
 fn invocation(method: RpcMethod) -> RpcInvoke {

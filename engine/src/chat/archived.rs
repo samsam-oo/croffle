@@ -5,6 +5,11 @@
 //! retired chats. It reuses search's literal words, the tree's displayed titles
 //! and its exact last-message previews. See the complete contract beside
 //! Message search in `docs/security.md`.
+//!
+//! A page that knows chats with friends (module [`super::posts`]) also gets
+//! those that are over or archived, with `room` and `bot_id` 0. They are groups
+//! to the filter `kind`, and a match in one names its `author` and
+//! `author_bot` instead of a role.
 
 use std::time::Duration;
 
@@ -16,7 +21,7 @@ use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::Semaphore;
 
-use super::{search, tree};
+use super::{posts, search, tree};
 use crate::db::PgPool;
 use crate::http::{self, AppState};
 use crate::{Fault, api};
@@ -45,26 +50,29 @@ const LIST: &str = concat!(
             p.archived OR f.archived, greatest(p.archived_at_ms, f.archived_at_ms), p.depth + 1 \
         FROM croffle.chat_folders f JOIN folders p ON f.parent_id = p.id WHERE p.depth < 8 \
     ), candidates AS MATERIALIZED ( \
-        SELECT s.id, s.bot_id, s.members, ",
+        SELECT s.id, s.room, coalesce(s.bot_id, 0) AS bot_id, s.members, ",
     tree::displayed_title!(),
     " AS title, s.folder_id, coalesce(f.path, '[]'::jsonb) AS folder_path, \
             coalesce(f.text_path, '') AS text_path, \
             s.archived, coalesce(f.archived, false) AS archived_by_folder, \
             greatest(r.archived_at_ms, f.archived_at_ms) AS archived_at_ms, \
             floor(extract(epoch FROM s.created_at) * 1000)::bigint AS created_at_ms, \
-            coalesce((SELECT max(e.cursor) FROM croffle.events e \
+            coalesce((SELECT max(e.cursor) FROM croffle.chat_events e \
                 WHERE e.session_id = s.id AND e.cursor <= $3 \
-                    AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
-                        'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), \
-                0) AS activity \
-        FROM croffle.sessions s JOIN croffle.session_records r ON r.id = s.id \
+                    AND CASE WHEN e.room_seq = 0 \
+                        THEN e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', 'notice', \
+                            'notice_sent', 'job_state', 'chat_rewound', 'chat_restored') \
+                        ELSE ",
+    posts::shown!("e"),
+    " END), 0) AS activity \
+        FROM croffle.chat_sessions s JOIN croffle.session_records r ON r.id = s.id \
         LEFT JOIN folders f ON f.id = s.folder_id \
-        WHERE s.id <= $4 AND NOT s.channel_only AND NOT s.hidden \
+        WHERE s.id <= $4 AND ($24 OR s.room IS NULL) AND NOT s.channel_only AND NOT s.hidden \
             AND (s.archived OR coalesce(f.archived, false)) \
             AND ($20::boolean IS NULL OR coalesce(f.archived, false) = $20) \
             AND ($5::bigint IS NULL OR s.bot_id = $5 OR $5 = ANY(s.members)) \
             AND (NOT $6 OR s.folder_id IS NOT DISTINCT FROM $7::bigint) \
-            AND ($8::text IS NULL OR (CASE WHEN cardinality(s.members) = 0 \
+            AND ($8::text IS NULL OR (CASE WHEN s.room IS NULL AND cardinality(s.members) = 0 \
                 THEN 'direct' ELSE 'group' END) = $8) \
     ), keyed AS ( \
         SELECT c.*, hit.message_source, CASE $9::text WHEN 'activity_desc' THEN activity \
@@ -74,11 +82,12 @@ const LIST: &str = concat!(
         FROM candidates c LEFT JOIN LATERAL ( \
             SELECT jsonb_build_object('cursor', m.cursor, 'bot_id', m.bot_id, \
                 'role', CASE WHEN e.kind IN ('user', 'import_user', 'import_user_part') \
-                    THEN 'user' ELSE 'assistant' END, 'created_at_ms', m.created_at_ms, \
+                    THEN 'user' WHEN e.room_seq > 0 THEN 'post' ELSE 'assistant' END, \
+                'author', e.author, 'author_bot', e.author_bot, 'created_at_ms', m.created_at_ms, \
                 'cut', x.start > 1, 'text', substr(e.text, x.start, $22), \
                 'more', char_length(e.text) >= x.start + $22) AS message_source \
-            FROM croffle.events e CROSS JOIN LATERAL ( \
-                SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.events n \
+            FROM croffle.chat_events e CROSS JOIN LATERAL ( \
+                SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
                 WHERE n.session_id = e.session_id AND n.cursor >= e.cursor AND n.cursor <= $3 \
                     AND n.kind NOT IN ('import_user_part', 'import_assistant_part') \
                 ORDER BY n.cursor LIMIT 1 \
@@ -88,10 +97,11 @@ const LIST: &str = concat!(
             ) x \
             WHERE $19::boolean AND cardinality($14::text[]) > 0 \
                 AND e.session_id = c.id AND e.cursor <= $3 \
-                AND e.kind IN ('user', 'assistant', 'assistant_part', \
+                AND (e.kind IN ('user', 'assistant', 'assistant_part', \
                     'import_user', 'import_assistant', \
-                    'import_user_part', 'import_assistant_part') \
-                AND NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
+                    'import_user_part', 'import_assistant_part') OR ",
+    posts::shown!("e"),
+    ") AND NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
                     WHERE strpos(lower(e.text), lower(w)) = 0) \
             ORDER BY e.cursor DESC LIMIT 1 \
         ) hit ON true WHERE \
@@ -109,7 +119,7 @@ const LIST: &str = concat!(
                         AND NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
                             WHERE strpos(lower(b.name), lower(w)) = 0)) \
                 OR hit.message_source IS NOT NULL) \
-    ) SELECT k.*, (SELECT nullif(e.created_at_ms, 0) FROM croffle.events e \
+    ) SELECT k.*, (SELECT nullif(e.created_at_ms, 0) FROM croffle.chat_events e \
         WHERE e.cursor = k.activity) AS last_activity_at_ms, \
         coalesce((SELECT jsonb_agg(jsonb_build_object('id', b.id, 'name', b.name) \
             ORDER BY b.id <> k.bot_id, array_position(k.members, b.id), b.id) \
@@ -238,6 +248,8 @@ struct Folder {
 enum Role {
     User,
     Assistant,
+    /// Of `author` in a chat with friends.
+    Post,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +257,8 @@ struct MessageSource {
     cursor: i64,
     bot_id: i64,
     role: Role,
+    author: Option<String>,
+    author_bot: i64,
     created_at_ms: i64,
     cut: bool,
     text: String,
@@ -256,6 +270,10 @@ struct MessageMatch {
     cursor: i64,
     bot_id: i64,
     role: Role,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_bot: Option<i64>,
     created_at_ms: i64,
     snippet: String,
 }
@@ -266,6 +284,8 @@ impl From<MessageSource> for MessageMatch {
             cursor: source.cursor,
             bot_id: source.bot_id,
             role: source.role,
+            author_bot: source.author.is_some().then_some(source.author_bot),
+            author: source.author,
             created_at_ms: source.created_at_ms,
             snippet: search::snippet(&source.text, source.cut, source.more),
         }
@@ -275,6 +295,8 @@ impl From<MessageSource> for MessageMatch {
 #[derive(sqlx::FromRow, Serialize)]
 struct Chat {
     id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    room: Option<String>,
     bot_id: i64,
     members: Vec<i64>,
     bots: Json<Vec<Bot>>,
@@ -296,7 +318,7 @@ struct Chat {
     last_message_at_ms: Option<i64>,
     last_activity_at_ms: Option<i64>,
     #[sqlx(skip)]
-    last_message: Option<tree::latest::Message>,
+    last_message: Option<tree::latest::Last>,
     #[serde(skip)]
     message_source: Option<Json<MessageSource>>,
     #[sqlx(skip)]
@@ -311,7 +333,12 @@ pub(crate) struct Page {
 
 /// Domain entry point for an authenticated workspace, also usable by a future
 /// transport. Read-only; neither restoring nor active search is involved.
-pub(crate) async fn list(pool: &PgPool, request: RequestBody) -> Result<Page, Fault> {
+/// `friends` is whether it has chats with friends.
+pub(crate) async fn list(
+    pool: &PgPool,
+    request: RequestBody,
+    friends: bool,
+) -> Result<Page, Fault> {
     let query = request.q.as_deref().map(search::words).transpose()?;
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit)
@@ -332,9 +359,12 @@ pub(crate) async fn list(pool: &PgPool, request: RequestBody) -> Result<Page, Fa
         return Err(Fault::Invalid);
     }
     let _permit = ARCHIVES.acquire().await.map_err(|_| Fault::Unavailable)?;
-    tokio::time::timeout(PAGE_TIME, page(pool, &request, query.as_deref(), limit))
-        .await
-        .map_err(|_| Fault::Unavailable)?
+    tokio::time::timeout(
+        PAGE_TIME,
+        page(pool, &request, query.as_deref(), limit, friends),
+    )
+    .await
+    .map_err(|_| Fault::Unavailable)?
 }
 
 fn dates(from: Option<i64>, to: Option<i64>) -> bool {
@@ -348,6 +378,7 @@ async fn page(
     request: &RequestBody,
     query: Option<&[String]>,
     limit: i64,
+    friends: bool,
 ) -> Result<Page, Fault> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -363,7 +394,8 @@ async fn page(
     } else {
         sqlx::query_as::<_, (i64, i64)>(
             "SELECT coalesce(max(id), 0), \
-                coalesce((SELECT max(cursor) FROM croffle.events), 0) FROM croffle.sessions",
+                coalesce((SELECT max(cursor) FROM croffle.chat_events), 0) \
+             FROM croffle.chat_sessions",
         )
         .fetch_one(&mut *tx)
         .await?
@@ -393,6 +425,7 @@ async fn page(
         .bind(search::SNIPPET_LEAD as i32)
         .bind(search::SNIPPET_WINDOW)
         .bind(after.is_some_and(|cursor| cursor.unknown))
+        .bind(friends)
         .fetch_all(&mut *tx)
         .await?;
     let more = chats.len() > usize::try_from(limit).map_err(|_| Fault::Invalid)?;
@@ -424,8 +457,9 @@ async fn details(
         return Ok(());
     }
     let ids: Vec<i64> = chats.iter().map(|chat| chat.id).collect();
-    let mut previews = tree::latest::load(tx, Some(&ids), through).await?;
-    let stats: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+    let friends = chats.iter().any(|chat| chat.room.is_some());
+    let mut previews = tree::latest::load(tx, Some(&ids), through, friends).await?;
+    let mut stats: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(
         "SELECT session_id, count(*), min(nullif(created_at_ms, 0)), max(nullif(created_at_ms, 0)) \
          FROM croffle.events WHERE session_id = ANY($1) AND cursor <= $2 \
              AND kind IN ('user', 'assistant', 'import_user', 'import_assistant') \
@@ -435,6 +469,22 @@ async fn details(
     .bind(through)
     .fetch_all(&mut **tx)
     .await?;
+    if friends {
+        // One post to several bots is an entry for each.
+        let posts: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as(concat!(
+            "SELECT e.session_id, count(DISTINCT coalesce(e.post->>'batch', e.post->>'id')), \
+                 min(nullif(e.created_at_ms, 0)), max(nullif(e.created_at_ms, 0)) \
+             FROM croffle.chat_events e \
+             WHERE e.session_id = ANY($1) AND e.cursor <= $2 AND ",
+            posts::shown!("e"),
+            " GROUP BY e.session_id"
+        ))
+        .bind(&ids)
+        .bind(through)
+        .fetch_all(&mut **tx)
+        .await?;
+        stats.extend(posts);
+    }
     for chat in chats {
         chat.last_message = previews.remove(&chat.id);
         chat.message_match = chat.message_source.take().map(|Json(source)| source.into());
@@ -451,11 +501,15 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
     }
+    let friends = match posts::listed(&state, request.extensions()).await {
+        Ok(friends) => friends,
+        Err(fault) => return http::fault(fault),
+    };
     let request = match api::read_json_within(request, MAX_BYTES).await {
         Ok(request) => request,
         Err(response) => return response,
     };
-    match list(&state.pool, request).await {
+    match list(&state.pool, request, friends).await {
         Ok(page) => api::respond(StatusCode::OK, &page),
         Err(fault) => http::fault(fault),
     }

@@ -4,9 +4,10 @@
 use serde::Deserialize;
 
 use super::{Item, Sender};
+use crate::Fault;
 use crate::http::AppState;
 use crate::notifications::{self, Language};
-use crate::{Fault, people};
+use crate::people::{self, log};
 
 #[derive(sqlx::FromRow)]
 struct Viewer {
@@ -75,6 +76,7 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
     let mut bytes = viewer.friends.into_bytes();
     bytes.extend_from_slice(viewer.username.as_bytes());
     bytes.extend_from_slice(rooms.as_bytes());
+    bytes.push(u8::from(log::in_log(state.accounts.control()).await?));
     Ok(bytes)
 }
 
@@ -84,13 +86,20 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // A direct owner sees the confirmed bot's name, not a title that can
 // identify other bots the requester chose, nor the requester's account ID.
 // Cleanup keeps a read for as long as its post is a candidate.
+// With `$3` rooms are read from the log and listed among the chats, with
+// their unread posts, so an ordinary message is nothing for the Inbox.
 const POSTS: &str = "\
     WITH candidates AS ( \
-        SELECT room, target, pos, received_at, \
-            CASE WHEN $2 = ANY(mentions) THEN 'mention' ELSE kind END AS activity \
-        FROM croffle.inbox_posts \
-        WHERE kind IN ('request', 'offer') OR (received_at >= now() - interval '168 hours' \
-            AND (kind = 'reply' OR $2 = ANY(mentions))) \
+        SELECT i.room, i.target, i.pos, i.received_at, s.id IS NOT NULL AS logged, \
+            CASE WHEN $2 = ANY(i.mentions) THEN 'mention' ELSE i.kind END AS activity \
+        FROM croffle.inbox_posts i \
+        LEFT JOIN croffle.chat_sessions s ON $3 AND s.room = i.room \
+        LEFT JOIN LATERAL (SELECT p.post->>'step' AS step FROM croffle.chat_events p \
+            WHERE p.session_id = s.id AND p.room_seq > 0 AND p.room_seq > i.pos \
+            ORDER BY p.room_seq LIMIT 1) e ON true \
+        WHERE i.kind IN ('request', 'offer') OR (i.received_at >= now() - interval '168 hours' \
+            AND ($2 = ANY(i.mentions) \
+                OR (i.kind = 'reply' AND e.step IS DISTINCT FROM 'message'))) \
     ), marked AS ( \
         SELECT c.*, max(c.pos) FILTER (WHERE v.id IS NOT NULL) OVER (PARTITION BY c.room, c.activity, \
             CASE WHEN c.activity IN ('request', 'offer') THEN c.target END) AS seen \
@@ -109,7 +118,7 @@ const POSTS: &str = "\
         WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \
           AND (NOT r.direct_owner OR a.activity = 'request') \
     ) \
-    SELECT a.room, a.target, a.activity, a.total, a.unread, \
+    SELECT a.room, a.target, a.activity, a.total, a.unread, a.logged, \
            CASE WHEN a.direct_owner THEN ( \
                SELECT coalesce(o->>'bot', b->>'name') FROM jsonb_array_elements(a.members) o \
                LEFT JOIN LATERAL jsonb_array_elements(o->'bots') b ON b->'id' = p.question->'target_bot' \
@@ -143,6 +152,7 @@ struct Post {
     title: String,
     total: i64,
     unread: i64,
+    logged: bool,
     at: i64,
     sender: String,
     bot: bool,
@@ -158,6 +168,7 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
     let posts: Vec<Post> = sqlx::query_as(POSTS)
         .bind(viewer.id)
         .bind(viewer.username)
+        .bind(log::in_log(state.accounts.control()).await?)
         .fetch_all(&state.pool)
         .await?;
     let mut items = Vec::with_capacity(friends.len() + posts.len());
@@ -188,6 +199,7 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
             chat: None,
             unread: 1,
             action: None,
+            logged: false,
         });
     }
     for post in posts {
@@ -220,6 +232,8 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
             chat: Some(notifications::title(&post.title, None, None)),
             unread: post.unread,
             action: None,
+            // Whether the owner still has to decide is known here alone.
+            logged: post.logged && kind != "request",
         });
     }
     items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));

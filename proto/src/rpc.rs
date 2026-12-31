@@ -122,6 +122,7 @@ fn validate_rpc(frame: &v1::RpcFrame) -> Result<(), WireError> {
             )?;
             metadata(&reply.etag, &reply.mime, &reply.cookie)
         }
+        Payload::RoomSignal(signal) => check(!signal.json.is_empty(), "json"),
         Payload::Changed(changed) => {
             check(
                 changed.methods.len() <= v1::RpcMethod::SecurityNotificationsSet as usize,
@@ -183,6 +184,7 @@ impl fmt::Debug for v1::RpcFrame {
             Payload::SendChat(_) => "send_chat",
             Payload::Decide(_) => "decide",
             Payload::Changed(_) => "changed",
+            Payload::RoomSignal(_) => "room_signal",
         });
         f.debug_struct("RpcFrame")
             .field("id", &self.id)
@@ -218,6 +220,7 @@ impl fmt::Debug for Payload {
             Self::SendChat(_) => "SendChat { .. }",
             Self::Decide(_) => "Decide { .. }",
             Self::Changed(_) => "RpcChanged { .. }",
+            Self::RoomSignal(_) => "RoomSignal { .. }",
         })
     }
 }

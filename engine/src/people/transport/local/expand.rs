@@ -146,8 +146,10 @@ pub(super) fn merge(
     known: &[(String, Vec<i64>)],
     mut next: Vec<Member>,
 ) -> Result<(), Fault> {
-    let retitle = timeline.direct
-        || (next.len() > known.len() && timeline.title == default_title(&timeline.members, false)?);
+    let retitle = !policy::noted(timeline)
+        && (timeline.direct
+            || (next.len() > known.len()
+                && timeline.title == default_title(&timeline.members, false)?));
     for member in &mut timeline.members {
         if member.left_after.is_some() {
             continue;
@@ -214,13 +216,14 @@ pub(super) async fn replace_seats(
 ) -> Result<(), Fault> {
     sqlx::query(
         "WITH prior AS (DELETE FROM croffle.local_members WHERE room = $1 AND user_id = ANY($2) \
-             RETURNING user_id, version, delivered, policy), \
+             RETURNING user_id, version, delivered, policy, read_seq), \
          seats AS (SELECT user_id, ARRAY(SELECT bot_id FROM \
                       unnest($3::text[], $4::bigint[]) AS chosen(owner_id, bot_id) \
                       WHERE owner_id = user_id ORDER BY bot_id) AS ids \
                    FROM unnest($2::text[]) AS changed(user_id)) \
-         INSERT INTO croffle.local_members (room, user_id, bot_id, bot_ids, version, delivered, policy) \
-         SELECT $1, user_id, ids[1], ids, coalesce(version, 0), coalesce(delivered, -1), coalesce(policy, 0) \
+         INSERT INTO croffle.local_members (room, user_id, bot_id, bot_ids, version, delivered, policy, read_seq) \
+         SELECT $1, user_id, ids[1], ids, coalesce(version, 0), coalesce(delivered, -1), coalesce(policy, 0), \
+                coalesce(read_seq, 0) \
          FROM seats LEFT JOIN prior USING (user_id)",
     )
     .bind(room)

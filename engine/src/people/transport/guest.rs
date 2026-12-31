@@ -245,10 +245,10 @@ pub(super) async fn send(state: &AppState, room: &str, message: Message) -> Resu
     }
     let op = Exchange::Post {
         room: room.into(),
-        message,
+        message: message.into(),
     };
     let timeline = peer.request(room, &op).await?.ok_or(Fault::Invalid)?;
-    if !matches!(&op, Exchange::Post { message, .. } if timeline.messages.contains(message)) {
+    if !matches!(&op, Exchange::Post { message, .. } if timeline.messages.contains(&**message)) {
         return Err(Fault::Conflict);
     }
     merge(state, room, timeline).await
@@ -383,6 +383,8 @@ mod tests {
                 target_bot: None,
                 author_bot: None,
                 batch: None,
+                quote: None,
+                sent_at: None,
             }],
         };
         let mut incoming = room.clone();

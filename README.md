@@ -1380,7 +1380,13 @@ dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
 dc exec engine croffle-engine pair device      # one-time link for http://localhost:8080
 dc exec engine croffle-engine devices          # active ones only: id, kind, active
 dc exec engine croffle-engine revoke <ID>      # deletes it; repeating is fine
+dc exec engine croffle-engine rooms-in-log status   # friend and group chats; also on, off
 ```
+
+`rooms-in-log off` makes the app read friend and group chats from their
+original store again if they look wrong in the chat log. No message is lost,
+and the engine doesn't turn it back on by itself. `on` is refused until every
+room in the log equals its original. Reload open pages after either.
 
 `pair` prints only the link on standard output and a hint on standard
 error; without an origin it uses `http://localhost:8080`. Common errors
@@ -5066,7 +5072,8 @@ the app. To expose nothing but the exchange, set up your own proxy instead:
 1. Choose a domain you control, for example `chat.example.com`. Point it
    at your HTTPS reverse proxy and install a publicly trusted certificate.
    Keep the engine port private. Allow outbound DNS and HTTPS to peers.
-2. At that domain forward **only `POST /api/federation/exchange`** from
+2. At that domain forward **only `POST /api/federation/exchange` and the
+   WebSocket `GET /api/federation/link`** from
    the public internet. Deny other methods and paths, including
    paired app access, the app, pairing, `/rpc`, `/rpc/media` and `/node`.
    Don't redirect the exchange. Preserve `Host` and the exact request body.

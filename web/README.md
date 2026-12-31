@@ -141,6 +141,14 @@ friendship. Nobody can create or join one any more. The owner's private requests
 and delegated questions also appear in the direct chat with their bot
 ([ADR 0163](../docs/adr/0163-local-accounts-and-friends.md), proposed).
 
+Where the engine keeps a room's posts in the chat log, the room is listed,
+pinned, filed, hidden, archived and searched like any chat, and its history
+loads in pages. `PeopleGet` with `log: true` then leaves the posts out. The
+screen also shows who is typing, a bot's answer as it is written, and how many
+have not read a post. Rename it from its title. What an older server in the
+room can't do is off, with a note that names whose server needs an update.
+With an older engine, or the setting off, rooms work as before.
+
 Nodes are managed in Settings → Connections → Nodes, and one live screen
 floats over the open chat, showing a node's desktop or a bot's browser
 (the default one, which is not a node, or one on a node, chosen with

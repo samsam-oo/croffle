@@ -8,6 +8,7 @@ use super::*;
 use crate::{fakes, support};
 
 mod domain;
+mod link;
 mod retry;
 mod upgrade;
 

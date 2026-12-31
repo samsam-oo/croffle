@@ -35,6 +35,9 @@
 //!   - `delete-invitation-rooms --confirm <TOTAL>`: close these rooms and
 //!     delete them with their history for good, only if there are exactly
 //!     `TOTAL`. Needs a backup first; nothing brings them back;
+//!   - `rooms-in-log status|on|off`: show or set whether friend and group
+//!     chats are read from the chat log. `off` lasts until `on`, which is
+//!     refused unless every copy in the log equals its original;
 //!   - `devices`: list active devices and nodes as `<id> <kind> active`,
 //!     without key material;
 //!   - `revoke <id>`: revoke a device or node, deleting it;
@@ -66,7 +69,7 @@ use croffle_engine::people::invitation_rooms::{self, Stopped};
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
     accounts, ai, chat, db, federation, healthcheck, http, logging, node_wire, nodes, outbound,
-    script, secrets, server, web,
+    people, script, secrets, server, web,
 };
 use tokio::net::TcpListener;
 use url::{Host, Url};
@@ -83,6 +86,8 @@ usage: croffle-engine [COMMAND]
                                         delete these rooms and their history for good,
                                         if there are exactly TOTAL; back up the
                                         database first
+  rooms-in-log <status|on|off>          show or set whether friend and group chats are
+                                        read from the chat log; off lasts until on
   devices                               list paired devices and nodes
   revoke <ID>                           revoke a device or node
   grant <ID> <SCOPES>                   set the scopes of a paired node: none, or a
@@ -106,8 +111,13 @@ const ROOMS_HINT: &str = "delete-invitation-rooms deletes for good and needs one
                           `--dry-run` to count the rooms, or, after a backup of the database, \
                           `--confirm <TOTAL>` with exactly the total it showed";
 
+/// Hint for `rooms-in-log` without a valid choice.
+const LOG_HINT: &str = "rooms-in-log needs one of `status`, `on` or `off`";
+
 /// An operator command run against the database.
 enum Operation {
+    /// Without a choice only show.
+    RoomsInLog(Option<bool>),
     /// Without a confirmed total only count.
     DeleteInvitationRooms(Option<i64>),
     Pair {
@@ -191,6 +201,10 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
             Operation::DeleteInvitationRooms(Some(parse_total(total).ok_or(Some(ROOMS_HINT))?))
         }
         ["delete-invitation-rooms", ..] => return Err(Some(ROOMS_HINT)),
+        ["rooms-in-log", "status"] => Operation::RoomsInLog(None),
+        ["rooms-in-log", "on"] => Operation::RoomsInLog(Some(true)),
+        ["rooms-in-log", "off"] => Operation::RoomsInLog(Some(false)),
+        ["rooms-in-log", ..] => return Err(Some(LOG_HINT)),
         ["devices"] => Operation::Devices,
         ["revoke", id] => Operation::Revoke(parse_id(id).ok_or(Some(ID_HINT))?),
         ["revoke"] => return Err(Some(ID_HINT)),
@@ -470,6 +484,25 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
                     }
                 })?;
         }
+        Operation::RoomsInLog(None) => show_rooms(&people::log::survey(pool).await?),
+        Operation::RoomsInLog(Some(false)) => {
+            people::log::set_in_log(pool, false).await?;
+            println!("in log: off (set by the operator)");
+        }
+        Operation::RoomsInLog(Some(true)) => {
+            let survey = people::log::survey(pool).await?;
+            if survey.verified != survey.rooms {
+                show_rooms(&survey);
+                eprintln!("croffle-engine: refused: not every room in the log equals its original");
+                eprintln!(
+                    "  next: keep the engine running, which copies what is missing and replaces \
+                     what differs when it starts and once a day, then retry"
+                );
+                return Err(None);
+            }
+            people::log::set_in_log(pool, true).await?;
+            println!("in log: on (set by the operator)");
+        }
         Operation::Devices => {
             let devices = auth.devices().await?;
             if devices.is_empty() {
@@ -487,6 +520,29 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
         Operation::Grant { node, scopes } => nodes::grant(pool, *node, *scopes).await?,
     }
     Ok(())
+}
+
+/// Counts and room IDs, never a name or a text.
+fn show_rooms(survey: &people::log::Survey) {
+    println!(
+        "in log: {} (set by the {})",
+        if survey.in_log { "on" } else { "off" },
+        if survey.by_operator {
+            "operator"
+        } else {
+            "engine"
+        },
+    );
+    println!(
+        "rooms {}: copied {}, verified {}, differing {}",
+        survey.rooms,
+        survey.copied,
+        survey.verified,
+        survey.differing.len(),
+    );
+    for room in &survey.differing {
+        println!("differing {room}");
+    }
 }
 
 /// The counts go to stdout, one line per account and the total last.
@@ -658,6 +714,7 @@ async fn run() -> ExitCode {
     let web_assets = web.as_ref().map(web::WebAssets::asset_count);
     let nodes = Hub::with_browser_socket(browser::SOCKET.into());
     let mut state = http::AppState::with_nodes(pool.clone(), ai, nodes);
+    state.stream_answers = croffle_engine::people::stream_from_env();
     if let Some(web) = web {
         state = state.with_web(web);
     }
@@ -714,6 +771,7 @@ async fn run() -> ExitCode {
     let result = tokio::select! {
         result = server::serve(listener, app, ingress.clone(), shutdown) => result,
         never = federation::worker(&state) => match never {},
+        never = people::log::worker(&state) => match never {},
     };
     drop(state);
     pool.close().await;
@@ -899,6 +957,8 @@ mod tests {
             (&["revoke"][..], ID_HINT),
             (&["revoke", "x"][..], ID_HINT),
             (&["grant", "0", "shell"][..], ID_HINT),
+            (&["rooms-in-log"][..], LOG_HINT),
+            (&["rooms-in-log", "auto"][..], LOG_HINT),
             (&["delete-invitation-rooms"][..], ROOMS_HINT),
             (&["delete-invitation-rooms", "--confirm"][..], ROOMS_HINT),
             (

@@ -56,7 +56,7 @@ use crate::Fault;
 use crate::ai;
 use crate::api::{device, read_json_bytes, respond};
 use crate::auth::{Auth, Kind};
-use crate::documents::Unique;
+use crate::documents::{self, Unique};
 use crate::events;
 use crate::guard;
 use crate::http::{self, AppState};
@@ -114,6 +114,9 @@ pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String,
         let questions = schema::selection(fields.remove("questions").ok_or(Fault::Invalid)?)?;
         if !fields.is_empty() {
             return Err(Fault::Invalid);
+        }
+        if documents::forbids_memory(context.pool, context.turn).await? {
+            return Ok(super::NO_MEMORY.to_owned());
         }
         remember(context, &request, &questions).await?;
         return Ok(r#"{"ok":true}"#.to_owned());

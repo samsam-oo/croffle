@@ -187,6 +187,13 @@ pub struct AppState {
     pub(crate) events: Events,
     /// Workspace-local resource invalidations shared by all app sessions.
     pub(crate) changes: crate::rpc::changes::Changes,
+    /// What rooms show without storing it, shared by all accounts.
+    pub live: people::live::Live,
+    /// Whether a room sees the reply of a bot grow. Else it only sees that the
+    /// bot answers.
+    pub stream_answers: bool,
+    /// Links to other servers and from them, used by the listener's state.
+    pub(crate) links: federation::link::Links,
     pub(crate) chat: Chat,
     pub(crate) nodes: Hub,
     /// Runs the vendor CLIs of the AI account profiles.
@@ -288,6 +295,9 @@ impl AppState {
             chat,
             events,
             changes,
+            live: people::live::Live::default(),
+            links: federation::link::Links::default(),
+            stream_answers: false,
             nodes,
             ai,
             logins: ai::login::Logins::default(),
@@ -370,6 +380,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             federation::EXCHANGE,
             post(federation::exchange).fallback(method_not_allowed),
+        )
+        .route(
+            federation::link::PATH,
+            get(federation::link::upgrade).fallback(method_not_allowed),
         )
         .route(
             "/hooks/{id}",

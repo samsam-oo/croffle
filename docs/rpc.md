@@ -13,11 +13,11 @@ here; see [required checks](quality.md#app-rpc-coordinated-103-cutover).
 
 ## Entry points and wire contract
 
-| Entry point | Purpose |
-|---|---|
-| `GET /rpc`, `croffle.rpc.v1` | Binary canonical protobuf app calls and the single production event subscription. |
-| `GET /rpc/media`, `croffle.media.v1` | Typed opening request for existing bounded screen/browser/screenshot streams. |
-| `GET /node` | Unchanged outbound node link, separate credentials, scopes and Apache codec. Not app RPC. |
+| Entry point                          | Purpose                                                                                   |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `GET /rpc`, `croffle.rpc.v1`         | Binary canonical protobuf app calls and the single production event subscription.         |
+| `GET /rpc/media`, `croffle.media.v1` | Typed opening request for existing bounded screen/browser/screenshot streams.             |
+| `GET /node`                          | Unchanged outbound node link, separate credentials, scopes and Apache codec. Not app RPC. |
 
 The schemas in [`rpc.proto`](../proto/croffle/v1/rpc.proto) and the codecs,
 [`engine/src/rpc.rs`](../engine/src/rpc.rs) and direct domain dispatch in
@@ -86,17 +86,43 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
 
 ## Typed actions, files, log and media
 
-| Request/message | Reply or effect |
-|---|---|
-| `RpcSubscribe {after,recent}` | Visible durable event replay, then `RpcSubscribed {through,ready}` and live events on the subscription ID. With `after=0,recent=true`, start from the visible recent snapshot including pending approvals; without `recent`, 0 starts at the beginning. Resume after the last applied cursor. |
-| `RpcChanged {methods}` | Live resource invalidation on the subscription ID; read-side method identifiers, no values. Refresh affected views. Reconnect resynchronizes all watched resources; invalidations are not durable events. No second always-on log. |
-| `SendChat`, `Decide` | Existing typed chat send/approval decision, answered by `RpcOk` or `Error`; no automatic replay. |
-| `RpcMarkRead` | Existing typed chat/room mark; monotone and idempotent, future positions conflict. |
-| `RpcUpload` / `RpcChunk` | Existing credited chat-file upload; `RpcCredit`, then `RpcUploaded`. Device-scoped durable token deduplication remains. |
-| `RpcListFiles`, `RpcDownload` | Existing visible attachment listing and bounded original-byte range download. |
-| `RpcCancel` | Best-effort silent cancellation, not rollback. |
-| ID-0 ping | Connection ping echo; not a method or subscription checkpoint. |
-| `RpcMediaOpen` on `/rpc/media` | Authenticated opening with key and one of `screen` (node), `browser` (bot, node; 0 selects default), `screenshots` (chat). Existing bounded interactive media follows, with the same permissions/revocation checks; old `/api/...` media upgrades are retired. |
+| Request/message                     | Reply or effect                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RpcSubscribe {after,recent,rooms}` | Visible durable event replay, then `RpcSubscribed {through,ready}` and live events on the subscription ID. With `after=0,recent=true`, start from the visible recent snapshot including pending approvals; without `recent`, 0 starts at the beginning. Resume after the last applied cursor. `rooms: true` also brings `post` and `post_note` events of friend and group chats, and `RoomSignal`. |
+| `RpcChanged {methods}`              | Live resource invalidation on the subscription ID; read-side method identifiers, no values. Refresh affected views. Reconnect resynchronizes all watched resources; invalidations are not durable events. No second always-on log.                                                                                                                                                                 |
+| `RoomSignal {json}`                 | On a subscription with `rooms: true`: who types, parts of a bot's answer, and how far someone has read in a friend or group chat. Never stored or repeated, so forget unfinished ones on reconnect.                                                                                                                                                                                                |
+| `SendChat`, `Decide`                | Existing typed chat send/approval decision, answered by `RpcOk` or `Error`; no automatic replay.                                                                                                                                                                                                                                                                                                   |
+| `RpcMarkRead`                       | Existing typed chat/room mark; monotone and idempotent, future positions conflict.                                                                                                                                                                                                                                                                                                                 |
+| `RpcUpload` / `RpcChunk`            | Existing credited chat-file upload; `RpcCredit`, then `RpcUploaded`. Device-scoped durable token deduplication remains.                                                                                                                                                                                                                                                                            |
+| `RpcListFiles`, `RpcDownload`       | Existing visible attachment listing and bounded original-byte range download.                                                                                                                                                                                                                                                                                                                      |
+| `RpcCancel`                         | Best-effort silent cancellation, not rollback.                                                                                                                                                                                                                                                                                                                                                     |
+| ID-0 ping                           | Connection ping echo; not a method or subscription checkpoint.                                                                                                                                                                                                                                                                                                                                     |
+| `RpcMediaOpen` on `/rpc/media`      | Authenticated opening with key and one of `screen` (node), `browser` (bot, node; 0 selects default), `screenshots` (chat). Existing bounded interactive media follows, with the same permissions/revocation checks; old `/api/...` media upgrades are retired.                                                                                                                                     |
+
+`ChatQuotes` takes up to 40 post IDs of one friend or group chat as `posts`
+instead of `cursors`; posts that are not in the chat are left out.
+
+Friend and group chats are among the chats of `ChatTreeGet`, `ChatArchived` and
+`ChatSearch` only on a connection whose last `RpcSubscribe` had `rooms: true`,
+and only once this engine reads them from the log. There they have `room` and
+`bot_id` 0, and their messages `author` and `author_bot` (0 for the person).
+`ChatTreeChange` moves, pins, hides and archives them like other chats; a
+connection without `rooms` gets `invalid` for them, and so does a rename, which
+`PeopleChange` has. An `RpcMarkRead` for the chat also marks the room, and the
+other way round.
+
+`PeopleGet` takes an optional body `{"log":true}`. Rooms in the log then come
+with empty `messages`, `sent_at` and `quotes`, and with `session` (the chat),
+`last_seq`, `reads` (account to post number), `named`, `can` and `behind` (what
+every server there supports, and the names of people whose server is older) and
+`pending` (own posts without a number). `PeopleChange` has these operations for
+them:
+
+| `op`                  | Fields          | Effect                                                                                                                                                              |
+| --------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rename`              | `room`, `title` | Names the room for everyone, 1 to 120 characters. `409` with `{"error":"old_server","people":[…]}` and no change while the server of those people cannot store it.   |
+| `typing`              | `room`          | Tells the others by `RoomSignal`; repeats within 2.5 seconds are dropped. Not stored, no `RpcChanged`. `forbidden` in a private chat with a friend's bot.          |
+| `resend`, `discard`   | `room`, `id`    | For one of `pending` whose `state` is `not_sent`: sends it to the people there now, or drops it.                                                                       |
 
 `RpcSubscribed.through` advances over invisible events without disclosing
 them and must not skip unapplied visible events. `Ready` carries snapshot
@@ -113,28 +139,28 @@ Get/Change suffixes name methods, not HTTP verbs. Existing domain action
 unions and response shapes remain validated by their domain implementation;
 this inventory does not invent new operation variants or permissions.
 
-| Domain | Active enum methods |
-|---|---|
-| Accounts, social, federation | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange` |
-| Bots, people | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending` |
-| Nodes | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog` |
-| Devices | `DevicesList`, `DeviceRevoke` |
-| Chat history/context | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes` |
-| Chat changes | `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange` |
-| Images | `ImageUpload`, `ImageDownload` |
-| Archive and automatic filing | `AutoOrganizeGet`, `AutoOrganizeSet`, `ChatArchived` |
-| Bot waits and full replies | `BotWaitsList`, `BotWaitReply` |
-| Telemetry | `TelemetryGet`, `TelemetrySet`, `TelemetryReport` |
-| Inbox | `InboxGet`, `InboxChange`, `AlertPolicyGet`, `AlertPolicySet` |
-| Notifications | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
-| AI accounts/settings | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin` |
-| AI helper/images | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet` |
-| AI policy/learning | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet` |
-| Turns/jobs/usage | `TurnCancel`, `JobsList`, `JobGet`, `JobStop`, `UsageGet` |
-| Schedules, skills, management, documents | `SchedulesGet`, `SchedulesChange`, `Skills`, `Manage`, `Documents` |
-| MCP and sign-in | `McpGet`, `McpChange`, `McpOauthGet`, `McpOauthChange`, `McpOauthNativeComplete` |
-| Integrations, Vault | `IntegrationsGet`, `IntegrationsChange`, `VaultGet`, `VaultChange`, `VaultRequestsGet`, `VaultRequestsChange` |
-| Questions/channels/connected apps | `QuestionsGet`, `QuestionAnswer`, `ChannelsGet`, `ChannelsChange`, `ConnectedApps`, `ConnectedAppConsent` |
+| Domain                                   | Active enum methods                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Accounts, social, federation             | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange`                                                                                          |
+| Bots, people                             | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending`                                                                              |
+| Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                          |
+| Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                              |
+| Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                             |
+| Chat changes                             | `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                         |
+| Images                                   | `ImageUpload`, `ImageDownload`                                                                                                                                                             |
+| Archive and automatic filing             | `AutoOrganizeGet`, `AutoOrganizeSet`, `ChatArchived`                                                                                                                                       |
+| Bot waits and full replies               | `BotWaitsList`, `BotWaitReply`                                                                                                                                                             |
+| Telemetry                                | `TelemetryGet`, `TelemetrySet`, `TelemetryReport`                                                                                                                                          |
+| Inbox                                    | `InboxGet`, `InboxChange`, `AlertPolicyGet`, `AlertPolicySet`                                                                                                                              |
+| Notifications                            | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
+| AI accounts/settings                     | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin`                                                                                   |
+| AI helper/images                         | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet`                                                                                                                                 |
+| AI policy/learning                       | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet`                |
+| Turns/jobs/usage                         | `TurnCancel`, `JobsList`, `JobGet`, `JobStop`, `UsageGet`                                                                                                                                  |
+| Schedules, skills, management, documents | `SchedulesGet`, `SchedulesChange`, `Skills`, `Manage`, `Documents`                                                                                                                         |
+| MCP and sign-in                          | `McpGet`, `McpChange`, `McpOauthGet`, `McpOauthChange`, `McpOauthNativeComplete`                                                                                                           |
+| Integrations, Vault                      | `IntegrationsGet`, `IntegrationsChange`, `VaultGet`, `VaultChange`, `VaultRequestsGet`, `VaultRequestsChange`                                                                              |
+| Questions/channels/connected apps        | `QuestionsGet`, `QuestionAnswer`, `ChannelsGet`, `ChannelsChange`, `ConnectedApps`, `ConnectedAppConsent`                                                                                  |
 
 `BotWaitsList`, `BotWaitReply`, `UsageGet` and `JobsList` use a `RpcValue`
 record mapping existing query names to strings, not a query string or URL.
@@ -151,19 +177,20 @@ These exceptions retain their existing ingress, origin, credential, body,
 query, rate and timeout checks. Remaining HTTP does not mean public access
 or permission to substitute an app key for another credential.
 
-| Surface | Why it remains |
-|---|---|
-| `GET`/`HEAD /healthz` | Readiness and native discovery. |
-| `GET /api/app-versions` (ordinary GET/HEAD route) | Pre-auth native version discovery; not paired app compatibility. |
-| `POST /api/pair` | Token/kind/account-bound onboarding, including standalone and linked nodes. |
-| `POST /api/people/exchange`, `POST /api/federation/exchange` | Peer-engine protocols and credentials; no browser origin. |
-| `POST /hooks/{id}` | External signed incoming webhooks. |
-| `POST /mcp` | External OAuth-authorized MCP Streamable HTTP JSON-RPC; not app/device RPC. |
-| `GET`/`HEAD /.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | Standards-based OAuth discovery. |
-| `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token` | Outside OAuth clients/system browser. Authorization GET retains its checked query and refuses HEAD. |
-| `GET /api/mcp/oauth/callback` | External provider callback with checked code/state query; refuses HEAD. The paired native completion POST is removed in favor of `McpOauthNativeComplete`. |
-| `GET`/`HEAD /mcp/oauth/connected`, `/mcp/oauth/failed` | Fixed non-secret callback result documents. |
-| Checked `/`, `/chats/...`, `/settings/...`, `/assets/{name}` | App documents, deep links and allowlisted startup-loaded assets. No generic SPA/file or paired data fallback. |
+| Surface                                                                                                                                    | Why it remains                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`/`HEAD /healthz`                                                                                                                      | Readiness and native discovery.                                                                                                                            |
+| `GET /api/app-versions` (ordinary GET/HEAD route)                                                                                          | Pre-auth native version discovery; not paired app compatibility.                                                                                           |
+| `POST /api/pair`                                                                                                                           | Token/kind/account-bound onboarding, including standalone and linked nodes.                                                                                |
+| `POST /api/people/exchange`, `POST /api/federation/exchange`                                                                               | Peer-engine protocols and credentials; no browser origin.                                                                                                  |
+| `GET /api/federation/link` (WebSocket)                                                                                                     | Live link from a peer engine that proves its domain; no browser origin or app key.                                                                         |
+| `POST /hooks/{id}`                                                                                                                         | External signed incoming webhooks.                                                                                                                         |
+| `POST /mcp`                                                                                                                                | External OAuth-authorized MCP Streamable HTTP JSON-RPC; not app/device RPC.                                                                                |
+| `GET`/`HEAD /.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | Standards-based OAuth discovery.                                                                                                                           |
+| `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`                                                                        | Outside OAuth clients/system browser. Authorization GET retains its checked query and refuses HEAD.                                                        |
+| `GET /api/mcp/oauth/callback`                                                                                                              | External provider callback with checked code/state query; refuses HEAD. The paired native completion POST is removed in favor of `McpOauthNativeComplete`. |
+| `GET`/`HEAD /mcp/oauth/connected`, `/mcp/oauth/failed`                                                                                     | Fixed non-secret callback result documents.                                                                                                                |
+| Checked `/`, `/chats/...`, `/settings/...`, `/assets/{name}`                                                                               | App documents, deep links and allowlisted startup-loaded assets. No generic SPA/file or paired data fallback.                                              |
 
 The native loopback HTTP GET callback remains on the user's device for the
 system browser. Native code forwards completion over RPC with the original

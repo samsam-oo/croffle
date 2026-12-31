@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{
     Fault, Json, Message, PAGE, Postgres, Proposal, Selection, Timeline, Transaction, json,
-    normalize_roster, policy, posts, send,
+    normalize_roster, pending, policy, posts, send,
 };
 
 fn active(proposal: &Proposal) -> Result<Selection, Fault> {
@@ -286,7 +286,7 @@ pub(super) async fn install(
     room: &str,
     token: &str,
     at: usize,
-    messages: Vec<Message>,
+    mut messages: Vec<Message>,
 ) -> Result<(), Fault> {
     let stage: Stage = sqlx::query_as(
         "SELECT o.proposal, jsonb_array_length(o.messages) AS received, \
@@ -307,7 +307,8 @@ pub(super) async fn install(
     }
     let end = at + messages.len();
     if !messages.is_empty() {
-        for msg in &messages {
+        for msg in &mut messages {
+            posts::withhold(msg);
             crate::people::check_text(&msg.text, crate::people::MAX_TEXT)?;
             if !policy::valid_id(&msg.id)
                 || !policy::valid_id(&msg.author)
@@ -348,7 +349,13 @@ pub(super) async fn install(
     if let Some(timeline) = approved.current {
         expand::replace_seats(tx, room, &audience, &audience.users).await?;
         sqlx::query("UPDATE croffle.local_rooms SET timeline = $2, dm = $3, federation_epoch = $4 WHERE id = $1")
-            .bind(room).bind(Json(&timeline)).bind(dm).bind(token).execute(&mut **tx).await.map_err(conflict)?;
+        .bind(room)
+        .bind(Json(&timeline))
+        .bind(dm)
+        .bind(token)
+        .execute(&mut **tx)
+        .await
+        .map_err(conflict)?;
     } else {
         let mut timeline = proposal.header;
         if history.iter().any(|m| {
@@ -381,12 +388,7 @@ pub(super) async fn install(
         expand::replace_seats(tx, room, &audience, &audience.users).await?;
     }
     grant_missing(tx, room, &proposal.actor, &approved.missing).await?;
-    sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1 AND epoch <> $2")
-        .bind(room)
-        .bind(token)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
+    pending::strand(tx, Some(room), Some(token)).await
 }
 
 fn conflict(error: sqlx::Error) -> Fault {

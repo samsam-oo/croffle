@@ -4,16 +4,22 @@
 //! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
+mod heads;
 pub mod invitation_rooms;
+pub mod live;
+pub mod log;
+mod parts;
 mod policy;
+pub(crate) mod reads;
 mod transport;
 mod turn;
 mod workflow;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::iter::repeat_n;
 use std::time::Duration;
 
+use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -31,11 +37,13 @@ use crate::ingress::ClientAddr;
 use crate::settings::present;
 use crate::{Fault, api, guard};
 
+use heads::Head;
+pub use parts::stream_from_env;
 pub(crate) use policy::{label, valid_id};
 use transport::Publication;
 pub(crate) use transport::{
     ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
-    post_question, receive, rejected, roster, sever,
+    outdated_guests, post_question, receive, rejected, roster, sever, simplify, withdrawn,
 };
 pub(crate) use transport::{close_invitations, refresh};
 
@@ -146,9 +154,44 @@ struct Message {
         skip_serializing_if = "Option::is_none"
     )]
     batch: Option<String>,
+    /// The post a person's own post replies to. Like `sent_at` and the kind
+    /// `note` it goes into a room only as [`policy::equip`] allows; without
+    /// them the engine keeps both beside the timeline.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    quote: Option<String>,
+    /// When the ordering engine accepted it, in Unix milliseconds.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    sent_at: Option<i64>,
+}
+
+/// The text of a `note`, as JSON: the room has a new name.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Renamed {
+    from: String,
+    to: String,
 }
 
 impl Message {
+    /// Whether this entry of a room is `sent`, which its author stored before
+    /// the ordering engine gave it a time.
+    fn numbered(&self, sent: &Self) -> bool {
+        let sent_at = self.sent_at;
+        *self
+            == Self {
+                sent_at,
+                ..sent.clone()
+            }
+    }
+
     fn question(
         author: String,
         target: Option<String>,
@@ -166,6 +209,8 @@ impl Message {
             target_bot: None,
             author_bot: None,
             batch: None,
+            quote: None,
+            sent_at: None,
         })
     }
 }
@@ -359,12 +404,39 @@ fn review_stub(local: &mut Local, pending: &[Pending]) -> bool {
 #[derive(Serialize)]
 struct Overview {
     profile: Profile,
-    rooms: Vec<Local>,
+    rooms: Vec<Listed>,
     pending: Vec<Pending>,
 }
 
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match overview(&state, &headers).await {
+/// What a page asks for with an optional body.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct View {
+    /// Rooms whose posts are in the log come without them, but with a [`Head`].
+    #[serde(default)]
+    log: bool,
+}
+
+/// A room as a page gets it.
+#[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    local: Local,
+    #[serde(flatten)]
+    head: Option<Head>,
+}
+
+pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let view = match to_bytes(body, http::MAX_JSON_BYTES).await {
+        Ok(body) if body.is_empty() => View::default(),
+        Ok(body) => match serde_json::from_slice(&body) {
+            Ok(view) => view,
+            Err(_) => return http::fault(Fault::Invalid),
+        },
+        Err(_) => return http::fault(Fault::Invalid),
+    };
+    match overview(&state, &parts.headers, view.log).await {
         Ok(response) => response,
         Err(fault) => http::fault(fault),
     }
@@ -375,9 +447,11 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// quotes only change with a message. Opening or deciding a private request
 /// may precede its visible effect in the room. Read the validator *first* so
 /// a concurrent change cannot be missed by the next poll. Unchanged polls
-/// never fetch a transcript or draft.
-async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
+/// never fetch a transcript or draft. With `log`, what a [`Head`] has counts
+/// too, and a transcript is only read to check a pending request.
+async fn overview(state: &AppState, headers: &HeaderMap, log: bool) -> Result<Response, Fault> {
     api::device(state, headers).await?;
+    let log = log && log::in_log(state.accounts.control()).await?;
     let profile = transport::profile(state).await?;
     transport::refresh(state).await?;
     let mut hash = Sha256::new();
@@ -403,6 +477,7 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     .fetch_all(&state.pool)
     .await?;
     let mut ids = Vec::with_capacity(visible.len());
+    let mut requested = Vec::new();
     for (room, version, revision, replies, request) in visible {
         if ids.last() != Some(&room) {
             hash.update([0]);
@@ -414,6 +489,15 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         }
         if let Some(request) = request {
             hash.update(request);
+            requested.extend(ids.last().cloned());
+        }
+    }
+    let mut heads = Vec::new();
+    if log {
+        heads = heads::load(state, &ids).await?;
+        hash.update(b"\0log");
+        for head in &heads {
+            hash.update(head.stamp()?);
         }
     }
     let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(hash.finalize())))
@@ -421,11 +505,19 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut rooms = sqlx::query_as(
-            "SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies \
+        let logged: Vec<&str> = heads.iter().map(|head| head.room.as_str()).collect();
+        let without: Vec<&str> = logged
+            .into_iter()
+            .filter(|room| !requested.iter().any(|other| other == room))
+            .collect();
+        let mut rooms: Vec<Local> = sqlx::query_as(
+            "SELECT me, bot_id, revision, local_policy, sent_at, quotes, replies, \
+                 CASE WHEN id = ANY($2) THEN jsonb_set(timeline, '{messages}', '[]') \
+                      ELSE timeline END AS room \
              FROM croffle.people_rooms WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
         )
         .bind(&ids)
+        .bind(&without)
         .fetch_all(&state.pool)
         .await?;
         // Validate the exact consent chain against the full log first. A
@@ -435,6 +527,23 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
             local.clear_viewer_flags();
             review_stub(local, &pending)
         });
+        let mut heads: HashMap<String, Head> = heads
+            .into_iter()
+            .map(|head| (head.room.clone(), head))
+            .collect();
+        let rooms = rooms
+            .into_iter()
+            .map(|mut local| {
+                let mut head = heads.remove(&local.room.id);
+                if let Some(head) = &mut head {
+                    head.complete(&local);
+                    local.room.messages.clear();
+                    local.sent_at.clear();
+                    local.quotes.clear();
+                }
+                Listed { local, head }
+            })
+            .collect();
         api::respond(
             StatusCode::OK,
             &Overview {
@@ -518,13 +627,41 @@ enum Change {
         action: String,
         text: String,
     },
+    /// Names the room for everyone in it.
+    Rename {
+        room: String,
+        title: String,
+    },
+    /// The user writes in the room now. Nothing is stored.
+    Typing {
+        room: String,
+    },
+    /// One's own posts that have no number in the room yet.
+    Unsent {
+        room: String,
+    },
+    Resend {
+        room: String,
+        id: String,
+    },
+    Discard {
+        room: String,
+        id: String,
+    },
 }
 
 impl Change {
     fn validate_ids(&self) -> Result<(), Fault> {
         let (room, references) = match self {
             Self::Profile { .. } => return Ok(()),
-            Self::Start { room } | Self::Close { room } => (room, [None, None]),
+            Self::Start { room }
+            | Self::Close { room }
+            | Self::Rename { room, .. }
+            | Self::Typing { room }
+            | Self::Unsent { room } => (room, [None, None]),
+            Self::Resend { room, id } | Self::Discard { room, id } => {
+                (room, [Some(id.as_str()), None])
+            }
             Self::Send(send) => (&send.room, [send.target.as_deref(), send.quote.as_deref()]),
             Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
                 (room, [Some(offer.as_str()), None])
@@ -542,6 +679,14 @@ impl Change {
 #[serde(untagged)]
 enum Receipt {
     Profile(Profile),
+    Unsent {
+        posts: Vec<transport::PendingPost>,
+    },
+    /// Nothing was done: the servers of these people are too old for it.
+    Outdated {
+        error: &'static str,
+        people: Vec<String>,
+    },
     Done {},
 }
 
@@ -555,6 +700,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     match apply(&state, device, change).await {
+        Ok(refusal @ Receipt::Outdated { .. }) => api::respond(StatusCode::CONFLICT, &refusal),
         Ok(receipt) => api::respond(StatusCode::OK, &receipt),
         Err(fault) => http::fault(fault),
     }
@@ -564,6 +710,10 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
     change.validate_ids()?;
     let _pass = state.drain().interactive()?;
     state.auth.check(device, Kind::Device).await?;
+    if let Change::Typing { room } = change {
+        typing(state, room).await?;
+        return Ok(Receipt::Done {});
+    }
     transport::refresh(state).await?;
     match change {
         Change::Profile { name } => {
@@ -572,6 +722,13 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         }
         Change::Start { room } => transport::start(state, &room).await?,
         Change::Close { room } => transport::close(state, &room).await?,
+        Change::Unsent { room } => {
+            let posts = transport::unsent(state, &room).await?;
+            return Ok(Receipt::Unsent { posts });
+        }
+        Change::Rename { room, title } => return rename(state, device, &room, &title).await,
+        Change::Resend { room, id } => transport::resend(state, device, &room, &id).await?,
+        Change::Discard { room, id } => transport::discard(state, &room, &id).await?,
         Change::Send(request) => send(state, device, request).await?,
         Change::Confirm { room, offer } => respond_to_offer(state, &room, offer, true).await?,
         Change::Cancel { room, offer } => respond_to_offer(state, &room, offer, false).await?,
@@ -583,7 +740,62 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         } => {
             workflow::resolve(state, &room, &request, &action, &text, device).await?;
         }
+        // Told above, before anything else is looked at.
+        Change::Typing { .. } => return Err(Fault::Invalid),
     }
+    Ok(Receipt::Done {})
+}
+
+/// Only people a room shows as writing: nobody sees that in a private chat
+/// with a friend's bot.
+async fn typing(state: &AppState, room: String) -> Result<(), Fault> {
+    if !log::in_log(state.accounts.control()).await? {
+        return Err(Fault::Invalid);
+    }
+    let private: bool = sqlx::query_scalar(
+        "SELECT timeline->>'direct' IS NOT NULL FROM croffle.people_rooms \
+         WHERE id = $1 AND local_version IS NOT NULL AND status = 'active'",
+    )
+    .bind(&room)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(Fault::Invalid)?;
+    if private {
+        return Err(Fault::Forbidden);
+    }
+    state.live.typing(room, state.accounts.id().await?);
+    Ok(())
+}
+
+/// The new name is an entry of the room, which only servers that know such
+/// entries can take. `post` checks the old one under the room lock.
+async fn rename(state: &AppState, device: i64, room: &str, title: &str) -> Result<Receipt, Fault> {
+    if !log::in_log(state.accounts.control()).await? {
+        return Err(Fault::Invalid);
+    }
+    let title = title.trim();
+    policy::label(title, 120)?;
+    let owner = local(state, room).await?;
+    if owner.local_policy.is_none() {
+        return Err(Fault::Forbidden);
+    }
+    if owner.room.title == title {
+        return Ok(Receipt::Done {});
+    }
+    if let Some(people) = heads::without(state.accounts.control(), &owner, "room_log").await? {
+        return Ok(Receipt::Outdated {
+            error: "old_server",
+            people,
+        });
+    }
+    let text = serde_json::to_string(&Renamed {
+        from: owner.room.title,
+        to: title.to_owned(),
+    })
+    .map_err(|_| Fault::Invalid)?;
+    let mut note = Message::question(owner.me, None, text, false)?;
+    policy::NOTE.clone_into(&mut note.kind);
+    transport::post_by(state, room, note, device).await?;
     Ok(Receipt::Done {})
 }
 
@@ -699,7 +911,7 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     if request.via_bot {
         transport::post_delegated(state, room, message, owner.revision, device).await
     } else {
-        transport::post_quoting(state, room, Publication::Single(message), quote).await
+        transport::post_quoting(state, room, Publication::Single(message.into()), quote).await
     }
 }
 
@@ -731,6 +943,8 @@ async fn respond_to_offer(
             target_bot: None,
             author_bot: None,
             batch: None,
+            quote: None,
+            sent_at: None,
         },
     )
     .await
@@ -750,6 +964,7 @@ async fn due(state: &AppState) -> Result<Vec<String>, Fault> {
         Err(Fault::Forbidden) => return Ok(Vec::new()),
         Err(fault) => return Err(fault),
     }
+    log::catch_up(state).await?;
     Ok(sqlx::query_scalar(
         "SELECT id FROM croffle.people_rooms \
          WHERE (worker_until IS NULL OR worker_until <= now()) AND (close_pending \

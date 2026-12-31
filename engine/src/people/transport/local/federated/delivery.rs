@@ -3,7 +3,8 @@
 //! adding users on a domain that already has a copy.
 
 use super::{
-    Fault, Json, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json, send, settings,
+    Fault, Json, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json, outdated,
+    pending, send, settings,
 };
 
 #[derive(sqlx::FromRow)]
@@ -56,6 +57,16 @@ pub(in super::super) async fn audience(
     .fetch_optional(&mut *db)
     .await?
     .ok_or(Fault::Forbidden)?;
+    let guests: Vec<String> = sqlx::query_scalar(
+        "SELECT user_id FROM croffle.local_members WHERE room = $1 AND NOT departed",
+    )
+    .bind(room)
+    .fetch_all(&mut *db)
+    .await?;
+    let guests: Vec<&str> = guests.iter().map(String::as_str).collect();
+    if !outdated(db, &header, &guests).await?.is_empty() {
+        return Err(Fault::Forbidden);
+    }
     let prior = header.messages.len();
     header.messages = Vec::new();
     let seats: Selection = sqlx::query_as(
@@ -262,10 +273,7 @@ pub(in super::super) async fn departure(
 }
 
 async fn clear(db: &mut PgConnection, room: &str) -> Result<(), Fault> {
-    sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1")
-        .bind(room)
-        .execute(&mut *db)
-        .await?;
+    pending::strand(db, Some(room), None).await?;
     sqlx::query("DELETE FROM croffle.room_offers WHERE room = $1")
         .bind(room)
         .execute(&mut *db)
@@ -312,13 +320,12 @@ pub(crate) async fn sever(db: &mut PgConnection) -> Result<(), Fault> {
     for sql in [
         "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{status}', '\"closed\"') \
          WHERE origin IS NOT NULL AND status = 'active'",
-        "DELETE FROM croffle.room_approvals",
         "DELETE FROM croffle.room_offers",
         "DELETE FROM croffle.room_closures",
     ] {
         sqlx::query(sql).execute(&mut *db).await?;
     }
-    Ok(())
+    pending::strand(db, None, None).await
 }
 
 pub(super) async fn end(db: &mut PgConnection, room: &str, domain: &str) -> Result<(), Fault> {
@@ -346,33 +353,40 @@ pub(super) async fn end(db: &mut PgConnection, room: &str, domain: &str) -> Resu
     }
 }
 
+/// The other server refused a delivery. Returns the room it was about.
 pub(crate) async fn rejected(
     db: &mut PgConnection,
     domain: &str,
-    body: Value,
-) -> Result<(), Fault> {
+    body: &Value,
+) -> Result<String, Fault> {
     let room = body["room"].as_str().ok_or(Fault::Invalid)?;
     match body["action"]["op"].as_str() {
-        Some("end" | "proof") => Ok(()),
+        Some("end" | "proof") => {}
         // A concurrent roster change may have won the host lock. Reject
         // the stale action, not the new audience or the earlier history.
-        Some(op @ ("expand" | "submit" | "leave")) => {
-            let action = &body["action"];
-            let (author, item) = if op == "submit" {
-                (
-                    &action["messages"][0]["author"],
-                    action["messages"][0]["id"].as_str().ok_or(Fault::Invalid)?,
-                )
-            } else {
-                (&action["actor"], op)
-            };
+        Some("submit") => pending::refuse(db, room, body).await?,
+        Some(op @ ("expand" | "leave")) => {
             sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1 AND epoch = $2 AND author = $3 AND item = $4")
                 .bind(room).bind(body["epoch"].as_str().ok_or(Fault::Invalid)?)
-                .bind(author.as_str().ok_or(Fault::Invalid)?).bind(item).execute(db).await?;
-            Ok(())
+                .bind(body["action"]["actor"].as_str().ok_or(Fault::Invalid)?).bind(op).execute(db).await?;
         }
-        _ => end(db, room, domain).await,
+        _ => end(db, room, domain).await?,
     }
+    Ok(room.to_owned())
+}
+
+/// A delivery no longer applied before it was sent. A post in it stays with
+/// its author; then the room is returned.
+pub(crate) async fn withdrawn(
+    db: &mut PgConnection,
+    body: &Value,
+) -> Result<Option<String>, Fault> {
+    if body["action"]["op"] != "submit" {
+        return Ok(None);
+    }
+    let room = body["room"].as_str().ok_or(Fault::Invalid)?;
+    pending::refuse(db, room, body).await?;
+    Ok(Some(room.to_owned()))
 }
 
 pub(crate) async fn deliverable(

@@ -245,6 +245,13 @@
 //! answer still longer is `Limited`. Answers are data for the CLI, never an
 //! instruction or an approval.
 //!
+//! A turn that somebody else's words started, such as a friend's question or
+//! work a bot handed on for one, changes nothing a bot remembers
+//! ([`documents::forbids_memory`]): `/doc`, `/task`, `/skill` and `/thread`
+//! only read, `/ask` remembers no answer, and `/manage` neither deletes a bot
+//! nor sets what one learns. Such a call is answered with [`NO_MEMORY`]
+//! before anyone is asked, and logged as `forbidden`.
+//!
 //! Every write and every dispatch first checks that the turn is still one
 //! of the session's running turns, not cancelled, with a live lease (`Conflict`
 //! otherwise), and that the turn's device is active. Every answer but those
@@ -353,6 +360,12 @@ const CONTEXT_ROLES: [&str; 3] = ["soul", "user", "memory"];
 const PAGE_MARKS: usize = 80;
 /// Fields a search hit keeps when the whole hit does not fit in an answer.
 const MINIMAL_HIT: [&str; 6] = ["id", "title", "version", "status", "snippet", "score"];
+/// Answers a change of what the bot remembers in a turn that somebody else's
+/// words started ([`documents::forbids_memory`]).
+const NO_MEMORY: &str = "error: forbidden. Another person's message started this work, so it \
+cannot change SOUL, USER, MEMORY, documents, notes, tasks, skills, or remembered answers. No \
+approval allows it, and nothing was asked or saved. Reading them works. Do not try another way; \
+say that you cannot remember this here.";
 /// The `op` values of a `/doc` request.
 const DOC_OPS: [&str; 7] = [
     "context", "read", "search", "create", "edit", "link", "history",
@@ -871,6 +884,14 @@ async fn structured(
         refused(context, &format!("{verb} {op}"), fault).await?;
         return Err(fault);
     }
+    if remembers(verb, op) && documents::forbids_memory(context.pool, context.turn).await? {
+        let label = match verb {
+            "/thread" => thread::label(op).to_owned(),
+            _ => format!("{verb} {op}"),
+        };
+        refused(context, &label, Fault::Forbidden).await?;
+        return Ok(NO_MEMORY.to_owned().into());
+    }
     if verb == "/doc" {
         if let Some(name) = request.get("bot_name") {
             if op != "edit" {
@@ -973,6 +994,16 @@ async fn structured(
         .await?;
     }
     outcome
+}
+
+/// Whether an operation of [`structured`] changes what a bot knows in later
+/// turns: its documents, tasks and skills among them, or the notes of a chat.
+fn remembers(verb: &str, op: &str) -> bool {
+    match verb {
+        "/doc" => matches!(op, "create" | "edit" | "link"),
+        "/skill" | "/task" | "/thread" => !matches!(op, "list" | "read"),
+        _ => false,
+    }
 }
 
 fn parse<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Fault> {

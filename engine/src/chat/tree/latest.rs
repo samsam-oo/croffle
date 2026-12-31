@@ -21,9 +21,22 @@ use serde::Serialize;
 use sqlx::{Postgres, Row as _, Transaction};
 
 use super::Chat;
-use crate::chat::room;
+use crate::chat::{posts, room};
 use crate::notifications::{self, Reply};
 use crate::{Fault, risk};
+
+/// The newest post that people see in each chat with friends, up to `$3`, of
+/// `$2` or all, with its first `$1` characters.
+const POSTS: &str = concat!(
+    "SELECT s.id AS chat, m.cursor, m.author, m.author_bot, m.text, m.created_at_ms AS at \
+     FROM croffle.chat_sessions s CROSS JOIN LATERAL ( \
+         SELECT e.cursor, e.author, e.author_bot, e.created_at_ms, \
+             left(ltrim(e.text, E' \\t\\r\\n'), $1) AS text \
+         FROM croffle.chat_events e WHERE e.session_id = s.id AND e.cursor <= $3 AND ",
+    posts::shown!("e"),
+    " ORDER BY e.cursor DESC LIMIT 1 \
+     ) m WHERE s.room IS NOT NULL AND NOT s.channel_only AND ($2::bigint[] IS NULL OR s.id = ANY($2))",
+);
 
 /// Longest `text` of a message in the list, in characters.
 const MAX_CHARS: usize = 120;
@@ -157,6 +170,28 @@ pub(in crate::chat) struct Message {
     file_count: Option<i32>,
 }
 
+/// The latest post of a chat with friends, without withholding anything: every
+/// copy has the same text, and a command there is only text.
+#[derive(Serialize, sqlx::FromRow)]
+pub(in crate::chat) struct Post {
+    #[serde(skip)]
+    chat: i64,
+    cursor: i64,
+    author: String,
+    /// Zero for the person.
+    author_bot: i64,
+    text: String,
+    /// Zero is unknown.
+    at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(in crate::chat) enum Last {
+    Message(Message),
+    Post(Post),
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     chat: i64,
@@ -177,8 +212,9 @@ struct Row {
 pub(super) async fn fill(
     tx: &mut Transaction<'_, Postgres>,
     chats: &mut [Chat],
+    friends: bool,
 ) -> Result<(), Fault> {
-    let mut messages = load(tx, None, i64::MAX).await?;
+    let mut messages = load(tx, None, i64::MAX, friends).await?;
     for chat in chats {
         chat.last_message = messages.remove(&chat.id);
     }
@@ -187,12 +223,13 @@ pub(super) async fn fill(
 
 /// The latest message of the requested chats (all when `ids` is absent)
 /// through `through`, with exactly the tree's command redaction, split-reply
-/// and attachment conventions.
+/// and attachment conventions, and with `friends` also of those with friends.
 pub(in crate::chat) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     ids: Option<&[i64]>,
     through: i64,
-) -> Result<HashMap<i64, Message>, Fault> {
+    friends: bool,
+) -> Result<HashMap<i64, Last>, Fault> {
     let rows: Vec<Row> = sqlx::query_as(LATEST)
         .bind(READ_CHARS)
         .bind(ids)
@@ -225,7 +262,7 @@ pub(in crate::chat) async fn load(
         if !text.is_empty() || row.image_count.is_some() || row.file_count.is_some() {
             messages.insert(
                 row.chat,
-                Message {
+                Last::Message(Message {
                     cursor: row.cursor,
                     kind: row.kind,
                     bot_id: row.bot_id,
@@ -234,9 +271,21 @@ pub(in crate::chat) async fn load(
                     text,
                     image_count: row.image_count,
                     file_count: row.file_count,
-                },
+                }),
             );
         }
+    }
+    if friends {
+        let posts: Vec<Post> = sqlx::query_as(POSTS)
+            .bind(READ_CHARS)
+            .bind(ids)
+            .bind(through)
+            .fetch_all(&mut **tx)
+            .await?;
+        messages.extend(posts.into_iter().map(|mut post| {
+            post.text = one_line(&post.text, MAX_CHARS);
+            (post.chat, Last::Post(post))
+        }));
     }
     Ok(messages)
 }
@@ -342,6 +391,36 @@ pub(super) fn one_line(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channels::testing::Database;
+
+    /// The list opens as fast whatever a chat with friends holds.
+    #[tokio::test]
+    async fn the_list_reads_little_of_a_room_with_many_posts() {
+        let db = Database::create().await;
+        let chat = posts::testing::fill(&db.pool, 30_000).await;
+        let mut tx = posts::testing::guarded(&db.pool).await;
+        let latest: Vec<String> = sqlx::query_scalar(posts::testing::explain(POSTS))
+            .bind(READ_CHARS)
+            .bind(None::<&[i64]>)
+            .bind(i64::MAX)
+            .fetch_all(&mut *tx)
+            .await
+            .expect("plan");
+        posts::testing::assert_quick(&latest, &["events_session_cursor"], 0);
+        let friends = posts::testing::explain(crate::chat::tree::FRIENDS);
+        let list: Vec<String> = sqlx::query_scalar(friends)
+            .fetch_all(&mut *tx)
+            .await
+            .expect("plan");
+        posts::testing::assert_quick(&list, &["events_session_cursor"], 0);
+        let found = load(&mut tx, None, i64::MAX, true).await.expect("list");
+        let Some(Last::Post(post)) = found.get(&chat) else {
+            panic!("the newest post")
+        };
+        assert_eq!(post.text, "Post number 30000");
+        drop(tx);
+        db.drop().await;
+    }
 
     #[test]
     fn a_line_is_cut_by_characters_and_never_blank_at_its_ends() {

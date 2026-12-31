@@ -5,6 +5,7 @@ import type { ModelOverride, ProblemKey } from "./types";
 
 import {
   ChatModelSchema,
+  type Event,
   SendChatSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import { problemText } from "./problems";
@@ -52,6 +53,7 @@ export const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 const KEY = /^[0-9a-f]{1,128}$/;
 const TOKEN = /^[0-9a-f]{64}$/i;
 const UPLOAD_ID = /^[0-9a-f]{32}$/;
+const STEP = /^[a-z][a-z0-9_]{0,63}$/;
 const PAIR = "#pair=";
 const CONNECT = "#connect=";
 
@@ -71,7 +73,7 @@ export function isChatText(text: string): boolean {
   );
 }
 
-/** Whether `id` has the shape of an uploaded image's or file's ID. */
+/** Whether `id` has the shape of an upload, account or post ID. */
 export function isUploadId(id: string): boolean {
   return UPLOAD_ID.test(id);
 }
@@ -120,6 +122,48 @@ export function isFileCount(
 /** Whether an event of `kind` may answer the message at `cursor`, 0 for none. */
 export function isReplyTo(kind: string, cursor: bigint): boolean {
   return kind === "user" ? cursor >= 0n : cursor === 0n;
+}
+
+/**
+ * Whether an event has a valid `post` exactly when its kind starts with
+ * "post", and is then nobody's device's and no own bot's.
+ */
+export function isPost(
+  event: Pick<Event, "actorId" | "botId" | "kind" | "post" | "sessionId">,
+): boolean {
+  const { post } = event;
+  if (event.kind.startsWith("post") !== (post !== undefined)) return false;
+  if (post === undefined) return event.actorId > 0n;
+  const absentOrId = (id: string) => id === "" || isUploadId(id);
+  return (
+    event.actorId === 0n &&
+    event.botId === 0n &&
+    event.sessionId > 0n &&
+    post.roomSeq > 0n &&
+    isUploadId(post.author) &&
+    // -1 is an only bot whose number the engine never learned.
+    post.authorBot >= -1n &&
+    isUploadId(post.id) &&
+    STEP.test(post.step) &&
+    absentOrId(post.to) &&
+    post.toBot >= -1n &&
+    (post.toBot === 0n) === (post.to === "") &&
+    absentOrId(post.answers) &&
+    absentOrId(post.quote) &&
+    absentOrId(post.batch)
+  );
+}
+
+/**
+ * Whether `event` is a post that shows in a friend or group chat. What the
+ * asker answered to an offer is there for the engines alone, and an edit or a
+ * new name of the chat is no message.
+ */
+export function isShownPost({
+  kind,
+  post,
+}: Pick<Event, "kind" | "post">): boolean {
+  return kind === "post" && post?.step !== "confirm" && post?.step !== "cancel";
 }
 
 /** Whether `value` has the shape of an effort level; never Auto. */

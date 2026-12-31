@@ -335,6 +335,7 @@ pub(crate) mod hidden;
 pub mod job;
 mod lifecycle;
 pub(crate) mod notice;
+pub(crate) mod posts;
 mod queue;
 pub(crate) mod quote;
 pub(crate) mod read;
@@ -1478,6 +1479,8 @@ impl Chat {
                             }
                             Err(fault) => Err(fault),
                         },
+                        // Only a turn that answers a room has these.
+                        Some(Piece::Another) => Ok(()),
                         Some(Piece::Fallback(next)) => {
                             flush_at = None;
                             calls.beside(self.fallback(running, reply, &next)).await

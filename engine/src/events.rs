@@ -38,6 +38,10 @@
 //! of it that shows, without the messages a user took back (see
 //! `chat/rewind.rs`). Everything here reads that view, so a reader that was
 //! away while messages went learns of it only from the `chat_rewound` event.
+//! It also leaves out the entries of friend and group chats (`people/log.rs`),
+//! which only `croffle.chat_events` has. Of this module only what serves
+//! devices reads that: `recent` and `visible` when the subscription asks for
+//! rooms, `history` for the chat that shows one, and `latest`.
 //! The events a forked chat begins with (see `chat/fork.rs`) are no news to a
 //! device: only `Events::history` returns them.
 //!
@@ -45,11 +49,14 @@
 //! refuse credential-shaped text ([`crate::guard::check`]), the latter
 //! checking each whole message before splitting it into pieces.
 //! Callers that must still record untrusted text pass it through
-//! [`crate::guard::withhold`] first.
+//! [`crate::guard::withhold`] first. An entry of a room is stored as it is:
+//! its text was checked when it was posted, and every copy has the same.
 
 use crate::db::PgPool;
 use croffle_proto::MAX_CREATED_AT_MS;
 use croffle_proto::v1::{self, Envelope, envelope::Payload};
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast;
 
@@ -79,9 +86,47 @@ const HISTORY_LIMIT: i64 = 40;
 /// Pending wake-ups per subscriber; a lagging subscriber still wakes once.
 const WAKE_CAPACITY: usize = 16;
 
-/// A stored event: `cursor, actor_id, kind, bot_id, session_id,
-/// approval_id, text, created_at_ms, image_count, call_id, file_count,
-/// reply_to`.
+/// The rest of an entry of a room, the column `post`, with IDs of accounts and
+/// posts. What is absent has no key.
+#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Post {
+    pub(crate) id: String,
+    /// The kind of the message in the room.
+    pub(crate) step: String,
+    /// The person whose bot is asked, and that bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) to_bot: Option<i64>,
+    /// The post this step continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answers: Option<String>,
+    /// The post a person replies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) batch: Option<String>,
+}
+
+impl Post {
+    /// The wire form of entry `room_seq`, by `author` or their `author_bot`.
+    pub(crate) fn wire(self, room_seq: i64, author: String, author_bot: i64) -> v1::Post {
+        v1::Post {
+            room_seq,
+            author,
+            author_bot,
+            id: self.id,
+            step: self.step,
+            to: self.to.unwrap_or_default(),
+            to_bot: self.to_bot.unwrap_or_default(),
+            answers: self.answers.unwrap_or_default(),
+            quote: self.quote.unwrap_or_default(),
+            batch: self.batch.unwrap_or_default(),
+        }
+    }
+}
+
+/// A stored event, as [`columns`] reads it.
 type Row = (
     i64,
     i64,
@@ -95,7 +140,31 @@ type Row = (
     i64,
     i32,
     i64,
+    i64,
+    Option<String>,
+    i64,
+    Option<Json<Post>>,
 );
+
+/// The columns of event `e` for a [`Row`]. `$session` is the expression of its
+/// `session_id`.
+macro_rules! columns {
+    ($session:literal) => {
+        concat!(
+            "e.cursor, e.actor_id, e.kind, e.bot_id, ",
+            $session,
+            " AS session_id, e.approval_id, e.text, e.created_at_ms, e.image_count, e.call_id, \
+            e.file_count, e.reply_to, e.room_seq, e.author, e.author_bot, e.post"
+        )
+    };
+    () => {
+        columns!("e.session_id")
+    };
+    // The chat of a channel is not exposed.
+    (shown) => {
+        columns!("CASE WHEN s.channel_only THEN 0 ELSE e.session_id END")
+    };
+}
 
 /// Whether devices may see event `e` of session `s`: all of a visible chat,
 /// and what a hidden one needs a device for.
@@ -107,11 +176,12 @@ macro_rules! shown {
     };
 }
 
-/// Whether event `e` of session `s` is more than the copy of another chat a
-/// fork begins with, which devices get as its history only.
+/// Whether event `e` of session `s` is more than what devices get as history
+/// only: the copy of another chat a fork begins with, and the entries of a room
+/// from before the account joined it.
 macro_rules! news {
     () => {
-        "e.cursor > coalesce(s.fork_end, 0)"
+        "e.cursor > coalesce(s.fork_end, 0) AND (e.room_seq = 0 OR e.room_seq > s.history_end)"
     };
 }
 
@@ -133,13 +203,12 @@ macro_rules! news {
 /// with leaving `pending`, so no extra event belongs to a turn, approval or
 /// question that the window shows closed.
 const RECENT: &str = concat!(
-    "WITH tail AS ( \
-        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
-            CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-            e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
-        FROM croffle.events e \
-        LEFT JOIN croffle.sessions s ON s.id = e.session_id \
-        WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') AND ",
+    "WITH tail AS (SELECT ",
+    columns!(shown),
+    " FROM croffle.chat_events e \
+        LEFT JOIN croffle.chat_sessions s ON s.id = e.session_id \
+        WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') \
+            AND ($3 OR e.room_seq = 0) AND ",
     news!(),
     " AND ",
     shown!(),
@@ -167,21 +236,16 @@ const RECENT: &str = concat!(
         ) gallery \
         WHERE t.cursor < edge.cursor AND t.assignment IS NULL \
     ) \
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
-        image_count, call_id, file_count, reply_to \
-    FROM tail \
-    UNION ALL \
-    SELECT e.cursor, e.actor_id, e.kind, e.bot_id, e.session_id, e.approval_id, e.text, \
-        e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
-    FROM markers m JOIN croffle.events e ON e.cursor = m.cursor \
+    SELECT * FROM tail \
+    UNION ALL SELECT ",
+    columns!(),
+    " FROM markers m JOIN croffle.chat_events e ON e.cursor = m.cursor \
     CROSS JOIN edge WHERE e.cursor < edge.cursor \
     UNION ALL \
-    SELECT * FROM ( \
-        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
-            CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-            e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
-        FROM croffle.approvals a \
-        JOIN croffle.events e \
+    SELECT * FROM (SELECT ",
+    columns!(shown),
+    " FROM croffle.approvals a \
+        JOIN croffle.chat_events e \
             ON e.approval_id = a.id AND e.kind = 'approval_requested' \
         JOIN croffle.sessions s ON s.id = a.session_id \
         CROSS JOIN edge \
@@ -190,13 +254,11 @@ const RECENT: &str = concat!(
         ORDER BY a.id DESC LIMIT $2 \
     ) pending \
     UNION ALL \
-    SELECT * FROM ( \
-        SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
-            CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-            e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
-        FROM croffle.asking q \
+    SELECT * FROM (SELECT ",
+    columns!(shown),
+    " FROM croffle.asking q \
         JOIN croffle.sessions s ON s.id = q.session_id \
-        JOIN croffle.events e ON e.session_id = q.session_id AND e.cursor > q.turn \
+        JOIN croffle.chat_events e ON e.session_id = q.session_id AND e.cursor > q.turn \
             AND e.kind = 'ask_requested' AND e.text = q.request_id \
         CROSS JOIN edge \
         WHERE q.status = 'pending' AND e.cursor < edge.cursor \
@@ -207,12 +269,11 @@ const RECENT: &str = concat!(
 
 /// Visible events after `$1`, oldest first, by the primary key.
 const VISIBLE: &str = concat!(
-    "SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
-        CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-        e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
-    FROM croffle.events e \
-    LEFT JOIN croffle.sessions s ON s.id = e.session_id \
-    WHERE e.cursor > $1 AND e.kind <> 'channel' AND ",
+    "SELECT ",
+    columns!(shown),
+    " FROM croffle.chat_events e \
+    LEFT JOIN croffle.chat_sessions s ON s.id = e.session_id \
+    WHERE e.cursor > $1 AND e.kind <> 'channel' AND ($3 OR e.room_seq = 0) AND ",
     news!(),
     " AND ",
     shown!(),
@@ -221,25 +282,27 @@ const VISIBLE: &str = concat!(
 
 /// One session's visible events before `$2`, newest first, by
 /// `events_session_cursor`.
-const OLDER: &str = "\
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
-        image_count, call_id, file_count, reply_to \
-    FROM croffle.events \
-    WHERE session_id = $1 AND cursor < $2 AND kind <> 'channel' AND EXISTS ( \
-        SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
+const OLDER: &str = concat!(
+    "SELECT ",
+    columns!(),
+    " FROM croffle.chat_events e \
+    WHERE e.session_id = $1 AND e.cursor < $2 AND e.kind <> 'channel' AND EXISTS ( \
+        SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only \
     ) \
-    ORDER BY cursor DESC LIMIT $3";
+    ORDER BY e.cursor DESC LIMIT $3"
+);
 
 /// One session's visible events after `$2`, oldest first, by
 /// `events_session_cursor`.
-const NEWER: &str = "\
-    SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, created_at_ms, \
-        image_count, call_id, file_count, reply_to \
-    FROM croffle.events \
-    WHERE session_id = $1 AND cursor > $2 AND kind <> 'channel' AND EXISTS ( \
-        SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
+const NEWER: &str = concat!(
+    "SELECT ",
+    columns!(),
+    " FROM croffle.chat_events e \
+    WHERE e.session_id = $1 AND e.cursor > $2 AND e.kind <> 'channel' AND EXISTS ( \
+        SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only \
     ) \
-    ORDER BY cursor LIMIT $3";
+    ORDER BY e.cursor LIMIT $3"
+);
 
 /// Direction and exclusive cursor of an [`Events::history`] page.
 #[derive(Clone, Copy, Debug)]
@@ -293,16 +356,18 @@ impl Events {
     }
 
     /// Up to 100 events with a cursor greater than `after`, in cursor order,
-    /// channel messages included: for the engine, never for a device.
+    /// channel messages included and rooms left out: for the engine, never for
+    /// a device.
     pub async fn page(&self, after: i64) -> Result<Vec<v1::Event>, Fault> {
         if after < 0 {
             return Err(Fault::Invalid);
         }
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT cursor, actor_id, kind, bot_id, session_id, approval_id, text, \
-                 created_at_ms, image_count, call_id, file_count, reply_to \
-             FROM croffle.events WHERE cursor > $1 ORDER BY cursor LIMIT $2",
-        )
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM croffle.chat_events e \
+             WHERE e.cursor > $1 AND e.room_seq = 0 ORDER BY e.cursor LIMIT $2"
+        ))
         .bind(after)
         .bind(PAGE_LIMIT)
         .fetch_all(&self.pool)
@@ -322,14 +387,16 @@ impl Events {
     /// visible events, the last 100 returned are the window and anything
     /// before them is such an extra event; older history comes from
     /// [`Events::history`]. Continue with [`Events::visible`] from the
-    /// cursor returned, which is past any events left out at the end.
-    pub(crate) async fn recent(&self) -> Result<(Vec<v1::Event>, i64), Fault> {
+    /// cursor returned, which is past any events left out at the end. `rooms`
+    /// is whether the device takes the entries of friend and group chats.
+    pub(crate) async fn recent(&self, rooms: bool) -> Result<(Vec<v1::Event>, i64), Fault> {
         // Read first: cursors commit in order, so the later snapshot holds
         // every event up to it.
         let latest = self.latest().await?;
         let rows: Vec<Row> = sqlx::query_as(RECENT)
             .bind(RECENT_LIMIT)
             .bind(PENDING_LIMIT)
+            .bind(rooms)
             .fetch_all(&self.pool)
             .await?;
         let through = rows.last().map_or(latest, |last| latest.max(last.0));
@@ -339,8 +406,13 @@ impl Events {
     /// Up to 100 events for a device with a cursor greater than `after`, in
     /// cursor order, and the cursor to continue from. That cursor also
     /// passes hidden events, so it can move on without any event returned;
-    /// it equals `after` only when nothing newer is stored.
-    pub(crate) async fn visible(&self, after: i64) -> Result<(Vec<v1::Event>, i64), Fault> {
+    /// it equals `after` only when nothing newer is stored. `rooms` is as in
+    /// [`Events::recent`].
+    pub(crate) async fn visible(
+        &self,
+        after: i64,
+        rooms: bool,
+    ) -> Result<(Vec<v1::Event>, i64), Fault> {
         // Read first, as in `recent`.
         let latest = self.latest().await?;
         if latest <= after {
@@ -349,6 +421,7 @@ impl Events {
         let rows: Vec<Row> = sqlx::query_as(VISIBLE)
             .bind(after)
             .bind(PAGE_LIMIT)
+            .bind(rooms)
             .fetch_all(&self.pool)
             .await?;
         let through = match rows.last() {
@@ -400,7 +473,7 @@ impl Events {
     pub(crate) async fn shows(&self, session_id: i64) -> Result<bool, Fault> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS ( \
-                 SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only \
+                 SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only \
              )",
         )
         .bind(session_id)
@@ -425,10 +498,11 @@ impl Events {
         .await?)
     }
 
-    /// Cursor of the newest committed event, or 0 when the log is empty.
+    /// Cursor of the newest committed event, also of a room, or 0 when the log
+    /// is empty.
     pub async fn latest(&self) -> Result<i64, Fault> {
         Ok(
-            sqlx::query_scalar("SELECT COALESCE(max(cursor), 0) FROM croffle.events")
+            sqlx::query_scalar("SELECT COALESCE(max(cursor), 0) FROM croffle.chat_events")
                 .fetch_one(&self.pool)
                 .await?,
         )
@@ -582,6 +656,10 @@ fn event(
         call_id,
         file_count,
         reply_to,
+        room_seq,
+        author,
+        author_bot,
+        post,
     ): Row,
 ) -> v1::Event {
     v1::Event {
@@ -597,6 +675,9 @@ fn event(
         call_id,
         file_count: file_count.cast_unsigned(),
         reply_to,
+        post: post.map(|Json(post)| {
+            Box::new(post.wire(room_seq, author.unwrap_or_default(), author_bot))
+        }),
     }
 }
 

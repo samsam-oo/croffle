@@ -1623,6 +1623,11 @@ const fixtureMessages: Record<string, Init> = {
       },
     },
   },
+  "subscribe-rooms": {
+    id: 1,
+    timeoutMs: 5_000,
+    payload: { case: "subscribe", value: { recent: true, rooms: true } },
+  },
   "subscribe-recent": {
     id: 1,
     timeoutMs: 5_000,
@@ -1685,6 +1690,13 @@ const fixtureMessages: Record<string, Init> = {
     payload: {
       case: "changed",
       value: { methods: [RpcMethod.BOTS_LIST, RpcMethod.NODES_LIST] },
+    },
+  },
+  "room-signal": {
+    id: 1,
+    payload: {
+      case: "roomSignal",
+      value: { json: '{"kind":"typing","room":"r","author":"a"}' },
     },
   },
   "max-id-offset": {

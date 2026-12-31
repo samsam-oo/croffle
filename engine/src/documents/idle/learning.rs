@@ -651,7 +651,8 @@ async fn load(
 ) -> Result<(Vec<Turn>, i64), Fault> {
     // A turn's message is the one its `ai_started` names by cursor, or else
     // the last one before it; one started by anything but a `user` event of
-    // the same device names none and has no request here. A queued message
+    // the same device names none and has no request here, nor has one that
+    // somebody else's words started (`forbids_memory!`). A queued message
     // may be older than the reply before its turn, so it is held against the
     // chat's `since`, not against `after`. The text of a `channel` event
     // follows its first line. Only one half has rows, as `direct!` lets no
@@ -662,7 +663,9 @@ async fn load(
     // switch marks all other chats of the bot, the primary one among them:
     // the newest `since` of the bot is the last switch.
     let rows: Vec<(i64, i64, Option<String>, String, bool)> = sqlx::query_as(concat!(
-        "(SELECT a.cursor, t.cursor, left(u.text, $4), left(COALESCE(p.text, a.text), $5), \
+        "(SELECT a.cursor, t.cursor, CASE WHEN NOT ",
+        forbids_memory!("t.cursor"),
+        " THEN left(u.text, $4) END, left(COALESCE(p.text, a.text), $5), \
                 p.text IS NOT NULL \
          FROM croffle.events a \
          JOIN croffle.skill_reviews o ON o.session_id = a.session_id \

@@ -85,6 +85,11 @@
 //! runs. The log is read from its end at startup, so nothing is ever sent
 //! for anything earlier.
 //!
+//! A post in a friend or group chat alerts by its cursor too, once those are
+//! read from the log (module `rooms`). It tells neither who wrote nor what, and
+//! opens the chat; `kind` is `answer_needed`, so that no quick reply is offered.
+//! Until then, and for what only a bot's owner can decide, the Inbox does it.
+//!
 //! Other Inbox activity (social items and actionable failures) uses fixed
 //! text and an open-only `inbox` target. No WebSocket receipt covers those
 //! occurrences. Foreground views and the pairing's delivery policy apply to
@@ -151,7 +156,6 @@ use zeroize::{Zeroize as _, Zeroizing};
 use crate::Fault;
 use crate::api::{device, read_json_within, respond};
 use crate::auth;
-use crate::events::Events;
 use crate::http::{self, AppState, MAX_NOTIFICATIONS_BYTES};
 use crate::ingress::ClientAddr;
 use crate::mcp::oauth::store::{Stored, Vault};
@@ -164,6 +168,7 @@ mod hold;
 mod language;
 pub(crate) mod live;
 pub(crate) mod policy;
+mod rooms;
 pub(crate) mod security;
 mod web_push;
 pub(crate) use content::reply::{Reply, splitting};
@@ -642,7 +647,7 @@ impl Service {
                     if let Err(fault) = self.presence.store(&state.pool).await {
                         tracing::warn!(fault = fault.code(), "connection times were not stored");
                     }
-                    let events = match self.due(&state.pool, &state.events, &after).await {
+                    let events = match self.due(&state, &after).await {
                         Ok((due, through)) => {
                             after = through;
                             due
@@ -666,7 +671,7 @@ impl Service {
                                 dropped = true;
                                 continue;
                             }
-                            match hold::queue(&state.pool, &due, &cause).await {
+                            match hold::queue(&state, &due, &cause).await {
                                 Ok(()) => continue,
                                 // Its own attempts can still reach the queue.
                                 Err(fault) => tracing::warn!(
@@ -708,27 +713,36 @@ impl Service {
     /// longer list goes on with the next check.
     async fn due(
         &self,
-        pool: &PgPool,
-        events: &Events,
+        state: &AppState,
         after: &Position,
     ) -> Result<(Vec<Logged>, Position), Fault> {
         const LIMIT: usize = MAX_PENDING + 1;
         // Read first: cursors commit in order, so the later snapshot holds
         // every event up to it.
-        let through = events.latest().await?;
+        let through = state.events.latest().await?;
         if through <= after.cursor && after.device == i64::MAX {
             return Ok((Vec::new(), Position::after(after.cursor)));
         }
-        let due: Vec<Logged> = sqlx::query_as(DUE)
+        let pool = &state.pool;
+        let gateway = self.gateway.as_ref().map(|gateway| gateway.origin.as_str());
+        let web = self.web.public_key();
+        let mut due: Vec<Logged> = sqlx::query_as(DUE)
             .bind(after.cursor)
             .bind(through)
-            .bind(self.gateway.as_ref().map(|gateway| gateway.origin.as_str()))
-            .bind(self.web.public_key())
+            .bind(gateway)
+            .bind(web)
             .bind(LIMIT as i64)
             .bind(after.device)
             .bind(after.web_push)
             .fetch_all(pool)
             .await?;
+        let posts = rooms::due(pool, &state.accounts, after, through, (gateway, web), LIMIT);
+        let posts = posts.await?;
+        if !posts.is_empty() {
+            due.extend(posts);
+            due.sort_unstable_by_key(|row| (row.cursor, row.due.device_id, row.due.web_push));
+            due.truncate(LIMIT);
+        }
         let next = match due.last() {
             Some(last) if due.len() == LIMIT => Position {
                 cursor: last.cursor,
@@ -828,7 +842,8 @@ impl Service {
         let with_text = !matches!(credential, Credential::Apple(_));
         let (kind, alert) = match cause {
             Cause::Event(cursor) => {
-                let Some(source) = content::source(pool, *cursor, with_text, due.device_id).await?
+                let Some(source) =
+                    content::subject(state, *cursor, with_text, due.device_id).await?
                 else {
                     return Ok(None);
                 };

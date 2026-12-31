@@ -3,11 +3,11 @@
 
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{
-    Authenticate, ChatMessage, ChatModel, Decide, Envelope, Error, Event, Hello, Ping, Ready,
+    Authenticate, ChatMessage, ChatModel, Decide, Envelope, Error, Event, Hello, Ping, Post, Ready,
     SendChat,
 };
 use croffle_proto::{
-    MAX_ACCOUNT_ID, MAX_CREATED_AT_MS, WireError, decode_envelope, encode_envelope,
+    MAX_ACCOUNT_ID, MAX_CREATED_AT_MS, UNNUMBERED_BOT, WireError, decode_envelope, encode_envelope,
 };
 
 const VECTORS: &str = include_str!("../testdata/envelope-vectors.txt");
@@ -66,6 +66,7 @@ fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
         call_id: 0,
         file_count: 0,
         reply_to: 0,
+        post: None,
     })
 }
 
@@ -107,6 +108,18 @@ fn reply_event(cursor: i64, kind: &str, text: &str, reply_to: i64) -> Payload {
     }
 }
 
+/// Entry `post` of a room shown in session 2.
+fn post_event(cursor: i64, kind: &str, text: &str, post: Post) -> Payload {
+    Payload::Event(Event {
+        cursor,
+        kind: kind.to_owned(),
+        session_id: 2,
+        text: text.to_owned(),
+        post: Some(post.into()),
+        ..Event::default()
+    })
+}
+
 /// A "user" event "hi" at cursor 308 in bot 1, session 2, by device 9,
 /// appended at `created_at_ms`.
 fn timed_event(created_at_ms: i64) -> Payload {
@@ -123,6 +136,7 @@ fn timed_event(created_at_ms: i64) -> Payload {
         call_id: 0,
         file_count: 0,
         reply_to: 0,
+        post: None,
     })
 }
 
@@ -270,6 +284,7 @@ fn expected(name: &str) -> Envelope {
             call_id: 0,
             file_count: 0,
             reply_to: 0,
+            post: None,
         }),
         "event-max-ids" => Payload::Event(Event {
             cursor: i64::MAX,
@@ -284,6 +299,7 @@ fn expected(name: &str) -> Envelope {
             call_id: 0,
             file_count: 0,
             reply_to: 0,
+            post: None,
         }),
         "event-ai-started" => turn_event(301, "ai_started", ""),
         "event-ai-delta" => turn_event(302, "ai_delta", "hel"),
@@ -304,6 +320,7 @@ fn expected(name: &str) -> Envelope {
             call_id: 0,
             file_count: 0,
             reply_to: 0,
+            post: None,
         }),
         // 2026-12-20T09:30:00Z.
         "event-created-at" => timed_event(1_797_759_000_000),
@@ -313,6 +330,48 @@ fn expected(name: &str) -> Envelope {
         "event-call" => call_event(312, "result", "ok", 311),
         "event-user-files" => files_event(313, "user", "", 2),
         "event-user-reply" => reply_event(314, "user", "hi", 300),
+        "event-post" => post_event(
+            315,
+            "post",
+            "hi",
+            Post {
+                room_seq: 3,
+                author: "a".repeat(32),
+                id: "b".repeat(32),
+                step: "message".to_owned(),
+                to: "c".repeat(32),
+                to_bot: 7,
+                quote: "d".repeat(32),
+                batch: "e".repeat(32),
+                ..Post::default()
+            },
+        ),
+        "event-post-bot" => post_event(
+            316,
+            "post",
+            "hi",
+            Post {
+                room_seq: 4,
+                author: "c".repeat(32),
+                author_bot: UNNUMBERED_BOT,
+                id: "d".repeat(32),
+                step: "reply".to_owned(),
+                answers: "b".repeat(32),
+                ..Post::default()
+            },
+        ),
+        "event-post-note" => post_event(
+            317,
+            "post_note",
+            r#"{"from":"A","to":"B"}"#,
+            Post {
+                room_seq: 5,
+                author: "a".repeat(32),
+                id: "e".repeat(32),
+                step: "note".to_owned(),
+                ..Post::default()
+            },
+        ),
         "error" => Payload::Error(Error {
             code: "unauthorized".to_owned(),
         }),
@@ -325,6 +384,7 @@ fn expected(name: &str) -> Envelope {
             chat_files: false,
             chat_replies: false,
             chat_branches: false,
+            rooms: false,
         }),
         "ready-empty-log" => Payload::Ready(Ready {
             device_id: 5,
@@ -334,6 +394,7 @@ fn expected(name: &str) -> Envelope {
             chat_files: false,
             chat_replies: false,
             chat_branches: false,
+            rooms: false,
         }),
         // Engines before chat images send Ready without field 4.
         "ready-chat-account" => Payload::Ready(Ready {
@@ -344,6 +405,7 @@ fn expected(name: &str) -> Envelope {
             chat_files: false,
             chat_replies: false,
             chat_branches: false,
+            rooms: false,
         }),
         "ready-chat-images" => Payload::Ready(Ready {
             device_id: 5,
@@ -353,6 +415,7 @@ fn expected(name: &str) -> Envelope {
             chat_files: false,
             chat_replies: false,
             chat_branches: false,
+            rooms: false,
         }),
         "ready-chat-files" => Payload::Ready(Ready {
             device_id: 5,
@@ -362,6 +425,7 @@ fn expected(name: &str) -> Envelope {
             chat_files: true,
             chat_replies: false,
             chat_branches: false,
+            rooms: false,
         }),
         "ready-chat-replies" => Payload::Ready(Ready {
             device_id: 5,
@@ -371,6 +435,7 @@ fn expected(name: &str) -> Envelope {
             chat_files: true,
             chat_replies: true,
             chat_branches: false,
+            rooms: false,
         }),
         "ready-chat-branches" => Payload::Ready(Ready {
             device_id: 5,
@@ -380,6 +445,17 @@ fn expected(name: &str) -> Envelope {
             chat_files: true,
             chat_replies: true,
             chat_branches: true,
+            rooms: false,
+        }),
+        "ready-rooms" => Payload::Ready(Ready {
+            device_id: 5,
+            cursor: 300,
+            chat_account_override: true,
+            chat_images: true,
+            chat_files: true,
+            chat_replies: true,
+            chat_branches: true,
+            rooms: true,
         }),
         other => panic!("no expected message for vector {other:?}"),
     };
@@ -394,7 +470,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 47, "every expected message has a vector");
+    assert_eq!(valid.len(), 51, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -468,7 +544,7 @@ fn invalid_vectors_are_rejected_by_field() {
         .into_iter()
         .filter(|v| v.kind == "invalid")
         .collect();
-    assert_eq!(invalid.len(), 20);
+    assert_eq!(invalid.len(), 25);
     for vector in invalid {
         let field = match vector.name {
             "send-chat-model-provider" => "provider",
@@ -488,6 +564,10 @@ fn invalid_vectors_are_rejected_by_field() {
             "event-user-files-many" | "event-assistant-file-count" => "file_count",
             "event-call-negative" => "call_id",
             "event-user-reply-negative" | "event-assistant-reply" => "reply_to",
+            "event-post-actor" => "actor_id",
+            "event-post-own-bot" => "bot_id",
+            "event-post-missing" | "event-user-post" => "post",
+            "event-post-unnumbered" => "room_seq",
             other => panic!("no expected field for invalid vector {other:?}"),
         };
         assert_eq!(

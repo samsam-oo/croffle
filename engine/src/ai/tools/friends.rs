@@ -195,6 +195,7 @@ pub(super) async fn execute(
         let question =
             people::post_question(writer.control(), &room, &me, route.friend, text).await?;
         writer.commit().await?;
+        people::log::deliver(&accounts, &room);
         Ok((room, question))
     }
     .await;

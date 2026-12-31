@@ -88,11 +88,19 @@ pub const MAX_CHAT_IMAGES: usize = 6;
 pub const MAX_CHAT_ATTACHMENTS: usize = 6;
 
 /// Length of each of [`v1::SendChat::image_ids`] and
-/// [`v1::SendChat::file_ids`], in bytes.
+/// [`v1::SendChat::file_ids`], and of the IDs in a [`v1::Post`], in bytes.
 pub const UPLOAD_ID_BYTES: usize = 32;
 
 /// [`v1::Event::kind`] of a gallery the AI shows.
 pub const ASSISTANT_IMAGES: &str = "assistant_images";
+
+/// Start of every [`v1::Event::kind`] that has a [`v1::Event::post`], and only
+/// of those.
+pub const POST: &str = "post";
+
+/// [`v1::Post::author_bot`] or [`v1::Post::to_bot`] of an only bot whose number
+/// this engine never learned.
+pub const UNNUMBERED_BOT: i64 = -1;
 
 /// Values of [`v1::ChatModel::provider`].
 pub const MODEL_PROVIDERS: [&str; 2] = ["codex", "claude"];
@@ -127,8 +135,8 @@ pub enum WireError {
     /// The named schema field breaks its rule: a non-positive required ID, a
     /// negative optional ID or cursor, an event time out of range, or a
     /// malformed key, kind, code, provider, model, effort, saved-model flag,
-    /// fast mode, account, image or file ID list, image or file count, or
-    /// reply mark.
+    /// fast mode, account, image or file ID list, image or file count, reply
+    /// mark, or post.
     InvalidField(&'static str),
 }
 
@@ -270,7 +278,15 @@ fn validate_event(event: &v1::Event) -> Result<(), WireError> {
     check(event.bot_id >= 0, "bot_id")?;
     check(event.session_id >= 0, "session_id")?;
     check(event.approval_id >= 0, "approval_id")?;
-    check(event.actor_id > 0, "actor_id")?;
+    check(event.kind.starts_with(POST) == event.post.is_some(), "post")?;
+    if let Some(post) = &event.post {
+        check(event.actor_id == 0, "actor_id")?;
+        check(event.bot_id == 0, "bot_id")?;
+        check(event.session_id > 0, "session_id")?;
+        validate_post(post)?;
+    } else {
+        check(event.actor_id > 0, "actor_id")?;
+    }
     check(
         (0..=MAX_CREATED_AT_MS).contains(&event.created_at_ms),
         "created_at_ms",
@@ -298,6 +314,23 @@ fn validate_event(event: &v1::Event) -> Result<(), WireError> {
         "reply_to",
     )?;
     bounded_text(&event.text)
+}
+
+fn validate_post(post: &v1::Post) -> Result<(), WireError> {
+    let absent_or_id = |id: &str| id.is_empty() || is_id(id);
+    check(post.room_seq > 0, "room_seq")?;
+    check(is_id(&post.author), "author")?;
+    check(post.author_bot >= UNNUMBERED_BOT, "author_bot")?;
+    check(is_id(&post.id), "id")?;
+    check(is_name(&post.step), "step")?;
+    check(absent_or_id(&post.to), "to")?;
+    check(
+        post.to_bot >= UNNUMBERED_BOT && (post.to_bot == 0) == post.to.is_empty(),
+        "to_bot",
+    )?;
+    check(absent_or_id(&post.answers), "answers")?;
+    check(absent_or_id(&post.quote), "quote")?;
+    check(absent_or_id(&post.batch), "batch")
 }
 
 fn check(valid: bool, field: &'static str) -> Result<(), WireError> {
@@ -359,7 +392,12 @@ fn are_upload_ids(ids: &[String]) -> bool {
         && ids
             .iter()
             .enumerate()
-            .all(|(i, id)| id.len() == UPLOAD_ID_BYTES && is_hex(id) && !ids[..i].contains(id))
+            .all(|(i, id)| is_id(id) && !ids[..i].contains(id))
+}
+
+/// An upload, account or post ID.
+fn is_id(id: &str) -> bool {
+    id.len() == UPLOAD_ID_BYTES && is_hex(id)
 }
 
 fn is_hex(text: &str) -> bool {
@@ -381,7 +419,8 @@ fn is_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use v1::{
-        Authenticate, ChatMessage, ChatModel, Decide, Error, Event, Hello, Ping, Ready, SendChat,
+        Authenticate, ChatMessage, ChatModel, Decide, Error, Event, Hello, Ping, Post, Ready,
+        SendChat,
     };
 
     fn chat(text: String) -> Envelope {
@@ -528,6 +567,38 @@ mod tests {
             call_id: 0,
             file_count: 0,
             reply_to: 0,
+            post: None,
+        }
+    }
+
+    /// The largest post: every ID set and the longest numbers and step.
+    fn post() -> Post {
+        let id = || "ab".repeat(UPLOAD_ID_BYTES / 2);
+        Post {
+            room_seq: i64::MAX,
+            author: id(),
+            author_bot: UNNUMBERED_BOT,
+            id: id(),
+            step: "a".repeat(MAX_NAME_BYTES),
+            to: id(),
+            to_bot: UNNUMBERED_BOT,
+            answers: id(),
+            quote: id(),
+            batch: id(),
+        }
+    }
+
+    fn event_post(kind: &str, post: Post) -> Envelope {
+        envelope(Payload::Event(posted(kind, post)))
+    }
+
+    fn posted(kind: &str, post: Post) -> Event {
+        Event {
+            kind: kind.to_owned(),
+            bot_id: 0,
+            actor_id: 0,
+            post: Some(post.into()),
+            ..event()
         }
     }
 
@@ -929,6 +1000,117 @@ mod tests {
             (event_reply("user", -1), invalid("reply_to")),
             (event_reply("assistant", 1), invalid("reply_to")),
             (event_reply("import_user", 1), invalid("reply_to")),
+            (event_post("post", post()), Ok(())),
+            (event_post("post_note", post()), Ok(())),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        author_bot: 0,
+                        to: String::new(),
+                        to_bot: 0,
+                        answers: String::new(),
+                        quote: String::new(),
+                        batch: String::new(),
+                        ..post()
+                    },
+                ),
+                Ok(()),
+            ),
+            // A friend's words never look like the account's own.
+            (event_post("user", post()), invalid("post")),
+            (kind("post"), invalid("post")),
+            (
+                envelope(Payload::Event(Event {
+                    actor_id: 1,
+                    ..posted("post", post())
+                })),
+                invalid("actor_id"),
+            ),
+            (
+                envelope(Payload::Event(Event {
+                    bot_id: 1,
+                    ..posted("post", post())
+                })),
+                invalid("bot_id"),
+            ),
+            (
+                envelope(Payload::Event(Event {
+                    session_id: 0,
+                    ..posted("post", post())
+                })),
+                invalid("session_id"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        room_seq: 0,
+                        ..post()
+                    },
+                ),
+                invalid("room_seq"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        author: String::new(),
+                        ..post()
+                    },
+                ),
+                invalid("author"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        author_bot: -2,
+                        ..post()
+                    },
+                ),
+                invalid("author_bot"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        id: "AB".repeat(16),
+                        ..post()
+                    },
+                ),
+                invalid("id"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        step: String::new(),
+                        ..post()
+                    },
+                ),
+                invalid("step"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        to: String::new(),
+                        ..post()
+                    },
+                ),
+                invalid("to_bot"),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        quote: "ab".to_owned(),
+                        ..post()
+                    },
+                ),
+                invalid("quote"),
+            ),
             (
                 envelope(Payload::Error(Error {
                     code: "unauthorized".to_owned(),
@@ -950,6 +1132,7 @@ mod tests {
                     chat_files: true,
                     chat_replies: true,
                     chat_branches: true,
+                    rooms: true,
                 })),
                 Ok(()),
             ),
@@ -962,6 +1145,7 @@ mod tests {
                     chat_files: false,
                     chat_replies: false,
                     chat_branches: false,
+                    rooms: false,
                 })),
                 Ok(()),
             ),
@@ -974,6 +1158,7 @@ mod tests {
                     chat_files: true,
                     chat_replies: true,
                     chat_branches: true,
+                    rooms: true,
                 })),
                 invalid("device_id"),
             ),
@@ -986,6 +1171,7 @@ mod tests {
                     chat_files: true,
                     chat_replies: true,
                     chat_branches: true,
+                    rooms: true,
                 })),
                 invalid("cursor"),
             ),
@@ -1015,6 +1201,7 @@ mod tests {
             call_id: -1,
             file_count: u32::MAX,
             reply_to: -1,
+            post: Some(post().into()),
         }));
         // Negative IDs and times and these counts are invalid but encode to
         // the longest varints, so this bounds the size of every valid event.

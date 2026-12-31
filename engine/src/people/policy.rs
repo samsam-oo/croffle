@@ -4,13 +4,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{CANCEL, CONFIRM, Member, Message, Timeline, check_text};
+use croffle_proto::MAX_CREATED_AT_MS;
+
+use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text};
 use crate::Fault;
 
 pub(super) const MAX_MEMBERS: usize = 8;
 pub(super) const MAX_BOTS: usize = 8;
 pub(super) const MAX_MESSAGES: usize = 256;
 const MAX_TEXT: usize = 4096;
+/// The kind of a room event, which nobody can answer.
+pub(super) const NOTE: &str = "note";
 // check_text excludes controls other than tab, CR and LF. JSON can therefore
 // at most double the text, leaving 128 KiB for the roster, IDs and framing.
 const MAX_TOTAL_TEXT: usize = 448 * 1024;
@@ -238,6 +242,63 @@ pub(super) fn can_address(
     Ok(())
 }
 
+/// The one place that decides whether the additions to the first format enter
+/// a room. `capable` says that every server in it takes them; an older one
+/// would refuse the post and close the room. `quote` is what the author's
+/// engine adds, `now` the time only the ordering engine gives.
+pub(super) fn equip(
+    messages: &mut [Message],
+    capable: bool,
+    quote: Option<&str>,
+    now: Option<i64>,
+) -> Result<(), Fault> {
+    for msg in messages {
+        if capable {
+            if let Some(quote) = quote {
+                msg.quote = Some(quote.to_owned());
+            }
+            msg.sent_at = now;
+        } else if msg.kind == NOTE || msg.quote.is_some() || msg.sent_at.is_some() {
+            return Err(Fault::Forbidden);
+        }
+    }
+    Ok(())
+}
+
+/// Anyone who can write in a room can rename it, never a bot.
+fn note(room: &Timeline, msg: &Message, scope: Scope) -> Result<(), Fault> {
+    if msg.reply_to.is_some()
+        || msg.target.is_some()
+        || msg.target_bot.is_some()
+        || msg.author_bot.is_some()
+        || msg.via_bot
+        || msg.batch.is_some()
+        || msg.quote.is_some()
+    {
+        return Err(Fault::Invalid);
+    }
+    let author = room
+        .members
+        .iter()
+        .find(|m| m.id == msg.author)
+        .ok_or(Fault::Forbidden)?;
+    if (scope == Scope::LocalPost && author.left_after.is_some())
+        || (room.direct && author.has_bots())
+    {
+        return Err(Fault::Forbidden);
+    }
+    let Renamed { from, to } = serde_json::from_str(&msg.text).map_err(|_| Fault::Invalid)?;
+    label(&from, 120)?;
+    label(&to, 120)?;
+    if from == to {
+        return Err(Fault::Invalid);
+    }
+    if scope == Scope::LocalPost && from != room.title {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
 /// Only an original message can address a bot. For subsequent steps the
 /// exact parent determines both the next allowed kind and who can send it.
 fn transition<'a>(
@@ -246,10 +307,27 @@ fn transition<'a>(
     scope: Scope,
     prior: impl Fn(&str) -> Option<&'a Message>,
 ) -> Result<(), Fault> {
-    if !valid_id(&msg.id) || (scope == Scope::Exchange && msg.batch.is_some()) {
+    if !valid_id(&msg.id)
+        || (scope == Scope::Exchange
+            && (msg.batch.is_some() || msg.quote.is_some() || msg.sent_at.is_some()))
+        || msg
+            .sent_at
+            .is_some_and(|at| !(0..=MAX_CREATED_AT_MS).contains(&at))
+    {
         return Err(Fault::Invalid);
     }
     check_text(&msg.text, MAX_TEXT)?;
+    if msg.kind == NOTE && scope != Scope::Exchange {
+        return note(room, msg, scope);
+    }
+    // Only a person answers a post by naming it.
+    if let Some(quote) = &msg.quote
+        && (msg.kind != "message"
+            || msg.via_bot
+            || prior(quote).is_none_or(|post| post.kind == NOTE))
+    {
+        return Err(Fault::Invalid);
+    }
     let Some(parent_id) = &msg.reply_to else {
         if msg.kind != "message" {
             return Err(Fault::Invalid);
@@ -325,7 +403,12 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     }
     let prior = |id: &str| room.messages.iter().find(|m| m.id == id);
     if let Some(first) = prior(&msg.id) {
-        return if first == &msg {
+        // The author never sends the time the room got.
+        let again = Message {
+            sent_at: first.sent_at,
+            ..msg
+        };
+        return if *first == again {
             Ok(())
         } else {
             Err(Fault::Conflict)
@@ -341,7 +424,21 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
         usage(room)?.record(&msg)?;
     }
     room.messages.push(msg);
+    retitle(room, room.messages.len() - 1);
     Ok(())
+}
+
+/// Whether anyone gave the room a name. It keeps that one whoever joins.
+pub(super) fn noted(room: &Timeline) -> bool {
+    room.messages.iter().any(|msg| msg.kind == NOTE)
+}
+
+/// Gives the room the name that the last note from message `at` on tells of.
+pub(super) fn retitle(room: &mut Timeline, at: usize) {
+    let named = room.messages[at..].iter().rfind(|msg| msg.kind == NOTE);
+    if let Some(Renamed { to, .. }) = named.and_then(|msg| serde_json::from_str(&msg.text).ok()) {
+        room.title = to;
+    }
 }
 
 /// The UI collapses a batch to one public post. Never let that hide a
@@ -360,6 +457,8 @@ fn batch_id(messages: &[Message]) -> Result<&str, Fault> {
         if msg.batch != first.batch
             || msg.author != first.author
             || msg.text != first.text
+            || msg.quote != first.quote
+            || msg.sent_at != first.sent_at
             || msg.via_bot
             || msg.target.is_none()
             || msg.reply_to.is_some()
@@ -395,7 +494,9 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
         {
             return Err(Fault::Conflict);
         }
-        transition(room, msg, Scope::LocalPost, |_| None)?;
+        transition(room, msg, Scope::LocalPost, |id| {
+            room.messages.iter().find(|m| m.id == id)
+        })?;
     }
     room.messages.extend(messages);
     Ok(())
@@ -522,6 +623,15 @@ mod tests {
             target_bot: None,
             author_bot: None,
             batch: None,
+            quote: None,
+            sent_at: None,
+        }
+    }
+
+    fn renamed(n: usize, author: &str, from: &str, to: &str) -> Message {
+        Message {
+            text: serde_json::json!({"from":from, "to":to}).to_string(),
+            ..post(n, author, NOTE, None)
         }
     }
 
@@ -1079,6 +1189,145 @@ mod tests {
             msg[field] = serde_json::Value::Null;
             assert!(serde_json::from_value::<Message>(msg).is_err());
         }
+    }
+
+    #[test]
+    fn additions_enter_a_room_only_when_every_server_takes_them() {
+        let mut plain = [post(1, OTHER, "message", None)];
+        equip(&mut plain, false, Some(&message_id(9)), Some(5)).expect("today's format");
+        assert!(plain[0].quote.is_none() && plain[0].sent_at.is_none());
+        let quoting = Message {
+            quote: Some(message_id(9)),
+            ..plain[0].clone()
+        };
+        let timed = Message {
+            sent_at: Some(5),
+            ..plain[0].clone()
+        };
+        for addition in [quoting, timed, renamed(1, OTHER, "Trip", "Camping")] {
+            assert_eq!(
+                equip(&mut [addition.clone()], false, None, None),
+                Err(Fault::Forbidden)
+            );
+            let mut accepted = [addition.clone()];
+            equip(&mut accepted, true, None, Some(7)).expect("a capable room");
+            // Whatever an author claims, only the ordering engine dates it.
+            assert_eq!(accepted[0].sent_at, Some(7));
+            assert_eq!(accepted[0].quote, addition.quote);
+            // Rooms of invitation codes never get any.
+            reject(&mut room(), addition);
+        }
+        let old = serde_json::to_value(&plain[0]).expect("message");
+        for field in ["quote", "sent_at"] {
+            assert!(old.get(field).is_none(), "an old server knows no {field}");
+        }
+    }
+
+    #[test]
+    fn a_person_quotes_only_an_earlier_post_of_the_room() {
+        let mut room = room();
+        let quoting = |msg: Message, quoted: usize| Message {
+            quote: Some(message_id(quoted)),
+            ..msg
+        };
+        append_local(&mut room, post(1, OTHER, "message", None)).expect("a post");
+        append_local(&mut room, renamed(2, OTHER, "Trip", "Camping")).expect("a note");
+        for quoted in [2, 3, 4] {
+            reject_local(&mut room, quoting(post(3, HOST, "message", None), quoted));
+        }
+        reject_local(&mut room, quoting(question(3), 1));
+        let answer = Message {
+            sent_at: Some(5),
+            ..quoting(post(3, HOST, "message", None), 1)
+        };
+        reject_local(
+            &mut room,
+            Message {
+                sent_at: Some(-1),
+                ..answer.clone()
+            },
+        );
+        append_local(&mut room, answer.clone()).expect("a dated reply");
+        // Sent again after a lost receipt, without the time it got.
+        append_local(
+            &mut room,
+            Message {
+                sent_at: None,
+                ..answer
+            },
+        )
+        .expect("the same post");
+        validate_local(&room).expect("history");
+        assert_eq!(room.messages.len(), 3);
+
+        let mut room = group();
+        room.messages.push(post(8, OTHER, "message", None));
+        let mut both = batch();
+        for msg in &mut both {
+            msg.quote = Some(message_id(8));
+        }
+        let mut uneven = both.clone();
+        uneven[1].quote = None;
+        assert!(append_batch_local(&mut room, uneven).is_err());
+        append_batch_local(&mut room, both).expect("one reply to several bots");
+        validate_local(&room).expect("history");
+    }
+
+    #[test]
+    fn a_note_names_the_old_and_new_title_and_nobody_answers_it() {
+        let mut room = room();
+        let note = renamed(1, GUEST, "Trip", "Camping");
+        for text in [
+            "Camping".to_owned(),
+            r#"{"from":"Trip","to":"Camping","by":"me"}"#.to_owned(),
+            renamed(1, GUEST, "Trip", "Trip").text,
+            renamed(1, GUEST, "Trip", " ").text,
+            renamed(1, GUEST, "Trip", "a\nb").text,
+            renamed(1, GUEST, "Trip", &"a".repeat(121)).text,
+        ] {
+            reject_local(
+                &mut room,
+                Message {
+                    text,
+                    ..note.clone()
+                },
+            );
+        }
+        reject_local(
+            &mut room,
+            Message {
+                via_bot: true,
+                ..note.clone()
+            },
+        );
+        reject_local(
+            &mut room,
+            Message {
+                target: Some(HOST.into()),
+                ..note.clone()
+            },
+        );
+        assert_eq!(
+            append_local(&mut room, renamed(1, GUEST, "Plans", "Camping")),
+            Err(Fault::Conflict)
+        );
+        append_local(&mut room, note).expect("renamed");
+        assert_eq!(room.title, "Camping");
+        reject_local(&mut room, post(2, HOST, "reply", Some(1)));
+        room.members[1].left_after = Some(1);
+        validate_local(&room).expect("history of someone who left");
+        assert!(append_local(&mut room, renamed(2, GUEST, "Camping", "Mine")).is_err());
+
+        // The owner of an asked bot does not see that chat.
+        room.members.truncate(2);
+        room.members[1].left_after = None;
+        room.members[1].allow_bots = false;
+        room.members[0].bot = None;
+        room.direct = true;
+        room.messages.clear();
+        room.title = "Trip".into();
+        reject_local(&mut room, renamed(1, GUEST, "Camping", "Lakes"));
+        append_local(&mut room, renamed(1, HOST, "Camping", "Lakes")).expect("the asker");
     }
 
     #[test]

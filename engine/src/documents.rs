@@ -32,7 +32,9 @@
 //! `croffle.discord_turns`. Faults are `Invalid` for malformed requests or an
 //! unknown bot, `Unauthorized` for a revoked device, `Conflict` for an ended
 //! turn, a busy bot, or a stale version or source, and whatever the store
-//! answers (`Forbidden` for an unapproved agent change of SOUL).
+//! answers (`Forbidden` for an unapproved agent change of SOUL). An agent
+//! whose turn somebody else's words started ([`forbids_memory`]) may only
+//! read: any write of it is `Forbidden`.
 //!
 //! A write runs in one transaction with the store's change and, unless it
 //! is an edit or link that left the version unchanged, one
@@ -73,6 +75,33 @@ macro_rules! reply {
             ") OR EXISTS (SELECT 1 FROM croffle.discord_turns d WHERE d.reply_cursor = ",
             $event,
             ".cursor))"
+        )
+    };
+}
+
+/// SQL condition that the turn `$turn`, the cursor of its `ai_started`, goes
+/// back to somebody else's words and so may not change what a bot remembers:
+/// a turn that answers a friend or a shared room (`croffle.people_sessions`),
+/// any other in its hidden chat, and whatever these started. Each automatic
+/// turn names the root it came from (`croffle.turn_chains`), but a run of a
+/// repeating schedule is a root of its own, so it goes on with the turn that
+/// asked for the schedule.
+macro_rules! forbids_memory {
+    ($turn:literal) => {
+        concat!(
+            "EXISTS (WITH RECURSIVE cause (turn) AS (SELECT ",
+            $turn,
+            "::bigint UNION SELECT earlier.turn FROM cause c CROSS JOIN LATERAL (\
+                 SELECT k.root FROM croffle.turn_chains k WHERE k.turn = c.turn \
+                 UNION ALL \
+                 SELECT a.ai_turn FROM croffle.turn_chains k \
+                 JOIN croffle.schedule_runs r ON r.turn = k.turn \
+                 JOIN croffle.schedules s ON s.id = r.schedule_id \
+                 JOIN croffle.approvals a ON a.id = s.approval_id \
+                 WHERE k.turn = c.turn AND k.root = k.turn AND a.ai_turn IS NOT NULL\
+             ) earlier (turn)) \
+             SELECT 1 FROM cause c JOIN croffle.events e ON e.cursor = c.turn \
+             JOIN croffle.people_sessions p ON p.session_id = e.session_id)"
         )
     };
 }
@@ -131,7 +160,7 @@ use axum::response::Response;
 use croffle_proto::v1;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 
 use crate::auth::{Auth, Kind};
 use crate::events::{self, Events};
@@ -231,6 +260,18 @@ impl Actor {
     }
 }
 
+/// Whether what started `turn` forbids it to change SOUL, USER, MEMORY, any
+/// other document, a skill, or the notes of its chat; reading stays
+/// (`forbids_memory!`).
+pub(crate) async fn forbids_memory(db: impl PgExecutor<'_>, turn: i64) -> Result<bool, Fault> {
+    Ok(
+        sqlx::query_scalar(concat!("SELECT ", forbids_memory!("$1")))
+            .bind(turn)
+            .fetch_one(db)
+            .await?,
+    )
+}
+
 /// Runs the embedding worker that keeps semantic search current.
 pub async fn index(pool: PgPool) {
     embeddings::worker(pool).await;
@@ -272,6 +313,11 @@ pub(crate) async fn execute(
             search::run(pool, bot, request).await
         }
         Op::Write => {
+            if let Some(turn) = actor.turn()
+                && forbids_memory(&mut *tx, turn).await?
+            {
+                return Err(Fault::Forbidden);
+            }
             let expected = request.get("version").and_then(Value::as_i64);
             let document = store::write(&mut tx, bot, actor, request).await?;
             let changed = announce(&mut tx, bot, actor, expected, &document).await?;

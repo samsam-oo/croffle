@@ -357,6 +357,10 @@ async fn submit(context: &Context<'_>, request: Map<String, Value>) -> Result<St
     Auth::new(context.pool.clone())
         .check(context.device, Kind::Device)
         .await?;
+    if plan.touches_memory() && documents::forbids_memory(context.pool, context.turn).await? {
+        super::refused(context, &plan.label(), Fault::Forbidden).await?;
+        return Ok(super::NO_MEMORY.to_owned());
+    }
     if let Some(answer) = setup::alone(context, &plan).await? {
         return Ok(answer);
     }

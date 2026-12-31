@@ -592,6 +592,7 @@ async function guard(context, origin, label) {
           "/api/app-versions",
           "/api/people/exchange",
           "/api/federation/exchange",
+          "/api/federation/link",
           "/api/mcp/oauth/callback",
         ].includes(target.pathname))
     ) {

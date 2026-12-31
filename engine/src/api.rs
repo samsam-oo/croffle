@@ -249,6 +249,54 @@ struct HistoryEvent {
     call_id: i64,
     file_count: u32,
     reply_to: i64,
+    /// Only for an entry of a room.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    post: Option<HistoryPost>,
+}
+
+/// [`v1::Post`]; what is absent has no field.
+#[derive(Serialize)]
+pub(crate) struct HistoryPost {
+    room_seq: i64,
+    author: String,
+    author_bot: i64,
+    id: String,
+    step: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    to: String,
+    #[serde(skip_serializing_if = "unaddressed")]
+    to_bot: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    answers: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quote: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    batch: String,
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn unaddressed(bot: &i64) -> bool {
+    *bot == 0
+}
+
+impl From<v1::Post> for HistoryPost {
+    fn from(post: v1::Post) -> Self {
+        Self {
+            room_seq: post.room_seq,
+            author: post.author,
+            author_bot: post.author_bot,
+            id: post.id,
+            step: post.step,
+            to: post.to,
+            to_bot: post.to_bot,
+            answers: post.answers,
+            quote: post.quote,
+            batch: post.batch,
+        }
+    }
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -266,6 +314,7 @@ impl From<v1::Event> for HistoryEvent {
             call_id: event.call_id,
             file_count: event.file_count,
             reply_to: event.reply_to,
+            post: event.post.map(|post| HistoryPost::from(*post)),
         }
     }
 }

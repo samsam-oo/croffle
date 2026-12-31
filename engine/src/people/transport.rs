@@ -22,9 +22,10 @@ pub(super) use guest::{leave, sync};
 pub(super) use local::authorize_audience;
 pub(crate) use local::refresh;
 pub(crate) use local::{
-    ChatMode, chat, chat_bots, closures, deliverable, expand, normalize_roster, post_question,
-    receive, rejected, roster, sever,
+    ChatMode, chat, chat_bots, closures, deliverable, expand, normalize_roster, outdated_guests,
+    post_question, receive, rejected, roster, sever, simplify, withdrawn,
 };
+pub(super) use local::{PendingPost, discard, resend, unnamed, unsent, waiting};
 
 const MAX_ROOMS: i64 = 32;
 const ROOM: &str = "Croffle-Room";
@@ -37,7 +38,7 @@ fn valid_key(key: &str) -> bool {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Exchange {
     Pull { room: String, known: Option<i32> },
-    Post { room: String, message: Message },
+    Post { room: String, message: Box<Message> },
     Close { room: String },
 }
 
@@ -178,7 +179,7 @@ fn append(room: &mut Timeline, author: &str, msg: Message) -> Result<bool, Fault
 }
 
 pub(super) enum Publication {
-    Single(Message),
+    Single(Box<Message>),
     Batch(Vec<Message>),
 }
 
@@ -196,13 +197,32 @@ pub(super) async fn post(state: &AppState, room: &str, msg: Message) -> Result<(
     post_at_revision(state, room, msg, None).await
 }
 
+/// What `device` does without anything to check but that it still may.
+pub(super) async fn post_by(
+    state: &AppState,
+    room: &str,
+    msg: Message,
+    device: i64,
+) -> Result<(), Fault> {
+    let publication = Publication::Single(msg.into());
+    publish(state, room, publication, None, None, Some(device)).await
+}
+
 pub(super) async fn post_at_revision(
     state: &AppState,
     room: &str,
     msg: Message,
     revision: Option<i64>,
 ) -> Result<(), Fault> {
-    publish(state, room, Publication::Single(msg), None, revision, None).await
+    publish(
+        state,
+        room,
+        Publication::Single(msg.into()),
+        None,
+        revision,
+        None,
+    )
+    .await
 }
 
 pub(super) async fn post_delegated(
@@ -215,7 +235,7 @@ pub(super) async fn post_delegated(
     publish(
         state,
         room,
-        Publication::Single(msg),
+        Publication::Single(msg.into()),
         None,
         Some(revision),
         Some(device),
@@ -249,6 +269,7 @@ async fn publish(
         }
         local::publish(state, &mut tx, &local, publication, quote).await?;
         tx.commit().await?;
+        super::log::deliver(&state.accounts, room);
         state
             .changes
             .publish(croffle_proto::v1::RpcMethod::PeopleChange);
@@ -261,7 +282,7 @@ async fn publish(
     let Publication::Single(msg) = publication else {
         return Err(Fault::Invalid);
     };
-    if !append(&mut local.room, &local.me, msg)? {
+    if !append(&mut local.room, &local.me, *msg)? {
         return Ok(());
     }
     if revision.is_some_and(|expected| expected != local.revision) {

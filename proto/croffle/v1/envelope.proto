@@ -221,6 +221,11 @@ message Event {
   // Imported history has no live turn: zero or more "import_user_part"
   // followed by "import_user", or "import_assistant_part" pieces followed
   // by "import_assistant". Concatenate their text in cursor order.
+  // Kinds starting with "post" are entries of a friend or group chat and
+  // have `post`: "post" is what a person or their bot wrote, "post_note" a
+  // room event whose text is JSON, {"from":"…","to":"…"} for a new name. The
+  // account's own posts are "post" as well. They are sent only to a
+  // subscription with RpcSubscribe.rooms.
   string kind = 2;
   // Related bot, or zero when not relevant. Must not be negative.
   int64 bot_id = 3;
@@ -230,7 +235,8 @@ message Event {
   string text = 5;
   // Related approval, or zero when not relevant. Must not be negative.
   int64 approval_id = 6;
-  // Device that caused the event, set by the engine. Must be positive.
+  // Device that caused the event, set by the engine. Must be positive, and
+  // zero for an event with a post, whose author it names instead.
   int64 actor_id = 7;
   // When the engine appended the event, or the message's original time
   // for imported history (including its parts), in Unix milliseconds:
@@ -256,6 +262,38 @@ message Event {
   // For a "user" event, the message it answers, or zero for none: the cursor
   // the client sent, with every meaning SendChat.reply_to gives it. Must not be negative; 0 for every other kind.
   int64 reply_to = 12;
+  // Set exactly when kind starts with "post". bot_id is zero then: a
+  // friend's bot may have the number of one's own.
+  Post post = 13;
+}
+
+// The public part of an entry in a friend or group chat. IDs of accounts and
+// posts are 32 lowercase hexadecimal characters, empty when there is none.
+message Post {
+  // Number of the entry in its room, from 1 on without gaps and the same for
+  // everyone in it. Must be positive.
+  int64 room_seq = 1;
+  // Account that wrote it, or whose bot did.
+  string author = 2;
+  // Bot that wrote it, numbered by its owner, the author; zero for a person.
+  // -1 is the author's only bot when this engine never learned its number:
+  // they had left before anyone here joined.
+  int64 author_bot = 3;
+  string id = 4;
+  // "message", "reply", "offer", "confirm", "cancel" or "decision" for a
+  // "post", "note" for a "post_note"; shaped like Event.kind.
+  string step = 5;
+  // Person whose bot a message asks, and that bot, numbered by them: zero
+  // without `to`, -1 as for author_bot.
+  string to = 6;
+  int64 to_bot = 7;
+  // Post that a step after "message" continues.
+  string answers = 8;
+  // Post that a person's message replies to.
+  string quote = 9;
+  // Shared by the entries of one message to several bots, which count as one
+  // post.
+  string batch = 10;
 }
 
 // Reports a failed request.
@@ -291,4 +329,7 @@ message Ready {
   // True when this engine can fork a chat and take messages back: it has
   // POST /api/chat/fork, /api/chat/rewind and /api/chat/rewind/undo.
   bool chat_branches = 7;
+  // True when this engine has friend and group chats in the log and the
+  // subscription asked for them with RpcSubscribe.rooms.
+  bool rooms = 8;
 }

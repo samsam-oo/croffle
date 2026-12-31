@@ -39,6 +39,7 @@ message RpcFrame {
     SendChat send_chat = 23;
     Decide decide = 24;
     RpcChanged changed = 25;
+    RoomSignal room_signal = 26;
   }
 }
 
@@ -55,6 +56,9 @@ message RpcSubscribe {
   int64 after = 1;
   // At after=0, begin with the visible recent snapshot and pending approvals.
   bool recent = 2;
+  // Also send the entries of friend and group chats (Event.post). Without it
+  // they are left out, as a client that does not know them would refuse them.
+  bool rooms = 3;
 }
 
 message RpcSubscribed {
@@ -270,6 +274,15 @@ message RpcReply {
 // Resource invalidation only, on an existing live subscription's id.
 message RpcChanged {
   repeated RpcMethod methods = 1;
+}
+
+// Something in a friend or group chat that nobody stores: who is typing, a
+// part of an answer being written, or how far someone has read. Sent on the
+// id of a live subscription with RpcSubscribe.rooms, after RpcSubscribed. One
+// that is missed is not repeated.
+message RoomSignal {
+  // One JSON object with a "kind"; never empty.
+  string json = 1;
 }
 
 // Canonical JSON-domain values without JSON on the wire. Null is true;

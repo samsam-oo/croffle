@@ -154,9 +154,21 @@ struct Suggestion {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Receipt {
-    Room { room: String },
-    Suggestion { room: Option<Suggestion> },
-    Roster { members: Vec<Seat> },
+    Room {
+        room: String,
+    },
+    Suggestion {
+        room: Option<Suggestion>,
+    },
+    Roster {
+        members: Vec<Seat>,
+    },
+    /// Nothing was done: the servers of these people cannot store what the
+    /// room holds.
+    Outdated {
+        error: &'static str,
+        people: Vec<String>,
+    },
     Done {},
 }
 
@@ -177,6 +189,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     match apply(&state, device, change).await {
+        Ok(refusal @ Receipt::Outdated { .. }) => api::respond(StatusCode::CONFLICT, &refusal),
         Ok(receipt) => api::respond(StatusCode::OK, &receipt),
         Err(fault) => http::fault(fault),
     }
@@ -319,12 +332,22 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 .iter()
                 .find(|(user, _)| user == &me)
                 .ok_or(Fault::Invalid)?;
+            let people = people::outdated_guests(writer.control(), &room, &me, &members).await?;
+            if !people.is_empty() {
+                return Ok(Receipt::Outdated {
+                    error: "old_server",
+                    people,
+                });
+            }
             let owned = owned_bots(&mut writer, &me, &members, bots).await?;
             people::expand(state, writer.control(), &room, known, members, owned).await?;
             receipt = Receipt::Room { room };
         }
     }
     writer.commit().await?;
+    if let Receipt::Room { room } = &receipt {
+        people::log::deliver(&state.accounts, room);
+    }
     changed.sort_unstable();
     changed.dedup();
     for participant in changed {

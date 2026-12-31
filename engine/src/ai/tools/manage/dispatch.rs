@@ -583,6 +583,11 @@ impl Plan {
         self.body.get("bot_id")?.as_i64()
     }
 
+    /// Whether it takes away what a bot remembers, or decides what it learns.
+    pub(super) fn touches_memory(&self) -> bool {
+        matches!(self.op, Op::DeleteBot | Op::SetLearning)
+    }
+
     /// What lets this request run without a card whatever `manage` of the
     /// bot's approvals says, by [`set_up`](Self::set_up) for a registry's and
     /// by [`look_up`](Self::look_up) for any other.
@@ -689,7 +694,7 @@ impl Plan {
                 Ok(json!({"devices": without(devices, "last_ip")}))
             }
             Op::Chats => {
-                let mut tree = value(chat::tree::load(state).await?)?;
+                let mut tree = value(chat::tree::load(state, false).await?)?;
                 // `history` reads messages; here they would only fill pages.
                 tree["chats"] = without(tree["chats"].take(), "last_message");
                 Ok(tree)
