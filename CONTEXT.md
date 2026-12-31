@@ -2503,8 +2503,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   below unpins it, without changing its folder or order (asked for by the user,
   2026-12-22). A move, pin, or unpin shows at once, without waiting for
   the engine, and the rows glide to their new places, or jump there with
-  reduced motion (asked for by the user, 2026-12-22). Moves are sent in
-  the order made. When the engine refuses one, an error shows and the item
+  reduced motion (asked for by the user, 2026-12-22). So do archiving, its
+  Undo and restoring, for chats and folders (asked for by the user,
+  2026-12-31); an open chat that is archived is left at once. All of these
+  are sent in the order made. When the engine refuses one, an error shows and the item
   goes back; of a move with several steps, such as unpinning and then
   changing folder, the steps already accepted stay, and only the refused
   one and those after it are taken back. When no clear answer comes

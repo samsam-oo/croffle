@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import type { ChatRoom, ChatTree, TreeChange } from "../connection";
@@ -69,6 +70,24 @@ const page = (
   />
 );
 const list = () => within(screen.getByRole("list", { name: "Archived" }));
+/** An archived folder that is back at the press, unless `changeTree` fails. */
+function Restorable({
+  changeTree,
+}: {
+  readonly changeTree: (change: TreeChange) => Promise<number>;
+}) {
+  const [archived, setArchived] = useState(true);
+  return page(
+    { chats: [], folders: [{ id: 1, title: "Work", archived }] },
+    (change) => {
+      setArchived(false);
+      return changeTree(change).catch((error: unknown) => {
+        setArchived(true);
+        throw error;
+      });
+    },
+  );
+}
 
 beforeEach(() => {
   api.mockReset();
@@ -486,12 +505,7 @@ it("recovers metadata and restore errors, preserving the original folder change 
     .fn()
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce(1);
-  render(
-    page(
-      { chats: [], folders: [{ id: 1, title: "Work", archived: true }] },
-      changeTree,
-    ),
-  );
+  render(<Restorable changeTree={changeTree} />);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not load archive details",
   );
@@ -501,7 +515,10 @@ it("recovers metadata and restore errors, preserving the original folder change 
   });
   await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   await user.click(screen.getByRole("button", { name: "Restore Work" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Work");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't restore Work.",
+  );
+  expect(screen.queryByText("Restored Work.")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Restore Work" }));
   expect(await screen.findByText("Restored Work.")).toBeInTheDocument();
   expect(changeTree).toHaveBeenLastCalledWith({
@@ -513,6 +530,37 @@ it("recovers metadata and restore errors, preserving the original folder change 
   await waitFor(() => {
     expect(document.getElementById("archived-chats")).toHaveFocus();
   });
+});
+
+it("lets a restored item go at the press, not when the engine answers", async () => {
+  const user = userEvent.setup();
+  let answer: (id: number) => void = () => undefined;
+  render(
+    <Restorable
+      changeTree={() =>
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+      }
+    />,
+  );
+  await waitFor(() => {
+    expect(api).toHaveBeenCalledOnce();
+  });
+  await user.click(screen.getByRole("button", { name: "Restore Work" }));
+  expect(list().queryByRole("button")).not.toBeInTheDocument();
+  expect(screen.getByText("Restored Work.")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(document.getElementById("archived-chats")).toHaveFocus();
+  });
+
+  // What was read meanwhile may still have it.
+  const before = api.mock.calls.length;
+  await act(async () => {
+    answer(1);
+    await Promise.resolve();
+  });
+  expect(api).toHaveBeenCalledTimes(before + 1);
 });
 
 it("restores from a row menu and drills back to the selected row", async () => {

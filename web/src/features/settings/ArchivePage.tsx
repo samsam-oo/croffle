@@ -152,17 +152,11 @@ function ArchiveBrowser({
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [searchSnapshot, setSearchSnapshot] = useState<SearchSnapshot>();
   const [retry, setRetry] = useState(0);
-  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const [problems, setProblems] = useState<ReadonlyMap<string, unknown>>(
-    new Map(),
-  );
-  const [restored, setRestored] = useState<{
-    readonly scope: string | undefined;
-    readonly keys: ReadonlySet<string>;
-  }>({ scope, keys: new Set() });
+  /** The item restored last, with why the engine did not after all. */
   const [notice, setNotice] = useState<{
     readonly engineKey: string;
     readonly title: string;
+    readonly failure?: { readonly error: unknown };
   }>();
   const mounted = useRef(false);
   const backRef = useRef<HTMLButtonElement>(null);
@@ -288,8 +282,6 @@ function ArchiveBrowser({
     const words = term.split(/\s+/u);
     return items
       .filter((item) => {
-        if (restored.scope === scope && restored.keys.has(item.key))
-          return false;
         if (kind !== "all" && item.kind !== kind) return false;
         if (bot !== "all" && !item.bots.some(({ id }) => String(id) === bot))
           return false;
@@ -330,7 +322,7 @@ function ArchiveBrowser({
             : b.archived - a.archived) || a.key.localeCompare(b.key)
         );
       });
-  }, [items, kind, bot, period, term, sort, restored, scope]);
+  }, [items, kind, bot, period, term, sort]);
   const currentPage = Math.min(
     page,
     Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1),
@@ -376,57 +368,35 @@ function ArchiveBrowser({
       navigate("workspace", `shared/${item.roomId}`);
   };
   const restore = (item: ArchiveItem) => {
-    if (!canRestore || item.change === undefined || pending.has(item.key))
-      return;
-    const key = engineKey;
-    const at = shown.findIndex(({ key: shownKey }) => shownKey === item.key);
-    setPending((current) => new Set(current).add(item.key));
-    setProblems((current) => {
-      const next = new Map(current);
-      next.delete(item.key);
-      return next;
-    });
+    if (!canRestore || item.change === undefined) return;
+    const { title } = item;
+    const at = shown.findIndex(({ key }) => key === item.key);
+    // The tree has it back from here on, unless the engine refuses.
     void changeTree(item.change)
-      .then(
-        () => {
-          if (!mounted.current) return;
-          setRestored((current) => ({
-            scope,
-            keys: new Set(current.scope === scope ? current.keys : []).add(
-              item.key,
-            ),
-          }));
-          setNotice({ engineKey: key, title: item.title });
-          setDrillIn(false);
-          window.requestAnimationFrame(() => {
-            if (!mounted.current) return;
-            const buttons =
-              listRef.current?.querySelectorAll<HTMLButtonElement>("button");
-            const next =
-              buttons?.[Math.max(0, Math.min(at, buttons.length - 1))];
-            if (next !== undefined) next.focus();
-            else {
-              const section = document.getElementById(ARCHIVE_ID);
-              if (section !== null) {
-                section.tabIndex = -1;
-                section.focus({ preventScroll: true });
-              }
-            }
-          });
-        },
-        (error: unknown) => {
-          if (mounted.current)
-            setProblems((current) => new Map(current).set(item.key, error));
-        },
-      )
-      .finally(() => {
+      .catch((error: unknown) => {
         if (mounted.current)
-          setPending((current) => {
-            const next = new Set(current);
-            next.delete(item.key);
-            return next;
-          });
+          setNotice({ engineKey, title, failure: { error } });
+      })
+      .finally(() => {
+        // Metadata read meanwhile may predate the change.
+        if (mounted.current) setRetry((count) => count + 1);
       });
+    setNotice({ engineKey, title });
+    setDrillIn(false);
+    window.requestAnimationFrame(() => {
+      if (!mounted.current) return;
+      const buttons =
+        listRef.current?.querySelectorAll<HTMLButtonElement>("button");
+      const next = buttons?.[Math.max(0, Math.min(at, buttons.length - 1))];
+      if (next !== undefined) next.focus();
+      else {
+        const section = document.getElementById(ARCHIVE_ID);
+        if (section !== null) {
+          section.tabIndex = -1;
+          section.focus({ preventScroll: true });
+        }
+      }
+    });
   };
   const onMenu = (event: MenuEvent, item: ArchiveItem) => {
     openMenu(event, () =>
@@ -440,7 +410,7 @@ function ArchiveBrowser({
               },
             },
           ]
-        : canRestore && !pending.has(item.key)
+        : canRestore
           ? [
               {
                 label: t("menu.restore"),
@@ -844,24 +814,23 @@ function ArchiveBrowser({
                 onHistory={() => {
                   if (selected !== undefined) history(selected);
                 }}
-                busy={selected !== undefined && pending.has(selected.key)}
                 canRestore={canRestore}
-                problem={
-                  selected !== undefined && problems.has(selected.key)
-                    ? t("settings.archived.failed", {
-                        title: selected.title,
-                        problem: changeProblem(problems.get(selected.key)),
-                      })
-                    : undefined
-                }
               />
             </div>
           </div>
-          {notice?.engineKey === engineKey ? (
+          {notice?.engineKey !== engineKey ? null : notice.failure ===
+            undefined ? (
             <p role="status" className="text-sm text-muted-foreground">
               {t("settings.archived.restored", { title: notice.title })}
             </p>
-          ) : null}
+          ) : (
+            <p role="alert" className="text-sm text-destructive">
+              {t("settings.archived.failed", {
+                title: notice.title,
+                problem: changeProblem(notice.failure.error),
+              })}
+            </p>
+          )}
           {menu}
         </SettingsGroup>
       </SettingsSection>

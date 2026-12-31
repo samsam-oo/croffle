@@ -39,6 +39,8 @@ import { clearKey, loadKey, saveKey } from "../storage";
 import { CreateBotPage } from "../bots/CreateBotPage";
 import { useCreateBot } from "../bots/useCreateBot";
 import { Roster } from "../roster/Roster";
+import { navigate } from "../shell/navigation";
+import { useOpenChat } from "../shell/Workspace";
 import {
   RequestError,
   deleteBot,
@@ -5290,35 +5292,38 @@ describe("dropping chats before the engine answers", () => {
 
   /**
    * The engine's reply for a tree written in its order: `c4` is a chat, `c4^`
-   * a pinned one, `c4/5` one in folder 5, and `f5` that folder.
+   * a pinned one, `c4/5` one in folder 5, and `f5` that folder; `x` marks what
+   * is archived, as in `c4x` and `f5x`.
    */
   function reply(tree: string): string {
     const items = tree.split(" ").map((word) => {
-      const [, kind, id, pin, folder] =
-        /^([cf])(\d+)(\^?)(?:\/(\d+))?$/u.exec(word) ?? [];
+      const [, kind, id, pin, away, folder] =
+        /^([cf])(\d+)(\^?)(x?)(?:\/(\d+))?$/u.exec(word) ?? [];
       return {
         kind: kind === "f" ? "folder" : "chat",
         id: Number(id),
         pinned: pin === "^",
+        archived: away === "x",
         folder: folder === undefined ? null : Number(folder),
       };
     });
     return JSON.stringify({
       chats: items
         .filter(({ kind }) => kind === "chat")
-        .map(({ id, pinned, folder }) =>
+        .map(({ id, pinned, archived, folder }) =>
           chatRow(id, {
             title: `Chat ${String(id)}`,
             pinned,
+            archived,
             folder_id: folder,
           }),
         ),
       folders: items
         .filter(({ kind }) => kind === "folder")
-        .map(({ id }) => ({
+        .map(({ id, archived }) => ({
           id,
           title: `Folder ${String(id)}`,
-          archived: false,
+          archived,
         })),
       order: items.map(({ kind, id }) => ({ kind, id })),
     });
@@ -5328,12 +5333,16 @@ describe("dropping chats before the engine answers", () => {
   function written(tree: ChatTree | null): string | undefined {
     return tree?.order
       ?.map(({ kind, id }) => {
-        if (kind === "folder") return `f${String(id)}`;
+        if (kind === "folder") {
+          const away = tree.folders.find((each) => each.id === id)?.archived;
+          return `f${String(id)}${away === true ? "x" : ""}`;
+        }
         const chat = tree.chats.find((each) => each.id === id);
         const folder = chat?.folderId ?? null;
         return [
           `c${String(id)}`,
           chat?.pinned === true ? "^" : "",
+          chat?.archived === true ? "x" : "",
           folder === null ? "" : `/${String(folder)}`,
         ].join("");
       })
@@ -5408,6 +5417,11 @@ describe("dropping chats before the engine answers", () => {
     ({ op: "move", kind: "chat", id, folder_id }) as const;
   const pin = (id: number, pinned: boolean) =>
     ({ op: "pin", id, pinned }) as const;
+  const archive = (
+    id: number,
+    archived = true,
+    kind: "chat" | "folder" = "chat",
+  ) => ({ op: "archive", kind, id, archived }) as const;
 
   /** Online with the tree START, every change held. */
   async function holding() {
@@ -5786,6 +5800,134 @@ describe("dropping chats before the engine answers", () => {
     ]);
     expect(shown()).toBe(START);
     expect(posts).toHaveLength(1);
+  });
+
+  it("archives before the engine answers, however the tree is read meanwhile", async () => {
+    const away = "c7^x c4 f5x c9/5 c1";
+    const { engine, socket, posts, shown } = await holding();
+    const chat = outcome(engine.changeTree(archive(7)));
+    const folder = outcome(engine.changeTree(archive(5, true, "folder")));
+    // Pins, folders and what lies in them stay as they were.
+    expect(shown()).toBe(away);
+    await settle();
+
+    // Reads from before either change, and from between them.
+    await treeChanged(socket, 1n);
+    expect(shown()).toBe(away);
+    serve("c7^x c4 f5 c9/5 c1");
+    await posts[0]?.answer(200, `{"id":7}`);
+    await treeChanged(socket, 2n);
+    expect(shown()).toBe(away);
+    serve(away);
+    await posts[1]?.answer(200, `{"id":5}`);
+    await expect(Promise.all([chat, folder])).resolves.toEqual(["7", "5"]);
+    expect(shown()).toBe(away);
+    expect(posts.map(({ body }) => body)).toEqual([
+      archive(7),
+      archive(5, true, "folder"),
+    ]);
+  });
+
+  it("brings back only the archived chat the engine refused", async () => {
+    const { engine, posts, shown } = await holding();
+    const refused = outcome(engine.changeTree(archive(4)));
+    const kept = outcome(engine.changeTree(archive(9)));
+    expect(shown()).toBe("c7^ c4x f5 c9x/5 c1");
+    await settle();
+    await posts[0]?.answer(429, refusal("limited"));
+    await expect(refused).resolves.toBe("limited");
+    expect(shown()).toBe("c7^ c4 f5 c9x/5 c1");
+    serve("c7^ c4 f5 c9x/5 c1");
+    await posts[1]?.answer(200, `{"id":9}`);
+    await expect(kept).resolves.toBe("9");
+    expect(shown()).toBe("c7^ c4 f5 c9x/5 c1");
+  });
+
+  it("brings an archived chat back when the engine cannot be reached", async () => {
+    const { engine, posts, shown } = await holding();
+    route("GET", TREE, 503, refusal("unavailable"));
+    const lost = outcome(engine.changeTree(archive(4)));
+    await settle();
+    await posts[0]?.lose();
+    await expect(lost).resolves.toBe("unavailable");
+    expect(shown()).toBe(START);
+  });
+
+  it.each([
+    ["once the archive was answered", true],
+    ["before the archive was answered, sending both in order", false],
+  ])("undoes an archive at once %s", async (_, answered) => {
+    const { engine, socket, posts, shown } = await holding();
+    const archived = outcome(engine.changeTree(archive(4)));
+    await settle();
+    if (answered) {
+      serve("c7^ c4x f5 c9/5 c1");
+      await posts[0]?.answer(200, `{"id":4}`);
+      expect(shown()).toBe("c7^ c4x f5 c9/5 c1");
+    }
+    const undone = outcome(engine.changeTree(archive(4, false)));
+    expect(shown()).toBe(START);
+    await settle();
+    if (!answered) {
+      expect(posts).toHaveLength(1);
+      serve("c7^ c4x f5 c9/5 c1");
+      await posts[0]?.answer(200, `{"id":4}`);
+    }
+    // The engine still has it archived as this is read.
+    await treeChanged(socket, 1n);
+    expect(shown()).toBe(START);
+    expect(posts.map(({ body }) => body)).toEqual([
+      archive(4),
+      archive(4, false),
+    ]);
+    serve(START);
+    await posts[1]?.answer(200, `{"id":4}`);
+    await expect(Promise.all([archived, undone])).resolves.toEqual(["4", "4"]);
+    expect(shown()).toBe(START);
+  });
+
+  it("ends the hiding of a chat as it archives it", async () => {
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([chatRow(1), chatRow(4, { hidden: true })]),
+    );
+    const { engine, state } = await online();
+    hold("POST");
+    void outcome(engine.changeTree(archive(4)));
+    expect(state().tree?.chats[1]).toMatchObject({
+      archived: true,
+      hidden: false,
+    });
+  });
+
+  it("leaves the open chat as it is archived, before the engine answers", async () => {
+    serve(START);
+    vi.mocked(loadKey).mockResolvedValue(KEY);
+    navigate("chat", "4");
+    onTestFinished(() => {
+      navigate("chat", null);
+    });
+    const { result } = renderHook(() => {
+      const engine = useEngine();
+      return { engine, open: useOpenChat(engine).active?.room.id };
+    });
+    await act(settle);
+    act(() => {
+      latest().open();
+      latest().receive(ready(2n, latest().cursor));
+    });
+    await act(settle);
+    expect(result.current.open).toBe(4);
+    hold("POST");
+    act(() => {
+      const { changeTree } = result.current.engine;
+      if (changeTree === undefined) throw new Error("no tree");
+      void outcome(changeTree(archive(4)));
+    });
+    expect(result.current.open).toBeDefined();
+    expect(result.current.open).not.toBe(4);
   });
 
   it("moves the dropped row in the list at once and puts it back when refused", async () => {

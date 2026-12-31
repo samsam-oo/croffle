@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setLocale } from "../../i18n";
 import type { ChatRoom, Engine } from "../connection";
 import { RequestError } from "../connection/http";
-import { Button } from "../../ui";
+import { Button, useWorkspaceShortcut } from "../../ui";
 import { useChatListing } from "./ChatListing";
 import { useChatMenu } from "./useChatMenu";
 
@@ -140,6 +140,19 @@ it("renames, pins and archives the chat", async () => {
     [{ op: "archive", kind: "chat", id: 41, archived: true }],
     [{ op: "rename", kind: "chat", id: 41, title: "Trip 2" }],
   ]);
+});
+
+it("leaves archiving to the list, which has the Undo and the error, at any width", async () => {
+  const archive = vi.fn();
+  function List() {
+    useWorkspaceShortcut("archiveChat", archive);
+    return null;
+  }
+  render(<List />);
+  const { user } = await openMenu();
+  await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+  expect(archive).toHaveBeenCalledOnce();
+  expect(changeTree).not.toHaveBeenCalled();
 });
 
 it("shows a hidden chat in the list again, and says once when it cannot", async () => {

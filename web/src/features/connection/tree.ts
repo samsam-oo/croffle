@@ -86,14 +86,23 @@ export function validFolderMoves(
   return true;
 }
 
-/** A change that only puts an item in another place. */
+/**
+ * A change that only puts an item in another place, the archive included. The
+ * tree shows it from the moment it is asked for, and takes it back when the
+ * engine refuses it.
+ */
 export type Placement = Extract<
   TreeChange,
-  { readonly op: "pin" | "move" | "reorder" }
+  { readonly op: "pin" | "move" | "reorder" | "archive" }
 >;
 
 export function isPlacement(change: TreeChange): change is Placement {
-  return change.op === "pin" || change.op === "move" || change.op === "reorder";
+  return (
+    change.op === "pin" ||
+    change.op === "move" ||
+    change.op === "reorder" ||
+    change.op === "archive"
+  );
 }
 
 /**
@@ -128,6 +137,15 @@ export function place(tree: ChatTree, change: Placement): ChatTree {
       folderId === null ? { id, roomId: room.roomId } : { ...room, folderId };
     return { ...tree, rooms };
   }
+  if (change.op === "archive" && change.kind === "folder") {
+    const { id, archived } = change;
+    const at = tree.folders.findIndex((folder) => folder.id === id);
+    const folder = tree.folders[at];
+    if (folder === undefined || folder.archived === archived) return tree;
+    const folders = tree.folders.slice();
+    folders[at] = { ...folder, archived };
+    return { ...tree, folders };
+  }
   if (change.op === "move" && change.kind === "folder") {
     const { id, folder_id: parentId } = change;
     const at = tree.folders.findIndex((folder) => folder.id === id);
@@ -148,6 +166,17 @@ export function place(tree: ChatTree, change: Placement): ChatTree {
   }
   const at = tree.chats.findIndex((chat) => chat.id === change.id);
   const chat = tree.chats[at];
+  if (change.op === "archive") {
+    const { archived } = change;
+    // Archiving a hidden chat ends its hiding.
+    const shown = archived && chat?.hidden === true;
+    if (chat === undefined || (chat.archived === archived && !shown)) {
+      return tree;
+    }
+    const chats = tree.chats.slice();
+    chats[at] = { ...chat, archived, ...(shown ? { hidden: false } : {}) };
+    return { ...tree, chats };
+  }
   if (
     chat === undefined ||
     (change.op === "pin"

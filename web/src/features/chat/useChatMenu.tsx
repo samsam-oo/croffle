@@ -5,7 +5,6 @@ import type { ChatRoom, Engine, TreeChange } from "../connection";
 import { canFork, chatActions } from "../roster/chatActions";
 import { changeProblem, forkProblem } from "../roster/TreeDialogModel";
 import { TreeDialogs } from "../roster/TreeDialogs";
-import { useWide } from "../shell/useWide";
 import type { ChatListing } from "./ChatListing";
 import { t } from "../../i18n";
 import {
@@ -49,7 +48,6 @@ export function useChatMenu({
 } {
   const { status, tree, changeTree, branches } = engine;
   const { open: openActions, menu } = useQuickActions();
-  const wide = useWide();
   const [renaming, setRenaming] = useState<number | null>(null);
   const [failure, setFailure] = useState<{
     readonly why: (error: unknown) => string;
@@ -95,9 +93,10 @@ export function useChatMenu({
           const actions = () => {
             const { id, pinned, members } = known;
             const group = members.length > 0;
-            // The list shows its Undo, where the list is in sight. Asked for
-            // now, as nothing in the workspace acts under an open menu.
-            const listed = wide ? workspaceAction("archiveChat") : null;
+            // This page goes at once with its chat, so the list has the Undo,
+            // or the error. Asked for now, as nothing in the workspace acts
+            // under an open menu.
+            const listed = workspaceAction("archiveChat");
             return [
               ...(onAbout === undefined
                 ? []
