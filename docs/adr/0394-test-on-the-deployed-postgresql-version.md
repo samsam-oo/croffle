@@ -1,4 +1,4 @@
-# 0390 — Test on the deployed PostgreSQL version
+# 0394 — Test on the deployed PostgreSQL version
 
 - Status: proposed
 - Date: 2026-12-31

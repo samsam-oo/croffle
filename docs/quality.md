@@ -183,7 +183,7 @@ pnpm quality    # runs bash scripts/quality.sh
 Requirements: Rust 1.99.1 with `rustfmt` and `clippy`, Node 24, pnpm
 12.14.0, and PostgreSQL 18 or later server binaries (`initdb`, `pg_ctl`,
 `createdb`); the runner refuses older ones
-([ADR 0390](adr/0390-test-on-the-deployed-postgresql-version.md), proposed).
+([ADR 0394](adr/0394-test-on-the-deployed-postgresql-version.md), proposed).
 The runner looks for them in `$PG_BINDIR`, then `pg_config --bindir`, then
 `initdb` on `PATH`, then the newest `/usr/lib/postgresql/*/bin`. It must run
 as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
