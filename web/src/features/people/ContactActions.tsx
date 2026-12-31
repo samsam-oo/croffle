@@ -11,14 +11,7 @@ import { useRef, useState, type ReactNode } from "react";
 
 import { t } from "../../i18n";
 import {
-  Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ConfirmDialog,
   useQuickActions,
   type MenuEvent,
   type QuickAction,
@@ -75,54 +68,35 @@ export function ConfirmEnding({
 }) {
   const friend = asked?.contact.relation === "friend";
   return (
-    <Dialog
+    <ConfirmDialog
       open={asked !== null}
       onOpenChange={(shown) => {
         if (!shown) onClose();
       }}
-    >
-      {asked === null ? null : (
-        <DialogContent
-          {...(friend ? {} : { "aria-describedby": undefined })}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            onReturnFocus();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t(
-                asked.op === "block"
-                  ? "people.blockTitle"
-                  : "people.removeTitle",
-                { name: handle(asked.contact.username) },
-              )}
-            </DialogTitle>
-            {friend ? (
-              <DialogDescription>{t("people.endingNote")}</DialogDescription>
-            ) : null}
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="secondary">{t("people.cancel")}</Button>
-            </DialogClose>
-            <DialogClose asChild>
-              <Button
-                disabled={disabled}
-                variant="destructive"
-                onClick={() => {
-                  onConfirm(asked);
-                }}
-              >
-                {t(
-                  asked.op === "block" ? "people.block" : "people.removeFriend",
-                )}
-              </Button>
-            </DialogClose>
-          </DialogFooter>
-        </DialogContent>
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        onReturnFocus();
+      }}
+      title={
+        asked === null
+          ? null
+          : t(
+              asked.op === "block" ? "people.blockTitle" : "people.removeTitle",
+              { name: handle(asked.contact.username) },
+            )
+      }
+      description={friend ? t("people.endingNote") : undefined}
+      confirm={t(
+        asked?.op === "block" ? "people.block" : "people.removeFriend",
       )}
-    </Dialog>
+      destructive
+      disabled={disabled}
+      onConfirm={() => {
+        if (asked === null) return;
+        onConfirm(asked);
+        onClose();
+      }}
+    />
   );
 }
 

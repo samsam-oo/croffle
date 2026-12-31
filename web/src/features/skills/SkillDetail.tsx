@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import { t } from "../../i18n";
-import { Badge, Button } from "../../ui";
+import { Badge, Button, DetailDialog } from "../../ui";
 import type { Bot } from "../connection";
 import {
   documentDate,
@@ -19,7 +19,6 @@ import {
 } from "../profile/DocumentParts";
 import { useRead, type Read } from "../profile/useProfileRead";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { Problem } from "../settings/Problem";
 import { listVersions, readSkill, skillProblem, type SkillText } from "./api";
 import { SkillControls } from "./SkillControls";
@@ -156,7 +155,7 @@ export function SkillDetail({
   const [offset, setOffset] = useState(0);
   const error = failureText(failure);
   return (
-    <ConnectionDialog
+    <DetailDialog
       title={skill?.title ?? t("skills.skill")}
       description={t("skills.skill")}
       action={null}
@@ -249,6 +248,6 @@ export function SkillDetail({
           </ChannelPanel>
         </>
       )}
-    </ConnectionDialog>
+    </DetailDialog>
   );
 }

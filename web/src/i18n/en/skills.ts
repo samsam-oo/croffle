@@ -32,7 +32,6 @@ export default {
     "Before it can be enabled or used for all bots, it needs both when to use it and the steps.",
   "skills.views": "Skill views",
   "skills.offline": "Connect to the engine to change skills.",
-  "skills.cancel": "Cancel",
 
   "skills.new": "New skill",
   "skills.edit": "Edit skill",

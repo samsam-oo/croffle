@@ -5,8 +5,10 @@ import { t } from "../../i18n";
 import {
   Button,
   cn,
+  ConfirmDialog,
   Dialog,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -70,46 +72,30 @@ function Delete({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
         <Action
           icon={Trash2}
           label={t("skills.delete")}
           wide={wide}
           disabled={disabled}
         />
-      </DialogTrigger>
-      <DialogContent
-        closeLabel={t("common.close")}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {t("skills.bulk.delete.question", { count })}
-          </DialogTitle>
-          <DialogDescription>
-            {t("skills.bulk.delete.detail")}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("skills.cancel")}</Button>
-          </DialogClose>
-          <Button
-            variant="destructive"
-            disabled={disabled}
-            onClick={() => {
-              setOpen(false);
-              onRun({ action: "delete" });
-            }}
-          >
-            {t("skills.delete")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={t("skills.bulk.delete.question", { count })}
+      description={t("skills.bulk.delete.detail")}
+      confirm={t("skills.delete")}
+      destructive
+      disabled={disabled}
+      onConfirm={() => {
+        setOpen(false);
+        onRun({ action: "delete" });
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+    />
   );
 }
 
@@ -152,8 +138,6 @@ function ChangeBots({
         />
       </DialogTrigger>
       <DialogContent
-        closeLabel={t("common.close")}
-        className="mcp-dialog-width"
         onKeyDown={(event) => {
           event.stopPropagation();
         }}
@@ -164,21 +148,21 @@ function ChangeBots({
             {t("skills.bulk.bots.detail", { count })}
           </DialogDescription>
         </DialogHeader>
-        <SkillScopeChoices
-          visibility={visibility}
-          botIds={botIds}
-          bots={bots}
-          owner="each"
-          disabled={disabled}
-          onChange={(next, ids) => {
-            setVisibility(next);
-            setBotIds(ids);
-          }}
-        />
+        <DialogBody>
+          <SkillScopeChoices
+            visibility={visibility}
+            botIds={botIds}
+            bots={bots}
+            owner="each"
+            disabled={disabled}
+            onChange={(next, ids) => {
+              setVisibility(next);
+              setBotIds(ids);
+            }}
+          />
+        </DialogBody>
         <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("skills.cancel")}</Button>
-          </DialogClose>
+          <DialogCancel />
           <Button
             disabled={
               disabled ||

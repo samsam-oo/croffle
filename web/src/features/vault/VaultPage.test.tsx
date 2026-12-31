@@ -6,7 +6,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, {
+  PointerEventsCheckLevel,
+} from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
@@ -280,6 +282,21 @@ describe("Vault", () => {
     await expect(
       vaultRequest("test-device", RpcMethod.VAULT_GET),
     ).rejects.toMatchObject({ message: "Vault request failed", status: 502 });
+  });
+
+  it("keeps an editor and what was typed on a press outside", async () => {
+    const { user } = openVault({ ...data, items: [] });
+    await user.click(await screen.findByRole("button", { name: "Add item" }));
+    const name = screen.getByLabelText("Name");
+    await user.type(name, "Example");
+    const layer = document.querySelector('[data-slot="dialog-overlay"]');
+    if (layer === null) throw new Error("no layer");
+    // Its own style, which jsdom lacks, takes the press back from the body.
+    await userEvent
+      .setup({ pointerEventsCheck: PointerEventsCheckLevel.Never })
+      .click(layer);
+    expect(name).toBeVisible();
+    expect(name).toHaveValue("Example");
   });
 
   it("starts an empty Vault with login fields and discards them when changing item type", async () => {

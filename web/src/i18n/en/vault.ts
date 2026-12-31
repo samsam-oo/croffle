@@ -168,7 +168,6 @@ export default {
 
   "vault.deleteItem.question": "Delete item?",
   "vault.deleteProvider.question": "Delete provider?",
-  "vault.delete.permanent": "Deletion is permanent.",
   "vault.deleteItem.detail": "Permanently remove “{name}” from Vault.",
   "vault.deleteProvider.detail": "Permanently remove “{name}” from Vault.",
 

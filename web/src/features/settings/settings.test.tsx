@@ -2237,7 +2237,7 @@ describe("settings pages", () => {
     expect(
       within(review).getByRole("button", { name: "Approve node" }),
     ).toBeEnabled();
-    await user.click(within(review).getByRole("button", { name: "Cancel" }));
+    await user.click(within(review).getByRole("button", { name: "Close" }));
     await waitFor(() => {
       expect(review).not.toBeInTheDocument();
       expect(opener).toHaveFocus();
@@ -2322,9 +2322,6 @@ describe("deleting a bot", () => {
     expect(confirm).toHaveTextContent("Deleting…");
     expect(
       within(dialog).getByRole("button", { name: "Cancel" }),
-    ).toBeDisabled();
-    expect(
-      within(dialog).getByRole("button", { name: "Close" }),
     ).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(dialog).toBeVisible();

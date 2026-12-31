@@ -877,18 +877,6 @@
   scroll-padding-bottom: var(--bottom-gap);
 }
 
-@utility sheet-footer-inset {
-  &::after {
-    position: absolute;
-    top: 100%;
-    inset-inline: 0;
-    height: var(--bottom-gap);
-    background-color: inherit;
-    pointer-events: none;
-    content: "";
-  }
-}
-
 /* The bottom bar's targets already have equal padding above and below.
  * Reserve just the part of the home indicator not covered by the keyboard. */
 @utility nav-bottom {
@@ -1501,22 +1489,24 @@
 }
 
 /*
- * A detail sheet (DetailSheet) is as tall as its content, up to 1.5rem under
+ * A dialog on a phone is a sheet as tall as its content, up to 1.5rem under
  * the top of the visible viewport, so some scrim stays to press. Where that
  * leaves less than 20rem, such as over the keyboard on a phone on its side,
  * it takes the whole height. The part of the sheet behind the keyboard comes
  * on top. Bound to the sheet, so it outweighs the sheet's own `max-h-full` in
  * any order.
  */
-@utility detail-sheet-height {
+@utility dialog-sheet-height {
   &:is([data-variant="bottom-sheet"]) {
     max-height: min(100%, max(100% - 1.5rem, 20rem + var(--keyboard-inset)));
   }
 }
 
-/* Its title scrolls beyond a fifth of the visible viewport. */
-@utility detail-sheet-title {
+/* A very long title scrolls beyond a fifth of the visible viewport. */
+@utility dialog-title-scroll {
   max-height: clamp(1.5rem, var(--viewport-height) * 0.2, 6rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* At enlarged text sizes even the decorative icons can crowd out a name. */
@@ -3019,24 +3009,19 @@
 }
 
 /*
- * The dialogs that add an MCP server or an integration: 448px wide, or the
- * width a narrow screen leaves. Bound to the panel, so it outweighs the
- * panel's own responsive widths in any order.
+ * The widths of a centered dialog: 400px for a question, 448px for a form or
+ * details, 672px for a page, or what a narrow window leaves.
  */
-@utility mcp-dialog-width {
-  &:is([data-slot="dialog-content"]) {
-    width: min(28rem, 100%);
-  }
+@utility dialog-confirm-width {
+  width: min(25rem, 100%);
 }
 
-/*
- * The dialog about the node on this computer: 672px wide, or the width a
- * narrow window leaves. Bound to the panel, as `mcp-dialog-width` is.
- */
-@utility node-dialog-width {
-  &:is([data-slot="dialog-content"]) {
-    width: min(42rem, 100%);
-  }
+@utility dialog-form-width {
+  width: min(28rem, 100%);
+}
+
+@utility dialog-wide-width {
+  width: min(42rem, 100%);
 }
 
 /*

@@ -12,7 +12,6 @@ export default {
   "settings.noSuchPage": "Settings has no such page.",
   "settings.noSuchBot": "That bot is gone.",
   "settings.offline": "Connect to the engine to change this.",
-  "settings.cancel": "Cancel",
   "settings.thisComputer": "This computer: {state}",
   "settings.pendingNodes": {
     one: "{count} pending node",

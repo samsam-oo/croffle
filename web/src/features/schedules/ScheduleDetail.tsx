@@ -10,12 +10,10 @@ import {
 } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import { Badge, Button } from "../../ui";
+import { Badge, Button, ConfirmDialog, DetailDialog } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { replyErrorMessage } from "../chat/text";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { ConnectionActions } from "../settings/ConnectionRow";
-import { Confirm } from "../settings/McpPage";
 import { Problem } from "../settings/Problem";
 import {
   actOnSchedule,
@@ -294,10 +292,6 @@ export function ScheduleDetail({
         setPlacing(null);
       });
   };
-  const keep = () => {
-    setAsking(false);
-    menu.current?.focus();
-  };
   const place =
     schedule.channel !== null || chatOf(places, session_id) === undefined ? (
       home
@@ -342,13 +336,13 @@ export function ScheduleDetail({
     </Button>
   );
   return (
-    <ConnectionDialog
+    <DetailDialog
       title={
         kind === "prompt" ? t("schedules.prompt") : t("schedules.reminder")
       }
       description={t("schedules.schedule")}
       onClose={onClose}
-      onEscape={asking ? keep : undefined}
+      onEscape={undefined}
       returnFocus={returnFocus}
       action={
         <ConnectionActions
@@ -360,6 +354,7 @@ export function ScheduleDetail({
               icon: Trash2,
               disabled: !online,
               onSelect: () => {
+                setProblem(null);
                 setAsking(true);
               },
             },
@@ -367,19 +362,24 @@ export function ScheduleDetail({
         />
       }
     >
-      {asking ? (
-        <Confirm
-          question={t("schedules.delete.question")}
-          confirm={t("schedules.delete.confirm")}
-          keep={t("schedules.delete.keep")}
-          destructive
-          busy={!online || step === "delete"}
-          onConfirm={() => {
-            act("delete", () => deleteSchedule(engineKey, id), onDeleted);
-          }}
-          onKeep={keep}
-        />
-      ) : null}
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title={t("schedules.delete.question")}
+        problem={problem === null ? null : t(problem)}
+        cancel={t("schedules.delete.keep")}
+        confirm={t("schedules.delete.confirm")}
+        destructive
+        busy={step === "delete"}
+        disabled={!online}
+        onConfirm={() => {
+          act("delete", () => deleteSchedule(engineKey, id), onDeleted);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          menu.current?.focus({ preventScroll: true });
+        }}
+      />
       <div className="flex min-w-0 items-start gap-3">
         <BotAvatar name={name} botId={bot_id} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -428,7 +428,7 @@ export function ScheduleDetail({
           {t("schedules.edit")}
         </Button>
       </div>
-      <Problem>{problem === null ? null : t(problem)}</Problem>
+      <Problem>{problem === null || asking ? null : t(problem)}</Problem>
       {online ? null : (
         <p role="status" className="text-sm text-muted-foreground">
           {t("schedules.offline")}
@@ -458,6 +458,6 @@ export function ScheduleDetail({
         now={now}
         onOpenChat={onOpenChat}
       />
-    </ConnectionDialog>
+    </DetailDialog>
   );
 }

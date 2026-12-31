@@ -1,7 +1,6 @@
 import type { Area } from "../messages";
 
 export default {
-  "integrations.cancel": "Cancel",
   "integrations.back": "Back",
   "integrations.edit": "Edit",
   "integrations.keep": "Keep",

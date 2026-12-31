@@ -16,8 +16,9 @@ import {
   Button,
   Checkbox,
   composes,
-  CreationDialogContent,
   Dialog,
+  DialogBody,
+  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -28,7 +29,6 @@ import {
 } from "../../ui";
 import { watch } from "../connection/changes";
 import { HttpNote } from "../settings/HttpNote";
-import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
 import { SecretValueInput } from "./SecretRequestInput";
 import { fieldLabel, liveKinds, providerName, validOrigin } from "./schema";
@@ -279,7 +279,7 @@ function RequestNotice({
   );
 }
 
-/** Closing the sheet drops all inputs. Only Cancel tells the engine to stop. */
+/** Closing the dialog drops all inputs. Only Cancel tells the engine to stop. */
 function RequestForm({
   request,
   choices,
@@ -289,7 +289,6 @@ function RequestForm({
   onDone,
   onDismiss,
 }: PromptProps & { readonly onDismiss: () => void }) {
-  const wide = useWide();
   const destination = useId();
   const question = useId();
   const chosen = useId();
@@ -711,10 +710,10 @@ function RequestForm({
           : "vault.request.logins.both";
 
   return (
-    <CreationDialogContent
+    <DialogContent
       ref={panel}
-      wide={wide}
-      onDismiss={onDismiss}
+      dismiss="buttons"
+      className="focus:outline-none"
       onKeyDown={onKeyDown}
       onOpenAutoFocus={(event) => {
         // Don't redirect typing from chat into a secret field or an action.
@@ -724,7 +723,7 @@ function RequestForm({
         }
       }}
     >
-      <DialogHeader className="wrap-anywhere">
+      <DialogHeader>
         <DialogTitle>
           <bdi>{request.title}</bdi>
         </DialogTitle>
@@ -753,18 +752,13 @@ function RequestForm({
         ref={form}
         aria-busy={busy}
         autoComplete="off"
-        className="flex min-w-0 flex-col gap-2 vault-fields"
+        className="contents vault-fields"
         onSubmit={(event) => {
           // Never load a page. Enter goes through onKeyDown above.
           event.preventDefault();
         }}
       >
-        <div
-          className="
-            flex min-w-0 flex-col gap-2
-            phone-stage:**:scroll-mb-16
-          "
-        >
+        <DialogBody className="gap-3">
           {!busy && !browsing && request.live_logins_unavailable === true && (
             <p role="status" className="text-sm text-muted-foreground">
               {t("vault.request.missing")}
@@ -1078,18 +1072,12 @@ function RequestForm({
               {problem.map((key) => t(key)).join(" ")}
             </p>
           )}
-        </div>
-        <DialogFooter
-          className="
-            flex-row flex-wrap justify-end
-            phone-stage:sheet-footer-inset phone-stage:sticky
-            phone-stage:bottom-0 phone-stage:z-sticky
-            phone-stage:bg-surface-raised phone-stage:pt-1
-          "
-        >
+        </DialogBody>
+        <DialogFooter>
+          {/* It does more than close, so a phone shows it too. */}
           <Button
             disabled={busy}
-            variant="ghost"
+            variant="secondary"
             onClick={() => {
               void respond();
             }}
@@ -1140,7 +1128,7 @@ function RequestForm({
           )}
         </DialogFooter>
       </form>
-    </CreationDialogContent>
+    </DialogContent>
   );
 }
 

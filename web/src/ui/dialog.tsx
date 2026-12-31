@@ -16,12 +16,14 @@ import type {
   PointerEvent,
   ReactNode,
   Ref,
+  RefObject,
 } from "react";
 
 import { t } from "../i18n";
-import { Button } from "./button";
+import { Button, type ButtonProps } from "./button";
 import { cn } from "./cn";
 import { Hold } from "./hold";
+import { usePhoneLayout } from "./settings-shell";
 import { useImageZoom } from "./useImageZoom";
 import { WindowDragStrip } from "./window-drag-strip";
 
@@ -33,6 +35,15 @@ interface DialogState {
   readonly instant: boolean;
   /** Told when the dialog's layer comes and goes. */
   readonly onPresent: (present: boolean) => void;
+  /** Closes it as Close does: with unsaved changes it asks first. */
+  readonly close: () => void;
+  /** Closes it without asking. */
+  readonly discard: () => void;
+  /** How many parts of it have unsaved changes. */
+  readonly unsavedRef: RefObject<number>;
+  /** Asks whether to discard them. */
+  readonly asking: boolean;
+  readonly answer: (discard: boolean) => void;
 }
 
 /** The nearest dialog around. */
@@ -41,6 +52,11 @@ const DialogContext = createContext<DialogState>({
   leaving: false,
   instant: false,
   onPresent: () => undefined,
+  close: () => undefined,
+  discard: () => undefined,
+  unsavedRef: { current: 0 },
+  asking: false,
+  answer: () => undefined,
 });
 
 /** Tells a `DialogExit` when the layer of the dialog right in it is gone. */
@@ -53,6 +69,22 @@ const ExitContext = createContext<DialogState["onPresent"] | null>(null);
  */
 export function useDialogLeaving(): boolean {
   return useContext(DialogContext).leaving;
+}
+
+/**
+ * While `unsaved`, closing the dialog around by Close, Escape, a press
+ * outside, or a swipe asks first whether to discard the changes. For a form
+ * inside the dialog that keeps its own state; otherwise pass `dirty`.
+ */
+export function useUnsaved(unsaved: boolean): void {
+  const { unsavedRef } = useContext(DialogContext);
+  useLayoutEffect(() => {
+    if (!unsaved) return;
+    unsavedRef.current += 1;
+    return () => {
+      unsavedRef.current -= 1;
+    };
+  }, [unsaved, unsavedRef]);
 }
 
 /**
@@ -114,17 +146,48 @@ export function Dialog({
     },
     [setPresent, onLayer],
   );
+  const unsavedRef = useRef(0);
+  const [asked, setAsked] = useState(false);
+  if (asked && !open) setAsked(false);
+  const change = useRef<(next: boolean) => void>(() => undefined);
+  useLayoutEffect(() => {
+    change.current = (next) => {
+      setOwn(next);
+      onOpenChange?.(next);
+    };
+  });
+  const close = useCallback(() => {
+    if (unsavedRef.current > 0) setAsked(true);
+    else change.current(false);
+  }, []);
+  const discard = useCallback(() => {
+    change.current(false);
+  }, []);
+  const answer = useCallback((yes: boolean) => {
+    setAsked(false);
+    if (yes) change.current(false);
+  }, []);
   const state = useMemo(
-    () => ({ open, leaving: leaving || around, instant, onPresent }),
-    [open, leaving, around, instant, onPresent],
+    () => ({
+      open,
+      leaving: leaving || around,
+      instant,
+      onPresent,
+      close,
+      discard,
+      unsavedRef,
+      asking: asked && open,
+      answer,
+    }),
+    [open, leaving, around, instant, onPresent, close, discard, asked, answer],
   );
   return (
     <DialogPrimitive.Root
       data-slot="dialog"
       open={open}
       onOpenChange={(next) => {
-        setOwn(next);
-        onOpenChange?.(next);
+        if (next) change.current(true);
+        else close();
       }}
       {...props}
     >
@@ -179,13 +242,13 @@ export function DialogClose(
 export type DialogContentProps = ComponentProps<
   typeof DialogPrimitive.Content
 > & {
+  size?: DialogSize;
+  dismiss?: "free" | "buttons";
+  /** Whether closing would lose what was changed in it. */
+  dirty?: boolean;
   /** Accessible name of the built-in close button. */
   closeLabel?: string;
-};
-
-export type BottomSheetContentProps = Omit<DialogContentProps, "closeLabel"> & {
-  /** Called when the user swipes down on the sheet's handle. */
-  onDismiss: () => void;
+  closeDisabled?: boolean;
 };
 
 /**
@@ -300,6 +363,9 @@ function DialogLayer({
       data-slot="dialog-overlay"
       data-state={open ? "open" : "closed"}
       inert={!open}
+      // iOS sends a tap as a click only to what takes clicks, and Radix waits
+      // for the click before it counts a tap outside the panel.
+      onClick={() => undefined}
       className={cn(
         // A pane that a finger has already moved off leaves without an exit.
         `
@@ -375,19 +441,44 @@ function PanelElement({ ref, ...props }: ComponentProps<"div">) {
   return <div {...props} ref={open ? attach : undefined} />;
 }
 
+/** How a panel is laid out, for the parts of it. */
+interface PanelState {
+  readonly size: DialogSize;
+  /** From the bottom edge of a phone. */
+  readonly sheet: boolean;
+  /** Has the built-in Close in its corner. */
+  readonly closable: boolean;
+}
+
+const PanelContext = createContext<PanelState>({
+  size: "form",
+  sheet: false,
+  closable: false,
+});
+
+const WIDTHS: Record<DialogSize, string> = {
+  confirm: "dialog-confirm-width",
+  form: "dialog-form-width",
+  wide: "dialog-wide-width",
+};
+
 /** Keep the portal, focus scope and form mounted when the layout changes. */
 function DialogPanel({
+  sheet,
+  handle = true,
   className,
   children,
-  onDismiss,
   ...props
 }: ComponentProps<typeof DialogPrimitive.Content> & {
-  onDismiss?: (() => void) | undefined;
+  readonly sheet: boolean;
+  /** Whether a swipe down may dismiss the sheet. */
+  readonly handle?: boolean;
 }) {
+  const busy = isBusy(props["aria-busy"]);
   return (
     <DialogScrim
       className={cn(
-        onDismiss
+        sheet
           ? `
             overflow-hidden edge-top
             motion-safe:state-closed:animate-sheet-hold
@@ -399,7 +490,7 @@ function DialogPanel({
           `,
       )}
     >
-      {onDismiss && (
+      {sheet && (
         <SheetScrim
           className="
             motion-safe:group-state-closed/layer:animate-sheet-fade-out
@@ -407,9 +498,9 @@ function DialogPanel({
         />
       )}
       <Panel
-        data-variant={onDismiss ? "bottom-sheet" : undefined}
+        data-variant={sheet ? "bottom-sheet" : undefined}
         className={cn(
-          onDismiss
+          sheet
             ? `
               relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
               flex-col overflow-hidden rounded-t-2xl edge-right edge-bottom
@@ -418,35 +509,59 @@ function DialogPanel({
               motion-safe:state-closed:animate-sheet-out
             `
             : `
-              relative z-modal m-auto flex w-full min-w-0 animate-dialog-in
-              flex-col gap-5 rounded-2xl bg-surface-raised p-6 wrap-break-word
-              text-foreground
-              sm:w-2/3
-              md:w-3/5
-              lg:w-2/5
-              xl:w-1/3
+              relative z-modal m-auto flex max-h-full min-h-0 min-w-0
+              animate-dialog-in flex-col overflow-hidden rounded-2xl
+              bg-surface-raised wrap-break-word text-foreground
               motion-safe:state-closed:animate-dialog-out
             `,
           className,
         )}
         {...props}
+        onEscapeKeyDown={(event) => {
+          if (busy) event.preventDefault();
+          props.onEscapeKeyDown?.(event);
+        }}
+        onInteractOutside={(event) => {
+          if (busy) event.preventDefault();
+          props.onInteractOutside?.(event);
+        }}
       >
-        {onDismiss && <SheetHandle onDismiss={onDismiss} />}
+        {sheet && handle && <SheetHandle />}
         {children}
+        <DiscardQuestion />
       </Panel>
     </DialogScrim>
   );
 }
 
-function PanelClose({
-  label,
-  sheet = false,
-  disabled,
-}: {
-  label: string;
-  sheet?: boolean;
-  disabled?: boolean;
-}) {
+function isBusy(busy: ComponentProps<"div">["aria-busy"]): boolean {
+  return busy === true || busy === "true";
+}
+
+/** Asked over a dialog with unsaved changes; see `useUnsaved`. */
+function DiscardQuestion() {
+  const { asking, answer } = useContext(DialogContext);
+  return (
+    <ConfirmDialog
+      open={asking}
+      onOpenChange={(open) => {
+        if (!open) answer(false);
+      }}
+      title={t("ui.discard.title")}
+      description={t("ui.discard.detail")}
+      cancel={t("ui.discard.keep")}
+      confirm={t("ui.discard.confirm")}
+      destructive
+      onConfirm={() => {
+        answer(true);
+      }}
+    />
+  );
+}
+
+/** The built-in Close. Its target is larger on touch, its look is not. */
+function PanelClose({ label, disabled }: { label: string; disabled: boolean }) {
+  const { sheet } = useContext(PanelContext);
   return (
     <DialogPrimitive.Close asChild>
       <Button
@@ -455,106 +570,191 @@ function PanelClose({
         aria-label={label}
         data-dialog-close=""
         disabled={disabled}
-        // Larger on touch, so further out: the icon stays level with the
-        // title and in line with the content's edge.
         className={cn(
           "absolute",
           sheet
             ? `
-              top-2 right-2
-              pointer-coarse:top-0 pointer-coarse:right-0
+              top-6 right-4
+              pointer-coarse:top-4 pointer-coarse:right-2
             `
             : `
-              top-4 right-4
-              pointer-coarse:top-2 pointer-coarse:right-2
+              top-5 right-5
+              pointer-coarse:top-3 pointer-coarse:right-3
             `,
         )}
       >
-        <XIcon aria-hidden="true" className="size-4" />
+        <span
+          className="
+            flex h-8 w-8 items-center justify-center rounded-full bg-secondary
+          "
+        >
+          <XIcon aria-hidden="true" className="size-4" />
+        </span>
       </Button>
     </DialogPrimitive.Close>
   );
 }
 
+/** A short question, a form or details, or a page of text or tables. */
+export type DialogSize = "confirm" | "form" | "wide";
+
 /**
- * The dialog panel, rendered in a portal over a scrim. The scrim is also the
- * scroll container, so tall content scrolls instead of being clipped; a
- * pointer press on it dismisses the dialog. Always include a `DialogTitle`
- * and a `DialogDescription`.
+ * The one dialog panel: centered, or on a phone a sheet from the bottom.
+ * Give it a `DialogHeader` with a `DialogTitle` and a `DialogDescription`,
+ * then a `DialogBody`, which alone scrolls, and a `DialogFooter`. A form
+ * around the last two takes `className="contents"`.
+ *
+ * A press outside, Escape, Close and, on a sheet, a swipe down close it.
+ * With `dirty` they ask first whether to discard the changes. While
+ * `aria-busy` none of them does. With `dismiss="buttons"` a press outside and
+ * a swipe never do, for what must not be lost to a slip, such as a secret.
  */
 export function DialogContent({
-  children,
+  size = "form",
+  dismiss = "free",
+  dirty = false,
   closeLabel = t("common.close"),
   closeDisabled = false,
+  className,
+  children,
   ...props
-}: DialogContentProps & { closeDisabled?: boolean }) {
+}: DialogContentProps) {
+  const sheet = usePhoneLayout();
+  const closable = size !== "confirm";
+  const state = useMemo(
+    () => ({ size, sheet, closable }),
+    [size, sheet, closable],
+  );
+  useUnsaved(dirty);
   return (
-    <DialogPanel {...props}>
-      {children}
-      <PanelClose label={closeLabel} disabled={closeDisabled} />
-    </DialogPanel>
+    <PanelContext value={state}>
+      <DialogPanel
+        {...props}
+        sheet={sheet}
+        handle={dismiss === "free"}
+        className={cn(
+          // The focus may start on the panel, which is no control.
+          "focus:outline-none",
+          sheet ? "dialog-sheet-height wrap-break-word" : WIDTHS[size],
+          sheet && dismiss !== "free" && "pt-5",
+          className,
+        )}
+        onOpenAutoFocus={(event) => {
+          props.onOpenAutoFocus?.(event);
+          // A tap opens the sheet without summoning the software keyboard.
+          if (
+            sheet &&
+            !event.defaultPrevented &&
+            document.documentElement.hasAttribute("data-touch-focus") &&
+            event.currentTarget instanceof HTMLElement
+          ) {
+            event.preventDefault();
+            event.currentTarget.focus({ preventScroll: true });
+          }
+        }}
+        onInteractOutside={(event) => {
+          if (dismiss !== "free") event.preventDefault();
+          props.onInteractOutside?.(event);
+        }}
+      >
+        {children}
+        {closable && (
+          <PanelClose
+            label={closeLabel}
+            disabled={closeDisabled || isBusy(props["aria-busy"])}
+          />
+        )}
+      </DialogPanel>
+    </PanelContext>
   );
 }
 
 /**
- * A creation form in a regular dialog on wide screens (`className` applies
- * there only), or a compact sheet. Even when the keyboard leaves too little
- * room for the header and actions together, the whole body can scroll.
+ * A short question with its two answers. On a phone they stand under each
+ * other, the one that does it first. `children` go between the text and the
+ * buttons. While `busy` it stays open; `problem` says why it failed.
  */
-export function CreationDialogContent({
-  wide,
-  onDismiss,
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  trigger,
+  title,
+  description,
+  problem = null,
+  cancel = t("common.cancel"),
+  confirm,
+  destructive = false,
+  busy = false,
+  disabled = false,
+  onConfirm,
   children,
-  className,
-  closeLabel = t("common.close"),
   ...props
-}: DialogContentProps & { wide: boolean; onDismiss: () => void }) {
-  const busy = props["aria-busy"] === true || props["aria-busy"] === "true";
+}: Omit<
+  DialogContentProps,
+  | "size"
+  | "title"
+  | "dirty"
+  | "dismiss"
+  | "closeLabel"
+  | "closeDisabled"
+  | "aria-busy"
+> & {
+  readonly open?: boolean | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  /** The button that opens it. */
+  readonly trigger?: ReactNode;
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly problem?: ReactNode;
+  readonly cancel?: ReactNode;
+  readonly confirm: ReactNode;
+  readonly destructive?: boolean;
+  readonly busy?: boolean;
+  /** Whether it can only be cancelled for now. */
+  readonly disabled?: boolean;
+  readonly onConfirm: () => void;
+}) {
   return (
-    <DialogPanel
-      {...props}
-      onDismiss={wide ? undefined : onDismiss}
-      className={cn(
-        wide
-          ? className
-          : `
-            detail-sheet-height wrap-break-word
-            focus:outline-none
-          `,
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {trigger === undefined ? null : (
+        <DialogTrigger asChild>{trigger}</DialogTrigger>
       )}
-      onOpenAutoFocus={(event) => {
-        props.onOpenAutoFocus?.(event);
-        // A tap opens the sheet without summoning the software keyboard.
-        if (
-          !wide &&
-          !event.defaultPrevented &&
-          document.documentElement.hasAttribute("data-touch-focus") &&
-          event.currentTarget instanceof HTMLElement
-        ) {
-          event.preventDefault();
-          event.currentTarget.focus({ preventScroll: true });
-        }
-      }}
-      onEscapeKeyDown={(event) => {
-        if (busy) event.preventDefault();
-        props.onEscapeKeyDown?.(event);
-      }}
-      onInteractOutside={(event) => {
-        if (busy) event.preventDefault();
-        props.onInteractOutside?.(event);
-      }}
-    >
-      <div
-        className="
-          relative flex min-h-0 scroll-bottom flex-col gap-4 overflow-y-auto
-          overscroll-contain px-4 pt-3
-          lg:contents
-        "
+      <DialogContent
+        {...(description === undefined
+          ? { "aria-describedby": undefined }
+          : {})}
+        {...props}
+        size="confirm"
+        aria-busy={busy || undefined}
       >
-        {children}
-        <PanelClose label={closeLabel} sheet={!wide} disabled={busy} />
-      </div>
-    </DialogPanel>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          {description === undefined ? null : (
+            <DialogDescription>{description}</DialogDescription>
+          )}
+        </DialogHeader>
+        {children === undefined && problem === null ? null : (
+          <DialogBody>
+            {children}
+            {problem === null ? null : (
+              <p role="alert" className="text-sm text-destructive">
+                {problem}
+              </p>
+            )}
+          </DialogBody>
+        )}
+        <DialogFooter>
+          <DialogCancel disabled={busy}>{cancel}</DialogCancel>
+          <Button
+            variant={destructive ? "destructive" : "default"}
+            disabled={busy || disabled}
+            onClick={onConfirm}
+          >
+            {confirm}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -599,99 +799,114 @@ export function SideSheetContent({
 }
 
 /**
- * A bottom-anchored sheet with a draggable handle and Radix's normal
- * Escape/backdrop dismissal. The handle alone captures pointer input, keeping
- * the sheet body available for its own scrolling and controls. The caller
- * places `scroll-bottom` on the final scroller or `safe-bottom` below fixed
- * actions. The sheet's surface runs on behind the keyboard, whose corners may
- * be round; its content ends above. A height set on it includes that part.
+ * A sheet from the bottom at any width, for what has its own wide form; use
+ * `DialogContent` otherwise. The caller places `scroll-bottom` on the final
+ * scroller or `safe-bottom` below fixed actions. The sheet's surface runs on
+ * behind the keyboard, whose corners may be round; its content ends above. A
+ * height set on it includes that part.
  */
-export function BottomSheetContent(props: BottomSheetContentProps) {
-  return <DialogPanel {...props} />;
+export function BottomSheetContent(
+  props: ComponentProps<typeof DialogPrimitive.Content>,
+) {
+  return <DialogPanel sheet {...props} />;
 }
 
-function SheetHandle({
-  onDismiss,
-}: Pick<BottomSheetContentProps, "onDismiss">) {
-  const drag = useRef<{
-    pointerId: number;
-    startY: number;
-    offset: number;
-  } | null>(null);
-  const dismiss = useRef(onDismiss);
-  useLayoutEffect(() => {
-    dismiss.current = onDismiss;
-  }, [onDismiss]);
-  // Chromium takes a flung swipe as a fling even where `touch-action` is
-  // none, and the next tap then only stops it, without a click. Canceling the
-  // swipe's moves prevents that; React's own touchmove listener is passive.
-  const handle = useCallback((element: HTMLDivElement) => {
-    const keepNextTap = (event: TouchEvent) => {
-      if (
-        drag.current !== null &&
-        event.touches.length === 1 &&
-        event.cancelable
-      ) {
-        event.preventDefault();
-      }
-    };
-    const panel = element.parentElement;
-    element.addEventListener("touchmove", keepNextTap, { passive: false });
-    return () => {
-      element.removeEventListener("touchmove", keepNextTap);
-      // A resize can remove the handle mid-swipe but leave the panel open.
-      if (drag.current) {
-        panel?.style.removeProperty("transition");
-        panel?.style.removeProperty("translate");
-        drag.current = null;
-      }
-    };
-  }, []);
+/** A swipe closes the sheet from this many pixels on. */
+const PULLED = 56;
+/** Or from these on, if it was this fast in px/ms as the finger left. */
+const FLICKED = 16;
+const FLICK_SPEED = 0.5;
 
-  const startDrag = (event: PointerEvent<HTMLDivElement>) => {
-    const panel = event.currentTarget.parentElement;
-    if (
-      !panel ||
-      event.button !== 0 ||
-      !event.isPrimary ||
-      drag.current ||
-      panel.getAttribute("aria-busy") === "true"
-    ) {
-      return;
-    }
+interface Pull {
+  /** Of the pointer that holds it; null for a finger on the panel. */
+  readonly pointerId: number | null;
+  readonly startY: number;
+  /** Where the sheet was. */
+  readonly offset: number;
+  /** The last moves, for the speed. */
+  readonly trail: { readonly y: number; readonly at: number }[];
+}
+
+/** Whether something between `target` and `panel` scrolls up from here. */
+function scrolled(target: Element, panel: HTMLElement): boolean {
+  for (
+    let element: Element | null = target;
+    element !== null;
+    element = element === panel ? null : element.parentElement
+  ) {
+    if (element.scrollTop > 0) return true;
+  }
+  return false;
+}
+
+/** Whether a finger on `target` means that control, not the sheet. */
+function takesPull(target: Element, panel: HTMLElement): boolean {
+  if (
+    target === document.activeElement &&
+    target.matches("input, textarea, [contenteditable]")
+  ) {
+    return true;
+  }
+  if (target.closest('input[type="range"], [role="slider"]') !== null) {
+    return true;
+  }
+  for (
+    let element: Element | null = target;
+    element !== null && element !== panel;
+    element = element.parentElement
+  ) {
+    if (getComputedStyle(element).touchAction === "none") return true;
+  }
+  return false;
+}
+
+/**
+ * The handle of a sheet, and the swipe down that closes the sheet. A finger
+ * may start it anywhere: in what scrolls once that is at its top. A mouse has
+ * the handle only.
+ */
+function SheetHandle() {
+  const { close } = useContext(DialogContext);
+  const held = useRef<Pull | null>(null);
+
+  const grab = (panel: HTMLElement, pointerId: number | null, y: number) => {
     // Catch a returning sheet where it is. Its translate is only ever vertical
     // and in pixels; the entrance animation uses transform independently.
     const translate = getComputedStyle(panel).getPropertyValue("translate");
-    drag.current = {
-      pointerId: event.pointerId,
-      startY: event.clientY,
-      offset: Number.parseFloat(translate.split(" ")[1] ?? "0"),
+    held.current = {
+      pointerId,
+      startY: y,
+      offset: Number.parseFloat(translate.split(" ")[1] ?? "0") || 0,
+      trail: [{ y, at: performance.now() }],
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
     panel.style.setProperty("transition", "none");
     panel.style.setProperty("translate", translate);
   };
 
-  const moveDrag = (event: PointerEvent<HTMLDivElement>) => {
-    const held = drag.current;
-    if (held?.pointerId !== event.pointerId) return;
-    const distance = Math.max(0, held.offset + event.clientY - held.startY);
-    event.currentTarget.parentElement?.style.setProperty(
-      "translate",
-      `0 ${String(distance)}px`,
-    );
+  const move = (panel: HTMLElement, pull: Pull, y: number) => {
+    const at = performance.now();
+    pull.trail.push({ y, at });
+    while (pull.trail.length > 2 && at - (pull.trail[0]?.at ?? at) > 100) {
+      pull.trail.shift();
+    }
+    const distance = Math.max(0, pull.offset + y - pull.startY);
+    panel.style.setProperty("translate", `0 ${String(distance)}px`);
   };
 
-  const endDrag = (event: PointerEvent<HTMLDivElement>) => {
-    const panel = event.currentTarget.parentElement;
-    const held = drag.current;
-    if (!panel || held?.pointerId !== event.pointerId) return;
-    drag.current = null;
+  /** Lets go at `y`, or returns to rest if that is null. */
+  const drop = (panel: HTMLElement, pull: Pull, y: number | null) => {
+    held.current = null;
     // Closed meanwhile, such as with Escape: it leaves from where it is held.
     if (panel.dataset["state"] === "closed") return;
+    const first = pull.trail[0];
+    const elapsed =
+      first === undefined ? 0 : Math.max(1, performance.now() - first.at);
+    const speed =
+      first === undefined || y === null ? 0 : (y - first.y) / elapsed;
     const dismissed =
-      event.type === "pointerup" &&
-      event.clientY - held.startY >= 56 &&
+      y !== null &&
+      (y - pull.startY >= PULLED ||
+        (y - pull.startY >= FLICKED && speed >= FLICK_SPEED)) &&
       panel.getAttribute("aria-busy") !== "true";
     if (!dismissed) {
       panel.style.removeProperty("transition");
@@ -705,21 +920,132 @@ function SheetHandle({
     panel.style.removeProperty("transition");
     panel.style.setProperty("transition-delay", "100ms");
     panel.style.removeProperty("translate");
-    dismiss.current();
+    close();
+  };
+
+  const pulls = useRef({ grab, move, drop });
+  useLayoutEffect(() => {
+    pulls.current = { grab, move, drop };
+  });
+
+  // React's own touchmove listener is passive, but only canceling the moves
+  // keeps the browser from scrolling or, on the handle, from taking a flung
+  // swipe as a fling, which the next tap would only stop, without a click.
+  const attach = useCallback((handle: HTMLDivElement) => {
+    const panel = handle.parentElement;
+    if (panel === null) return;
+    let start: { x: number; y: number } | null = null;
+    const onStart = (event: TouchEvent) => {
+      const { target } = event;
+      const finger = event.touches[0];
+      const mine = held.current?.pointerId === null;
+      if (mine && held.current !== null) {
+        pulls.current.drop(panel, held.current, null);
+      }
+      start =
+        finger !== undefined &&
+        event.touches.length === 1 &&
+        target instanceof Element &&
+        !handle.contains(target) &&
+        panel.getAttribute("aria-busy") !== "true" &&
+        !takesPull(target, panel)
+          ? { x: finger.clientX, y: finger.clientY }
+          : null;
+    };
+    const onMove = (event: TouchEvent) => {
+      const finger = event.touches[0];
+      const { target } = event;
+      if (finger === undefined || event.touches.length !== 1) return;
+      if (start !== null && target instanceof Element) {
+        const down = finger.clientY - start.y;
+        const across = Math.abs(finger.clientX - start.x);
+        if (down === 0 && across === 0) return;
+        if (
+          down > across &&
+          event.cancelable &&
+          held.current === null &&
+          !scrolled(target, panel)
+        ) {
+          pulls.current.grab(panel, null, start.y);
+        }
+        start = null;
+      }
+      const pull = held.current;
+      if (pull === null) return;
+      if (event.cancelable) event.preventDefault();
+      if (pull.pointerId === null) {
+        pulls.current.move(panel, pull, finger.clientY);
+      }
+    };
+    const onEnd = (event: TouchEvent) => {
+      start = null;
+      const pull = held.current;
+      if (pull?.pointerId !== null) return;
+      const y =
+        event.type === "touchend"
+          ? (event.changedTouches[0]?.clientY ?? null)
+          : null;
+      // What was under the finger was not tapped.
+      if (y !== null && y !== pull.startY && event.cancelable) {
+        event.preventDefault();
+      }
+      pulls.current.drop(panel, pull, y);
+    };
+    panel.addEventListener("touchstart", onStart, { passive: true });
+    panel.addEventListener("touchmove", onMove, { passive: false });
+    panel.addEventListener("touchend", onEnd);
+    panel.addEventListener("touchcancel", onEnd);
+    return () => {
+      panel.removeEventListener("touchstart", onStart);
+      panel.removeEventListener("touchmove", onMove);
+      panel.removeEventListener("touchend", onEnd);
+      panel.removeEventListener("touchcancel", onEnd);
+      // A resize can remove the handle mid-swipe but leave the panel open.
+      if (held.current) {
+        panel.style.removeProperty("transition");
+        panel.style.removeProperty("translate");
+        held.current = null;
+      }
+    };
+  }, []);
+
+  const release = (event: PointerEvent<HTMLDivElement>) => {
+    const panel = event.currentTarget.parentElement;
+    const pull = held.current;
+    if (!panel || pull?.pointerId !== event.pointerId) return;
+    drop(panel, pull, event.type === "pointerup" ? event.clientY : null);
   };
 
   return (
     <div
-      ref={handle}
+      ref={attach}
       aria-hidden="true"
       className="
         flex h-5 w-full shrink-0 touch-none items-center justify-center
       "
-      onPointerDown={startDrag}
-      onPointerMove={moveDrag}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-      onLostPointerCapture={endDrag}
+      onPointerDown={(event) => {
+        const panel = event.currentTarget.parentElement;
+        if (
+          !panel ||
+          event.button !== 0 ||
+          !event.isPrimary ||
+          held.current ||
+          panel.getAttribute("aria-busy") === "true"
+        ) {
+          return;
+        }
+        event.currentTarget.setPointerCapture(event.pointerId);
+        grab(panel, event.pointerId, event.clientY);
+      }}
+      onPointerMove={(event) => {
+        const panel = event.currentTarget.parentElement;
+        const pull = held.current;
+        if (!panel || pull?.pointerId !== event.pointerId) return;
+        move(panel, pull, event.clientY);
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
     >
       <span className="h-1 w-10 rounded-full bg-muted-foreground/50" />
     </div>
@@ -924,19 +1250,100 @@ function ImageDialogPanel({
 }
 
 /**
- * The title and description, clear of the close button. On a phone only the
- * first of them, the title, is beside it; the rest takes the whole width.
+ * The title and description, which stay above what scrolls. `action` is an
+ * icon button right before Close.
  */
-export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
+export function DialogHeader({
+  action,
+  className,
+  children,
+  ...props
+}: ComponentProps<"div"> & { readonly action?: ReactNode }) {
+  const { size, sheet, closable } = useContext(PanelContext);
   return (
     <div
       data-slot="dialog-header"
       className={cn(
-        `
-          flex flex-col gap-1
-          max-sm:*:first:pr-10
-          sm:pr-10
-        `,
+        "flex shrink-0 items-start gap-2",
+        sheet
+          ? "pt-1 pr-4 pb-3 pl-5"
+          : cn("px-6 pt-5 pb-4", size === "confirm" && "pt-6 pb-5"),
+      )}
+      {...props}
+    >
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-1 wrap-anywhere",
+          className,
+        )}
+      >
+        {children}
+      </div>
+      {action === undefined || action === null ? null : (
+        <div
+          className="
+            flex shrink-0
+            pointer-coarse:-my-2
+          "
+        >
+          {action}
+        </div>
+      )}
+      {closable && <div aria-hidden="true" className="w-8 shrink-0" />}
+    </div>
+  );
+}
+
+/** The part between header and footer, which scrolls when it is too tall. */
+export function DialogBody({
+  className,
+  children,
+  ...props
+}: ComponentProps<"div">) {
+  const { sheet } = useContext(PanelContext);
+  return (
+    <div
+      data-slot="dialog-body"
+      className="
+        min-h-0 min-w-0 scroll-py-2 overflow-y-auto overscroll-contain
+        last-of-type:scroll-bottom
+      "
+      {...props}
+    >
+      {/* Not the scroller itself, whose children would shrink to fit. */}
+      <div
+        className={cn(
+          "flex min-w-0 flex-col gap-4 pt-1 pb-5",
+          sheet ? "px-5" : "px-6",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The buttons, always in sight, the main one last. On a phone they take the
+ * whole width, the main one first and above the others.
+ */
+export function DialogFooter({ className, ...props }: ComponentProps<"div">) {
+  const { size, sheet } = useContext(PanelContext);
+  return (
+    <div
+      data-slot="dialog-footer"
+      className={cn(
+        "shrink-0",
+        sheet
+          ? `
+            flex flex-col-reverse gap-2 px-5 pt-3 safe-bottom
+            *:h-12 *:rounded-xl *:text-lg
+          `
+          : "flex flex-wrap items-center justify-end gap-2 px-6 py-4",
+        size === "confirm"
+          ? cn(!sheet && "pt-0 pb-6")
+          : "border-t border-border",
         className,
       )}
       {...props}
@@ -944,19 +1351,29 @@ export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export function DialogFooter({ className, ...props }: ComponentProps<"div">) {
+/**
+ * Closes the dialog without asking about unsaved changes. A sheet other than
+ * a question goes without it, since Close is in its corner.
+ */
+export function DialogCancel({
+  children = t("common.cancel"),
+  onClick,
+  ...props
+}: Omit<ButtonProps, "variant" | "size">) {
+  const { size, sheet } = useContext(PanelContext);
+  const { discard } = useContext(DialogContext);
+  if (sheet && size !== "confirm") return null;
   return (
-    <div
-      data-slot="dialog-footer"
-      className={cn(
-        `
-          flex flex-col-reverse gap-2
-          sm:flex-row sm:justify-end
-        `,
-        className,
-      )}
+    <Button
+      variant="secondary"
+      onClick={(event) => {
+        onClick?.(event);
+        if (!event.defaultPrevented) discard();
+      }}
       {...props}
-    />
+    >
+      {children}
+    </Button>
   );
 }
 
@@ -968,7 +1385,7 @@ export function DialogTitle({
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "text-lg leading-tight font-semibold tracking-tight",
+        "text-xl leading-snug font-semibold tracking-tight",
         className,
       )}
       {...props}

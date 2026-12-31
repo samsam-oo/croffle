@@ -799,6 +799,12 @@ describe("without a model that answers", () => {
     await waitFor(() => {
       expect(server.attempts).toBe(1);
     });
+    // Nothing closes it while it waits for the answer.
+    await user.keyboard("{Escape}");
+    expect(opened).toHaveAttribute("data-state", "open");
+    expect(
+      within(opened).getByRole("button", { name: "Close" }),
+    ).toBeDisabled();
     // One save at a time.
     await user.click(setDefault(opened));
     expect(server.attempts).toBe(1);

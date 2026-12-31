@@ -5,6 +5,7 @@ import { useT } from "../../i18n";
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -74,7 +75,8 @@ function Reader({ engine, sessionId, wait }: Props) {
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="max-h-4/5 node-dialog-width overflow-hidden"
+        size="wide"
+        className="focus:outline-none"
         onOpenAutoFocus={(event) => {
           if (event.currentTarget instanceof HTMLElement) {
             event.preventDefault();
@@ -83,10 +85,8 @@ function Reader({ engine, sessionId, wait }: Props) {
         }}
       >
         <DialogHeader>
-          <DialogTitle className="text-base">
-            {t("chat.botReply.title", { name })}
-          </DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogTitle>{t("chat.botReply.title", { name })}</DialogTitle>
+          <DialogDescription>
             {t("chat.botReply.truncated", { name: source })}
           </DialogDescription>
         </DialogHeader>
@@ -124,14 +124,11 @@ function ReplyBody({ engine, sessionId, wait }: Props) {
   }, [leaving, attempt]);
 
   return (
-    <div
-      data-slot="bot-reply-scroll"
+    <DialogBody
+      // Focusable, so that the arrow keys scroll it too.
       tabIndex={0}
       className="
-        flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain pr-1
         text-sm leading-normal wrap-anywhere
-        focus-visible:outline-2 focus-visible:outline-offset-2
-        focus-visible:outline-ring
         lg:text-xs
       "
     >
@@ -160,6 +157,6 @@ function ReplyBody({ engine, sessionId, wait }: Props) {
       ) : (
         <Markdown text={text} />
       )}
-    </div>
+    </DialogBody>
   );
 }

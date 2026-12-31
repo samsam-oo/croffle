@@ -20,7 +20,6 @@ export default {
   "ai.bot.settings": "Bot settings",
   "ai.bot.unknown": "Unknown bot",
   "ai.bot.unsaved": "Not saved: {tabs}.",
-  "ai.cancel": "Cancel",
   "ai.chat.accounts": "Accounts for this chat",
   "ai.chat.addAccount": "Add account",
   "ai.chat.addProvider": "Add {provider} account",

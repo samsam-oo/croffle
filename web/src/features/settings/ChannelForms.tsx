@@ -14,7 +14,8 @@ import {
   buttonVariants,
   Checkbox,
   cn,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -27,6 +28,7 @@ import type { Bot } from "../connection";
 import * as api from "./channels";
 import { errorCode } from "./channelStore";
 import { Expander } from "./Expander";
+import { FormProblem } from "./FormProblem";
 import { HttpNote } from "./HttpNote";
 import { Field } from "./McpServerForm";
 import { Problem } from "./Problem";
@@ -602,6 +604,8 @@ interface AddChannelProps {
   /** The bot the chat shows, chosen first. */
   readonly botId: number | undefined;
   readonly connections: readonly api.Connection[];
+  /** Its request runs: the dialog waits. */
+  readonly held: boolean;
   /** Must stay the same function between renders. */
   readonly onBusy: (busy: boolean) => void;
   /** Answers the ID of the new channel, or null when it is already gone. */
@@ -615,16 +619,18 @@ interface AddChannelProps {
 
 /**
  * The panel of the "Add channel" dialog; its parent owns the `Dialog`. Keys
- * stop here, so the Settings window's shortcuts never act under it.
+ * stop here, so the Settings window's shortcuts never act under it. A press
+ * outside does not lose a credential typed in it.
  */
-export function AddChannel(props: AddChannelProps) {
+export function AddChannel({ held, ...props }: AddChannelProps) {
   return (
     <DialogContent
+      dismiss="buttons"
       aria-describedby={undefined}
+      aria-busy={held || undefined}
       onKeyDown={(event) => {
         event.stopPropagation();
       }}
-      className="mcp-dialog-width gap-4 overflow-clip p-4"
     >
       <DialogHeader>
         <DialogTitle>{t("channels.add")}</DialogTitle>
@@ -644,7 +650,7 @@ function AddChannelForm({
   onBusy,
   onAdd,
   onAdded,
-}: AddChannelProps) {
+}: Omit<AddChannelProps, "held">) {
   const ownerId = useId();
   const nameField = useRef<HTMLInputElement>(null);
   /** The request this form waits for; null again once its kind is left. */
@@ -768,199 +774,180 @@ function AddChannelForm({
   };
 
   return (
-    <form
-      noValidate
-      aria-busy={busy}
-      onSubmit={submit}
-      className="flex flex-col gap-4"
-    >
-      <div
-        role="group"
-        aria-label={t("channels.add.kind")}
-        className="grid grid-cols-2 gap-2"
-      >
-        {api.KINDS.map((kind) => {
-          const pressed = kind === provider;
-          return (
-            <Button
-              key={kind}
-              variant="ghost"
-              aria-pressed={pressed}
-              disabled={busy}
-              onClick={() => {
-                if (!pressed) onProvider(kind);
-              }}
-              className="
-                min-w-0 justify-start rounded-xl bg-surface px-3 py-2 text-left
-                whitespace-normal
-                aria-pressed:bg-selected aria-pressed:text-foreground
-                aria-pressed:hover:bg-selected
-                aria-pressed:hover:text-foreground
-                aria-pressed:active:bg-selected
-              "
-            >
-              <span className="min-w-0 flex-1">{api.providerName(kind)}</span>
-              {pressed ? (
-                <Check aria-hidden="true" className="size-4 shrink-0" />
-              ) : null}
-            </Button>
-          );
-        })}
-      </div>
-      <Field
-        ref={nameField}
-        label={t("channels.name")}
-        problem={nameProblem === null ? null : t(nameProblem)}
-        placeholder={t("channels.add.name.example")}
-        value={name}
-        autoComplete="off"
-        readOnly={busy}
-        onChange={(event) => {
-          setName(event.target.value);
-          setNameProblem(null);
-        }}
-      />
-      <div className="flex flex-col items-start gap-1">
-        <label
-          htmlFor={ownerId}
-          className="text-sm font-medium text-foreground"
+    <form noValidate aria-busy={busy} onSubmit={submit} className="contents">
+      <DialogBody>
+        <div
+          role="group"
+          aria-label={t("channels.add.kind")}
+          className="grid grid-cols-2 gap-2"
         >
-          {provider === "outgoing"
-            ? t("channels.belongsTo")
-            : t("channels.answeringBot")}
-        </label>
-        <SettingsSelect
-          id={ownerId}
-          value={chosen?.id ?? ""}
-          options={[
-            ...(chosen === undefined
-              ? [
-                  {
-                    value: "",
-                    label: t("channels.add.chooseBot"),
-                    disabled: true,
-                  },
-                ]
-              : []),
-            ...bots.map((bot) => ({
-              value: bot.id,
-              label: labels.get(bot.id) ?? bot.name,
-            })),
-          ]}
-          disabled={busy}
-          onValueChange={(value) => {
-            setSettled(true);
-            setOwner(Number(value));
+          {api.KINDS.map((kind) => {
+            const pressed = kind === provider;
+            return (
+              <Button
+                key={kind}
+                variant="ghost"
+                aria-pressed={pressed}
+                disabled={busy}
+                onClick={() => {
+                  if (!pressed) onProvider(kind);
+                }}
+                className="
+                  min-w-0 justify-start rounded-xl bg-surface px-3 py-2
+                  text-left whitespace-normal
+                  aria-pressed:bg-selected aria-pressed:text-foreground
+                  aria-pressed:hover:bg-selected
+                  aria-pressed:hover:text-foreground
+                  aria-pressed:active:bg-selected
+                "
+              >
+                <span className="min-w-0 flex-1">{api.providerName(kind)}</span>
+                {pressed ? (
+                  <Check aria-hidden="true" className="size-4 shrink-0" />
+                ) : null}
+              </Button>
+            );
+          })}
+        </div>
+        <Field
+          ref={nameField}
+          label={t("channels.name")}
+          problem={nameProblem === null ? null : t(nameProblem)}
+          placeholder={t("channels.add.name.example")}
+          value={name}
+          autoComplete="off"
+          readOnly={busy}
+          onChange={(event) => {
+            setName(event.target.value);
+            setNameProblem(null);
           }}
         />
-      </div>
-      <Guide key={provider} provider={provider} />
-      <SecretFields
-        // What the last kind's fields held is gone with them.
-        key={`${provider} secrets`}
-        provider={provider}
-        value={secrets}
-        problem={problem}
-        busy={busy}
-        onChange={(next) => {
-          setSecrets(next);
-          setProblem(null);
-        }}
-      />
-      {chat === null ? null : (
-        <>
-          <div
-            className="
-              flex flex-col items-start rounded-xl bg-surface px-3 py-2
-            "
+        <div className="flex flex-col items-start gap-1">
+          <label
+            htmlFor={ownerId}
+            className="text-sm font-medium text-foreground"
           >
-            <Checkbox
-              label={t("channels.add.appTools")}
-              checked={appTools}
-              disabled={busy}
-              onCheckedChange={setAppTools}
-            />
-            <Checkbox
-              label={t("channels.add.memory")}
-              checked={memory}
-              disabled={busy}
-              onCheckedChange={setMemory}
-            />
-            <Checkbox
-              label={t("channels.add.profile")}
-              checked={userProfile}
-              disabled={busy}
-              onCheckedChange={setUserProfile}
-            />
-            <Checkbox
-              label={t("channels.add.history")}
-              checked={platformHistory}
-              disabled={busy}
-              onCheckedChange={setPlatformHistory}
-            />
-          </div>
-          <AccessBoxes value={access} disabled={busy} onChange={setAccess} />
-        </>
-      )}
-      {provider === "incoming" ? null : (
-        <div className="flex flex-col rounded-xl bg-surface">
-          <Expander
-            // Sending is all an outgoing webhook is for: shown at once.
-            key={provider}
-            label={t("channels.add.own")}
-            value={
-              granted.length === 0
-                ? t("channels.add.own.none")
-                : granted.join(", ")
-            }
-            needed={provider === "outgoing"}
-          >
+            {provider === "outgoing"
+              ? t("channels.belongsTo")
+              : t("channels.answeringBot")}
+          </label>
+          <SettingsSelect
+            id={ownerId}
+            value={chosen?.id ?? ""}
+            options={[
+              ...(chosen === undefined
+                ? [
+                    {
+                      value: "",
+                      label: t("channels.add.chooseBot"),
+                      disabled: true,
+                    },
+                  ]
+                : []),
+              ...bots.map((bot) => ({
+                value: bot.id,
+                label: labels.get(bot.id) ?? bot.name,
+              })),
+            ]}
+            disabled={busy}
+            onValueChange={(value) => {
+              setSettled(true);
+              setOwner(Number(value));
+            }}
+          />
+        </div>
+        <Guide key={provider} provider={provider} />
+        <SecretFields
+          // What the last kind's fields held is gone with them.
+          key={`${provider} secrets`}
+          provider={provider}
+          value={secrets}
+          problem={problem}
+          busy={busy}
+          onChange={(next) => {
+            setSecrets(next);
+            setProblem(null);
+          }}
+        />
+        {chat === null ? null : (
+          <>
             <div
-              role="group"
-              aria-label={
-                chosen === undefined
-                  ? t("channels.add.ownOf.unchosen")
-                  : t("channels.add.ownOf", {
-                      bot: labels.get(chosen.id) ?? chosen.name,
-                    })
-              }
-              className="flex flex-wrap gap-x-6 px-3 py-1"
+              className="
+                flex flex-col items-start rounded-xl bg-surface px-3 py-2
+              "
             >
-              <GrantBoxes
-                provider={provider}
-                grant={grant}
+              <Checkbox
+                label={t("channels.add.appTools")}
+                checked={appTools}
                 disabled={busy}
-                onChange={setGrant}
+                onCheckedChange={setAppTools}
+              />
+              <Checkbox
+                label={t("channels.add.memory")}
+                checked={memory}
+                disabled={busy}
+                onCheckedChange={setMemory}
+              />
+              <Checkbox
+                label={t("channels.add.profile")}
+                checked={userProfile}
+                disabled={busy}
+                onCheckedChange={setUserProfile}
+              />
+              <Checkbox
+                label={t("channels.add.history")}
+                checked={platformHistory}
+                disabled={busy}
+                onCheckedChange={setPlatformHistory}
               />
             </div>
-          </Expander>
-        </div>
-      )}
-      {/* Stays in reach at the bottom while a long form scrolls. It stops at
-          the overlay's bottom padding, so its fill goes on below it, over
-          the form there; the dialog clips that at its own end. */}
-      <div
-        className="
-          sticky bottom-0 z-sticky -mx-4 -mb-4 flex flex-col gap-2
-          bg-surface-raised px-4 py-3
-          after:absolute after:inset-x-0 after:-bottom-10 after:h-10
-          after:bg-surface-raised
-        "
-      >
-        <Problem>
+            <AccessBoxes value={access} disabled={busy} onChange={setAccess} />
+          </>
+        )}
+        {provider === "incoming" ? null : (
+          <div className="flex flex-col rounded-xl bg-surface">
+            <Expander
+              // Sending is all an outgoing webhook is for: shown at once.
+              key={provider}
+              label={t("channels.add.own")}
+              value={
+                granted.length === 0
+                  ? t("channels.add.own.none")
+                  : granted.join(", ")
+              }
+              needed={provider === "outgoing"}
+            >
+              <div
+                role="group"
+                aria-label={
+                  chosen === undefined
+                    ? t("channels.add.ownOf.unchosen")
+                    : t("channels.add.ownOf", {
+                        bot: labels.get(chosen.id) ?? chosen.name,
+                      })
+                }
+                className="flex flex-wrap gap-x-6 px-3 py-1"
+              >
+                <GrantBoxes
+                  provider={provider}
+                  grant={grant}
+                  disabled={busy}
+                  onChange={setGrant}
+                />
+              </div>
+            </Expander>
+          </div>
+        )}
+        <FormProblem>
           {failure === null ? null : secretsFailure(provider, failure, false)}
-        </Problem>
-        <DialogFooter className="flex-row justify-end">
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={busy}>
-              {t("channels.cancel")}
-            </Button>
-          </DialogClose>
-          <Button type="submit" disabled={busy || chosen === undefined}>
-            {busy ? t("channels.checking") : t("channels.add")}
-          </Button>
-        </DialogFooter>
-      </div>
+        </FormProblem>
+      </DialogBody>
+      <DialogFooter>
+        <DialogCancel disabled={busy} />
+        <Button type="submit" disabled={busy || chosen === undefined}>
+          {busy ? t("channels.checking") : t("channels.add")}
+        </Button>
+      </DialogFooter>
     </form>
   );
 }

@@ -11,6 +11,7 @@ import {
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -167,6 +168,7 @@ export function ChannelApprovals({
       >
         <DialogContent
           {...(shown && { "aria-describedby": undefined })}
+          dismiss="buttons"
           onOpenAutoFocus={(event) => {
             const panel = event.currentTarget;
             const card =
@@ -181,6 +183,8 @@ export function ChannelApprovals({
         >
           <DialogHeader>
             <DialogTitle>{t("chatAsking.channel.title")}</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
             {!shown && (
               <DialogDescription>
                 {t(
@@ -190,19 +194,23 @@ export function ChannelApprovals({
                 )}
               </DialogDescription>
             )}
-          </DialogHeader>
-          {approval && (
-            <ApprovalCard approval={approval} engine={engine} channelRequest />
-          )}
-          {question && (
-            <ChannelQuestion
-              key={question.request_id}
-              request={question}
-              engine={engine}
-              asking={asking}
-            />
-          )}
-          {unloaded && <MissedQuestions asking={asking} />}
+            {approval && (
+              <ApprovalCard
+                approval={approval}
+                engine={engine}
+                channelRequest
+              />
+            )}
+            {question && (
+              <ChannelQuestion
+                key={question.request_id}
+                request={question}
+                engine={engine}
+                asking={asking}
+              />
+            )}
+            {unloaded && <MissedQuestions asking={asking} />}
+          </DialogBody>
         </DialogContent>
       </Dialog>
     );

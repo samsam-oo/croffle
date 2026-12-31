@@ -20,7 +20,6 @@ export default {
   "ai.bot.settings": "봇 설정",
   "ai.bot.unknown": "알 수 없는 봇",
   "ai.bot.unsaved": "저장하지 못했어요: {tabs}",
-  "ai.cancel": "취소",
   "ai.chat.accounts": "이 채팅의 계정",
   "ai.chat.addAccount": "계정 추가",
   "ai.chat.addProvider": "{provider} 계정 추가",

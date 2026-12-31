@@ -18,15 +18,8 @@ import {
   Button,
   changeShortcuts,
   composes,
+  ConfirmDialog,
   defaultBindings,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
   isShortcutChanged,
   LiveSearchInput,
   resetShortcuts,
@@ -421,9 +414,12 @@ function ResetAll({
   readonly onReturnFocus: () => void;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   return (
-    <Dialog>
-      <DialogTrigger asChild>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
         <Button
           variant="outline"
           size="sm"
@@ -432,35 +428,25 @@ function ResetAll({
           <RotateCcw aria-hidden="true" className="size-4" />
           {t("shortcuts.resetAll")}
         </Button>
-      </DialogTrigger>
-      <DialogContent
-        closeLabel={t("common.close")}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-        onCloseAutoFocus={(event) => {
-          // The button that opened it has nothing left to do.
-          if (SHORTCUTS.some(isShortcutChanged)) return;
-          event.preventDefault();
-          onReturnFocus();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{t("shortcuts.resetAll.title")}</DialogTitle>
-          <DialogDescription>{t("shortcuts.resetAll.hint")}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("shortcuts.cancel")}</Button>
-          </DialogClose>
-          <DialogClose asChild>
-            <Button variant="destructive" onClick={onReset}>
-              {t("shortcuts.resetAll")}
-            </Button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={t("shortcuts.resetAll.title")}
+      description={t("shortcuts.resetAll.hint")}
+      confirm={t("shortcuts.resetAll")}
+      destructive
+      onConfirm={() => {
+        setOpen(false);
+        onReset();
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+      onCloseAutoFocus={(event) => {
+        // The button that opened it has nothing left to do.
+        if (SHORTCUTS.some(isShortcutChanged)) return;
+        event.preventDefault();
+        onReturnFocus();
+      }}
+    />
   );
 }
 

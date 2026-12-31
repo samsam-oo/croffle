@@ -475,6 +475,24 @@ describe("the skills in Settings", () => {
   const changed = (cursor: bigint, botId: bigint) =>
     create(EventSchema, { cursor, botId, kind: "document_changed" });
 
+  it("asks before closing drops an edit, unless it was taken back", async () => {
+    engine.skills = [skill()];
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await button(/^Backup check/));
+    await user.click(await button("Edit"));
+    const title = await screen.findByRole("textbox", { name: "Title" });
+    await user.type(title, "!");
+    await user.keyboard("{Escape}");
+    await user.click(await button("Keep editing"));
+    expect(title).toHaveValue("Backup check!");
+    await user.type(title, "{Backspace}{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    });
+    expect(engine.writes).toEqual([]);
+  });
+
   it("keeps what was typed when the name is taken", async () => {
     engine.skills = [skill({ shared: true })];
     const user = userEvent.setup();

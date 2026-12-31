@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  type ReactNode,
   type SubmitEvent,
 } from "react";
 
@@ -11,12 +12,14 @@ import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   SettingsSelect,
+  useUnsaved,
 } from "../../ui";
 import type { Bot } from "../connection";
 import { ComposioLink } from "./ComposioLink";
@@ -26,6 +29,7 @@ import {
   useExisting,
   type Source,
 } from "./ExistingConnections";
+import { FormProblem } from "./FormProblem";
 import { HttpNote } from "./HttpNote";
 import * as api from "./integrations";
 import { POLL_MS } from "./McpPage";
@@ -303,14 +307,14 @@ function OrganizationField({
 export function ProfileForm({
   engineKey,
   profiles,
-  cancel,
+  dialog,
   onBusy,
   onAdded,
 }: {
   readonly engineKey: string;
   readonly profiles: readonly api.Profile[];
-  /** In a dialog: offer Cancel. */
-  readonly cancel: boolean;
+  /** The form is the body and footer of a dialog, not a part of the page. */
+  readonly dialog: boolean;
   readonly onBusy: (busy: boolean) => void;
   /** The engine stored it; the form waits until this settles. */
   readonly onAdded: (profileId: string, name: string) => Promise<void>;
@@ -389,14 +393,8 @@ export function ProfileForm({
     );
   };
 
-  return (
-    <form
-      noValidate
-      aria-label={t("integrations.provider.connect")}
-      aria-busy={busy}
-      onSubmit={submit}
-      className="flex flex-col gap-3"
-    >
+  const fields = (
+    <>
       <KeyGuide personal />
       <KeyGuide personal={false} />
       <KeyField
@@ -404,7 +402,7 @@ export function ProfileForm({
         placeholder={t("integrations.key.placeholder")}
         problem={problem?.field === "key" ? api.keyProblem(key.trim()) : null}
         busy={busy}
-        autoFocus={cancel}
+        autoFocus={dialog}
         onChange={(value) => {
           setKey(value);
           // Another key may reach other organizations.
@@ -440,23 +438,41 @@ export function ProfileForm({
           setProblem(null);
         }}
       />
-      <Problem>
+      <FormProblem>
         {problem?.field === null ? failureText(problem.failure) : null}
-      </Problem>
-      <DialogFooter className="flex-row justify-end">
-        {cancel ? (
-          <DialogClose asChild>
-            <Button variant="secondary" size="sm" disabled={busy}>
-              {t("integrations.cancel")}
-            </Button>
-          </DialogClose>
-        ) : null}
-        <Button type="submit" size="sm" disabled={busy}>
-          {busy
-            ? t("integrations.key.checking")
-            : t("integrations.provider.connect")}
-        </Button>
-      </DialogFooter>
+      </FormProblem>
+    </>
+  );
+  const connect = (
+    <Button type="submit" size={dialog ? "md" : "sm"} disabled={busy}>
+      {busy
+        ? t("integrations.key.checking")
+        : t("integrations.provider.connect")}
+    </Button>
+  );
+
+  return (
+    <form
+      noValidate
+      aria-label={t("integrations.provider.connect")}
+      aria-busy={busy}
+      onSubmit={submit}
+      className={cn(dialog ? "contents" : "flex flex-col gap-3")}
+    >
+      {dialog ? (
+        <>
+          <DialogBody>{fields}</DialogBody>
+          <DialogFooter>
+            <DialogCancel disabled={busy} />
+            {connect}
+          </DialogFooter>
+        </>
+      ) : (
+        <>
+          {fields}
+          <div className="flex justify-end">{connect}</div>
+        </>
+      )}
     </form>
   );
 }
@@ -514,34 +530,27 @@ export function ReplaceKey({
           {t("integrations.key.replace.title", { name: profile.name })}
         </DialogTitle>
       </DialogHeader>
-      <form
-        noValidate
-        aria-busy={busy}
-        onSubmit={submit}
-        className="flex flex-col gap-3"
-      >
-        <KeyGuide personal={personal} />
-        <KeyField
-          value={key}
-          placeholder={personal ? "uak_…" : "ak_…"}
-          problem={
-            refused ? api.keyProblem(key.trim(), profile.provider) : null
-          }
-          busy={busy}
-          autoFocus
-          onChange={(value) => {
-            setKey(value);
-            setRefused(false);
-          }}
-        />
-        <Problem>{failure === null ? null : t(failure)}</Problem>
-        <DialogFooter className="flex-row justify-end">
-          <DialogClose asChild>
-            <Button variant="secondary" size="sm" disabled={busy}>
-              {t("integrations.cancel")}
-            </Button>
-          </DialogClose>
-          <Button type="submit" size="sm" disabled={busy}>
+      <form noValidate aria-busy={busy} onSubmit={submit} className="contents">
+        <DialogBody>
+          <KeyGuide personal={personal} />
+          <KeyField
+            value={key}
+            placeholder={personal ? "uak_…" : "ak_…"}
+            problem={
+              refused ? api.keyProblem(key.trim(), profile.provider) : null
+            }
+            busy={busy}
+            autoFocus
+            onChange={(value) => {
+              setKey(value);
+              setRefused(false);
+            }}
+          />
+          <FormProblem>{failure === null ? null : t(failure)}</FormProblem>
+        </DialogBody>
+        <DialogFooter>
+          <DialogCancel disabled={busy} />
+          <Button type="submit" disabled={busy}>
             {busy
               ? t("integrations.key.checking")
               : t("integrations.key.replace")}
@@ -730,7 +739,8 @@ function AppPicker({
 
 /**
  * Names a finished sign-in or an existing connection and gives it to bots;
- * nothing uses it before.
+ * nothing uses it before. It is the body, which starts with `children`, and
+ * the footer of the dialog.
  */
 function AccountForm({
   app,
@@ -743,6 +753,7 @@ function AccountForm({
   busy,
   failure,
   onSubmit,
+  children,
 }: {
   readonly app: api.App;
   readonly accounts: readonly api.Account[];
@@ -764,6 +775,7 @@ function AccountForm({
     access: api.Access,
     userId: string | null,
   ) => void;
+  readonly children: ReactNode;
 }) {
   /** The labels in use at first, so that the suggested one stays. */
   const [used] = useState(() =>
@@ -773,16 +785,23 @@ function AccountForm({
   );
   /** Null until something is typed over the suggested label. */
   const [typed, setTyped] = useState<string | null>(null);
-  const label = typed ?? api.nextName(t("integrations.account"), used);
-  const [access, setAccess] = useState<api.Access>(() =>
+  const unnamed = api.nextName(t("integrations.account"), used);
+  const label = typed ?? unnamed;
+  const [suggested] = useState<api.Access>(() =>
     assignable && botId !== undefined && bots.some((bot) => bot.id === botId)
       ? [botId]
       : [],
   );
+  const [access, setAccess] = useState(suggested);
   const [problem, setProblem] = useState<LabelProblem | null>(null);
   const [userId, setUserId] = useState("");
   const [userMissing, setUserMissing] = useState(false);
   const needsUserId = existing?.needsUserId === true;
+  useUnsaved(
+    label.trim() !== unnamed ||
+      userId.trim() !== "" ||
+      access?.join() !== suggested?.join(),
+  );
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -809,78 +828,72 @@ function AccountForm({
       aria-label={t("integrations.new")}
       aria-busy={busy}
       onSubmit={submit}
-      className="flex flex-col gap-3"
+      className="contents"
     >
-      {needsUserId ? (
+      <DialogBody>
+        {children}
+        {needsUserId ? (
+          <Field
+            label={t("integrations.new.userId")}
+            help={t("integrations.new.userId.hint")}
+            problem={userMissing ? t("integrations.new.userId.missing") : null}
+            value={userId}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="go"
+            readOnly={busy}
+            autoFocus
+            onChange={(event) => {
+              setUserId(event.target.value);
+              setUserMissing(false);
+            }}
+          />
+        ) : null}
         <Field
-          label={t("integrations.new.userId")}
-          help={t("integrations.new.userId.hint")}
-          problem={userMissing ? t("integrations.new.userId.missing") : null}
-          value={userId}
+          label={t("integrations.label")}
+          problem={labelProblemText(problem, app.name)}
+          value={label}
           autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
           enterKeyHint="go"
           readOnly={busy}
-          autoFocus
+          autoFocus={!needsUserId}
+          onFocus={(event) => {
+            event.target.select();
+          }}
           onChange={(event) => {
-            setUserId(event.target.value);
-            setUserMissing(false);
+            setTyped(event.target.value);
+            setProblem(null);
           }}
         />
-      ) : null}
-      <Field
-        label={t("integrations.label")}
-        problem={labelProblemText(problem, app.name)}
-        value={label}
-        autoComplete="off"
-        enterKeyHint="go"
-        readOnly={busy}
-        autoFocus={!needsUserId}
-        onFocus={(event) => {
-          event.target.select();
-        }}
-        onChange={(event) => {
-          setTyped(event.target.value);
-          setProblem(null);
-        }}
-      />
-      {assignable ? (
-        <div className="flex flex-col gap-1">
-          <span className="text-sm font-medium text-foreground">
-            {t("integrations.access.title")}
-          </span>
-          <AccessFields
-            selectLabel={t("integrations.access")}
-            listLabel={t("integrations.bots")}
-            access={access}
-            bots={bots}
-            labels={labels}
-            disabled={busy}
-            onChange={setAccess}
-          />
-        </div>
-      ) : null}
-      <Problem>{failure}</Problem>
-      <DialogFooter className="flex-row justify-end">
+        {assignable ? (
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-foreground">
+              {t("integrations.access.title")}
+            </span>
+            <AccessFields
+              selectLabel={t("integrations.access")}
+              listLabel={t("integrations.bots")}
+              access={access}
+              bots={bots}
+              labels={labels}
+              disabled={busy}
+              onChange={setAccess}
+            />
+          </div>
+        ) : null}
+        <FormProblem>{failure}</FormProblem>
+      </DialogBody>
+      <DialogFooter>
         {existing === null ? (
-          <DialogClose asChild>
-            <Button variant="secondary" size="sm" disabled={busy}>
-              {t("integrations.cancel")}
-            </Button>
-          </DialogClose>
+          <DialogCancel disabled={busy} />
         ) : (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={existing.onBack}
-          >
+          <Button variant="secondary" disabled={busy} onClick={existing.onBack}>
             {t("integrations.back")}
           </Button>
         )}
-        <Button type="submit" size="sm" disabled={busy}>
+        <Button type="submit" disabled={busy}>
           {busy && existing !== null
             ? t("integrations.new.checking")
             : t("integrations.new.submit")}
@@ -1224,7 +1237,7 @@ export function ConnectApp({
 
   return (
     <>
-      <DialogHeader className="gap-0.5">
+      <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
         {description === null ? null : (
           <DialogDescription>{description}</DialogDescription>
@@ -1232,7 +1245,7 @@ export function ConnectApp({
       </DialogHeader>
 
       {step.kind === "choose" ? (
-        <>
+        <DialogBody>
           {gone ? (
             <Problem>
               {profiles.length > 0
@@ -1330,11 +1343,34 @@ export function ConnectApp({
               ) : null}
             </>
           )}
-        </>
+        </DialogBody>
       ) : null}
 
       {step.kind === "import" ? (
-        <>
+        <AccountForm
+          app={{
+            slug: step.account.app,
+            name: api.appName(step.account.app),
+          }}
+          accounts={accounts}
+          bots={bots}
+          labels={labels}
+          botId={botId}
+          assignable
+          existing={{
+            needsUserId: step.account.needs_user_id,
+            onBack: () => {
+              setStep({ kind: "choose" });
+              // What the list showed may be why this did not work.
+              connections.reload();
+            },
+          }}
+          busy={saving}
+          failure={failureNote}
+          onSubmit={(label, access, userId) => {
+            addExisting(step, label, access, userId);
+          }}
+        >
           <p role="status" className="text-sm wrap-break-word">
             {step.account.identity === null
               ? t("integrations.new.found.unknown", { detail: step.detail })
@@ -1347,55 +1383,36 @@ export function ConnectApp({
               })}
             </p>
           )}
-          <AccountForm
-            app={{
-              slug: step.account.app,
-              name: api.appName(step.account.app),
-            }}
-            accounts={accounts}
-            bots={bots}
-            labels={labels}
-            botId={botId}
-            assignable
-            existing={{
-              needsUserId: step.account.needs_user_id,
-              onBack: () => {
-                setStep({ kind: "choose" });
-                // What the list showed may be why this did not work.
-                connections.reload();
-              },
-            }}
-            busy={saving}
-            failure={failureNote}
-            onSubmit={(label, access, userId) => {
-              addExisting(step, label, access, userId);
-            }}
-          />
-        </>
+        </AccountForm>
       ) : null}
 
       {step.kind === "working" ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t(step.text)}
-        </p>
+        <DialogBody>
+          <p role="status" className="text-sm text-muted-foreground">
+            {t(step.text)}
+          </p>
+        </DialogBody>
       ) : null}
 
       {step.kind === "waiting" ? (
-        <ComposioLink
-          url={step.link.url}
-          label={t("integrations.signIn", { app: name })}
-          primary
-        />
+        <DialogBody>
+          <ComposioLink
+            url={step.link.url}
+            label={t("integrations.signIn", { app: name })}
+            primary
+          />
+        </DialogBody>
       ) : null}
 
       {step.kind === "failed" ? (
         <>
-          <Problem>{failureText(step.failure)}</Problem>
-          <DialogFooter className="flex-row justify-end">
+          <DialogBody>
+            <Problem>{failureText(step.failure)}</Problem>
+          </DialogBody>
+          <DialogFooter>
             {reconnect === null ? (
               <Button
                 variant="secondary"
-                size="sm"
                 onClick={() => {
                   abandon();
                   setApp(null);
@@ -1407,7 +1424,6 @@ export function ConnectApp({
             ) : null}
             {app === null ? null : (
               <Button
-                size="sm"
                 onClick={() => {
                   begin(app);
                 }}
@@ -1422,20 +1438,17 @@ export function ConnectApp({
       {step.kind === "ready" && app !== null ? (
         known !== undefined ? (
           <>
-            <p role="status" className="text-sm wrap-break-word">
-              {t("integrations.signIn.known", {
-                identity: identity ?? "",
-                name: api.accountName(known),
-              })}
-            </p>
-            <DialogFooter className="flex-row justify-end">
-              <DialogClose asChild>
-                <Button variant="secondary" size="sm">
-                  {t("common.close")}
-                </Button>
-              </DialogClose>
+            <DialogBody>
+              <p role="status" className="text-sm wrap-break-word">
+                {t("integrations.signIn.known", {
+                  identity: identity ?? "",
+                  name: api.accountName(known),
+                })}
+              </p>
+            </DialogBody>
+            <DialogFooter>
+              <DialogCancel>{t("common.close")}</DialogCancel>
               <Button
-                size="sm"
                 onClick={() => {
                   begin(app);
                 }}
@@ -1445,7 +1458,30 @@ export function ConnectApp({
             </DialogFooter>
           </>
         ) : (
-          <>
+          <AccountForm
+            app={app}
+            accounts={accounts}
+            bots={bots}
+            labels={labels}
+            botId={botId}
+            assignable={reconnect === null}
+            existing={null}
+            busy={saving}
+            failure={failureNote}
+            onSubmit={(label, access) => {
+              setFailure(null);
+              finish(
+                step.attempt,
+                label,
+                access,
+                {
+                  key: "integrations.added",
+                  name: api.accountName({ app: app.slug, label }),
+                },
+                setFailure,
+              );
+            }}
+          >
             <p role="status" className="text-sm wrap-break-word">
               {identity === null
                 ? t("integrations.signIn.done.unknown", { app: name })
@@ -1456,31 +1492,7 @@ export function ConnectApp({
                 {t("integrations.signIn.unconfirmed")}
               </p>
             )}
-            <AccountForm
-              app={app}
-              accounts={accounts}
-              bots={bots}
-              labels={labels}
-              botId={botId}
-              assignable={reconnect === null}
-              existing={null}
-              busy={saving}
-              failure={failureNote}
-              onSubmit={(label, access) => {
-                setFailure(null);
-                finish(
-                  step.attempt,
-                  label,
-                  access,
-                  {
-                    key: "integrations.added",
-                    name: api.accountName({ app: app.slug, label }),
-                  },
-                  setFailure,
-                );
-              }}
-            />
-          </>
+          </AccountForm>
         )
       ) : null}
     </>

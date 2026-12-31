@@ -5,17 +5,7 @@ import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
 import { t } from "../../i18n";
 import { canChangeServer } from "../../server";
-import {
-  Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "../../ui";
+import { Button, ConfirmDialog } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
 import { navigate } from "./navigation";
 
@@ -49,7 +39,7 @@ export function useDisconnect({
     navigate("settings", null, "replace");
     setOpen(true);
   });
-  // Inside Settings, a DialogTrigger would toggle Settings itself.
+  // Inside Settings, the dialog's trigger would toggle Settings itself.
   const listButton = mobile ? (
     <Button
       ref={button}
@@ -70,9 +60,11 @@ export function useDisconnect({
     </Button>
   ) : null;
   const dialog = (
-    <Dialog open={open} onOpenChange={setOpen}>
-      {mobile ? null : (
-        <DialogTrigger asChild>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        mobile ? undefined : (
           <Button
             variant="ghost"
             size="icon"
@@ -80,37 +72,22 @@ export function useDisconnect({
           >
             <LogOut aria-hidden="true" className="size-4" />
           </Button>
-        </DialogTrigger>
-      )}
-      <DialogContent
-        {...(node === null ? { "aria-describedby": undefined } : {})}
-        onCloseAutoFocus={(event) => {
-          if (button.current !== null) {
-            event.preventDefault();
-            button.current.focus({ preventScroll: true });
-          }
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {t(inApp ? "shell.disconnect.app" : "shell.disconnect.browser")}
-          </DialogTitle>
-          {node === null ? null : (
-            <DialogDescription>
-              {t("shell.disconnect.node", { node })}
-            </DialogDescription>
-          )}
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("shell.cancel")}</Button>
-          </DialogClose>
-          <Button variant="destructive" onClick={onDisconnect}>
-            {t("shell.disconnect")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        )
+      }
+      title={t(inApp ? "shell.disconnect.app" : "shell.disconnect.browser")}
+      description={
+        node === null ? undefined : t("shell.disconnect.node", { node })
+      }
+      confirm={t("shell.disconnect")}
+      destructive
+      onConfirm={onDisconnect}
+      onCloseAutoFocus={(event) => {
+        if (button.current !== null) {
+          event.preventDefault();
+          button.current.focus({ preventScroll: true });
+        }
+      }}
+    />
   );
   return { listButton, dialog };
 }

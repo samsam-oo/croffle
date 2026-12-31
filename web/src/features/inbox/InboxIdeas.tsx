@@ -6,6 +6,7 @@ import { t, useLocale } from "../../i18n";
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogHeader,
   DialogTitle,
@@ -199,15 +200,17 @@ const AvailableIdeas = memo(function AvailableIdeas({
         <DialogHeader>
           <DialogTitle>{t("inbox.ideas")}</DialogTitle>
         </DialogHeader>
-        <Review
-          engineKey={engineKey}
-          groups={groups}
-          failed={status === "failed"}
-          remove={remove}
-          refresh={() => {
-            setAttempt((n) => n + 1);
-          }}
-        />
+        <DialogBody>
+          <Review
+            engineKey={engineKey}
+            groups={groups}
+            failed={status === "failed"}
+            remove={remove}
+            refresh={() => {
+              setAttempt((n) => n + 1);
+            }}
+          />
+        </DialogBody>
       </DialogContent>
     </Dialog>
   );

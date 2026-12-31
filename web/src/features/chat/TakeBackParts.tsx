@@ -9,14 +9,7 @@ import {
   useT,
   type PlainKey,
 } from "../../i18n";
-import {
-  BottomSheetContent,
-  Button,
-  Dialog,
-  DialogDescription,
-  DialogTitle,
-  useQuickActions,
-} from "../../ui";
+import { Button, ConfirmDialog, useQuickActions } from "../../ui";
 import { messagePage, navigate } from "../shell/navigation";
 import type { ForkLink, ForkSource } from "./fork";
 import { PlainText } from "./PlainText";
@@ -177,13 +170,13 @@ export function ForkCount({ forks }: { readonly forks: readonly ForkLink[] }) {
 
 /**
  * Asks before messages are taken back, since undoing it ends with the next
- * message: in place of the message field, or on a sheet from below.
+ * message: in place of the message field, or in a dialog.
  */
 export function RewindConfirm({
   rewind: { busy, problem },
   count,
   bot,
-  sheet,
+  dialog,
   blocked,
   visible,
   onCancel,
@@ -194,7 +187,7 @@ export function RewindConfirm({
   readonly count: number | null;
   /** Whose work stays as it is; null for several bots. */
   readonly bot: string | null;
-  readonly sheet: boolean;
+  readonly dialog: boolean;
   /** The field cannot take the message now. */
   readonly blocked: boolean;
   readonly visible: boolean;
@@ -205,7 +198,7 @@ export function RewindConfirm({
   const titleId = useId();
   const noteId = useId();
   const bar = useRef<HTMLDivElement>(null);
-  useEscape(visible && !sheet && !busy, bar, (event) => {
+  useEscape(visible && !dialog && !busy, bar, (event) => {
     event.preventDefault();
     onCancel();
   });
@@ -217,65 +210,39 @@ export function RewindConfirm({
       ? t("chat.rewind.titleAll")
       : t("chat.rewind.title", { count });
   const note =
-    problem !== null ? (
-      <span role="alert" className="text-destructive">
-        {t(problem)}
-      </span>
-    ) : bot === null ? (
-      t("chat.rewind.staysMany")
-    ) : (
-      tx("chat.rewind.stays", {
-        name: (
-          <bdi>
-            <PlainText text={particle(bot, "이", "가")} strict />
-          </bdi>
-        ),
-      })
-    );
+    bot === null
+      ? t("chat.rewind.staysMany")
+      : tx("chat.rewind.stays", {
+          name: (
+            <bdi>
+              <PlainText text={particle(bot, "이", "가")} strict />
+            </bdi>
+          ),
+        });
   const confirm = (
-    <Button
-      variant="destructive"
-      size={sheet ? "md" : "sm"}
-      disabled={busy || blocked}
-      onClick={onConfirm}
-    >
+    <>
       {busy ? (
         <LoaderCircle aria-hidden="true" className="size-4 sign-in-spinner" />
       ) : null}
       {t("chat.rewind.confirm")}
-    </Button>
+    </>
   );
-  if (sheet) {
+  if (dialog) {
     return (
-      <Dialog
+      <ConfirmDialog
         open={visible}
         onOpenChange={(open) => {
           if (!open) onCancel();
         }}
-      >
-        <BottomSheetContent
-          aria-busy={busy}
-          onDismiss={onCancel}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            if (event.currentTarget instanceof HTMLElement) {
-              event.currentTarget.focus({ preventScroll: true });
-            }
-          }}
-          className="focus:outline-none"
-        >
-          <div className="flex flex-col gap-2 px-4 pt-3 safe-bottom">
-            <DialogTitle className="text-lg">{title}</DialogTitle>
-            <DialogDescription className="text-sm">{note}</DialogDescription>
-            <div className="grid grid-cols-2 gap-2 pt-3 pb-2">
-              <Button variant="secondary" disabled={busy} onClick={onCancel}>
-                {t("chat.edit.cancel")}
-              </Button>
-              {confirm}
-            </div>
-          </div>
-        </BottomSheetContent>
-      </Dialog>
+        title={title}
+        description={note}
+        problem={problem === null ? null : t(problem)}
+        confirm={confirm}
+        destructive
+        busy={busy}
+        disabled={blocked}
+        onConfirm={onConfirm}
+      />
     );
   }
   return (
@@ -298,13 +265,26 @@ export function RewindConfirm({
           {title}
         </p>
         <p id={noteId} className="text-xs text-muted-foreground">
-          {note}
+          {problem === null ? (
+            note
+          ) : (
+            <span role="alert" className="text-destructive">
+              {t(problem)}
+            </span>
+          )}
         </p>
       </div>
       <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
         {t("chat.edit.cancel")}
       </Button>
-      {confirm}
+      <Button
+        variant="destructive"
+        size="sm"
+        disabled={busy || blocked}
+        onClick={onConfirm}
+      >
+        {confirm}
+      </Button>
     </div>
   );
 }

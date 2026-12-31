@@ -8,12 +8,12 @@ import {
   SettingsPage,
   SettingsRow,
   SettingsSection,
+  DetailDialog,
 } from "../../ui";
 import { PlainText } from "../chat/PlainText";
-import { PairingLink } from "../people/AccountForms";
 import { canManage, MemberAccess, roles } from "../people/MemberAccess";
 import type { PeopleApi } from "../people/types";
-import { ConnectionDialog } from "./ConnectionDialog";
+import { PairingDialog } from "./PairingDialog";
 
 export const MEMBERS_ID = "members";
 
@@ -40,7 +40,6 @@ export function MembersPage({
     detail !== null && "id" in detail
       ? others.find(({ id }) => id === detail.id)
       : undefined;
-  const inviting = detail !== null && "token" in detail;
   async function invite() {
     try {
       const { token } = await api.account({ op: "invite" });
@@ -116,35 +115,29 @@ export function MembersPage({
           )}
         </SettingsGroup>
         <DialogExit>
-          {detail !== null ? (
-            <ConnectionDialog
-              instant={inviting}
-              title={t(
-                inviting
-                  ? "settings.members.invite"
-                  : "settings.members.access",
-              )}
-              description={t(
-                inviting
-                  ? "settings.members.invite.hint"
-                  : "settings.members.access.hint",
-              )}
-              action={null}
-              onClose={close}
-              onEscape={undefined}
+          {detail === null ? null : "token" in detail ? (
+            <PairingDialog
+              title={t("settings.members.invite")}
+              description={t("settings.members.invite.hint")}
+              token={detail.token}
+              username={null}
               returnFocus={returnFocus}
+              onExpire={() => {
+                setDetail({ token: null });
+              }}
+              onClose={close}
             >
               {notice}
-              {inviting ? (
-                <PairingLink
-                  token={detail.token}
-                  username={null}
-                  expire={() => {
-                    setDetail({ token: null });
-                  }}
-                  close={close}
-                />
-              ) : member === undefined || !canManage(me, member) ? (
+            </PairingDialog>
+          ) : (
+            <DetailDialog
+              title={t("settings.members.access")}
+              description={t("settings.members.access.hint")}
+              returnFocus={returnFocus}
+              onClose={close}
+            >
+              {notice}
+              {member === undefined || !canManage(me, member) ? (
                 <p>{t("settings.members.gone")}</p>
               ) : (
                 <MemberAccess
@@ -154,8 +147,8 @@ export function MembersPage({
                   done={close}
                 />
               )}
-            </ConnectionDialog>
-          ) : null}
+            </DetailDialog>
+          )}
         </DialogExit>
       </SettingsSection>
     </SettingsPage>

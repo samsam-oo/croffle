@@ -8,7 +8,6 @@ export default {
   "nodes.loading": "노드 목록을 불러오고 있어요.",
   "nodes.empty": "아직 노드가 없어요",
   "nodes.empty.paired": "연결된 노드가 없어요",
-  "nodes.cancel": "취소",
 
   "nodes.details": "상세 정보",
   "nodes.details.open": "노드 상세 정보",

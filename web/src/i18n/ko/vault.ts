@@ -169,7 +169,6 @@ export default {
 
   "vault.deleteItem.question": "항목을 삭제할까요?",
   "vault.deleteProvider.question": "제공자를 삭제할까요?",
-  "vault.delete.permanent": "삭제하면 되돌릴 수 없어요.",
   "vault.deleteItem.detail": "금고에서 ‘{name}’ 항목을 영구 삭제해요.",
   "vault.deleteProvider.detail": "금고에서 ‘{name}’ 제공자를 영구 삭제해요.",
 

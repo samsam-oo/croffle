@@ -1,18 +1,7 @@
 import { useId, useRef, useState } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import {
-  Button,
-  Choice,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  SettingsSelect,
-} from "../../ui";
+import { Choice, ConfirmDialog, SettingsSelect } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
@@ -223,88 +212,66 @@ export function SkillSharing({
       {asked === null ? (
         <Problem>{failure === null ? null : t(failure)}</Problem>
       ) : null}
-      <Dialog
+      <ConfirmDialog
         open={asked !== null}
         onOpenChange={(open) => {
-          if (!open && !busy) {
+          if (!open) {
             setAsked(null);
             setFailure(null);
           }
         }}
+        title={t(
+          askedVisibility === "owner"
+            ? "skills.demote.question"
+            : "skills.promote.question",
+        )}
+        description={t(
+          askedVisibility === "owner"
+            ? "skills.demote.detail"
+            : "skills.promote.detail",
+        )}
+        problem={failure === null ? null : t(failure)}
+        confirm={t(
+          askedVisibility === "owner"
+            ? "skills.demote.confirm"
+            : "skills.promote",
+        )}
+        busy={busy}
+        disabled={
+          disabled ||
+          stale ||
+          (askedVisibility === "owner" && target === undefined)
+        }
+        onConfirm={() => {
+          if (asked !== null) void save(askedVisibility, [], asked);
+        }}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          scope.current
+            ?.querySelector<HTMLInputElement>('input[type="radio"]:checked')
+            ?.focus();
+        }}
       >
-        <DialogContent
-          closeDisabled={busy}
-          closeLabel={t("common.close")}
-          aria-busy={busy}
-          onKeyDown={(event) => {
-            event.stopPropagation();
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            scope.current
-              ?.querySelector<HTMLInputElement>('input[type="radio"]:checked')
-              ?.focus();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t(
-                askedVisibility === "owner"
-                  ? "skills.demote.question"
-                  : "skills.promote.question",
-              )}
-            </DialogTitle>
-            <DialogDescription>
-              {t(
-                askedVisibility === "owner"
-                  ? "skills.demote.detail"
-                  : "skills.promote.detail",
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          {askedVisibility === "owner" ? (
-            <div className="flex flex-col gap-1">
-              <label htmlFor={id} className="text-sm font-medium">
-                {t("skills.bot")}
-              </label>
-              <SettingsSelect
-                id={id}
-                value={target ?? ""}
-                disabled={busy}
-                options={[...names].map(([value, label]) => ({ value, label }))}
-                onValueChange={(value) => {
-                  setChosen(Number(value));
-                }}
-              />
-            </div>
-          ) : null}
-          <Problem>{failure === null ? null : t(failure)}</Problem>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="secondary" disabled={busy}>
-                {t("skills.cancel")}
-              </Button>
-            </DialogClose>
-            <Button
-              disabled={
-                disabled ||
-                busy ||
-                stale ||
-                (askedVisibility === "owner" && target === undefined)
-              }
-              onClick={() => {
-                if (asked !== null) void save(askedVisibility, [], asked);
+        {askedVisibility === "owner" ? (
+          <div className="flex flex-col gap-1">
+            <label htmlFor={id} className="text-sm font-medium">
+              {t("skills.bot")}
+            </label>
+            <SettingsSelect
+              id={id}
+              value={target ?? ""}
+              disabled={busy}
+              options={[...names].map(([value, label]) => ({ value, label }))}
+              onValueChange={(value) => {
+                setChosen(Number(value));
               }}
-            >
-              {t(
-                askedVisibility === "owner"
-                  ? "skills.demote.confirm"
-                  : "skills.promote",
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            />
+          </div>
+        ) : undefined}
+      </ConfirmDialog>
     </div>
   );
 }

@@ -24,7 +24,7 @@ import {
   Button,
   buttonVariants,
   cn,
-  DetailSheet,
+  DetailDialog,
   DialogExit,
   usePhoneLayout,
   type ButtonProps,
@@ -188,7 +188,7 @@ function RequestSheetButton({
       />
       <DialogExit>
         {shown ? (
-          <DetailSheet
+          <DetailDialog
             title={t("chatManage.request.details")}
             description={t("chatManage.request.asReceived")}
             returnFocus={returnFocus}
@@ -215,7 +215,7 @@ function RequestSheetButton({
               />
             ) : null}
             <ExactRequest exact={prettyJson(exact)} whole />
-          </DetailSheet>
+          </DetailDialog>
         ) : null}
       </DialogExit>
     </>

@@ -40,26 +40,27 @@ export function LogButton({
 export function StopButton({
   name,
   stopping: { stopping, stop },
+  size = "sm",
   className,
 }: {
   readonly name: string;
   readonly stopping: Stopping;
+  /** `md` among the buttons of a dialog. */
+  readonly size?: "sm" | "md";
   readonly className?: string;
 }) {
   const t = useT();
   return (
     <Button
       variant="secondary"
-      size="sm"
+      size={size}
       aria-disabled={stopping || undefined}
       aria-label={t(stopping ? "jobs.stoppingOf" : "jobs.stopOf", { name })}
       onClick={stop}
       className={cn(
-        `
-          rounded-full
-          aria-disabled:pointer-events-none aria-disabled:opacity-50
-        `,
-        stopping && "bg-transparent px-1",
+        "aria-disabled:pointer-events-none aria-disabled:opacity-50",
+        size === "sm" && "rounded-full",
+        size === "sm" && stopping && "bg-transparent px-1",
         className,
       )}
     >

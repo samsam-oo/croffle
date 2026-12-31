@@ -729,6 +729,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0400](adr/0400-choose-the-bot-first-and-quieter-settings.md) | Choosing the bot first, and quieter Settings pages | proposed; owner decisions 2026-12-31: a list of bots before Bot settings, new pictures of the themes, no introductory or repeated sentences, reporting per account, no Dashlane button of its own; details drafted; amends 0056, 0168 and 0384 in part |
 | [0401](adr/0401-browser-view-with-a-tab-per-chat.md) | Browser view: come forward, sharper, one tab per chat | proposed; owner requests 2026-12-31: "Screen" and `open_screen`/`open_browser` bring an open view forward, 1536x864 pages, a labeled tab per chat, website logins over HTTP. Details drafted |
 | [0402](adr/0402-manage-many-skills.md) | Manage many skills | proposed; a dense table with bulk actions (alternative A) owner-chosen 2026-12-31; filters, order and counts by the engine, the `batch` operation of up to 100 skills with a result for each, and clearing the selection with another filter drafted; no migration; engine and web client update together; amends 0384 item 4 in part and extends 0381 |
+| [batch25-modals](adr/ADR-batch25-modals.md) | One dialog and one bottom sheet | proposed; owner decisions 2026-12-31: alternative A for every dialog, sheets that go down on a press above or a swipe, and a question before changes are lost; drafted: three widths, sheets below 48rem, the closing rule of each dialog and how a swipe is recognized; amends 0202 and 0268 in part; not tried on real devices |
 
 ## Adding an ADR
 

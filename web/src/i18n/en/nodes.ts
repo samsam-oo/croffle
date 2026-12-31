@@ -8,7 +8,6 @@ export default {
   "nodes.loading": "The node list is loading.",
   "nodes.empty": "No nodes yet",
   "nodes.empty.paired": "No paired nodes",
-  "nodes.cancel": "Cancel",
 
   "nodes.details": "Details",
   "nodes.details.open": "Node details",

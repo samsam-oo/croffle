@@ -1,7 +1,6 @@
 import type { Area } from "../messages";
 
 export default {
-  "integrations.cancel": "취소",
   "integrations.back": "뒤로",
   "integrations.edit": "편집",
   "integrations.keep": "유지",

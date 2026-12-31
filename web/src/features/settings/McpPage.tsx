@@ -25,12 +25,12 @@ import {
   Input,
   SettingsGroup,
   SettingsSection,
+  DetailDialog,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
 import { watch } from "../connection/changes";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
-import { ConnectionDialog } from "./ConnectionDialog";
 import {
   ConnectionActions,
   ConnectionRow,
@@ -44,6 +44,7 @@ import { nodeTrouble, shellTrouble } from "./mcpNodes";
 import {
   AccessFields,
   AddServer,
+  draftState,
   EditServer,
   NO_SERVER_DRAFT,
   rebased,
@@ -893,6 +894,7 @@ function ServerRow({
   const answering = useRef<Question | null>(null);
   /** Where the focus goes when the dialog closes. */
   const returnFocus = useRef<HTMLElement | null>(null);
+  const editId = useId();
   const [draft, setDraft] = useState(NO_DRAFT);
   const [edited, setEdited] = useState(NO_SERVER_DRAFT);
   const [lastServer, setLastServer] = useState(server);
@@ -908,8 +910,7 @@ function ServerRow({
     ? signInSummary(signIn, waiting)
     : { state: null, signedIn: false, problem: trouble };
 
-  // What was typed ends with the sign-in it was typed in, but not when a
-  // turned phone changes the kind of dialog.
+  // What was typed ends with the sign-in it was typed in.
   if (!signingIn && draft !== NO_DRAFT) {
     setDraft(NO_DRAFT);
   }
@@ -976,6 +977,8 @@ function ServerRow({
     onShow(next);
   };
 
+  const edit = detail === null ? null : draftState(nodes, server, edited);
+
   let status = "";
   if (saving) status = t("mcp.saving");
   else if (saved === "assign") status = t("mcp.saved");
@@ -1021,12 +1024,25 @@ function ServerRow({
       )}
       <DialogExit>
         {detail === null ? null : (
-          <ConnectionDialog
+          <DetailDialog
             title={name}
             description={t("mcp.server")}
             onClose={onClose}
             onEscape={question === null ? undefined : keep}
             returnFocus={returnFocus}
+            // What is being saved is not lost.
+            dirty={edit?.changed === true && !updating && !removing}
+            footer={
+              detail !== "edit" ? null : (
+                <Button
+                  type="submit"
+                  form={editId}
+                  disabled={edit?.changed !== true || edit.blocked || locked}
+                >
+                  {t("mcp.save")}
+                </Button>
+              )
+            }
             action={
               <ConnectionActions
                 ref={menuButton}
@@ -1093,6 +1109,7 @@ function ServerRow({
               />
             ) : detail === "edit" ? (
               <EditServer
+                id={editId}
                 nodes={nodes}
                 servers={servers}
                 server={server}
@@ -1101,7 +1118,6 @@ function ServerRow({
                   canSignIn &&
                   (waiting || (signIn?.status ?? "none") !== "none")
                 }
-                locked={locked}
                 saving={updating}
                 saved={saved === "update"}
                 onDraft={setEdited}
@@ -1157,7 +1173,7 @@ function ServerRow({
                 onKeep={keep}
               />
             ) : null}
-          </ConnectionDialog>
+          </DetailDialog>
         )}
       </DialogExit>
     </div>
@@ -1760,6 +1776,7 @@ export function McpPage({
               botId={botId}
               servers={servers}
               busy={busy}
+              adding={pending?.step === "add"}
               failure={addFailure}
               onAdd={add}
             />

@@ -20,21 +20,14 @@ import { inDesktopApp } from "../../desktop";
 import { t } from "../../i18n";
 import {
   Button,
-  DetailSheet,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
+  ConfirmDialog,
+  DetailDialog,
+  DialogCancel,
   DialogExit,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
   SettingsGroup,
   SettingsPage,
   SettingsSection,
   cn,
-  usePhoneLayout,
 } from "../../ui";
 import type { Bot, Device, Engine, NodeInfo } from "../connection";
 import { MESSAGES } from "../connection/client";
@@ -86,6 +79,13 @@ interface Owner {
   readonly device: { readonly id: number; readonly name: string } | null;
   /** Whether it is the one in use. */
   readonly current: boolean;
+}
+
+/** Scrolls to a failure at the end of a form, away from the pressed button. */
+function reveal(failure: HTMLElement | null) {
+  if (typeof failure?.scrollIntoView === "function") {
+    failure.scrollIntoView({ block: "nearest" });
+  }
 }
 
 /** Whether both name the same bots, each in ascending order. */
@@ -275,12 +275,14 @@ function RevokeNode({
   readonly disabled: boolean;
   readonly onRevoke: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Dialog>
-      <DialogTrigger asChild>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
         <Button
           variant="outline"
-          size="sm"
           disabled={disabled}
           className="
             text-destructive
@@ -290,29 +292,16 @@ function RevokeNode({
           <Unlink aria-hidden="true" className="size-4" />
           {t("nodes.revoke")}
         </Button>
-      </DialogTrigger>
-      <DialogContent aria-describedby={undefined}>
-        <DialogHeader>
-          <DialogTitle className="wrap-anywhere">
-            {t("nodes.revoke.question", { label })}
-          </DialogTitle>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("nodes.cancel")}</Button>
-          </DialogClose>
-          <DialogClose asChild>
-            <Button
-              variant="destructive"
-              disabled={disabled}
-              onClick={onRevoke}
-            >
-              {t("nodes.revoke")}
-            </Button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={t("nodes.revoke.question", { label })}
+      confirm={t("nodes.revoke")}
+      destructive
+      disabled={disabled}
+      onConfirm={() => {
+        setOpen(false);
+        onRevoke();
+      }}
+    />
   );
 }
 
@@ -323,15 +312,15 @@ interface Withdrawal {
 }
 
 /**
- * Withdraw, which asks in its own place, and Revoke, which asks in a dialog.
- * Focus moves to the question, and back to the button that asked it.
+ * Withdraw and Revoke, the buttons of the details, which both ask first.
+ * Focus returns to the button that asked, or to the details without it.
  */
 function Removal({
   label,
   pending,
   disabled,
-  saving,
   withdrawal,
+  details,
   onAsk,
   onWithdraw,
   onRevoke,
@@ -339,203 +328,48 @@ function Removal({
   readonly label: string;
   readonly pending: boolean;
   readonly disabled: boolean;
-  readonly saving: boolean;
   readonly withdrawal: Withdrawal | null;
+  readonly details: RefObject<HTMLElement | null>;
   /** Opens the withdraw confirmation, or takes it back. */
   readonly onAsk: (asking: boolean) => void;
   readonly onWithdraw: () => void;
   readonly onRevoke: () => void;
 }) {
-  const panel = useRef<HTMLDivElement>(null);
   const withdrawButton = useRef<HTMLButtonElement>(null);
-  const asking = withdrawal !== null;
-  const wasAsking = useRef(asking);
-  useLayoutEffect(() => {
-    if (wasAsking.current === asking) return;
-    wasAsking.current = asking;
-    const focused = document.activeElement;
-    if (focused !== null && focused !== document.body) return;
-    const next = asking ? null : withdrawButton.current;
-    (next ?? panel.current)?.focus({ preventScroll: true });
-  }, [asking]);
-
+  const failure = withdrawal?.failure ?? null;
   return (
-    <div
-      ref={panel}
-      tabIndex={-1}
-      className="flex min-w-0 flex-col gap-3 outline-none"
-    >
-      {withdrawal === null ? (
-        <div className="flex flex-wrap justify-end gap-2">
-          {pending ? null : (
-            <Button
-              ref={withdrawButton}
-              variant="outline"
-              size="sm"
-              disabled={disabled}
-              onClick={() => {
-                onAsk(true);
-              }}
-            >
-              {t("nodes.withdraw")}
-            </Button>
-          )}
-          <RevokeNode label={label} disabled={disabled} onRevoke={onRevoke} />
-        </div>
-      ) : (
-        <>
-          <p className="text-sm text-foreground">
-            {t("nodes.withdraw.question")}
-          </p>
-          <Problem>
-            {withdrawal.failure && problemText(withdrawal.failure)}
-          </Problem>
-          <DialogFooter>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                onAsk(false);
-              }}
-            >
-              {t("nodes.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              aria-busy={saving}
-              disabled={disabled}
-              onClick={onWithdraw}
-            >
-              {t("nodes.withdraw.confirm")}
-            </Button>
-          </DialogFooter>
-        </>
+    <>
+      {pending ? null : (
+        <Button
+          ref={withdrawButton}
+          variant="outline"
+          aria-haspopup="dialog"
+          disabled={disabled}
+          onClick={() => {
+            onAsk(true);
+          }}
+        >
+          {t("nodes.withdraw")}
+        </Button>
       )}
-    </div>
-  );
-}
-
-/**
- * What is open of a node, over the list: a dialog, or a phone's sheet. Open
- * for as long as it is rendered, as `DetailSheet` is, with the same focus and
- * Escape. In both the title, Close, and `footer` stay while the rest scrolls.
- */
-function NodeDialog({
-  phone,
-  title,
-  description,
-  returnFocus,
-  onClose,
-  roomy = false,
-  footer,
-  children,
-}: {
-  readonly phone: boolean;
-  readonly title: ReactNode;
-  /** For assistive technology only. */
-  readonly description: string;
-  /** What had the focus before, such as the button that opens it. */
-  readonly returnFocus: RefObject<HTMLElement | null>;
-  readonly onClose: () => void;
-  /** A wider dialog with more padding; a phone's sheet stays the same. */
-  readonly roomy?: boolean;
-  /** What stays in reach below, such as the buttons of a long form. */
-  readonly footer?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  if (phone) {
-    return (
-      <DetailSheet
-        title={title}
-        description={description}
-        returnFocus={returnFocus}
-        footer={footer}
-        onClose={onClose}
-      >
-        {children}
-      </DetailSheet>
-    );
-  }
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        className={cn(
-          `
-            max-h-full gap-0 overflow-hidden p-0
-            focus:outline-none
-          `,
-          roomy ? "node-dialog-width" : "mcp-dialog-width",
-        )}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          const content = event.currentTarget;
-          if (content instanceof HTMLElement) {
-            content.focus({ preventScroll: true });
-          }
-        }}
+      <ConfirmDialog
+        open={withdrawal !== null}
+        onOpenChange={onAsk}
+        title={t("nodes.withdraw.question")}
+        problem={failure && problemText(failure)}
+        confirm={t("nodes.withdraw.confirm")}
+        destructive
+        disabled={disabled}
+        onConfirm={onWithdraw}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          const focused = document.activeElement;
-          if (focused === null || focused === document.body) {
-            returnFocus.current?.focus();
-          }
+          (withdrawButton.current ?? details.current)?.focus({
+            preventScroll: true,
+          });
         }}
-        onEscapeKeyDown={(event) => {
-          // An edited name takes Escape for itself.
-          const { target } = event;
-          if (
-            target instanceof Element &&
-            target.closest("[data-settings-escape]") !== null
-          ) {
-            event.preventDefault();
-          }
-        }}
-        // The Settings window's shortcuts must not reach the page below.
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        {/* The padding at the end is the place of the dialog's own Close. */}
-        <div
-          className={cn(
-            "shrink-0 pr-16",
-            roomy ? "pt-6 pb-3 pl-6" : "pt-5 pb-3 pl-4",
-          )}
-        >
-          <DialogTitle className="detail-sheet-title overflow-y-auto">
-            {title}
-          </DialogTitle>
-        </div>
-        <DialogDescription className="sr-only">{description}</DialogDescription>
-        {/* Its padding, also around what scrolls into view, keeps focus
-            outlines whole. */}
-        <div className="min-h-0 scroll-py-2 overflow-y-auto overscroll-contain">
-          <div
-            className={cn(
-              "min-w-0 pt-1",
-              roomy ? "px-6 pb-6" : "px-4 pb-4",
-              footer !== undefined && "pb-1",
-            )}
-          >
-            {children}
-          </div>
-        </div>
-        {footer === undefined ? null : (
-          <div
-            className={cn(
-              "min-w-0 shrink-0 pt-3",
-              roomy ? "px-6 pb-6" : "px-4 pb-4",
-            )}
-          >
-            {footer}
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+      />
+      <RevokeNode label={label} disabled={disabled} onRevoke={onRevoke} />
+    </>
   );
 }
 
@@ -702,7 +536,8 @@ function NodeRow({
 /**
  * Keep details keyed by node even if its desktop app identifies it late.
  * Back keeps what was chosen or typed, as does a window that changes
- * between the dialog and the sheet; closing the form drops the choices.
+ * between the dialog and the sheet; closing the form drops the choices, and
+ * asks first unless it was with Cancel.
  * Nothing changes before the engine reports it, and a grant changed there,
  * from any device, closes the form; one that could not be saved stays open
  * with its choices.
@@ -711,7 +546,6 @@ function NodeDialogs({
   entry: { node, label, device, owner, open, disabled, absent },
   bots,
   labels,
-  phone,
   error,
   returnFocus,
   onClose,
@@ -723,7 +557,6 @@ function NodeDialogs({
   readonly bots: readonly Bot[];
   /** The bots' names, numbered when another bot has the same one. */
   readonly labels: ReadonlyMap<number, string>;
-  readonly phone: boolean;
   /** A failure without a place of its own, such as of revoking. */
   readonly error: string | null;
   readonly returnFocus: RefObject<HTMLButtonElement | null>;
@@ -795,6 +628,7 @@ function NodeDialogs({
   };
   const locked = disabled || saving;
   const accessChanged = !sameAccess(draftAccess, access);
+  const changed = draft !== (pending ? known : node.scopes) || accessChanged;
 
   if (open === null) return <DialogExit>{null}</DialogExit>;
 
@@ -822,137 +656,137 @@ function NodeDialogs({
     onClose();
   };
 
-  const details = open === "details" && (
-    <div ref={detailsBody} className="flex min-w-0 flex-col gap-4">
-      <Facts
-        node={node}
-        device={device}
-        owner={owner}
-        disabled={disabled}
-        nameEdit={nameEdit}
-        onNameEdit={setNameEdit}
-        onRename={onRename}
-      />
-      {absence}
-      <Problem>{error}</Problem>
-      <Removal
-        label={label}
-        pending={pending}
-        disabled={disabled}
-        saving={saving}
-        withdrawal={withdrawal}
-        onAsk={(asking) => {
-          setWithdrawal(asking ? { failure: null } : null);
-        }}
-        onWithdraw={() => {
-          save(0, undefined, detailsBody, (problem) => {
-            setWithdrawal({ failure: problem });
-          });
-        }}
-        onRevoke={onRevoke}
-      />
-    </div>
-  );
-
-  const form = open === "scopes" && (
-    <div ref={accessBody} className="flex min-w-0 flex-col gap-4">
-      {pending ? null : absence}
-      <ScopeChoices
-        roomy
-        offered={known}
-        value={draft}
-        onChange={(value) => {
-          setChosen(value);
-          setFailure(null);
-        }}
-        disabled={locked}
-      />
-      {node.bot_ids === undefined ? null : (
-        <BotChoices
-          value={draftAccess}
-          bots={bots}
-          labels={labels}
-          disabled={locked}
-          onChange={(value) => {
-            setDraftAccess(value);
-            setFailure(null);
-          }}
-        />
-      )}
-    </div>
-  );
-  const footer = open === "scopes" && (
-    <div className="flex min-w-0 flex-col gap-2">
-      {disabled ? (
-        <p className="text-sm text-muted-foreground">
-          {t("nodes.access.offline")}
-        </p>
-      ) : draft === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          {t("nodes.permissions.missing")}
-        </p>
-      ) : null}
-      <Problem>{failure && problemText(failure)}</Problem>
-      <DialogFooter className="max-sm:flex-row max-sm:justify-end">
-        <Button variant="secondary" onClick={closeAccess}>
-          {t("nodes.cancel")}
-        </Button>
-        <Button
-          aria-busy={saving}
-          disabled={
-            disabled ||
-            draft === 0 ||
-            (!pending && draft === node.scopes && !accessChanged)
-          }
-          onClick={() => {
-            // The bots only when changed here: the engine keeps them if not.
-            save(
-              draft,
-              accessChanged ? draftAccess : undefined,
-              accessBody,
-              setFailure,
-            );
-          }}
-        >
-          {t(pending ? "nodes.access.approve" : "nodes.access.save")}
-        </Button>
-      </DialogFooter>
-    </div>
-  );
-  return (
-    <DialogExit>
-      {open === "details" ? (
-        <NodeDialog
+  if (open === "details") {
+    return (
+      <DialogExit>
+        <DetailDialog
           key="details"
-          phone={phone}
           title={<NodeTitle action={t("nodes.details")} label={label} />}
           description={t("nodes.details.description")}
           returnFocus={returnFocus}
           onClose={closeDetails}
-        >
-          {details}
-        </NodeDialog>
-      ) : (
-        <NodeDialog
-          key="scopes"
-          phone={phone}
-          roomy
-          title={
-            <NodeTitle
-              action={t(
-                pending ? "nodes.access.review.title" : "nodes.access.edit",
-              )}
+          footer={
+            <Removal
               label={label}
+              pending={pending}
+              disabled={disabled}
+              withdrawal={withdrawal}
+              details={detailsBody}
+              onAsk={(asking) => {
+                setWithdrawal(asking ? { failure: null } : null);
+              }}
+              onWithdraw={() => {
+                save(0, undefined, detailsBody, (problem) => {
+                  setWithdrawal({ failure: problem });
+                });
+              }}
+              onRevoke={onRevoke}
             />
           }
-          description={t("nodes.access.description")}
-          returnFocus={returnFocus}
-          footer={footer}
-          onClose={closeAccess}
         >
-          {form}
-        </NodeDialog>
-      )}
+          <div
+            ref={detailsBody}
+            tabIndex={-1}
+            className="flex min-w-0 flex-col gap-4 outline-none"
+          >
+            <Facts
+              node={node}
+              device={device}
+              owner={owner}
+              disabled={disabled}
+              nameEdit={nameEdit}
+              onNameEdit={setNameEdit}
+              onRename={onRename}
+            />
+            {absence}
+            <Problem>{error}</Problem>
+          </div>
+        </DetailDialog>
+      </DialogExit>
+    );
+  }
+
+  return (
+    <DialogExit>
+      <DetailDialog
+        key="scopes"
+        size="wide"
+        title={
+          <NodeTitle
+            action={t(
+              pending ? "nodes.access.review.title" : "nodes.access.edit",
+            )}
+            label={label}
+          />
+        }
+        description={t("nodes.access.description")}
+        returnFocus={returnFocus}
+        // What is being saved is not lost by closing.
+        dirty={changed && !saving}
+        onClose={closeAccess}
+        footer={
+          <>
+            <DialogCancel />
+            <Button
+              aria-busy={saving}
+              disabled={disabled || draft === 0 || (!pending && !changed)}
+              onClick={() => {
+                // The bots only when changed here: the engine keeps them if
+                // not.
+                save(
+                  draft,
+                  accessChanged ? draftAccess : undefined,
+                  accessBody,
+                  setFailure,
+                );
+              }}
+            >
+              {t(pending ? "nodes.access.approve" : "nodes.access.save")}
+            </Button>
+          </>
+        }
+      >
+        <div ref={accessBody} className="flex min-w-0 flex-col gap-4">
+          {disabled ? (
+            <p className="text-sm text-muted-foreground">
+              {t("nodes.access.offline")}
+            </p>
+          ) : null}
+          {pending ? null : absence}
+          <ScopeChoices
+            roomy
+            offered={known}
+            value={draft}
+            onChange={(value) => {
+              setChosen(value);
+              setFailure(null);
+            }}
+            disabled={locked}
+          />
+          {draft === 0 && !disabled ? (
+            <p className="text-sm text-muted-foreground">
+              {t("nodes.permissions.missing")}
+            </p>
+          ) : null}
+          {node.bot_ids === undefined ? null : (
+            <BotChoices
+              value={draftAccess}
+              bots={bots}
+              labels={labels}
+              disabled={locked}
+              onChange={(value) => {
+                setDraftAccess(value);
+                setFailure(null);
+              }}
+            />
+          )}
+          {failure === null ? null : (
+            <div ref={reveal}>
+              <Problem>{problemText(failure)}</Problem>
+            </div>
+          )}
+        </div>
+      </DetailDialog>
     </DialogExit>
   );
 }
@@ -981,7 +815,6 @@ export function NodesPage({
       ? devices.find(({ linked_device_id }) => linked_device_id === currentId)
           ?.id
       : undefined;
-  const phone = usePhoneLayout();
   const route = useSettingsSheet(NODES_ID);
   const { id: routeId, view, show, close } = route;
   const online = engine.status === "online";
@@ -1128,7 +961,6 @@ export function NodesPage({
           entry={entry}
           bots={bots}
           labels={namesOfBots}
-          phone={phone}
           error={error}
           returnFocus={returnFocus}
           onClose={close}

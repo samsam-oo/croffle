@@ -3,21 +3,13 @@ import { useState } from "react";
 import { useT, type PlainKey } from "../../i18n";
 import {
   Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
+  ConfirmDialog,
   SettingsGroup,
   SettingsRow,
   SettingsSection,
 } from "../../ui";
 import { deleteBot, RequestError } from "../connection/http";
 import { botPanelHref, DELETE_BOT_ID } from "./botPanels";
-import { Problem } from "./Problem";
 
 function failureText(error: unknown): PlainKey {
   if (error instanceof RequestError) {
@@ -78,7 +70,7 @@ export function DeleteBot({
           label={label}
           description={online ? undefined : t("settings.deleteBot.offline")}
           control={
-            <Dialog
+            <ConfirmDialog
               open={open}
               onOpenChange={(next) => {
                 if (!pending) {
@@ -86,51 +78,29 @@ export function DeleteBot({
                   setOpen(next);
                 }
               }}
-            >
-              <DialogTrigger asChild>
+              trigger={
                 <Button variant="destructive" size="sm" disabled={!online}>
                   {t("settings.deleteBot.confirm")}
                 </Button>
-              </DialogTrigger>
-              <DialogContent
-                aria-busy={pending}
-                closeDisabled={pending}
-                closeLabel={t("common.close")}
-                onKeyDown={(event) => {
-                  event.stopPropagation();
-                }}
-              >
-                <DialogHeader>
-                  <DialogTitle className="wrap-anywhere">
-                    {t("settings.deleteBot.question", { name: label })}
-                  </DialogTitle>
-                  <DialogDescription>
-                    {t("settings.deleteBot.detail")}
-                  </DialogDescription>
-                </DialogHeader>
-                <Problem>{problem === null ? null : t(problem)}</Problem>
-                <DialogFooter>
-                  <DialogClose asChild>
-                    <Button variant="secondary" disabled={pending}>
-                      {t("settings.cancel")}
-                    </Button>
-                  </DialogClose>
-                  <Button
-                    variant="destructive"
-                    disabled={pending || !online}
-                    onClick={() => {
-                      void remove();
-                    }}
-                  >
-                    {t(
-                      pending
-                        ? "settings.deleteBot.deleting"
-                        : "settings.deleteBot.confirm",
-                    )}
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+              }
+              title={t("settings.deleteBot.question", { name: label })}
+              description={t("settings.deleteBot.detail")}
+              problem={problem === null ? null : t(problem)}
+              confirm={t(
+                pending
+                  ? "settings.deleteBot.deleting"
+                  : "settings.deleteBot.confirm",
+              )}
+              destructive
+              busy={pending}
+              disabled={!online}
+              onConfirm={() => {
+                void remove();
+              }}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+              }}
+            />
           }
         />
       </SettingsGroup>

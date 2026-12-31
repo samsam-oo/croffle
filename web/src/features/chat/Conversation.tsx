@@ -2408,7 +2408,7 @@ export function Conversation({
         rewind={taking}
         count={goingCount}
         bot={group ? null : bot.name}
-        sheet={!wide}
+        dialog={!wide}
         blocked={uploading || !online}
         visible={visible && !details.open}
         onCancel={cancelTaking}

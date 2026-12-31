@@ -2,19 +2,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import {
-  Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogExit,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-  Switch,
-} from "../../ui";
+import { Button, ConfirmDialog, DialogExit, Switch } from "../../ui";
 import type { Bot } from "../connection";
 import { MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { Problem } from "../settings/Problem";
@@ -152,54 +140,35 @@ function Ask<T>({
   };
 
   return (
-    <Dialog
+    <ConfirmDialog
       open={asked !== null}
       onOpenChange={(open) => {
-        if (busy) return;
         setAsked(open ? skill : null);
         setFailure(null);
         setStale(false);
       }}
-    >
-      <DialogTrigger asChild>
+      trigger={
         <Button size="sm" variant="secondary" disabled={disabled}>
           {icon}
           {label}
         </Button>
-      </DialogTrigger>
-      <DialogContent
-        aria-busy={busy}
-        closeDisabled={busy}
-        closeLabel={t("common.close")}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{question}</DialogTitle>
-          <DialogDescription>{detail}</DialogDescription>
-        </DialogHeader>
-        {children}
-        <Problem>{failure === null ? null : t(failure)}</Problem>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={busy}>
-              {t("skills.cancel")}
-            </Button>
-          </DialogClose>
-          <Button
-            variant={destructive ? "destructive" : "default"}
-            disabled={busy || stale || disabled}
-            aria-busy={busy}
-            onClick={() => {
-              if (asked !== null) void act(asked);
-            }}
-          >
-            {confirm}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={question}
+      description={detail}
+      problem={failure === null ? null : t(failure)}
+      confirm={confirm}
+      destructive={destructive}
+      busy={busy}
+      disabled={stale || disabled}
+      onConfirm={() => {
+        if (asked !== null) void act(asked);
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+    >
+      {children}
+    </ConfirmDialog>
   );
 }
 

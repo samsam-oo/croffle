@@ -26,13 +26,7 @@ import { EntryLink } from "../settings/EntryLink";
 import {
   Badge,
   Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ConfirmDialog,
   SettingsGroup,
   SettingsSection,
   cn,
@@ -588,67 +582,49 @@ function ConfirmRevoke({
   readonly onClosed: (id: number) => void;
 }) {
   return (
-    <Dialog
+    <ConfirmDialog
       open={target !== null}
       onOpenChange={(open) => {
         if (!open) onCancel();
       }}
+      title={target && t("shell.device.revoke.title", { name: target.label })}
+      description={
+        node === null ? undefined : t("shell.device.revoke.node", { node })
+      }
+      confirm={t("shell.device.revoke")}
+      destructive
+      onConfirm={() => {
+        if (target !== null) onConfirm(target.device.id);
+      }}
+      onCloseAutoFocus={(event) => {
+        // Without a trigger Radix would focus nothing: return focus here.
+        event.preventDefault();
+        if (target !== null) onClosed(target.device.id);
+      }}
     >
       {target === null ? null : (
-        <DialogContent
-          {...(node === null ? { "aria-describedby": undefined } : {})}
-          onCloseAutoFocus={(event) => {
-            // Without a trigger Radix would focus nothing: return focus here.
-            event.preventDefault();
-            onClosed(target.device.id);
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t("shell.device.revoke.title", { name: target.label })}
-            </DialogTitle>
-            {node === null ? null : (
-              <DialogDescription>
-                {t("shell.device.revoke.node", { node })}
-              </DialogDescription>
-            )}
-          </DialogHeader>
-          <div className="flex flex-col gap-2 rounded-xl bg-surface-sunken p-3">
-            <div className="flex gap-3">
-              <Heading
-                device={target.device}
-                label={target.label}
-                current={own}
-                view="confirm"
-              />
-            </div>
-            <dl
-              className="
-                text-sm
-                sm:ml-10 sm:pl-3
-              "
-            >
-              <Fact label={t("shell.device.paired")}>
-                <Exact time={target.device.paired_at} />
-              </Fact>
-            </dl>
+        <div className="flex flex-col gap-2 rounded-xl bg-surface-sunken p-3">
+          <div className="flex gap-3">
+            <Heading
+              device={target.device}
+              label={target.label}
+              current={own}
+              view="confirm"
+            />
           </div>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="secondary">{t("shell.cancel")}</Button>
-            </DialogClose>
-            <Button
-              variant="destructive"
-              onClick={() => {
-                onConfirm(target.device.id);
-              }}
-            >
-              {t("shell.device.revoke")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
+          <dl
+            className="
+              text-sm
+              sm:ml-10 sm:pl-3
+            "
+          >
+            <Fact label={t("shell.device.paired")}>
+              <Exact time={target.device.paired_at} />
+            </Fact>
+          </dl>
+        </div>
       )}
-    </Dialog>
+    </ConfirmDialog>
   );
 }
 

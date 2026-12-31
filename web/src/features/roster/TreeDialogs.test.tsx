@@ -125,6 +125,24 @@ describe("TreeDialogs", () => {
     });
   });
 
+  it("asks before it drops a new name, but not when nothing changed", async () => {
+    const user = userEvent.setup();
+    const { changeTree, onClose } = renameDialog(21);
+
+    await user.type(screen.getByRole("textbox", { name: "Chat name" }), "s");
+    await user.keyboard("{Escape}");
+    screen.getByRole("dialog", { name: "Discard your changes?" });
+    expect(onClose).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+
+    const name = screen.getByRole("textbox", { name: "Chat name" });
+    expect(name).toHaveValue("Team rooms");
+    await user.type(name, "{Backspace}");
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
   it("says a chat that no longer exists cannot be renamed", () => {
     const { changeTree } = renameDialog(99);
 

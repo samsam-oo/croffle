@@ -17,11 +17,13 @@ export {
 export { Choice, PictureChoice, type ChoiceProps } from "./choice";
 export { cn } from "./cn";
 export { addMenuActions, ContextMenu } from "./context-menu";
-export { DetailSheet, detailContentProps } from "./detail-sheet";
+export { DetailDialog, detailContentProps } from "./detail-dialog";
 export {
   BottomSheetContent,
-  CreationDialogContent,
+  ConfirmDialog,
   Dialog,
+  DialogBody,
+  DialogCancel,
   DialogClose,
   DialogContent,
   DialogDescription,
@@ -33,8 +35,9 @@ export {
   DialogTitle,
   DialogTrigger,
   useDialogLeaving,
-  type BottomSheetContentProps,
+  useUnsaved,
   type DialogContentProps,
+  type DialogSize,
 } from "./dialog";
 export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";

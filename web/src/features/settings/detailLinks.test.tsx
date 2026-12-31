@@ -509,7 +509,14 @@ describe("channel links", () => {
     // Neither Slack's token nor the one typed here before comes back.
     expect(dialog.getByLabelText("Bot token")).toHaveValue("");
 
-    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    // A press outside does not lose what is typed; the sheet has no Cancel.
+    await user.click(dialog.getByLabelText("Bot token"));
+    await user.paste("fake-discord-token");
+    fireEvent.pointerDown(document.body);
+    expect(dialog.getByLabelText("Bot token")).toHaveValue(
+      "fake-discord-token",
+    );
+    await user.click(dialog.getByRole("button", { name: "Close" }));
     expect(
       screen.queryByRole("dialog", { name: "Add channel" }),
     ).not.toBeInTheDocument();
@@ -848,7 +855,8 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
     { ...details, how: "Close" },
     { ...access, how: "Escape" },
     { ...access, how: "Close" },
-    { ...access, how: "Cancel" },
+    // The sheet of a phone has Close alone.
+    ...(kind === "phone" ? [] : [{ ...access, how: "Cancel" }]),
   ])(
     "closes $opener with $how into the list, and Back leaves the list",
     async ({ how, ...surface }) => {
@@ -941,7 +949,8 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
 });
 
 describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
-  it.each(["Escape", "Close", "Cancel"])(
+  // A sheet has no Cancel.
+  it.each(["Escape", "Close", ...(kind === "phone" ? [] : ["Cancel"])])(
     "closes with %s into the list, and Back leaves the list",
     async (how) => {
       if (kind === "phone") stubPhone();

@@ -143,9 +143,6 @@ export default {
   "profile.stale":
     "This profile changed elsewhere. Your edits haven’t been saved.",
   "profile.stale.reload": "Discard and reload",
-  "profile.discard": "Discard changes",
-  "profile.discard.question": "Discard changes?",
-  "profile.discard.keep": "Keep editing",
   "profile.cancel": "Cancel",
   "profile.save": "Save changes",
   "profile.saving": "Saving…",

@@ -18,7 +18,6 @@ export default {
     "The engine refused this. Remove any keys or passwords from the name.",
   "roster.change.unsupported": "This engine cannot change chats.",
   "roster.chats": "Chats",
-  "roster.dialog.cancel": "Cancel",
   "roster.dialog.close": "Close",
   "roster.dialog.createFolder": "Create folder",
   "roster.dialog.goneChat": "This chat is no longer available.",

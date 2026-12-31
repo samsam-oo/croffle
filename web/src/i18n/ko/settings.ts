@@ -12,7 +12,6 @@ export default {
   "settings.noSuchPage": "설정에 그런 페이지가 없어요.",
   "settings.noSuchBot": "그 봇은 이제 없어요.",
   "settings.offline": "바꾸려면 엔진에 연결해 주세요.",
-  "settings.cancel": "취소",
   "settings.thisComputer": "이 컴퓨터: {state}",
   "settings.pendingNodes": "승인 대기 중인 노드 {count}개",
   "settings.openDevice": "{name} 기기 열기",

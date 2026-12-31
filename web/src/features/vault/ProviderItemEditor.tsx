@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { t, tx, type PlainKey } from "../../i18n";
-import { Button, Checkbox } from "../../ui";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
+import { Button, Checkbox, DetailDialog, DialogCancel } from "../../ui";
+import { FormProblem } from "../settings/FormProblem";
 import { HttpNote } from "../settings/HttpNote";
-import { Problem } from "../settings/Problem";
 import {
   editableKinds,
   validTitle,
@@ -219,8 +218,9 @@ function EditDialog({
   };
   const labels = replacementLabels(rows.map(({ field }) => field));
   return (
-    <ConnectionDialog
+    <DetailDialog
       instant
+      dismiss="buttons"
       title={t("vault.live.edit")}
       description={t("vault.live.edit.hint")}
       action={
@@ -231,6 +231,19 @@ function EditDialog({
       returnFocus={returnFocus}
       onClose={onClose}
       onEscape={undefined}
+      footer={
+        <>
+          <DialogCancel disabled={busy} />
+          <Button
+            disabled={disabled || !changed || !confirmed}
+            onClick={() => {
+              void save();
+            }}
+          >
+            {t("vault.live.edit.save")}
+          </Button>
+        </>
+      }
     >
       <div className="text-sm wrap-anywhere">
         <p className="font-medium">
@@ -299,26 +312,12 @@ function EditDialog({
           onCheckedChange={setConfirmed}
         />
       </fieldset>
-      <Problem>{problem && t(problem)}</Problem>
+      <FormProblem>{problem && t(problem)}</FormProblem>
       {busy && (
         <p role="status" className="text-sm text-muted-foreground">
           {t("vault.saving")}
         </p>
       )}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button size="sm" variant="secondary" disabled={busy} onClick={onClose}>
-          {t("vault.cancel")}
-        </Button>
-        <Button
-          size="sm"
-          disabled={disabled || !changed || !confirmed}
-          onClick={() => {
-            void save();
-          }}
-        >
-          {t("vault.live.edit.save")}
-        </Button>
-      </div>
-    </ConnectionDialog>
+    </DetailDialog>
   );
 }

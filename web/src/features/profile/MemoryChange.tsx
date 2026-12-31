@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
+  ConfirmDialog,
   Dialog,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -59,6 +61,8 @@ function ChangeDialog({
 }: Props & { readonly edit: boolean }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** The content it opened with. */
+  const [opened, setOpened] = useState("");
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<PlainKey | "tooLong" | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -113,36 +117,59 @@ function ChangeDialog({
     );
   }
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (busy) return;
-        setOpen(next);
-        setConflict(false);
-        setError(null);
-        setDraft(next && edit ? doc.content : "");
-      }}
-    >
-      <DialogTrigger asChild>
-        {edit ? (
-          <Button size="sm" variant="outline">
-            <Pencil aria-hidden="true" className="size-4" />{" "}
-            {t("profile.change.edit")}
-          </Button>
-        ) : (
+  function change(next: boolean) {
+    const content = next && edit ? doc.content : "";
+    setOpen(next);
+    setConflict(false);
+    setError(null);
+    setOpened(content);
+    setDraft(content);
+  }
+
+  const problem =
+    error === null
+      ? null
+      : error === "tooLong"
+        ? t("profile.change.tooLong", { size: limit })
+        : t(error);
+
+  if (!edit) {
+    return (
+      <ConfirmDialog
+        open={open}
+        onOpenChange={change}
+        trigger={
           <Button size="sm" variant="ghost" className="text-destructive">
             {t("profile.forget")}
           </Button>
-        )}
+        }
+        title={t(forget.title)}
+        problem={problem}
+        confirm={t(conflict ? "profile.change.reload" : forget.action)}
+        destructive={!conflict}
+        busy={busy}
+        onConfirm={submit}
+      />
+    );
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={change}>
+      <DialogTrigger asChild>
+        <Button size="sm" variant="outline">
+          <Pencil aria-hidden="true" className="size-4" />{" "}
+          {t("profile.change.edit")}
+        </Button>
       </DialogTrigger>
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent
+        aria-describedby={undefined}
+        aria-busy={busy || undefined}
+        dirty={draft !== opened}
+      >
         <DialogHeader>
-          <DialogTitle>
-            {t(edit ? "profile.change.edit.title" : forget.title)}
-          </DialogTitle>
+          <DialogTitle>{t("profile.change.edit.title")}</DialogTitle>
         </DialogHeader>
-        {edit && (
+        <DialogBody>
           <label className="flex flex-col gap-2 text-sm font-medium">
             {t("profile.change.content")}
             <Textarea
@@ -157,36 +184,21 @@ function ChangeDialog({
               }}
             />
           </label>
-        )}
-        <Problem>
-          {error === "tooLong"
-            ? t("profile.change.tooLong", { size: limit })
-            : error && t(error)}
-        </Problem>
-        {conflict && edit && (
-          <p className="text-sm text-muted-foreground">
-            {t("profile.change.reload.hint")}
-          </p>
-        )}
+          <Problem>{problem}</Problem>
+          {conflict && (
+            <p className="text-sm text-muted-foreground">
+              {t("profile.change.reload.hint")}
+            </p>
+          )}
+        </DialogBody>
         <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={busy}>
-              {t("profile.cancel")}
-            </Button>
-          </DialogClose>
+          <DialogCancel disabled={busy} />
           <Button
-            variant={edit || conflict ? "default" : "destructive"}
-            disabled={busy || (edit && !conflict && draft === doc.content)}
+            disabled={busy || (!conflict && draft === doc.content)}
             aria-busy={busy}
             onClick={submit}
           >
-            {t(
-              conflict
-                ? "profile.change.reload"
-                : edit
-                  ? "profile.save"
-                  : forget.action,
-            )}
+            {t(conflict ? "profile.change.reload" : "profile.save")}
           </Button>
         </DialogFooter>
       </DialogContent>

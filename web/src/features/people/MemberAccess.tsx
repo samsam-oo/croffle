@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import { Button } from "../../ui";
+import { Button, ConfirmDialog } from "../../ui";
 import { PersonHeading } from "./ProfileAvatar";
 import type { AccountAction, PeopleApi, User } from "./types";
 
@@ -69,13 +69,7 @@ export function MemberAccess({
   const [confirm, setConfirm] = useState<PlainKey | null>(null);
   const options = choices(api.accounts.me, member);
   const selected = options.find(({ label }) => label === confirm);
-  const cancel = useRef<HTMLButtonElement>(null);
-  const previous = useRef<HTMLButtonElement>(null);
-  const [lastChoice, setLastChoice] = useState<PlainKey | null>(null);
-  useLayoutEffect(() => {
-    if (confirm !== null) cancel.current?.focus();
-    else previous.current?.focus();
-  }, [confirm]);
+  const asker = useRef<HTMLButtonElement>(null);
   return (
     <>
       <PersonHeading person={member} />
@@ -88,54 +82,43 @@ export function MemberAccess({
           </span>
         ) : null}
       </p>
-      {selected === undefined ? (
-        <div className="flex flex-wrap justify-center gap-2">
-          {options.map(({ label }) => (
-            <Button
-              key={label}
-              ref={label === lastChoice ? previous : undefined}
-              variant="secondary"
-              disabled={api.busy}
-              onClick={() => {
-                setLastChoice(label);
-                setConfirm(label);
-              }}
-            >
-              {t(label)}
-            </Button>
-          ))}
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          <h3 className="font-semibold wrap-anywhere">
-            {t(selected.label)} · @{member.username}
-          </h3>
-          {selected.detail === undefined ? null : <p>{t(selected.detail)}</p>}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              ref={cancel}
-              variant="secondary"
-              disabled={api.busy}
-              onClick={() => {
-                setConfirm(null);
-              }}
-            >
-              {t("people.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={api.busy}
-              onClick={() => {
-                api.account(selected.action).then(done, () => {
-                  setConfirm(null);
-                });
-              }}
-            >
-              {t(selected.label)}
-            </Button>
-          </div>
-        </div>
-      )}
+      <div className="flex flex-wrap justify-center gap-2">
+        {options.map(({ label }) => (
+          <Button
+            key={label}
+            variant="secondary"
+            aria-haspopup="dialog"
+            disabled={api.busy}
+            onClick={(event) => {
+              asker.current = event.currentTarget;
+              setConfirm(label);
+            }}
+          >
+            {t(label)}
+          </Button>
+        ))}
+      </div>
+      <ConfirmDialog
+        open={selected !== undefined}
+        onOpenChange={() => {
+          setConfirm(null);
+        }}
+        title={selected && `${t(selected.label)} · @${member.username}`}
+        description={selected?.detail && t(selected.detail)}
+        confirm={selected && t(selected.label)}
+        destructive
+        disabled={api.busy}
+        onConfirm={() => {
+          if (selected === undefined) return;
+          api.account(selected.action).then(done, () => {
+            setConfirm(null);
+          });
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          asker.current?.focus();
+        }}
+      />
     </>
   );
 }

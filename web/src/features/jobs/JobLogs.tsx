@@ -7,21 +7,9 @@ import {
 } from "react";
 
 import { useT } from "../../i18n";
-import {
-  Button,
-  detailContentProps,
-  DetailSheet,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogExit,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../../ui";
+import { Button, DetailDialog, DialogExit } from "../../ui";
 import { nearEnd } from "../chat/followEnd";
 import { PlainText } from "../chat/PlainText";
-import { useWide } from "../shell/useWide";
 import type { JobLog } from "./api";
 import { StopButton, StopProblem } from "./JobButtons";
 import { JobIcon } from "./JobIcon";
@@ -141,61 +129,26 @@ function LogDialog({
   readonly onClose: () => void;
 }) {
   const t = useT();
-  const wide = useWide();
   const { job, log, problem, retry } = useJobLog(id);
   const stopping = useStopJob({ id, state: job?.state ?? "lost" });
   const name = job?.name ?? t("jobs.unnamed", { id: String(id) });
-  const title = <PlainText text={name} />;
-  const state = job === undefined ? null : <LogState job={job} />;
-  const stop =
-    job === undefined || hasEnded(job.state) ? null : (
-      <>
-        <StopProblem failed={stopping.failed} />
-        <StopButton name={name} stopping={stopping} />
-      </>
-    );
-  const body = <LogBody log={log} problem={problem} onRetry={retry} />;
-  return wide ? (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        closeLabel={t("common.close")}
-        {...detailContentProps(opener, undefined)}
-      >
-        <DialogHeader>
-          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
-          <DialogDescription asChild>
-            <div>
-              {state}
-              <span className="sr-only">{t("jobs.log.description")}</span>
-            </div>
-          </DialogDescription>
-        </DialogHeader>
-        {body}
-        {stop === null ? null : (
-          <DialogFooter className="items-center">{stop}</DialogFooter>
-        )}
-      </DialogContent>
-    </Dialog>
-  ) : (
-    <DetailSheet
-      title={title}
+  return (
+    <DetailDialog
+      size="wide"
+      title={<PlainText text={name} />}
       description={t("jobs.log.description")}
       onClose={onClose}
       returnFocus={opener}
       footer={
-        stop === null ? undefined : (
-          <div className="flex flex-col items-end gap-2">{stop}</div>
+        job === undefined || hasEnded(job.state) ? null : (
+          <StopButton name={name} stopping={stopping} size="md" />
         )
       }
     >
-      {state}
-      {body}
-    </DetailSheet>
+      {job === undefined ? null : <LogState job={job} />}
+      <LogBody log={log} problem={problem} onRetry={retry} />
+      <StopProblem failed={stopping.failed} />
+    </DetailDialog>
   );
 }
 

@@ -15,8 +15,7 @@ import {
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
-  cn,
-  DetailSheet,
+  DetailDialog,
   Dialog,
   DialogContent,
   DialogExit,
@@ -26,6 +25,7 @@ import {
   SettingsSection,
   useHeld,
   usePhoneLayout,
+  useUnsaved,
 } from "../../ui";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
@@ -138,14 +138,20 @@ function Panel({
   );
 }
 
-/** A new label for an account; its ID and bots stay. */
+/**
+ * A new label for an account; its ID and bots stay. On a phone the button
+ * that saves it is in the footer of the sheet.
+ */
 function LabelForm({
+  id,
   account,
   accounts,
   busy,
   phone,
   onSave,
 }: {
+  /** Of the form, for the button that submits it. */
+  readonly id: string;
   readonly account: api.Account;
   readonly accounts: readonly api.Account[];
   readonly busy: boolean;
@@ -154,6 +160,8 @@ function LabelForm({
 }) {
   const [label, setLabel] = useState(account.label);
   const [problem, setProblem] = useState<LabelProblem | null>(null);
+  // Below its row it is no part of a dialog of its own.
+  useUnsaved(phone && !busy && label.trim() !== account.label);
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
@@ -163,7 +171,7 @@ function LabelForm({
     if (refused === null) onSave(trimmed);
   };
   return (
-    <form noValidate onSubmit={submit} className="flex flex-col gap-2">
+    <form id={id} noValidate onSubmit={submit} className="flex flex-col gap-2">
       <Field
         label={t("integrations.label")}
         problem={labelProblemText(problem, api.appName(account.app))}
@@ -178,15 +186,17 @@ function LabelForm({
           setProblem(null);
         }}
       />
-      <Button
-        type="submit"
-        variant="secondary"
-        size="sm"
-        disabled={busy}
-        className={cn(phone ? "w-full" : "self-start")}
-      >
-        {t("integrations.label.save")}
-      </Button>
+      {phone ? null : (
+        <Button
+          type="submit"
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          className="self-start"
+        >
+          {t("integrations.label.save")}
+        </Button>
+      )}
     </form>
   );
 }
@@ -327,6 +337,7 @@ function AccountRow({
   readonly onDisconnect: (revoke: boolean) => void;
 }) {
   const panelId = useId();
+  const labelId = useId();
   const row = useReveal(view !== null && !phone);
   const accessButton = useRef<HTMLButtonElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -436,6 +447,7 @@ function AccountRow({
   const editFields = (
     <>
       <LabelForm
+        id={labelId}
         account={account}
         accounts={accounts}
         busy={busy}
@@ -453,7 +465,7 @@ function AccountRow({
           onClick={(event) => {
             onReconnect(event.currentTarget);
           }}
-          className={cn(phone ? "self-end" : "self-start")}
+          className="self-start"
         >
           {t("integrations.account.signInAgain")}
         </Button>
@@ -507,11 +519,18 @@ function AccountRow({
         )}
         <DialogExit>
           {sheet ? (
-            <DetailSheet
+            <DetailDialog
               title={name}
               description={t("integrations.account.sheet")}
               onClose={onClose}
               returnFocus={returnFocus}
+              footer={
+                view === "edit" && !held ? (
+                  <Button type="submit" form={labelId} disabled={busy}>
+                    {t("integrations.label.save")}
+                  </Button>
+                ) : null
+              }
               action={
                 view === "disconnect" ? null : (
                   <ConnectionActions
@@ -571,7 +590,7 @@ function AccountRow({
                   </div>
                 </>
               )}
-            </DetailSheet>
+            </DetailDialog>
           ) : null}
         </DialogExit>
       </div>
@@ -1356,7 +1375,7 @@ export function IntegrationsPage({
               <ProfileForm
                 engineKey={engineKey}
                 profiles={profiles}
-                cancel={false}
+                dialog={false}
                 onBusy={setHeld}
                 onAdded={added}
               />
@@ -1429,7 +1448,10 @@ export function IntegrationsPage({
       >
         {dialog === null ? null : (
           <DialogContent
+            // A press outside does not lose a key typed in the other two.
+            dismiss={dialog.kind === "connect" ? "free" : "buttons"}
             aria-describedby={undefined}
+            aria-busy={held || undefined}
             // As in the MCP server dialog: the Settings window's shortcuts
             // must not reach the page below.
             onKeyDown={(event) => {
@@ -1445,7 +1467,6 @@ export function IntegrationsPage({
                 : connectButton.current
               )?.focus();
             }}
-            className="mcp-dialog-width gap-3 p-4"
           >
             {dialog.kind === "profile" ? (
               <>
@@ -1455,7 +1476,7 @@ export function IntegrationsPage({
                 <ProfileForm
                   engineKey={engineKey}
                   profiles={profiles}
-                  cancel
+                  dialog
                   onBusy={setHeld}
                   onAdded={added}
                 />

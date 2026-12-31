@@ -692,6 +692,28 @@ describe("editing", () => {
     expect(window.location.pathname).toBe(`${PATH}/7`);
   });
 
+  it("asks before closing drops what was changed, and only then", async () => {
+    const { user } = openAt(PATH);
+    await user.click(await button("New schedule"));
+    await dialog("New schedule");
+    await user.keyboard("{Escape}");
+    await gone("New schedule");
+    await user.click(await button("New schedule"));
+    await user.type(
+      within(await dialog("New schedule")).getByRole("textbox"),
+      "Water the plants.",
+    );
+    await user.keyboard("{Escape}");
+    await user.click(await button("Keep editing"));
+    expect(
+      within(await dialog("New schedule")).getByRole("textbox"),
+    ).toHaveValue("Water the plants.");
+    await user.keyboard("{Escape}");
+    await user.click(await button("Discard"));
+    await gone("New schedule");
+    expect(engine.calls).toEqual([]);
+  });
+
   it("sends nothing when nothing was changed", async () => {
     engine.schedules = [
       answered({

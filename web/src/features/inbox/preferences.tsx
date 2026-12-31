@@ -19,6 +19,7 @@ import {
   Button,
   Choice,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogHeader,
   DialogTitle,
@@ -275,7 +276,9 @@ function ChatAlerts(props: ChatProps) {
         <DialogHeader>
           <DialogTitle>{t("inbox.alerts.chat")}</DialogTitle>
         </DialogHeader>
-        <ChatChoices key={props.engineKey} {...props} />
+        <DialogBody>
+          <ChatChoices key={props.engineKey} {...props} />
+        </DialogBody>
       </DialogContent>
     </Dialog>
   );

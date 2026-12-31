@@ -1007,12 +1007,18 @@ No lint rule checks these:
 - **Exits.** Wrap a dialog in `DialogExit` if its caller stops rendering it.
   Menus have no exit.
 - **Secrets.** A dialog that shows or takes a secret must use `instant`, also
-  through `ConnectionDialog` or `DetailSheet`: keys, tokens, passwords, Vault
+  through `DetailDialog`: keys, tokens, passwords, Vault
   values, one-time links and the camera for scanning them. A Settings page
   that does so outside a dialog belongs in `SECRET_PAGES` in
   `SettingsDialog.tsx`, so that the window closes at once there. Test that
   the content is gone right after closing, with `stubExits` on. Without it
   jsdom removes every dialog at once and the test proves nothing.
+- **Dialogs.** Use `DialogContent` with `DialogHeader`, `DialogBody` and
+  `DialogFooter`, `ConfirmDialog` for a question and `DetailDialog` for
+  details, without a width or padding of your own. Set `dirty` for a form,
+  `aria-busy` for what must not be left halfway, and `dismiss="buttons"` for
+  a secret, a code or an approval
+  ([ADR](adr/ADR-batch25-modals.md)).
 - **Chat entries.** Pass them only values that keep their identity between
   events. `ConversationRenders.test.tsx` counts what an event renders.
 - **Covered panes.** Use `useParked` for a pane under another. Don't toggle

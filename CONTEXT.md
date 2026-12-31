@@ -1312,6 +1312,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser's or system's menu, on phones too. Only choosing an option
   changes a setting; Escape closes just the list. Options, stored values,
   and saving are unchanged.
+- Dialogs in the web client (owner decisions, 2026-12-31; details drafted in
+  the proposed [ADR](docs/adr/ADR-batch25-modals.md)): every dialog has one of
+  three widths, a title and buttons that stay in place, and on phones comes
+  from the bottom as a sheet. A press above it or a swipe down closes it. With
+  unsaved changes it first asks whether to discard them. Dialogs for secrets,
+  codes and approvals close by their buttons only.
 - Motion in the web client (smoother motion asked for by the user,
   2026-12-22): moving between views, opening menus, and interaction
   feedback use short transitions. They follow the device's reduced-motion

@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogHeader,
   DialogTitle,
@@ -43,6 +44,7 @@ export function useMessageLink(): {
   const [refused, setRefused] = useState<string | null>(null);
   /** What had the focus when the dialog opened. */
   const opener = useRef<Element | null>(null);
+  const field = useRef<HTMLInputElement>(null);
   const fieldId = useId();
 
   useEffect(() => {
@@ -94,6 +96,12 @@ export function useMessageLink(): {
       >
         <DialogContent
           aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            // Opens with the link selected, after a tap too: a read-only
+            // field brings up no keyboard.
+            event.preventDefault();
+            field.current?.focus({ preventScroll: true });
+          }}
           onCloseAutoFocus={(event) => {
             // Without a trigger Radix would focus nothing: return focus here.
             event.preventDefault();
@@ -105,15 +113,15 @@ export function useMessageLink(): {
           <DialogHeader>
             <DialogTitle>{t("menu.copyMessageLink")}</DialogTitle>
           </DialogHeader>
-          <div className="flex flex-col gap-2">
+          <DialogBody className="gap-2">
             <label
               htmlFor={fieldId}
               className="text-xs font-medium text-muted-foreground"
             >
               {t("chat.link.label")}
             </label>
-            {/* First in the dialog, so it opens focused and selected. */}
             <Input
+              ref={field}
               id={fieldId}
               readOnly
               value={refused ?? ""}
@@ -127,7 +135,7 @@ export function useMessageLink(): {
                 event.currentTarget.select();
               }}
             />
-          </div>
+          </DialogBody>
         </DialogContent>
       </Dialog>
       {createPortal(

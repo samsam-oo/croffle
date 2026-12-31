@@ -1,12 +1,13 @@
 import { ChevronRight, UserRoundPlus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   CheckboxRow,
   Dialog,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -108,16 +109,39 @@ function options(
   return people;
 }
 
+/** The title, and what stays in sight over the choices. */
+function PickerHeader({
+  role,
+  note,
+  children,
+}: {
+  readonly role: "alert" | "status";
+  readonly note: ReactNode;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <DialogHeader>
+      <DialogTitle>{t("people.expand")}</DialogTitle>
+      <DialogDescription role={role}>{note}</DialogDescription>
+      {children}
+    </DialogHeader>
+  );
+}
+
 function Picker({
   api,
   local,
   bots,
   blocked: locked,
   known,
+  saving,
+  setSaving,
   reload,
   complete,
 }: Props & {
   readonly known: readonly Seat[];
+  readonly saving: boolean;
+  readonly setSaving: (saving: boolean) => void;
   readonly reload: () => void;
   readonly complete: (separate: boolean) => void;
 }) {
@@ -131,7 +155,6 @@ function Picker({
   const [members, setMembers] = useState(known);
   const [inviteOwner, setInviteOwner] = useState(false);
   const [error, setError] = useState<PlainKey | null>(null);
-  const [saving, setSaving] = useState(false);
   // A post leaves the roster browsable, but both kinds of writes must wait.
   const blocked = locked || saving;
   const busy = blocked || api.busy;
@@ -185,9 +208,7 @@ function Picker({
   if (stale && !saving)
     return (
       <>
-        <DialogDescription role="alert">
-          {t("people.expand.changed")}
-        </DialogDescription>
+        <PickerHeader role="alert" note={t("people.expand.changed")} />
         <DialogFooter>
           <Button disabled={blocked} onClick={reload}>
             {t("people.expand.reload")}
@@ -209,6 +230,8 @@ function Picker({
       );
       complete(separate);
     } catch {
+      // The reason is announced through `setError`.
+    } finally {
       setSaving(false);
     }
   }
@@ -291,39 +314,38 @@ function Picker({
   }
   return (
     <>
-      {choices.length ? (
-        <div
-          className="
-            flex max-h-1/2 flex-col gap-1 overflow-y-auto overscroll-contain
-            *:shrink-0
-          "
-        >
-          {choices}
-        </div>
-      ) : (
-        <p>{t("people.expand.none")}</p>
-      )}
-      <DialogDescription role="status">
-        {room.direct && !separate
-          ? t("people.expand.private")
-          : t("people.roster.seats", {
-              count: members.length,
-              limit: peopleLimit,
-            })}{" "}
-        · {t("people.expand.bots", { count, limit: botLimit })}
-        {!separate && !room.direct && changed ? (
-          <span className="block">{t("people.expand.history")}</span>
+      <PickerHeader
+        role="status"
+        note={
+          <>
+            {room.direct && !separate
+              ? t("people.expand.private")
+              : t("people.roster.seats", {
+                  count: members.length,
+                  limit: peopleLimit,
+                })}{" "}
+            · {t("people.expand.bots", { count, limit: botLimit })}
+            {!separate && !room.direct && changed ? (
+              <span className="block">{t("people.expand.history")}</span>
+            ) : null}
+          </>
+        }
+      >
+        {error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {t(error)}
+          </p>
         ) : null}
-      </DialogDescription>
-      {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {t(error)}
-        </p>
-      ) : null}
+      </PickerHeader>
+      <DialogBody>
+        {choices.length ? (
+          <div className="flex flex-col gap-1">{choices}</div>
+        ) : (
+          <p>{t("people.expand.none")}</p>
+        )}
+      </DialogBody>
       <DialogFooter>
-        <DialogClose asChild>
-          <Button variant="secondary">{t("people.cancel")}</Button>
-        </DialogClose>
+        <DialogCancel disabled={saving} />
         {error ? (
           <Button disabled={blocked} variant="secondary" onClick={reload}>
             {t("people.expand.reload")}
@@ -358,6 +380,7 @@ export function ExpandPicker({
 }: Props & { readonly onExpanded: () => void }) {
   const { local, api, blocked } = props;
   const [load, setLoad] = useState<Load | null>(null);
+  const [saving, setSaving] = useState(false);
   // Only return from details if the same picker is still open on success.
   useEffect(() => {
     if (load?.status === "expanded") onExpanded();
@@ -415,14 +438,13 @@ export function ExpandPicker({
           </Button>
         </DialogTrigger>
       </div>
-      <DialogContent className="gap-3">
-        <DialogHeader>
-          <DialogTitle>{t("people.expand")}</DialogTitle>
-        </DialogHeader>
+      <DialogContent aria-busy={saving || undefined}>
         {load?.status === "ready" ? (
           <Picker
             {...props}
             known={load.known}
+            saving={saving}
+            setSaving={setSaving}
             reload={open}
             complete={(separate) => {
               setLoad((pending) =>
@@ -436,9 +458,7 @@ export function ExpandPicker({
           />
         ) : load?.status === "failed" ? (
           <>
-            <DialogDescription role="alert">
-              {t("people.expand.failed")}
-            </DialogDescription>
+            <PickerHeader role="alert" note={t("people.expand.failed")} />
             <DialogFooter>
               <Button disabled={blocked} onClick={open}>
                 {t("common.tryAgain")}
@@ -446,9 +466,7 @@ export function ExpandPicker({
             </DialogFooter>
           </>
         ) : (
-          <DialogDescription role="status">
-            {t("people.expand.loading")}
-          </DialogDescription>
+          <PickerHeader role="status" note={t("people.expand.loading")} />
         )}
       </DialogContent>
     </Dialog>

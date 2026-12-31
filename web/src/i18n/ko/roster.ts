@@ -19,7 +19,6 @@ export default {
     "엔진이 받아 주지 않았어요. 이름에 키나 비밀번호가 있으면 빼 주세요.",
   "roster.change.unsupported": "이 엔진에서는 채팅을 바꿀 수 없어요.",
   "roster.chats": "채팅",
-  "roster.dialog.cancel": "취소",
   "roster.dialog.close": "닫기",
   "roster.dialog.createFolder": "폴더 만들기",
   "roster.dialog.goneChat": "더 이상 없는 채팅이에요.",

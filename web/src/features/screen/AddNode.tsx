@@ -17,6 +17,8 @@ import type { Engine } from "../connection";
 import {
   Button,
   Dialog,
+  DialogBody,
+  DialogCancel,
   DialogClose,
   DialogContent,
   DialogFooter,
@@ -203,7 +205,7 @@ function Caution({ children }: { readonly children: ReactNode }) {
 }
 
 /**
- * The dialog body. It is mounted only while the dialog is open, so closing
+ * What the dialog shows. It is mounted only while the dialog is open, so closing
  * the dialog drops the link, and opening it again asks for a new one.
  */
 function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
@@ -318,6 +320,10 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
       ? inviteLink(window.location.origin, invite.token)
       : null;
 
+  const paired = invite.phase === "paired";
+  /** Whether there is no link and none on its way. */
+  const ended = invite.phase !== "loading" && invite.phase !== "ready";
+
   let linkStatus: ReactNode;
   switch (invite.phase) {
     case "loading":
@@ -361,24 +367,13 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
 
   return (
     <>
-      <DialogHeader
-        className="
-          shrink-0 pt-5 pb-3 pl-4
-          sm:pr-16 sm:pl-6
-        "
-      >
+      <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <Monitor aria-hidden="true" className="size-5" />
           {t("screen.add")}
         </DialogTitle>
       </DialogHeader>
-      <div
-        className="
-          flex min-h-0 flex-col gap-5 overflow-y-auto overscroll-contain px-4
-          pt-1 pb-4
-          sm:px-6
-        "
-      >
+      <DialogBody>
         {loopback ? <Caution>{t("screen.add.link.loopback")}</Caution> : null}
         <Step number={1} title={t("screen.add.setup")}>
           <Choices
@@ -477,12 +472,13 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             </p>
           ) : null}
         </Step>
-      </div>
+      </DialogBody>
+      {/* In sight above the buttons it is about, however far the rest is
+          scrolled. */}
       <div
         className="
-          flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto bg-input px-4
-          py-3
-          sm:px-6 sm:py-4
+          flex shrink-0 flex-col gap-2 border-t border-border px-6 pt-4
+          max-md:px-5 max-md:pt-3
         "
       >
         <div aria-live={invite.phase === "ready" ? "off" : "polite"}>
@@ -495,73 +491,12 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             value={link}
             autoComplete="off"
             spellCheck={false}
-            className="bg-surface-raised font-mono"
+            className="font-mono"
             onFocus={(event) => {
               event.currentTarget.select();
             }}
           />
         ) : null}
-        <DialogFooter
-          className="
-            flex-row flex-wrap items-center
-            sm:justify-start
-          "
-        >
-          {canCopy ? (
-            <Button
-              size="sm"
-              className="max-sm:px-2"
-              disabled={link === null}
-              onClick={() => {
-                if (link !== null) {
-                  copy(
-                    link,
-                    "screen.add.link.copied",
-                    "screen.add.link.notCopied",
-                  );
-                }
-              }}
-            >
-              <ClipboardCopy aria-hidden="true" className="size-4" />
-              {t("screen.add.link.copy")}
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant={canCopy ? "ghost" : "default"}
-            className="max-sm:px-2"
-            disabled={link === null}
-            aria-expanded={shown}
-            onClick={() => {
-              setShown(!shown);
-            }}
-          >
-            {shown ? (
-              <EyeOff aria-hidden="true" className="size-4" />
-            ) : (
-              <Eye aria-hidden="true" className="size-4" />
-            )}
-            {t(shown ? "screen.add.link.hide" : "screen.add.link.show")}
-          </Button>
-          {invite.phase === "loading" || invite.phase === "ready" ? null : (
-            <Button variant="secondary" size="sm" onClick={renew}>
-              <RefreshCw aria-hidden="true" className="size-4" />
-              {t("screen.add.link.new")}
-            </Button>
-          )}
-          <DialogClose asChild>
-            <Button
-              variant={invite.phase === "paired" ? "default" : "ghost"}
-              size="sm"
-              className="
-                ml-auto
-                max-sm:px-2
-              "
-            >
-              {t("screen.done")}
-            </Button>
-          </DialogClose>
-        </DialogFooter>
         <p
           role="status"
           className="
@@ -572,6 +507,53 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           {notice && t(notice)}
         </p>
       </div>
+      <DialogFooter className="border-t-0">
+        {paired ? null : <DialogCancel>{t("screen.done")}</DialogCancel>}
+        <Button
+          variant={canCopy || ended ? "secondary" : "default"}
+          disabled={link === null}
+          aria-expanded={shown}
+          onClick={() => {
+            setShown(!shown);
+          }}
+        >
+          {shown ? (
+            <EyeOff aria-hidden="true" className="size-4" />
+          ) : (
+            <Eye aria-hidden="true" className="size-4" />
+          )}
+          {t(shown ? "screen.add.link.hide" : "screen.add.link.show")}
+        </Button>
+        {canCopy ? (
+          <Button
+            variant={ended ? "secondary" : "default"}
+            disabled={link === null}
+            onClick={() => {
+              if (link !== null) {
+                copy(
+                  link,
+                  "screen.add.link.copied",
+                  "screen.add.link.notCopied",
+                );
+              }
+            }}
+          >
+            <ClipboardCopy aria-hidden="true" className="size-4" />
+            {t("screen.add.link.copy")}
+          </Button>
+        ) : null}
+        {ended ? (
+          <Button variant={paired ? "secondary" : "default"} onClick={renew}>
+            <RefreshCw aria-hidden="true" className="size-4" />
+            {t("screen.add.link.new")}
+          </Button>
+        ) : null}
+        {paired ? (
+          <DialogClose asChild>
+            <Button>{t("screen.done")}</Button>
+          </DialogClose>
+        ) : null}
+      </DialogFooter>
     </>
   );
 }
@@ -588,8 +570,9 @@ export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
         </Button>
       </DialogTrigger>
       <DialogContent
+        size="wide"
+        dismiss="buttons"
         aria-describedby={undefined}
-        className="max-h-full node-dialog-width gap-0 overflow-hidden p-0"
         onKeyDown={(event) => {
           // The Settings window underneath has its own keyboard shortcuts.
           event.stopPropagation();

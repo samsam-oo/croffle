@@ -29,7 +29,6 @@ export default {
     "켜거나 모든 봇에서 쓰려면 사용할 때와 절차를 모두 적어야 해요.",
   "skills.views": "스킬 보기",
   "skills.offline": "스킬을 바꾸려면 엔진에 연결해 주세요.",
-  "skills.cancel": "취소",
 
   "skills.new": "새 스킬",
   "skills.edit": "스킬 편집",

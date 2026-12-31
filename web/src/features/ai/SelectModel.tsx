@@ -6,7 +6,8 @@ import {
   Button,
   Choice,
   Dialog,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -325,40 +326,17 @@ export function SelectModelDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !saving) onClose();
+        if (!open) onClose();
       }}
     >
-      {/*
-       * Only the list scrolls: the title, Close, and the buttons stay. On a
-       * phone on its side they are packed, the title level with Close, so
-       * that the list has room for a whole choice.
-       */}
       <DialogContent
         aria-describedby={undefined}
-        className="
-          max-h-full overflow-hidden
-          max-lg:gap-3 max-lg:overflow-y-auto max-lg:p-4
-          sm:max-lg:pointer-coarse:w-full
-          sm:max-lg:pointer-coarse:landscape:gap-0
-          sm:max-lg:pointer-coarse:landscape:py-2
-        "
+        aria-busy={saving || undefined}
       >
-        <DialogHeader
-          className="
-            sm:max-lg:pointer-coarse:landscape:min-h-11
-            sm:max-lg:pointer-coarse:landscape:justify-center
-          "
-        >
+        <DialogHeader>
           <DialogTitle>{t("ai.select.title")}</DialogTitle>
         </DialogHeader>
-        <div
-          className="
-            -mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain
-            p-1
-            max-lg:min-h-12
-            sm:max-lg:pointer-coarse:landscape:gap-1
-          "
-        >
+        <DialogBody>
           {groups.length === 0 ? (
             <p
               className="
@@ -392,66 +370,49 @@ export function SelectModelDialog({
               ))}
             </div>
           )}
-        </div>
+        </DialogBody>
         <span role="status" className="sr-only">
           {saving ? t("ai.policy.saving") : ""}
         </span>
-        <div
-          className="
-            flex min-w-0 flex-col gap-3
-            sm:max-lg:flex-row sm:max-lg:items-center sm:max-lg:justify-end
-            sm:max-lg:pointer-coarse:landscape:pt-1
-          "
-        >
-          {problem === null ? null : (
-            <p
-              role="alert"
-              className="
-                max-h-24 min-w-0 overflow-y-auto text-sm wrap-anywhere
-                text-destructive
-                max-lg:text-base
-                sm:max-lg:flex-1
-                sm:max-lg:pointer-coarse:landscape:max-h-12
-              "
-            >
-              {problem}
-            </p>
-          )}
-          <DialogFooter
+        {/* Above the buttons, in sight however long the list is. */}
+        {problem === null ? null : (
+          <p
+            role="alert"
             className="
-              max-lg:flex-row max-lg:flex-wrap max-lg:justify-end
-              max-lg:*:text-base
+              mx-5 mb-4 max-h-24 shrink-0 overflow-y-auto text-sm wrap-anywhere
+              text-destructive
+              max-lg:text-base
+              md:mx-6
             "
           >
-            <DialogClose asChild>
-              <Button variant="secondary" disabled={saving}>
-                {t("ai.cancel")}
-              </Button>
-            </DialogClose>
-            <Button
-              disabled={picked === null}
-              // Not disabled while saving: it keeps the focus for a retry.
-              aria-disabled={saving || blocked || undefined}
-              className="
-                aria-disabled:cursor-not-allowed aria-disabled:opacity-50
-              "
-              onClick={(event) => {
-                // Safari does not focus a pressed button, and the radio that
-                // has the focus is disabled while saving.
-                event.currentTarget.focus({ preventScroll: true });
-                void save();
-              }}
-            >
-              {saving ? (
-                <LoaderCircle
-                  aria-hidden="true"
-                  className="size-4 sign-in-spinner"
-                />
-              ) : null}
-              {t("ai.select.save")}
-            </Button>
-          </DialogFooter>
-        </div>
+            {problem}
+          </p>
+        )}
+        <DialogFooter>
+          <DialogCancel disabled={saving} />
+          <Button
+            disabled={picked === null}
+            // Not disabled while saving: it keeps the focus for a retry.
+            aria-disabled={saving || blocked || undefined}
+            className="
+              aria-disabled:cursor-not-allowed aria-disabled:opacity-50
+            "
+            onClick={(event) => {
+              // Safari does not focus a pressed button, and the radio that
+              // has the focus is disabled while saving.
+              event.currentTarget.focus({ preventScroll: true });
+              void save();
+            }}
+          >
+            {saving ? (
+              <LoaderCircle
+                aria-hidden="true"
+                className="size-4 sign-in-spinner"
+              />
+            ) : null}
+            {t("ai.select.save")}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

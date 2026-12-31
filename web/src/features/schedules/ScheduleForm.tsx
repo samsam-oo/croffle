@@ -9,15 +9,21 @@ import {
 import { flushSync } from "react-dom";
 
 import { t, tx, type PlainKey } from "../../i18n";
-import { Button, Input, SettingsSelect, Textarea } from "../../ui";
+import {
+  Button,
+  DetailDialog,
+  DialogCancel,
+  Input,
+  SettingsSelect,
+  Textarea,
+} from "../../ui";
 import { ZoneSelect } from "../ai/DreamIdeas";
 import { BotAvatar } from "../bots/BotAvatar";
 import { byteLength } from "../chat/text";
 import { PRIMARY_TITLE } from "../connection";
 import { displayLabels, shownTitle } from "../labels";
 import { archiveIndex } from "../roster/explorer";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
-import { Problem } from "../settings/Problem";
+import { FormProblem } from "../settings/FormProblem";
 import {
   createSchedule,
   RequestError,
@@ -253,6 +259,12 @@ export function ScheduleForm({
     setChanges((before) => ({ ...before, ...next }));
   };
 
+  const dirty =
+    text !== (base?.text ?? "") ||
+    newChat !== (base?.new_chat ?? false) ||
+    JSON.stringify(now) !== JSON.stringify(own) ||
+    (base === null && (bot !== botId || chat !== chats.preset));
+
   const timing = timingOf(now);
   // An edit that leaves the time alone keeps the rule and the next run.
   const retimed =
@@ -322,15 +334,40 @@ export function ScheduleForm({
   };
 
   return (
-    <ConnectionDialog
+    <DetailDialog
       title={base === null ? t("schedules.new") : t("schedules.edit.title")}
       description={t("schedules.schedule")}
       action={null}
       onClose={onClose}
       onEscape={undefined}
       returnFocus={returnFocus}
+      dirty={dirty}
+      footer={
+        <>
+          <DialogCancel />
+          <Button
+            type="submit"
+            form={`${id}-form`}
+            disabled={!online}
+            aria-busy={busy}
+          >
+            {base === null
+              ? busy
+                ? t("schedules.form.creating")
+                : t("schedules.form.create")
+              : busy
+                ? t("schedules.form.saving")
+                : t("schedules.form.save")}
+          </Button>
+        </>
+      }
     >
-      <form noValidate onSubmit={submit} className="flex flex-col gap-4">
+      <form
+        id={`${id}-form`}
+        noValidate
+        onSubmit={submit}
+        className="flex flex-col gap-4"
+      >
         <div className="flex flex-col gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <BotAvatar name={name} botId={bot} size="tile" />
@@ -525,24 +562,13 @@ export function ScheduleForm({
             ) : null}
           </RunsIn>
         )}
-        <Problem>{failure === null ? null : t(failure)}</Problem>
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          {online ? null : (
-            <p role="status" className="text-sm text-muted-foreground">
-              {t("schedules.offline")}
-            </p>
-          )}
-          <Button type="submit" disabled={!online} aria-busy={busy}>
-            {base === null
-              ? busy
-                ? t("schedules.form.creating")
-                : t("schedules.form.create")
-              : busy
-                ? t("schedules.form.saving")
-                : t("schedules.form.save")}
-          </Button>
-        </div>
+        {online ? null : (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("schedules.offline")}
+          </p>
+        )}
+        <FormProblem>{failure === null ? null : t(failure)}</FormProblem>
       </form>
-    </ConnectionDialog>
+    </DetailDialog>
   );
 }

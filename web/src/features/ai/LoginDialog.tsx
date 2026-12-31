@@ -22,6 +22,8 @@ import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -548,14 +550,8 @@ export function LoginDialog({
     >
       <DialogContent
         closeLabel={t("accounts.login.close")}
-        className="
-          gap-4 p-5
-          sm:p-6
-        "
-        onPointerDownOutside={(event) => {
-          // A stray tap must not end a sign-in in progress.
-          event.preventDefault();
-        }}
+        // A stray tap must not end a sign-in in progress.
+        dismiss="buttons"
       >
         <DialogHeader>
           <DialogTitle>{signInAction(provider)}</DialogTitle>
@@ -563,59 +559,56 @@ export function LoginDialog({
             {t("accounts.named", { name: label })}
           </DialogDescription>
         </DialogHeader>
-        <Stages view={view} />
-        <Status view={view} provider={provider} />
-        {waiting === null ? null : (
-          <Waiting
-            view={waiting}
-            provider={provider}
-            onSubmit={(code) => {
-              flow.submit(code);
-            }}
-          />
-        )}
-        <DialogFooter>
-          {cancellable ? (
-            <Button
-              variant="outline"
-              onClick={() => {
-                flow.cancel();
+        <DialogBody>
+          <Stages view={view} />
+          <Status view={view} provider={provider} />
+          {waiting === null ? null : (
+            <Waiting
+              view={waiting}
+              provider={provider}
+              onSubmit={(code) => {
+                flow.submit(code);
               }}
-            >
-              {t("accounts.login.cancel")}
-            </Button>
-          ) : null}
-          {ended ? (
-            <>
+            />
+          )}
+        </DialogBody>
+        {cancellable || ended || connected ? (
+          <DialogFooter>
+            {cancellable ? (
               <Button
-                variant="outline"
+                variant="secondary"
+                onClick={() => {
+                  flow.cancel();
+                }}
+              >
+                {t("accounts.login.cancel")}
+              </Button>
+            ) : null}
+            {ended ? (
+              <>
+                <DialogCancel>{t("common.close")}</DialogCancel>
+                <Button
+                  ref={retry}
+                  onClick={() => {
+                    flow.retry();
+                  }}
+                >
+                  {t("common.tryAgain")}
+                </Button>
+              </>
+            ) : null}
+            {connected ? (
+              <Button
+                ref={done}
                 onClick={() => {
                   flow.dismiss();
                 }}
               >
-                {t("common.close")}
+                {t("accounts.login.done")}
               </Button>
-              <Button
-                ref={retry}
-                onClick={() => {
-                  flow.retry();
-                }}
-              >
-                {t("common.tryAgain")}
-              </Button>
-            </>
-          ) : null}
-          {connected ? (
-            <Button
-              ref={done}
-              onClick={() => {
-                flow.dismiss();
-              }}
-            >
-              {t("accounts.login.done")}
-            </Button>
-          ) : null}
-        </DialogFooter>
+            ) : null}
+          </DialogFooter>
+        ) : null}
       </DialogContent>
     </Dialog>
   );

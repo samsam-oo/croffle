@@ -2859,11 +2859,13 @@ async function checkPendingNarrow(page, shots) {
     exact: true,
   });
   await withdraw.click();
-  const confirm = details.dialog.getByRole("button", {
-    name: "Withdraw scopes",
+  const confirm = page.getByRole("dialog", {
+    name: "Withdraw every scope?",
     exact: true,
   });
-  await confirm.click();
+  await confirm
+    .getByRole("button", { name: "Withdraw scopes", exact: true })
+    .click();
   // The details stay, with nothing left to withdraw.
   await gone(confirm, NODE_TIMEOUT_MS);
   await gone(withdraw);
@@ -4895,10 +4897,12 @@ async function checkSettings(
       `${label}: unchanged access can be saved`,
     );
     await fits(`${label}: a node's access`, access.dialog);
+    // The sheet of a phone has Close alone.
+    const leave = settings.narrow ? "Close" : "Cancel";
     await access.dialog
-      .getByRole("button", { name: "Cancel", exact: true })
+      .getByRole("button", { name: leave, exact: true })
       .click();
-    await nodeDialogClosed(access, `${label}: Cancel in a node's access`);
+    await nodeDialogClosed(access, `${label}: ${leave} in a node's access`);
     check(inList(), `${label}: a canceled form stays in the address`);
 
     // Desktop Settings and its nested dialogs never add browser entries.
@@ -6578,7 +6582,7 @@ async function openModelDialog(page, name, stage) {
     /** The chosen models, of any account. */
     chosen: dialog.getByRole("radio", { checked: true }),
     save: named("button", "Set default"),
-    cancel: named("button", "Cancel"),
+    close: named("button", "Close"),
   };
   const labels = [AUTO, ...CODEX_MODELS.map((entry) => entry.label)];
   for (const label of labels) {
@@ -6619,12 +6623,11 @@ async function openModelDialog(page, name, stage) {
 }
 
 /** The dialog "Select model" fits the screen, its buttons in view. */
-async function assertModelDialogFits(page, { dialog, save, cancel }, stage) {
+async function assertModelDialogFits(page, { dialog, save, close }, stage) {
   await assertDialogFits(dialog, stage);
   await assertNoHorizontalOverflow(page, stage);
   await inView(page, stage, {
-    Close: dialog.getByRole("button", { name: "Close", exact: true }),
-    Cancel: cancel,
+    Close: close,
     "Set default": save,
   });
 }
@@ -6643,7 +6646,7 @@ async function assertModelChosen(fields, label, stage) {
 /**
  * With only the Codex account left, which the bot `name` has no model on:
  * a draft to it offers "Select model", whose dialog changes nothing when a
- * model is picked, by a press or an arrow key, and then cancelled. An order
+ * model is picked, by a press or an arrow key, and the dialog closed. An order
  * set on the bot's own page that no account answers (every Claude Code
  * account, of which there are none) leaves the offer in place. The dialog
  * then saves a Codex model, on a second try after the first could not reach
@@ -6679,7 +6682,7 @@ async function checkSetDefault(page, name, shots) {
   await axe(page, stage);
   await screenshot(page, shots, "ai-set-default");
 
-  // Cancelled on the smallest phone, with a model already picked.
+  // Closed on the smallest phone, with a model already picked.
   await page.setViewportSize(SMALLEST);
   await offersAiSetup(page, SELECT_MODEL, `${stage} (320px)`);
   await noSettingsWrite(page, `${stage}: a cancelled choice`, async () => {
@@ -6694,7 +6697,7 @@ async function checkSetDefault(page, name, shots) {
     );
     await assertModelDialogFits(page, unsaved, `${stage} (320px)`);
     await axe(page, `Select model for ${name} (320px)`);
-    await unsaved.cancel.click();
+    await unsaved.close.click();
     await gone(unsaved.dialog);
     await until("focus back on Select model", () =>
       focused(aiSetupButton(page, SELECT_MODEL)),

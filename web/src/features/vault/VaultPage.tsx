@@ -5,6 +5,7 @@ import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { dateFormat, t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
+  ConfirmDialog,
   DialogExit,
   SettingsGroup,
   SettingsPage,
@@ -18,7 +19,6 @@ import type { Bot, NodeInfo } from "../connection";
 import { watch } from "../connection/changes";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
 import type { Access } from "../settings/mcp";
 import { Problem } from "../settings/Problem";
 import {
@@ -887,59 +887,45 @@ export function VaultPage({
       </SettingsSection>
       <DialogExit>
         {subject && data.locked && subject.entry ? (
-          <ConnectionDialog
+          <ConfirmDialog
+            open
             title={t(
               subject.type === "item"
                 ? "vault.deleteItem.question"
                 : "vault.deleteProvider.question",
             )}
-            description={t("vault.delete.permanent")}
-            action={null}
-            onEscape={undefined}
-            returnFocus={opener}
-            onClose={() => {
-              if (!busy) setSubject(null);
+            description={t(
+              subject.type === "item"
+                ? "vault.deleteItem.detail"
+                : "vault.deleteProvider.detail",
+              { name: subject.entry.name },
+            )}
+            cancel={t("vault.keep")}
+            confirm={t(
+              subject.type === "item"
+                ? "vault.deleteItem"
+                : "vault.deleteProvider",
+            )}
+            destructive
+            busy={busy}
+            onOpenChange={() => {
+              setSubject(null);
             }}
-          >
-            <p className="text-sm wrap-anywhere">
-              {t(
-                subject.type === "item"
-                  ? "vault.deleteItem.detail"
-                  : "vault.deleteProvider.detail",
-                { name: subject.entry.name },
-              )}
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => {
-                  setSubject(null);
-                }}
-              >
-                {t("vault.keep")}
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                disabled={busy}
-                onClick={() => {
-                  if (subject.entry)
-                    void apply({
-                      op: `delete_${subject.type}`,
-                      id: subject.entry.id,
-                    });
-                }}
-              >
-                {t(
-                  subject.type === "item"
-                    ? "vault.deleteItem"
-                    : "vault.deleteProvider",
-                )}
-              </Button>
-            </div>
-          </ConnectionDialog>
+            onConfirm={() => {
+              if (subject.entry)
+                void apply({
+                  op: `delete_${subject.type}`,
+                  id: subject.entry.id,
+                });
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              opener.current?.focus({ preventScroll: true });
+            }}
+          />
         ) : null}
       </DialogExit>
       {subject && !data.locked && (
