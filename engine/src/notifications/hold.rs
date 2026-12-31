@@ -136,7 +136,7 @@ async fn keep(pool: &PgPool, due: &Due, cause: &Cause, topic: &Topic) -> Result<
         Cause::Inbox(item) => (None, Some(item.id.as_str())),
     };
     let slot = match (&topic.chat, topic.category, cause) {
-        (Some(chat), Category::Replies | Category::Scheduled, _) => chat.clone(),
+        (Some(chat), Category::Replies | Category::Scheduled | Category::Posts, _) => chat.clone(),
         (_, _, Cause::Event(cursor)) => format!("event:{cursor}"),
         (_, _, Cause::Inbox(item)) => format!("item:{}", item.id),
     };

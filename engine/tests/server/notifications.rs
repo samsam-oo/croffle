@@ -1630,25 +1630,24 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                 other["reply_to"] = json!(id(to));
                 other
             };
-            // Whether it alerts at all, and also without alerts for replies.
-            for (what, author, digit, other, news, important) in [
-                ("a post", friend, '2', json!({}), true, false),
-                ("one's own", me, '3', json!({}), false, false),
+            // The device gets no category, and posts are none.
+            fx.alerts(&tab, json!({"important":false})).await;
+            for (what, author, digit, other, news) in [
+                ("a post", friend, '2', json!({}), true),
+                ("one's own", me, '3', json!({}), false),
                 (
                     "a mention",
                     friend,
                     '4',
                     json!({"text":"look, @owner!"}),
                     true,
-                    true,
                 ),
-                ("a friend's bot", friend, '5', bot("Hello"), true, false),
+                ("a friend's bot", friend, '5', bot("Hello"), true),
                 (
                     "one's own bot",
                     me,
                     '6',
                     json!({"via_bot":true, "author_bot":7}),
-                    false,
                     false,
                 ),
                 (
@@ -1657,14 +1656,12 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     '7',
                     json!({"target":friend, "target_bot":9}),
                     false,
-                    false,
                 ),
                 (
                     "its offer",
                     friend,
                     '8',
                     step("offer", '7', bot("Ask?")),
-                    true,
                     true,
                 ),
                 (
@@ -1673,7 +1670,6 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     '9',
                     step("confirm", '8', json!({})),
                     false,
-                    false,
                 ),
                 (
                     "an answer",
@@ -1681,7 +1677,6 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     'a',
                     step("reply", '9', json!({})),
                     true,
-                    false,
                 ),
                 (
                     "a friend's question",
@@ -1689,7 +1684,6 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     'b',
                     json!({"target":me, "target_bot":7}),
                     true,
-                    false,
                 ),
                 (
                     "one's bot's offer",
@@ -1697,14 +1691,12 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     'c',
                     step("offer", 'b', json!({"via_bot":true, "author_bot":7})),
                     true,
-                    false,
                 ),
                 (
                     "a confirmation",
                     friend,
                     'd',
                     step("confirm", 'c', json!({"text":"@owner"})),
-                    false,
                     false,
                 ),
                 (
@@ -1713,7 +1705,6 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     'e',
                     step("cancel", 'c', json!({})),
                     false,
-                    false,
                 ),
                 (
                     "a new name",
@@ -1721,18 +1712,10 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     'f',
                     json!({"kind":"note", "text":r#"{"from":"Private room","to":"@owner"}"#}),
                     false,
-                    false,
                 ),
             ] {
                 let cursor = group.arrive(&[group.message(digit, author, &other)]).await;
-                fx.alerts(&tab, json!({"replies":true})).await;
                 assert_eq!(shows(cursor).await, news, "{what}");
-                fx.alerts(&tab, json!({"replies":false})).await;
-                assert_eq!(
-                    shows(cursor).await,
-                    important,
-                    "{what}, only what is important"
-                );
             }
 
             // What changes a post: the first reaction of each person tells the
@@ -1818,6 +1801,7 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
             assert_eq!(alert["title"], "Croffle");
             assert_eq!(alert["body"], "Open the chat to see what’s new.");
             fx.alerts(&tab, json!({"chat":chat, "mode":"muted"})).await;
+            assert!(!shows(post).await);
             assert!(!shows(mention).await, "muted is for mentions too");
             fx.alerts(&tab, json!({"replies":false})).await;
             fx.alerts(&tab, json!({"chat":chat, "mode":"always"})).await;
@@ -1871,6 +1855,32 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
             let item = json!({"item":format!("room:{}:{}", group.id, id('4'))});
             assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 400);
 
+            // In a private chat with a friend's bot, its answers are replies.
+            sqlx::query("UPDATE croffle.chat_sessions SET hidden = false WHERE id = $1")
+                .bind(session)
+                .execute(&fx.pool)
+                .await
+                .expect("show");
+            let answer = group.cursor(11).await;
+            fx.alerts(&tab, json!({"replies":false})).await;
+            assert!(shows(answer).await);
+            for private in ["true", "false"] {
+                sqlx::query(
+                    "UPDATE croffle.people_rooms \
+                     SET timeline = jsonb_set(timeline, '{direct}', $2::jsonb) WHERE id = $1",
+                )
+                .bind(&group.id)
+                .bind(private)
+                .execute(&fx.pool)
+                .await
+                .expect("another kind of chat");
+                assert_eq!(shows(answer).await, private == "false");
+                fx.alerts(&tab, json!({"replies":true})).await;
+                assert!(shows(answer).await);
+                fx.alerts(&tab, json!({"replies":false})).await;
+            }
+
+            fx.alerts(&tab, json!({"important":true})).await;
             people::log::set_in_log(&fx.pool, false).await.expect("off");
             assert!(!shows(mention).await);
             assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 200);
@@ -1917,6 +1927,16 @@ async fn posts_are_pushed_once_in_the_language_of_the_phone_without_their_text()
             group
                 .arrive(&[group.message('5', friend, &json!({}))])
                 .await;
+            assert_eq!(fx.call().await.kind, "answer_needed");
+            // By default, and once the computer is no longer in use.
+            fx.alerts(&phone, json!({"replies":false})).await;
+            let computer = fx.computer().await;
+            fx.alerts(&computer, json!({"replies":false})).await;
+            group
+                .arrive(&[group.message('7', friend, &json!({}))])
+                .await;
+            fx.held(1).await;
+            fx.idle(&computer).await;
             assert_eq!(fx.call().await.kind, "answer_needed");
             fx.alerts(
                 &phone,

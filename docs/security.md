@@ -3618,11 +3618,14 @@ agreeing, everything stays as in the older versions.
   A server that joins later gets a placeholder instead of the text. Someone who
   left before the deletion keeps what they had. A question deleted while it is
   open is withdrawn, and an answer to it is not posted.
-- **Alerts.** Every new post by someone else can alert, once per device. An
-  offer to you and a mention are Important, everything else follows the replies
-  setting. The first reaction of each person to your post alerts you like a
-  reply; edits, deletions and other reactions alert nobody. The text is fixed: it names no person, room or excerpt. **Muted**
-  also silences mentions. Your own posts, history from before you joined and
+- **Alerts.** On a device with notifications on, every new post by someone
+  else alerts once, whatever its categories are, unless the chat is **Muted**,
+  which also silences mentions. In a hidden chat only an offer to you or a
+  mention does. In a private chat with a friend's bot, its answers follow the
+  replies setting and an offer is Important, as with your own bots. The first
+  reaction of each person to your post alerts you like a reply; edits,
+  deletions and other reactions alert nobody. The text is fixed: it names no
+  person, room or excerpt. Your own posts, history from before you joined and
   what arrived before the change never alert.
 
 ## Notifications

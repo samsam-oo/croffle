@@ -95,6 +95,9 @@ pub(super) enum Category {
     Important,
     Replies,
     Scheduled,
+    /// New in a friend or group chat. No choice of categories covers it, so it
+    /// alerts unless its chat is muted.
+    Posts,
 }
 
 /// What an alert is about, as far as any policy looks at it.
@@ -116,7 +119,8 @@ macro_rules! wants {
             ") = 'always', CASE ",
             $category,
             " WHEN 'important' THEN d.alert_important \
-              WHEN 'scheduled' THEN d.alert_scheduled ELSE d.alert_replies END)"
+              WHEN 'scheduled' THEN d.alert_scheduled \
+              WHEN 'posts' THEN true ELSE d.alert_replies END)"
         )
     };
 }

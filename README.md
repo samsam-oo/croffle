@@ -4139,10 +4139,13 @@ the AI cannot turn them on for you.
   sent from [Vault or a secure form](#vault-and-secure-forms) never alerts.
   With workspace security notices on, its notice appears only in Inbox;
   actual reads can alert under Important activity.
-- Turn on **Replies** for ordinary replies and direct messages, or
-  **Scheduled replies** for scheduled results. Devices already opted in
-  keep getting both on upgrade.
-- For one chat, **Default** follows those choices, **Always** includes
+- **Every new message from someone else in a friend or group chat** alerts,
+  whatever you choose here, unless you mute that chat. Muting also silences
+  mentions there.
+- Turn on **Replies** for ordinary replies of bots, also in a private chat
+  with a friend's bot, or **Scheduled replies** for scheduled results.
+  Devices already opted in keep getting both on upgrade.
+- For one chat, **Default** follows these rules, **Always** includes
   all eligible activity and **Muted** silences it. Neither turns on
   notifications or removes anything from Inbox.
 

@@ -1,7 +1,8 @@
 //! Alerts for the posts of friend and group chats, once those are read from
-//! the log. Every post by someone else gets one, also by a bot, for its most
-//! important reason: it asks the user something, answers them, mentions them,
-//! or is simply new. Nothing alerts for what is no message (`chat/posts.rs`),
+//! the log. Every post by someone else gets one, also by a bot, whatever the
+//! device chose for replies; only muting the chat silences it. In a private
+//! chat with a friend's bot its answers follow that choice, as in a chat with
+//! an own bot. Nothing alerts for what is no message (`chat/posts.rs`),
 //! was there before the user joined, or repeats a message for another bot. An
 //! offer whose card shows in the chat that asked alerts there, by its card. The
 //! question to a bot's owner is an Inbox item of its own (`extras`), as only
@@ -98,10 +99,14 @@ const DUE: &str = concat!(
 
 /// The post at `$1`, if it is news since `$2` to the user called `$3`. The
 /// Inbox knows which posts mention them or offer them something that they have
-/// not decided. In a hidden chat only those count, as elsewhere.
+/// not decided. In a hidden chat only those count, as elsewhere, and in a
+/// private one with a friend's bot they are more than its replies.
 const SOURCE: &str = concat!(
-    "SELECT p.session_id, p.room, p.at_ms, p.important FROM ( \
-         SELECT s.id AS session_id, s.room, s.hidden, ",
+    "SELECT p.session_id, p.room, p.at_ms, \
+         CASE WHEN p.reaction THEN 'replies' WHEN NOT p.private THEN 'posts' \
+              WHEN p.important THEN 'important' ELSE 'replies' END AS category \
+     FROM (SELECT s.id AS session_id, s.room, s.hidden, e.kind = 'post_react' AS reaction, \
+             r.timeline->'direct' IS NOT DISTINCT FROM 'true' AS private, ",
     arrived!(),
     " AS at_ms, EXISTS (SELECT 1 FROM croffle.inbox_posts i \
                  WHERE i.room = s.room AND i.target = e.post->>'id' \
@@ -145,8 +150,7 @@ pub(super) struct Post {
     session_id: i64,
     room: String,
     at_ms: i64,
-    /// Asks or names the user.
-    important: bool,
+    category: Category,
 }
 
 /// The post at `cursor` if `device` wants an alert for it.
@@ -181,11 +185,7 @@ impl Post {
     pub(super) fn topic(&self) -> Topic {
         Topic {
             chat: Some(format!("room:{}", self.room)),
-            category: if self.important {
-                Category::Important
-            } else {
-                Category::Replies
-            },
+            category: self.category,
             at_ms: self.at_ms,
         }
     }

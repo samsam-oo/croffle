@@ -3750,7 +3750,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   permission; a denial points to system or site settings and a retry.
   Under 0172, a new opt-in starts with important activity only. Ordinary
   and scheduled replies are separate choices, both on for upgrades of
-  opted-in devices. A chat can follow the default, always alert or be
+  opted-in devices. New posts in friend and group chats alert whatever the
+  categories are. A chat can follow the default, always alert or be
   muted. Suppress alerts for the focused chat and all alerts while Inbox
   has focus on that device. Important activity includes mentions, friend
   requests, shared bot requests and offers, failures needing attention,
