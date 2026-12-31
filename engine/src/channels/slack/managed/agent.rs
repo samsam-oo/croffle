@@ -28,7 +28,7 @@ const MAX_TASK_ID_BYTES: usize = 64;
 
 /// What to show. `chunks` are `task_update`s with just `id`, `title`, and
 /// `status`, and `plan_update`s with just `title`.
-pub(crate) enum Action<'a> {
+pub enum Action<'a> {
     /// Sets the session to working. Slack ends that by itself only after an
     /// hour.
     Processing,
@@ -63,7 +63,7 @@ pub(crate) enum Action<'a> {
 /// After any other fault nothing changed either, and an open stream still
 /// is. `Finish` is also `Invalid` for text only a message of its own can
 /// show: with a URL, which would not become a link, or too long.
-pub(crate) async fn send(
+pub async fn send(
     pool: &PgPool,
     c: &Connection,
     room: &str,
@@ -261,7 +261,7 @@ mod tests {
     use crate::channels::registry::Config;
     use crate::channels::slack::TEST_API;
     use crate::channels::slack::tests::{ROOM, opened, serve};
-    use crate::channels::testing::Database;
+    use croffle_engine_core::testing::Database;
 
     const TEAM: &str = "T0OTHERTEAM";
 

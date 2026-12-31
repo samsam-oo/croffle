@@ -43,11 +43,7 @@ fn narrower(reply: &Value) -> Option<&'static str> {
     }
 }
 
-pub(crate) async fn directory(
-    c: &Connection,
-    s: &Secrets,
-    cursor: Option<&str>,
-) -> Result<Page, Fault> {
+pub async fn directory(c: &Connection, s: &Secrets, cursor: Option<&str>) -> Result<Page, Fault> {
     if cursor.is_some_and(|value| !valid_cursor(value)) {
         return Err(Fault::Invalid);
     }

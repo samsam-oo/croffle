@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::policy::Incoming;
 use super::registry::{self, Connection};
 use super::{discord, slack, webhook};
-use crate::{Fault, documents, guard, risk};
+use crate::{Fault, guard, json, risk};
 
 /// Longest message ID, thread ID, room ID, or emoji, in bytes.
 const MAX_ID_BYTES: usize = 128;
@@ -31,32 +31,32 @@ const MAX_ID_BYTES: usize = 128;
 /// `Debug`.
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Operation {
-    pub(crate) op: String,
-    pub(crate) connection_id: Option<String>,
+pub struct Operation {
+    pub op: String,
+    pub connection_id: Option<String>,
     /// The room, always the parent of `thread`.
-    pub(crate) channel: String,
-    pub(crate) message: String,
+    pub channel: String,
+    pub message: String,
     /// A `reply` whose thread is its own `message` starts that thread.
-    pub(crate) thread: Option<String>,
-    pub(crate) text: String,
-    pub(crate) emoji: String,
+    pub thread: Option<String>,
+    pub text: String,
+    pub emoji: String,
     /// The JSON body of an outgoing webhook.
-    pub(crate) payload: Option<Value>,
+    pub payload: Option<Value>,
     /// `channel` is the direct message being answered. Only the engine sets
     /// this, from the accepted message: a Discord ID does not tell a direct
     /// message from a room, and an agent's operation never reaches one.
     #[serde(skip)]
-    pub(crate) dm: bool,
+    pub dm: bool,
     /// The Discord thread of `message` that this `reply` goes to was opened
     /// by [`prepare_thread`], so it is not started again. Only the engine
     /// sets this.
     #[serde(skip)]
-    pub(crate) prepared: bool,
+    pub prepared: bool,
     /// The place is that of the message being answered. Only then may files
     /// be read from a private thread. Only the engine sets this.
     #[serde(skip)]
-    pub(crate) bound: bool,
+    pub bound: bool,
 }
 
 impl Operation {
@@ -70,7 +70,7 @@ impl Operation {
     /// the first with the final `text`. Only a Discord `reply` in the thread
     /// of its own message can be `prepared`. The providers check their own ID
     /// and emoji formats and text length.
-    pub(crate) fn validate(&self, provider: &str) -> Result<(), Fault> {
+    pub fn validate(&self, provider: &str) -> Result<(), Fault> {
         let (message, text, emoji) = match (provider, self.op.as_str()) {
             ("outgoing", "send") => {
                 let bare = self.channel.is_empty()
@@ -111,7 +111,7 @@ impl Operation {
 
     /// Whether the operation needs approval before it runs: any payload, and
     /// text or an argument that may carry a secret.
-    pub(crate) fn requires_approval(&self) -> bool {
+    pub fn requires_approval(&self) -> bool {
         self.payload.is_some()
             || [&self.text, &self.message, &self.emoji]
                 .into_iter()
@@ -145,18 +145,14 @@ fn reaches(c: &Connection, op: &Operation) -> bool {
 /// `Invalid` for a malformed operation or credential-shaped text,
 /// `Forbidden` for a room `c` does not reach, and whatever
 /// [`registry::current`] and the provider answer.
-pub(crate) async fn deliver(
-    pool: &PgPool,
-    c: &Connection,
-    op: &Operation,
-) -> Result<String, Fault> {
+pub async fn deliver(pool: &PgPool, c: &Connection, op: &Operation) -> Result<String, Fault> {
     let provider = c.config.provider.as_str();
     op.validate(provider)?;
     if !reaches(c, op) {
         return Err(Fault::Forbidden);
     }
     guard::check(&op.text)?;
-    op.payload.as_ref().map_or(Ok(()), documents::guarded)?;
+    op.payload.as_ref().map_or(Ok(()), json::guarded)?;
     registry::current(pool, c).await?;
     let secrets = registry::secrets(pool, c)?;
     match provider {
@@ -169,7 +165,7 @@ pub(crate) async fn deliver(
 
 /// Whether the answer to `m` in `thread` opens a Discord thread of its own,
 /// which [`prepare_thread`] does.
-pub(crate) fn opens_thread(c: &Connection, m: &Incoming, thread: Option<&str>) -> bool {
+pub fn opens_thread(c: &Connection, m: &Incoming, thread: Option<&str>) -> bool {
     c.config.provider == "discord" && !m.dm && m.thread.is_none() && thread == Some(m.id.as_str())
 }
 
@@ -178,7 +174,7 @@ pub(crate) fn opens_thread(c: &Connection, m: &Incoming, thread: Option<&str>) -
 /// `false`, without any request, where the answer opens no thread: on other
 /// platforms, in direct messages, in existing threads, and in the room.
 /// After an error nothing may be posted; fails as [`deliver`] does.
-pub(crate) async fn prepare_thread(
+pub async fn prepare_thread(
     pool: &PgPool,
     c: &Connection,
     m: &Incoming,
@@ -211,8 +207,8 @@ mod tests {
 
     use super::*;
     use crate::channels::registry::Secrets;
-    use crate::channels::testing::Database;
     use crate::ingress::IngressPolicy;
+    use croffle_engine_core::testing::Database;
 
     /// A Discord with the room 100, which knows the threads started there.
     #[derive(Default)]

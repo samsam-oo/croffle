@@ -7,7 +7,7 @@
 //! one of `X-GitHub-Delivery` and `X-Delivery-Id`. An unknown hook, another
 //! provider, and a wrong signature all answer `401`; nothing about the body
 //! is looked at before its signature holds. A valid delivery is queued by
-//! [`runtime::accept`] and answers `202`, also when it is a duplicate.
+//! the connection's worker and answers `202`, also when it is a duplicate.
 //!
 //! The signature covers the body only, not the delivery ID, so a captured
 //! request can be sent again under another ID. The queued text is therefore
@@ -20,38 +20,33 @@
 //! layer refuses a query and any `Origin` before a delivery gets here.
 
 use aws_lc_rs::hmac;
-use axum::extract::{Path, Request, State};
 use axum::http::header::{CONTENT_TYPE, USER_AGENT};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
 use serde_json::Value;
 use url::Url;
 
 use super::commands::Operation;
-use super::policy::Incoming;
-use super::registry::{self, Connection, Secrets};
-use super::runtime;
+use super::registry::{Connection, Secrets};
 use crate::Fault;
-use crate::http::{self, AppState};
 use crate::mcp::transport;
 
 /// Largest body of a delivery and of an outgoing payload.
-pub(crate) const MAX_BYTES: usize = 64 * 1024;
+pub const MAX_BYTES: usize = 64 * 1024;
 /// Length of a signing secret. A captured delivery lets anyone guess at the
 /// secret offline, so it must be too long to guess.
 const SECRET_BYTES: std::ops::RangeInclusive<usize> = 32..=256;
 /// Longest delivery ID.
 const MAX_DELIVERY_BYTES: usize = 128;
-const JSON: &str = "application/json";
-const SIGNATURE: &str = "x-hub-signature-256";
-const DELIVERIES: [&str; 2] = ["x-github-delivery", "x-delivery-id"];
+pub const JSON: &str = "application/json";
+pub const SIGNATURE: &str = "x-hub-signature-256";
+pub const DELIVERIES: [&str; 2] = ["x-github-delivery", "x-delivery-id"];
 
 /// Checks the secret of a webhook connection, already known to be visible
 /// ASCII, without contacting anything: the signing secret of an `incoming`
 /// one is as long as [`SECRET_BYTES`], the URL of an `outgoing` one a
 /// [`transport::webhook_endpoint`]. A webhook has no platform identity, so
 /// the answer is empty.
-pub(crate) async fn validate(provider: &str, s: &Secrets) -> Result<String, Fault> {
+pub async fn validate(provider: &str, s: &Secrets) -> Result<String, Fault> {
     match provider {
         "incoming" if SECRET_BYTES.contains(&s.token.len()) => {}
         "outgoing" => drop(transport::webhook_endpoint(&s.token)?),
@@ -64,7 +59,7 @@ pub(crate) async fn validate(provider: &str, s: &Secrets) -> Result<String, Faul
 /// [`super::commands::deliver`] checked both. Only the status of the answer
 /// is read. A failure may come after the receiver acted, so it must not be
 /// retried.
-pub(crate) async fn execute(_: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
+pub async fn execute(_: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
     let body = op.payload.as_ref().ok_or(Fault::Invalid)?.to_string();
     if body.len() > MAX_BYTES {
         return Err(Fault::Invalid);
@@ -92,62 +87,7 @@ async fn post(client: &reqwest::Client, url: Url, body: String) -> Result<(), Fa
     }
 }
 
-/// `POST /hooks/{id}`.
-pub(crate) async fn receive(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    request: Request,
-) -> Response {
-    let (parts, body) = request.into_parts();
-    if !is_json(&parts.headers) {
-        return http::json(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            r#"{"error":"unsupported_media_type"}"#,
-        );
-    }
-    let Ok(body) = axum::body::to_bytes(body, MAX_BYTES).await else {
-        return http::json(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            r#"{"error":"payload_too_large"}"#,
-        );
-    };
-    match deliver(&state, &id, &parts.headers, &body).await {
-        Ok(()) => http::json(StatusCode::ACCEPTED, r#"{"status":"accepted"}"#),
-        Err(fault) => http::fault(fault),
-    }
-}
-
-async fn deliver(
-    state: &AppState,
-    id: &str,
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<(), Fault> {
-    let signature = signature(headers).ok_or(Fault::Unauthorized)?;
-    let member = crate::accounts::routing::member(state, id).await?;
-    let state = member.as_ref().unwrap_or(state);
-    let hook = match registry::get(&state.pool, id).await {
-        Ok(hook) if hook.config.provider == "incoming" => hook,
-        Err(Fault::Unavailable) => return Err(Fault::Unavailable),
-        _ => return Err(Fault::Unauthorized),
-    };
-    verify(
-        &registry::secrets(&state.pool, &hook)?.token,
-        body,
-        &signature,
-    )?;
-    state.auth.active().await?;
-    let message = Incoming {
-        id: delivery(headers).ok_or(Fault::Invalid)?.to_owned(),
-        room: "hook".to_owned(),
-        sender: "webhook".to_owned(),
-        text: canonical(body)?,
-        ..Incoming::default()
-    };
-    runtime::accept(state, &hook, message).await
-}
-
-fn is_json(headers: &HeaderMap) -> bool {
+pub fn is_json(headers: &HeaderMap) -> bool {
     single(headers, CONTENT_TYPE.as_str())
         .and_then(|value| value.split(';').next())
         .is_some_and(|media| media.trim().eq_ignore_ascii_case(JSON))
@@ -162,7 +102,7 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     }
 }
 
-fn signature(headers: &HeaderMap) -> Option<[u8; 32]> {
+pub fn signature(headers: &HeaderMap) -> Option<[u8; 32]> {
     let mut tag = [0; 32];
     let digits = single(headers, SIGNATURE)?.strip_prefix("sha256=")?;
     hex::decode_to_slice(digits, &mut tag).ok()?;
@@ -170,13 +110,13 @@ fn signature(headers: &HeaderMap) -> Option<[u8; 32]> {
 }
 
 /// Compares in constant time.
-fn verify(secret: &str, body: &[u8], signature: &[u8; 32]) -> Result<(), Fault> {
+pub fn verify(secret: &str, body: &[u8], signature: &[u8; 32]) -> Result<(), Fault> {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
     hmac::verify(&key, body, signature).map_err(|_| Fault::Unauthorized)
 }
 
 /// The delivery ID, in exactly one of the headers [`DELIVERIES`].
-fn delivery(headers: &HeaderMap) -> Option<&str> {
+pub fn delivery(headers: &HeaderMap) -> Option<&str> {
     let mut named = DELIVERIES
         .into_iter()
         .filter(|name| headers.contains_key(*name));
@@ -194,7 +134,7 @@ fn delivery(headers: &HeaderMap) -> Option<&str> {
 /// The JSON object `body` in one spelling: compact, keys sorted, escapes
 /// resolved, so equal events compare equal and the secret guard sees what
 /// the bot would read.
-fn canonical(body: &[u8]) -> Result<String, Fault> {
+pub fn canonical(body: &[u8]) -> Result<String, Fault> {
     match serde_json::from_slice(body) {
         Ok(value @ Value::Object(_)) => Ok(value.to_string()),
         _ => Err(Fault::Invalid),
@@ -205,8 +145,8 @@ fn canonical(body: &[u8]) -> Result<String, Fault> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use crate::db::PgPool;
     use axum::Router;
+    use axum::extract::Request;
     use axum::http::HeaderValue;
     use axum::http::header::LOCATION;
     use axum::response::IntoResponse;
@@ -215,8 +155,6 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::channels::registry::Config;
-    use crate::channels::testing::Database;
     use crate::ingress::IngressPolicy;
 
     fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
@@ -336,113 +274,6 @@ mod tests {
             std::future::pending(),
         ));
         (base, server)
-    }
-
-    /// The hook of one connection on a real router and database.
-    struct Hook {
-        client: reqwest::Client,
-        base: String,
-        id: String,
-        pool: PgPool,
-    }
-
-    impl Hook {
-        /// The status of delivering `body` as `delivery` to `id`, signed
-        /// with `secret`.
-        async fn deliver(&self, id: &str, secret: &str, delivery: &str, body: &str) -> u16 {
-            let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-            let tag = hex::encode(hmac::sign(&key, body.as_bytes()));
-            self.client
-                .post(format!("{}/hooks/{id}", self.base))
-                .header(CONTENT_TYPE, JSON)
-                .header(SIGNATURE, format!("sha256={tag}"))
-                .header(DELIVERIES[1], delivery)
-                .body(body.to_owned())
-                .send()
-                .await
-                .expect("answer")
-                .status()
-                .as_u16()
-        }
-
-        /// The IDs of the stored deliveries, oldest first.
-        async fn stored(&self) -> Vec<String> {
-            sqlx::query_scalar(
-                "SELECT message_id FROM croffle.channel_inbox \
-                 WHERE connection_id = $1 AND room = 'hook' ORDER BY position",
-            )
-            .bind(&self.id)
-            .fetch_all(&self.pool)
-            .await
-            .expect("stored deliveries")
-        }
-    }
-
-    #[tokio::test]
-    async fn an_event_is_stored_once_and_only_when_signed() {
-        const SECRET: &str = "not-a-real-signing-secret-0123456789";
-        let database = Database::create().await;
-        let pool = database.pool.clone();
-        let device = database.pair().await;
-        let owner: i64 = sqlx::query_scalar(
-            "INSERT INTO croffle.bots (name, created_by) VALUES ('Bot', $1) RETURNING id",
-        )
-        .bind(device)
-        .fetch_one(&pool)
-        .await
-        .expect("add a bot");
-        let config = Config {
-            name: "Builds".to_owned(),
-            provider: "incoming".to_owned(),
-            owner,
-            enabled: true,
-            ..Config::default()
-        };
-        let connection = registry::insert(&pool, device, config.clone(), secrets(SECRET), "")
-            .await
-            .expect("add a hook");
-        let (base, server) = serve(http::router(AppState::new(pool.clone()))).await;
-        let hook = Hook {
-            client: crate::outbound::client().expect("client"),
-            base,
-            id: connection.id.clone(),
-            pool: pool.clone(),
-        };
-        let id = hook.id.as_str();
-
-        let (first, second) = (r#"{"run": 1, "ok": true}"#, r#"{"run":2}"#);
-        assert_eq!(hook.deliver(id, SECRET, "d-1", first).await, 202);
-        // Sent again, replayed under a fresh ID, and a used ID with a new
-        // body are answered alike and not stored.
-        for (delivery, body) in [("d-1", first), ("d-2", first), ("d-1", second)] {
-            assert_eq!(hook.deliver(id, SECRET, delivery, body).await, 202);
-        }
-        assert_eq!(hook.stored().await, ["d-1"]);
-
-        // An unknown hook answers like a wrong signature.
-        let unknown = "0".repeat(32);
-        let forged = SECRET.replace("real", "true");
-        for (id, secret) in [(id, forged.as_str()), (unknown.as_str(), SECRET)] {
-            assert_eq!(hook.deliver(id, secret, "d-3", second).await, 401);
-        }
-        assert_eq!(hook.deliver(id, SECRET, "d-3", "[1]").await, 400);
-        assert_eq!(hook.deliver(id, SECRET, "d 3", second).await, 400);
-        // None of that used up the delivery ID or the body.
-        assert_eq!(hook.deliver(id, SECRET, "d-3", second).await, 202);
-        assert_eq!(hook.stored().await, ["d-1", "d-3"]);
-
-        let paused = Config {
-            enabled: false,
-            ..config
-        };
-        registry::save(&pool, device, Some(id), Some(1), paused, None)
-            .await
-            .expect("disable the hook");
-        assert_eq!(hook.deliver(id, SECRET, "d-4", r#"{"run":3}"#).await, 403);
-        assert_eq!(hook.stored().await, ["d-1", "d-3"]);
-
-        server.abort();
-        database.drop().await;
     }
 
     #[tokio::test]

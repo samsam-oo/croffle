@@ -1,5 +1,8 @@
 //! What a text may hold wherever people read it.
 
+/// Most bytes of a structured answer to a tool call.
+pub const MAX_TOOL_ANSWER: usize = 32 * 1024;
+
 /// Control characters, line and paragraph separators, and characters that
 /// change or hide how text around them reads (bidirectional controls,
 /// zero-width and filler characters, variation selectors, tags).

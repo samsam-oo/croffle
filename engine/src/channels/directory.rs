@@ -17,32 +17,28 @@ use crate::text::invisible;
 use crate::{Fault, guard};
 
 /// Most live rooms per page, apart from configured and recently seen rooms.
-pub(crate) const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 /// Bound the whole page, including all requests needed to verify access.
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Budget per name, escaped, so even a full page leaves room for policy.
 const MAX_NAME_BYTES: usize = 192;
 
-pub(crate) struct Room {
-    pub(crate) channel: String,
-    pub(crate) name: String,
-    pub(crate) server: Option<String>,
+pub struct Room {
+    pub channel: String,
+    pub name: String,
+    pub server: Option<String>,
 }
 
 #[derive(Default)]
-pub(crate) struct Page {
-    pub(crate) channels: Vec<Room>,
-    pub(crate) next_cursor: Option<String>,
-    pub(crate) partial: bool,
+pub struct Page {
+    pub channels: Vec<Room>,
+    pub next_cursor: Option<String>,
+    pub partial: bool,
 }
 
 /// With `answering` the bot may see rooms from retained messages; with only
 /// history it gets hints from retained bot posts, not other people's text.
-pub(crate) async fn recent(
-    pool: &PgPool,
-    c: &Connection,
-    answering: bool,
-) -> Result<Vec<String>, Fault> {
+pub async fn recent(pool: &PgPool, c: &Connection, answering: bool) -> Result<Vec<String>, Fault> {
     registry::current(pool, c).await?;
     let rooms = activity::rooms(pool, c, answering).await?;
     registry::current(pool, c).await?;
@@ -52,7 +48,7 @@ pub(crate) async fn recent(
 /// With history, ask the provider for one page. A provider missing a listing
 /// scope can still read a known room. Never turn a local refusal or revision
 /// change into such a partial result, even if the provider failed too.
-pub(crate) async fn browse(
+pub async fn browse(
     pool: &PgPool,
     c: &Connection,
     cursor: Option<&str>,
@@ -127,12 +123,7 @@ fn label(value: &str, secrets: &Secrets) -> bool {
 
 /// Merge by room within this connection only. Put recently active rooms
 /// first, in recency order, even when also configured or on the live page.
-pub(crate) fn append(
-    channels: &mut Vec<Value>,
-    c: &Connection,
-    recent: &[String],
-    listed: &mut [Room],
-) {
+pub fn append(channels: &mut Vec<Value>, c: &Connection, recent: &[String], listed: &mut [Room]) {
     let mut seen = HashMap::with_capacity(recent.len() + listed.len());
     for channel in recent {
         seen.insert(channel.as_str(), channels.len());

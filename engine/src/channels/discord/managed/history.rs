@@ -41,7 +41,7 @@ const HAS_THREAD: u64 = 1 << 5;
 /// `Forbidden` unless `target` is a server channel `c` allows, a thread of
 /// one, or the direct messages of the one allowed user it names. `Invalid`
 /// for a message that is not there or that nobody wrote.
-pub(crate) async fn history(
+pub async fn history(
     c: &Connection,
     s: &Secrets,
     target: Target<'_>,

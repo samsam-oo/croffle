@@ -59,7 +59,7 @@ fn show(at: Stamp) -> String {
 /// people or apps wrote, or when `target` names no thread by its first
 /// message. `Forbidden` for a place the connection does not allow, a group
 /// direct message, and a direct message with anyone but `target.direct`.
-pub(crate) async fn history(
+pub async fn history(
     c: &Connection,
     s: &Secrets,
     target: Target<'_>,
@@ -354,11 +354,7 @@ impl Reader<'_> {
 /// `Forbidden` unless `room` is surely no direct message, also none of a
 /// group. An app without the scope to ask is fine if its scopes, which Slack
 /// then lists, read channels but none of those.
-pub(in crate::channels::slack) async fn shared(
-    api: &Api,
-    token: &str,
-    room: &str,
-) -> Result<(), Fault> {
+pub async fn shared(api: &Api, token: &str, room: &str) -> Result<(), Fault> {
     let form = [("channel", room)];
     let reply = api.form(token, "conversations.info", &form).await?;
     let channel = if string(&reply, "error") == Some("missing_scope") {

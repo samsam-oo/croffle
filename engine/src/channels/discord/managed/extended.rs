@@ -7,6 +7,7 @@ use url::Url;
 use super::super::{Link, snowflake};
 use super::{COMPONENTS_V2, link, place};
 use crate::channels::commands::Operation;
+use crate::channels::mocked;
 use crate::channels::platform::File;
 use crate::channels::registry::{Connection, Secrets};
 use crate::{Fault, outbound};
@@ -22,7 +23,7 @@ const TEXT: u64 = 10;
 /// Whether the `rich` operation `op` holds what croffle posts: either
 /// embeds, or components with no mass mention and nothing to click but
 /// links. The rest of Discord's rules is left to Discord.
-pub(crate) fn postable(op: &Operation) -> bool {
+pub fn postable(op: &Operation) -> bool {
     let Some(fields) = op.payload.as_ref().and_then(Value::as_object) else {
         return false;
     };
@@ -89,7 +90,7 @@ fn calls_everyone(text: &str) -> bool {
 /// Performs `op`, which [`platform::permission`] has checked.
 ///
 /// [`platform::permission`]: crate::channels::platform::permission
-pub(crate) async fn platform_execute(
+pub async fn platform_execute(
     _pool: &crate::db::PgPool,
     c: &Connection,
     s: &Secrets,
@@ -179,7 +180,7 @@ pub(crate) async fn platform_execute(
     }
 }
 
-pub(crate) async fn platform_read(
+pub async fn platform_read(
     _pool: &crate::db::PgPool,
     c: &Connection,
     s: &Secrets,
@@ -203,7 +204,7 @@ pub(crate) async fn platform_read(
     let raw = attachment["url"].as_str().ok_or(Fault::Unavailable)?;
     let url = Url::parse(raw).map_err(|_| Fault::Unavailable)?;
     let trusted_cdn = (url.scheme() == "https" && url.host_str() == Some("cdn.discordapp.com"))
-        || (cfg!(test)
+        || (mocked()
             && url.scheme() == "http"
             && url.port().is_some()
             && url

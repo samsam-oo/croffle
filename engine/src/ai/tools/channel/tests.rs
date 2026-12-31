@@ -19,8 +19,9 @@ use url::Url;
 
 use crate::ai::tools::{self, Context, Focus, skill};
 use crate::channels::commands::{self, Operation};
+use crate::channels::mocks::Loopback;
 use crate::channels::registry::{self, Connection, Secrets};
-use crate::channels::testing::{Database, Loopback};
+use crate::channels::testing::Database;
 use crate::channels::{Adapter, Channels, Command, Sink};
 use crate::config::ApprovalMode;
 use crate::http::AppState;

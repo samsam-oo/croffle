@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use url::Url;
 use zeroize::Zeroizing;
 
-pub(crate) use managed::{
+pub use managed::{
     directory, execute, history, listen, platform_execute, platform_read, postable, prepare,
     validate,
 };
@@ -35,10 +35,10 @@ use super::{Adapter, Command, Incoming, Sink};
 use crate::Fault;
 use crate::outbound::{self, Ws};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 tokio::task_local! {
     /// REST API base that [`validate`] and [`execute`] use instead of [`API`].
-    pub(crate) static TEST_API: Url;
+    pub static TEST_API: Url;
 }
 
 const API: &str = "https://discord.com/api/v10";
@@ -74,7 +74,7 @@ const TEXT_TYPES: [u64; 2] = [0, 19];
 /// saved room. An unset or empty token disables Discord whatever room is
 /// saved; a room variable without a token, a token without any room, or an
 /// invalid value is [`Fault::Invalid`].
-pub(super) fn configured(
+pub fn configured(
     client: reqwest::Client,
     lookup: impl Fn(&str) -> Option<OsString>,
     stored: Option<&str>,
@@ -101,7 +101,7 @@ pub(super) fn configured(
 
 /// Sessions to resume in this workspace, by connection ID and revision.
 #[derive(Default)]
-pub(super) struct Sessions(Mutex<BTreeMap<String, (i64, Session)>>);
+pub struct Sessions(Mutex<BTreeMap<String, (i64, Session)>>);
 
 /// State kept between sessions so the next one can resume.
 #[derive(Clone)]

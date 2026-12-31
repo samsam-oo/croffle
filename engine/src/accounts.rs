@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use tokio::task::JoinSet;
 
+use crate::channels::Intake as _;
 use crate::documents::idle::learning;
 use crate::http::AppState;
 use crate::notifications::Notifications;

@@ -56,77 +56,77 @@ const RESPOND: &str = "respond";
 /// The rules of a connection or of one of its rooms.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Rules {
+pub struct Rules {
     /// Record what has a trigger, whatever `retention`, but never answer.
-    pub(crate) receive_only: bool,
-    pub(crate) dm: bool,
-    pub(crate) mention: bool,
-    pub(crate) replied: bool,
+    pub receive_only: bool,
+    pub dm: bool,
+    pub mention: bool,
+    pub replied: bool,
     /// Every message outside threads.
-    pub(crate) all: bool,
-    pub(crate) keywords: Vec<String>,
+    pub all: bool,
+    pub keywords: Vec<String>,
     /// `contains`, `starts`, `exact`, or `regex`.
-    pub(crate) match_mode: String,
+    pub match_mode: String,
     pub(crate) case_sensitive: bool,
     /// `same`, `thread`, or `channel`.
-    pub(crate) reply: String,
+    pub reply: String,
     /// `mention`, `after_mention`, `after_reply`, `all`, or `never`.
-    pub(crate) threads: String,
+    pub threads: String,
     /// Seconds after the last answer; 0 does not follow.
     pub(crate) channel_follow: u32,
     /// Seconds after the last answer; 0 has no limit.
     pub(crate) thread_follow: u32,
     /// Follow only who started the conversation.
-    pub(crate) initiator_only: bool,
+    pub initiator_only: bool,
     /// Leave messages that mention only someone else alone.
     pub(crate) ignore_others: bool,
     /// Slack: show thread replies in the channel too.
-    pub(crate) broadcast: bool,
+    pub broadcast: bool,
     /// Show in the conversation that an answer is being written. Webhooks
     /// have no place for it and ignore this.
-    pub(crate) typing: bool,
+    pub typing: bool,
     /// Reactions to the message while and after it is answered, or empty.
-    pub(crate) processing: String,
-    pub(crate) completed: String,
-    pub(crate) failed: String,
+    pub processing: String,
+    pub completed: String,
+    pub failed: String,
     /// Earlier messages given to the AI.
-    pub(crate) context: u32,
+    pub context: u32,
     /// Seconds messages without a trigger are kept; 0 discards them.
-    pub(crate) retention: u32,
+    pub retention: u32,
     /// Take the posts of other bots as background.
-    pub(crate) read_bots: bool,
+    pub read_bots: bool,
     /// The same for posts through a webhook of the platform.
-    pub(crate) read_webhooks: bool,
+    pub read_webhooks: bool,
     /// Take the edits of messages, to correct what is quoted of them.
-    pub(crate) read_edits: bool,
+    pub read_edits: bool,
     /// Take what arrives while an answer is being written into account.
-    pub(crate) live_updates: bool,
+    pub live_updates: bool,
     /// Answer a bot or webhook that is read and mentions this bot.
-    pub(crate) answer_bots: bool,
+    pub answer_bots: bool,
     /// Let the AI read older messages of the conversation it answers in from
     /// the platform, also ones from before the connection.
     /// Without `context` it reads none. Discord and Slack only; another
     /// owner turns it off. What a bot reads on its own is up to
     /// [`Grant::history`](registry::Grant::history).
-    pub(crate) platform_history: bool,
+    pub platform_history: bool,
     /// Allow approved app tools in this connection's conversations. Discord
     /// and Slack only; these tools still obey their own approval and scope.
-    pub(crate) app_tools: bool,
+    pub app_tools: bool,
     /// Let the AI read the owner's MEMORY notes for an automatic answer to
     /// a sender of `memory_scope`. The answer may disclose them to everyone
     /// in the conversation. Discord and Slack only.
-    pub(crate) memory: bool,
+    pub memory: bool,
     /// The same for the USER notes, which all bots share.
-    pub(crate) user_profile: bool,
+    pub user_profile: bool,
     /// Whose answers may use those notes: `selected`, `memory_users`; `all`,
     /// whoever is allowed; or `listed`, whom
     /// [`Config::users`](registry::Config::users) names, as before there was
     /// a choice. A role alone never counts for `listed`.
-    pub(crate) memory_scope: String,
+    pub memory_scope: String,
     /// User IDs for `selected`.
-    pub(crate) memory_users: Vec<String>,
+    pub memory_users: Vec<String>,
     /// Also outside direct messages. `listed` always does and ignores this.
-    pub(crate) memory_in_rooms: bool,
+    pub memory_in_rooms: bool,
 }
 
 impl Default for Rules {
@@ -173,7 +173,7 @@ impl Rules {
     /// `Invalid` for unknown choices, values out of bounds, settings the
     /// provider lacks, and settings that contradict each other. The IDs in
     /// `memory_users` are the registry's to check, like all others.
-    pub(crate) fn validate(&self, provider: &str) -> Result<(), Fault> {
+    pub fn validate(&self, provider: &str) -> Result<(), Fault> {
         let mut seen = BTreeSet::new();
         let marks = [&self.processing, &self.completed, &self.failed];
         let chat_only = [
@@ -307,42 +307,42 @@ fn emoji(provider: &str, value: &str) -> bool {
 /// webhook connection (room `hook`, sender `webhook`).
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Incoming {
-    pub(crate) id: String,
+pub struct Incoming {
+    pub id: String,
     /// Always the parent channel of a thread.
-    pub(crate) room: String,
+    pub room: String,
     /// Slack's `thread_ts`, or the channel ID of the Discord thread.
-    pub(crate) thread: Option<String>,
-    pub(crate) sender: String,
+    pub thread: Option<String>,
+    pub sender: String,
     /// What the sender goes by on the platform, if it was told with the
     /// message. Anyone can choose any name: it is untrusted text and decides
     /// nothing about access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) sender_name: Option<String>,
+    pub sender_name: Option<String>,
     /// The Slack workspace of a person who is the sender, if known. It only
     /// addresses what is shown to them and says nothing about access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) team: Option<String>,
-    pub(crate) roles: Vec<String>,
-    pub(crate) text: String,
+    pub team: Option<String>,
+    pub roles: Vec<String>,
+    pub text: String,
     /// Original provider body length when safe file metadata was appended to
     /// `text`; keyword triggers must ignore that appended portion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) trigger_bytes: Option<usize>,
-    pub(crate) dm: bool,
+    pub trigger_bytes: Option<usize>,
+    pub dm: bool,
     /// Mentions this connection's bot.
-    pub(crate) mentioned: bool,
+    pub mentioned: bool,
     /// Replies to a message of this connection's bot.
-    pub(crate) replied: bool,
+    pub replied: bool,
     /// Mentions someone other than this connection's bot.
-    pub(crate) other_mention: bool,
+    pub other_mention: bool,
     /// Posted by a bot or app of the platform. For one that has a user ID,
     /// `sender` is that ID, by which connected bots are recognized.
-    pub(crate) bot: bool,
+    pub bot: bool,
     /// Posted through a webhook of the platform, whatever `bot` says.
-    pub(crate) webhook: bool,
+    pub webhook: bool,
     /// The new text of the message `id`, not a new message.
-    pub(crate) edited: bool,
+    pub edited: bool,
 }
 
 impl Incoming {
@@ -354,33 +354,33 @@ impl Incoming {
     }
 
     /// Whether no person wrote it.
-    pub(crate) fn automated(&self) -> bool {
+    pub fn automated(&self) -> bool {
         self.bot || self.webhook
     }
 }
 
 /// What happens to a message.
 #[derive(Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct Decision {
+pub struct Decision {
     /// `respond`; `store`, to record it without an answer: for good when the
     /// reason is `receive_only`, only in place of the known text of the same
     /// message when it is `edited`, else for the rules' `retention`; or
     /// `ignore`.
-    pub(crate) action: String,
+    pub action: String,
     /// The trigger (`hook`, `dm`, `mention`, `reply`, `keyword`, `all`,
     /// `follow`), or why there is no answer: a [`refusal`], `receive_only`,
     /// `edited`, `threads_off`, `bot`, `other_mention`, `other_bot`,
     /// `unmatched`.
-    pub(crate) reason: String,
+    pub reason: String,
     /// The thread to answer in, `None` for the room itself. The message's
     /// own ID when the answer opens a thread on it.
-    pub(crate) thread: Option<String>,
+    pub thread: Option<String>,
 }
 
 /// Why `m` may not reach `c` at all, whatever the triggers: `disabled`,
 /// `invalid`, `self`, `unauthorized`, or, of a kind that the rules there do
 /// not take, `webhooks_off`, `bots_off`, or `edits_off`.
-pub(crate) fn refusal(c: &Connection, m: &Incoming) -> Option<&'static str> {
+pub fn refusal(c: &Connection, m: &Incoming) -> Option<&'static str> {
     let config = &c.config;
     if !config.enabled {
         return Some("disabled");
@@ -424,7 +424,7 @@ pub(crate) fn refusal(c: &Connection, m: &Incoming) -> Option<&'static str> {
 /// answered has its answer in the place of `m`, or in a thread it opens
 /// there. Until then such a message has to wait for its turn; any other can
 /// be stored at once. For messages that [`refusal`] lets through.
-pub(crate) fn may_follow(c: &Connection, m: &Incoming) -> bool {
+pub fn may_follow(c: &Connection, m: &Incoming) -> bool {
     let rules = rules(c, m);
     c.config.provider != "incoming"
         && !(m.dm || m.edited || m.automated() || rules.receive_only)
@@ -435,7 +435,7 @@ pub(crate) fn may_follow(c: &Connection, m: &Incoming) -> bool {
 /// Decides about `m`. Unless this is a `preview`, a mention that will be
 /// answered also ends the hold of another connection there, at once and
 /// not only after the answer; deciding again changes nothing more.
-pub(crate) async fn decide(
+pub async fn decide(
     pool: &PgPool,
     c: &Connection,
     m: &Incoming,
@@ -484,7 +484,7 @@ pub(crate) async fn decide(
 /// conversation where the message was written and where the answer went.
 /// Call only after the automatic answer was sent; a message sent on a bot's
 /// request holds nothing, nor does an answer to a bot or webhook.
-pub(crate) async fn participated(
+pub async fn participated(
     pool: &PgPool,
     c: &Connection,
     m: &Incoming,
@@ -507,7 +507,7 @@ pub(crate) async fn participated(
 }
 
 /// The rules for `m`; those of a room never reach a direct message.
-pub(super) fn rules<'a>(c: &'a Connection, m: &Incoming) -> &'a Rules {
+pub fn rules<'a>(c: &'a Connection, m: &Incoming) -> &'a Rules {
     if m.dm {
         &c.config.rules
     } else {
@@ -691,7 +691,14 @@ mod tests {
     use sqlx::types::Json;
 
     use super::*;
-    use crate::channels::testing::Database;
+    use croffle_engine_core::testing::Database;
+
+    /// The statements of the migration `version`.
+    fn migration(version: i64) -> sqlx::SqlStr {
+        let migrator = crate::db::migrator();
+        let found = migrator.iter().find(|one| one.version == version);
+        found.expect("a known migration").sql.clone()
+    }
 
     fn rules(value: Value) -> Rules {
         serde_json::from_value(value).expect("rules parse")
@@ -951,7 +958,7 @@ mod tests {
             .await
             .expect("store the connection");
         }
-        sqlx::raw_sql(include_str!("../../migrations/0051_channel_typing.sql"))
+        sqlx::raw_sql(migration(51))
             .execute(&db.pool)
             .await
             .expect("upgrade");
@@ -1030,12 +1037,10 @@ mod tests {
             .expect("store the connection");
         }
 
-        sqlx::raw_sql(include_str!(
-            "../../migrations/0074_channel_answer_defaults.sql"
-        ))
-        .execute(&db.pool)
-        .await
-        .expect("upgrade");
+        sqlx::raw_sql(migration(74))
+            .execute(&db.pool)
+            .await
+            .expect("upgrade");
         let stored: Vec<(String, i64, Json<Value>)> = sqlx::query_as(
             "SELECT id, revision, config FROM croffle.channel_connections ORDER BY position",
         )

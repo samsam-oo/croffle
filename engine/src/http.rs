@@ -270,7 +270,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/hooks/{id}",
-            post(channels::webhook::receive).fallback(method_not_allowed),
+            post(channels::hook::receive).fallback(method_not_allowed),
         )
         .route_layer(middleware::from_fn(machine_guard));
     let mut app = Router::new()

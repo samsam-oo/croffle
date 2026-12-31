@@ -48,8 +48,6 @@
 //! names.
 
 use std::collections::{BTreeMap, HashSet};
-#[cfg(test)]
-use std::sync::LazyLock;
 
 use crate::db::PgPool;
 use croffle_proto::v1;
@@ -86,108 +84,108 @@ const MAX_RATE_MINUTES: u32 = 24 * 60;
 
 /// One stored connection. Serializes without internals.
 #[derive(Clone, Serialize)]
-pub(crate) struct Connection {
+pub struct Connection {
     /// 32 lowercase hex digits. A member's incoming webhook ID starts
     /// with a public workspace route; only its HMAC authenticates a delivery.
-    pub(crate) id: String,
+    pub id: String,
     /// Raised by every change.
-    pub(crate) revision: i64,
+    pub revision: i64,
     /// The device the connection acts for.
-    pub(crate) sponsor: i64,
+    pub sponsor: i64,
     /// The bot's user ID at the platform; empty for webhooks.
-    pub(crate) identity: String,
-    pub(crate) config: Config,
+    pub identity: String,
+    pub config: Config,
     /// Names the sealed secrets: 64 random lowercase hex digits, new with
     /// every change of them.
     #[serde(skip)]
-    pub(crate) generation: String,
+    pub generation: String,
 }
 
 /// What a user sets up for a connection. Omitted fields take their default,
 /// which allows nothing.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Config {
+pub struct Config {
     /// Unique per provider, without regard to case.
-    pub(crate) name: String,
+    pub name: String,
     /// `discord`, `slack`, `incoming`, or `outgoing`; never changes.
-    pub(crate) provider: String,
+    pub provider: String,
     /// The bot that answers; never changes for `outgoing`.
-    pub(crate) owner: i64,
-    pub(crate) enabled: bool,
+    pub owner: i64,
+    pub enabled: bool,
     /// Take messages from and send to every channel the platform bot can
     /// reach except `blocked_rooms`, instead of `rooms` only.
-    pub(crate) all_rooms: bool,
+    pub all_rooms: bool,
     /// Let everyone write to the bot except `blocked_users` and
     /// `blocked_roles`, instead of `users` and `roles` only.
-    pub(crate) all_users: bool,
+    pub all_users: bool,
     /// Channel IDs messages are taken from and sent to. Direct messages
     /// need no room, only [`policy::Rules::dm`]. This list and the next two
     /// are kept, but admit nobody, while their switch above is on.
-    pub(crate) rooms: Vec<String>,
+    pub rooms: Vec<String>,
     /// User IDs that may write to the bot. On Slack also the IDs of apps
     /// (`B…`), whose messages the rules can let in.
-    pub(crate) users: Vec<String>,
+    pub users: Vec<String>,
     /// Discord roles whose members may, too.
-    pub(crate) roles: Vec<String>,
+    pub roles: Vec<String>,
     /// The exceptions, of the same kinds of IDs. They are kept, but bar
     /// nobody, while their switch above is off.
-    pub(crate) blocked_rooms: Vec<String>,
-    pub(crate) blocked_users: Vec<String>,
+    pub blocked_rooms: Vec<String>,
+    pub blocked_users: Vec<String>,
     /// Discord does not tell the roles of who writes a direct message; only
     /// `blocked_users` bars someone there.
-    pub(crate) blocked_roles: Vec<String>,
+    pub blocked_roles: Vec<String>,
     /// What bots may do on their own; without a grant, nothing, also for
     /// the owner. [`open_answer_defaults`] gives the owner of a new
     /// connection its own.
-    pub(crate) grants: Vec<Grant>,
+    pub grants: Vec<Grant>,
     /// Fine-grained channel platform permissions, scoped to each bot.
     #[serde(
         default,
         deserialize_with = "permissions",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    pub(crate) permissions: BTreeMap<i64, BTreeMap<String, bool>>,
-    pub(crate) rules: policy::Rules,
+    pub permissions: BTreeMap<i64, BTreeMap<String, bool>>,
+    pub rules: policy::Rules,
     /// Rules of single rooms, by room ID, in place of `rules`.
-    pub(crate) overrides: BTreeMap<String, policy::Rules>,
+    pub overrides: BTreeMap<String, policy::Rules>,
     /// The user's instructions for events of an incoming webhook.
-    pub(crate) instructions: String,
+    pub instructions: String,
     /// Most messages taken in any `rate_minutes` minutes; 0 sets no limit.
-    pub(crate) rate: u32,
-    pub(crate) rate_minutes: u32,
+    pub rate: u32,
+    pub rate_minutes: u32,
     /// Most messages taken from one user in any `user_rate_minutes` minutes;
     /// 0 sets no limit.
-    pub(crate) user_rate: u32,
-    pub(crate) user_rate_minutes: u32,
+    pub user_rate: u32,
+    pub user_rate_minutes: u32,
 }
 
 /// What one bot may do with a connection.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Grant {
-    pub(crate) bot: i64,
+pub struct Grant {
+    pub bot: i64,
     #[serde(default)]
-    pub(crate) send: bool,
+    pub send: bool,
     #[serde(default)]
-    pub(crate) react: bool,
+    pub react: bool,
     /// Read older messages of the allowed channels from the platform, also
     /// ones from before the connection; never direct messages. Apart from
     /// [`policy::Rules::platform_history`]. Discord and Slack only.
     #[serde(default)]
-    pub(crate) history: bool,
+    pub history: bool,
 }
 
 /// The credentials of a connection. Serialize them only into the vault.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Secrets {
+pub struct Secrets {
     /// The bot token, the signing secret of an incoming webhook, or the URL
     /// of an outgoing one.
-    pub(crate) token: String,
+    pub token: String,
     /// Slack's app-level token; empty for every other provider.
     #[serde(default)]
-    pub(crate) app_token: String,
+    pub app_token: String,
 }
 
 impl Drop for Secrets {
@@ -228,7 +226,7 @@ impl Default for Config {
 impl Config {
     /// Whether `bot` has an explicit channel permission for `node`.
     /// The most specific matching rule wins; an explicit false is meaningful.
-    pub(crate) fn permits(&self, bot: i64, node: &str) -> bool {
+    pub fn permits(&self, bot: i64, node: &str) -> bool {
         let rules = self.permissions.get(&bot);
         if let Some(value) = rules.and_then(|rules| rules.get(node)) {
             return *value;
@@ -267,14 +265,14 @@ impl Config {
     }
 
     /// Whether the user configured any permission for `bot`.
-    pub(crate) fn has_permissions(&self, bot: i64) -> bool {
+    pub fn has_permissions(&self, bot: i64) -> bool {
         self.permissions
             .get(&bot)
             .is_some_and(|rules| !rules.is_empty())
     }
 
     /// The rules for messages of `room`.
-    pub(crate) fn rules_for(&self, room: &str) -> &policy::Rules {
+    pub fn rules_for(&self, room: &str) -> &policy::Rules {
         self.overrides.get(room).unwrap_or(&self.rules)
     }
 
@@ -283,7 +281,7 @@ impl Config {
     /// message looks the same as a channel's: with `all_rooms`, a caller
     /// whose ID the platform did not report as a server channel has to look
     /// it up first.
-    pub(crate) fn allows_room(&self, room: &str) -> bool {
+    pub fn allows_room(&self, room: &str) -> bool {
         let listed = |rooms: &[String]| rooms.iter().any(|id| id == room);
         if self.all_rooms {
             room_id(&self.provider, room) && !listed(&self.blocked_rooms)
@@ -400,7 +398,7 @@ impl Secrets {
 /// history. An invalid config, rules, or owner is left for normal validation
 /// to reject; room overrides and every explicit choice, also no grants at
 /// all, stay untouched.
-pub(crate) fn open_answer_defaults(config: &mut serde_json::Value) {
+pub fn open_answer_defaults(config: &mut serde_json::Value) {
     let Some(object) = config.as_object_mut() else {
         return;
     };
@@ -459,30 +457,30 @@ pub(crate) fn open_answer_defaults(config: &mut serde_json::Value) {
 
 /// Whether secrets can be stored and read: the engine's keys are set up and
 /// the AI home is usable.
-pub(crate) fn enabled() -> bool {
-    cfg!(test) || crate::secrets::key(CHANNEL_DOMAIN).is_some()
+pub fn enabled() -> bool {
+    super::mocked() || crate::secrets::key(CHANNEL_DOMAIN).is_some()
 }
 
 /// Every connection, in creation order.
-pub(crate) async fn list(pool: &PgPool) -> Result<Vec<Connection>, Fault> {
+pub async fn list(pool: &PgPool) -> Result<Vec<Connection>, Fault> {
     rows(pool).await
 }
 
 /// The connection `id`; `Invalid` when there is none.
-pub(crate) async fn get(pool: &PgPool, id: &str) -> Result<Connection, Fault> {
+pub async fn get(pool: &PgPool, id: &str) -> Result<Connection, Fault> {
     find(pool, id).await?.ok_or(Fault::Invalid)
 }
 
 /// The secrets of `connection`; `Unavailable` whenever they cannot be read,
 /// also once they were replaced.
-pub(crate) fn secrets(pool: &PgPool, connection: &Connection) -> Result<Secrets, Fault> {
+pub fn secrets(pool: &PgPool, connection: &Connection) -> Result<Secrets, Fault> {
     open(&vault(pool)?, connection)
 }
 
 /// Confirms, right before something passes through `connection`, that it is
 /// still stored as it was read (`Conflict`), enabled, and sponsored by an
 /// active device (`Forbidden`).
-pub(crate) async fn current(db: impl PgExecutor<'_>, connection: &Connection) -> Result<(), Fault> {
+pub async fn current(db: impl PgExecutor<'_>, connection: &Connection) -> Result<(), Fault> {
     let usable: bool = sqlx::query_scalar(
         "SELECT (c.config -> 'enabled') = 'true'::jsonb AND EXISTS ( \
              SELECT 1 FROM croffle.devices d WHERE d.id = c.sponsor AND d.kind <> 'node') \
@@ -502,7 +500,7 @@ pub(crate) async fn current(db: impl PgExecutor<'_>, connection: &Connection) ->
 
 /// A transaction that holds off every change and the removal of `connection`
 /// until it ends, to record something under it. Fails as [`current`] does.
-pub(crate) async fn pin(
+pub async fn pin(
     pool: &PgPool,
     connection: &Connection,
 ) -> Result<Transaction<'static, Postgres>, Fault> {
@@ -526,7 +524,7 @@ pub(crate) async fn pin(
 /// outgoing webhook, and for a name or platform bot another connection of
 /// the provider has. `Limited` past [`MAX_CONNECTIONS`]; `Unavailable` for
 /// new secrets that cannot be sealed.
-pub(crate) async fn save(
+pub async fn save(
     pool: &PgPool,
     device: i64,
     id: Option<&str>,
@@ -564,12 +562,7 @@ pub(crate) async fn save(
 
 /// Removes the connection `id` last read at `revision`, with everything
 /// recorded under it and its secrets.
-pub(crate) async fn remove(
-    pool: &PgPool,
-    device: i64,
-    id: &str,
-    revision: i64,
-) -> Result<(), Fault> {
+pub async fn remove(pool: &PgPool, device: i64, id: &str, revision: i64) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
     let generation: String = sqlx::query_scalar(
         "DELETE FROM croffle.channel_connections WHERE id = $1 AND revision = $2 \
@@ -833,7 +826,7 @@ fn permission_name(name: &str) -> bool {
     })
 }
 
-pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(LOCK)
         .execute(&mut **tx)
@@ -843,10 +836,7 @@ pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault
 
 /// Remove a retiring bot's grants under the registry lock. The caller has
 /// ruled out channel ownership and announces any change before commit.
-pub(crate) async fn remove_bot(
-    tx: &mut Transaction<'_, Postgres>,
-    bot: i64,
-) -> Result<bool, Fault> {
+pub async fn remove_bot(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<bool, Fault> {
     let mut changed = false;
     for mut connection in rows(&mut **tx).await? {
         let config = &mut connection.config;
@@ -924,17 +914,20 @@ async fn find(pool: &PgPool, id: &str) -> Result<Option<Connection>, Fault> {
 }
 
 /// The vault of the sealed secrets, once the engine's keys are set up.
-#[cfg(not(test))]
 fn vault(pool: &PgPool) -> Result<Vault, Fault> {
+    #[cfg(any(test, feature = "testing"))]
+    if super::mocked() {
+        return test_vault(pool);
+    }
     Vault::for_pool(pool, DIR, CHANNEL_DOMAIN)
 }
 
 /// Unit tests cannot set the environment: theirs is in a temporary directory
 /// of the process, under a fixed key.
-#[cfg(test)]
-fn vault(pool: &PgPool) -> Result<Vault, Fault> {
-    static HOME: LazyLock<std::path::PathBuf> =
-        LazyLock::new(|| tempfile::tempdir().expect("temp dir").keep().join("ai"));
+#[cfg(any(test, feature = "testing"))]
+fn test_vault(pool: &PgPool) -> Result<Vault, Fault> {
+    static HOME: std::sync::LazyLock<std::path::PathBuf> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().expect("temp dir").keep().join("ai"));
     let key = [0x5a; 32];
     if let Some(id) = crate::accounts::member_id(pool) {
         let root = crate::secrets::derive(&key, id.as_bytes())?;
@@ -1011,7 +1004,7 @@ fn room_id(provider: &str, id: &str) -> bool {
 
 /// Whether `id` has the shape of the ID of who writes at `provider`: a
 /// person, or a bot or app.
-pub(super) fn user_id(provider: &str, id: &str) -> bool {
+pub fn user_id(provider: &str, id: &str) -> bool {
     person_id(provider, id) || (provider == "slack" && slack_id(id, b"B"))
 }
 
@@ -1049,8 +1042,8 @@ fn random<const N: usize>() -> Result<String, Fault> {
 
 /// [`save`]s a new connection as if the provider had accepted `secrets` as
 /// `identity`, which is empty only for webhooks.
-#[cfg(test)]
-pub(crate) async fn insert(
+#[cfg(any(test, feature = "testing"))]
+pub async fn insert(
     pool: &PgPool,
     sponsor: i64,
     config: Config,
@@ -1069,7 +1062,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::channels::testing::Database;
+    use croffle_engine_core::testing::Database;
 
     const ROOM: &str = "1000000000000000001";
     const OTHER_ROOM: &str = "1000000000000000002";

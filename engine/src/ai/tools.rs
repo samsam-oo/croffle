@@ -342,7 +342,7 @@ pub const AI_SCREEN: &str = "ai_screen";
 /// Same request budget for all structured actions as `POST /api/documents`.
 const MAX_JSON_ACTION: usize = 128 * 1024;
 /// Most bytes of a structured tool answer.
-pub const MAX_DOC_ANSWER: usize = 32 * 1024;
+pub const MAX_DOC_ANSWER: usize = crate::text::MAX_TOOL_ANSWER;
 /// Most bytes of document content in one `/doc` answer.
 pub const DOC_PAGE: usize = 16 * 1024;
 /// The documents of a `context` answer, each paged within one answer.

@@ -46,7 +46,7 @@ pub struct Telegram {
 /// An unset or empty token disables Telegram whatever room is saved; a room
 /// variable without a token, a token without any room, or an invalid value
 /// is [`Fault::Invalid`].
-pub(super) fn configured(
+pub fn configured(
     client: reqwest::Client,
     lookup: impl Fn(&str) -> Option<OsString>,
     stored: Option<&str>,

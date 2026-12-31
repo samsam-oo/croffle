@@ -13,11 +13,11 @@
 
 mod extended;
 mod managed;
-pub(crate) mod stop;
+pub mod stop;
 
-pub(crate) use extended::{platform_execute, platform_read, postable};
+pub use extended::{platform_execute, platform_read, postable};
 
-pub(crate) use managed::{agent, directory, execute, history, listen, validate};
+pub use managed::{agent, directory, execute, history, listen, validate};
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -46,11 +46,24 @@ const MAX_SAY_CHARS: usize = 4000;
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_ENVELOPE_ID_BYTES: usize = 128;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 tokio::task_local! {
     /// Web API base of a loopback mock; managed connections reach no other
     /// API in tests.
-    pub(crate) static TEST_API: Url;
+    pub static TEST_API: Url;
+}
+/// The API of the loopback mock a unit test names.
+#[cfg(any(test, feature = "testing"))]
+fn mock(idle: Duration) -> Result<Api, Fault> {
+    Ok(Api {
+        client: outbound::client()?,
+        url: TEST_API
+            .try_with(Clone::clone)
+            .ok()
+            .or_else(crate::channels::mocks::Loopback::slack)
+            .ok_or(Fault::Unavailable)?,
+        idle,
+    })
 }
 
 pub struct Slack {
@@ -79,7 +92,7 @@ struct Link {
 /// tokens unset or empty disables Slack whatever room is saved; a room
 /// variable without tokens, or a partial or malformed set, is
 /// [`Fault::Invalid`].
-pub(super) fn configured(
+pub fn configured(
     client: reqwest::Client,
     lookup: impl Fn(&str) -> Option<OsString>,
     stored: Option<&str>,
@@ -575,13 +588,13 @@ mod tests {
     use super::*;
     use crate::ingress::IngressPolicy;
 
-    pub(super) const ROOM: &str = "C0TESTROOM";
+    pub const ROOM: &str = "C0TESTROOM";
     const BOT: &str = "test-bot-credential";
     const APP: &str = "test-app-credential";
-    pub(super) const HELLO: &str = r#"{"type":"hello","num_connections":1}"#;
-    pub(super) const REFRESH: &str = r#"{"type":"disconnect","reason":"refresh_requested"}"#;
+    pub const HELLO: &str = r#"{"type":"hello","num_connections":1}"#;
+    pub const REFRESH: &str = r#"{"type":"disconnect","reason":"refresh_requested"}"#;
 
-    pub(super) enum Step {
+    pub enum Step {
         /// Sends a frame; an envelope also waits for the client's ACK.
         Send(String),
         /// Reads (answering pings) for a while.
@@ -590,7 +603,7 @@ mod tests {
         Silent(Duration),
     }
 
-    pub(super) struct Mock {
+    pub struct Mock {
         /// `connect`, `ack:<envelope>`, and `accept:<ts>:<text>`, in order.
         log: Mutex<Vec<String>>,
         /// Web API calls: method, Authorization header, JSON body.
@@ -601,15 +614,15 @@ mod tests {
     }
 
     impl Mock {
-        pub(super) fn record(&self, entry: String) {
+        pub fn record(&self, entry: String) {
             self.log.lock().expect("log lock").push(entry);
         }
 
-        pub(super) fn log(&self) -> Vec<String> {
+        pub fn log(&self) -> Vec<String> {
             self.log.lock().expect("log lock").clone()
         }
 
-        pub(super) fn calls(&self) -> Vec<(String, String, Value)> {
+        pub fn calls(&self) -> Vec<(String, String, Value)> {
             self.calls.lock().expect("calls lock").clone()
         }
     }
@@ -685,7 +698,7 @@ mod tests {
 
     /// Serves the mock Web API under `/api/` and the socket at `/link/`;
     /// `open` gets `{socket}` replaced with the mock's own socket URL.
-    pub(super) async fn serve(open: Value, reply: Value, steps: Vec<Step>) -> (Arc<Mock>, Slack) {
+    pub async fn serve(open: Value, reply: Value, steps: Vec<Step>) -> (Arc<Mock>, Slack) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
         let addr: SocketAddr = listener.local_addr().expect("mock address");
         let open = serde_json::from_str(
@@ -748,7 +761,7 @@ mod tests {
         }
     }
 
-    pub(super) fn opened() -> Value {
+    pub fn opened() -> Value {
         json!({ "ok": true, "url": "{socket}" })
     }
 

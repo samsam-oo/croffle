@@ -22,7 +22,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use croffle_engine::Fault;
 use croffle_engine::auth::{Auth, Kind};
-use croffle_engine::channels::{self, Adapter, Channels, Command, Incoming, Sink};
+use croffle_engine::channels::{self, Adapter, Channels, Command, Incoming, Intake as _, Sink};
 use croffle_engine::chat::Chat;
 use croffle_engine::db::PgPool;
 use croffle_engine::guard;

@@ -22,11 +22,7 @@ const CHANNEL_OBFUSCATED: u64 = 1 << 17;
 /// `d:guild:channel` resumes after a channel of that guild. A zero channel
 /// continues with the next guild, also after a completely filtered page.
 /// Never use a supplied guild ID as a path: ask for membership again.
-pub(crate) async fn directory(
-    c: &Connection,
-    s: &Secrets,
-    cursor: Option<&str>,
-) -> Result<Page, Fault> {
+pub async fn directory(c: &Connection, s: &Secrets, cursor: Option<&str>) -> Result<Page, Fault> {
     let (guild, channel) = match cursor {
         None => (0, 0),
         Some(cursor) => {

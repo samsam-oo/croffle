@@ -8,9 +8,10 @@ use tokio::net::TcpListener;
 use url::Url;
 
 use super::*;
+use crate::channels::mocks::Loopback;
 use crate::channels::registry::Secrets;
-use crate::channels::testing::{Database, Loopback};
 use crate::ingress::IngressPolicy;
+use croffle_engine_core::testing::Database;
 
 const SLACK_ROOM: &str = "C0TESTROOM";
 const SLACK_USER: &str = "U0TESTUSER";

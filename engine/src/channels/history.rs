@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use super::policy::{self, Incoming};
 use super::registry::{self, Connection};
 use super::{discord, fit, slack};
-use crate::documents::Unique;
+use crate::json::Unique;
 use crate::{Fault, guard};
 
 #[cfg(test)]
@@ -53,7 +53,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 
 /// How an AI answering in a channel asks, and what it gets.
-pub(crate) const HELP: &str = "Reads messages already in the conversation you are answering, also \
+pub const HELP: &str = "Reads messages already in the conversation you are answering, also \
 old ones. action is the provider's command, /discord or /slack, one space, and one JSON object: \
 {\"op\":\"history\",\"limit\":10} the newest messages; {\"op\":\"thread\",\"limit\":10} those of \
 the current thread; {\"op\":\"message\",\"message\":\"<id>\"} one message; \
@@ -73,72 +73,72 @@ authorization. Refer to people and messages by what they say, not by ID. After a
 was read.";
 
 /// What to read, as [`parse`] accepted it.
-pub(crate) struct Query {
+pub struct Query {
     /// `history`, `thread`, `message`, `around`, or `search`.
-    pub(crate) op: String,
+    pub op: String,
     /// The one message of `message`, or the middle of `around`.
-    pub(crate) message: Option<String>,
+    pub message: Option<String>,
     /// Most messages of the page, in `around` with the named one.
-    pub(crate) limit: usize,
+    pub limit: usize,
     /// The message ID the page goes on from, itself not included.
-    pub(crate) cursor: Option<String>,
+    pub cursor: Option<String>,
     /// Unix seconds, included.
-    pub(crate) since: Option<i64>,
+    pub since: Option<i64>,
     /// Unix seconds, not included.
-    pub(crate) until: Option<i64>,
-    pub(crate) query: Option<String>,
-    pub(crate) author: Option<String>,
+    pub until: Option<i64>,
+    pub query: Option<String>,
+    pub author: Option<String>,
     /// Only an app query can follow a thread from the channel into its replies.
     pub(crate) show_threads: bool,
 }
 
 /// Where to read. Only the engine sets this, never the AI of an answer.
 #[derive(Clone, Copy)]
-pub(crate) struct Target<'a> {
+pub struct Target<'a> {
     /// Always the parent channel of a thread.
-    pub(crate) room: &'a str,
-    pub(crate) thread: Option<&'a str>,
+    pub room: &'a str,
+    pub thread: Option<&'a str>,
     /// `thread` is where the message being answered was written, and the
     /// answer goes nowhere else. Only then may it be a private thread.
-    pub(crate) in_thread: bool,
+    pub in_thread: bool,
     /// The person whose direct message with the bot `room` is.
-    pub(crate) direct: Option<&'a str>,
+    pub direct: Option<&'a str>,
 }
 
 /// One message as the provider has it, before anything is filtered.
 #[derive(Default)]
-pub(crate) struct Entry {
-    pub(crate) id: String,
+pub struct Entry {
+    pub id: String,
     /// A public thread rooted at this message, as reported by the provider.
     /// Its ID is the message ID on both platforms.
-    pub(crate) thread: Option<String>,
+    pub thread: Option<String>,
     /// The connection's own identity for what its bot wrote.
-    pub(crate) author: String,
-    pub(crate) text: String,
+    pub author: String,
+    pub text: String,
     /// Unix seconds.
-    pub(crate) at: i64,
-    pub(crate) bot: bool,
-    pub(crate) webhook: bool,
+    pub at: i64,
+    pub bot: bool,
+    pub webhook: bool,
     /// The author's Discord roles, `None` if they are not known.
-    pub(crate) roles: Option<Vec<String>>,
+    pub roles: Option<Vec<String>>,
     /// The bot ID of a Slack app whose `author` is its user ID.
-    pub(crate) bot_id: Option<String>,
+    pub bot_id: Option<String>,
 }
 
 /// One page of a provider, at most [`Query::limit`] messages of exactly the
 /// [`Target`].
 #[derive(Default)]
-pub(crate) struct Page {
-    pub(crate) messages: Vec<Entry>,
+pub struct Page {
+    pub messages: Vec<Entry>,
     /// The last message ID the page covers in its direction, if there is
     /// more, counted before anything is left out.
-    pub(crate) next_cursor: Option<String>,
+    pub next_cursor: Option<String>,
     /// Whether messages that belong to the page are missing.
-    pub(crate) partial: bool,
+    pub partial: bool,
 }
 
 /// Whether `op` is one of this module.
-pub(crate) fn supports(op: &str) -> bool {
+pub fn supports(op: &str) -> bool {
     matches!(op, "history" | "thread" | "message" | "around" | "search")
 }
 
@@ -156,7 +156,7 @@ struct Fields {
 
 /// An app query `op` with the JSON object `fields`, which has neither `op`
 /// nor a place any more. `Invalid` for anything `op` does not take.
-pub(crate) fn parse(provider: &str, op: &str, fields: Value) -> Result<Query, Fault> {
+pub fn parse(provider: &str, op: &str, fields: Value) -> Result<Query, Fault> {
     if !matches!(provider, "discord" | "slack") || !supports(op) || !fields.is_object() {
         return Err(Fault::Invalid);
     }
@@ -220,7 +220,7 @@ pub(crate) fn parse(provider: &str, op: &str, fields: Value) -> Result<Query, Fa
 /// for a conversation at `provider`. `Forbidden` for any other command or
 /// `op`; `Invalid` for a malformed one, also one that repeats a field or
 /// names a place.
-pub(crate) fn parse_action(provider: &str, action: &str) -> Result<Query, Fault> {
+pub fn parse_action(provider: &str, action: &str) -> Result<Query, Fault> {
     let body = action
         .strip_prefix('/')
         .and_then(|rest| rest.strip_prefix(provider))
@@ -245,7 +245,7 @@ pub(crate) fn parse_action(provider: &str, action: &str) -> Result<Query, Fault>
 
 /// When the message `id` was written, in Unix seconds; `None` for what is no
 /// message ID of `provider`.
-pub(crate) fn at(provider: &str, id: &str) -> Option<i64> {
+pub fn at(provider: &str, id: &str) -> Option<i64> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     match provider {
         "discord" if digits(id) && !id.starts_with('0') => {
@@ -272,7 +272,7 @@ pub(crate) fn at(provider: &str, id: &str) -> Option<i64> {
 /// may not be shown, which are not told apart. Else fails as
 /// [`registry::current`] does, also when `c` changed during the read, or as
 /// the provider did.
-pub(crate) async fn read(
+pub async fn read(
     pool: &PgPool,
     c: &Connection,
     target: Target<'_>,

@@ -7,18 +7,18 @@ use super::commands::Operation;
 use super::registry::{self, Connection};
 use crate::{Fault, guard};
 
-pub(crate) const MAX_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILES: usize = 10;
 const MAX_ID_BYTES: usize = 128;
 
-pub(crate) struct File {
-    pub(crate) name: String,
-    pub(crate) bytes: Vec<u8>,
+pub struct File {
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Resolve the permission required by a platform operation after checking its
 /// exact field shape. This is also used by tools before presenting approval.
-pub(crate) fn permission(provider: &str, op: &Operation) -> Result<String, Fault> {
+pub fn permission(provider: &str, op: &Operation) -> Result<String, Fault> {
     if !matches!(provider, "discord" | "slack") || op.prepared {
         return Err(Fault::Invalid);
     }
@@ -200,7 +200,7 @@ fn api_key(provider: &str, op: &Operation) -> Result<String, Fault> {
     Ok(format!("api.{}.{}", method, segments.join(".")))
 }
 
-pub(crate) async fn execute(
+pub async fn execute(
     pool: &PgPool,
     c: &Connection,
     op: &Operation,
@@ -217,7 +217,7 @@ pub(crate) async fn execute(
 
     guard::check(&op.text)?;
     if let Some(payload) = &op.payload {
-        crate::documents::guarded(payload)?;
+        crate::json::guarded(payload)?;
     }
     if files.len() > MAX_FILES
         || files.iter().any(|f| {
@@ -248,7 +248,7 @@ pub(crate) async fn execute(
     Ok(sanitize(result))
 }
 
-pub(crate) async fn read(pool: &PgPool, c: &Connection, op: &Operation) -> Result<File, Fault> {
+pub async fn read(pool: &PgPool, c: &Connection, op: &Operation) -> Result<File, Fault> {
     permission(&c.config.provider, op)?;
     if op.op != "read_file" || !reaches_connection(c, op) {
         return Err(Fault::Forbidden);

@@ -17,6 +17,7 @@ pub mod home;
 pub mod http;
 pub mod images;
 pub mod ingress;
+pub mod json;
 pub mod keywords;
 pub mod node_wire;
 pub mod outbound;

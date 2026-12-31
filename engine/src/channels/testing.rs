@@ -4,7 +4,6 @@
 //! [`Screen`], for those whose bot takes screenshots, and [`codex`], for those
 //! that have pictures made.
 
-use std::cell::RefCell;
 use std::fs;
 use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +16,6 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-use url::Url;
 
 pub(crate) use croffle_engine_core::testing::Database;
 
@@ -30,36 +28,6 @@ use crate::{nodes, server};
 /// A picture as a node may send it: start of image, a marker, bytes that are
 /// no text, end of image.
 pub(crate) const JPEG: [u8; 9] = [0xff, 0xd8, 0xff, 0xe0, 0, b'\r', b'\n', 0xff, 0xd9];
-
-thread_local! {
-    static PLATFORMS: RefCell<Option<[Url; 2]>> = const { RefCell::new(None) };
-}
-
-/// While it lives, Slack and Discord are the loopback APIs given here, for
-/// whatever runs on this thread. A `TEST_API` ends at a spawned task, but
-/// every task of a `#[tokio::test]` shares the test's thread.
-pub(crate) struct Loopback(());
-
-impl Loopback {
-    pub(crate) fn set(slack: Url, discord: Url) -> Self {
-        PLATFORMS.set(Some([slack, discord]));
-        Self(())
-    }
-
-    pub(super) fn slack() -> Option<Url> {
-        PLATFORMS.with_borrow(|apis| apis.as_ref().map(|[slack, _]| slack.clone()))
-    }
-
-    pub(super) fn discord() -> Option<Url> {
-        PLATFORMS.with_borrow(|apis| apis.as_ref().map(|[_, discord]| discord.clone()))
-    }
-}
-
-impl Drop for Loopback {
-    fn drop(&mut self) {
-        PLATFORMS.set(None);
-    }
-}
 
 /// A paired node linked to an engine that lets it do nothing but show its
 /// screen: no command runs on it and no file is read from it.

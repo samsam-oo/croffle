@@ -17,24 +17,13 @@ fn string<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 fn api() -> Result<Api, Fault> {
-    #[cfg(test)]
-    {
-        Ok(Api {
-            client: outbound::client()?,
-            url: super::TEST_API
-                .try_with(Clone::clone)
-                .ok()
-                .or_else(crate::channels::testing::Loopback::slack)
-                .ok_or(Fault::Unavailable)?,
-            idle: std::time::Duration::from_secs(10),
-        })
+    #[cfg(any(test, feature = "testing"))]
+    if crate::channels::mocked() {
+        return super::mock(std::time::Duration::from_secs(10));
     }
-    #[cfg(not(test))]
-    {
-        static CLIENT: std::sync::LazyLock<Option<reqwest::Client>> =
-            std::sync::LazyLock::new(|| outbound::client().ok());
-        Api::new(CLIENT.clone().ok_or(Fault::Unavailable)?)
-    }
+    static CLIENT: std::sync::LazyLock<Option<reqwest::Client>> =
+        std::sync::LazyLock::new(|| outbound::client().ok());
+    Api::new(CLIENT.clone().ok_or(Fault::Unavailable)?)
 }
 
 fn required<'a>(op: &'a Operation, key: &str) -> Result<&'a str, Fault> {
@@ -109,7 +98,7 @@ fn passive(value: &Value) -> bool {
 /// `text` is what notifications and screen readers tell, attachments, or
 /// both, with no mass mention and nothing to click but links. The rest of
 /// Slack's rules is left to Slack.
-pub(crate) fn postable(op: &Operation) -> bool {
+pub fn postable(op: &Operation) -> bool {
     let Some(payload) = op.payload.as_ref().filter(|payload| payload.is_object()) else {
         return false;
     };
@@ -191,7 +180,7 @@ async fn verify_message(api: &Api, token: &str, op: &Operation) -> Result<Value,
 fn approved_file_url(raw: &str) -> Result<url::Url, Fault> {
     let u = url::Url::parse(raw).map_err(|_| Fault::Unavailable)?;
     let host = u.host_str().ok_or(Fault::Unavailable)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     let mocked_loopback = super::TEST_API
         .try_with(|api| {
             u.scheme() == "http"
@@ -201,7 +190,7 @@ fn approved_file_url(raw: &str) -> Result<url::Url, Fault> {
                 && u.path().starts_with("/upload")
         })
         .unwrap_or(false);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "testing")))]
     let mocked_loopback = false;
     let trusted = u.scheme() == "https"
         && u.port().is_none()
@@ -246,7 +235,7 @@ async fn download(api: &Api, token: Option<&str>, raw: &str) -> Result<Vec<u8>, 
 /// Performs `op`, which [`platform::permission`] has checked.
 ///
 /// [`platform::permission`]: crate::channels::platform::permission
-pub(crate) async fn platform_execute(
+pub async fn platform_execute(
     pool: &crate::db::PgPool,
     _c: &Connection,
     s: &Secrets,
@@ -480,7 +469,7 @@ fn scalar(v: &Value) -> Result<String, Fault> {
     }
 }
 
-pub(crate) async fn platform_read(
+pub async fn platform_read(
     _pool: &crate::db::PgPool,
     _c: &Connection,
     s: &Secrets,

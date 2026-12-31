@@ -25,7 +25,7 @@ use crate::channels::{Channels, Managed};
 const MAX_SEEN: usize = 256;
 
 #[derive(Default)]
-pub(in crate::channels) struct Turns {
+pub struct Turns {
     /// The ID of the next listener.
     next: u64,
     active: Vec<Active>,
@@ -79,7 +79,7 @@ fn turns(managed: &Managed) -> MutexGuard<'_, Turns> {
 }
 
 /// Hears of a stop until dropped.
-pub(crate) struct Listener {
+pub struct Listener {
     managed: Arc<Managed>,
     id: u64,
     stopped: watch::Receiver<bool>,
@@ -87,7 +87,7 @@ pub(crate) struct Listener {
 
 impl Listener {
     /// Whether the turn was stopped by now.
-    pub(crate) fn fired(&self) -> bool {
+    pub fn fired(&self) -> bool {
         *self.stopped.borrow()
     }
 }
@@ -104,7 +104,7 @@ impl Drop for Listener {
 /// shows no button: outside threads, for apps and webhooks, and with typing
 /// turned off. Call it before showing any progress, so that no stop is
 /// missed.
-pub(crate) fn listen(
+pub fn listen(
     channels: &Channels,
     c: &Connection,
     m: &Incoming,
@@ -138,7 +138,7 @@ pub(crate) fn listen(
 /// Takes the stop that `user` pressed in `thread` of `room` at `event_ts`,
 /// as Slack reported it to `c`. Does nothing if it is not for a turn that
 /// listens.
-pub(crate) fn received(
+pub fn received(
     channels: &Channels,
     c: &Connection,
     room: &str,
@@ -168,7 +168,7 @@ pub(crate) fn received(
 
 /// Waits until the turn is stopped: forever without a listener, and not at
 /// all once it was. Dropping the wait loses nothing.
-pub(crate) async fn cancelled(listener: &mut Option<Listener>) {
+pub async fn cancelled(listener: &mut Option<Listener>) {
     if let Some(listener) = listener
         && listener.stopped.wait_for(|stopped| *stopped).await.is_ok()
     {

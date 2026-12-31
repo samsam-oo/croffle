@@ -37,14 +37,13 @@ use super::{
 };
 use crate::channels::commands::Operation;
 use crate::channels::registry::{Config, Connection, Secrets};
-use crate::channels::{policy, runtime};
-use crate::http::AppState;
+use crate::channels::{Channels, Inbox, mocked, policy};
 use crate::text::invisible;
 use crate::{Fault, guard, outbound, risk};
 
-pub(crate) use directory::directory;
-pub(crate) use extended::{platform_execute, platform_read, postable};
-pub(crate) use history::history;
+pub use directory::directory;
+pub use extended::{platform_execute, platform_read, postable};
+pub use history::history;
 
 /// Time for one lookup while the Gateway session waits for it.
 const LOOKUP: Duration = Duration::from_secs(5);
@@ -89,23 +88,27 @@ impl Sessions {
 }
 
 fn link(s: &Secrets) -> Result<Link, Fault> {
-    #[cfg(not(test))]
-    let api = super::API.to_owned();
     // Tests reach their own mock or nothing.
-    #[cfg(test)]
-    let api = super::TEST_API
+    #[cfg(any(test, feature = "testing"))]
+    let mock = super::TEST_API
         .try_with(Clone::clone)
         .ok()
-        .or_else(crate::channels::testing::Loopback::discord)
-        .ok_or(Fault::Unavailable)?
-        .to_string();
+        .or_else(crate::channels::mocks::Loopback::discord)
+        .map(|api| api.to_string());
+    #[cfg(not(any(test, feature = "testing")))]
+    let mock: Option<String> = None;
+    let api = match mock {
+        Some(mock) => mock,
+        None if mocked() => return Err(Fault::Unavailable),
+        None => super::API.to_owned(),
+    };
     let client = CLIENT.as_ref().map_err(|fault| *fault)?.clone();
     Link::new(client, s.token.clone(), &api, GATEWAY, HANDSHAKE)
 }
 
 /// The user ID of the bot `s` signs in. A token Discord refuses, or one of
 /// a person, is `Invalid`.
-pub(crate) async fn validate(s: &Secrets) -> Result<String, Fault> {
+pub async fn validate(s: &Secrets) -> Result<String, Fault> {
     if !s.app_token.is_empty() {
         return Err(Fault::Invalid);
     }
@@ -125,13 +128,18 @@ pub(crate) async fn validate(s: &Secrets) -> Result<String, Fault> {
 
 /// Runs one Gateway session of `c`, resuming the previous one if possible.
 /// `Ok` when Discord asks for a reconnect.
-pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Result<(), Fault> {
+pub async fn listen(
+    channels: &Channels,
+    inbox: &dyn Inbox,
+    c: &Connection,
+    s: &Secrets,
+) -> Result<(), Fault> {
     let link = link(s)?;
     let live = Live {
-        state,
+        inbox,
         intake: Intake::new(&link, c),
     };
-    let mut kept = Kept::take(&state.channels.managed.sessions, c);
+    let mut kept = Kept::take(&channels.managed.sessions, c);
     link.run(&live, &mut kept.session).await
 }
 
@@ -172,7 +180,7 @@ impl Drop for Kept<'_> {
 }
 
 struct Live<'a> {
-    state: &'a AppState,
+    inbox: &'a dyn Inbox,
     intake: Intake<'a>,
 }
 
@@ -183,7 +191,7 @@ impl Handler for Live<'_> {
         if user != c.identity {
             return Err(Fault::Forbidden);
         }
-        runtime::connected(self.state, &c.id);
+        self.inbox.connected();
         Ok(())
     }
 
@@ -199,7 +207,7 @@ impl Handler for Live<'_> {
 impl Live<'_> {
     async fn accept(&self, heard: Result<Option<policy::Incoming>, Fault>) -> Result<(), Fault> {
         match heard {
-            Ok(Some(message)) => runtime::accept(self.state, self.intake.c, message).await,
+            Ok(Some(message)) => self.inbox.accept(message).await,
             Ok(None) => Ok(()),
             // A deleted channel stays unknown, so replaying the event would
             // never end.
@@ -678,7 +686,7 @@ fn roles(member: &Value) -> Option<Vec<String>> {
 /// is its own message starts that thread, or uses it if it exists; one that is
 /// `prepared` only uses it. For the other operations `thread` is where the
 /// message already is.
-pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
+pub async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
     let link = link(s)?;
     match op.op.as_str() {
         "send" | "reply" => post(&link, c, op).await,
@@ -716,7 +724,7 @@ pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Resu
 
 /// Opens the thread of `message`, which says `text`, in `room`, or finds it if
 /// it exists. The room is checked as for [`execute`], and nothing is posted.
-pub(crate) async fn prepare(
+pub async fn prepare(
     c: &Connection,
     s: &Secrets,
     room: &str,

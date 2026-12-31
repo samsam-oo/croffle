@@ -28,7 +28,7 @@
 //! connection, its grants included, are unchanged. Every other operation is
 //! logged by the caller as verb and op alone.
 //!
-//! A sent message is handed to [`conversation::sent`], so an answer to it
+//! A sent message is handed to [`kept::sent`], so an answer to it
 //! finds the bot that wrote it. [`legacy`] keeps the fixed-room commands
 //! (`/say`, `/react`, `/recent`) off a room that a managed connection covers,
 //! where they would bypass its grants. [`guides`] are the built-in skills
@@ -45,7 +45,7 @@ use super::parse;
 use crate::auth::Auth;
 use crate::channels::commands::{self, Operation};
 use crate::channels::registry::{self, Connection, Grant};
-use crate::channels::{Channels, conversation, directory, history};
+use crate::channels::{Channels, directory, history, kept};
 use crate::images::Picture;
 use crate::{Fault, guard, risk};
 
@@ -489,11 +489,11 @@ pub(super) async fn execute(
                 Some(c) => c,
             };
             registry::current(context.pool, &c).await?;
-            let recent = conversation::recent(
+            let recent = kept::recent(
                 context.pool,
                 &c,
                 &request.channel,
-                conversation::RecentOptions {
+                kept::RecentOptions {
                     limit: request.limit,
                     query: request.query.as_deref(),
                     cursor: request.cursor.as_deref(),
@@ -788,7 +788,7 @@ async fn dispatch(
         return Ok(json!({ "ok": true }));
     }
     // The message is out: a failure here must not make the agent repeat it.
-    if let Err(fault) = conversation::sent(context.pool, c, context.bot, op, &result).await {
+    if let Err(fault) = kept::sent(context.pool, c, context.bot, op, &result).await {
         tracing::warn!(fault = fault.code(), "sent channel message not recorded");
     }
     Ok(json!({ "message": result }))

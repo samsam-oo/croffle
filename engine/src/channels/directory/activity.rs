@@ -4,7 +4,7 @@
 use crate::db::PgPool;
 
 use crate::Fault;
-use crate::channels::conversation::readable;
+use crate::channels::kept::readable;
 use crate::channels::registry::Connection;
 
 const LIMIT: usize = 20;
@@ -50,11 +50,7 @@ impl Activity {
 
 /// Apply the current policy before counting a room. Even a full batch of
 /// hidden messages or posts in a single busy room must not hide older rooms.
-pub(crate) async fn rooms(
-    pool: &PgPool,
-    c: &Connection,
-    answering: bool,
-) -> Result<Vec<String>, Fault> {
+pub async fn rooms(pool: &PgPool, c: &Connection, answering: bool) -> Result<Vec<String>, Fault> {
     let mut found = Vec::new();
     let mut before = None;
     loop {
@@ -90,7 +86,7 @@ mod tests {
 
     use super::*;
     use crate::channels::registry;
-    use crate::channels::testing::Database;
+    use croffle_engine_core::testing::Database;
 
     async fn connection(db: &Database, provider: &str) -> Connection {
         let sponsor = db.pair().await;

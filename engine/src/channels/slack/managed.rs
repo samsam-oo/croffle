@@ -14,12 +14,12 @@
 //! Nothing this connection's own app posts or edits is ever taken, nor
 //! Slackbot, nor an app in a direct message.
 
-pub(crate) mod agent;
+pub mod agent;
 mod directory;
 mod history;
 
-pub(crate) use directory::directory;
-pub(crate) use history::history;
+pub use directory::directory;
+pub use history::history;
 pub(super) use history::shared;
 
 use serde_json::{Value, json};
@@ -30,10 +30,11 @@ use super::{
 };
 use crate::Fault;
 use crate::channels::commands::Operation;
+#[cfg(any(test, feature = "testing"))]
+use crate::channels::mocked;
 use crate::channels::policy::Incoming;
 use crate::channels::registry::{Connection, Secrets};
-use crate::channels::runtime;
-use crate::http::AppState;
+use crate::channels::{Channels, Inbox};
 
 /// The built-in Slackbot; its messages carry no `bot_id`.
 const SLACKBOT: &str = "USLACKBOT";
@@ -44,32 +45,22 @@ const WEBHOOKS: &str = "A0F7XDUAZ";
 /// a thread, elsewhere as a message of its own, the draft.
 const TYPING: &str = "입력 중…";
 
-#[cfg(not(test))]
 fn api() -> Result<Api, Fault> {
+    // Unit tests reach only the loopback mock they name, never Slack.
+    #[cfg(any(test, feature = "testing"))]
+    if mocked() {
+        return super::mock(std::time::Duration::from_millis(200));
+    }
     static CLIENT: std::sync::LazyLock<Option<reqwest::Client>> =
         std::sync::LazyLock::new(|| crate::outbound::client().ok());
     Api::new(CLIENT.clone().ok_or(Fault::Unavailable)?)
-}
-
-/// Unit tests reach only the loopback mock they name, never Slack.
-#[cfg(test)]
-fn api() -> Result<Api, Fault> {
-    Ok(Api {
-        client: crate::outbound::client()?,
-        url: super::TEST_API
-            .try_with(Clone::clone)
-            .ok()
-            .or_else(crate::channels::testing::Loopback::slack)
-            .ok_or(Fault::Unavailable)?,
-        idle: std::time::Duration::from_millis(200),
-    })
 }
 
 /// The user ID of the bot `s.token` belongs to, once Slack accepted both
 /// tokens. Anything but a bot token (`xoxb-`) with an app-level token
 /// (`xapp-`), or a token Slack rejects, is `Invalid`; an app-level token
 /// without `connections:write` is `Forbidden`.
-pub(crate) async fn validate(s: &Secrets) -> Result<String, Fault> {
+pub async fn validate(s: &Secrets) -> Result<String, Fault> {
     let kind = |value: &str, prefix: &str| {
         token(value) && value.strip_prefix(prefix).is_some_and(|v| !v.is_empty())
     };
@@ -99,7 +90,12 @@ async fn bot(api: &Api, token: &str) -> Result<(String, String), Fault> {
 }
 
 /// Runs one Socket Mode session: `Ok` when Slack asks to reconnect.
-pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Result<(), Fault> {
+pub async fn listen(
+    channels: &Channels,
+    inbox: &dyn Inbox,
+    c: &Connection,
+    s: &Secrets,
+) -> Result<(), Fault> {
     let api = api()?;
     // The bot's own posts may name only its bot ID, so without it nothing
     // may be read.
@@ -112,18 +108,9 @@ pub(crate) async fn listen(state: &AppState, c: &Connection, s: &Secrets) -> Res
         &mut link,
         c,
         &own,
-        || runtime::connected(state, &c.id),
-        |stop| {
-            stop::received(
-                &state.channels,
-                c,
-                stop.room,
-                stop.thread,
-                stop.user,
-                stop.at,
-            )
-        },
-        |message| runtime::accept(state, c, message),
+        || inbox.connected(),
+        |stop| stop::received(channels, c, stop.room, stop.thread, stop.user, stop.at),
+        |message| inbox.accept(message),
     )
     .await;
     link.close().await;
@@ -536,7 +523,7 @@ fn reaches(c: &Connection, room: &str, dm: bool) -> bool {
 /// `finish_draft` is also `Invalid`, with the draft unchanged, for an answer
 /// only a new message can show: one to broadcast from its thread, or text
 /// [`update`] refuses. `discard_draft` succeeds only once the draft is gone.
-pub(crate) async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
+pub async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<String, Fault> {
     let room = op.channel.as_str();
     let rules = c.config.rules_for(room);
     if (op.dm && op.op == "send") || !reaches(c, room, op.dm) {
