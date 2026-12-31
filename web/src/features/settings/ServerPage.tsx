@@ -19,7 +19,10 @@ export const SERVER_ID = "server";
 export function ServerPage() {
   const { open, problem } = useServerSetup();
   return (
-    <SettingsPage title={t("nodes.server")}>
+    <SettingsPage
+      title={t("nodes.server")}
+      description={t("nodes.server.description")}
+    >
       <SettingsSection>
         <SettingsGroup>
           <SettingsRow

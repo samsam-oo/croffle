@@ -2,6 +2,8 @@ import type { Area } from "../messages";
 
 export default {
   "vault.title": "Vault",
+  "vault.description":
+    "Keep sensitive information and choose how your bots may use it.",
   "vault.builtIn": "Built-in Vault",
   "vault.engine": "Engine",
   "vault.node": "Node {id}",
@@ -198,7 +200,7 @@ export default {
   "vault.live.edit.badTitle":
     "Use a nonblank title up to 512 bytes without control characters.",
   "vault.live.edit.badWebsite":
-    "Use an http:// or https:// website up to 2 KB without credentials, a query or a fragment.",
+    "Use an HTTPS website up to 2 KB without credentials, a query or a fragment.",
   "vault.live.edit.badUsername":
     "Use a nonblank username up to 512 bytes, not a URL or token.",
   "vault.live.edit.tooMuch":
@@ -249,7 +251,7 @@ export default {
   "vault.editor.problem.dashlane":
     "Paste only the dls_ value from dcli devices register.",
   "vault.editor.problem.origin":
-    "Use the exact http:// or https:// origin without a path or trailing slash.",
+    "Use the exact HTTPS origin without a path or trailing slash.",
   "vault.editor.problem.values":
     "Limit values to 128 KB total, including encoded files.",
   "vault.editor.problem.reference": "Limit each reference to 2 KB.",

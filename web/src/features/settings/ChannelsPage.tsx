@@ -267,6 +267,7 @@ export function ChannelsPage({
   return (
     <SettingsPage
       title={t("channels.title")}
+      description={t("channels.description")}
       action={
         <Dialog
           instant

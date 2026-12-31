@@ -1210,7 +1210,11 @@ export function NodesPage({
   };
 
   return (
-    <SettingsPage title={t("nodes.title")} action={<AddNode engine={engine} />}>
+    <SettingsPage
+      title={t("nodes.title")}
+      description={t("nodes.description")}
+      action={<AddNode engine={engine} />}
+    >
       {desktop ? (
         <ThisComputer
           id={NODES_ID}

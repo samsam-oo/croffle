@@ -6,7 +6,7 @@ import { Problem } from "./Problem";
 import type { Telemetry } from "./useTelemetry";
 
 /**
- * The account's usage and crash report choice. A change is sent at once;
+ * The engine-wide usage and crash report choice. A change is sent at once;
  * a failed save can be sent again from here.
  */
 export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {

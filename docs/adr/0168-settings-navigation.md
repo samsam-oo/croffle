@@ -11,9 +11,6 @@
   (proposed): desktop Settings and its detail links temporarily replace the
   address without entering workspace history or recent pages. Phone Settings
   remains a tab with navigable detail pages.
-- Amended in part by [ADR-batch25-settings](ADR-batch25-settings.md)
-  (proposed): item 2 and the ranking in item 3 are gone; the bots are listed on
-  the Bot settings page.
 
 ## Context
 

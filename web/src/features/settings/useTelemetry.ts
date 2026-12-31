@@ -41,7 +41,7 @@ function refused(error: unknown): boolean {
 }
 
 /**
- * The account's usage and crash report choice. Nothing is reported before
+ * The engine-wide usage and crash report choice. Nothing is reported before
  * it was answered: then one `app_open` per page load, and one `app_crash`
  * on the first uncaught error or rejection, without any detail of it, after
  * the engine confirms the choice is still on. Opting out stops both at

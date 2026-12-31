@@ -136,7 +136,11 @@ export function ArchiveDetails({
         <ArrowLeft className="size-4" aria-hidden="true" />
         {t("roster.archiveUi.back")}
       </Button>
-      {item === undefined ? null : (
+      {item === undefined ? (
+        <p className="py-20 text-center text-sm text-muted-foreground">
+          {t("roster.archiveUi.select")}
+        </p>
+      ) : (
         <>
           <div className="flex items-center justify-between gap-3">
             <ArchiveMark item={item} />
@@ -147,9 +151,18 @@ export function ArchiveDetails({
               {kind}
             </Badge>
           </div>
-          <p className="text-xl font-semibold tracking-tight text-foreground">
-            <ArchiveText text={item.title} term={term} />
-          </p>
+          <div className="flex flex-col gap-2">
+            <p className="text-xl font-semibold tracking-tight text-foreground">
+              <ArchiveText text={item.title} term={term} />
+            </p>
+            <p className="text-xs leading-normal text-muted-foreground">
+              {item.kind === "closed"
+                ? t("roster.archiveUi.closedHelp")
+                : item.kind === "folder"
+                  ? t("roster.archiveUi.folderHelp", { count: item.returning })
+                  : t("roster.archiveUi.chatHelp")}
+            </p>
+          </div>
           <dl
             className="
               grid grid-cols-3 gap-x-3 gap-y-4 rounded-xl bg-background p-4

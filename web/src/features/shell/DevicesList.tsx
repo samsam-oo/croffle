@@ -790,7 +790,10 @@ export function DevicesList({
   }
 
   return (
-    <SettingsSection title={t("nodes.devices.connected")}>
+    <SettingsSection
+      title={t("nodes.devices.connected")}
+      description={t("nodes.devices.explanation")}
+    >
       <SettingsGroup id={id}>{rows}</SettingsGroup>
       <ConfirmRevoke
         target={pending}

@@ -2862,8 +2862,8 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
 - **[Vault](#vault-and-secure-forms)** has items, providers,
   lock controls and recent activity. Edits take effect when you save them.
 - **[Schedules](#schedules)** lists everything your bots do at a set time.
-- **Bot settings** lists your bots, with a search. Choose one to open its
-  settings; "All bots" leads back to the list.
+- **Bots** shows up to six bots based on recent and frequent chats.
+  "Show more" lists the rest in place; "Show less" hides them again.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
 - **Administration** has [Members](#local-accounts) and
   [Federation](#hosting-a-shared-room) for the owner and admins only.

@@ -2,6 +2,7 @@ import type { Area } from "../messages";
 
 export default {
   "channels.title": "채널",
+  "channels.description": "Discord, Slack과 웹훅에서 봇을 만나세요.",
   "channels.connected": "연결된 채널",
   "channels.access.note":
     "허용한 사람은 이 봇의 권한으로 작업을 요청할 수 있어요. 채널 범위와 사용할 기억·도구를 함께 확인해 주세요.",

@@ -14,7 +14,8 @@ export default {
   "policies.approvals.commands.hint":
     "Risky commands and file access on nodes.",
   "policies.approvals.mcp": "MCP tools",
-  "policies.approvals.mcp.hint": "Server and app tool calls.",
+  "policies.approvals.mcp.hint":
+    "Server and app tool calls. At the exact HTTPS origin, live logins from granted 1Password/Dashlane connections need approval only on Manual.",
   "policies.approvals.mcpSetup": "MCP setup",
   "policies.approvals.mcpSetup.hint":
     "Add or assign servers, rename app accounts.",

@@ -2590,7 +2590,8 @@ describe("bot AI effort and Fast mode", () => {
         icon: BotIcon,
         items: [],
         subpages: {
-          all: "All bots",
+          label: "Bots",
+          empty: "No bots yet.",
           entries: BOTS.map((bot) => ({ id: bot.id, title: bot.name })),
         },
       },
@@ -2616,15 +2617,16 @@ describe("bot AI effort and Fast mode", () => {
       </SettingsShell>,
     );
 
-    const search = screen.getByRole("searchbox", { name: "Search settings" });
-    await user.type(search, "Second{Enter}");
+    const bots = screen.getByRole("list", { name: "Recent bots" });
+    await user.click(within(bots).getByRole("button", { name: "Second" }));
     await screen.findByRole("region", { name: "Second" });
     expectDetail("Second");
-    await user.clear(search);
-    await user.type(search, "Helper{Enter}");
+    await user.click(within(bots).getByRole("button", { name: "Helper" }));
     await screen.findByRole("region", { name: "Helper" });
     expectDetail("Helper");
-    await user.clear(search);
+    expect(
+      within(bots).getByRole("button", { name: "Helper" }),
+    ).toHaveAttribute("aria-current", "page");
     await waitFor(() => {
       expect(shownSteps()).toEqual([[WORK, "Fake Beta"]]);
     });
@@ -2695,14 +2697,13 @@ describe("bot AI effort and Fast mode", () => {
 
     // Another bot from the menu, inside Settings, which stays open; the
     // saved level stays with its own bot.
-    await user.type(search, "Second{Enter}");
+    await user.click(within(bots).getByRole("button", { name: "Second" }));
     await screen.findByRole("region", { name: "Second" });
     expectDetail("Second");
     await findAccount(1);
     expect(shownSteps()).toEqual([[HOME, AUTO_LABEL]]);
     expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
-    await user.clear(search);
-    await user.type(search, "Helper{Enter}");
+    await user.click(within(bots).getByRole("button", { name: "Helper" }));
     await screen.findByRole("region", { name: "Helper" });
     expectDetail("Helper");
     await findAccount(1);
@@ -3172,12 +3173,7 @@ describe("bot settings tabs", () => {
     const settings = new AiSettings(KEY);
     const page = (target: SettingsTarget | null, botId = 1) => (
       <SettingsJumpContext
-        value={{
-          target,
-          jump: () => undefined,
-          name: () => undefined,
-          openPage: () => undefined,
-        }}
+        value={{ target, jump: () => undefined, name: () => undefined }}
       >
         <AiSection
           settings={settings}
@@ -3356,6 +3352,10 @@ describe("bot approvals", () => {
     expect(await options(user, modeSelect())).toEqual(["Auto", "Manual"]);
     expect(shownPolicy()).toEqual(policy("auto"));
     expect(policyWrites()).toEqual([]);
+    const mcpHint = within(approvalsSection()).getByText(
+      /At the exact HTTPS origin, live logins from granted 1Password\/Dashlane connections need approval only on Manual/u,
+    );
+    expect(mcpHint).toBeVisible();
 
     await pickOption(user, modeSelect(), "Manual");
     await waitFor(() => {
@@ -3366,6 +3366,7 @@ describe("bot approvals", () => {
     ]);
     expect(modeSelect().textContent).toBe("Manual");
     expect(shownPolicy()).toEqual(policy("manual"));
+    expect(mcpHint).toBeVisible();
 
     // The shown mode again writes nothing.
     await pickOption(user, modeSelect(), "Manual");

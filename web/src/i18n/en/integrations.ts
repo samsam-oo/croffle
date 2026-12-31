@@ -9,6 +9,8 @@ export default {
   "integrations.saved": "Saved.",
 
   "integrations.title": "Apps",
+  "integrations.description":
+    "Connect app accounts and external tools for your bots.",
   "integrations.connect": "Connect app",
   "integrations.full":
     "All {max} app accounts are in use. Disconnect one to add another.",

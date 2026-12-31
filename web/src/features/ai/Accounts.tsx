@@ -323,6 +323,7 @@ export function Accounts({
   return (
     <SettingsPage
       title={accountsTitle()}
+      description={t("accounts.description")}
       action={
         <Button
           ref={addButton}
@@ -365,7 +366,11 @@ export function Accounts({
         />
       ) : null}
       {ordered.length > 0 ? (
-        <SettingsSection id={TARGET} title={t("accounts.connected")}>
+        <SettingsSection
+          id={TARGET}
+          title={t("accounts.connected")}
+          description={t("accounts.description.order")}
+        >
           <SettingsGroup>
             <ul className="flex flex-col">
               {ordered.map((account) => (

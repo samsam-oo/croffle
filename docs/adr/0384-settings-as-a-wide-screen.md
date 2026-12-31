@@ -18,7 +18,6 @@
   [0355](0355-a-menu-on-every-right-click-and-shortcuts-to-change.md) for the
   visible shortcut reset.
 - 2026-12-31: amended in part by [0393](0393-send-a-real-test-notification.md) (proposed): Notifications sends a real test instead of showing a preview.
-- 2026-12-31: amended in part by [ADR-batch25-settings](ADR-batch25-settings.md) (proposed): Bot settings starts with a list of bots instead of keeping recent bots at hand.
 
 ## Context
 

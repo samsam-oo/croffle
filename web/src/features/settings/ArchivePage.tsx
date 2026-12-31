@@ -441,7 +441,11 @@ function ArchiveBrowser({
   };
 
   return (
-    <SettingsPage title={t("settings.page.archived")} wide>
+    <SettingsPage
+      title={t("settings.page.archived")}
+      description={t("roster.archiveUi.description")}
+      wide
+    >
       <SettingsSection
         id={ARCHIVE_ID}
         busy={tree === undefined && online && closed.length === 0}
@@ -545,6 +549,7 @@ function ArchiveBrowser({
                   }}
                   label={t("roster.archiveUi.includeBody")}
                 />
+                <p>{t("roster.archiveUi.scopeHelp")}</p>
               </div>
             </details>
             {body && term !== "" && !validBodyQuery ? (

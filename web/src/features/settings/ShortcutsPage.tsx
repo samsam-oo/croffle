@@ -1,5 +1,11 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import {
+  Keyboard,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -481,41 +487,47 @@ function ShortcutFilters({
 }) {
   const t = useT();
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div
-        className="
-          relative min-w-0 flex-1
-          max-lg:basis-full
-        "
-      >
-        <Search
-          aria-hidden="true"
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div
           className="
-            pointer-events-none absolute inset-y-0 left-3 my-auto size-4
-            text-muted-foreground
+            relative min-w-0 flex-1
+            max-lg:basis-full
           "
-        />
-        <LiveSearchInput
-          ref={search}
-          aria-label={t("shortcuts.search")}
-          placeholder={t("shortcuts.search.placeholder")}
-          value={query}
-          onChange={(event) => {
-            onQuery(event.target.value);
-          }}
-          className="rounded-full pl-10"
-        />
+        >
+          <Search
+            aria-hidden="true"
+            className="
+              pointer-events-none absolute inset-y-0 left-3 my-auto size-4
+              text-muted-foreground
+            "
+          />
+          <LiveSearchInput
+            ref={search}
+            aria-label={t("shortcuts.search")}
+            placeholder={t("shortcuts.search.placeholder")}
+            value={query}
+            onChange={(event) => {
+              onQuery(event.target.value);
+            }}
+            className="rounded-full pl-10"
+          />
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-pressed={onlyChanged}
+          onClick={onFilter}
+          className="gap-2 rounded-full"
+        >
+          <SlidersHorizontal aria-hidden="true" className="size-4" />
+          {t("shortcuts.onlyChanged")} <span>{formatNumber(count)}</span>
+        </Button>
       </div>
-      <Button
-        variant="secondary"
-        size="sm"
-        aria-pressed={onlyChanged}
-        onClick={onFilter}
-        className="gap-2 rounded-full"
-      >
-        <SlidersHorizontal aria-hidden="true" className="size-4" />
-        {t("shortcuts.onlyChanged")} <span>{formatNumber(count)}</span>
-      </Button>
+      <p className="flex items-start gap-2 text-xs text-muted-foreground">
+        <Keyboard aria-hidden="true" className="size-4 shrink-0" />
+        {t("shortcuts.deviceHint")}
+      </p>
     </div>
   );
 }
@@ -540,15 +552,24 @@ function ShortcutFootnote() {
   const t = useT();
   const zoomKeys = (key: string, code: string) =>
     bindingLabel({ key, code, mod: true });
-  return zoomsPage() ? (
-    <p className="text-xs leading-normal text-muted-foreground">
-      {t("shortcuts.zoomHint", {
-        larger: zoomKeys("+", "Equal"),
-        smaller: zoomKeys("-", "Minus"),
-        reset: zoomKeys("0", "Digit0"),
-      })}
-    </p>
-  ) : null;
+  return (
+    <div
+      className="
+        flex flex-col gap-1 text-xs leading-normal text-muted-foreground
+      "
+    >
+      {zoomsPage() ? (
+        <p>
+          {t("shortcuts.zoomHint", {
+            larger: zoomKeys("+", "Equal"),
+            smaller: zoomKeys("-", "Minus"),
+            reset: zoomKeys("0", "Digit0"),
+          })}
+        </p>
+      ) : null}
+      <p>{t("shortcuts.keyboardHint")}</p>
+    </div>
+  );
 }
 
 /**

@@ -1323,7 +1323,7 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /exact .*origin/,
+      "exact HTTPS origin",
     );
     expect(changes).toEqual([]);
   });
@@ -1341,7 +1341,7 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     const editor = within(screen.getByRole("dialog"));
     await user.click(editor.getByRole("button", { name: "Add item" }));
-    expect(editor.getByRole("alert")).toHaveTextContent(/exact .*origin/);
+    expect(editor.getByRole("alert")).toHaveTextContent("exact HTTPS origin");
     expect(changes).toEqual([]);
   });
 

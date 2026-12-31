@@ -52,6 +52,7 @@ export function MembersPage({
   return (
     <SettingsPage
       title={t("settings.page.members")}
+      description={t("people.members.description")}
       action={
         <Button
           size="sm"

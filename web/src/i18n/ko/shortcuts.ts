@@ -36,6 +36,9 @@ export default {
   "shortcuts.search.placeholder": "동작이나 단축키 검색",
   "shortcuts.onlyChanged": "변경한 항목",
   "shortcuts.changed": "변경됨",
+  "shortcuts.deviceHint": "이 기기에만 적용돼요. 키를 누르면 바로 저장돼요.",
+  "shortcuts.keyboardHint":
+    "키보드가 연결된 기기에서 사용할 수 있어요. 한글을 조합하는 동안에는 단축키가 동작하지 않아요.",
   "shortcuts.zoomHint":
     "{larger}, {smaller} 키로 앱 화면을 키우거나 줄이고, {reset} 키로 100%로 되돌릴 수 있어요. 이 키는 바꿀 수 없어요.",
   "shortcuts.empty": "일치하는 단축키가 없어요",

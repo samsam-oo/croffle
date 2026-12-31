@@ -2,6 +2,9 @@ import type { Area } from "../messages";
 
 export default {
   "people.message": "메시지 보내기",
+  "people.members.description": "이 서버를 함께 쓰는 사람과 역할을 관리해요.",
+  "people.federation.description":
+    "다른 Croffle 서버의 친구와 대화할 수 있게 해요.",
   "people.accept": "수락",
   "people.decline": "거절",
   "people.cancelRequest": "요청 취소",

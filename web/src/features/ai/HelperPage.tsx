@@ -128,8 +128,14 @@ export function HelperPage({
             accountId === null ? (
               offered.length === 0 ? (
                 t("ai.helper.noAccounts")
-              ) : undefined
-            ) : usable ? undefined : (
+              ) : organization === null ? undefined : (
+                t("ai.organize.helperHint")
+              )
+            ) : usable ? (
+              organization === null ? undefined : (
+                t("ai.organize.helperHint")
+              )
+            ) : (
               <span role="alert">
                 {chosen === undefined
                   ? t("ai.helper.removed")
@@ -233,6 +239,7 @@ export function HelperPage({
     <SettingsSection
       id={organization === null ? HELPER_ID : undefined}
       title={t(organization === null ? "ai.helper" : "ai.organize")}
+      description={organization === null ? undefined : t("ai.organize.note")}
       busy={(accounts === null || choice === null) && !loadFailed}
       action={
         <span role="status" className="text-sm text-muted-foreground">

@@ -1281,12 +1281,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   naming/filing are recorded in proposed
   [0381](docs/adr/0381-skills-for-chosen-bots.md),
   [0382](docs/adr/0382-security-notifications.md) and
-  [0383](docs/adr/0383-first-message-title-and-filing.md). Bot settings
-  lists the bots first, with a search, and the sidebar has no shortcuts to
-  them; pages have no introductory sentences; the theme is chosen from
-  pictures of the app; and only 1Password has a connect button of its own in
-  the Vault (owner decisions, 2026-12-31;
-  [ADR-batch25-settings](docs/adr/ADR-batch25-settings.md)). Update the engine
+  [0383](docs/adr/0383-first-message-title-and-filing.md). Update the engine
   and web client together for these features and archive metadata/search.
   Design confirmation is not a verification result.
 - Select menus in the web client (asked for by the user, 2026-12-22;
@@ -1335,7 +1330,6 @@ tied to a single bot: one node holds separate sessions for several bots.
   `/chats/<chat number>/messages/<cursor>` a chat at one message
   (see Message links below), `/chats` the chat list on a phone,
   `/settings/<page>` a Settings page,
-  `/settings/bot-settings` the list of bots,
   `/settings/bot-settings/<bot number>` one bot's page, and
   `/settings` the page list on a phone. Since a further request of the
   user that day, `/settings/<page>/<ID>` names the channel, node, device,
@@ -2328,10 +2322,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   `{"bots":[{"bot_id","approvals"}]}` lists every bot's effective
   policy in ID order; `POST /api/ai/approvals` `{"bot_id","approvals"}`
   → `{"ok":true}` saves a whole policy; `GET /api/ai` and
-  `POST /api/ai/settings` are unchanged. Bot settings opens on a list of
-  every bot, and choosing one opens its page, titled with its name (owner
-  decision, 2026-12-31;
-  [ADR-batch25-settings](docs/adr/ADR-batch25-settings.md)). Since
+  `POST /api/ai/settings` are unchanged. In the Settings sidebar,
+  Bots lists up to six bots directly, favoring recent and frequent
+  chats. "Show more" reveals the rest in place; "Show less" folds
+  them away (proposed [0168](docs/adr/0168-settings-navigation.md),
+  amending [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)).
+  Choosing a bot opens its page directly, titled with its name. Since
   2026-12-24 (the user asked for a simpler structure instead of more
   switches; the tabs are drafted in the proposed
   [0136](docs/adr/0136-bot-settings-by-task.md)) that page has four

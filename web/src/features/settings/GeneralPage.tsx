@@ -90,6 +90,7 @@ export function GeneralPage({
       request={autoOrganize}
       id="auto-topic"
       label={t("ai.organize.auto")}
+      description={t("ai.organize.hint")}
       leading={
         <FolderHeart
           className="
@@ -101,10 +102,16 @@ export function GeneralPage({
     />
   );
   return (
-    <SettingsPage title={t("settings.page.general")}>
+    <SettingsPage
+      title={t("settings.page.general")}
+      description={t("ai.general.about")}
+    >
       <AppearancePage theme={theme} onChooseTheme={onChooseTheme} />
       {children === null || children === undefined ? (
-        <SettingsSection title={t("ai.organize")}>
+        <SettingsSection
+          title={t("ai.organize")}
+          description={t("ai.organize.note")}
+        >
           <SettingsGroup>{auto}</SettingsGroup>
         </SettingsSection>
       ) : (

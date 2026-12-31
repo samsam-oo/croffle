@@ -613,6 +613,7 @@ export function VaultPage({
   return (
     <SettingsPage
       title={t("vault.title")}
+      description={t("vault.description")}
       action={data.locked ? null : emergency}
     >
       {data.locked && security}
@@ -795,7 +796,7 @@ export function VaultPage({
                     </p>
                     <div className="flex flex-wrap gap-x-3">
                       <span>
-                        {/^https?:\/\//u.test(source)
+                        {source.startsWith("https://")
                           ? tx("vault.trusted.savedFor", { site: from })
                           : tx("vault.trusted.from", { provider: from })}
                       </span>

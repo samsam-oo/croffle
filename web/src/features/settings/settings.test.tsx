@@ -450,28 +450,33 @@ function sections(dialog: HTMLElement) {
   return within(dialog).getByRole("navigation", { name: "Settings sections" });
 }
 
-/** The first step of Bot settings: every bot, one row each. */
 function botsList(dialog: HTMLElement) {
-  return within(dialog).getByRole("list", { name: "Bots" });
+  return within(dialog).getByRole("list", { name: "Recent bots" });
 }
 
-/** Opens a bot's settings from the list of bots, on either layout. */
+/** Opens the bot's settings through the full-roster picker on either layout. */
 async function openBot(user: UserEvent, name: string) {
   const dialog = await openSettings(user, "Bot settings");
   await chooseBot(user, dialog, name);
   return dialog;
 }
 
-/** Goes to the list of bots, from a bot's page or any other, and opens one. */
+/** Chooses another bot without leaving its settings page. */
 async function chooseBot(user: UserEvent, dialog: HTMLElement, name: string) {
-  const all = within(dialog).queryByRole("button", { name: "All bots" });
-  if (all !== null) await user.click(all);
-  else if (within(dialog).queryByRole("list", { name: "Bots" }) === null) {
+  if (within(dialog).queryByRole("combobox", { name: "Choose bot" }) === null) {
+    const search = within(dialog).queryByRole("searchbox", {
+      name: "Search settings",
+    });
+    if (search !== null) await user.clear(search);
     await user.click(
       within(sections(dialog)).getByRole("button", { name: "Bot settings" }),
     );
   }
-  await user.click(within(botsList(dialog)).getByRole("button", { name }));
+  await pickOption(
+    user,
+    await within(dialog).findByRole("combobox", { name: "Choose bot" }),
+    name,
+  );
   await within(dialog).findByRole("region", { name });
 }
 
@@ -1547,11 +1552,11 @@ describe("settings pages", () => {
       "data-settings-highlight",
     );
 
-    // Clearing search keeps the page of the bot it opened.
+    // Clearing search keeps the selected bot in the page's full-roster picker.
     await user.clear(search);
     expect(
-      within(dialog).getByRole("region", { name: "Second" }),
-    ).toBeVisible();
+      within(dialog).getByRole("combobox", { name: "Choose bot" }),
+    ).toHaveTextContent("Second");
     await chooseBot(user, dialog, "Helper");
     expect(
       await within(dialog).findByRole("region", { name: "Helper" }),
@@ -1720,29 +1725,30 @@ describe("settings pages", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("lists the bots first and opens each one's page from there", async () => {
+  it("lists bots directly in the sidebar and switches between them beside it", async () => {
     server.ai = {
       accounts: [],
       bots: [1, 2].map((id) => ({ bot_id: id, steps: [UNBOUND] })),
     };
     const user = userEvent.setup();
     render(<Harness bots={BOTS} botId={1} />);
-    const dialog = await openSettings(user, "Bot settings");
-    // The chat's bot is not chosen for the user.
-    expect(window.location.pathname).toBe("/settings/bot-settings");
-    expect(within(dialog).queryByRole("tablist")).not.toBeInTheDocument();
+    const dialog = await openSettings(user);
     const list = botsList(dialog);
+    const helper = within(list).getByRole("button", { name: "Helper" });
     const second = within(list).getByRole("button", { name: "Second" });
-    expect(within(list).getAllByRole("button")).toEqual([
-      within(list).getByRole("button", { name: "Helper" }),
-      second,
-    ]);
-    await waitFor(() => {
-      expect(second).toHaveAccessibleDescription("Auto");
-    });
+    expect(within(list).getAllByRole("button")).toEqual([helper, second]);
+    for (const entry of [helper, second]) {
+      expect(entry).not.toHaveAttribute("aria-current");
+    }
+    expect(
+      within(dialog).getByRole("region", { name: "Appearance" }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("region", { name: "Bot settings" }),
+    ).not.toBeInTheDocument();
 
-    // A bot opens its settings in four tabs that each show only their own
-    // parts, in order.
+    // A recent bot opens its settings beside the sidebar, which stays open,
+    // in four tabs that each show only their own parts, in order.
     await user.click(second);
     const page = await within(dialog).findByRole("region", { name: "Second" });
     expect(
@@ -1782,60 +1788,23 @@ describe("settings pages", () => {
     expect(dialog.querySelectorAll('[data-slot="settings-page"]')).toHaveLength(
       1,
     );
-
-    // Another bot is chosen from the list, which says where the user was.
-    await user.click(within(dialog).getByRole("button", { name: "All bots" }));
-    expect(window.location.pathname).toBe("/settings/bot-settings");
+    expect(second).toHaveAttribute("aria-current", "page");
     expect(
-      within(botsList(dialog)).getByRole("button", { name: "Second" }),
-    ).toHaveFocus();
-    await chooseBot(user, dialog, "Helper");
+      within(dialog).queryByRole("button", { name: "Back to bots" }),
+    ).not.toBeInTheDocument();
+
+    // Another bot is one press away.
+    await user.click(helper);
+    expect(
+      await within(dialog).findByRole("region", { name: "Helper" }),
+    ).toBeInTheDocument();
     expect(
       within(dialog).queryByRole("region", { name: "Second" }),
     ).not.toBeInTheDocument();
+    expect(helper).toHaveAttribute("aria-current", "page");
+    expect(second).not.toHaveAttribute("aria-current");
 
     // Browsing wrote nothing.
-    expect(writes()).toEqual([]);
-  });
-
-  it("tells the bots in the list apart by model, account, and channels, and searches all of it", async () => {
-    server.ai = {
-      accounts: [
-        {
-          id: 3,
-          provider: "claude",
-          label: "Work",
-          status: "signed_in",
-          last_check: null,
-          account_label: null,
-        },
-      ],
-      bots: [
-        {
-          bot_id: 1,
-          steps: [{ provider: "claude", account_id: 3, model: "" }],
-        },
-        { bot_id: 2, steps: [UNBOUND] },
-      ],
-    };
-    const user = userEvent.setup();
-    render(<Harness bots={BOTS} />);
-    const dialog = await openSettings(user, "Bot settings");
-    const list = botsList(dialog);
-    const helper = within(list).getByRole("button", { name: "Helper" });
-    await waitFor(() => {
-      expect(helper).toHaveAccessibleDescription("Claude Code · Work");
-    });
-
-    const search = within(dialog).getByRole("searchbox", {
-      name: "Search bots",
-    });
-    await user.type(search, "wORK");
-    expect(within(list).getAllByRole("button")).toEqual([helper]);
-    await user.type(search, " nothing");
-    expect(
-      within(dialog).getByText("No bots match your search."),
-    ).toBeVisible();
     expect(writes()).toEqual([]);
   });
 
@@ -1844,7 +1813,7 @@ describe("settings pages", () => {
     const view = render(
       <Harness bots={[{ id: 1, name: "Helper", sessionId: 11n }]} botId={1} />,
     );
-    let dialog = await openSettings(user, "Bot settings");
+    let dialog = await openSettings(user);
     const list = botsList(dialog);
     expect(within(list).getAllByRole("button")).toEqual([
       within(list).getByRole("button", { name: "Helper" }),
@@ -1854,7 +1823,12 @@ describe("settings pages", () => {
     view.unmount();
     render(<Harness />);
     dialog = await screen.findByRole("region", { name: "Settings" });
-    expect(within(dialog).queryByRole("list", { name: "Bots" })).toBeNull();
+    expect(
+      within(dialog).queryByRole("list", { name: "Recent bots" }),
+    ).toBeNull();
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Bot settings" }),
+    );
     expect(within(dialog).getByText("No bots yet.")).toBeVisible();
 
     // No search leads to a bot's settings either.
@@ -1883,7 +1857,7 @@ describe("settings pages", () => {
     ];
     const user = userEvent.setup();
     render(<Harness bots={twins} />);
-    const dialog = await openSettings(user, "Bot settings");
+    const dialog = await openSettings(user);
     const list = botsList(dialog);
 
     const first = within(list).getByRole("button", { name: "Helper (1)" });
@@ -1901,9 +1875,11 @@ describe("settings pages", () => {
           .map((call) => call.body),
       ).toEqual([{ op: "get", bot_id: 5 }]);
     });
+    expect(second).toHaveAttribute("aria-current", "page");
+    expect(first).not.toHaveAttribute("aria-current");
   });
 
-  it("walks the grouped pages with arrow keys", async () => {
+  it("walks the grouped pages with arrow keys without entering recent bot shortcuts", async () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
     const dialog = await openSettings(user);
@@ -1926,7 +1902,7 @@ describe("settings pages", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("opens the list of bots from the Bot settings search result", async () => {
+  it("opens the chat's bot from the Bot settings search result", async () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} botId={2} />);
     const dialog = await openSettings(user);
@@ -1936,12 +1912,17 @@ describe("settings pages", () => {
         within(dialog).getByRole("list", { name: "Search results" }),
       ).getByRole("button", { name: "Bot settings" }),
     );
-    expect(botsList(dialog)).toBeVisible();
-    expect(window.location.pathname).toBe("/settings/bot-settings");
+    expect(
+      await within(dialog).findByRole("region", { name: "Second" }),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("combobox", { name: "Choose bot" }),
+    ).toHaveTextContent("Second");
+    expect(window.location.pathname).toBe("/settings/bot-settings/2");
     expect(writes()).toEqual([]);
   });
 
-  it("opens any bot from search on phones and returns by the list of bots", async () => {
+  it("opens any bot from search on phones and returns to the Bot settings entry", async () => {
     vi.stubGlobal("matchMedia", (media: string) => ({
       matches: false,
       media,
@@ -1954,8 +1935,21 @@ describe("settings pages", () => {
       name: `Bot ${String(index + 1)}`,
       sessionId: BigInt(index + 11),
     }));
-    render(<Harness bots={bots} />);
+    const recent: ChatRoom = {
+      id: 17,
+      botId: 7,
+      members: [],
+      title: "Plans",
+      folderId: null,
+      pinned: false,
+      archived: false,
+      activity: 100,
+    };
+    render(<Harness bots={bots} tree={{ folders: [], chats: [recent] }} />);
     const dialog = await openSettings(user);
+    expect(
+      within(dialog).queryByRole("list", { name: "Recent bots" }),
+    ).toBeNull();
     expect(
       within(sections(dialog)).getByRole("button", { name: "Bot settings" }),
     ).toBeVisible();
@@ -1964,19 +1958,18 @@ describe("settings pages", () => {
     expect(
       await within(dialog).findByRole("region", { name: "Bot 6" }),
     ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("combobox", { name: "Choose bot" }),
+    ).toHaveTextContent("Bot 6");
 
-    // Back leads to the list of bots first, and from there to Settings.
+    // One way back, straight to Settings.
+    const back = within(dialog).getByRole("button", {
+      name: "Back to settings",
+    });
     expect(
-      within(dialog).queryByRole("button", { name: "Back to settings" }),
-    ).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "All bots" }));
-    expect(window.location.pathname).toBe("/settings/bot-settings");
-    expect(
-      within(botsList(dialog)).getByRole("button", { name: "Bot 6" }),
-    ).toHaveFocus();
-    await user.click(
-      within(dialog).getByRole("button", { name: "Back to settings" }),
-    );
+      within(dialog).getAllByRole("button", { name: /^Back to/u }),
+    ).toEqual([back]);
+    await user.click(back);
     await waitFor(() => {
       expect(
         within(sections(dialog)).getByRole("button", { name: "Bot settings" }),
@@ -2293,9 +2286,9 @@ describe("deleting a bot", () => {
       within(dialog).getByRole("button", { name: "Delete bot" }),
     );
     expect(
-      await within(settings).findByRole("region", { name: "Bot settings" }),
+      await within(settings).findByRole("region", { name: "Appearance" }),
     ).toBeVisible();
-    expect(window.location.pathname).toBe("/settings/bot-settings");
+    expect(window.location.pathname).toBe("/settings/general");
     expect(window.history.length).toBe(entries);
     expect(writes()).toEqual([
       { method: "POST", path: "/api/bots/delete", body: { bot_id: 2 } },
@@ -2338,7 +2331,7 @@ describe("deleting a bot", () => {
     server.deletion = null;
     await user.click(confirm);
     expect(
-      await within(settings).findByRole("region", { name: "Bot settings" }),
+      await within(settings).findByRole("region", { name: "Appearance" }),
     ).toBeVisible();
     expect(writes()).toHaveLength(2);
   });
@@ -2362,7 +2355,13 @@ describe("deleting a bot", () => {
     });
     view.rerender(<Harness bots={[]} tree={tree} />);
     expect(dialog).not.toBeInTheDocument();
-    expect(window.location.pathname).toBe("/settings/bot-settings");
+    expect(window.location.pathname).toBe("/settings");
+    expect(
+      within(settings).queryByRole("list", { name: "Recent bots" }),
+    ).toBeNull();
+    await user.click(
+      within(sections(settings)).getByRole("button", { name: "Bot settings" }),
+    );
     expect(await within(settings).findByText("No bots yet.")).toBeVisible();
     expect(writes()).toEqual([]);
   });
@@ -2445,9 +2444,8 @@ describe("a bot's channel permissions", () => {
     const mode = await within(access).findByRole("combobox", {
       name: "Approval mode",
     });
-    // Only the list of bots read them; the page waits until their tab is
-    // chosen.
-    expect(channelCalls()).toEqual(["GET"]);
+    // The page asks for no channels until their tab is chosen.
+    expect(channelCalls()).toEqual([]);
 
     // It answers on Design, which shows first with everything allowed.
     const second = await openChannels(user, dialog);
@@ -2756,8 +2754,8 @@ describe("a bot's channel permissions", () => {
     const channels = await openChannels(user, dialog);
     const pin = channels.getByRole("switch", { name: "Pin messages" });
     expect(pin).not.toBeChecked();
-    // The list of bots and the tab read the channels, not the change between.
-    expect(channelCalls()).toEqual(["GET", "GET"]);
+    // Only choosing the tab read the channels, not the change before it.
+    expect(channelCalls()).toEqual(["GET"]);
 
     server.channels = [
       {
@@ -2891,17 +2889,25 @@ describe("settings links", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("shows the list of bots for a link that names only Bot settings", async () => {
+  it("waits for the chat's bot when a link names only Bot settings", async () => {
     window.history.replaceState(null, "", "/settings/bot-settings");
-    render(<Harness bots={BOTS} botId={2} />);
-    expect(await shownRegion("Bot settings")).toBeVisible();
-    expect(
-      botsList(screen.getByRole("region", { name: "Settings" })),
-    ).toBeVisible();
+    const view = render(<Harness bots={BOTS} changeTree={changeTree} />);
+    await screen.findByRole("region", { name: "Settings" });
     expect(window.location.pathname).toBe("/settings/bot-settings");
+
+    view.rerender(
+      <Harness
+        bots={BOTS}
+        botId={2}
+        changeTree={changeTree}
+        tree={{ folders: [], chats: [] }}
+      />,
+    );
+    expect(await shownRegion("Second")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/bot-settings/2");
   });
 
-  it("returns to the list instead of opening another bot for a removed bot’s link", async () => {
+  it("returns to General instead of opening another bot for a removed bot’s link", async () => {
     window.history.replaceState(
       null,
       "",
@@ -2909,8 +2915,8 @@ describe("settings links", () => {
     );
     const entries = window.history.length;
     render(<Harness bots={BOTS} />);
-    expect(await shownRegion("Bot settings")).toBeVisible();
-    expect(window.location.pathname).toBe("/settings/bot-settings");
+    expect(await shownRegion("Appearance")).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/general");
     expect(window.history.length).toBe(entries);
     expect(screen.queryByRole("button", { name: "Delete bot" })).toBeNull();
     expect(writes()).toEqual([]);
@@ -3255,7 +3261,7 @@ describe("settings links", () => {
     },
   );
 
-  it("finds a bot by its numbered name and keeps it selected when search clears", async () => {
+  it("finds a bot outside recent shortcuts by its numbered name and keeps it selected when search clears", async () => {
     const bots = Array.from({ length: 7 }, (_, index) => ({
       id: index + 1,
       name:
@@ -3268,6 +3274,8 @@ describe("settings links", () => {
     render(<Harness bots={bots} botId={1} />);
     const dialog = await openSettings(user);
     const name = "Project Scout (2)";
+    expect(within(botsList(dialog)).queryByRole("button", { name })).toBeNull();
+
     await searchFor(user, dialog, "pRoJ ScO (2)");
     expect(
       within(dialog).queryByRole("button", { name: "Project Scout (1)" }),
@@ -3282,7 +3290,9 @@ describe("settings links", () => {
     await user.clear(
       within(dialog).getByRole("searchbox", { name: "Search settings" }),
     );
-    expect(within(dialog).getByRole("region", { name })).toBeVisible();
+    expect(
+      within(dialog).getByRole("combobox", { name: "Choose bot" }),
+    ).toHaveTextContent(name);
     expect(
       within(sections(dialog)).getByRole("button", { name: "Bot settings" }),
     ).toHaveAttribute("aria-current", "page");
@@ -3381,7 +3391,9 @@ describe("settings links", () => {
     await shownRegion("Helper");
     await shows("General", "/settings/bot-settings/1");
 
-    await chooseBot(user, dialog, "Second");
+    await user.click(
+      within(botsList(dialog)).getByRole("button", { name: "Second" }),
+    );
     await shows("General", page);
     await openTab(user, dialog, "Access");
     await shows("Access", `${page}/approvals`);

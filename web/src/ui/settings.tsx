@@ -15,7 +15,6 @@ import { Tooltip } from "./tooltip";
  */
 export function SettingsPage({
   title,
-  picture,
   description,
   action,
   scope,
@@ -25,8 +24,6 @@ export function SettingsPage({
   children,
 }: {
   readonly title: string;
-  /** Before the title, such as the avatar of the bot the page is about. */
-  readonly picture?: ReactNode;
   readonly description?: string | undefined;
   /** More room for pages with a list and a detail pane. */
   readonly wide?: boolean;
@@ -62,21 +59,11 @@ export function SettingsPage({
     >
       {/* The shell supplies the visible page title on narrow screens. */}
       <header
-        className={cn(
-          `
-            flex flex-wrap gap-x-4 gap-y-2
-            max-sm:items-center max-sm:gap-y-1
-          `,
-          picture === undefined ? "items-start" : "items-center",
-          // The title alone, not shown there, takes no room either.
-          picture === undefined &&
-            description === undefined &&
-            action === undefined &&
-            scope === undefined &&
-            "max-md:sr-only",
-        )}
+        className="
+          flex flex-wrap items-start gap-x-4 gap-y-2
+          max-sm:items-center max-sm:gap-y-1
+        "
       >
-        {picture}
         <div
           className="
             flex min-w-0 flex-1 basis-1/2 flex-col gap-1

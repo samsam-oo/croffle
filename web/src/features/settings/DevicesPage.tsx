@@ -51,7 +51,7 @@ export function DevicesPage({
   return (
     <SettingsPage
       title={t("settings.page.devices")}
-      description={unavailable ?? undefined}
+      description={unavailable ?? t("nodes.devices.description")}
       action={
         <Button
           ref={returnFocus}

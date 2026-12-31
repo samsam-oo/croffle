@@ -277,6 +277,7 @@ export function NotificationsPage({
   return (
     <SettingsPage
       title={t("notifications.title")}
+      description={t("notifications.about")}
       action={
         <Button
           size="sm"
@@ -335,7 +336,14 @@ export function NotificationsPage({
             />
           }
           label={t("notifications.security")}
-          description={t("notifications.security.hint")}
+          description={
+            <>
+              {t("notifications.security.hint")}
+              <span className="mt-2 block">
+                {t("notifications.security.audit")}
+              </span>
+            </>
+          }
         />
       </NotificationCategories>
     </SettingsPage>
