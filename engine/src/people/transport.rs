@@ -181,6 +181,7 @@ fn append(room: &mut Timeline, author: &str, msg: Message) -> Result<bool, Fault
     Ok(room.messages.len() != before)
 }
 
+#[derive(Clone)]
 pub(super) enum Publication {
     Single(Box<Message>),
     Batch(Vec<Message>),
@@ -250,8 +251,41 @@ pub(super) async fn post_delegated(
 }
 
 /// Automatic and delegated text requires the same audience and grants as
-/// at generation. A delegate must also still have its initiating device.
+/// at generation. Anything else is no conflict because somebody came or left
+/// just before: the directory knew that and the copy here did not yet, and
+/// nothing was stored. So it is tried again with the new copy, once.
 async fn publish(
+    state: &AppState,
+    room: &str,
+    publication: Publication,
+    quote: Option<&str>,
+    revision: Option<i64>,
+    device: Option<i64>,
+    uploads: Option<Uploads>,
+) -> Result<(), Fault> {
+    let first = attempt(
+        state,
+        room,
+        publication.clone(),
+        quote,
+        revision,
+        device,
+        uploads.clone(),
+    )
+    .await;
+    // The host of an invitation room may have stored what it refuses twice.
+    if first != Err(Fault::Conflict)
+        || revision.is_some()
+        || super::head(&state.pool, room).await?.local_policy.is_none()
+    {
+        return first;
+    }
+    refresh(state).await?;
+    attempt(state, room, publication, quote, None, device, uploads).await
+}
+
+/// A delegate must also still have its initiating device.
+async fn attempt(
     state: &AppState,
     room: &str,
     publication: Publication,

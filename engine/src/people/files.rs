@@ -80,6 +80,7 @@ fn valid(file: &RoomFile) -> bool {
 }
 
 /// Uploads of `device` that become the files of a post.
+#[derive(Clone)]
 pub(super) struct Uploads {
     pub(super) device: i64,
     pub(super) files: Vec<RoomFile>,
