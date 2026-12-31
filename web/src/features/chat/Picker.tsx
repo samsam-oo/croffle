@@ -367,9 +367,9 @@ export function PickerFrame({
           moveInList(event, list.current);
         }}
         className="
-          min-h-12 flex-1 overflow-y-auto px-2 py-1
-          lg:overscroll-contain
-          recipient-short:max-lg:min-h-8 recipient-short:max-lg:py-0
+          min-h-12 flex-1 overflow-y-auto overscroll-contain px-2 py-1
+          recipient-short:max-lg:min-h-8 recipient-short:max-lg:overscroll-auto
+          recipient-short:max-lg:py-0
         "
       >
         {rows}

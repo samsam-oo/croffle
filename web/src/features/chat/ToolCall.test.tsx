@@ -402,7 +402,7 @@ describe("ToolCall", () => {
     const details = show([["ai_tool", `/read ${path}`]]);
     expect(summary(details)).toHaveAttribute("title", `Reading file… ${path}`);
     // The visible parts give way with an ellipsis instead of widening the chat.
-    expect(within(summary(details)).getByText(path)).toHaveClass(
+    expect(within(summary(details)).getByText(path).parentElement).toHaveClass(
       "min-w-0",
       "truncate",
     );
