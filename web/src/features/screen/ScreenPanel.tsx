@@ -19,6 +19,7 @@ import { BrowserViewer } from "../browser/BrowserViewer";
 import { InactiveBrowser } from "../browser/InactiveBrowser";
 import { useLocalAction } from "../chat/manageLocal";
 import { botLabels, displayLabels } from "../labels";
+import { chatTitle } from "../roster/explorer";
 import {
   navigate,
   useChatDestination,
@@ -378,6 +379,11 @@ function ChatScreen({
       ? t("screen.defaultBrowser")
       : (nodeNames.get(place) ?? t("screen.theNode"));
   const botName = (id: number) => botNames.get(id) ?? t("screen.theBot");
+  /** What the chat with the ID `chat` is called in the chat list. */
+  const titleOf = (chat: string): string | null => {
+    const room = engine.tree?.chats.find(({ id }) => String(id) === chat);
+    return room === undefined ? null : chatTitle(room, botNames);
+  };
   const viewable = ({ nodeId, botId }: Target) =>
     placesOf(botId).includes(nodeId) &&
     (botId === null || bots.some(({ id }) => id === botId));
@@ -927,6 +933,8 @@ function ChatScreen({
         nodeId={shown.nodeId}
         {...viewer}
         bot={shownBot}
+        chat={String(sessionId)}
+        chatTitle={titleOf}
         onIdle={() => {
           updateViewing(() => ({ inactive: true }));
         }}

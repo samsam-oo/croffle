@@ -4,19 +4,21 @@ import { particle, t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { TabIcon } from "./TabIcon";
-import type { TabActions } from "./TabStrip";
-import { tabName } from "./tabs";
+import { BusyDot, type TabActions } from "./TabStrip";
+import { tabLabel, tabName } from "./tabs";
 import { Tool } from "./Tool";
 import { useThumbnails } from "./useThumbnails";
 
 /**
  * A phone's view of all tabs: a card for each with what it is called and,
- * where the service can tell, how it looks. A card shows its tab.
+ * where the service can tell, how it looks and which chat has it. A card shows
+ * its tab.
  */
 export function TabCards({
   tabs,
   pictured,
   bot,
+  chatOf,
   held,
   canShow,
   reason,
@@ -45,6 +47,7 @@ export function TabCards({
         const { id } = tab;
         const current = tab === pictured;
         const name = tabName(tab);
+        const chat = chatOf(tab);
         const usable = canShow || current;
         return (
           <li
@@ -57,9 +60,11 @@ export function TabCards({
             <Button
               variant="ghost"
               aria-label={
-                tab.active && !held
-                  ? `${name}, ${t("browser.botTab", { who: particle(bot.name, "이", "가") })}`
-                  : name
+                chat !== null
+                  ? tabLabel(tab, chat)
+                  : tab.active && !held
+                    ? `${name}, ${t("browser.botTab", { who: particle(bot.name, "이", "가") })}`
+                    : name
               }
               aria-current={current || undefined}
               aria-disabled={!usable || undefined}
@@ -104,40 +109,68 @@ export function TabCards({
                 />
               ) : null}
             </div>
+            {/* The label lies under the picture, not on it: what is rounded off
+                together shows a line of the one around the other. */}
             <div
               className="
-                pointer-events-none relative m-1 mt-0 flex aspect-5/6
-                items-center justify-center overflow-hidden rounded-lg
-                bg-background
+                pointer-events-none relative m-1 mt-0 flex aspect-5/6 flex-col
               "
             >
-              {id === null ? null : (
-                <canvas
-                  ref={(canvas) =>
-                    canvas === null ? undefined : attach(id, canvas)
-                  }
-                  aria-hidden="true"
-                  className={cn(
-                    `
-                      absolute inset-0 h-full w-full object-cover
-                      object-top-left
-                    `,
-                    !drawn.has(id) && "invisible",
-                  )}
-                />
+              <div
+                className={cn(
+                  `
+                    relative flex min-h-0 flex-1 items-center justify-center
+                    overflow-hidden bg-background
+                  `,
+                  chat === null ? "rounded-lg" : "rounded-t-lg",
+                )}
+              >
+                {id === null ? null : (
+                  <canvas
+                    ref={(canvas) =>
+                      canvas === null ? undefined : attach(id, canvas)
+                    }
+                    aria-hidden="true"
+                    className={cn(
+                      `
+                        absolute inset-0 h-full w-full object-cover
+                        object-top-left
+                      `,
+                      !drawn.has(id) && "invisible",
+                    )}
+                  />
+                )}
+                {id !== null && drawn.has(id) ? null : <TabIcon tab={tab} />}
+                {chat === null && tab.active && !held ? (
+                  <span
+                    className="
+                      absolute bottom-2 flex items-center gap-1 rounded-full
+                      bg-surface-raised px-2 py-1 text-xs font-medium shadow-md
+                    "
+                  >
+                    <BotAvatar name={bot.name} botId={bot.id} size="sm" />
+                    {working ? t("browser.working") : null}
+                  </span>
+                ) : null}
+              </div>
+              {chat === null ? null : (
+                <div className="flex items-center gap-2 px-2 pt-2 pb-1 text-xs">
+                  <BotAvatar name={bot.name} botId={bot.id} size="tile" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{chat}</span>
+                    {tab.busy ? (
+                      <span
+                        className="
+                          flex items-center gap-1 text-muted-foreground
+                        "
+                      >
+                        <BusyDot />
+                        {t("browser.working")}
+                      </span>
+                    ) : null}
+                  </span>
+                </div>
               )}
-              {id !== null && drawn.has(id) ? null : <TabIcon tab={tab} />}
-              {tab.active && !held ? (
-                <span
-                  className="
-                    absolute bottom-2 flex items-center gap-1 rounded-full
-                    bg-surface-raised px-2 py-1 text-xs font-medium shadow-md
-                  "
-                >
-                  <BotAvatar name={bot.name} botId={bot.id} size="sm" />
-                  {working ? t("browser.working") : null}
-                </span>
-              ) : null}
             </div>
           </li>
         );

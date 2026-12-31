@@ -11,7 +11,8 @@
  *
  * The picture is of the tab the bot works in, or of another one the user looks
  * at (`view`), which changes nothing for the bot. Only a service that names its
- * tabs with an `id` can show another one.
+ * tabs with an `id` can show another one. Where the engine tells which chat a
+ * tab belongs to, the tab of the chat the view is in stands for the active one.
  */
 import { fromBinary } from "@bufbuild/protobuf";
 
@@ -56,6 +57,8 @@ const MAX_REPLY_CHARS = 1024 * 1024;
 const MAX_PICTURE = 4 * 1024 * 1024;
 const MAX_TABS = 1000;
 const TAB_ID = /^[A-Za-z0-9._-]{1,64}$/;
+/** The ID of a chat as the engine writes it. */
+const CHAT_ID = /^[1-9][0-9]{0,18}$/;
 /** Widest page at 100 % that is believed, in pixels. */
 const MAX_WIDTH = 16_384;
 /** Longest address of a tab in the list; the engine cuts it there. */
@@ -74,6 +77,10 @@ export interface BrowserTab {
   /** Names it for as long as the browser runs; null from an old service. */
   readonly id: string | null;
   readonly url: string | null;
+  /** The ID of the chat whose bot works in it; null for nobody's tab. */
+  readonly chat: string | null;
+  /** The bot acts in it for that chat now. */
+  readonly busy: boolean;
 }
 
 export interface BrowserPage {
@@ -142,6 +149,7 @@ export interface BrowserSession {
    * Looks at another tab, or with null follows the active one again. It needs
    * no control and does nothing with it, as the user's tab is the active one
    * then: control taken meanwhile first makes the tab looked at the active one.
+   * The chat's own tab, if it has one, is what null leads to.
    */
   view: (tab: string | null) => void;
   /**
@@ -276,7 +284,7 @@ function parsePage(value: Record<string, unknown>): BrowserPage | null {
     if (tab === null) {
       return null;
     }
-    const { index, title, active, id, url: address } = tab;
+    const { index, title, active, id, url: address, chat, busy } = tab;
     if (
       typeof index !== "number" ||
       !Number.isSafeInteger(index) ||
@@ -292,7 +300,17 @@ function parsePage(value: Record<string, unknown>): BrowserPage | null {
     if (id !== undefined) {
       ids.add(id);
     }
-    tabs.push({ index, title, active, id: id ?? null, url: address ?? null });
+    // Only told apart by these, so a tab does without a malformed one.
+    const owner = typeof chat === "string" && CHAT_ID.test(chat) ? chat : null;
+    tabs.push({
+      index,
+      title,
+      active,
+      id: id ?? null,
+      url: address ?? null,
+      chat: owner,
+      busy: owner !== null && busy === true,
+    });
   }
   return {
     url,
@@ -349,7 +367,8 @@ function parseReply(text: string): Reply | null {
  * view only until `setControl`. Pictures go to `draw` with their page, one at a
  * time and only the latest; null instead of one means that it still holds and
  * only the page's address or tabs changed. None come while the document is
- * hidden. Every change goes to `onState` until the view fails or `close` is
+ * hidden. Of the tabs, the one of `chat` is shown until the user looks at
+ * another. Every change goes to `onState` until the view fails or `close` is
  * called; a view that ended is never resumed. `onIdle` is called instead when
  * the engine ended it because nobody used the browser, and `onUse` each time
  * that this view was use of it.
@@ -357,6 +376,7 @@ function parseReply(text: string): Reply | null {
 export function openBrowser({
   nodeId,
   botId,
+  chat = null,
   deviceKey,
   draw,
   onState,
@@ -366,6 +386,8 @@ export function openBrowser({
 }: {
   readonly nodeId: number | null;
   readonly botId: bigint;
+  /** The ID of the chat the view is in; null for none. */
+  readonly chat?: string | null;
   readonly deviceKey: string;
   readonly draw: (picture: Blob | null, page: BrowserPage) => Promise<void>;
   readonly onState: (state: BrowserState) => void;
@@ -389,6 +411,8 @@ export function openBrowser({
    * until the engine has made it the active one.
    */
   let viewing: string | null = null;
+  /** The user chose that tab, which none of the bot's then takes the place of. */
+  let picked = false;
   /** The tabs as last heard of, also with a picture that is not shown. */
   let latest: BrowserPage | null = null;
   /** The first one is the one asked for, if any is. */
@@ -548,9 +572,50 @@ export function openBrowser({
   const isWanted = (page: BrowserPage) =>
     viewing === null ? page.shown === null : picturedTab(page)?.id === viewing;
 
+  /** Leaves out what waits to be drawn, which the engine counts all the same. */
+  const skip = () => {
+    if ((upcoming?.picture ?? null) !== null) {
+      tell({ type: "shown" });
+    }
+    upcoming = null;
+  };
+
+  /** Has the engine show the tab `next`, or with null the active one. */
+  const look = (next: string | null) => {
+    if (next === viewing) {
+      return;
+    }
+    viewing = next;
+    tell({ type: "view", tab: next });
+    skip();
+    unsettle();
+  };
+
+  /** The tab of the chat the view is in, if it has one. */
+  const ownTab = ({ named, tabs }: BrowserPage): BrowserTab | undefined => {
+    const own = tabs.filter((tab) => tab.chat !== null && tab.chat === chat);
+    return named ? (own.find(({ busy }) => busy) ?? own[0]) : undefined;
+  };
+
+  /**
+   * Goes to that tab, or to the active one, unless the user looks at one of
+   * their choice or has control. Active, it is followed as such at first.
+   * Returns the tab looked at then.
+   */
+  const goHome = (): string | null => {
+    if (latest !== null && !picked && control() === "none") {
+      const own = ownTab(latest);
+      look(
+        own === undefined || (viewing === null && own.active) ? null : own.id,
+      );
+    }
+    return viewing;
+  };
+
   const accepted = (request: Pending) => {
     if (request.kind === "take") {
       held = true;
+      picked = false;
       missNotice = false;
       // The engine follows the active tab again. What the user looked at is
       // what they mean to control, so it becomes the active one first.
@@ -573,6 +638,7 @@ export function openBrowser({
       update({ notice: null });
     } else {
       update();
+      goHome();
     }
   };
 
@@ -684,14 +750,6 @@ export function openBrowser({
     );
   };
 
-  /** Leaves out what waits to be drawn, which the engine counts all the same. */
-  const skip = () => {
-    if ((upcoming?.picture ?? null) !== null) {
-      tell({ type: "shown" });
-    }
-    upcoming = null;
-  };
-
   /** Takes in a picture, or a page whose picture still holds. */
   const show = (image: Blob | null, page: BrowserPage) => {
     missed = 0;
@@ -699,13 +757,15 @@ export function openBrowser({
     if (viewing !== null && page.tabs.every(({ id }) => id !== viewing)) {
       // The tab is gone, and the active one is followed as before.
       viewing = null;
+      picked = false;
       skip();
       unsettle();
-      if (image === null) {
+      if (goHome() === null && image === null) {
         tell({ type: "view", tab: null });
         return;
       }
     }
+    goHome();
     if (!isWanted(page)) {
       // From before the engine heard which tab to show.
       if (image !== null) {
@@ -942,15 +1002,22 @@ export function openBrowser({
       if (closed || wanted || held || latest?.named !== true) {
         return;
       }
-      const target = latest.tabs.find(({ id }) => id === tab);
-      const next = target === undefined || target.active ? null : target.id;
-      if (next === viewing) {
-        return;
+      const { tabs } = latest;
+      const target = tabs.find(({ id }) => id === tab);
+      // To look at the tab where the bot works is to follow it. Where the tabs
+      // have chats, that is the one of this chat, and any other stays shown
+      // also once it is the active one no more.
+      if (
+        target === undefined ||
+        target === ownTab(latest) ||
+        (target.active && tabs.every((other) => other.chat === null))
+      ) {
+        picked = false;
+        goHome();
+      } else {
+        picked = true;
+        look(target.id);
       }
-      viewing = next;
-      tell({ type: "view", tab: next });
-      skip();
-      unsettle();
     },
     thumbnail(tab) {
       if (

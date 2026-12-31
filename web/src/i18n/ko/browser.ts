@@ -72,5 +72,5 @@ export default {
   "browser.tabs": "브라우저 탭",
   "browser.take": "직접 조작",
   "browser.type": "페이지에 입력하기",
-  "browser.working": "조작하는 중",
+  "browser.working": "조작 중",
 } satisfies Area<"browser">;

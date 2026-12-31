@@ -45,6 +45,12 @@ export function tabName(tab: BrowserTab): string {
   return name === "" ? t("browser.tab", { number: tab.index + 1 }) : name;
 }
 
+/** What `tab` is called along with the `chat` that has it and what goes on. */
+export function tabLabel(tab: BrowserTab, chat: string): string {
+  const label = `${tabName(tab)}, ${chat}`;
+  return tab.busy ? `${label}, ${t("browser.working")}` : label;
+}
+
 /** The first letter or digit of what `tab` is called; "" for an empty tab. */
 export function tabLetter(tab: BrowserTab): string {
   const name = tab.title.trim() || siteOf(tab.url);

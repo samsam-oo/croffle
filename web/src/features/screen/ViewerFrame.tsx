@@ -88,6 +88,12 @@ export interface ViewerStatus {
     | "attention"
     | "ended"
     | "failed";
+  /** Whose work `label` tells about: the bot, and its chat by its title. */
+  readonly work?: {
+    readonly bot: string;
+    /** Null where it says no more than the bot. */
+    readonly chat: string | null;
+  };
 }
 
 /** What a phone lists over the picture: the tabs of a browser. */
@@ -273,7 +279,7 @@ function StatusMark({ tone }: Pick<ViewerStatus, "tone">) {
     return (
       <Unplug
         aria-hidden="true"
-        className="mx-0.5 size-4 shrink-0 text-destructive"
+        className="mx-1 size-4 shrink-0 text-destructive"
       />
     );
   }
@@ -281,17 +287,17 @@ function StatusMark({ tone }: Pick<ViewerStatus, "tone">) {
     return (
       <CircleAlert
         aria-hidden="true"
-        className="mx-0.5 size-4 shrink-0 text-warning"
+        className="mx-1 size-4 shrink-0 text-warning"
       />
     );
   }
   return face === null ? (
     <Monitor
       aria-hidden="true"
-      className="mx-0.5 size-4 shrink-0 text-muted-foreground"
+      className="mx-1 size-4 shrink-0 text-muted-foreground"
     />
   ) : (
-    <BotAvatar name={face.name} botId={face.id} size="sm" />
+    <BotAvatar name={face.name} botId={face.id} size="tile" />
   );
 }
 
@@ -367,15 +373,34 @@ export function ViewerContent({
           )}
         >
           <StatusMark tone={status.tone} />
-          <span title={title} className="truncate">
-            {status.label}
-          </span>
+          {status.work === undefined ? (
+            <span title={title} className="truncate">
+              {status.label}
+            </span>
+          ) : (
+            <>
+              <span title={title} className="max-w-1/2 shrink-0 truncate">
+                {status.work.bot}
+              </span>{" "}
+              {status.work.chat === null ? null : (
+                <span
+                  title={status.work.chat}
+                  className="min-w-0 truncate font-normal text-muted-foreground"
+                >
+                  {status.work.chat}
+                </span>
+              )}{" "}
+            </>
+          )}
           {status.tone === "working" ? (
             <span
               aria-hidden="true"
               className="h-2 w-2 shrink-0 rounded-full bg-working"
             />
           ) : null}
+          {status.work === undefined ? null : (
+            <span className="shrink-0">{status.label}</span>
+          )}
         </p>
       ))}
       {inPart("tabs", () => tabs ?? <BrowserTab />)}
@@ -455,8 +480,8 @@ function StatusButton({
   return (
     <div
       className="
-        relative flex h-8 min-w-0 items-center px-2
-        pointer-coarse:h-11
+        relative flex h-8 min-w-0 items-center pr-3 pl-1
+        pointer-coarse:h-11 pointer-coarse:pl-2
       "
     >
       {children}

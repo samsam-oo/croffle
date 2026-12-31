@@ -89,6 +89,20 @@ const MOVED = {
   url: OTHER.url,
   tabs: NAMED.tabs.map((tab) => ({ ...tab, active: !tab.active })),
 };
+/** The chat the view is in, and another one of the same bot. */
+const TITLES: Readonly<Record<string, string>> = {
+  "9": "Weekend trip",
+  "6": "Rental car",
+};
+/** `NAMED` with these fields for its first and second tab. */
+const claimed = (first: object, second: object, active = 0) => ({
+  ...NAMED,
+  tabs: NAMED.tabs.map((tab, index) => ({
+    ...tab,
+    active: index === active,
+    ...(index === 0 ? first : second),
+  })),
+});
 /** An empty tab beside another one. */
 const EMPTY = {
   url: "about:blank",
@@ -170,7 +184,7 @@ function Host({
   readonly nodeId?: number | null;
   readonly botId?: number;
   readonly large?: boolean;
-  /** The bot acts in the browser now. */
+  /** The bot acts in the browser now, for this chat. */
   readonly working?: boolean;
 }) {
   const bot = { id: botId, name: "Ada", sessionId: 1n };
@@ -214,6 +228,8 @@ function Host({
         bot={bot}
         worker={working ? bot : null}
         nodeId={nodeId}
+        chat="9"
+        chatTitle={(chat) => TITLES[chat] ?? null}
         title={nodeId === null ? "Ada · Default browser" : "Ada · Studio"}
         deviceKey={KEY}
         expanded={expanded}
@@ -1372,6 +1388,186 @@ describe("other tabs", () => {
     fireEvent.click(cards.getByRole("button", { name: "Other" }));
     await wait(10_000);
     expect(socket.requests()).toEqual([]);
+  });
+});
+
+describe("tabs of chats", () => {
+  const status = () => screen.getByRole("status");
+  const views = (socket: FakeSocket) =>
+    socket.requests().filter(({ type }) => type === "view");
+  const strip = () =>
+    within(screen.getByRole("group", { name: "Browser tabs" }));
+
+  it("names the chat of a tab and what goes on, and leaves others as they are", async () => {
+    await open(true, claimed({ chat: "9", busy: true }, { chat: "6" }));
+    expect(
+      strip().getByRole("button", {
+        name: "Example, Weekend trip, Working",
+      }),
+    ).toHaveTextContent("ExampleWeekend trip");
+    expect(
+      strip().getByRole("button", { name: "Other, Rental car" }),
+    ).toBeInTheDocument();
+    expect(status()).toHaveTextContent("Ada Weekend trip Working");
+    cleanup();
+
+    await open(true, NAMED);
+    expect(
+      strip().getByRole("button", { name: /^Example ?Ada is here$/ }),
+    ).toBeInTheDocument();
+    expect(strip().getByRole("button", { name: "Other" })).toBeEnabled();
+    expect(status()).toHaveTextContent("View only");
+  });
+
+  it("names the bot for a chat that is not known here", async () => {
+    await open(true, claimed({ chat: "77", busy: true }, {}));
+    expect(
+      strip().getByRole("button", { name: "Example, Ada, Working" }),
+    ).toHaveTextContent("ExampleAda");
+    expect(status()).toHaveTextContent(/^Ada Working$/);
+  });
+
+  it.each([9, "", "0", "-9", "9x", "12345678901234567890", null])(
+    "takes the chat %j for none, along with its work",
+    async (chat) => {
+      const { socket } = await open(
+        true,
+        claimed({ chat, busy: true }, { busy: true }),
+      );
+      expect(socket.closed).toBe(false);
+      expect(
+        strip().getByRole("button", { name: /^Example ?Ada is here$/ }),
+      ).toBeInTheDocument();
+      expect(status()).toHaveTextContent("View only");
+    },
+  );
+
+  it("takes only true for work", async () => {
+    await open(true, claimed({ chat: "9", busy: "yes" }, {}));
+    expect(
+      strip().getByRole("button", { name: "Example, Weekend trip" }),
+    ).toBeInTheDocument();
+    expect(status()).toHaveTextContent("View only");
+  });
+
+  it("shows the bot's work for another chat, in the small view as well", async () => {
+    const { socket } = await open(
+      false,
+      claimed({ chat: "6", busy: true }, {}),
+    );
+    expect(status()).toHaveTextContent("Ada Rental car Working");
+    // It goes on elsewhere, and only the list of tabs changes.
+    await reply(socket, {
+      type: "page",
+      ...claimed({}, { chat: "6", busy: true }),
+    });
+    expect(status()).toHaveTextContent("Ada works in another tab");
+    await reply(socket, { type: "page", ...claimed({}, { chat: "6" }) });
+    expect(status()).toHaveTextContent("View only");
+  });
+
+  it("says on the cards of a phone which chat has a tab", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    await open(true, claimed({ chat: "9", busy: true }, { chat: "77" }));
+    fireEvent.click(button("2 tabs"));
+    const cards = within(screen.getByRole("list", { name: "Browser tabs" }));
+    const [first, second] = cards.getAllByRole("listitem");
+    expect(
+      cards.getByRole("button", { name: "Example, Weekend trip, Working" }),
+    ).toHaveAttribute("aria-current", "true");
+    expect(first).toHaveTextContent("Weekend tripWorking");
+    expect(
+      cards.getByRole("button", { name: "Other, Ada" }),
+    ).toBeInTheDocument();
+    expect(second).not.toHaveTextContent("Working");
+  });
+
+  it("shows the tab of its own chat first, whichever is active", async () => {
+    const mine = claimed({ chat: "6", busy: true }, { chat: "9" });
+    const { socket } = await open(true, mine);
+    expect(views(socket)).toEqual([{ type: "view", tab: "t2" }]);
+    // The picture of the active tab came first, but was not for this chat.
+    expect(createImageBitmap).not.toHaveBeenCalled();
+    await frame(socket, { ...mine, shown: "t2" } as typeof PAGE);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(status()).toHaveTextContent("Ada works in another tab");
+    // Neither its becoming active nor another's changes that.
+    await frame(socket, claimed({ chat: "6" }, { chat: "9", busy: true }, 1));
+    await frame(socket, { ...mine, shown: "t2" } as typeof PAGE);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toHaveLength(1);
+  });
+
+  it("goes to its own tab once the chat gets one, and back without it", async () => {
+    const { socket } = await open(true, claimed({ chat: "6" }, {}));
+    expect(views(socket)).toEqual([]);
+    const mine = claimed({ chat: "6" }, { chat: "9" });
+    await reply(socket, { type: "page", ...mine });
+    expect(views(socket)).toEqual([{ type: "view", tab: "t2" }]);
+    await frame(socket, { ...mine, shown: "t2" } as typeof PAGE);
+    await reply(socket, {
+      type: "page",
+      ...claimed({ chat: "6" }, {}),
+      shown: "t2",
+    });
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: null });
+  });
+
+  it("stays at a tab the user chose until they go back or make it small", async () => {
+    const mine = claimed({ chat: "9" }, { chat: "6", busy: true });
+    const { socket } = await open(true, mine);
+    fireEvent.click(button("Other, Rental car, Working"));
+    const other = { ...mine, shown: "t2" } as typeof PAGE;
+    await frame(socket, other);
+    await reply(socket, { type: "page", ...other });
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toEqual([{ type: "view", tab: "t2" }]);
+
+    fireEvent.click(button("Example, Weekend trip"));
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: "t1" });
+    await frame(socket, mine);
+    fireEvent.click(button("Other, Rental car, Working"));
+    await frame(socket, other);
+    fireEvent.click(button("Minimize screen"));
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: "t1" });
+  });
+
+  it("keeps an active tab the user chose once another one is active", async () => {
+    const { socket } = await open(
+      true,
+      claimed({ chat: "9" }, { chat: "6" }, 1),
+    );
+    await frame(socket, {
+      ...claimed({ chat: "9" }, { chat: "6" }, 1),
+      shown: "t1",
+    } as typeof PAGE);
+    fireEvent.click(button("Other, Rental car"));
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: "t2" });
+    await frame(socket, claimed({ chat: "9" }, { chat: "6" }, 1));
+    const moved = claimed({ chat: "9" }, { chat: "6" });
+    await frame(socket, { ...moved, shown: "t2" } as typeof PAGE);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toHaveLength(2);
+  });
+
+  it("leaves the user in control where they are, and goes back after it", async () => {
+    const mine = claimed({ chat: "9" }, { chat: "6" });
+    const { socket } = await control(mine);
+    fireEvent.click(button("Other, Rental car"));
+    expect(socket.requests().at(-1)).toEqual({ type: "tab", index: 1 });
+    await reply(socket, { type: "ok" });
+    await frame(socket, claimed({ chat: "9" }, { chat: "6" }, 1));
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toEqual([]);
+
+    fireEvent.click(button("Return control to Ada"));
+    expect(views(socket)).toEqual([]);
+    await reply(socket, { type: "ok" });
+    expect(views(socket)).toEqual([{ type: "view", tab: "t1" }]);
   });
 });
 
