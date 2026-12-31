@@ -416,6 +416,7 @@ async fn open(
         status: "active".into(),
         members: roster,
         messages: Vec::new(),
+        past: 0,
     };
     policy::validate_local(&timeline)?;
     sqlx::query("INSERT INTO croffle.local_rooms (id, dm, timeline) VALUES ($1, $2, $3)")
@@ -516,7 +517,8 @@ async fn readdress(db: &mut PgConnection, room: &str) -> Result<(), Fault> {
                                    AND p.decision->>'via_bot' = 'true' \
                  THEN p.decision || jsonb_build_object('author_bot', q.msg->'target_bot') \
                  ELSE p.decision END \
-         FROM croffle.people_rooms r, jsonb_array_elements(r.timeline->'messages') q(msg) \
+         FROM croffle.people_rooms r, jsonb_array_elements( \
+             croffle.room_document(r.timeline, r.past)->'messages') q(msg) \
          WHERE r.id = $1 AND p.room = r.id AND p.question_id = q.msg->>'id' \
            AND q.msg <> p.question AND q.msg @> p.question",
     )
@@ -526,13 +528,151 @@ async fn readdress(db: &mut PgConnection, room: &str) -> Result<(), Fault> {
     Ok(())
 }
 
+/// What an open copy lacks when everyone in the room is as it knows them.
+#[derive(sqlx::FromRow)]
+struct News {
+    version: i64,
+    policy: i64,
+    bot_id: Option<i64>,
+    /// The document without its messages.
+    header: serde_json::Value,
+    #[sqlx(json)]
+    messages: Vec<Message>,
+    sent_at: Vec<i64>,
+    quotes: serde_json::Value,
+    replies: bool,
+    reads: serde_json::Value,
+}
+
+/// Brings the copy of `room` up to date by its new messages alone. False if
+/// that takes the whole document: the first copy, or another list of members.
+async fn follow(state: &AppState, me: &str, room: &str) -> Result<bool, Fault> {
+    let held: Option<(i64, i32, serde_json::Value)> = sqlx::query_as(
+        "SELECT local_version, cardinality(sent_at), timeline->'members' \
+         FROM croffle.people_rooms WHERE id = $1 AND me = $2 AND local_version IS NOT NULL",
+    )
+    .bind(room)
+    .bind(me)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((held, count, members)) = held else {
+        return Ok(false);
+    };
+    let news: Option<News> = sqlx::query_as(
+        "SELECT m.version, m.policy, m.bot_id, jsonb_set(r.timeline, '{messages}', '[]') AS header, \
+                new.messages, r.sent_at[$3 + 1:] AS sent_at, new.quotes, \
+                croffle.room_quotable(r.id) AS replies, \
+                coalesce((SELECT jsonb_object_agg(p.user_id, p.read_seq) FROM croffle.local_members p \
+                    WHERE p.room = m.room AND NOT p.departed AND p.read_seq > 0), '{}') AS reads \
+         FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
+         CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(msg ORDER BY n), '[]') AS messages, \
+                 coalesce(jsonb_object_agg(msg->>'id', r.quotes->(msg->>'id')) \
+                     FILTER (WHERE r.quotes ? (msg->>'id')), '{}') AS quotes \
+             FROM croffle.room_messages(r.timeline, r.past, r.past_count, $3)) new \
+         WHERE m.room = $1 AND m.user_id = $2 AND NOT m.departed AND m.delivered >= 0 \
+             AND m.delivered < m.version AND r.last_seq >= $3 AND r.timeline->'members' = $4",
+    )
+    .bind(room)
+    .bind(me)
+    .bind(count)
+    .bind(members)
+    .fetch_optional(state.accounts.control())
+    .await?;
+    let Some(news) = news else {
+        return Ok(false);
+    };
+    if held < news.version {
+        // Without an answer or a change there is nothing new to look at for the
+        // cards of a room whose earlier messages were.
+        let plain = news
+            .messages
+            .iter()
+            .all(|m| m.reply_to.is_none() && m.of.is_none());
+        let changed = sqlx::query(
+            "UPDATE croffle.people_rooms p SET \
+                 timeline = jsonb_set($3, '{messages}', (p.timeline->'messages') || $4), \
+                 sent_at = p.sent_at || $5, quotes = p.quotes || $6, replies = $7, \
+                 reads = croffle.merge_reads(p.reads, $8), local_version = $9, local_policy = $10, \
+                 bot_id = $11, revision = p.revision + (p.local_policy <> $10)::int, \
+                 offers_seen = CASE WHEN $12 AND p.offers_seen = p.version \
+                         AND p.status = $3->>'status' \
+                     THEN p.version + 100 * cardinality($5) ELSE p.offers_seen END \
+             WHERE p.id = $1 AND p.me = $2 AND p.local_version = $13",
+        )
+        .bind(room)
+        .bind(me)
+        .bind(news.header)
+        .bind(Json(&news.messages))
+        .bind(&news.sent_at)
+        .bind(news.quotes)
+        .bind(news.replies)
+        .bind(news.reads)
+        .bind(news.version)
+        .bind(news.policy)
+        .bind(news.bot_id)
+        .bind(plain)
+        .bind(held)
+        .execute(&state.pool)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        changed_here(state, room).await;
+    } else {
+        // Whoever was first may not be done with the log.
+        log::follow(state, room).await;
+    }
+    delivered(state, me, room, news.version).await?;
+    Ok(true)
+}
+
+/// What follows from a new version of the copy of `room`.
+async fn changed_here(state: &AppState, room: &str) {
+    // Before the log, so that a card is there when its offer alerts.
+    super::super::questions::follow(state, room).await;
+    log::follow(state, room).await;
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::PeopleChange);
+}
+
+async fn delivered(state: &AppState, me: &str, room: &str, version: i64) -> Result<(), Fault> {
+    sqlx::query(
+        "UPDATE croffle.local_members SET delivered = $3 \
+         WHERE room = $1 AND user_id = $2 AND delivered < $3",
+    )
+    .bind(room)
+    .bind(me)
+    .bind(version)
+    .execute(state.accounts.control())
+    .await?;
+    Ok(())
+}
+
 /// No transaction spans databases. Newer copies win even if two refreshes
 /// finish out of order. Never replace a network room.
 pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT m.room FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
+         WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
+    )
+    .bind(&me)
+    .fetch_all(state.accounts.control())
+    .await?;
+    let mut whole = Vec::new();
+    for room in waiting {
+        // Another refresh can be first, and leave less to add.
+        if !follow(state, &me, &room).await? && !follow(state, &me, &room).await? {
+            whole.push(room);
+        }
+    }
+    if whole.is_empty() {
+        return Ok(());
+    }
     let deliveries: Vec<Delivery> = sqlx::query_as(
         "SELECT m.version, m.delivered, m.policy, m.bot_id, extract(epoch FROM r.created_at)::float8 AS created, \
-                coalesce(m.departure, r.timeline) AS timeline, \
+                coalesce(m.departure, croffle.room_document(r.timeline, r.past)) AS timeline, \
                 CASE WHEN m.departed THEN '[]'::jsonb ELSE (SELECT jsonb_agg(jsonb_build_object( \
                     'user_id', p.user_id, 'bot_ids', p.bot_ids)) \
                     FROM croffle.local_members p WHERE p.room = m.room) END AS members, \
@@ -541,9 +681,11 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
                     WHERE p.room = m.room AND NOT m.departed AND NOT p.departed AND p.read_seq > 0), \
                     '{}') AS reads \
          FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
-         WHERE m.user_id = $1 AND m.delivered < m.version ORDER BY r.created_at",
+         WHERE m.user_id = $1 AND m.delivered < m.version AND m.room = ANY($2) \
+         ORDER BY r.created_at",
     )
     .bind(&me)
+    .bind(&whole)
     .fetch_all(state.accounts.control())
     .await?;
     for mut item in deliveries {
@@ -569,6 +711,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
               sent_at, quotes, replies, reads) \
              VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9, $10, $11) \
              ON CONFLICT (workspace_id, id) DO UPDATE SET timeline = excluded.timeline, \
+               past = excluded.past, past_count = excluded.past_count, \
                sent_at = excluded.sent_at, quotes = excluded.quotes, replies = excluded.replies, \
                reads = croffle.merge_reads(p.reads, excluded.reads), \
                local_version = excluded.local_version, local_policy = excluded.local_policy, \
@@ -616,12 +759,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             changed |= upsert.execute(&state.pool).await?.rows_affected() != 0;
         }
         if changed {
-            // Before the log, so that a card is there when its offer alerts.
-            super::super::questions::follow(state, &item.timeline.id).await;
-            log::follow(state, &item.timeline.id).await;
-            state
-                .changes
-                .publish(croffle_proto::v1::RpcMethod::PeopleChange);
+            changed_here(state, &item.timeline.id).await;
             if history {
                 // The chat of whoever comes back leaves the archive.
                 state
@@ -629,15 +767,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
                     .publish(croffle_proto::v1::RpcMethod::ChatTreeChange);
             }
         }
-        sqlx::query(
-            "UPDATE croffle.local_members SET delivered = $3 \
-             WHERE room = $1 AND user_id = $2 AND delivered < $3",
-        )
-        .bind(&item.timeline.id)
-        .bind(&me)
-        .bind(item.version)
-        .execute(state.accounts.control())
-        .await?;
+        delivered(state, &me, &item.timeline.id, item.version).await?;
     }
     Ok(())
 }
@@ -668,7 +798,7 @@ pub(super) async fn close(state: &AppState, room: &str) -> Result<(), Fault> {
 /// Only the ordering engine decides where the departing member's history
 /// stops. A private Ask or the final two active seats close together.
 async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fault> {
-    let (Json(mut timeline), origin) = current(db, room).await?;
+    let (mut timeline, origin) = recent(db, room).await?;
     if origin.is_some() {
         return Err(Fault::Forbidden);
     }
@@ -677,6 +807,7 @@ async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fa
         .iter()
         .filter(|m| m.left_after.is_none())
         .count();
+    let count = timeline.count();
     let member = timeline
         .members
         .iter_mut()
@@ -688,13 +819,16 @@ async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fa
     if active == 2 {
         timeline.status = "closed".into();
     } else {
-        member.left_after = Some(timeline.messages.len());
+        member.left_after = Some(count);
     }
-    sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1")
-        .bind(room)
-        .bind(Json(&timeline))
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "UPDATE croffle.local_rooms \
+         SET timeline = jsonb_set($2, '{messages}', timeline->'messages') WHERE id = $1",
+    )
+    .bind(room)
+    .bind(Json(header(timeline)))
+    .execute(&mut *db)
+    .await?;
     federated::departure(db, room, actor).await
 }
 
@@ -742,12 +876,89 @@ async fn current(
     room: &str,
 ) -> Result<(Json<Timeline>, Option<String>), Fault> {
     sqlx::query_as(
-        "SELECT timeline, origin FROM croffle.local_rooms WHERE id = $1 AND status = 'active' FOR UPDATE",
+        "SELECT croffle.room_document(timeline, past), origin FROM croffle.local_rooms \
+         WHERE id = $1 AND status = 'active' FOR UPDATE",
     )
     .bind(room)
     .fetch_optional(db)
     .await?
     .ok_or(Fault::Conflict)
+}
+
+/// As [`current`], but with the latest messages only.
+async fn recent(db: &mut PgConnection, room: &str) -> Result<(Timeline, Option<String>), Fault> {
+    let (Json(mut timeline), past, origin): (Json<Timeline>, i32, _) = sqlx::query_as(
+        "SELECT timeline, past_count, origin FROM croffle.local_rooms \
+         WHERE id = $1 AND status = 'active' FOR UPDATE",
+    )
+    .bind(room)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    timeline.past = past as usize;
+    Ok((timeline, origin))
+}
+
+/// Whether one of `messages` is, or shares its batch with, one before the
+/// latest messages of the room.
+async fn repeats(db: &mut PgConnection, room: &str, messages: &[Message]) -> Result<bool, Fault> {
+    let known: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|m| serde_json::json!([{"id": m.id}]))
+        .chain(
+            messages
+                .first()
+                .and_then(|m| m.batch.as_ref())
+                .map(|batch| serde_json::json!([{"batch": batch}])),
+        )
+        .collect();
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM croffle.local_rooms r, unnest($2::jsonb[]) known \
+         WHERE r.id = $1 AND r.past @> known)",
+    )
+    .bind(room)
+    .bind(known)
+    .fetch_one(db)
+    .await?)
+}
+
+/// What a room is without its messages.
+fn header(mut timeline: Timeline) -> Timeline {
+    timeline.messages = Vec::new();
+    timeline
+}
+
+/// Adds the messages of `room` from index `from` on to the directory's
+/// document, which nothing else has changed since it was locked.
+async fn extend(
+    db: &mut PgConnection,
+    room: &Timeline,
+    from: usize,
+    origin: Option<&str>,
+    quote: Option<&str>,
+) -> Result<(), Fault> {
+    let added = &room.messages[from..];
+    let quotes: BTreeMap<&str, &str> = quote
+        .into_iter()
+        .flat_map(|quote| added.iter().map(move |m| (m.id.as_str(), quote)))
+        .collect();
+    let changed = sqlx::query(
+        "UPDATE croffle.local_rooms SET quotes = quotes || $4, \
+             timeline = jsonb_set(jsonb_set(timeline, '{title}', to_jsonb($2::text)), \
+                 '{messages}', (timeline->'messages') || $3) \
+         WHERE id = $1 AND origin IS NOT DISTINCT FROM $5",
+    )
+    .bind(&room.id)
+    .bind(&room.title)
+    .bind(Json(added))
+    .bind(Json(&quotes))
+    .bind(origin)
+    .execute(db)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(Fault::Forbidden);
+    }
+    Ok(())
 }
 
 enum Authority<'a> {
@@ -778,7 +989,16 @@ async fn append_as(
     publication: Publication,
     quote: Option<&str>,
 ) -> Result<(), Fault> {
-    let (Json(mut timeline), origin) = current(db, room).await?;
+    let (mut timeline, origin) = recent(db, room).await?;
+    let added = match &publication {
+        Publication::Single(message) => std::slice::from_ref(&**message),
+        Publication::Batch(messages) => messages,
+    };
+    if timeline.past > 0
+        && (!policy::recent(&timeline, added, quote) || repeats(db, room, added).await?)
+    {
+        (Json(timeline), _) = current(db, room).await?;
+    }
     let local = match authority {
         Authority::Workspace(local) => Some(local),
         Authority::Peer if origin.is_some() => return Err(Fault::Forbidden),
@@ -859,22 +1079,7 @@ async fn append_as(
         if let Some(origin) = origin {
             return federated::submit(db, &origin, &timeline, before).await;
         }
-        let quotes: BTreeMap<&str, &str> = quote
-            .into_iter()
-            .flat_map(|quote| {
-                timeline.messages[before..]
-                    .iter()
-                    .map(move |m| (m.id.as_str(), quote))
-            })
-            .collect();
-        sqlx::query(
-            "UPDATE croffle.local_rooms SET timeline = $2, quotes = quotes || $3 WHERE id = $1",
-        )
-        .bind(&timeline.id)
-        .bind(Json(&timeline))
-        .bind(Json(&quotes))
-        .execute(&mut *db)
-        .await?;
+        extend(db, &timeline, before, None, quote).await?;
         files::expect(db, room, &timeline.messages, before).await?;
         federated::broadcast(db, room).await?;
     }

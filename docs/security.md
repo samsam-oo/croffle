@@ -6306,7 +6306,7 @@ closed rooms, legacy invitation rooms or personal bot sessions.
   `{"room":"<ROOM_ID>"}`. Keep earlier attribution, including when an
   owner now has several bots.
 - Recheck the [New chat requirements](#what-other-people-learn): two to
-  twenty mutual friends and up to eight bots at the same time, and 64 times
+  16 mutual friends and up to eight bots at the same time, and 64 times
   that anyone joined. Someone who left needs the same friendships and shared
   bots as a new member. Keep existing
   bot–recipient pairs in **this** room. Only the caller can authorize

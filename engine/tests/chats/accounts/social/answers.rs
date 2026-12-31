@@ -12,7 +12,11 @@ use crate::support::{TestDb, TestServer};
 const RECORD: &str = "review-codex-alpha";
 
 pub(super) async fn with_worker() -> (Harness, Fakes, AppState) {
-    let db = TestDb::migrated().await;
+    worker_on(TestDb::migrated().await).await
+}
+
+/// As [`with_worker`], on a database that may have been used before.
+pub(super) async fn worker_on(db: TestDb) -> (Harness, Fakes, AppState) {
     let admin = db.pool().await;
     let pool = db::runtime(&admin).await.expect("runtime role");
     admin.close().await;

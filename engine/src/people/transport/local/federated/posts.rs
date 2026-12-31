@@ -3,7 +3,7 @@
 //! the author sends the other guests a commitment directly: the ordering
 //! host alone cannot speak for another engine's participants.
 
-use super::super::{Publication, append_remote, current};
+use super::super::{Publication, append_remote, current, extend, header, recent, repeats};
 use super::{
     Fault, Json, Message, PAGE, PgConnection, epoch, files, json, pending, policy, remote, send,
     settings,
@@ -215,10 +215,21 @@ pub(super) async fn append(
     at: usize,
     messages: Vec<Message>,
 ) -> Result<(), Fault> {
-    let (Json(mut timeline), _) = current(db, room).await?;
-    if at != timeline.messages.len() || !(1..=PAGE).contains(&messages.len()) {
+    let (mut timeline, _) = recent(db, room).await?;
+    if at != timeline.count() || !(1..=PAGE).contains(&messages.len()) {
         return Err(Fault::Conflict);
     }
+    // A name of the room can be withheld here, and the next one tells of it.
+    let latest = timeline.past > 0
+        && messages
+            .iter()
+            .all(|m| m.kind == "message" && m.batch.is_none())
+        && policy::recent(&timeline, &messages, None)
+        && !repeats(db, room, &messages).await?;
+    if !latest {
+        (Json(timeline), _) = current(db, room).await?;
+    }
+    let (from, sent_count) = (timeline.messages.len(), messages.len());
     // The author's proof is about the original, whatever is stored here.
     let original = messages
         .iter()
@@ -228,11 +239,22 @@ pub(super) async fn append(
                 || m.files.iter().flatten().any(RoomFile::exposed)
         })
         .then(|| as_sent(&messages));
-    timeline.messages.extend(messages);
-    timeline.messages[at..].iter_mut().for_each(withhold);
-    policy::retitle(&mut timeline, at);
-    policy::validate_local(&timeline)?;
-    let sent = original.as_deref().unwrap_or(&timeline.messages[at..]);
+    if latest {
+        for mut message in messages {
+            withhold(&mut message);
+            policy::append_local(&mut timeline, message)?;
+        }
+        // One that repeats another of these is not a new one.
+        if timeline.messages.len() != from + sent_count {
+            return Err(Fault::Conflict);
+        }
+    } else {
+        timeline.messages.extend(messages);
+        timeline.messages[from..].iter_mut().for_each(withhold);
+        policy::retitle(&mut timeline, from);
+        policy::validate_local(&timeline)?;
+    }
+    let sent = original.as_deref().unwrap_or(&timeline.messages[from..]);
     for group in sent.chunk_by(|a, b| a.batch.is_some() && a.batch == b.batch) {
         let first = &group[0];
         verify(db, room, token, &first.author, &first.id, group).await?;
@@ -249,13 +271,8 @@ pub(super) async fn append(
             }
         }
     }
-    sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1 AND origin = $3")
-        .bind(room)
-        .bind(Json(&timeline))
-        .bind(domain)
-        .execute(&mut *db)
-        .await?;
-    files::expect(db, room, &timeline.messages, at).await
+    extend(db, &timeline, from, Some(domain), None).await?;
+    files::expect(db, room, &timeline.messages, from).await
 }
 
 pub(super) fn check_owned(
@@ -346,7 +363,7 @@ pub(super) async fn left(
     next: &str,
 ) -> Result<(), Fault> {
     verify(db, room, token, actor, "leave", actor).await?;
-    let (Json(mut timeline), _) = current(db, room).await?;
+    let (mut timeline, _) = recent(db, room).await?;
     if timeline.direct
         || timeline
             .members
@@ -357,12 +374,13 @@ pub(super) async fn left(
     {
         return Err(Fault::Conflict);
     }
+    let count = timeline.count();
     let member = timeline
         .members
         .iter_mut()
         .find(|m| m.id == actor)
         .ok_or(Fault::Forbidden)?;
-    member.left_after = Some(timeline.messages.len());
+    member.left_after = Some(count);
     let remaining: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM croffle.local_members m JOIN croffle.users u ON u.id = m.user_id \
          WHERE m.room = $1 AND NOT m.departed AND m.user_id <> $2)",
@@ -371,10 +389,11 @@ pub(super) async fn left(
         timeline.status = "closed".into();
     }
     sqlx::query(
-        "UPDATE croffle.local_rooms SET timeline = $2, federation_epoch = $3 WHERE id = $1",
+        "UPDATE croffle.local_rooms SET federation_epoch = $3, \
+             timeline = jsonb_set($2, '{messages}', timeline->'messages') WHERE id = $1",
     )
     .bind(room)
-    .bind(Json(&timeline))
+    .bind(Json(header(timeline)))
     .bind(next)
     .execute(&mut *db)
     .await?;

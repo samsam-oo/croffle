@@ -2178,7 +2178,7 @@ output. Report which scenarios were actually exercised:
   owner history appears. Close or revoke access with
   work pending; verify no late reply, stale review or reopened history.
 - Exercise the [local API](security.md#addressing-bots-on-the-same-engine)
-  with twenty mutual friends and eight bots, then an extra person or bot
+  with 16 mutual friends and eight bots, then an extra person or bot
   separately. Try all bots with one owner and repeated numbers and names
   across owners. Reverse two people's order and reorder the same bots:
   reuse without `fresh`, create separately with `fresh: true`. Reject

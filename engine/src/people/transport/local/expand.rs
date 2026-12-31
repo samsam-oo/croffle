@@ -72,7 +72,7 @@ pub(super) async fn expand_as(
     // Scope the lock itself to a reader. Neither an outsider nor a private
     // Ask owner should be able to probe whether a conversation is still live.
     let (Json(mut timeline), origin): (Json<Timeline>, Option<String>) = sqlx::query_as(
-        "SELECT r.timeline, r.origin FROM croffle.local_rooms r \
+        "SELECT croffle.room_document(r.timeline, r.past), r.origin FROM croffle.local_rooms r \
          JOIN croffle.local_members actor ON actor.room = r.id AND actor.user_id = $2 \
          WHERE r.id = $1 AND r.status = 'active' AND NOT actor.departed \
            AND (r.origin IS NULL OR EXISTS (SELECT FROM croffle.users WHERE id = $2)) \
@@ -134,7 +134,7 @@ pub(super) async fn expand_as(
     grant_missing(tx, room, me, &missing).await?;
     sqlx::query(
         "UPDATE croffle.local_rooms SET dm = CASE WHEN dm IS NOT NULL THEN $2 END, \
-             timeline = $3 WHERE id = $1",
+             timeline = $3, past = '[]', past_count = 0 WHERE id = $1",
     )
     .bind(room)
     .bind(dm)

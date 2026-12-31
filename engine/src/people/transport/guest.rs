@@ -373,6 +373,7 @@ mod tests {
             host: "1".repeat(32),
             status: "active".into(),
             members: vec![member("1"), member("2")],
+            past: 0,
             messages: vec![Message {
                 id: "a".repeat(32),
                 author: "1".repeat(32),

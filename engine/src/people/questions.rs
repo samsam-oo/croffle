@@ -154,7 +154,7 @@ pub(super) async fn follow(state: &AppState, room: &str) {
 async fn settle(state: &AppState, room: &str) -> Result<bool, Fault> {
     let mut tx = state.pool.begin().await?;
     let changed: Option<Changed> = sqlx::query_as(
-        "SELECT me, timeline, offers_seen FROM croffle.people_rooms \
+        "SELECT me, croffle.room_document(timeline, past) AS timeline, offers_seen FROM croffle.people_rooms \
          WHERE id = $1 AND local_version IS NOT NULL AND NOT direct_owner \
              AND offers_seen <> version FOR UPDATE",
     )
@@ -499,7 +499,7 @@ async fn forget_unposted(state: &AppState) -> Result<(), Fault> {
          WHERE h.mode = 'friend' AND h.state = 'open' AND h.ready_at IS NULL \
              AND h.created_at < now() - make_interval(secs => $1) \
              AND NOT EXISTS (SELECT 1 FROM croffle.people_rooms r WHERE r.id = h.room \
-                 AND r.timeline->'messages' @> \
+                 AND croffle.room_document(r.timeline, r.past)->'messages' @> \
                      jsonb_build_array(jsonb_build_object('id', h.question)))",
     )
     .bind(ORPHAN_SECS)
@@ -754,12 +754,13 @@ pub(crate) async fn outcome(
     question: &str,
     answer: Option<&str>,
 ) -> Result<Outcome, Fault> {
-    let Json(timeline): Json<Timeline> =
-        sqlx::query_scalar("SELECT timeline FROM croffle.people_rooms WHERE id = $1")
-            .bind(room)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(Fault::Conflict)?;
+    let Json(timeline): Json<Timeline> = sqlx::query_scalar(
+        "SELECT croffle.room_document(timeline, past) FROM croffle.people_rooms WHERE id = $1",
+    )
+    .bind(room)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Fault::Conflict)?;
     let find = |id: &str| timeline.messages.iter().find(|message| message.id == id);
     let latest = Latest::of(&timeline.messages);
     let asked = find(question).ok_or(Fault::Conflict)?;

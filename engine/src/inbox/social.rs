@@ -117,11 +117,12 @@ const POSTS: &str = "\
             CASE WHEN activity IN ('request', 'offer') THEN target END) \
     ), latest AS MATERIALIZED ( \
         SELECT a.*, r.timeline->>'title' AS title, r.timeline->'members' AS members, \
-               r.timeline->'messages'->a.pos AS post, r.bot_id, r.direct_owner, \
+               CASE WHEN a.pos < r.past_count THEN r.past->a.pos \
+                    ELSE r.timeline->'messages'->(a.pos - r.past_count) END AS post, r.bot_id, r.direct_owner, \
                CASE WHEN a.activity IN ('reply', 'mention') THEN ( \
-                   SELECT c.msg->>'text' FROM jsonb_array_elements(r.timeline->'messages') \
-                       WITH ORDINALITY AS c (msg, n) \
-                   WHERE c.n > a.pos + 1 AND c.msg->>'kind' = 'edit' AND c.msg->>'of' = a.target \
+                   SELECT c.msg->>'text' FROM croffle.room_messages( \
+                       r.timeline, r.past, r.past_count, a.pos + 1) c \
+                   WHERE c.msg->>'kind' = 'edit' AND c.msg->>'of' = a.target \
                    ORDER BY c.n DESC LIMIT 1) END AS edited \
         FROM ranked a JOIN croffle.people_rooms r ON r.id = a.room \
         WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \

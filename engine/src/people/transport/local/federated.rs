@@ -231,7 +231,7 @@ pub(crate) async fn outdated_guests(
     members: &[(String, Vec<i64>)],
 ) -> Result<Option<Vec<String>>, Fault> {
     let found: Option<(Json<Timeline>, Option<String>)> = sqlx::query_as(
-        "SELECT r.timeline, r.origin FROM croffle.local_rooms r \
+        "SELECT croffle.room_document(r.timeline, r.past), r.origin FROM croffle.local_rooms r \
          JOIN croffle.local_members m ON m.room = r.id AND m.user_id = $2 AND NOT m.departed \
          WHERE r.id = $1 AND r.status = 'active'",
     )

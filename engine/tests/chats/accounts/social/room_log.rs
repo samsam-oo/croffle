@@ -225,7 +225,9 @@ async fn an_interrupted_or_wrong_copy_is_repaired_and_the_switch_waits_for_it() 
     // History whose times this engine never knew.
     let admin = harness.db.pool().await;
     for sql in [
-        // First: only the change of the timeline is delivered.
+        // First: only the change of the timeline is delivered. The engine never
+        // changes a post in place, so the copies start anew.
+        "UPDATE croffle.local_members SET delivered = -1",
         "UPDATE croffle.local_rooms SET sent_at = '{0,0,0}'",
         "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{messages}', ( \
              SELECT jsonb_agg(m - 'sent_at' ORDER BY n) \
@@ -335,7 +337,7 @@ async fn an_interrupted_or_wrong_copy_is_repaired_and_the_switch_waits_for_it() 
     finish(harness).await;
 }
 
-async fn rooms_in_log(harness: &Harness, choice: &str) -> (bool, String) {
+pub(super) async fn rooms_in_log(harness: &Harness, choice: &str) -> (bool, String) {
     let (url, _) = harness.db.url_with_password();
     let output = engine::run(&["rooms-in-log", choice], &[("DATABASE_URL", &url)]).await;
     (output.status.success(), engine::stdout(&output).to_owned())

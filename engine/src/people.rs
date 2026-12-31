@@ -29,7 +29,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
@@ -311,9 +311,18 @@ struct Timeline {
     status: String,
     members: Vec<Member>,
     messages: Vec<Message>,
+    /// How many messages of the room come before `messages`. Not zero only in
+    /// what [`head`] and the directory's `recent` load.
+    #[serde(skip)]
+    past: usize,
 }
 
 impl Timeline {
+    /// Messages in the whole room, and so the place of the next one.
+    fn count(&self) -> usize {
+        self.past + self.messages.len()
+    }
+
     /// Whether everyone in `people` has been there ever since `message`.
     /// Leaving ends what is open, and coming back does not open it again.
     fn stayed(&self, message: &Message, people: &[&str]) -> bool {
@@ -326,7 +335,8 @@ impl Timeline {
                 member.left_after.is_none()
                     && (member.joined_after == 0
                         || (*place.get_or_insert_with(|| {
-                            self.messages.iter().position(|m| m.id == message.id)
+                            let place = self.messages.iter().position(|m| m.id == message.id);
+                            place.map(|at| self.past + at)
                         }))
                         .is_some_and(|at| member.joined_after <= at))
             })
@@ -464,8 +474,32 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
     Ok(())
 }
 
+/// The room with its latest messages, for what needs no others.
+async fn head(db: impl PgExecutor<'_>, room: &str) -> Result<Local, Fault> {
+    #[derive(sqlx::FromRow)]
+    struct Recent {
+        #[sqlx(flatten)]
+        local: Local,
+        past_count: i32,
+    }
+    let Recent {
+        mut local,
+        past_count,
+    } = sqlx::query_as(
+        "SELECT me, bot_id, revision, local_policy, timeline AS room, '{}'::bigint[] AS sent_at, \
+             '{}'::jsonb AS quotes, replies, past_count FROM croffle.people_rooms WHERE id = $1",
+    )
+    .bind(room)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Fault::Invalid)?;
+    local.room.past = past_count as usize;
+    local.clear_viewer_flags();
+    Ok(local)
+}
+
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, croffle.room_document(timeline, past) AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
@@ -475,7 +509,7 @@ async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, croffle.room_document(timeline, past) AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
@@ -583,11 +617,11 @@ async fn overview(state: &AppState, headers: &HeaderMap, log: bool) -> Result<Re
         "SELECT r.id, CASE WHEN r.direct_owner THEN (p.question ? 'target_bot')::int ELSE r.version END, \
                 CASE WHEN r.direct_owner THEN 0 ELSE r.revision END, \
                 r.replies AND NOT r.direct_owner, \
-                p.confirmation || ':' || (SELECT count(*) \
-                    FROM jsonb_array_elements(r.timeline->'messages') q \
-                    JOIN jsonb_array_elements(r.timeline->'messages') e \
+                CASE WHEN p.confirmation IS NOT NULL THEN p.confirmation || ':' || (SELECT count(*) \
+                    FROM jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') q \
+                    JOIN jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') e \
                         ON e->>'kind' = 'edit' AND e->>'of' = q->>'id' \
-                    WHERE q->>'id' = p.question_id OR q->>'batch' = p.question->>'batch') \
+                    WHERE q->>'id' = p.question_id OR q->>'batch' = p.question->>'batch') END \
          FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p \
            ON r.status = 'active' AND p.room = r.id AND p.confirmation IS NOT NULL AND p.decision IS NULL \
          WHERE p.confirmation IS NOT NULL OR (NOT r.direct_owner AND (r.status <> 'closed' OR r.id IN ( \
@@ -634,7 +668,7 @@ async fn overview(state: &AppState, headers: &HeaderMap, log: bool) -> Result<Re
         let mut rooms: Vec<Local> = sqlx::query_as(
             "SELECT me, bot_id, revision, local_policy, sent_at, quotes, replies, \
                  CASE WHEN id = ANY($2) THEN jsonb_set(timeline, '{messages}', '[]') \
-                      ELSE timeline END AS room \
+                      ELSE croffle.room_document(timeline, past) END AS room \
              FROM croffle.people_rooms WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
         )
         .bind(&ids)
@@ -954,7 +988,7 @@ async fn rename(state: &AppState, device: i64, room: &str, title: &str) -> Resul
     }
     let title = title.trim();
     policy::label(title, 120)?;
-    let owner = local(state, room).await?;
+    let owner = head(&state.pool, room).await?;
     if owner.local_policy.is_none() {
         return Err(Fault::Forbidden);
     }
@@ -1041,7 +1075,12 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<Rec
         check_text(&request.text, MAX_TEXT)?;
     }
     let room = &request.room;
-    let owner = local(state, room).await?;
+    // Only a bot reads what was said before.
+    let owner = if request.via_bot {
+        local(state, room).await?
+    } else {
+        head(&state.pool, room).await?
+    };
     if uploads.is_some()
         && let Some(people) =
             heads::without(state.accounts.control(), &owner, files::FEATURE).await?
@@ -1326,7 +1365,8 @@ async fn poll_room(state: &AppState, room: String) -> Result<Vec<Asked>, Fault> 
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
-            "SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies \
+            "SELECT me, bot_id, revision, local_policy, \
+                 croffle.room_document(timeline, past) AS room, sent_at, quotes, replies \
              FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )

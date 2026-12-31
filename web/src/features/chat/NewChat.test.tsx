@@ -426,7 +426,7 @@ describe("New chat with friends", () => {
     expect(search).toHaveValue("");
     expect(selected).toHaveAttribute("aria-pressed", "true");
     expect(picker.getByRole("status")).toHaveTextContent(
-      "2/20 people · 2/8 bots",
+      "2/16 people · 2/8 bots",
     );
     expect(picker.queryByRole("checkbox", { checked: false })).toBeNull();
     expect(
@@ -703,7 +703,7 @@ describe("New chat with friends", () => {
     await toggle("Scout (bot of @lea)");
     await toggle("Owl (bot of @lea)");
     expect(screen.getByRole("status")).toHaveTextContent(
-      "3/20 people · 6/8 bots",
+      "3/16 people · 6/8 bots",
     );
     expect(
       screen.getByRole("checkbox", { name: "Home", checked: false }),
@@ -828,7 +828,7 @@ describe("New chat with friends", () => {
     await toggle("Owl (bot of @kai)");
     await toggle("Kai (@kai)", true);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "2/20 people · 1/8 bot",
+      "2/16 people · 1/8 bot",
     );
     expect(
       screen.queryByRole("textbox", { name: "Group name (optional)" }),
@@ -1056,21 +1056,21 @@ describe("New chat with friends", () => {
     expect(social).not.toHaveBeenCalled();
   });
 
-  it("caps a group at twenty people but still allows adding bots from a selected person", async () => {
+  it("caps a group at 16 people but still allows adding bots from a selected person", async () => {
     const { toggle, user, click, refresh, social } = setup([]);
-    const contacts = Array.from({ length: 20 }, (_, index) => {
+    const contacts = Array.from({ length: 16 }, (_, index) => {
       const id = `member${String(index)}`;
-      return { ...kai, id, username: index === 19 ? "member" : id };
+      return { ...kai, id, username: index === 15 ? "member" : id };
     });
     refresh(contacts);
     const search = screen.getByRole("searchbox");
-    for (let i = 0; i < 19; i++) {
+    for (let i = 0; i < 15; i++) {
       await user.type(search, `@member${String(i)}{Enter}`);
     }
     expect(
       screen.getByRole("checkbox", { name: "Kai (@member)" }),
     ).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent("20/20 people");
+    expect(screen.getByRole("status")).toHaveTextContent("16/16 people");
     await user.type(search, "@member{Enter}");
     await user.clear(search);
     await toggle("Owl (bot of @member0)");
@@ -1080,7 +1080,7 @@ describe("New chat with friends", () => {
         op: "chat",
         fresh: true,
         members: contacts
-          .slice(0, 19)
+          .slice(0, 15)
           .map(({ id }, i) => ({ user: id, bot_id: i === 0 ? 2 : null })),
         bot_id: null,
         title: "",
@@ -1108,7 +1108,7 @@ describe("New chat with friends", () => {
     ).toBeDisabled();
     await toggle("Kai (@member4)");
     expect(screen.getByRole("status")).toHaveTextContent(
-      "6/20 people · 8/8 bots",
+      "6/16 people · 8/8 bots",
     );
     await toggle("Owl (bot of @member0)", true);
     await toggle("Scout");

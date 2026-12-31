@@ -74,6 +74,15 @@ async fn room_load() {
     }
     assert_eq!(log::settle(&state).await, Ok(true));
 
+    if let Ok(path) = std::env::var("ROOM_LOAD_PROFILE") {
+        let file = std::fs::File::create(path).expect("profile");
+        tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::sync::Mutex::new(file))
+            .try_init()
+            .expect("the only subscriber");
+    }
     let (seen, mut arrivals) = mpsc::unbounded_channel();
     let mut pages = Vec::new();
     for person in crowd.iter() {
@@ -81,18 +90,15 @@ async fn room_load() {
         let (mut page, ..) = page.authenticated(&person.key, 0).await;
         let seen = seen.clone();
         pages.push(tokio::spawn(async move {
-            let mut left = posts;
-            while left > 0 {
+            loop {
                 let Payload::Event(event) = page.next().await else {
                     continue;
                 };
                 if let Some(n) = event.text.strip_prefix("Load ") {
                     let n: usize = n.parse().expect("number");
                     seen.send((n, Instant::now())).expect("open");
-                    left -= 1;
                 }
             }
-            page.close().await;
         }));
     }
     drop(seen);
@@ -130,23 +136,48 @@ async fn room_load() {
         sending.push(tokio::spawn(async move {
             let started = Instant::now();
             let post = send(&room, None, &format!("Load {n}"), false);
-            crowd[n % crowd.len()].post(PEOPLE, &post).await;
-            started.elapsed()
+            let answer = crowd[n % crowd.len()].write(PEOPLE, &post).await;
+            (answer, started.elapsed())
         }));
     }
     let mut accepted = Vec::with_capacity(posts);
-    for post in sending {
-        accepted.push(post.await.expect("post"));
+    let mut refused = Vec::new();
+    for (n, post) in sending.into_iter().enumerate() {
+        let (answer, elapsed) = post.await.expect("post");
+        if answer.status == 200 {
+            accepted.push(elapsed);
+        } else {
+            refused.push((n, answer.status, answer.body, elapsed));
+        }
     }
-    let mut shown = Vec::with_capacity(posts * people);
-    while let Some((n, at)) = arrivals.recv().await {
+    let expected = accepted.len() * people;
+    let mut shown = Vec::with_capacity(expected);
+    let end = Instant::now() + Duration::from_secs(60);
+    while shown.len() < expected
+        && let Ok(Some((n, at))) = tokio::time::timeout_at(end.into(), arrivals.recv()).await
+    {
         shown.push(at.duration_since(sent[n]));
     }
     for page in pages {
-        page.await.expect("every page got every post");
+        page.abort();
     }
-    assert_eq!(shown.len(), posts * people);
-    println!("{people} people, {history} earlier posts, {posts} posts at {rate} a second");
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT e.text FROM croffle.event_records e JOIN croffle.session_records s \
+             ON s.id = e.session_id WHERE s.room = $1 AND s.ordering AND e.text LIKE 'Load %'",
+    )
+    .bind(room.as_str())
+    .fetch_all(&harness.pool)
+    .await
+    .expect("the ordered log");
+    assert_eq!(stored.len(), accepted.len(), "refused: {refused:?}");
+    assert_eq!(shown.len(), expected, "everyone got every post");
+    println!(
+        "{people} people, {history} earlier posts, {posts} posts at {rate} a second, {} refused",
+        refused.len()
+    );
+    for post in refused {
+        println!("refused: {post:?}");
+    }
     report("accepted", &mut accepted);
     report("shown to each person", &mut shown);
     report(

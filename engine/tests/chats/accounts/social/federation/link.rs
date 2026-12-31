@@ -36,6 +36,7 @@ use crate::support::domain;
 mod asks;
 mod edits;
 mod files;
+mod long;
 mod rejoin;
 
 const LINK: &str = "/api/federation/link";
@@ -278,7 +279,8 @@ impl Node {
     async fn texts(&self, room: &Value) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT m.msg->>'text' FROM croffle.local_rooms r \
-             CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') WITH ORDINALITY m(msg, place) \
+             CROSS JOIN LATERAL jsonb_array_elements( \
+                 croffle.room_document(r.timeline, r.past)->'messages') WITH ORDINALITY m(msg, place) \
              WHERE r.id = $1 ORDER BY m.place",
         )
         .bind(room.as_str().expect("room"))

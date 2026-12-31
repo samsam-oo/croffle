@@ -1362,6 +1362,50 @@ It can't delete everything. The log keeps the events of the hidden chats in
 which bots answered these rooms; those chats are marked deleted. Notes a bot
 made, sessions at AI providers, backups and the other people's copies stay too.
 
+### Rejoin long friend and group chats
+
+A friend or group chat with 192 or more messages keeps its older ones apart: in
+the column `past` instead of `timeline`, in both `croffle.local_rooms` and
+`croffle.people_rooms`. A chat that was that long before the update that brought
+`past` is split at its next message. You only need this section to have every chat whole in `timeline`
+again, for example for your own tool that reads it.
+
+1. Stop every engine that uses the database, then back it up:
+
+   ```sh
+   dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+   dc stop engine
+   dc exec -T postgres sh -eu -c 'pg_dump -Fc -U "$POSTGRES_USER" -d croffle' > croffle.dump
+   ```
+
+2. Join the messages as the database superuser. It is one transaction: either
+   every chat is whole or nothing changed. With the triggers off, nothing is
+   sent, announced or counted as new.
+
+```sh
+dc exec -T postgres sh -eu -c \
+  'PGPASSWORD=$POSTGRES_PASSWORD exec psql -Xw -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d croffle' <<'SQL'
+BEGIN;
+-- Fail instead of missing the rooms of other accounts.
+SET LOCAL row_security = off;
+ALTER TABLE croffle.local_rooms DISABLE TRIGGER USER;
+ALTER TABLE croffle.people_rooms DISABLE TRIGGER USER;
+UPDATE croffle.local_rooms
+SET timeline = croffle.room_document(timeline, past), past = '[]', past_count = 0
+WHERE past_count > 0;
+UPDATE croffle.people_rooms
+SET timeline = croffle.room_document(timeline, past), past = '[]', past_count = 0
+WHERE past_count > 0;
+ALTER TABLE croffle.local_rooms ENABLE TRIGGER USER;
+ALTER TABLE croffle.people_rooms ENABLE TRIGGER USER;
+COMMIT;
+SQL
+```
+
+If you start this or a later engine again, it splits each long chat at its next
+message. This is no downgrade: an older engine refuses a newer database. To go
+back to one, restore the backup from before the update.
+
 ### Pairing and operator commands
 
 Operator commands talk to the database directly and need the migration-owner
@@ -4811,7 +4855,7 @@ apply.** Upgrading doesn't erase them.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
-A group can have **two to twenty people including you**, plus **up to
+A group can have **two to 16 people including you**, plus **up to
 eight bots**. If someone's server isn't updated yet, eight people is the limit. You can bring several of your own, include bots from
 different friends or chat without any bots. Everyone must be friends
 with everyone else. To include a friend's bot, its owner must already
@@ -4894,7 +4938,7 @@ If you don't want to share that history, use
 1. Select the chat name to open **Chat details**, then choose **Add
    people or bots**. Pick one or more friends or bots. Choosing a friend's
    bot includes that friend too.
-   The same limits apply: twenty people including you and eight bots total.
+   The same limits apply: 16 people including you and eight bots total.
    Everyone must already be friends with everyone else. You can include
    your bots for this chat only. For someone else's bot, anyone who
    can't already ask it here needs access from its owner in

@@ -3,8 +3,8 @@
 //! adding users on a domain that already has a copy.
 
 use super::{
-    Fault, Json, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json, outdated,
-    pending, send, settings,
+    Fault, Json, Message, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json,
+    outdated, pending, send, settings,
 };
 use crate::people::edits;
 
@@ -51,7 +51,7 @@ pub(in super::super) async fn audience(
     let token = id()?;
     let Json(mut header): Json<Timeline> = sqlx::query_scalar(
         "UPDATE croffle.local_rooms SET federation_epoch = $2 WHERE id = $1 AND origin IS NULL \
-         AND status = 'active' RETURNING timeline",
+         AND status = 'active' RETURNING croffle.room_document(timeline, past)",
     )
     .bind(room)
     .bind(&token)
@@ -192,12 +192,22 @@ pub(in super::super) async fn broadcast(db: &mut PgConnection, room: &str) -> Re
     if all.iter().any(|p| !p.ready) {
         return Ok(());
     }
-    let (token, Json(timeline)): (String, Json<Timeline>) = sqlx::query_as(
-        "SELECT federation_epoch, timeline FROM croffle.local_rooms WHERE id = $1 AND origin IS NULL AND status = 'active'",
-    ).bind(room).fetch_optional(&mut *db).await?.ok_or(Fault::Conflict)?;
-    for peer in all.iter().filter(|p| p.queued >= p.history) {
-        let mut at = peer.queued as usize;
-        let log = &timeline.messages;
+    let waiting = || all.iter().filter(|p| p.queued >= p.history);
+    let Some(from) = waiting().map(|p| p.queued).min() else {
+        return Ok(());
+    };
+    let (token, Json(log)): (String, Json<Vec<Message>>) = sqlx::query_as(
+        "SELECT federation_epoch, (SELECT coalesce(jsonb_agg(msg ORDER BY n), '[]') \
+             FROM croffle.room_messages(timeline, past, past_count, $2)) \
+         FROM croffle.local_rooms WHERE id = $1 AND origin IS NULL AND status = 'active'",
+    )
+    .bind(room)
+    .bind(i64::from(from))
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    for peer in waiting() {
+        let mut at = (peer.queued - from) as usize;
         if at >= log.len() {
             continue;
         }
@@ -215,12 +225,12 @@ pub(in super::super) async fn broadcast(db: &mut PgConnection, room: &str) -> Re
                 &peer.domain,
                 room,
                 &token,
-                json!({"op":"append", "at":at, "messages":&log[at..end]}),
+                json!({"op":"append", "at":from as usize + at, "messages":&log[at..end]}),
             )
             .await?;
             at = end;
         }
-        cursor(db, room, &peer.domain, at).await?;
+        cursor(db, room, &peer.domain, from as usize + at).await?;
     }
     Ok(())
 }

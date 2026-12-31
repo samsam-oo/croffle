@@ -143,7 +143,7 @@ export interface PeopleApi {
 
 export const MAX_ROOM_BOTS = 8;
 /** Most people in a friends chat, if all their servers take so many. */
-export const MAX_ROOM_PEOPLE = 20;
+export const MAX_ROOM_PEOPLE = 16;
 
 interface MemberBot extends SharedBot {
   allow_bots: boolean;

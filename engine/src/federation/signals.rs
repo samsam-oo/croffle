@@ -274,12 +274,12 @@ async fn open(
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM croffle.local_rooms r \
          JOIN croffle.local_members m ON m.room = r.id AND m.user_id = $3 AND $4 = ANY(m.bot_ids) \
-         CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') q(msg) \
+         CROSS JOIN LATERAL jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') q(msg) \
          JOIN croffle.local_members a ON a.room = r.id AND a.user_id = q.msg->>'author' AND NOT a.departed \
          WHERE r.id = $1 AND q.msg->>'id' = $2 AND q.msg->>'kind' = 'message' AND q.msg->>'target' = $3 \
            AND CASE WHEN q.msg ? 'target_bot' THEN (q.msg->>'target_bot')::bigint = $4 \
                     ELSE cardinality(m.bot_ids) = 1 END \
-           AND NOT EXISTS (SELECT FROM jsonb_array_elements(r.timeline->'messages') o(msg) \
+           AND NOT EXISTS (SELECT FROM jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') o(msg) \
                            WHERE o.msg->>'reply_to' = $2))",
     )
     .bind(room)

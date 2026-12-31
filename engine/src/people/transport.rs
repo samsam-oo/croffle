@@ -11,6 +11,7 @@ mod local;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
+use tokio::sync::Semaphore;
 
 use super::files::Uploads;
 use super::{Member, Message, Profile, Timeline, id, locked, policy};
@@ -261,11 +262,23 @@ async fn publish(
 ) -> Result<(), Fault> {
     state.auth.active().await?;
     let author = state.accounts.id().await?;
+    // Other accounts hold two connections of the one pool for a post. All of
+    // them could otherwise wait for a second one until they fail.
+    static POSTING: Semaphore = Semaphore::const_new(4);
+    let _turn = if state.accounts.is_primary() {
+        None
+    } else {
+        Some(POSTING.acquire().await.map_err(|_| Fault::Unavailable)?)
+    };
     let mut tx = state.pool.begin().await?;
     if let Some(device) = device {
         super::device(&mut tx, device).await?;
     }
-    let mut local = locked(&mut tx, room).await?;
+    sqlx::query("SELECT FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+        .bind(room)
+        .execute(&mut *tx)
+        .await?;
+    let mut local = super::head(&mut *tx, room).await?;
     if local.me != author {
         return Err(Fault::Forbidden);
     }
@@ -274,7 +287,13 @@ async fn publish(
             return Err(Fault::Conflict);
         }
         local::publish(state, &mut tx, &local, publication, quote, uploads).await?;
-        tx.commit().await?;
+        if let Err(error) = tx.commit().await {
+            if state.accounts.is_primary() {
+                return Err(error.into());
+            }
+            // The post is stored; this only held the copy and dropped uploads.
+            tracing::warn!(%error, "a workspace was not released after a post");
+        }
         super::log::deliver(&state.accounts, room);
         state
             .changes

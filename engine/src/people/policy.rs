@@ -9,9 +9,10 @@ use croffle_proto::MAX_CREATED_AT_MS;
 use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text, edits, files};
 use crate::Fault;
 
-/// Most people in a room at once. Provisional until
-/// tests/chats/accounts/social/load.rs has measured it.
-pub(crate) const MAX_MEMBERS: usize = 20;
+/// Most people in a room at once. With all of them on one engine,
+/// 1,000 earlier posts and 20 new ones a second, everyone has 95 of 100 posts
+/// within half a second (tests/chats/accounts/social/load.rs).
+pub(crate) const MAX_MEMBERS: usize = 16;
 /// The same where a server does not support [`LARGE`], and in a room of an
 /// invitation code. There whoever left still counts, and so do their bots.
 pub(super) const OLD_MEMBERS: usize = 8;
@@ -97,13 +98,13 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     let mut bots = 0;
     for (index, member) in room.members.iter().enumerate() {
         if !valid_id(&member.id)
-            || member.joined_after > room.messages.len()
+            || member.joined_after > room.count()
             || (member.joined_after != 0 && (room.direct || scope == Scope::Exchange))
             || member.left_after.is_some_and(|end| {
                 scope == Scope::Exchange
                     || room.direct
                     || end < member.joined_after
-                    || end > room.messages.len()
+                    || end > room.count()
             })
             || (!member.earlier.is_empty() && (room.direct || scope == Scope::Exchange))
             || room.members[..index].iter().any(|m| m.id == member.id)
@@ -316,7 +317,7 @@ pub(super) fn can_address(
         Scope::Exchange
     };
     direct_audience(room, scope)?;
-    let at = room.messages.len();
+    let at = room.count();
     sender(
         room,
         author,
@@ -526,6 +527,21 @@ pub(super) fn append(room: &mut Timeline, msg: Message) -> Result<(), Fault> {
     append_one(room, msg, Scope::Exchange)
 }
 
+/// Whether the rules for `messages` need nothing before the latest messages
+/// of the room, unless an ID repeats.
+pub(super) fn recent(room: &Timeline, messages: &[Message], quote: Option<&str>) -> bool {
+    messages.iter().all(|msg| {
+        matches!(msg.kind.as_str(), "message" | NOTE)
+            && msg.reply_to.is_none()
+            && msg.files.is_none()
+            && msg.of.is_none()
+            && quote.or(msg.quote.as_deref()).is_none_or(|quoted| {
+                let mut latest = room.messages.iter();
+                latest.any(|m| m.id == quoted && m.reply_to.is_none() && m.batch.is_none())
+            })
+    })
+}
+
 pub(super) fn append_local(room: &mut Timeline, msg: Message) -> Result<(), Fault> {
     append_one(room, msg, Scope::LocalPost)
 }
@@ -535,7 +551,10 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     if msg.batch.is_some() {
         return Err(Fault::Invalid);
     }
-    let prior = |id: &str| room.messages.iter().enumerate().find(|(_, m)| m.id == id);
+    let prior = |id: &str| {
+        let place = room.messages.iter().position(|m| m.id == id)?;
+        Some((room.past + place, &room.messages[place]))
+    };
     if let Some((_, first)) = prior(&msg.id) {
         // The author never sends the time the room got.
         let again = Message {
@@ -563,10 +582,10 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
         let earlier = changes(msg.of.as_deref().unwrap_or_default());
         edits::check(room, &msg, true, prior, earlier)?;
     } else {
-        transition(room, &msg, scope, room.messages.len(), prior)?;
+        transition(room, &msg, scope, room.count(), prior)?;
         // Nobody hears more of a question that its author deleted.
         if let Some(at) = asked(&msg, prior) {
-            let first = &room.messages[edits::first(&room.messages, at)];
+            let first = &room.messages[edits::first(&room.messages, at - room.past)];
             if changes(&first.id).any(|change| change.kind == edits::DELETE) {
                 return Err(Fault::Conflict);
             }
@@ -660,7 +679,7 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
         {
             return Err(Fault::Conflict);
         }
-        transition(room, msg, Scope::LocalPost, room.messages.len(), |id| {
+        transition(room, msg, Scope::LocalPost, room.count(), |id| {
             room.messages.iter().enumerate().find(|(_, m)| m.id == id)
         })?;
     }
@@ -782,6 +801,7 @@ mod tests {
                 })
                 .collect(),
             messages: Vec::new(),
+            past: 0,
         }
     }
 

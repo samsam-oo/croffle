@@ -115,8 +115,8 @@ it("invites somebody who left again, and names whose server is too old for it", 
   );
 });
 
-it("takes up to twenty people, without those who left", async () => {
-  const others = Array.from({ length: 18 }, (_, index) => `P${String(index)}`);
+it("takes up to 16 people, without those who left", async () => {
+  const others = Array.from({ length: 14 }, (_, index) => `P${String(index)}`);
   const { user, dialog } = await open(
     [
       ...others.map((id) => person(id)),
@@ -125,8 +125,8 @@ it("takes up to twenty people, without those who left", async () => {
     ],
     [...others, "Ben", "Ida"],
   );
-  expect(dialog.getByRole("status")).toHaveTextContent("19 of 20 people");
+  expect(dialog.getByRole("status")).toHaveTextContent("15 of 16 people");
   await user.click(await dialog.findByRole("checkbox", { name: /Ida/u }));
-  expect(dialog.getByRole("status")).toHaveTextContent("20 of 20 people");
+  expect(dialog.getByRole("status")).toHaveTextContent("16 of 16 people");
   expect(dialog.getByRole("checkbox", { name: /Ben/u })).toBeDisabled();
 });

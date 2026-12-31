@@ -368,8 +368,8 @@ pub(crate) async fn part(
          WHERE f.room = $1 AND f.name = $2 AND f.source IS NULL AND f.size > $4 \
            AND (r.origin = $3 OR (r.origin IS NULL AND r.status = 'active' AND EXISTS ( \
                SELECT FROM croffle.room_peers p WHERE p.room = r.id AND p.domain = $3))) \
-           AND NOT EXISTS (SELECT FROM jsonb_array_elements(r.timeline->'messages') d \
-               JOIN jsonb_array_elements(r.timeline->'messages') m ON m->>'id' = d->>'of' \
+           AND NOT EXISTS (SELECT FROM jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') d \
+               JOIN jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') m ON m->>'id' = d->>'of' \
                WHERE d->>'kind' = 'delete' \
                    AND m->'files' @> jsonb_build_array(jsonb_build_object('id', $2::text)))",
     )
@@ -473,7 +473,7 @@ impl Wanted {
     pub(crate) async fn finish(mut self, accounts: &Accounts) -> Result<(), Fault> {
         let control = accounts.control();
         let file: Option<sqlx::types::Json<RoomFile>> = sqlx::query_scalar(
-            "SELECT f FROM croffle.local_rooms r, jsonb_array_elements(r.timeline->'messages') m, \
+            "SELECT f FROM croffle.local_rooms r, jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') m, \
                  jsonb_array_elements(m->'files') f \
              WHERE r.id = $1 AND f->>'id' = $2",
         )

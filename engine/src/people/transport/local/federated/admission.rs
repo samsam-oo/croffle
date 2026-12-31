@@ -172,7 +172,7 @@ async fn review(
         return Err(Fault::Forbidden);
     }
     let existing: Option<Existing> = sqlx::query_as(
-        "SELECT origin, federation_epoch, timeline FROM croffle.local_rooms WHERE id = $1 FOR UPDATE",
+        "SELECT origin, federation_epoch, croffle.room_document(timeline, past) AS timeline FROM croffle.local_rooms WHERE id = $1 FOR UPDATE",
     ).bind(room).fetch_optional(&mut **tx).await?;
     let actor = header
         .members
@@ -452,7 +452,7 @@ pub(super) async fn install(
     if let Some(timeline) = approved.current {
         expand::replace_seats(tx, room, &audience, &audience.users).await?;
         sqlx::query(
-            "UPDATE croffle.local_rooms SET timeline = $2, \
+            "UPDATE croffle.local_rooms SET timeline = $2, past = '[]', past_count = 0, \
              dm = CASE WHEN dm IS NOT NULL THEN $3 END, federation_epoch = $4 WHERE id = $1",
         )
         .bind(room)
@@ -475,7 +475,7 @@ pub(super) async fn install(
         policy::validate_local(&timeline)?;
         reseat(tx, room, &proposal.seats, &approved.active).await?;
         sqlx::query(
-            "UPDATE croffle.local_rooms SET timeline = $2, dm = NULL, federation_epoch = $3 \
+            "UPDATE croffle.local_rooms SET timeline = $2, past = '[]', past_count = 0, dm = NULL, federation_epoch = $3 \
              WHERE id = $1",
         )
         .bind(room)

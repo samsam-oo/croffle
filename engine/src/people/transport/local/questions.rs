@@ -30,7 +30,7 @@ pub(crate) struct Place {
 macro_rules! last {
     () => {
         "to_char(greatest(r.created_at, \
-             to_timestamp(r.sent_at[croffle.last_post(r.timeline)] / 1000.0)) AT TIME ZONE 'UTC', \
+             to_timestamp(r.sent_at[croffle.room_last_post(r.timeline, r.past, r.past_count)] / 1000.0)) AT TIME ZONE 'UTC', \
              'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')"
     };
 }
@@ -43,7 +43,7 @@ pub(crate) async fn private_chats<'e>(
 ) -> Result<Vec<Place>, Fault> {
     Ok(sqlx::query_as(concat!(
         "SELECT r.id AS room, b.user_id AS friend, b.bot_id AS bot, \
-             croffle.asked_title(r.timeline) AS title, ",
+             croffle.asked_title(croffle.room_document(r.timeline, r.past)) AS title, ",
         last!(),
         " AS last FROM croffle.local_members a \
          JOIN croffle.local_rooms r ON r.id = a.room AND r.status = 'active' \
@@ -52,7 +52,7 @@ pub(crate) async fn private_chats<'e>(
              AND cardinality(b.bot_ids) = 1 \
          WHERE a.user_id = $1 AND a.bot_id IS NULL AND NOT a.departed AND NOT b.departed \
          ORDER BY greatest(r.created_at, to_timestamp( \
-             r.sent_at[croffle.last_post(r.timeline)] / 1000.0)) DESC, r.created_at DESC, r.id",
+             r.sent_at[croffle.room_last_post(r.timeline, r.past, r.past_count)] / 1000.0)) DESC, r.created_at DESC, r.id",
     ))
     .bind(me)
     .fetch_all(db)
@@ -76,7 +76,7 @@ pub(crate) async fn shared_rooms<'e>(
          CROSS JOIN LATERAL unnest(b.bot_ids) bot \
          WHERE a.user_id = $1 AND $2 = ANY (a.bot_ids) AND NOT a.departed AND NOT b.departed \
          ORDER BY greatest(r.created_at, to_timestamp( \
-             r.sent_at[croffle.last_post(r.timeline)] / 1000.0)) DESC, r.created_at DESC, r.id, b.user_id, bot",
+             r.sent_at[croffle.room_last_post(r.timeline, r.past, r.past_count)] / 1000.0)) DESC, r.created_at DESC, r.id, b.user_id, bot",
     ))
     .bind(me)
     .bind(own)
@@ -257,7 +257,7 @@ pub(in crate::people) async fn posted<'e>(
 ) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.local_rooms WHERE id = $1 \
-         AND timeline->'messages' @> jsonb_build_array(jsonb_build_object('id', $2::text)))",
+         AND croffle.room_document(timeline, past)->'messages' @> jsonb_build_array(jsonb_build_object('id', $2::text)))",
     )
     .bind(room)
     .bind(id)

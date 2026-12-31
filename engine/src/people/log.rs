@@ -2,7 +2,8 @@
 //!
 //! The document of a room stays the truth: `local_rooms.timeline`, which the
 //! ordering engine writes, and the copy of each participant in
-//! `people_rooms.timeline`. This module copies its entries into the log, one
+//! `people_rooms.timeline`, each with the earlier messages of a long chat
+//! beside it in `past` (`croffle.room_document` puts them together). This module copies its entries into the log, one
 //! row each, numbered by their place in the document from 1 on. A row goes
 //! into a chat that shows its room and has no bot (`session_records.room`):
 //!
@@ -114,9 +115,9 @@ macro_rules! read {
                  r.quotes->>(m.msg->>'id') AS quote \
              FROM croffle.",
             $table,
-            " r CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') \
-                 WITH ORDINALITY AS m (msg, n) \
-             WHERE r.id = $1 AND m.n > $2 ORDER BY m.n LIMIT $3"
+            " r CROSS JOIN LATERAL \
+                 croffle.room_messages(r.timeline, r.past, r.past_count, $2) m \
+             WHERE r.id = $1 ORDER BY m.n LIMIT $3"
         )
     };
 }
@@ -131,9 +132,12 @@ macro_rules! deleted {
                      msg->>'batch' AS batch \
                  FROM croffle.",
             $table,
-            " r CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') \
+            " r CROSS JOIN LATERAL jsonb_array_elements( \
+                     croffle.room_document(r.timeline, r.past)->'messages') \
                      WITH ORDINALITY AS e (msg, n) \
-                 WHERE r.id = $1 AND r.timeline->'messages' @> '[{\"kind\": \"delete\"}]' \
+                 WHERE r.id = $1 AND EXISTS (SELECT FROM \
+                     croffle.room_messages(r.timeline, r.past, r.past_count, $2) c \
+                     WHERE c.msg->>'kind' = 'delete') \
              ), d AS ( \
                  SELECT m.n AS by, m.of AS id, t.batch FROM m JOIN m t ON t.id = m.of \
                  WHERE m.kind = 'delete' AND m.n > $2 AND m.n <= $3 \
@@ -164,8 +168,8 @@ impl Replica {
                            (is_primary, placed_by_hand, room, channel_only, title, folder_id, \
                             archived, created_at, history_end) \
                        SELECT false, true, r.id, r.direct_owner, \
-                           CASE WHEN r.direct_owner THEN r.timeline->>'title' \
-                                ELSE croffle.asked_title(r.timeline) END, \
+                           CASE WHEN r.direct_owner OR r.timeline->>'direct' IS NULL THEN r.timeline->>'title' \
+                                ELSE croffle.asked_title(croffle.room_document(r.timeline, r.past)) END, \
                            r.folder_id, r.status = 'closed', r.created_at, coalesce(( \
                                SELECT (m->>'joined_after')::bigint \
                                FROM jsonb_array_elements(r.timeline->'members') m \
@@ -173,8 +177,8 @@ impl Replica {
                        FROM croffle.people_rooms r WHERE r.id = $1 RETURNING id",
                 follow: follow!(
                     "people_rooms",
-                    "CASE WHEN r.direct_owner THEN r.timeline->>'title' \
-                          ELSE croffle.asked_title(r.timeline) END"
+                    "CASE WHEN r.direct_owner OR r.timeline->>'direct' IS NULL THEN r.timeline->>'title' \
+                          ELSE croffle.asked_title(croffle.room_document(r.timeline, r.past)) END"
                 ),
                 read: read!("people_rooms"),
                 deleted: deleted!("people_rooms"),
@@ -329,7 +333,8 @@ impl Seats {
     async fn learn(&mut self, control: &PgPool, room: &str) -> Result<(), Fault> {
         let known: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
             "SELECT m->>'id', (m->>'author_bot')::bigint, (m->>'target_bot')::bigint \
-             FROM croffle.local_rooms r, jsonb_array_elements(r.timeline->'messages') m \
+             FROM croffle.local_rooms r, \
+                 jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') m \
              WHERE r.id = $1 AND (m ? 'author_bot' OR m ? 'target_bot')",
         )
         .bind(room)

@@ -69,7 +69,7 @@ const ROOM: &str = concat!(
      FROM croffle.people_rooms p \
      LEFT JOIN croffle.room_reads c ON c.room = p.id \
      CROSS JOIN LATERAL ( \
-         SELECT least($2::bigint, jsonb_array_length(p.timeline->'messages')) AS seq \
+         SELECT least($2::bigint, cardinality(p.sent_at)) AS seq \
      ) seen \
      LEFT JOIN croffle.chat_sessions s ON s.room = p.id AND NOT s.channel_only \
      LEFT JOIN LATERAL ( \
@@ -144,7 +144,7 @@ pub(crate) async fn rpc(state: &AppState, device: i64, mark: v1::RpcMarkRead) ->
                 return Err(Fault::Invalid);
             }
             let messages: Option<i64> = sqlx::query_scalar(
-                "SELECT jsonb_array_length(timeline->'messages')::bigint \
+                "SELECT cardinality(sent_at)::bigint \
                  FROM croffle.people_rooms WHERE id = $1 AND NOT direct_owner",
             )
             .bind(&room)
