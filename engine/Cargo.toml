@@ -29,6 +29,7 @@ axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+croffle-engine-channels.workspace = true
 croffle-engine-core.workspace = true
 croffle-engine-services.workspace = true
 croffle-channel.workspace = true
@@ -66,6 +67,7 @@ zeroize.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]
+croffle-engine-channels = { workspace = true, features = ["testing"] }
 croffle-engine-core = { workspace = true, features = ["testing"] }
 croffle-engine-services = { workspace = true, features = ["testing"] }
 # Moves the clock in tests of long waits.

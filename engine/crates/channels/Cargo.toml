@@ -1,0 +1,43 @@
+[package]
+name = "croffle-engine-channels"
+version = "0.0.0"
+description = "croffle engine: the chat platforms and webhooks"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Helpers for the tests of the engine crates; never part of a build that runs.
+testing = ["croffle-engine-core/testing", "croffle-engine-services/testing", "dep:tempfile"]
+
+[dependencies]
+async-trait.workspace = true
+aws-lc-rs.workspace = true
+axum.workspace = true
+croffle-engine-core.workspace = true
+croffle-engine-services.workspace = true
+croffle-proto.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tempfile = { workspace = true, optional = true }
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+croffle-engine-core = { workspace = true, features = ["testing"] }
+croffle-engine-services = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

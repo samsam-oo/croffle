@@ -20,6 +20,7 @@ base64 = "0.22.1"
 # Cron schedules: the calendar search, on wall-clock time in an IANA zone.
 chrono = { version = "0.4.42", default-features = false }
 chrono-tz = { version = "0.10.4", default-features = false }
+croffle-engine-channels = { path = "engine/crates/channels" }
 croffle-engine-core = { path = "engine/crates/core" }
 croffle-engine-services = { path = "engine/crates/services" }
 croffle-channel = { path = "node/channel" }
