@@ -232,8 +232,13 @@ prints a summary of the gates that passed. Gates, in order:
 - **Test database.** For gate 9 only, the runner creates a throwaway cluster
   in a fresh private directory (`mktemp -d`, mode 0700) with `initdb`, no TCP
   listener (`listen_addresses=''`), a Unix socket in that directory, trust
-  authentication, and `fsync` off, then sets `DATABASE_URL` to
+  authentication, `fsync` off, and `max_locks_per_transaction` at 1024, then
+  sets `DATABASE_URL` to
   `postgres://croffle@localhost:5432/croffle_test?host=<tmp>/socket`. The
+  lock setting is for tests that migrate an empty database side by side:
+  migration 0190 alone holds about 3000 locks, and with PostgreSQL's default
+  of 64 several at once fail with SQLSTATE 53200. Set it in a cluster you
+  keep for your own runs too. The
   cluster is stopped and deleted on exit; if it cannot be stopped, the
   directory is kept and the run fails. The first engine test that needs a
   migrated database applies all migrations to a template,

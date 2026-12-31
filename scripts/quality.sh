@@ -122,6 +122,10 @@ start_postgres() {
     }
   # Trust auth is safe here: no TCP listener, and the socket lives in a
   # directory only the current user can enter.
+  # Migration 0190 rewrites every table in one transaction and holds about
+  # 3000 locks. Tests that migrate from an empty database run it side by side,
+  # one per test thread, which the default of 64 locks per transaction cannot
+  # hold (SQLSTATE 53200).
   cat >>"$data/postgresql.conf" <<EOF
 
 # croffle quality runner: throwaway local test cluster
@@ -132,6 +136,7 @@ unix_socket_permissions = 0700
 fsync = off
 synchronous_commit = off
 full_page_writes = off
+max_locks_per_transaction = 1024
 EOF
   "$pg_bin/pg_ctl" --pgdata="$data" --log="$pg_tmp/postgres.log" --wait --timeout=60 --silent start ||
     fail "PostgreSQL did not start"
