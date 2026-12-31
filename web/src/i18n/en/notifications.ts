@@ -5,20 +5,53 @@ export default {
   "notifications.about": "Choose the notifications you receive on this device.",
   "notifications.device": "This device",
   "notifications.categories": "Notifications to receive",
-  "notifications.categories.hint":
-    "Change alerts for one chat from its bell menu.",
   "notifications.phone": "Notify your phone",
   "notifications.security": "Security · key-read alerts",
   "notifications.security.hint":
     "Notify you when a bot reads a key from the Vault.",
   "notifications.security.audit":
     "Key values are never shown. Audit records are kept even when alerts are off.",
-  "notifications.preview.action": "Notification preview",
-  "notifications.preview.title": "Preview · notification",
-  "notifications.preview.body":
-    "This is a local preview, not a delivered notification.",
-  "notifications.preview.hint":
-    "This does not request permission or test background delivery.",
+  "notifications.test.action": "Send a test notification",
+  "notifications.test.body":
+    "This is a test. This device can get notifications.",
+  "notifications.test.sending": "Sending a test…",
+  "notifications.test.leave":
+    "Go to the home screen now. The test is sent in a few seconds, and an open app shows no alert.",
+  "notifications.test.sent":
+    "Test sent. If it does not appear soon, check this device's notification settings.",
+  "notifications.test.sent.phone":
+    "Test sent. It does not appear while Croffle is open. If you left the app and saw nothing, check this device's notification settings.",
+  "notifications.test.generic":
+    "Test sent. This device can only show it as a general “Answer needed” alert, and not while Croffle is open.",
+  "notifications.test.local":
+    "Test handed to this computer. If it does not appear, check the system's notification settings and focus mode.",
+  "notifications.test.tab":
+    "Test sent to this tab. This browser gets notices only while the tab is open.",
+  "notifications.test.tooSoon": {
+    one: "Not sent. Try again in {count} second.",
+    other: "Not sent. Try again in {count} seconds.",
+  },
+  "notifications.test.denied":
+    "Not sent. This device does not allow notifications from Croffle.",
+  "notifications.test.notConfigured":
+    "Not sent. This engine has no notification gateway.",
+  "notifications.test.notConfigured.web":
+    "Not sent. This engine offers Web Push only over HTTPS.",
+  "notifications.test.notEnabled":
+    "Not sent. Turn on “Notify this device” first.",
+  "notifications.test.gone":
+    "Not sent. This device's registration had expired. Croffle is renewing it. Try again in a minute.",
+  "notifications.test.refused":
+    "Not sent. The push service refused it. Check the engine's notification setup.",
+  "notifications.test.unavailable":
+    "Not sent. The push service is busy or could not be reached. Try again later.",
+  "notifications.test.unsupported":
+    "Not sent. This device cannot get notifications here.",
+  "notifications.test.offline": "Not sent. Connect to the engine first.",
+  "notifications.test.old":
+    "Not sent. Update the engine to send test notifications.",
+  "notifications.test.failed":
+    "Could not confirm that the test was sent. If none arrived, try again.",
   "notifications.notify": "Notify this device",
   "notifications.checking": "Checking",
   "notifications.unknown": "Not known right now.",

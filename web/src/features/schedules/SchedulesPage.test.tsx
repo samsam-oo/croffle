@@ -162,7 +162,9 @@ function Settings({
         hold: none,
         switching: null,
         problem: null,
+        test: null,
         choose: none,
+        sendTest: none,
         refresh: none,
       }}
       engineKey={KEY}

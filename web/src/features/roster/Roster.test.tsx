@@ -23,6 +23,7 @@ import {
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { haptic } from "../../ios";
+import { workspaceAction } from "../../ui";
 import type {
   Bot,
   Branches,
@@ -993,6 +994,90 @@ describe("Roster archiving", () => {
     });
     expect(await screen.findByText("Restored Standup")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  /** Answers each change when told to, in the order they were made. */
+  function held() {
+    const answers: { ok: () => void; refuse: () => void }[] = [];
+    const changeTree = vi.fn<ChangeTree>(
+      () =>
+        new Promise((resolve, reject) => {
+          answers.push({
+            ok: () => {
+              resolve(1);
+            },
+            refuse: () => {
+              reject(new RequestError(429, "limited"));
+            },
+          });
+        }),
+    );
+    const answer = (at: number, as: "ok" | "refuse") =>
+      act(async () => {
+        answers[at]?.[as]();
+        await Promise.resolve();
+      });
+    return { changeTree, answer };
+  }
+
+  it("offers and takes Undo before the engine answered either change", async () => {
+    const user = userEvent.setup();
+    const { changeTree, answer } = held();
+    show(changeTree);
+
+    await user.click(row("Archive Standup"));
+    expect(screen.getByText("Archived Standup")).toBeInTheDocument();
+    await user.click(row("Undo"));
+    expect(screen.getByText("Restored Standup")).toBeInTheDocument();
+    expect(changeTree.mock.calls).toMatchObject([
+      [{ id: 30, archived: true }],
+      [{ id: 30, archived: false }],
+    ]);
+
+    await answer(0, "ok");
+    expect(screen.getByText("Restored Standup")).toBeInTheDocument();
+    await answer(1, "refuse");
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    // Still archived, so it can be tried again.
+    expect(screen.queryByText("Restored Standup")).toBeNull();
+    expect(screen.getByText("Archived Standup")).toBeInTheDocument();
+    expect(row("Undo")).toBeEnabled();
+  });
+
+  it("withdraws the notice of a refused archive, not that of a later one", async () => {
+    const user = userEvent.setup();
+    const { changeTree, answer } = held();
+    show(changeTree);
+
+    await user.click(row("Archive Standup"));
+    await user.click(row("Archive Trip"));
+    await answer(0, "refuse");
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByText("Archived Trip")).toBeInTheDocument();
+    await answer(1, "refuse");
+    expect(screen.queryByText("Archived Trip")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("archives a hidden chat from its own page, which has no row", async () => {
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(41));
+    show(changeTree, {
+      ...tree,
+      chats: tree.chats.map((each) =>
+        each.id === 41 ? { ...each, hidden: true } : each,
+      ),
+    });
+    expect(workspaceAction("pinChat")).toBeNull();
+    act(() => {
+      workspaceAction("archiveChat")?.();
+    });
+    expect(await screen.findByText("Archived Trip")).toBeInTheDocument();
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+      op: "archive",
+      kind: "chat",
+      id: 41,
+      archived: true,
+    });
   });
 });
 

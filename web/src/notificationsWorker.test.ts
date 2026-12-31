@@ -74,6 +74,34 @@ it("shows engine previews, keeping only the bound chat for a click", async () =>
   ]);
 });
 
+it("shows a test push, which has no chat, and opens the app for it", async () => {
+  const { send, showNotification, openWindow } = worker({ maxActions: 2 });
+  const inbox = { binding: target.binding, session_id: "inbox" };
+  const body = "테스트 알림이에요. 이 기기에서 알림을 받을 수 있어요.";
+  // As the engine's `trial.rs` checks that it is made.
+  await send("push", {
+    id: question.id,
+    language: "ko",
+    kind: "answer_needed",
+    ...inbox,
+    title: "Croffle",
+    body,
+  });
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith("Croffle", {
+    body,
+    tag: question.id,
+    data: inbox,
+    actions: [
+      { action: "open", title: "받은 알림 열기" },
+      { action: "dismiss", title: "닫기" },
+    ],
+  });
+  await send("notificationclick", inbox);
+  expect(openWindow).toHaveBeenCalledExactlyOnceWith(
+    `/#notification=${target.binding}:inbox`,
+  );
+});
+
 it("keeps older pushes without text generic without losing the bound chat", async () => {
   const { send, showNotification } = worker();
   await send("push", reply);

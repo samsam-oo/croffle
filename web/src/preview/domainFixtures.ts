@@ -50,6 +50,7 @@ const fixtures: Readonly<
   [RpcMethod.WEB_NOTIFICATIONS_SET]: ["POST", "/api/notifications/web"],
   [RpcMethod.NOTIFICATION_BINDING]: ["GET", "/api/notifications/binding"],
   [RpcMethod.NOTIFICATION_PREVIEW]: ["POST", "/api/notifications/preview"],
+  [RpcMethod.NOTIFICATION_TEST]: ["POST", "/api/notifications/test"],
   [RpcMethod.AI_GET]: ["GET", "/api/ai"],
   [RpcMethod.AI_ACCOUNT_CREATE]: ["POST", "/api/ai/accounts"],
   [RpcMethod.AI_ACCOUNT_RENAME]: ["POST", "/api/ai/rename"],

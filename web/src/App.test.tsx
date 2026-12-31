@@ -2956,8 +2956,9 @@ describe("Friends", () => {
     window.history.replaceState(null, "", `/chats/shared/${shared}`);
     render(<App />);
     await user.click(
-      await screen.findByRole("button", { name: /Chat details/u }),
+      await screen.findByRole("button", { name: /Weekend.*Chat actions/u }),
     );
+    await user.click(screen.getByRole("menuitem", { name: "Chat details" }));
     const panel = within(screen.getByRole("region", { name: "Chat details" }));
     const close = { op: "close", room: shared };
     await user.click(panel.getByRole("button", { name: "Leave chat" }));
@@ -5965,65 +5966,37 @@ describe("the slide between panes on a phone", () => {
     );
   });
 
-  it("brings the Inbox over the list from the left and takes it off to there", async () => {
+  it("switches between the tabs at once, the Inbox too", async () => {
     const { user } = setUp();
     await user.click(phoneButton("Open Inbox"));
     const pane = screen.getByRole("main");
     const inbox = screen.getByRole("region", { name: "Inbox" });
-    expect(slides.of(pane)).toMatchObject({
-      from: "translate3d(-100%, 0px, 0px)",
-      to: "translate3d(0%, 0px, 0px)",
-    });
-    // The list stays in place under it.
-    expect(slides.playing()).toHaveLength(1);
+    expect(slides.playing()).toEqual([]);
+    expect(pane).toContainElement(inbox);
     expect(pane).toHaveFocus();
     expect(listPane()).toHaveAttribute("data-parked");
-    slides.finish();
-    expect(slides.playing()).toEqual([]);
-    expect(pane).not.toHaveAttribute("data-edge-back");
 
     await user.click(phoneButton("Chats"));
-    expect(slides.of(pane)).toMatchObject({
-      from: "translate3d(0%, 0px, 0px)",
-      to: "translate3d(-100%, 0px, 0px)",
-    });
-    // Still to be seen, but the list is what is in use.
-    expect(inbox).toBeInTheDocument();
-    expect(pane).toHaveAttribute("aria-hidden", "true");
+    expect(inbox).not.toBeInTheDocument();
     expect(listPane()).toContainElement(
       document.activeElement as HTMLElement | null,
     );
     expect(listPane()).not.toHaveAttribute("data-parked");
-    slides.finish();
-    expect(inbox).not.toBeInTheDocument();
     expectAtRest("list");
-  });
 
-  it("goes with the last of several quick taps on the tabs", async () => {
-    const { user } = setUp();
     await user.click(phoneButton("Friends"));
     const friends = screen.getByRole("main");
     await user.click(phoneButton("Open Inbox"));
-    // Friends is what the Inbox covers.
-    expect(friends).toBeInTheDocument();
-    expect(friends).toHaveAttribute("aria-hidden", "true");
-    await user.click(phoneButton("Chats"));
     expect(friends).not.toBeInTheDocument();
-    await user.click(phoneButton("Open Inbox"));
     await user.click(phoneButton("Friends"));
-    expect(slides.playing()).toHaveLength(1);
-    slides.finish();
-    expect(slides.playing()).toEqual([]);
-    expect(document.querySelector("[data-edge-back]")).toBeNull();
     const main = screen.getByRole("main");
     expect(main).not.toHaveAttribute("data-parked");
     expect(main).toHaveTextContent("Friends");
     expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
-
     await user.click(phoneButton("Settings"));
     await user.click(phoneButton("Open Inbox"));
-    // Settings lies over the tabs, which do not move under it.
     expect(slides.playing()).toEqual([]);
+    expect(document.querySelector("[data-edge-back]")).toBeNull();
   });
 
   it("keeps the Inbox under a chat only while that slides over it", async () => {

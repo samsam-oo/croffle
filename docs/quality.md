@@ -497,6 +497,15 @@ prints a summary of the gates that passed. Gates, in order:
     delay other devices. Move times in the database instead of waiting.
     With real devices, check the Mac and Windows apps while working in
     another program, and a browser tab left open.
+  - For the test notification ([ADR 0393](adr/0393-send-a-real-test-notification.md),
+    proposed), check that only the calling device gets one, also with a
+    category off, Inbox open and a computer in use, and that withheld alerts
+    stay. Check each result, one try only, the interval per device, and that
+    the send outlives a lost connection but not a revoked device. In the page
+    check every result on a phone, Mac, Windows, HTTPS browser and tab, and
+    that an engine without the method is not called. The browser push services
+    are never contacted, so check their answers in the engine's unit tests.
+    With real devices, leave the phone app after pressing the button.
   - Check the Apple envelope with its preview, generic fallback for older
     payloads without text and keyless registrations, and that no key,
     plaintext excerpt, name or destination
@@ -1889,6 +1898,14 @@ a group, pins, chats between folders and folders three levels deep.
 1. **Mac window.** Back and Forward stand clear of the window buttons. The strip
    above the list and the empty parts of the chat's top row drag the window and
    zoom it on a double-click. Every button in that row still takes clicks.
+   Settings keeps the same strip clear above its list and its page, and the
+   window drags by it there too.
+   Zoom the app to 50, 75, 150 and 200 % with ⌘ and `-` or `+`, also on the
+   number pad ([ADR 0392](adr/0392-zoom-the-desktop-app.md), proposed): the
+   buttons stay clear and the strip still drags, also in a narrow window. The
+   size is there after a restart, a reload and another server. In a bot's
+   browser under your control the keys zoom only its page. Quick chat stays at
+   100 %; check that on Windows too.
 2. **Safari and a real iPhone.** Look at the avatars, the fades above and below
    the thread, and the cards. Messages and links next to a fade must react.
 3. **Header.** Narrow the chat to its minimum width, then try a screen that

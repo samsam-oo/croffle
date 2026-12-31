@@ -67,7 +67,6 @@ export function MessageLog({
         peer relative flex min-h-0 flex-1 log-clear flex-col overflow-y-auto
         overscroll-contain px-3
         focus-visible:outline-none
-        max-lg:focus-visible:inset-ring-2 max-lg:focus-visible:inset-ring-ring
         sm:px-6
       "
     >
@@ -82,16 +81,13 @@ export function MessageLog({
           {runway}
         </div>
       ) : null}
-      {/* A touch screen that shows the chat alone at sm and up, such
-          as a phone on its side, has little height once the keyboard
-          is up: the last message sits almost at the log's bottom. */}
       <div
         ref={content}
         className="
-          mx-auto flex w-full thread-width flex-1 flex-col overflow-y-clip py-3
-          lg:log-clear-start lg:pb-8
-          sm:max-lg:pointer-coarse:pb-1
-          sm:max-lg:pointer-fine:py-6
+          mx-auto flex w-full thread-width flex-1 flex-col overflow-y-clip
+          log-clear-start pb-3
+          lg:pb-8
+          sm:max-lg:pointer-fine:pb-6
         "
       >
         {blank ? (

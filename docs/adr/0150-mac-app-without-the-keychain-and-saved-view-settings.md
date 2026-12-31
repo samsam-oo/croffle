@@ -8,6 +8,7 @@
 - [0297](0297-light-dark-and-system-on-every-device.md) (proposed) amends
   item 5 and its open question: the apps on iPhone, Android and Linux keep the
   three settings too, and System is a choice and the default everywhere.
+- [0392](0392-zoom-the-desktop-app.md) (proposed, 2026-12-31) amends item 5: one size of the page for all servers.
 - Owner direction, 2026-12-24 (summarized from Korean):
   - the Mac app does not use the Keychain at all, not even once to move or
     delete what is there. Pairing and the node are set up again by hand;

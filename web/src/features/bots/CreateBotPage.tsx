@@ -214,7 +214,8 @@ function SetupPage({
       aria-label={t("bots.create.title")}
       aria-busy={saving}
       className="
-        min-h-0 min-w-0 flex-1 scroll-pb-24 overflow-y-auto bg-background px-5
+        min-h-0 min-w-0 flex-1 create-bot-scroll overflow-y-auto
+        overscroll-contain bg-background px-5
         sm:px-8
       "
     >
@@ -377,7 +378,10 @@ function Actions({
   return (
     <footer
       className={cn(
-        "sticky bottom-0 z-sticky flex flex-col gap-3 bg-background py-4",
+        `
+          sticky bottom-0 z-sticky flex flex-col gap-3 bg-background pt-4
+          safe-bottom
+        `,
         importing ? "-mt-4" : "mt-4",
       )}
     >

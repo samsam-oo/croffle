@@ -3750,8 +3750,7 @@ describe("archived chats", () => {
     const done = await selectArchive(user, page, "Done");
 
     await user.click(done);
-    expect(done).toBeDisabled();
-    expect(done).toHaveTextContent("Restoring…");
+    expect(page).toHaveTextContent("Restored Done.");
     await act(async () => {
       fail(new RequestError(404, "not_found"));
       await Promise.resolve();
@@ -3759,6 +3758,7 @@ describe("archived chats", () => {
     expect(await within(page).findByRole("alert")).toHaveTextContent(
       "Couldn't restore Done. This item no longer exists.",
     );
+    expect(page).not.toHaveTextContent("Restored Done.");
     expect(done).toBeEnabled();
     await user.click(
       within(page).getByRole("button", { name: "Back to list" }),

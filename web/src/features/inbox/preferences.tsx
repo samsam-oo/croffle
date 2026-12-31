@@ -5,7 +5,14 @@ import {
   MessageCircle,
   Smartphone,
 } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import {
+  useContext,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { t, useT } from "../../i18n";
 import {
@@ -32,6 +39,7 @@ import {
 import { Problem } from "../settings/Problem";
 import type { ChatEvent } from "../connection";
 import { usePreference } from "../settings/usePreference";
+import { AlertsOpenerContext } from "./alertsOpener";
 
 /** Load only when a control is opened. Neither reading nor saving opts in. */
 function usePreferences(key: string, online = true, revision = 0n) {
@@ -108,10 +116,7 @@ export function NotificationCategories({
   );
   return (
     <>
-      <SettingsSection
-        title={t("notifications.categories")}
-        description={t("notifications.categories.hint")}
-      >
+      <SettingsSection title={t("notifications.categories")}>
         <SettingsGroup>
           {children}
           {value !== null &&
@@ -219,29 +224,54 @@ function ChatChoices({ engineKey, chat }: ChatProps) {
   );
 }
 
+/** A chat's own notification choices, behind its bell or its name's menu. */
 export function ChatNotifications(props: ChatProps) {
+  return <ChatAlerts key={props.chat} {...props} />;
+}
+
+function ChatAlerts(props: ChatProps) {
+  const opener = useContext(AlertsOpenerContext);
+  const [open, setOpen] = useState(false);
+  const from = useRef<Element | null>(null);
+  useImperativeHandle(
+    opener,
+    () => () => {
+      from.current = document.activeElement;
+      setOpen(true);
+    },
+    [],
+  );
   return (
-    <Dialog key={props.chat}>
-      <DialogTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={t("inbox.alerts.chat")}
-          className="
-            lg:bg-input
-            lg:hover:bg-secondary
-          "
-        >
-          <Bell
+    <Dialog open={open} onOpenChange={setOpen}>
+      {opener === null ? (
+        <DialogTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={t("inbox.alerts.chat")}
             className="
-              size-5
-              lg:size-4
+              bg-input
+              hover:bg-secondary
             "
-            aria-hidden="true"
-          />
-        </Button>
-      </DialogTrigger>
-      <DialogContent aria-describedby={undefined}>
+          >
+            <Bell className="size-4" aria-hidden="true" />
+          </Button>
+        </DialogTrigger>
+      ) : null}
+      <DialogContent
+        aria-describedby={undefined}
+        onCloseAutoFocus={
+          opener === null
+            ? undefined
+            : (event) => {
+                // Without a trigger Radix would focus nothing.
+                event.preventDefault();
+                if (from.current instanceof HTMLElement) {
+                  from.current.focus({ preventScroll: true });
+                }
+              }
+        }
+      >
         <DialogHeader>
           <DialogTitle>{t("inbox.alerts.chat")}</DialogTitle>
         </DialogHeader>

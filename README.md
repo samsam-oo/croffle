@@ -2850,7 +2850,8 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
   Appearance has the theme and the **Language** of this browser or app:
   System, English or 한국어. Automatic topic folders for new chats start on;
   they leave chats you moved yourself alone. This is separate from Organize.
-- **Notifications** has device opt-in, permission help and alert choices.
+- **Notifications** has device opt-in, a test notification, permission help
+  and alert choices.
   Security-key-read alerts start off, never include the key value, and do not
   affect access records or other alerts when disabled.
 - **Shortcuts** lists the [keyboard shortcuts](#keyboard-shortcuts) and changes
@@ -3007,6 +3008,7 @@ The usual keys are:
 | Open Settings | ⌘, | Ctrl+, |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
 | Show the shortcuts | ⌘/ | Ctrl+/ |
+| Make the desktop app larger, smaller, or 100% again | ⌘+, ⌘-, or ⌘0 | Ctrl++, Ctrl+-, or Ctrl+0 |
 | Previous or next chat in the list | ⌥↑ or ⌥↓ | Alt+↑ or Alt+↓ |
 | Next unread chat | ⌥⇧↓ | Alt+Shift+↓ |
 | First to ninth chat in the list | ⌃1 to ⌃9 | Alt+1 to Alt+9 |
@@ -3025,7 +3027,8 @@ The usual keys are:
 
 These always stay the same: Esc stops the reply, Tab or Shift+Tab chooses the
 next or previous bot in the message of a new chat, and Backspace (Delete, ⌫)
-goes to the message field.
+goes to the message field. The keys that zoom the desktop app do not change
+either.
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
@@ -3063,6 +3066,14 @@ app's global Quick chat shortcut.
   no shortcut acts; finish the text first.
 - While you control a bot's computer or browser, the keys go there. Press
   Shift+Esc to end control first.
+- The zoom keys work everywhere in the Mac, Windows and Linux apps, also in
+  Settings, dialogs and fields, between 50 and 200%. The app keeps the size
+  after a restart and for every server; its server setup screen and quick chat
+  stay at 100%. In the [live view](#browser-for-bots) of a
+  browser you control they zoom that page instead. In a web browser, the
+  browser zooms. Needs a current app and engine (proposed
+  [ADR 0392](docs/adr/0392-zoom-the-desktop-app.md)); not tried on a real Mac
+  or Windows.
 - In a browser, ⌘N or Ctrl+N may open a new browser window instead; use
   ⇧⌘O or Ctrl+Shift+O there.
 - Your browser or system may keep other combinations for itself too; choose
@@ -3973,6 +3984,8 @@ older iPhone or Linux app starts in the system's theme each time, and after its
 update you choose once more. An app from before the language setting starts in
 the system's language each time, and one from before the shortcuts with the
 usual ones, except on Android. "Disconnect" keeps them.
+On a computer the app also keeps how far you [zoomed](#keyboard-shortcuts) it,
+once for all servers.
 Nothing else of the page is stored, and no chat.
 
 ### Inbox
@@ -3993,6 +4006,9 @@ the title comes first. **Unread only**, beside the
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
+
+On a phone, **Inbox** opens at once, like the other tabs. A chat's
+notifications are in the menu under its title.
 
 On a wide screen, Inbox slides over the chat list from the left. Choose an item to
 open its chat beside it and write there right away; Inbox stays, so you can go
@@ -4191,6 +4207,17 @@ previews described below. Generic pushes do not count.
   alert looks and where its buttons are. This needs no permission beyond
   notifications. Update the engine and the Mac app, and open the app once;
   older versions only open the chat.
+
+**Check that alerts arrive** with **Send a test notification** at the top of
+**Settings → Notifications** (proposed
+[ADR 0393](docs/adr/0393-send-a-real-test-notification.md)). It goes only to
+the device you press it on, whatever its alert choices, and opens Inbox. In
+the iPhone and Android apps, go to the home screen right after you press it:
+an open app shows no alert, so the engine waits 8 seconds. The Mac and Windows
+apps and an HTTP tab show the test themselves; it does not check Apple push
+for a closed Mac app. If nothing was sent, the page says why. “Sent” means
+that the push service took it, not that your device showed it. You can send
+one push every 30 seconds.
 
 **If you said no**, allow notifications for Croffle in Settings →
 Notifications on iPhone, Settings → Apps → Croffle → Notifications on

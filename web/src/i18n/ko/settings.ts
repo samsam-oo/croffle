@@ -83,7 +83,6 @@ export default {
   "settings.archived.empty": "보관한 채팅이 없어요.",
   "settings.archived.connect": "채팅을 복원하려면 엔진에 연결해 주세요.",
   "settings.archived.restoreOf": "{title} 복원",
-  "settings.archived.restoring": "복원 중…",
   "settings.archived.restored": "복원했어요: {title}",
   "settings.archived.failed": "복원하지 못했어요: {title}. {problem}",
   "settings.archived.historyOf": "기록 보기: {title}",

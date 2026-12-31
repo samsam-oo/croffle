@@ -29,7 +29,24 @@ export interface NotificationsState {
   readonly gateway: string | null;
   /** Whether the engine holds a send token for this device. */
   readonly enabled: boolean;
+  /** Whether the engine can send a test; an older one says nothing of it. */
+  readonly test: boolean;
 }
+
+/** What became of a test push. None says that this device showed it. */
+export type TestPush =
+  | {
+      /** `generic`: sent, but this device cannot show the text of the test. */
+      readonly result:
+        | "sent"
+        | "generic"
+        | "not_configured"
+        | "not_enabled"
+        | "gone"
+        | "refused"
+        | "unavailable";
+    }
+  | { readonly result: "too_soon"; readonly seconds: number };
 
 export type ReportKind = "app_open" | "app_crash";
 
@@ -72,6 +89,8 @@ async function request(
   const response = await invoke(key, method, {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     maxBytes: limit,
+    // The engine first gives the user time to leave a phone app.
+    ...(method === RpcMethod.NOTIFICATION_TEST ? { timeoutMs: 30_000 } : {}),
     ...(alerts ||
     method === RpcMethod.AUTO_ORGANIZE_GET ||
     method === RpcMethod.AUTO_ORGANIZE_SET ||
@@ -119,7 +138,11 @@ function notifications(value: Record<string, unknown>): NotificationsState {
   if (gateway !== null && typeof gateway !== "string") {
     throw new ServiceError("invalid");
   }
-  return { gateway, enabled: flag(value["enabled"]) };
+  return {
+    gateway,
+    enabled: flag(value["enabled"]),
+    test: value["test"] === true,
+  };
 }
 
 export async function getTelemetry(key: string): Promise<TelemetryState> {
@@ -219,6 +242,40 @@ export async function setNotifications(
         : {}),
     }),
   );
+}
+
+/**
+ * Has the engine push one test to this device, by Web Push or through the
+ * gateway. Only for an engine whose `NotificationsState` offers it: another
+ * one ends the connection over a method it does not know.
+ */
+export async function testNotification(
+  key: string,
+  web: boolean,
+): Promise<TestPush> {
+  const value = await request(RpcMethod.NOTIFICATION_TEST, key, { web });
+  const { result } = value;
+  switch (result) {
+    case "sent":
+      return { result: flag(value["generic"]) ? "generic" : "sent" };
+    case "not_configured":
+    case "not_enabled":
+    case "gone":
+    case "refused":
+    case "unavailable":
+      return { result };
+    case "too_soon": {
+      const seconds = value["retry_after"];
+      if (
+        typeof seconds !== "number" ||
+        !Number.isSafeInteger(seconds) ||
+        seconds < 1
+      )
+        break;
+      return { result, seconds };
+    }
+  }
+  throw new ServiceError("invalid");
 }
 
 type Mode = "always" | "muted";

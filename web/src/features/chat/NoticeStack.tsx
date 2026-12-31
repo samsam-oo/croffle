@@ -2,14 +2,11 @@ import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight } from "lucide-react";
 
 import { t, tx, useLocale } from "../../i18n";
 import { cn } from "../../ui";
-import { BotAvatar } from "../bots/BotAvatar";
-import type { Bot } from "../connection";
 import { ownTitle, shownTitle } from "../labels";
 import { chatHref, navigate } from "../shell/navigation";
+import { ActivityBot, ActivityRow, type InRun } from "./ActivityRow";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
-import { Lane } from "./Lane";
-import { LogItem } from "./LogItem";
 import { PlainText } from "./PlainText";
 import { reveal } from "./text";
 import type { Notice } from "./timeline";
@@ -121,54 +118,38 @@ function Party({
 }
 
 /** The whole text, as plain text only: a model wrote it. */
-function Body({
-  text,
-  className,
-}: {
-  readonly text: string;
-  readonly className?: string;
-}) {
+function Body({ text }: { readonly text: string }) {
   return (
-    <p
-      className={cn(
-        "text-sm wrap-anywhere whitespace-pre-wrap text-foreground",
-        className,
-      )}
-    >
+    <p className="text-sm wrap-anywhere whitespace-pre-wrap text-foreground">
       <PlainText text={text.trim()} />
     </p>
   );
 }
 
 /**
- * Consecutive notices between this chat and others under one row in the bot's
- * lane, as quiet as a run of tool calls: how many there are and the start of
- * the latest one. It opens to all of them, whole, each with a link to its
+ * Consecutive notices between this chat and others under one row of activity,
+ * as quiet as a run of tool calls: how many there are and the start of the
+ * latest one. It opens to all of them, whole, each with a link to its
  * chat; a single one has that link on its row. It opens by itself when the
  * reply the latest one started failed. Those a bot sent where several may
- * speak stand among its messages as its tool calls do, under its name.
+ * speak stand among its messages as its tool calls do, with its name if they
+ * open those.
  */
 export function NoticeStack({
   notices,
-  group,
   sender,
-  start,
-  prompted,
+  above,
+  below,
   arriving,
   ...names
-}: Names & {
-  readonly notices: readonly Notice[];
-  /** In a group chat, whose bots' lane is past an avatar column. */
-  readonly group: boolean;
-  /** The bot that sent them all, where that has to show, and its label. */
-  readonly sender: { readonly bot: Bot; readonly name: string } | null;
-  /** They open the messages of `sender`, so its avatar and name show. */
-  readonly start: boolean;
-  /** `sender` answers the note right above, so they sit close to it. */
-  readonly prompted: boolean;
-  /** Came in in sight, so it arrives softly, once. */
-  readonly arriving: boolean;
-}) {
+}: Names &
+  InRun & {
+    readonly notices: readonly Notice[];
+    /** What the bot that sent them all is called, where that has to show. */
+    readonly sender: string | null;
+    /** Came in in sight, so it arrives softly, once. */
+    readonly arriving: boolean;
+  }) {
   useLocale();
   const latest = notices.at(-1);
   if (latest === undefined) {
@@ -189,46 +170,10 @@ export function NoticeStack({
     .map((segment) => (segment.hidden ? segment.code : segment.text))
     .join("");
   return (
-    <LogItem
-      data-slot="notices"
-      className={cn(
-        `
-          flex gap-2
-          sm:gap-3 sm:pr-24
-          lg:gap-2 lg:pr-10
-        `,
-        sender === null && "mt-3",
-        sender !== null && start && (prompted ? "mt-1" : "mt-4"),
-        sender !== null && start && !prompted && "sm:max-lg:mt-6",
-      )}
-    >
-      <Lane
-        named={group || sender !== null}
-        arriving={arriving}
-        className="
-          pt-1
-          lg:pt-0
-        "
-      >
-        {sender !== null && start ? (
-          <BotAvatar
-            name={sender.bot.name}
-            botId={sender.bot.id}
-            size="thread"
-          />
-        ) : null}
-      </Lane>
-      <Arrival
-        arriving={arriving}
-        className="flex min-w-0 flex-1 flex-col items-start gap-1"
-      >
-        {sender !== null && start ? (
-          <span className="px-1 text-xs text-muted-foreground">
-            {sender.name}
-          </span>
-        ) : null}
+    <ActivityRow above={above} below={below} data-slot="notices">
+      <Arrival arriving={arriving} effect="fade">
         <Disclosure
-          quiet
+          row
           open={latest.replyFailed}
           icon={
             notices.every(({ direction }) => direction === latest.direction) ? (
@@ -238,6 +183,7 @@ export function NoticeStack({
             )
           }
           title={line}
+          end={sender === null ? undefined : <ActivityBot name={sender} />}
           summary={
             <>
               {several ? (
@@ -277,10 +223,10 @@ export function NoticeStack({
               ))}
             </ul>
           ) : (
-            <Body text={latest.text} className="pl-6" />
+            <Body text={latest.text} />
           )}
         </Disclosure>
       </Arrival>
-    </LogItem>
+    </ActivityRow>
   );
 }

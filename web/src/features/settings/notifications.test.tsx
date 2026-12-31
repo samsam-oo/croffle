@@ -91,6 +91,10 @@ const engine = {
   security: false,
   phoneAfter: 3 as unknown,
   chats: new Map<string, string>(),
+  /** Whether it says that it can send a test, and what it answers to one. */
+  offersTest: true,
+  outcome: { result: "sent", generic: false } as unknown,
+  tests: [] as unknown[],
 };
 
 const badge = vi.fn<(args: unknown) => Promise<void>>();
@@ -140,6 +144,12 @@ function answerEngine(path: string, init: RequestInit): Response {
   if (path === "/api/notifications/binding" && init.method === "GET") {
     return Response.json({ binding: engine.binding });
   }
+  if (path === "/api/notifications/test" && typeof init.body === "string") {
+    engine.tests.push(JSON.parse(init.body));
+    const { result } = engine.outcome as { result: string };
+    if (result === "gone") engine.token = null;
+    return Response.json(engine.outcome);
+  }
   if (path === "/api/notifications/preview" && typeof init.body === "string") {
     engine.previewRequests.push(JSON.parse(init.body));
     return Response.json(engine.preview);
@@ -185,6 +195,7 @@ function answerEngine(path: string, init: RequestInit): Response {
     JSON.stringify({
       gateway: engine.gateway,
       enabled: engine.token !== null,
+      ...(engine.offersTest ? { test: true } : {}),
     }),
   );
 }
@@ -236,6 +247,9 @@ beforeEach(() => {
     security: false,
     phoneAfter: 3,
     chats: new Map(),
+    offersTest: true,
+    outcome: { result: "sent", generic: false },
+    tests: [],
   });
   Object.assign(phone, {
     token: null,
@@ -792,6 +806,208 @@ describe("without push delivery", () => {
     expect(engine.previewRequests).toEqual([]);
     expect(phone.asked).toEqual([]);
     expect(requestPermission).not.toHaveBeenCalled();
+  });
+});
+
+describe("a test notification", () => {
+  const TEST = { name: "Send a test notification" };
+  const ALERT = {
+    kind: "answer_needed",
+    title: "Croffle",
+    body: "This is a test. This device can get notifications.",
+    binding: BINDING,
+    sessionId: "inbox",
+  };
+
+  async function press() {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", TEST));
+  }
+
+  function on(platform: "Android" | "Mac" | "Windows") {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.dataset[`croffle${platform}`] = "true";
+  }
+
+  /** A desktop app that has notifications on and answers an alert so. */
+  function desktop(show: () => Promise<unknown>) {
+    vi.mocked(invoke).mockImplementation((command) => {
+      if (command === "macos_notify" || command === "windows_notify")
+        return show();
+      return Promise.resolve(
+        command === "windows_notifications"
+          ? true
+          : { send_token: null, local: true },
+      );
+    });
+  }
+
+  it.each(["iPhone", "Android"])(
+    "asks to leave the %s app, then says only that it was sent",
+    async (platform) => {
+      if (platform === "Android") on(platform);
+      turnedOn();
+      const answered = Promise.withResolvers<Response>();
+      vi.stubGlobal("fetch", (path: string, init: RequestInit) =>
+        path === "/api/notifications/test"
+          ? answered.promise
+          : Promise.resolve(answerEngine(path, init)),
+      );
+      render(<Page />);
+      expect(await toggle()).toBeChecked();
+      await press();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Go to the home screen now.",
+      );
+      expect(screen.getByRole("button", TEST)).toBeDisabled();
+      await act(async () => {
+        answered.resolve(Response.json({ result: "sent", generic: false }));
+        await answered.promise;
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "It does not appear while Croffle is open.",
+        );
+      });
+      expect(screen.getByRole("button", TEST)).toBeEnabled();
+    },
+  );
+
+  it("tells when the phone can only show a general alert", async () => {
+    turnedOn();
+    engine.outcome = { result: "sent", generic: true };
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    await press();
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("“Answer needed”");
+    });
+    expect(engine.tests).toEqual([{ web: false }]);
+  });
+
+  it.each([
+    [{ result: "not_configured" }, "This engine has no notification gateway."],
+    [{ result: "not_enabled" }, "Turn on “Notify this device” first."],
+    [{ result: "refused" }, "The push service refused it."],
+    [{ result: "unavailable" }, "busy or could not be reached"],
+    [{ result: "too_soon", retry_after: 21 }, "Try again in 21 seconds."],
+    [{ result: "too_soon", retry_after: 0 }, "Could not confirm"],
+    [{ result: "something new" }, "Could not confirm"],
+  ])("explains %j", async (outcome, text) => {
+    turnedOn();
+    engine.outcome = outcome;
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("registers the device again once the push service dropped it", async () => {
+    turnedOn();
+    engine.outcome = { result: "gone" };
+    phone.next = SECOND;
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("had expired");
+    await waitFor(() => {
+      expect(engine.token).toBe(SECOND);
+    });
+    expect(phone.asked).toEqual(["sync", "renew"]);
+    expect(screen.getByRole("alert")).toHaveTextContent("had expired");
+  });
+
+  it("never calls an engine that does not offer it", async () => {
+    turnedOn();
+    engine.offersTest = false;
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Update the engine",
+    );
+    expect(engine.tests).toEqual([]);
+  });
+
+  it("does not ask the engine while offline or without permission", async () => {
+    turnedOn();
+    const view = render(<Page />);
+    expect(await toggle()).toBeChecked();
+    view.rerender(<Page online={false} />);
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Connect to the engine first.",
+    );
+    view.unmount();
+
+    phone.refuses = { sync: "denied" };
+    render(<Page />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Allow notifications for Croffle",
+    );
+    await press();
+    expect(
+      await screen.findByText(
+        "Not sent. This device does not allow notifications from Croffle.",
+      ),
+    ).toBeVisible();
+    expect(engine.tests).toEqual([]);
+  });
+
+  it.each([
+    ["Mac", "macos_notify"],
+    ["Windows", "windows_notify"],
+  ] as const)(
+    "uses the %s app's own alerts, without the engine's push",
+    async (platform, command) => {
+      on(platform);
+      desktop(() => Promise.resolve());
+      render(<Page />);
+      expect(await toggle()).toBeChecked();
+      await press();
+      await waitFor(() => {
+        expect(screen.getByRole("status")).toHaveTextContent(
+          "Test handed to this computer.",
+        );
+      });
+      expect(invoke).toHaveBeenLastCalledWith(command, ALERT);
+      expect(engine.tests).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["denied", "System Settings → Notifications"],
+    ["unavailable", "Could not confirm"],
+    ["Command not found", "Could not confirm"],
+  ])("explains a Mac that answers %s", async (fault, text) => {
+    on("Mac");
+    desktop(vi.fn<() => Promise<unknown>>().mockRejectedValue(fault));
+    render(<Page />);
+    expect(await toggle()).toBeChecked();
+    await press();
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("shows its notice in an open tab only when notices are on", async () => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    const { result } = renderHook(() => useNotifications(KEY, true));
+    act(() => {
+      result.current.sendTest();
+    });
+    await waitFor(() => {
+      expect(result.current.test).toEqual({ result: "not_enabled" });
+    });
+    expect(result.current.banner).toBeNull();
+    act(() => {
+      result.current.choose(true);
+      result.current.sendTest();
+    });
+    await waitFor(() => {
+      expect(result.current.test).toEqual({ result: "local" });
+    });
+    const { sessionId, ...alert } = ALERT;
+    expect(result.current.banner).toEqual({ ...alert, session_id: sessionId });
+    expect(engine.tests).toEqual([]);
   });
 });
 

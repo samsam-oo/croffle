@@ -254,6 +254,19 @@ fn expected(name: &str) -> v1::RpcFrame {
                 ..Default::default()
             }),
         ),
+        "invoke-notification-test" => {
+            let data = croffle_proto::encode_value(br#"{"web":true}"#).expect("value");
+            frame(
+                7,
+                5000,
+                Payload::Invoke(v1::RpcInvoke {
+                    method: v1::RpcMethod::NotificationTest.into(),
+                    size: data.len() as u32,
+                    data,
+                    ..Default::default()
+                }),
+            )
+        }
         "reply" => frame(
             7,
             0,

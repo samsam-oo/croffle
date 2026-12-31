@@ -1,4 +1,5 @@
 import type { PendingSend } from "../connection";
+import type { InRun } from "./ActivityRow";
 import type { BotWaitNotes } from "./botWaitRows";
 import type { ForkLink } from "./fork";
 import { same, sameElements } from "./kept";
@@ -8,7 +9,7 @@ import type { Item, Notice } from "./timeline";
 
 export type Tool = Extract<Item, { type: "tool" }>;
 
-/** One entry of the list as shown: an item, or a group of calls or notices. */
+/** One entry of the list as shown: an item, or a group of the same kind. */
 export interface Row {
   /** The item shown, or the first one of the group. */
   readonly item: Item;
@@ -23,7 +24,7 @@ export interface Row {
 }
 
 /**
- * The tool call or notice each group was first shown with. A group that grows
+ * The item each group was first shown with. A group that grows
  * upward, as older messages load, still goes by it and so stays as the user
  * left it.
  */
@@ -65,7 +66,8 @@ function runOf<T extends Item>(
 
 /**
  * The rows the `items` show as: tool calls of one bot in a row form a group,
- * also a single one, and so do its notices; everything else stands alone.
+ * also a single one, and so do its notices. Compactions in a row show once;
+ * everything else stands alone.
  * Whatever shows between two of them, also what stands above those in
  * `breaks`, parts them.
  */
@@ -93,6 +95,18 @@ export function rowsOf(
       grouped = index + notices.length;
       return;
     }
+    if (item.type === "context_compacted") {
+      const same = runOf(
+        items,
+        index,
+        item,
+        breaks,
+        (next): next is typeof item => next.type === "context_compacted",
+      );
+      rows.push({ item, index, tools: [], notices: [], id: leads.of(same) });
+      grouped = index + same.length;
+      return;
+    }
     if (item.type !== "tool") {
       rows.push({ item, index, tools: [], notices: [], id: item.key });
       return;
@@ -110,19 +124,37 @@ export function rowsOf(
   return rows;
 }
 
+/**
+ * Whether an item shows as a row of activity (see ActivityRow) rather than as
+ * a message or a card.
+ */
+export function isActivity({ type }: Item): boolean {
+  return (
+    type === "tool" ||
+    type === "notice" ||
+    type === "job" ||
+    type === "automation" ||
+    type === "context_compacted"
+  );
+}
+
 /** A row with what it takes from the rows around it. */
-export interface RowView extends Pick<Row, "item" | "tools" | "notices"> {
+export interface RowView
+  extends Pick<Row, "item" | "tools" | "notices">, InRun {
   /** Stays the same as a message sent from here becomes its event. */
   readonly key: string;
   /** The time of the first entry of a new day, whose date shows above it. */
   readonly day: number | undefined;
-  /** First of its author's consecutive messages, or a card of its own. */
+  /**
+   * First of its author's consecutive messages, whatever steps came before,
+   * which has its avatar; or the step that opens them, or a card of its own.
+   */
   readonly start: boolean;
   /** Last of its author's consecutive messages, or a card of its own. */
   readonly end: boolean;
   /** Last message of its author before someone else's, whatever steps follow. */
   readonly last: boolean;
-  /** Answers the automation note or notice right above it, so it sits close. */
+  /** Activity stands right above it, so it sits close. */
   readonly prompted: boolean;
   /** What `item` is of while it waits for its event, or was not sent. */
   readonly pending: PendingSend | undefined;
@@ -156,6 +188,8 @@ function sameView(a: RowView, b: RowView): boolean {
     a.end === b.end &&
     a.last === b.last &&
     a.prompted === b.prompted &&
+    a.above === b.above &&
+    a.below === b.below &&
     a.pending === b.pending &&
     a.dim === b.dim &&
     a.forked === b.forked &&

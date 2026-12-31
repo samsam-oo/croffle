@@ -2,12 +2,13 @@
 //! Compact Mode, the width of the bot list, its language, and the changed
 //! keyboard shortcuts. The webview is private and forgets its own storage when
 //! the app ends; Android's keeps it, but may write a change down only a minute
-//! later. So the shell keeps these five values, and nothing else, for each
-//! engine origin.
+//! later. So the shell keeps these five values, and nothing else of the page,
+//! for each engine origin.
 //!
 //! They are in one JSON file in the app's configuration directory, an object
 //! with the origins as its keys. The page never names an origin: it gets and
-//! changes the values of its own.
+//! changes the values of its own. On a computer the same object has one more
+//! key, which is no origin, for the size of the page; see [`zoom`](crate::zoom).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,6 +41,11 @@ if (matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.add('dark');";
 
 const FILE: &str = "preferences.json";
+
+/// The size of the page in percent, beside the origins: an app from before it
+/// leaves it alone, but would take one more value of an origin for damage.
+#[cfg(desktop)]
+const ZOOM: &str = "zoom";
 
 /// Far wider than any window, in CSS pixels.
 const MAX_ROSTER: u32 = 1_000_000;
@@ -181,22 +187,33 @@ fn shortcuts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Shortc
 pub(crate) struct Turns(Mutex<()>);
 
 impl Turns {
-    /// Runs `work` with the configuration directory and the origin of the
-    /// engine of `session`, off the async workers.
-    async fn run<T: Send + 'static>(
+    /// Runs `work` with the configuration directory, off the async workers.
+    pub(crate) async fn run<T: Send + 'static>(
+        &self,
+        app: &AppHandle,
+        work: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
+    ) -> Result<T, &'static str> {
+        let dir = config_dir(app).map_err(|_| UNAVAILABLE)?;
+        let _turn = self.0.lock().await;
+        let done = tauri::async_runtime::spawn_blocking(move || work(&dir)).await;
+        // The system's own error can contain the path.
+        done.ok().and_then(Result::ok).ok_or(UNAVAILABLE)
+    }
+
+    /// The same with the origin of the engine of `session`, while the window
+    /// is still there.
+    async fn run_at<T: Send + 'static>(
         &self,
         app: &AppHandle,
         session: &Session,
         work: impl FnOnce(&Path, &str) -> io::Result<T> + Send + 'static,
     ) -> Result<T, &'static str> {
-        let dir = config_dir(app).map_err(|_| UNAVAILABLE)?;
         let engine = Arc::clone(session.engine());
-        let _turn = self.0.lock().await;
-        let done =
-            tauri::async_runtime::spawn_blocking(move || work(&dir, engine.origin.as_str())).await;
-        // The system's own error can contain the path.
+        let done = self
+            .run(app, move |dir| work(dir, engine.origin.as_str()))
+            .await;
         if session.is_open() {
-            done.ok().and_then(Result::ok).ok_or(UNAVAILABLE)
+            done
         } else {
             Err(crate::FORBIDDEN)
         }
@@ -212,7 +229,7 @@ pub(crate) async fn load_preferences(
     turns: State<'_, Turns>,
     format: Option<u32>,
 ) -> Result<Answer, &'static str> {
-    let saved = caller.answer(turns.run(&app, &caller.session, load).await)?;
+    let saved = caller.answer(turns.run_at(&app, &caller.session, load).await)?;
     Ok(Answer::new(saved, format))
 }
 
@@ -228,7 +245,7 @@ pub(crate) async fn save_preferences(
     let preferences: Preferences = serde_json::from_value(preferences).map_err(|_| INVALID)?;
     let theme = preferences.theme.pinned();
     let save = move |dir: &Path, origin: &str| save(dir, origin, &preferences);
-    let saved = turns.run(&app, &caller.0, save).await;
+    let saved = turns.run_at(&app, &caller.0, save).await;
     if caller.0.is_open() {
         surroundings::apply(&app, theme).await;
     }
@@ -256,6 +273,21 @@ fn pinned_in(dir: &Path, origin: &str) -> Option<tauri::Theme> {
 fn save(dir: &Path, origin: &str, preferences: &Preferences) -> io::Result<()> {
     let mut all = read(dir)?;
     all.insert(origin.to_owned(), serde_json::to_value(preferences)?);
+    file::replace(dir, FILE, &serde_json::to_vec(&all)?)
+}
+
+/// The size of the page in percent that `dir` holds, whether or not there is
+/// such a size. A damaged one counts as missing.
+#[cfg(desktop)]
+pub(crate) fn zoom(dir: &Path) -> Option<u32> {
+    read(dir).ok()?.get(ZOOM)?.as_u64()?.try_into().ok()
+}
+
+/// Saves the size and leaves the preferences of all origins alone.
+#[cfg(desktop)]
+pub(crate) fn save_zoom(dir: &Path, percent: u32) -> io::Result<()> {
+    let mut all = read(dir)?;
+    all.insert(ZOOM.to_owned(), percent.into());
     file::replace(dir, FILE, &serde_json::to_vec(&all)?)
 }
 
@@ -512,6 +544,44 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_the_page_and_the_preferences_leave_each_other_alone() {
+        let root = tempfile::tempdir().expect("directory");
+        let dir = root.path().join("new");
+        assert_eq!(zoom(&dir), None);
+        save_zoom(&dir, 125).expect("save size");
+        assert_eq!(zoom(&dir), Some(125));
+        assert_eq!(loaded(&dir, HERE), None);
+        save(&dir, HERE, &CHOSEN).expect("save");
+        assert_eq!(zoom(&dir), Some(125));
+        save_zoom(&dir, 100).expect("save size");
+        assert_eq!(zoom(&dir), Some(100));
+        assert_eq!(loaded(&dir, HERE), Some(CHOSEN));
+    }
+
+    #[test]
+    fn a_damaged_size_counts_as_missing_and_can_be_replaced() {
+        let root = tempfile::tempdir().expect("directory");
+        let dir = root.path();
+        for damaged in [
+            json!(null),
+            json!("125"),
+            json!(1.25),
+            json!(-100),
+            json!(4_294_967_396_u64),
+            json!({}),
+        ] {
+            let file = json!({HERE: CHOSEN, ZOOM: damaged}).to_string();
+            fs::write(dir.join(FILE), file).expect("write");
+            assert_eq!(zoom(dir), None, "{damaged}");
+            assert_eq!(loaded(dir, HERE), Some(CHOSEN), "{damaged}");
+            save_zoom(dir, 90).expect("save size");
+            assert_eq!(zoom(dir), Some(90), "{damaged}");
+        }
+        fs::write(dir.join(FILE), "{").expect("write");
+        assert_eq!(zoom(dir), None);
+    }
+
+    #[test]
     fn a_file_that_cannot_be_read_is_an_error_and_stays() {
         let root = tempfile::tempdir().expect("directory");
         let dir = root.path();
@@ -519,6 +589,8 @@ mod tests {
         assert!(load(dir, HERE).is_err());
         assert_eq!(pinned_in(dir, HERE), None);
         assert!(save(dir, HERE, &CHOSEN).is_err());
+        assert_eq!(zoom(dir), None);
+        assert!(save_zoom(dir, 125).is_err());
         assert!(dir.join(FILE).is_dir());
     }
 }

@@ -763,7 +763,10 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   choose again. Each run is one-shot, without tools, SOUL, MEMORY, or a
   stored session, at most 80 seconds with waiting, and at most three run
   at once. One new chat makes one run with its opening message (at most
-  4000 bytes, never a node action). Organize makes at most one run for
+  4000 bytes, never a node action) and the paths of up to 100 existing
+  folders (at most 4 KiB). It answers the title and, only when one clearly
+  fits, a folder
+  ([ADR 0391](adr/0391-strict-filing-and-a-folder-with-the-title.md), proposed). Organize makes at most one run for
   up to 150 loose chats ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md)
   and [ADR 0176](adr/0176-organize-by-chat-and-folder-topics.md), proposed).
   It sends each chat's saved title, up to 3 bot names, the start of the

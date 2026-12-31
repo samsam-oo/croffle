@@ -43,11 +43,25 @@ function useLocalNotifications(): Notifications {
   const [choice, choose] = useState<boolean | "denied">(
     options.get("permission") === "denied" ? "denied" : false,
   );
+  const [test, setTest] = useState<Notifications["test"]>(null);
+  const configured = options.get("gateway") !== "off";
   return {
+    test,
+    sendTest: () => {
+      setTest({
+        result:
+          choice === "denied"
+            ? "denied"
+            : !configured
+              ? "not_configured"
+              : choice
+                ? "sent"
+                : "not_enabled",
+      });
+    },
     platform: options.get("platform") === "android" ? "android" : "ios",
     online: true,
-    gateway:
-      options.get("gateway") === "off" ? null : "https://gateway.example.com",
+    gateway: configured ? "https://gateway.example.com" : null,
     on: choice === true,
     banner: null,
     dismiss: () => undefined,

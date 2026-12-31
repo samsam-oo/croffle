@@ -86,7 +86,6 @@ export default {
   "settings.archived.empty": "No archived chats.",
   "settings.archived.connect": "Connect to the engine to restore chats.",
   "settings.archived.restoreOf": "Restore {title}",
-  "settings.archived.restoring": "Restoring…",
   "settings.archived.restored": "Restored {title}.",
   "settings.archived.failed": "Couldn't restore {title}. {problem}",
   "settings.archived.historyOf": "View history: {title}",

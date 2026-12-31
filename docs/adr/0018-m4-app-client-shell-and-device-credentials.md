@@ -93,6 +93,7 @@
   [0293](0293-links-that-open-from-the-app.md) amends item 6: the window
   still refuses other origins and new windows, but the shell hands links out
   of the app to the system. The text below is unchanged.
+- Note (2026-12-31): the proposed [0392](0392-zoom-the-desktop-app.md) amends item 6: one command for zoom on computers.
 
 ## Context
 

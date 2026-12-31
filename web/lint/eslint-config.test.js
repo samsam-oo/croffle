@@ -491,6 +491,11 @@ describe("icons", () => {
       expected: ["croffle/icon-size", RESTRICTED],
     },
     {
+      name: "icon with size-3.5 outside the buttons under a message",
+      code: 'import { Plus } from "lucide-react";\n\nexport function Sample() {\n  return <Plus className="size-3.5" />;\n}\n',
+      expected: ["croffle/icon-size", RESTRICTED],
+    },
+    {
       name: "numeric width on <svg>",
       code: 'export function Sample() {\n  return <svg width="24" className="size-6" />;\n}\n',
       expected: [SYNTAX],

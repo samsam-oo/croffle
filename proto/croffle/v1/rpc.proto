@@ -237,6 +237,8 @@ enum RpcMethod {
   RPC_METHOD_CHAT_ARCHIVED = 105;
   RPC_METHOD_SECURITY_NOTIFICATIONS_GET = 106;
   RPC_METHOD_SECURITY_NOTIFICATIONS_SET = 107;
+  // One test push to the calling device: {"web":bool} -> {"result":...}.
+  RPC_METHOD_NOTIFICATION_TEST = 108;
 }
 
 message RpcInvoke {

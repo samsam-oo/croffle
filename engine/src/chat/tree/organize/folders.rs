@@ -1,13 +1,11 @@
-//! Existing destinations for Organize. Only paths and prompt-local numbers
+//! Existing destinations for Organize and for new chats. Only paths and prompt-local numbers
 //! leave the engine. Keep the original IDs and titles to check under lock.
 
 use crate::db::PgPool;
 use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 
-use super::{
-    CATCH_ALLS, MAX_FOLDER_BYTES, MEMBER_TITLES, MIN_FILED, PLACEHOLDERS, json, one_line, topics,
-};
+use super::{CATCH_ALLS, MIN_FILED, PLACEHOLDERS, json, one_line, topics};
 use crate::Fault;
 use crate::chat::tree::{self, MAX_TITLE_CHARS};
 
@@ -43,8 +41,17 @@ const UNCHANGED: &str = "\
     JOIN croffle.chat_folders f ON f.id = path.id AND f.title = path.title AND NOT f.archived \
         AND f.parent_id IS NOT DISTINCT FROM ($1::bigint[])[path.n::int - 1]";
 
+/// What of the existing folders the helper gets.
+pub(super) struct Limits {
+    pub(super) folders: usize,
+    /// Of the paths and topics together.
+    pub(super) bytes: usize,
+    /// Saved titles per folder that supply its topics.
+    pub(super) members: i32,
+}
+
 #[derive(sqlx::FromRow)]
-struct Row {
+pub(super) struct Row {
     ids: Vec<i64>,
     titles: Vec<String>,
     members: Vec<String>,
@@ -92,8 +99,8 @@ pub(super) enum Destination<'a> {
 impl Destination<'_> {
     pub(super) fn minimum(&self) -> usize {
         match self {
-            Self::Existing(folder) if folder.offered => 1,
-            _ => MIN_FILED,
+            Self::Existing(_) => 1,
+            Self::New(_) => MIN_FILED,
         }
     }
 
@@ -114,18 +121,18 @@ pub(super) struct Folders {
 }
 
 impl Folders {
-    pub(super) async fn existing(pool: &PgPool) -> Result<Self, Fault> {
+    pub(super) async fn existing(pool: &PgPool, limits: &Limits) -> Result<Self, Fault> {
         let rows = sqlx::query_as(FOLDERS)
             .bind(PLACEHOLDERS)
-            .bind(MEMBER_TITLES)
+            .bind(limits.members)
             .fetch_all(pool)
             .await?;
-        Self::fitting(rows)
+        Self::fitting(rows, limits)
     }
 
-    /// Budget the actual escaped JSON, paths first. Keep unoffered paths
-    /// for local title matching: the cutoff must not make a name unique.
-    fn fitting(rows: Vec<Row>) -> Result<Self, Fault> {
+    /// Budget the actual escaped JSON, paths first. Keep the titles of
+    /// unoffered folders too: no new folder may repeat one.
+    pub(super) fn fitting(rows: Vec<Row>, limits: &Limits) -> Result<Self, Fault> {
         let mut choices = Vec::new();
         let mut data = String::from("[");
         let mut hints = Vec::new();
@@ -154,7 +161,8 @@ impl Folders {
                     .collect();
                 let encoded = json(&ShownPath { folder, path })?;
                 // Reserve the closing bracket and any separating comma.
-                fits = data.len() + usize::from(folder > 1) + encoded.len() < MAX_FOLDER_BYTES;
+                fits = folder <= limits.folders
+                    && data.len() + usize::from(folder > 1) + encoded.len() < limits.bytes;
                 if fits {
                     if folder > 1 {
                         data.push(',');
@@ -173,7 +181,7 @@ impl Folders {
             });
         }
         data.push(']');
-        let hints = append_hints(&mut data, hints)?;
+        let hints = append_hints(&mut data, hints, limits.bytes)?;
         Ok(Self {
             offered: choices.partition_point(|folder| folder.offered),
             choices,
@@ -182,37 +190,32 @@ impl Folders {
         })
     }
 
-    pub(super) fn numbered(&self, number: usize) -> Result<Destination<'_>, Fault> {
+    pub(super) fn numbered(&self, number: usize) -> Option<&Folder> {
         number
             .checked_sub(1)
             .and_then(|index| self.choices.get(index))
             .filter(|folder| folder.offered)
-            .map(Destination::Existing)
-            .ok_or(Fault::Unavailable)
     }
 
-    /// A title alone names a root first, otherwise a unique leaf anywhere.
-    /// Ambiguity is not permission to guess a branch or make another root.
-    pub(super) fn named(&self, title: &str) -> Result<Option<Destination<'_>>, Fault> {
+    /// A new root titled `title`. `None` for a title that only collects
+    /// leftovers or that a visible folder already has: only its number
+    /// chooses that one.
+    pub(super) fn new_title(&self, title: &str) -> Result<Option<Destination<'_>>, Fault> {
         let title = tree::checked(title).map_err(|_| Fault::Unavailable)?;
         let key = one_line(title, MAX_TITLE_CHARS).to_lowercase();
-        if CATCH_ALLS.contains(&key.as_str()) {
-            return Ok(None);
-        }
-        let matching = self.choices.iter().filter(|folder| folder.key == key);
-        let root = matching.clone().any(|folder| folder.ids.len() == 1);
-        let mut eligible = matching.filter(|folder| !root || folder.ids.len() == 1);
-        match (eligible.next(), eligible.next()) {
-            (Some(folder), None) => Ok(Some(Destination::Existing(folder))),
-            (None, _) => Ok(Some(Destination::New(title.to_owned()))),
-            _ => Err(Fault::Unavailable),
-        }
+        let taken = CATCH_ALLS.contains(&key.as_str())
+            || self.choices.iter().any(|folder| folder.key == key);
+        Ok((!taken).then(|| Destination::New(title.to_owned())))
     }
 }
 
 /// Charge the separator, heading and brackets to the same byte budget;
 /// drop whole keywords, keeping the most recent folders' hints first.
-fn append_hints(data: &mut String, hints: Vec<(usize, Vec<String>)>) -> Result<usize, Fault> {
+fn append_hints(
+    data: &mut String,
+    hints: Vec<(usize, Vec<String>)>,
+    bytes: usize,
+) -> Result<usize, Fault> {
     let mut count = 0;
     for (folder, mut members) in hints {
         let separator = if count == 0 {
@@ -220,8 +223,7 @@ fn append_hints(data: &mut String, hints: Vec<(usize, Vec<String>)>) -> Result<u
         } else {
             ","
         };
-        if data.len() + separator.len() + r#"{"folder":1,"topics":[""]}]"#.len() > MAX_FOLDER_BYTES
-        {
+        if data.len() + separator.len() + r#"{"folder":1,"topics":[""]}]"#.len() > bytes {
             break;
         }
         members.retain(|text| tree::checked(text).is_ok());
@@ -232,7 +234,7 @@ fn append_hints(data: &mut String, hints: Vec<(usize, Vec<String>)>) -> Result<u
         };
         while let Some((_, shorter)) = hint.topics.split_last() {
             let encoded = json(&hint)?;
-            if data.len() + separator.len() + encoded.len() < MAX_FOLDER_BYTES {
+            if data.len() + separator.len() + encoded.len() < bytes {
                 data.push_str(separator);
                 data.push_str(&encoded);
                 count += 1;
@@ -260,13 +262,14 @@ pub(super) fn sample(paths: &[&[&str]], members: &[&str]) -> Folders {
             members: members.iter().map(|s| (*s).to_owned()).collect(),
         })
         .collect();
-    Folders::fitting(rows).expect("folders")
+    Folders::fitting(rows, &super::LIMITS).expect("folders")
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
+    use super::super::MAX_FOLDER_BYTES;
     use super::*;
 
     #[test]
@@ -287,11 +290,36 @@ mod tests {
         assert_eq!(packed.hints, 0);
         let shown: Vec<Value> = serde_json::from_str(&packed.data).expect("whole paths");
         assert_eq!(shown[last - 1], json!({"folder": last, "path": exact}));
-        assert!(matches!(packed.numbered(last + 1), Err(Fault::Unavailable)));
+        assert!(packed.numbered(last + 1).is_none());
         let longer = format!("{leaf}x");
         let over = ["Work", &longer];
         paths[last - 1] = &over;
         assert_eq!(sample(&paths, &[]).offered, last - 1);
+    }
+
+    #[test]
+    fn at_most_so_many_folders_are_offered() {
+        let rows = |count: i64| -> Vec<Row> {
+            (1..=count)
+                .map(|id| Row {
+                    ids: vec![id],
+                    titles: vec![format!("F{id}")],
+                    members: Vec::new(),
+                })
+                .collect()
+        };
+        let limits = Limits {
+            folders: 2,
+            bytes: MAX_FOLDER_BYTES,
+            members: 0,
+        };
+        let folders = Folders::fitting(rows(3), &limits).expect("folders");
+        assert_eq!(
+            folders.data,
+            r#"[{"folder":1,"path":["F1"]},{"folder":2,"path":["F2"]}]"#
+        );
+        assert!(folders.numbered(2).is_some() && folders.numbered(3).is_none());
+        assert_eq!(Folders::fitting(rows(0), &limits).expect("none").data, "[]");
     }
 
     #[test]

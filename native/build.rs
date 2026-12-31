@@ -47,6 +47,7 @@ fn main() {
             "discover_local_bots",
             "discover_local_openmausbots",
             "load_local_bot",
+            "zoom_page",
         ]);
     }
     if ios {

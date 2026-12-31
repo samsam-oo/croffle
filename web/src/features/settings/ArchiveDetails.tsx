@@ -83,9 +83,7 @@ export function ArchiveDetails({
   onBack,
   onRestore,
   onHistory,
-  busy,
   canRestore,
-  problem,
 }: {
   readonly item: ArchiveItem | undefined;
   readonly term: string;
@@ -94,9 +92,7 @@ export function ArchiveDetails({
   readonly onBack: () => void;
   readonly onRestore: () => void;
   readonly onHistory: () => void;
-  readonly busy: boolean;
   readonly canRestore: boolean;
-  readonly problem: string | undefined;
 }) {
   const t = useT();
   const kind =
@@ -270,7 +266,7 @@ export function ArchiveDetails({
               </Button>
             ) : (
               <Button
-                disabled={!canRestore || busy}
+                disabled={!canRestore}
                 onClick={onRestore}
                 aria-label={t("settings.archived.restoreOf", {
                   title: item.title,
@@ -279,11 +275,9 @@ export function ArchiveDetails({
                 className="w-full rounded-full"
               >
                 <ArchiveRestore className="size-4" aria-hidden="true" />
-                {busy
-                  ? t("settings.archived.restoring")
-                  : item.kind === "folder"
-                    ? t("roster.archiveUi.restoreFolder")
-                    : t("roster.archiveUi.restoreChat")}
+                {item.kind === "folder"
+                  ? t("roster.archiveUi.restoreFolder")
+                  : t("roster.archiveUi.restoreChat")}
               </Button>
             )}
             <p
@@ -297,11 +291,6 @@ export function ArchiveDetails({
                   ? t("roster.archiveUi.folderExclusions")
                   : t("roster.archiveUi.restoreFirst")}
             </p>
-            {problem === undefined ? null : (
-              <p role="alert" className="text-xs text-destructive">
-                {problem}
-              </p>
-            )}
           </div>
         </>
       )}

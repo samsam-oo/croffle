@@ -39,6 +39,7 @@ import type {
   MessageHit,
   TreeChange,
 } from "../connection";
+import { isPlacement } from "../connection/tree";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
@@ -976,17 +977,29 @@ const RosterList = memo(function RosterList({
     rows.find((row) => row.dataset["treeRow"] === gone.next)?.focus();
   }, [explorer]);
 
-  /** Makes `changes`; `then` is what to say once all of them are made. */
-  const run = (changes: readonly TreeChange[], then?: Outcome) => {
+  /**
+   * Makes `changes`; `then` is what to say once the list shows all of them,
+   * which it does at once for placements. When these fail after all, the
+   * notice `before` stands again in place of `then`.
+   */
+  const run = (
+    changes: readonly TreeChange[],
+    then?: Outcome,
+    before: Outcome | null = null,
+  ) => {
     const [first, ...rest] = changes;
     if (changeTree === undefined || first === undefined) return;
     setProblem(null);
+    const placed = changes.every(isPlacement);
+    if (placed && then !== undefined) notify(then);
     void changeTree(first, ...rest).then(
       () => {
-        if (then !== undefined) notify(then);
+        if (!placed && then !== undefined) notify(then);
       },
       (error: unknown) => {
         leaving.current = null;
+        // Not the notice of a later change.
+        setOutcome((now) => (now === then ? before : now));
         setProblem({ error, explain: changeProblem });
       },
     );
@@ -1027,6 +1040,11 @@ const RosterList = memo(function RosterList({
     problem: explain,
   }: NonNullable<Outcome["undo"]>) => {
     if (changeTree === undefined || undoing) return;
+    // Also before the change itself was answered: they are sent in order.
+    if (isPlacement(change)) {
+      run([change], { text: done }, outcome);
+      return;
+    }
     setUndoing(true);
     setProblem(null);
     void changeTree(change).then(
@@ -1120,9 +1138,14 @@ const RosterList = memo(function RosterList({
       });
   };
 
-  // Only the chat on screen, and none without a row.
+  // Only the chat on screen.
+  const reading =
+    canChange && readingId !== null
+      ? tree.chats.find(({ id }) => id === readingId)
+      : undefined;
+  // A pin would show nowhere on one without a row.
   const changing =
-    canChange && readingId !== null ? explorer.chats.get(readingId) : undefined;
+    reading === undefined ? undefined : explorer.chats.get(reading.id);
   useWorkspaceShortcut(
     "pinChat",
     changing === undefined
@@ -1133,10 +1156,10 @@ const RosterList = memo(function RosterList({
   );
   useWorkspaceShortcut(
     "archiveChat",
-    changing === undefined
+    reading === undefined
       ? null
       : () => {
-          archiveChat(changing, chatKey(changing.id));
+          archiveChat(reading, chatKey(reading.id));
           // The focus was not on its row and does not go to the next, which
           // the keys for the next chat would then move.
           if (scroller.current?.contains(document.activeElement) !== true) {

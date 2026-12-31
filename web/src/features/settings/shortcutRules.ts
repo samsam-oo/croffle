@@ -15,6 +15,8 @@ export interface Platform {
   readonly apple: boolean;
   /** One of the apps, whose window has no keys of a browser. */
   readonly app: boolean;
+  /** An app that zooms the page by keys that never change; see zoom.ts. */
+  readonly zooms?: boolean;
   /** Global shortcuts require a modifier even with a function key. */
   readonly global?: boolean;
 }
@@ -42,6 +44,9 @@ const LONE =
 
 // The keys below are as `combination` writes them.
 const FIXED = /^(?:F2|(?:Shift\+)?F10)$/u;
+
+/** Another layout has a plus of its own. */
+const ZOOM = /^Mod\+(?:0|(?:Shift\+)?[=+-])$/u;
 
 const EDITING =
   /^(?:Mod\+(?:[ACVXZ]|Shift\+[VZ]|(?:Shift\+)?Arrow(?:Up|Down))|(?:Mod|Alt)\+(?:Shift\+)?(?:ArrowLeft|ArrowRight|Home|End))$/u;
@@ -127,19 +132,22 @@ export function pressedBinding(
 /** Why no command can have `binding`, with `digits` any of the nine. */
 export function refusalOf(
   binding: Binding,
-  { apple, app, global = false }: Platform,
+  { apple, app, zooms = false, global = false }: Platform,
   digits = false,
 ): Refusal | null {
   if (digits) {
     for (const key of "123456789") {
-      const refusal = refusalOf({ ...binding, key }, { apple, app, global });
+      const refusal = refusalOf(
+        { ...binding, key },
+        { apple, app, zooms, global },
+      );
       if (refusal !== null) return refusal;
     }
     return null;
   }
   const { key, code, mod, ctrl, alt, either } = binding;
   const keys = combination(binding, apple);
-  if (FIXED.test(keys)) return "fixed";
+  if (FIXED.test(keys) || (zooms && ZOOM.test(keys))) return "fixed";
   const command = mod === true || ctrl === true || either === true;
   if (!command && alt !== true && (global || !/^F\d+$/u.test(key))) {
     return "modifier";

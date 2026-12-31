@@ -108,6 +108,17 @@ const DISPLAY_VALUES = "flex|grid|block|table";
 /** `h-11`/`min-h-11` only under the `pointer-coarse:` variant (touch targets). */
 const TOUCH_HEIGHT = "(?:min-)?h";
 
+/** @param {string[]} sizes */
+const iconRestriction = (sizes) => ({
+  pattern: cls(`size-(?!${oneOf(sizes)}${IMPORTANT}$).+`),
+  message: `"$0": size-* is for icons only (size-${sizes.join(", size-")}); use h-* and w-*.`,
+});
+
+export const ICON_RESTRICTION = iconRestriction(ICON_SIZES);
+
+/** In its place where 14px icons are allowed too (eslint.config.js). */
+export const SMALL_ICON_RESTRICTION = iconRestriction(["3.5", ...ICON_SIZES]);
+
 /**
  * @typedef {{ pattern: string, message: string }} Restriction
  * @type {Restriction[]}
@@ -157,10 +168,7 @@ export const TOKEN_RESTRICTIONS = [
     message:
       '"$0": sizes must use the spacing steps, fractions, full, screen, min, or max.',
   },
-  {
-    pattern: cls(`size-(?!${oneOf(ICON_SIZES)}${IMPORTANT}$).+`),
-    message: `"$0": size-* is for icons only (size-${ICON_SIZES.join(", size-")}); use h-* and w-*.`,
-  },
+  ICON_RESTRICTION,
   {
     pattern: cls(`-?[a-z]+(?:-[a-z]+)*-${oneOf(PALETTE)}-\\d+(?:\\/\\S+)?`),
     message:

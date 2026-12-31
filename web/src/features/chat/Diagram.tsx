@@ -137,8 +137,10 @@ export default function Diagram({
             </div>
           )}
           <div
+            // As far from the bubble's side as from its bottom.
             className="
-              -mb-2 flex justify-end
+              -mr-1 flex justify-end
+              lg:-mr-2
               pointer-coarse:-my-2
             "
           >

@@ -3,9 +3,9 @@ import { useRef, useState, type ReactNode } from "react";
 
 import type { ChatRoom, Engine, TreeChange } from "../connection";
 import { canFork, chatActions } from "../roster/chatActions";
+import { alertsAction, type AlertsOpener } from "../inbox/alertsOpener";
 import { changeProblem, forkProblem } from "../roster/TreeDialogModel";
 import { TreeDialogs } from "../roster/TreeDialogs";
-import { useWide } from "../shell/useWide";
 import type { ChatListing } from "./ChatListing";
 import { t } from "../../i18n";
 import {
@@ -20,8 +20,8 @@ import {
 const GAP = 8;
 
 /**
- * The menu that pressing a chat's name opens: more about its bot or bots,
- * then what its row in the chat list offers. Render `overlays` once, in the
+ * The menu that pressing a chat's name opens: more about its bot or bots, its
+ * notifications on a phone, then what its row in the chat list offers. Render `overlays` once, in the
  * chat's pane, which places what went wrong under the header.
  */
 export function useChatMenu({
@@ -29,6 +29,7 @@ export function useChatMenu({
   room,
   name,
   listing,
+  alerts = null,
   onAbout,
   onFork,
 }: {
@@ -38,6 +39,8 @@ export function useChatMenu({
   readonly name: string;
   /** From `useChatListing`; `problem` null while its details tell of it. */
   readonly listing: ChatListing;
+  /** Its notifications, where the header has no button for them. */
+  readonly alerts?: AlertsOpener | null;
   /** Opens its profile, or the details of a group; absent while it cannot. */
   readonly onAbout: (() => void) | undefined;
   /** Opens the chat just forked. */
@@ -49,7 +52,6 @@ export function useChatMenu({
 } {
   const { status, tree, changeTree, branches } = engine;
   const { open: openActions, menu } = useQuickActions();
-  const wide = useWide();
   const [renaming, setRenaming] = useState<number | null>(null);
   const [failure, setFailure] = useState<{
     readonly why: (error: unknown) => string;
@@ -89,16 +91,12 @@ export function useChatMenu({
       ? room
       : undefined;
   const open =
-    known === undefined
+    known === undefined && alerts === null
       ? undefined
       : (event: MenuEvent) => {
           const actions = () => {
-            const { id, pinned, members } = known;
-            const group = members.length > 0;
-            // The list shows its Undo, where the list is in sight. Asked for
-            // now, as nothing in the workspace acts under an open menu.
-            const listed = wide ? workspaceAction("archiveChat") : null;
-            return [
+            const group = (room?.members.length ?? 0) > 0;
+            const about = [
               ...(onAbout === undefined
                 ? []
                 : [
@@ -110,6 +108,16 @@ export function useChatMenu({
                       onSelect: onAbout,
                     },
                   ]),
+              ...alertsAction(alerts),
+            ];
+            if (known === undefined) return about;
+            const { id, pinned } = known;
+            // This page goes at once with its chat, so the list has the Undo,
+            // or the error. Asked for now, as nothing in the workspace acts
+            // under an open menu.
+            const listed = workspaceAction("archiveChat");
+            return [
+              ...about,
               ...chatActions(known, {
                 rename: () => {
                   setRenaming(id);

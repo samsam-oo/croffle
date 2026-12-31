@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-31
 - Deciders: project owner
+- 2026-12-31: superseded in part by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).
 - Owner direction: optionally name and file a new chat when it starts,
   default on, reusing the existing helper and keeping its model cost small.
 - Drafted details: the API, shared toggle for naming and filing, lexical

@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 
 import { particle, t } from "../../i18n";
 import { apple, Button, cn, Textarea } from "../../ui";
+import { zoomKey, type ZoomStep } from "../../zoom";
 import { useLocalAction } from "../chat/manageLocal";
 import type { Bot } from "../connection";
 import { MonitorFrame, ViewerNotice } from "../screen/Monitor";
@@ -32,8 +33,6 @@ import {
   pictureZoom,
   typedParts,
   webAddress,
-  zoomKey,
-  type ZoomStep,
 } from "./input";
 import { painter } from "./painter";
 import {

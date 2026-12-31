@@ -49,6 +49,7 @@ import {
   type Binding,
   type Shortcut,
 } from "../../ui";
+import { zoomsPage } from "../../zoom";
 import { useQuickChatShortcutError } from "./useQuickChatShortcut";
 import {
   bindingsLeft,
@@ -549,10 +550,25 @@ function ShortcutEmpty({ onClear }: { readonly onClear: () => void }) {
 
 function ShortcutFootnote() {
   const t = useT();
+  const zoomKeys = (key: string, code: string) =>
+    bindingLabel({ key, code, mod: true });
   return (
-    <p className="text-xs leading-normal text-muted-foreground">
-      {t("shortcuts.keyboardHint")}
-    </p>
+    <div
+      className="
+        flex flex-col gap-1 text-xs leading-normal text-muted-foreground
+      "
+    >
+      {zoomsPage() ? (
+        <p>
+          {t("shortcuts.zoomHint", {
+            larger: zoomKeys("+", "Equal"),
+            smaller: zoomKeys("-", "Minus"),
+            reset: zoomKeys("0", "Digit0"),
+          })}
+        </p>
+      ) : null}
+      <p>{t("shortcuts.keyboardHint")}</p>
+    </div>
   );
 }
 
@@ -642,6 +658,7 @@ export function ShortcutsPage() {
             {
               apple: apple(),
               app: isTauri(),
+              zooms: zoomsPage(),
               global: recording === "quickChat",
             },
             digits,

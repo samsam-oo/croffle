@@ -385,32 +385,36 @@ export function ExpandPicker({
         else setLoad(null);
       }}
     >
-      <DialogTrigger asChild>
-        <Button
-          className="
-            w-full gap-3 rounded-t-2xl px-4 py-3 text-left text-lg
-            whitespace-normal text-foreground
-          "
-          variant="ghost"
-          disabled={blocked}
-        >
-          <span
+      {/* Inset, so that its hover fits the card's corners, also when no
+          member follows it. */}
+      <div className="p-1">
+        <DialogTrigger asChild>
+          <Button
             className="
-              flex h-10 w-10 shrink-0 items-center justify-center rounded-full
-              bg-primary/10 text-primary
+              w-full gap-3 rounded-xl px-3 py-2 text-left text-lg
+              whitespace-normal text-foreground
             "
+            variant="ghost"
+            disabled={blocked}
           >
-            <UserRoundPlus aria-hidden="true" className="size-5" />
-          </span>
-          <span className="min-w-0 flex-1 wrap-anywhere">
-            {t("people.expand")}
-          </span>
-          <ChevronRight
-            aria-hidden="true"
-            className="size-5 shrink-0 text-muted-foreground"
-          />
-        </Button>
-      </DialogTrigger>
+            <span
+              className="
+                flex h-10 w-10 shrink-0 items-center justify-center rounded-full
+                bg-primary/10 text-primary
+              "
+            >
+              <UserRoundPlus aria-hidden="true" className="size-5" />
+            </span>
+            <span className="min-w-0 flex-1 wrap-anywhere">
+              {t("people.expand")}
+            </span>
+            <ChevronRight
+              aria-hidden="true"
+              className="size-5 shrink-0 text-muted-foreground"
+            />
+          </Button>
+        </DialogTrigger>
+      </div>
       <DialogContent className="gap-3">
         <DialogHeader>
           <DialogTitle>{t("people.expand")}</DialogTitle>

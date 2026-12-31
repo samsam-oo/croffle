@@ -37,6 +37,10 @@ const READ_CHARS: i32 = 480;
 ///
 /// All lookups go by `events_session_cursor`. The events of one message are
 /// stored together: walk back over only its matching `_part` events.
+///
+/// Where they start is a column, `before`, and not a subquery in the
+/// comparison: row-level security keeps the index from using the latter, which
+/// then reads the whole history of every chat.
 const LATEST: &str = "\
     SELECT s.id AS chat, s.bot_id AS lead, s.members, \
         m.cursor, m.kind, m.bot_id, m.actor_id, m.created_at_ms, m.text, \
@@ -50,16 +54,18 @@ const LATEST: &str = "\
             CASE WHEN e.kind = 'user' AND e.text ~ '/(run|read|write|computer)' THEN e.text \
                 ELSE coalesce(head.text, '') END AS text \
         FROM croffle.events e \
+        CROSS JOIN LATERAL ( \
+            SELECT coalesce(max(b.cursor), 0) AS cursor FROM ( \
+                SELECT b.cursor FROM croffle.events b \
+                WHERE b.session_id = s.id AND b.cursor < e.cursor \
+                    AND NOT (b.kind = e.kind || '_part' AND b.bot_id = e.bot_id) \
+                ORDER BY b.cursor DESC LIMIT 1 \
+            ) b \
+        ) before \
         LEFT JOIN LATERAL ( \
             SELECT left(ltrim(p.text, E' \\t\\r\\n'), $1) AS text \
             FROM croffle.events p \
-            WHERE p.session_id = s.id AND p.cursor <= e.cursor \
-                AND p.cursor > coalesce(( \
-                    SELECT b.cursor FROM croffle.events b \
-                    WHERE b.session_id = s.id AND b.cursor < e.cursor \
-                        AND NOT (b.kind = e.kind || '_part' AND b.bot_id = e.bot_id) \
-                    ORDER BY b.cursor DESC LIMIT 1 \
-                ), 0) \
+            WHERE p.session_id = s.id AND p.cursor <= e.cursor AND p.cursor > before.cursor \
                 AND ltrim(p.text, E' \\t\\r\\n') <> '' \
             ORDER BY p.cursor LIMIT 1 \
         ) head ON true \

@@ -231,7 +231,7 @@ export interface Snapshot {
 type Resource = "bots" | "nodes" | "devices" | "tree";
 type Blocked = "unsupported" | "failed" | null;
 
-/** A step of a move, shown until the engine's tree tells its outcome. */
+/** A step of a placement, shown until the engine's tree tells its outcome. */
 interface Move {
   readonly change: Placement;
   /**
