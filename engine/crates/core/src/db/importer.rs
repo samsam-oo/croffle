@@ -477,12 +477,15 @@ fn validate_tables(destination: &[Table], source: &[Table]) -> Result<()> {
     }
     for (destination, source) in destination.iter().zip(source) {
         // What comes from 0190 on is newer than any source, `workspace_id`
-        // first. Copied rows take the defaults of those columns.
+        // first. Copied rows take the defaults of those columns. Generated
+        // columns are never copied, and 0203 made one of them anew.
         let expected = destination
             .columns
             .iter()
-            .take_while(|column| column.name != "workspace_id");
-        if !expected.eq(source.columns.iter()) {
+            .take_while(|column| column.name != "workspace_id")
+            .filter(|column| !column.generated);
+        let copied = source.columns.iter().filter(|column| !column.generated);
+        if !expected.eq(copied) {
             return Err(failure("import_schema_columns"));
         }
     }
