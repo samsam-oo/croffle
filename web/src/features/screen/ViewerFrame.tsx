@@ -549,7 +549,7 @@ function OptionsMenu({
       placePopup(
         element,
         { left, top, right, bottom },
-        top + bottom > window.innerHeight,
+        top + bottom > window.innerHeight ? { side: "above", gap: 8 } : {},
       );
     };
     fit();

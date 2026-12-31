@@ -3316,9 +3316,13 @@
   [data-slot="quick-actions"],
   [data-slot="format-tools"],
   [data-slot="viewer-options"],
-  [data-slot="settings-select-list"] {
+  [data-slot="settings-select-list"],
+  [data-slot="tooltip"] {
     top: var(--popup-y, 0px);
     left: var(--popup-x, 0px);
+    /* What place() keeps clear of, resolved to px for it. */
+    scroll-margin: var(--safe-top) env(safe-area-inset-right) var(--home-inset)
+      env(safe-area-inset-left);
   }
 
   /*

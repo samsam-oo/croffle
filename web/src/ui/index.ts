@@ -52,7 +52,7 @@ export {
   type PaneSlide,
 } from "./paneSlide";
 export { menuTrigger, type MenuEvent } from "./menu-trigger";
-export { place, type Anchor } from "./place";
+export { place, type Anchor, type Placement } from "./place";
 export {
   useLongPress,
   useQuickActions,
