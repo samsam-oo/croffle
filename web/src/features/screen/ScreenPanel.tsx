@@ -216,7 +216,7 @@ function Choices<Id extends number | null>({
             onChoose(id);
           }}
           className="
-            w-full justify-start gap-2 px-2 text-left text-foreground
+            w-full justify-start gap-2 rounded-lg px-2 text-left text-foreground
             aria-pressed:bg-transparent aria-pressed:text-foreground
             aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
             aria-pressed:active:bg-secondary

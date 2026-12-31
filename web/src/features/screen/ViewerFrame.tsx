@@ -510,6 +510,7 @@ function StatusButton({
         <Button
           ref={button}
           variant="ghost"
+          size="sm"
           aria-label={label}
           title={label}
           aria-expanded={open}
@@ -545,7 +546,7 @@ function MenuAction({
       aria-pressed={pressed}
       onClick={onPress}
       className="
-        w-full justify-start gap-2 px-2 text-foreground
+        w-full justify-start gap-2 rounded-lg px-2 text-foreground
         aria-pressed:bg-transparent aria-pressed:text-foreground
         aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
         aria-pressed:active:bg-secondary
@@ -1332,8 +1333,8 @@ export function ViewerFrame({
             >
               <div
                 className="
-                  flex min-w-0 items-center rounded-full bg-surface-raised px-1
-                  py-0.5 shadow-md
+                  flex min-w-0 items-center rounded-full bg-surface-raised p-0.5
+                  shadow-md
                 "
               >
                 {controlled ? (
@@ -1356,6 +1357,7 @@ export function ViewerFrame({
               flex screen-row shrink-0 cursor-grab touch-none items-center
               justify-between select-none
               active:cursor-grabbing
+              pointer-coarse:py-1
             "
             {...handle}
             onClickCapture={(event) => {

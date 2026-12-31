@@ -57,44 +57,47 @@ export function TabCards({
               current && "ring-2 ring-foreground",
             )}
           >
-            <Button
-              variant="ghost"
-              aria-label={
-                chat !== null
-                  ? tabLabel(tab, chat)
-                  : tab.active && !held
-                    ? `${name}, ${t("browser.botTab", { who: particle(bot.name, "이", "가") })}`
-                    : name
-              }
-              aria-current={current || undefined}
-              aria-disabled={!usable || undefined}
-              title={usable ? undefined : t("browser.needsUpdate")}
-              className="
-                absolute inset-0 rounded-xl
-                hover:bg-foreground/4
-                active:bg-foreground/8
-                aria-disabled:cursor-default
-              "
-              onClick={() => {
-                if (!usable) {
-                  return;
+            <div className="absolute inset-0 grid">
+              <Button
+                variant="ghost"
+                aria-label={
+                  chat !== null
+                    ? tabLabel(tab, chat)
+                    : tab.active && !held
+                      ? `${name}, ${t("browser.botTab", { who: particle(bot.name, "이", "가") })}`
+                      : name
                 }
-                if (!current) {
-                  onShow(tab);
-                }
-                onDone();
-              }}
-            />
+                aria-current={current || undefined}
+                aria-disabled={!usable || undefined}
+                title={usable ? undefined : t("browser.needsUpdate")}
+                className="
+                  rounded-xl
+                  hover:bg-foreground/4
+                  active:bg-foreground/8
+                  aria-disabled:cursor-default
+                "
+                onClick={() => {
+                  if (!usable) {
+                    return;
+                  }
+                  if (!current) {
+                    onShow(tab);
+                  }
+                  onDone();
+                }}
+              />
+            </div>
             {/* What the card shows lies over its button without being in the
                 way; only the button to close takes presses of its own. */}
             <div
               className="
-                pointer-events-none relative flex min-w-0 items-center gap-2
-                pl-3
+                pointer-events-none relative flex min-h-10 min-w-0 items-center
+                gap-2 pr-1 pl-3
+                pointer-coarse:min-h-11 pointer-coarse:pr-0
               "
             >
               <TabIcon tab={tab} />
-              <span className="min-w-0 flex-1 truncate py-3 text-sm font-medium">
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">
                 {name}
               </span>
               {tabs.length > 1 ? (
