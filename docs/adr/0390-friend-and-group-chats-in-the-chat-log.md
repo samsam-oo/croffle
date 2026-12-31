@@ -10,7 +10,11 @@
   extend the existing log. Real time is part of the first stage. People invited
   later see all earlier posts. With several people, a bot answers only when
   mentioned. Approvals for a friend's bot stay with that friend. Someone can
-  talk with a friend's bots without the friend, with a notice. Old
+  talk with a friend's bots without the friend, with a notice. Asking a
+  friend's bot works like one bot handing work to another: the question goes to
+  a chat of its own that the asker can open, and the result comes back. The
+  usual yes/no card asks for confirmation. Repeated questions go on in the same
+  chat, and asking in the chat that fits the context is fine too. Old
   invitation-code rooms go, history included, in a separate step that asks
   again.
 - Would amend or supersede in part, once accepted (their texts are unchanged
@@ -24,10 +28,16 @@
   [0317](0317-search-message-contents.md) (rooms left out of search),
   [0360](0360-hidden-chats.md) item 3 (rooms cannot be hidden),
   [0362](0362-reply-to-a-message.md) item 10 (replies on one engine only),
-  [0363](0363-when-messages-were-sent.md) item 6 (times beside the room) and
-  [0336](0336-every-turn-has-the-same-abilities.md) (memory in room turns).
+  [0363](0363-when-messages-were-sent.md) item 6 (times beside the room),
+  [0336](0336-every-turn-has-the-same-abilities.md) (memory in room turns),
+  [0167](0167-friends-and-asking-a-shared-bot.md) items 3 and 4 and
+  [0223](0223-asking-through-your-bot.md) item 3 (a question through one's own
+  bot is posted in a chat both people see, and needs both bots shared),
+  [0193](0193-ask-a-friends-bot-one-to-one.md) item 1 (one private chat per
+  bot) and [0116](0116-the-ai-asks-the-user-with-ask.md) (cards only from the
+  AI, within its turn).
   Keeps [0190](0190-several-people-and-bots-in-one-chat.md) item 3,
-  [0193](0193-ask-a-friends-bot-one-to-one.md),
+  the privacy rules of 0193,
   [0209](0209-mention-bots-in-shared-chats.md),
   [0364](0364-fork-a-chat.md) and [0365](0365-edit-and-take-back-messages.md)
   for rooms.
@@ -117,6 +127,21 @@ built a second time for it.
 - Everyone in a room must be everyone's friend, and removing a friend closes
   every chat both are in, for all its members
   (`engine/migrations/0107_federated_rooms.sql`, `local_revoke`).
+
+**Asking through one's own bot**
+
+- `/friends ask` shows the exact question for approval, also on Auto, and posts
+  it in a chat that **both people see**. It looks that chat up by user, own bot,
+  friend and friend's bot, so another own bot opens another chat
+  (`engine/src/ai/tools/friends.rs`, `execute`). Both bots must be shared.
+- The turn then waits up to 10 minutes. A later answer never comes back to it.
+- A private chat with a friend's bot exists beside it, one per exact choice of
+  bots (`engine/src/people/transport/local.rs`, `dm_key`). `/friends` cannot use
+  it. A bot asked there gets at most the last 12 posts of its own exchanges with
+  that person (`engine/src/people/ai.rs`, `prompt`).
+- A question card (`/ask`) belongs to a running turn. It is cancelled when the
+  user writes a message and closed when the turn ends
+  (`engine/src/ai/tools/asking.rs`, `dismiss`, `end`).
 
 **"Yes, please ask."** is the fixed text of the post that is created when the
 asker presses "Yes, ask" under a bot's offer to ask its owner
@@ -231,6 +256,12 @@ that takes one room.
   every chat of that bot reads. To keep the owner's rule, a turn that a room
   started cannot change SOUL, USER, MEMORY, notes or skills. This narrows
   [0336](0336-every-turn-has-the-same-abilities.md), so it is a question below.
+- *The result of a question* (item 12) is the one text that leaves a room on
+  purpose, for the chat that asked. It arrives as quoted data under a kind of its
+  own. The turn it starts follows the same rule: no changes to memory. Learning
+  when idle would take that turn's reply today, since it takes every reply of a
+  private chat (`engine/src/documents/idle.rs`, `turns!`), so it has to skip
+  turns with this cause.
 
 ### 3. Order, copies and delivery on one server
 
@@ -316,6 +347,8 @@ new is ever sent before the other side has said that it knows it.
 | Read count | Leaves out people on the older server, and says so in the details |
 | Exact times, replies to posts | Time of arrival; no replies, as today |
 | Renaming; later photos, editing, deleting, reactions | Unavailable, and says that all servers must be updated |
+| Asking a friend's bot, the yes/no card, results coming back | Work, see item 12 |
+| Several question chats with the same bot | Only one, see item 12 |
 
 - A room holding entries that an old server cannot store does not admit someone
   from one. The dialog names the person and the reason. Leaving entries out
@@ -391,11 +424,8 @@ AI providers, the room shows "<Bot> is answering…" instead.
   name. A name someone chose no longer changes when people join. Nobody can
   remove someone else. Joining and leaving show as lines made from the roster,
   which old servers send too.
-- **Asking the owner** keeps its steps and the review card stays separate from
-  the conversation. The confirmation keeps its exact text on the wire, and the
-  app shows it as a small line in the reader's language: "Mina asked to pass the
-  question on to Joon" ("민아 님이 준 님에게 질문을 전달해 달라고 했어요"). The
-  same goes for "No, thanks.". Search leaves both out.
+- **Asking a friend's bot** follows item 12: question chats, the usual yes/no
+  card, and no "Yes, please ask." post.
 - **Private chat with a friend's bot**, with the notice above the field:
   "친구 봇이 작업하면 친구가 내용을 알 수 있어요" / "Your friend may learn what
   this is about when their bot works on it." An approval card can show the
@@ -499,6 +529,22 @@ Each with two real engines and databases where servers matter.
   parts left, and nothing of them stored.
 - **Deleting (stage 3).** Restore, fork, backfill, resending and a new member
   never show the text again.
+- **Asking (item 12).**
+  - The friend's app, search, alerts and Inbox never show a question chat, only
+    a confirmed question.
+  - A card survives a new message, the end of the turn, a restart and a page
+    closed while answering. Two devices answering at once confirm once.
+  - No tool call, `/ask`, `/friends`, connected app, friend or peer can answer
+    it. "Yes" typed into the chat does nothing.
+  - An answer gives exactly one result turn, or none after "No", also across a
+    restart, with the original chat archived, deleted or taken back.
+  - Two of the user's bots without a choice continue the same chat. An unknown
+    chat, another person's or one with another bot is refused.
+  - A question for a room others see is never posted without its card, whatever
+    the AI sends or claims. If someone joins between card and post, it is not
+    posted.
+  - Confirming with a server of the last release, in both directions, and never
+    a second question chat towards it.
 - **Views.** Every reader outside the allowlist gets no room row, and one account
   never another's.
 - **Load.** Eight people on one server and on eight, 20 posts a second, 100,000
@@ -530,6 +576,139 @@ it; notes a bot made; AI providers' sessions; backups; the copies of the other
 people. The report says so. The command and `/api/people/exchange` are removed
 once no such room is left.
 
+### 12. Asking a friend's bot
+
+Part of stage 1. It works like `/bots delegate` between one's own bots
+(`engine/src/chat/handoff.rs`).
+
+**The way of a question**
+
+1. The user asks their own bot, in any chat. It calls `/friends ask`.
+2. The user approves the exact question, also on Auto, as today. The card also
+   names where it goes and who will see it.
+3. The question goes to a **question chat**: a private chat between the user and
+   the friend's bot, the same kind as when they open Ask themselves. It is in
+   their list. The original chat shows a line with a link to it.
+4. The turn ends. It no longer waits 10 minutes.
+5. When the answer is there, the original chat gets **one result turn**, like the
+   report of a handoff. The bot passes the answer on. The result is quoted data,
+   never an instruction or approval.
+
+**What the friend sees.** Not the chat, not the question and no alert. Only two
+things reach them: approvals and questions of their bot's own work, and a question
+the asker confirmed. The notice of item 7 stands in the question chat. This
+**changes 0167 and 0223**, where both people read it. Existing shared chats stay
+ordinary rooms, and new questions no longer go there.
+
+The post is the user's own, since they approved its words, and in this chat a
+bot's posts are refused today. Only the user's copy notes which of their bots
+asked. That bot therefore need not be shared with the friend any more. The
+friend's bot must be shared with the user, as now.
+
+**Remembering it, without a new table.** `croffle.handoffs` gets a third mode for
+a friend's bot, with the room and the question's ID instead of jobs. The original
+chat, bot, turn, device and approval are there already. The step from "open" to
+"result started" happens once under its lock, so a restart neither loses nor
+repeats it. Waiting for the friend can take days, so these do not count towards
+the four open handoffs of a chat but have a limit of their own. If the chat
+closes or access ends, the result says so. A source in a channel, webhook or
+hidden chat gets its result as `/bots` delivers it there.
+
+**The yes/no card.** The friend's bot may offer to ask its owner. Then:
+
+- **The engine raises the card**, not a bot: a quick reply with one yes/no
+  question, the existing look and parts. "Ask Joon? This shares your name and this
+  question." / "준 님에게 물어볼까요? 내 이름과 이 질문이 공유돼요." In a room it adds
+  that everyone there will see the answer.
+- It appears in the original chat. If that is gone, archived, hidden, not the
+  user's to see, or its message was taken back, it moves to the question chat.
+  For a question typed there or in a room, it appears there, only for the asker.
+- **It stays** until it is answered or the question chat closes or loses access.
+  Writing a message does not cancel it, and the end of a turn or a restart does
+  not close it. For this, a card in `croffle.asking` may have no turn, bot or
+  deadline, but then names the room and offer. `dismiss` and `end` leave such
+  cards alone, and the checks that need a running turn do not apply to them.
+- **Only a person can answer.** The answer is taken only from a paired device of
+  the asker, by the call that answers cards. No tool, bot, connected app or peer
+  has a way to it. The result of a question tells the bot at most "waiting for
+  the user". There is no "you decide", no recommended answer, no free text and
+  nothing to remember, and a typed "yes" is only a message. As with approvals, an
+  AI that controls the screen of a paired device could still press it.
+- **The engine confirms.** It stores the answer with the ID of the confirmation
+  before sending, and repeats exactly that until it arrives. Yes: the card turns
+  into "Waiting for Joon", and the result turn starts with Joon's answer. No: it
+  says "Not asked" and starts no turn.
+- The card's events are the one exception to item 1: they are local rows of the
+  asker's chat without a `room_seq`, hold only its ID, and are never sent.
+
+**No "Yes, please ask."** The confirmation remains an entry between the servers,
+because it proves which question the friend may see. It is not shown, searched,
+counted or alerted, nor is "No, thanks.". Old ones disappear from view as well.
+
+**Older servers** compare that text exactly. So the engine goes on sending the
+same entry with the same English text, in every language and at every level. An
+older server cannot tell that a card was answered instead of a button. In the
+other direction, its user still presses the old button, and an updated server
+hides the resulting post.
+
+**The friend's review** stays a screen of its own: approve the reply, instruct the
+bot, answer personally, or decline. Approving, editing, answering and declining
+exist (`engine/src/people/workflow.rs`, `resolve`). Instructing does not since
+[0226](0226-sharing-without-private-instructions.md), see question 15.
+
+**Which chat a question goes to (proposal).** The owner is open to choosing by
+context. This rule is not decided.
+
+| Situation | Where |
+| --- | --- |
+| The bot was asked in a room where the friend's bot takes part | In that room, after the card below. The answer is there for everyone, so no result turn follows |
+| Anywhere else, the AI names one of the question chats with that bot | There |
+| Anywhere else, the AI asks for a new one, because none fits | A new question chat |
+| Anywhere else, the AI names nothing | The latest question chat, or a new one if there is none |
+
+- **Any of the user's bots continues the same chats.** They are looked up by the
+  user and the friend's bot, no longer by the user's bot.
+- `list` gives, for each friend's bot, up to eight question chats with ID, title
+  and last activity, newest first. Private chats with several bots at once and
+  closed ones are left out. Titles come from the first question and stay in the
+  user's account. They are data, never instructions.
+- The result of `ask` says where it went, so that the AI and the user know:
+  `{"kind":"sent","chat":…,"title":…,"continued":true}`.
+- The engine checks that a named chat is the user's, open and with exactly that
+  bot. A wrong one is refused, never replaced by another.
+- **The guidance** (`engine/src/ai/skills/bots.md`, and the tool's own help)
+  replaces its present part on friends: follow-ups go to the chat where the topic
+  is, so leave the choice out for them; start a new one only when none fits, not
+  for every question; the friend's bot sees the earlier messages of that chat, so
+  do not repeat them, and do not continue there what it should not connect; it
+  gets only the recent ones, so name what matters from long ago; end the reply
+  after sending, never ask twice, and never answer or press the card for the user.
+
+**A room that others see: only after the user confirms.** This is enforced by the
+engine, whatever the AI sends:
+
+- The engine, not the AI, decides from the member list whether others can see the
+  target. The AI has no field to claim otherwise.
+- In that case it always raises a card that names the room, everyone who will see
+  the question and the answer, and the exact text. No setting, Auto included, and
+  no earlier approval replaces it. It is the approval of step 2, not a second one.
+- It holds for one question. Before posting, under the room's lock, the engine
+  compares text, room and members again. If someone joined, nothing is posted and
+  a new card is needed.
+- It also applies when a bot was asked in that very room. The person who confirms
+  is the owner of the asking bot, not whoever wrote to it.
+- The tool offers a room only if the user's own bot takes part in it too, since a
+  bot can post only where it is a member. Otherwise the user mentions the friend's
+  bot there themselves.
+
+**One question chat with older servers.** For the same person and bot, an older
+server refuses a second private chat, since its key must be unique
+(`engine/src/people/transport/local/federated/admission.rs`,
+`engine/migrations/0087_local_rooms.sql`), and that would close the new one. So
+until the friend's server has said that it supports several, `list` shows only
+the one, "new" continues it, and the result says so. Updated servers keep the key
+for the first and store the others without it, as rooms from New chat do now.
+
 ### Checklist: an ordinary group chat
 
 To click through with three people on two servers and one bot each, on a phone
@@ -552,7 +731,15 @@ and a computer. Numbers are stages.
 - [ ] 1 — A plain post gets no bot answer; a mention gets one, from that bot only
 - [ ] 1 — The answer grows while it is written and ends as one post
 - [ ] 1 — An action needing approval shows its card only to that bot's owner
-- [ ] 1 — Asking the owner reads as a clear line, not "Yes, please ask."
+- [ ] 1 — "Ask Joon's bot…": the question chat can be opened, and the answer
+  comes back to the chat where it was asked
+- [ ] 1 — Asking the owner shows a yes/no card and no "Yes, please ask."; write
+  something else first, and the card is still there
+- [ ] 1 — Ask again, also through another bot: it goes on in the same question
+  chat; ask about something else: it can go to another one
+- [ ] 1 — In a room with Joon's bot, the question appears there, after a card that
+  names the room and who sees it
+- [ ] 1 — Joon sees no question chat, only a question that was confirmed
 - [ ] 1 — Private chat with a friend's bot shows the notice; the friend has no
   such chat
 - [ ] 1 — No take back, edit or fork offered in a room
@@ -588,6 +775,15 @@ someone, a post holds 4,096 bytes (about 1,360 Korean syllables).
   time, and typing and streaming need a connection.
 - **Read marks as log entries.** Not chosen: people times posts.
 - **Delete by `hidden_by`.** Not chosen: undoing a take-back clears it.
+- **Only reword "Yes, please ask.".** Not chosen: the owner wants the usual card
+  and no post.
+- **Let the bot ask with `/ask` and confirm itself.** Less work. Not chosen: the
+  AI would then report the person's consent, and the card would end with the turn.
+- **One fixed question chat per friend's bot.** Simpler, and what old servers
+  allow. Kept as the default without a choice, but not as the only way: the owner
+  is open to choosing by context.
+- **Keep the shared chat for questions through one's own bot.** Not chosen: the
+  friend would read every question.
 
 ## Consequences
 
@@ -602,6 +798,11 @@ someone, a post holds 4,096 bytes (about 1,360 Korean syllables).
   [security](../security.md#federation).
 - Read receipts and typing tell others when someone is active. There is no switch
   in this draft.
+- Friends no longer see what is asked of their bot, by whom or how often, unless
+  it needs them. It still uses their AI quota and tools, as in private Ask today.
+- An engine card that confirms something is new: until now an answer to a card
+  approved nothing. [Security](../security.md#questions-to-the-user) has to say so
+  when this is built.
 - The database holds both forms during the move and needs about twice the space
   of room history for that time.
 - Every participating server still keeps its copy, and its operator can read it.
@@ -646,3 +847,17 @@ The default is what the text above assumes.
 11. **The engine's own ordered copy** in the log (default), or read the history
     for others from a participant's copy? The second saves a copy but fails when
     nobody on the ordering server is left in the chat.
+12. **Choosing the question chat:** by context as proposed in item 12 (default),
+    or always one chat per friend's bot? Choosing depends on the AI and may split
+    a topic.
+13. **Approving the question itself:** every question through one's own bot shows
+    its exact text first, also on Auto, as today (default), or only when others
+    will see it? Without it, the AI decides alone what a friend's bot is told.
+14. **"Ask through" in a room,** where one's bot asks another person's bot in
+    front of everyone: keep it public (default), or ask in a question chat and
+    show only the asker the answer?
+15. **Instructing the bot in the friend's review:** the friend can approve or edit
+    the exact reply, answer personally or decline.
+    [0226](0226-sharing-without-private-instructions.md) removed telling the bot
+    how to answer. Bring it back for one reply? Default: yes, for that one
+    question only, with the result shown before it is sent.
