@@ -3,7 +3,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { openOptions, pickOption } from "../../test/select";
 import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 import { Delegation } from "./Delegation";
@@ -1728,61 +1727,13 @@ describe("Shared conversation", () => {
 });
 
 describe("Delegation in a private bot chat", () => {
-  const friend: Contact = {
-    id: "kai",
-    username: "kai",
-    name: "Kai",
-    status: "",
-    avatar: "",
-    relation: "friend",
-    bots: [
-      { id: 1, name: "Scout" },
-      { id: 2, name: "Owl" },
-    ],
-    sharing: [{ bot_id: 1 }],
-  };
-
   function direct() {
     const { props, user } = setup();
-    return {
-      user,
-      props: {
-        botId: 1,
-        botName: "Echo",
-        contacts: [friend, { ...friend, id: "ben", username: "ben" }],
-        rooms: [],
-        busy: false,
-        chat: vi
-          .fn<(user: string, bot: number, via: number) => Promise<string>>()
-          .mockResolvedValue("room"),
-        run: props.run,
-      },
-    };
+    return { user, props: { botId: 1, busy: false, run: props.run } };
   }
 
-  it("sends nothing until confirmed, then shows only this bot’s delegated chains and follows the exact offer", async () => {
+  it("shows only this bot’s delegated chains and follows the exact offer", async () => {
     const { user, props } = direct();
-    const { rerender } = render(<Delegation {...props} />);
-    await user.click(
-      screen.getByRole("button", { name: "Ask a friend’s bot" }),
-    );
-    const select = screen.getByRole("combobox");
-    const options = await openOptions(user, select);
-    expect(options.map((o) => o.textContent)).toContain("Owl (@kai)");
-    await pickOption(user, select, "Scout (@kai)");
-    await user.type(screen.getByRole("textbox"), "Avoid Tuesday{Enter}");
-    expect(props.chat).not.toHaveBeenCalled();
-    expect(props.run).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Confirm and ask" }));
-    expect(props.chat).toHaveBeenCalledExactlyOnceWith("kai", 1, 1);
-    expect(props.run).toHaveBeenCalledExactlyOnceWith({
-      op: "send",
-      room: "room",
-      text: "Avoid Tuesday",
-      target: "kai",
-      via_bot: true,
-    });
-    expect(screen.getByRole("textbox")).toHaveValue("");
     const unrelated = {
       ...question,
       id: "another",
@@ -1807,11 +1758,13 @@ describe("Delegation in a private bot chat", () => {
         messages: [{ ...question, text: "Another bot" }],
       },
     };
-    rerender(<Delegation {...props} rooms={[dm, other]} />);
+    const { rerender } = render(<Delegation {...props} rooms={[dm, other]} />);
+    await user.click(
+      screen.getByRole("button", { name: "Questions for friends’ bots" }),
+    );
     expect(screen.getByText(question.text)).toBeInTheDocument();
     expect(screen.queryByText(unrelated.text)).not.toBeInTheDocument();
     expect(screen.queryByText("Another bot")).not.toBeInTheDocument();
-    expect(screen.queryByText("Avoid Tuesday")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Yes, ask" }));
     expect(props.run).toHaveBeenLastCalledWith({
       op: "confirm",
@@ -1860,14 +1813,12 @@ describe("Delegation in a private bot chat", () => {
       <Delegation
         {...props}
         botId={2}
-        botName="Note"
         rooms={[{ ...group, room: { ...group.room, messages } }]}
       />,
     );
     await user.click(
       screen.getByRole("button", { name: "Questions for friends’ bots" }),
     );
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.getByText("Note’s question")).toBeInTheDocument();
     expect(screen.queryByText("Echo’s question")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "No, cancel" }));
@@ -1876,31 +1827,6 @@ describe("Delegation in a private bot chat", () => {
       room: "room",
       offer: "offer",
     });
-  });
-
-  it("discards the brief if access is revoked even when another friend has the same bot number", async () => {
-    const { user, props } = direct();
-    const { rerender } = render(<Delegation {...props} />);
-    await user.click(
-      screen.getByRole("button", { name: "Ask a friend’s bot" }),
-    );
-    const select = screen.getByRole("combobox");
-    await pickOption(user, select, "Scout (@kai)");
-    await user.type(screen.getByRole("textbox"), "For Kai only{Enter}");
-    rerender(
-      <Delegation
-        {...props}
-        contacts={[
-          { ...friend, sharing: [] },
-          { ...friend, id: "ben", username: "ben" },
-        ]}
-      />,
-    );
-    expect(screen.queryByText("Confirm and ask")).not.toBeInTheDocument();
-    await pickOption(user, select, "Scout (@ben)");
-    expect(screen.getByRole("textbox")).toHaveValue("");
-    expect(props.run).not.toHaveBeenCalled();
-    expect(props.chat).not.toHaveBeenCalled();
   });
 });
 

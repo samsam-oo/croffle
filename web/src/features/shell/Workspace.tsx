@@ -2084,7 +2084,7 @@ export function Workspace({
       <PaneContent key={String(active.room.id)} floating>
         {people.notice}
         {active.room.members.length === 0 ? (
-          <PrivateRequests people={people} bot={active.bot} bots={bots} />
+          <PrivateRequests people={people} bot={active.bot} />
         ) : null}
         <AfterFirstFrame
           wait={entering || !chatOpen}

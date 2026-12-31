@@ -18,7 +18,6 @@ import { getFederation } from "../connection/federation";
 import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
-import { botLabels } from "../labels";
 import { archiveIndex } from "../roster/explorer";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import { currentRoute, navigate, useRouteParam } from "../shell/navigation";
@@ -109,7 +108,6 @@ interface PeopleView {
   posting: boolean;
   run: (action: Action) => Promise<Result>;
   submit: Submit;
-  chat: (user: string, bot: number, via: number) => Promise<string>;
   api: PeopleApi | null;
   domain: string | null | undefined;
   data: People | null;
@@ -383,18 +381,6 @@ export function usePeople(
             );
           },
         };
-  const chat = (user: string, bot_id: number, via: number) => {
-    const action = {
-      op: "chat",
-      members: [{ user, bot_id }],
-      bot_id: via,
-      title: "",
-    } as const;
-    return change(
-      () => changeContacts(key, action),
-      (reason) => directoryProblem(reason, action),
-    );
-  };
   const requests = useMemo(() => {
     const data = rooms.data;
     if (!data?.pending.length) return 0;
@@ -454,7 +440,6 @@ export function usePeople(
     posting: online && room !== null && pendingWrite?.sendingTo === room,
     run,
     submit,
-    chat,
     api,
     inbox:
       (local !== null && isDirectReview(local)) ||
@@ -548,13 +533,11 @@ function FriendsButton({
 export function PrivateRequests({
   people,
   bot,
-  bots,
 }: {
   readonly people: PeopleView;
   readonly bot: Bot;
-  readonly bots: readonly Bot[];
 }) {
-  const { data, api, busy, run, chat } = people;
+  const { data, busy, run } = people;
   const waiting = useMemo(() => {
     if (!data?.pending.length) return [];
     const groups = [];
@@ -566,10 +549,6 @@ export function PrivateRequests({
     }
     return groups;
   }, [bot.id, data]);
-  const name = useMemo(
-    () => botLabels(bots).get(bot.id) ?? bot.name,
-    [bots, bot.id, bot.name],
-  );
   if (data === null) return null;
   return (
     <div
@@ -577,6 +556,7 @@ export function PrivateRequests({
         flex max-h-1/2 shrink-0 flex-col gap-2 overflow-y-auto
         overscroll-contain px-3
         empty:hidden
+        lg:pt-12
       "
     >
       {waiting.map(({ local, pending }) => (
@@ -588,17 +568,13 @@ export function PrivateRequests({
           busy={busy}
         />
       ))}
-      {api === null ? null : (
-        <Delegation
-          botId={bot.id}
-          botName={name}
-          rooms={data.rooms}
-          contacts={api.contacts}
-          busy={busy}
-          run={run}
-          chat={chat}
-        />
-      )}
+      <Delegation
+        key={bot.id}
+        botId={bot.id}
+        rooms={data.rooms}
+        busy={busy}
+        run={run}
+      />
     </div>
   );
 }

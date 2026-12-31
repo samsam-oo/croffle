@@ -144,15 +144,9 @@ export default {
   "people.ask.start": "Start chat",
   "people.ask.startWith": "Start chat with {count} bots",
 
-  "people.delegate": "Ask a friend’s bot",
   "people.delegate.asked": "{from} asked {to}",
-  "people.delegate.bot": "Friend’s bot",
-  "people.delegate.choose": "Choose a bot",
   "people.delegate.closed": "Closed",
-  "people.delegate.confirm":
-    "{bot} will ask {target}. You and {address} see the question and reply.",
   "people.delegate.history": "Questions for friends’ bots",
-  "people.delegate.sent": "Question sent to the shared chat.",
 
   "people.brief": "Private brief",
   "people.brief.asking": "Asking…",

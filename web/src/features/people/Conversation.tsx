@@ -718,7 +718,7 @@ function RoomLog({
 }
 
 /** Accessible names and options are strings, not React nodes. */
-export function label(name: string) {
+function label(name: string) {
   return reveal(name, true)
     .map((part) => (part.hidden ? part.code : part.text))
     .join("");
