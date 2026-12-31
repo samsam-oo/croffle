@@ -294,26 +294,31 @@ impl Record {
     }
 }
 
-/// The document names an only bot whose owner has several or another by now, so
-/// it is older than the directory.
+/// The [`Seats`] there are cannot tell a bot that the document leaves out.
 struct Outdated;
 
 /// The author's and the asked bot of a message.
 type Bots = (Option<i64>, Option<i64>);
 
-/// Exact numbers for what a document leaves out.
+/// Exact numbers for what a document leaves out. The directory has whoever took
+/// part in an entry before any copy has the entry, but not long before: seats
+/// read earlier than the entry may lack its author or have a former bot.
 #[derive(Default)]
 struct Seats {
+    /// The number of the last entry that was there when these were read.
+    through: i64,
     /// Of everybody who took part while this server did, with the number of
     /// entries before their present membership.
     bots: HashMap<String, (Vec<i64>, i64)>,
     /// Those that messages of the ordered document state, by post ID; read
-    /// only for an [`Outdated`] copy.
+    /// only where the owner has several or another by now.
     known: Option<HashMap<String, Bots>>,
 }
 
 impl Seats {
-    async fn load(control: &PgPool, room: &str) -> Result<Self, Fault> {
+    /// For a copy that has entries up to number `through`. Never call it with
+    /// a transaction open, which already has a connection.
+    async fn load(control: &PgPool, room: &str, through: i64, learn: bool) -> Result<Self, Fault> {
         let bots: Vec<(String, Vec<i64>, i64)> = sqlx::query_as(
             "SELECT m.user_id, m.bot_ids, coalesce((person->>'joined_after')::bigint, 0) \
              FROM croffle.local_members m JOIN croffle.local_rooms r ON r.id = m.room \
@@ -323,16 +328,22 @@ impl Seats {
         .bind(room)
         .fetch_all(control)
         .await?;
+        let known = if learn {
+            Some(Self::learn(control, room).await?)
+        } else {
+            None
+        };
         Ok(Self {
+            through,
             bots: bots
                 .into_iter()
                 .map(|(user, bots, before)| (user, (bots, before)))
                 .collect(),
-            known: None,
+            known,
         })
     }
 
-    async fn learn(&mut self, control: &PgPool, room: &str) -> Result<(), Fault> {
+    async fn learn(control: &PgPool, room: &str) -> Result<HashMap<String, Bots>, Fault> {
         let known: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
             "SELECT m->>'id', (m->>'author_bot')::bigint, (m->>'target_bot')::bigint \
              FROM croffle.local_rooms r, \
@@ -342,13 +353,10 @@ impl Seats {
         .bind(room)
         .fetch_all(control)
         .await?;
-        self.known = Some(
-            known
-                .into_iter()
-                .map(|(id, author, target)| (id, (author, target)))
-                .collect(),
-        );
-        Ok(())
+        Ok(known
+            .into_iter()
+            .map(|(id, author, target)| (id, (author, target)))
+            .collect())
     }
 
     /// The bot of `owner` in entry `seq`: as `message` says, else their only one.
@@ -361,6 +369,9 @@ impl Seats {
     ) -> Result<i64, Outdated> {
         if let Some(bot) = stated {
             return Ok(bot);
+        }
+        if seq > self.through {
+            return Err(Outdated);
         }
         // Another bot may have been theirs before they left and came back.
         let seat = self.bots.get(owner).map(
@@ -547,7 +558,8 @@ async fn append(
 enum Step {
     /// No such room here.
     Nothing,
-    Outdated,
+    /// The seats are not enough for the entries, of which this is the last.
+    Outdated(i64),
     /// The chat, whether it changed, and whether entries are left.
     Filled {
         session: i64,
@@ -622,7 +634,7 @@ async fn fill(
             .map(|entry| entry.record(seats, &gone))
             .collect();
         let Ok(records) = records else {
-            return Ok(Step::Outdated);
+            return Ok(Step::Outdated(last));
         };
         append(tx, session, &records).await?;
         hide(tx, session, &gone).await?;
@@ -646,16 +658,16 @@ async fn project(
     copy: Replica,
     room: &str,
 ) -> Result<bool, Fault> {
-    let mut seats = Seats::load(control, room).await?;
+    let mut seats = Seats::default();
     let mut any = false;
     loop {
         let mut tx = pool.begin().await?;
         match fill(&mut tx, copy, room, &seats).await? {
             Step::Nothing => return Ok(any),
-            // Not inside the transaction, which already has a connection.
-            Step::Outdated => {
+            Step::Outdated(last) => {
                 tx.rollback().await?;
-                seats.learn(control, room).await?;
+                let learn = seats.known.is_some() || seats.through >= last;
+                seats = Seats::load(control, room, last, learn).await?;
             }
             Step::Filled { changed, more, .. } => {
                 tx.commit().await?;
@@ -843,6 +855,32 @@ pub async fn survey(control: &PgPool) -> Result<Survey, Fault> {
     })
 }
 
+/// Holds a copy of `room` until the transaction ends, with seats that tell
+/// every bot in it. Nothing for a room that is not here.
+async fn hold(
+    pool: &PgPool,
+    control: &PgPool,
+    copy: Replica,
+    room: &str,
+) -> Result<Option<(Transaction<'static, Postgres>, Seats)>, Fault> {
+    let mut seats = Seats::default();
+    loop {
+        let mut tx = pool.begin().await?;
+        let last: Option<i64> = sqlx::query_scalar(copy.source().lock)
+            .bind(room)
+            .fetch_optional(&mut *tx)
+            .await?;
+        match last {
+            None => return Ok(None),
+            Some(last) if last <= seats.through => return Ok(Some((tx, seats))),
+            Some(last) => {
+                tx.rollback().await?;
+                seats = Seats::load(control, room, last, true).await?;
+            }
+        }
+    }
+}
+
 /// How a copy stands to its document, the worst last.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Compared {
@@ -858,14 +896,10 @@ async fn compare(
     copy: Replica,
     room: &str,
 ) -> Result<Compared, Fault> {
-    let mut seats = Seats::load(control, room).await?;
-    seats.learn(control, room).await?;
     // Dropped without a commit: it only holds the room.
-    let mut tx = pool.begin().await?;
-    sqlx::query(copy.source().lock)
-        .bind(room)
-        .execute(&mut *tx)
-        .await?;
+    let Some((mut tx, seats)) = hold(pool, control, copy, room).await? else {
+        return Ok(Compared::Behind);
+    };
     let session: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM croffle.session_records \
          WHERE room = $1 AND ordering = $2 AND deleted_at IS NULL",
@@ -967,16 +1001,16 @@ async fn matches(
 /// the log deletes nothing, and a new one is filled.
 async fn verify(pool: &PgPool, control: &PgPool, copy: Replica, room: &str) -> Result<bool, Fault> {
     project(pool, control, copy, room).await?;
-    let mut seats = Seats::load(control, room).await?;
-    seats.learn(control, room).await?;
-    let mut tx = pool.begin().await?;
-    // Holding the room, so that no entry arrives between the two readings.
-    // One that came since the copy above is added now.
+    // No entry arrives between the two readings, so a copy that merely lags is
+    // no difference. One that came since the copy above is added now.
+    let Some((mut tx, seats)) = hold(pool, control, copy, room).await? else {
+        return Ok(true);
+    };
     let session = loop {
         match fill(&mut tx, copy, room, &seats).await? {
             Step::Nothing => return Ok(true),
             // Impossible with all the numbers there are.
-            Step::Outdated => return Err(Fault::Conflict),
+            Step::Outdated(_) => return Err(Fault::Conflict),
             Step::Filled { more: true, .. } => {}
             Step::Filled { session, .. } => break session,
         }

@@ -1945,13 +1945,28 @@ async fn posts_are_pushed_once_in_the_language_of_the_phone_without_their_text()
             .await;
             group.arrive(&[group.message('6', friend, &mention)]).await;
             fx.no_call(QUIET).await;
-            // What was no news in the log is none for the Inbox either.
-            people::log::set_in_log(&fx.pool, false).await.expect("off");
             fx.alerts(
                 &phone,
                 json!({"chat":format!("room:{}", group.id), "mode":"always"}),
             )
             .await;
+            // What was no news in the log is none for the Inbox either, also
+            // when that changes while it is read: the watch waits for the
+            // Inbox, having read that rooms are in the log.
+            let mut change = fx.pool.begin().await.expect("transaction");
+            sqlx::query("LOCK TABLE croffle.inbox_version IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *change)
+                .await
+                .expect("hold the Inbox");
+            support::blocks(&fx.pool, &mut change).await;
+            let off = sqlx::query(
+                "UPDATE croffle.settings SET value = 'false' WHERE key = 'rooms.in_log'",
+            )
+            .execute(&mut *change)
+            .await
+            .expect("off");
+            assert_eq!(off.rows_affected(), 1);
+            change.commit().await.expect("release");
             fx.no_call(QUIET).await;
             fx.finish().await;
         },

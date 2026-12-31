@@ -26,6 +26,7 @@ use sqlx::{Postgres, Transaction};
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::notifications::Language;
+use crate::people::log;
 use crate::{Fault, api};
 
 /// Space for 100 occurrence IDs of up to 128 ASCII bytes each.
@@ -81,7 +82,8 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
     let device = api::device(state, headers).await?;
     let language = Language::of(&state.pool, device).await?;
-    let (stamp, cutoff) = stamp(state, false).await?;
+    let in_log = log::in_log(state.accounts.control()).await?;
+    let (stamp, cutoff) = stamp(state, false, in_log).await?;
     let digest = stamp
         .chain_update(chats::stamp(state).await?)
         .chain_update([language as u8])
@@ -91,7 +93,7 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut items = items(state, language).await?;
+        let mut items = items(state, language, in_log).await?;
         apply_reads(state, &mut items).await?;
         // The failure source cannot know about an explicit resolution.
         items.retain(|item| item.pending || item.at >= cutoff);
@@ -108,7 +110,9 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
 // chat only what a device decides or answers counts.
 // Taking messages back can remove a failure without adding one, so the extra
 // stamp also has the newest event that did so.
-async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
+// `in_log`, whether rooms are read from the log, is read once for the stamp and
+// the items, so that both are of the same Inbox when it changes in between.
+async fn stamp(state: &AppState, extra: bool, in_log: bool) -> Result<(Sha256, i64), Fault> {
     let (revision, head, cutoff, dispatches, security): (i64, i64, i64, Vec<u8>, String) =
         sqlx::query_as(concat!(
         "SELECT revision, coalesce(CASE WHEN $1 THEN \
@@ -140,7 +144,7 @@ async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
         .chain_update(head.to_be_bytes())
         .chain_update(dispatches)
         .chain_update(security)
-        .chain_update(social::stamp(state).await?);
+        .chain_update(social::stamp(state, in_log).await?);
     Ok((digest, cutoff))
 }
 
@@ -148,24 +152,24 @@ async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
 /// delivery. Only a failure or a successful retry can change that chat set;
 /// streaming and tool events must not keep rebuilding it. Sent Vault values
 /// never alert; only reads made during the current opt-in can alert.
-pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
-    let (stamp, _) = stamp(state, true).await?;
+pub(crate) async fn extra_stamp(state: &AppState, in_log: bool) -> Result<[u8; 32], Fault> {
+    let (stamp, _) = stamp(state, true, in_log).await?;
     Ok(stamp.finalize().into())
 }
 
 /// Its callers use no text of these items, so the language does not matter.
-pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
+pub(crate) async fn extra(state: &AppState, in_log: bool) -> Result<Vec<Item>, Fault> {
     let mut items = chats::failures(state, Language::En).await?;
-    items.extend(social::items(state, Language::En).await?);
+    items.extend(social::items(state, Language::En, in_log).await?);
     dispatches(state, Language::En, &mut items, true).await?;
     apply_reads(state, &mut items).await?;
     items.retain(|item| item.kind != "failure" || item.pending);
     Ok(items)
 }
 
-async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+async fn items(state: &AppState, language: Language, in_log: bool) -> Result<Vec<Item>, Fault> {
     let mut items = chats::items(state, language).await?;
-    items.extend(social::items(state, language).await?);
+    items.extend(social::items(state, language, in_log).await?);
     dispatches(state, language, &mut items, false).await?;
     Ok(items)
 }
@@ -315,7 +319,8 @@ async fn record(state: &AppState, device: i64, change: Change) -> Result<(), Fau
     // Never persist arbitrary strings or acknowledge a guessed future ID.
     // A superseded occurrence is a successful no-op, not a read of its group.
     let requested: HashSet<_> = ids.iter().map(String::as_str).collect();
-    let current = items(state, Language::En).await?;
+    let in_log = log::in_log(state.accounts.control()).await?;
+    let current = items(state, Language::En, in_log).await?;
     let visible: Vec<_> = current.iter().map(|item| item.id.as_str()).collect();
     let selected: Vec<_> = visible
         .iter()

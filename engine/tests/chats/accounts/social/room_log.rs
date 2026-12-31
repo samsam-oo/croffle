@@ -12,7 +12,7 @@ use sqlx::AssertSqlSafe;
 
 use super::*;
 use crate::support::log::Client;
-use crate::support::{TestDb, engine};
+use crate::support::{self, TestDb, engine};
 
 /// Time in which a post reaches another account that nothing polls for.
 const PROMPT: Duration = Duration::from_secs(1);
@@ -213,6 +213,61 @@ async fn every_copy_has_all_entries_with_exact_bots_whoever_comes_and_goes() {
 }
 
 #[tokio::test]
+async fn a_bot_that_joins_while_its_room_is_copied_keeps_its_number() {
+    let (harness, _fakes, state) = answers::with_worker().await;
+    let (alice, bob, carol) = trio(&harness).await;
+    let [guide] = bots(&carol, ["Guide"]).await;
+    carol.post(SOCIAL, &grant(&bob, &[&guide])).await;
+    let id = &alice.post(SOCIAL, &dm(&bob)).await["room"];
+    alice.post(PEOPLE, &send(id, None, "Hello", false)).await;
+    alice.get(PEOPLE).await;
+
+    // The check waits for Alice's room, and what came meanwhile is there when
+    // it gets it.
+    let pool = harness.pool.clone();
+    let mut held = pool.begin().await.expect("transaction");
+    sqlx::query("SELECT FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+        .bind(id.as_str())
+        .execute(&mut *held)
+        .await
+        .expect("hold the room");
+    let settling = tokio::spawn({
+        let state = state.clone();
+        async move { log::settle(&state).await }
+    });
+    support::blocks(&pool, &mut held).await;
+    let seat = |person: &Device, bots: &[&Value]| json!({"user":person.user, "bot_ids":bots});
+    let known = [seat(&alice, &[]), seat(&bob, &[])];
+    let joined = [seat(&alice, &[]), seat(&bob, &[]), seat(&carol, &[])];
+    let brought = [seat(&alice, &[]), seat(&bob, &[]), seat(&carol, &[&guide])];
+    let expand = |known: &[Value], members: &[Value]| json!({"op":"expand", "room":id, "known":known, "members":members, "history":true});
+    bob.post(SOCIAL, &expand(&known, &joined)).await;
+    carol.post(SOCIAL, &expand(&joined, &brought)).await;
+    bob.post(PEOPLE, &send(id, Some(&carol), "Which trail?", false))
+        .await;
+    sqlx::query(
+        "UPDATE croffle.people_rooms p SET timeline = r.timeline, past = r.past, \
+             past_count = r.past_count, sent_at = r.sent_at \
+         FROM croffle.local_rooms r WHERE r.id = p.id AND p.id = $1",
+    )
+    .bind(id.as_str())
+    .execute(&mut *held)
+    .await
+    .expect("deliver");
+    held.commit().await.expect("release");
+    assert_eq!(settling.await.expect("the check"), Ok(true));
+
+    let copied = rows(&pool, id, false).await;
+    assert_eq!(copied.len(), 2);
+    assert_eq!(json!(copied[1].post["to_bot"]), guide);
+    assert_eq!(log::settle(&state).await, Ok(true));
+    assert_eq!(log::in_log(&pool).await, Ok(true));
+    drop(state);
+    drop(pool);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn an_interrupted_or_wrong_copy_is_repaired_and_the_switch_waits_for_it() {
     let (harness, _fakes, state) = answers::with_worker().await;
     let alice = Device::owner(&harness).await;
@@ -222,11 +277,14 @@ async fn an_interrupted_or_wrong_copy_is_repaired_and_the_switch_waits_for_it() 
     for text in ["One", "Two", "Three"] {
         alice.post(PEOPLE, &send(id, None, text, false)).await;
     }
+    // The deliveries that the posts started would else bring back the times.
+    alice.get(PEOPLE).await;
+    bob.get(PEOPLE).await;
     // History whose times this engine never knew.
     let admin = harness.db.pool().await;
+    let mut unknown = admin.begin().await.expect("transaction");
     for sql in [
-        // First: only the change of the timeline is delivered. The engine never
-        // changes a post in place, so the copies start anew.
+        // The engine never changes a post in place, so the copies start anew.
         "UPDATE croffle.local_members SET delivered = -1",
         "UPDATE croffle.local_rooms SET sent_at = '{0,0,0}'",
         "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{messages}', ( \
@@ -234,10 +292,11 @@ async fn an_interrupted_or_wrong_copy_is_repaired_and_the_switch_waits_for_it() 
              FROM jsonb_array_elements(timeline->'messages') WITH ORDINALITY AS e (m, n)))",
     ] {
         sqlx::query(sql)
-            .execute(&admin)
+            .execute(&mut *unknown)
             .await
             .expect("unknown times");
     }
+    unknown.commit().await.expect("unknown times");
     admin.close().await;
     let bobs = workspace(&harness, &alice, &bob);
     alice.get(PEOPLE).await;

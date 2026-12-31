@@ -80,16 +80,17 @@ impl Watch {
             self.initialized = true;
             return Ok(Vec::new());
         }
+        // Read once for the stamp and the items: when it changes in between, the
+        // next poll sees that. The Inbox then has other posts, which are not new.
         let in_log = log::in_log(state.accounts.control()).await?;
-        // The Inbox then has other posts than before, which are not new.
         let switched = self.in_log != in_log;
         // Sample before the projection, so a concurrent change causes
         // another poll. Never advance past an unsuccessful snapshot.
-        let stamp = inbox::extra_stamp(state).await?;
+        let stamp = inbox::extra_stamp(state, in_log).await?;
         if self.stamp == Some(stamp) {
             return Ok(Vec::new());
         }
-        let items = inbox::extra(state).await?;
+        let items = inbox::extra(state, in_log).await?;
         let mut deliveries = Vec::new();
         let is_news = |item: &Item| {
             alerts(item)
@@ -173,8 +174,9 @@ impl Occurrence {
     pub(super) async fn eligible(&self, state: &AppState, device: i64) -> Result<bool, Fault> {
         // A request can be decided, or a newer occurrence can supersede
         // this one, during the grace period or between retries.
+        let in_log = log::in_log(state.accounts.control()).await?;
         if let Some(stamp) = self.stamp
-            && inbox::extra_stamp(state).await? == stamp
+            && inbox::extra_stamp(state, in_log).await? == stamp
         {
             return policy::allows(&state.pool, device, &self.topic).await;
         }
@@ -183,7 +185,8 @@ impl Occurrence {
 }
 
 pub(super) async fn current(state: &AppState, device: i64, id: &str) -> Result<bool, Fault> {
-    let Some(item) = inbox::extra(state)
+    let in_log = log::in_log(state.accounts.control()).await?;
+    let Some(item) = inbox::extra(state, in_log)
         .await?
         .into_iter()
         .find(|item| item.id == id && alerts(item))

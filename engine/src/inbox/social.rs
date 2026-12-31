@@ -7,7 +7,7 @@ use super::{Item, Sender};
 use crate::Fault;
 use crate::http::AppState;
 use crate::notifications::{self, Language};
-use crate::people::{self, log};
+use crate::people;
 
 #[derive(sqlx::FromRow)]
 struct Viewer {
@@ -55,7 +55,7 @@ async fn viewer(state: &AppState) -> Result<Viewer, Fault> {
 /// owner: only opening or resolving a confirmed request may change their
 /// validator, even during review. Direct questions are always targeted, so
 /// inbox_append indexes neither messages nor mentions for that owner.
-pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
+pub(super) async fn stamp(state: &AppState, in_log: bool) -> Result<Vec<u8>, Fault> {
     let viewer = viewer(state).await?;
     let rooms: String = sqlx::query_scalar(
         "SELECT json_build_array( \
@@ -76,7 +76,7 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
     let mut bytes = viewer.friends.into_bytes();
     bytes.extend_from_slice(viewer.username.as_bytes());
     bytes.extend_from_slice(rooms.as_bytes());
-    bytes.push(u8::from(log::in_log(state.accounts.control()).await?));
+    bytes.push(u8::from(in_log));
     Ok(bytes)
 }
 
@@ -183,7 +183,11 @@ struct Post {
     body: String,
 }
 
-pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+pub(super) async fn items(
+    state: &AppState,
+    language: Language,
+    in_log: bool,
+) -> Result<Vec<Item>, Fault> {
     let texts = language.texts();
     let viewer = viewer(state).await?;
     let friends: Vec<Friend> =
@@ -191,7 +195,7 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
     let posts: Vec<Post> = sqlx::query_as(POSTS)
         .bind(viewer.id)
         .bind(viewer.username)
-        .bind(log::in_log(state.accounts.control()).await?)
+        .bind(in_log)
         .fetch_all(&state.pool)
         .await?;
     let mut items = Vec::with_capacity(friends.len() + posts.len());
