@@ -80,7 +80,8 @@ async function layout(field) {
   });
 }
 
-function visibleLayout(now, stage) {
+/** `row`: the lowest panes keep the buttons beside a single line of text. */
+function visibleLayout(now, stage, row) {
   assert(
     Math.abs(now.field.height - now.wrapper.height) <= 1,
     `${stage}: the textarea overflows its shrinking wrapper`,
@@ -89,10 +90,17 @@ function visibleLayout(now, stage) {
     now.field.y >= now.pane.y,
     `${stage}: the first line is outside the pane`,
   );
-  assert(
-    now.send.y >= now.field.bottom - 1,
-    `${stage}: tools are not below the text`,
-  );
+  if (row) {
+    assert(
+      now.send.y < now.field.bottom && now.send.bottom > now.field.y,
+      `${stage}: tools are not beside the text`,
+    );
+  } else {
+    assert(
+      now.send.y >= now.field.bottom - 1,
+      `${stage}: tools are not below the text`,
+    );
+  }
   assert(
     now.form.bottom <= now.pane.bottom + 1,
     `${stage}: composer controls leave the pane`,
@@ -150,26 +158,26 @@ export async function checkNewChatGrowth(page) {
     await page.evaluate(() =>
       globalThis.document.fonts.ready.then(() => undefined),
     );
-    for (const { width, height, cap, full } of [
+    for (const { width, height, cap, full, row = false } of [
       { width: 1440, height: 960, cap: 384, full: true },
       { width: 390, height: 844, cap: 352, full: true },
       { width: 1440, height: 600, cap: 384, full: false },
       { width: 390, height: 568, cap: 352, full: false },
       { width: 390, height: 420, cap: 352, full: false },
-      { width: 667, height: 240, cap: 352, full: false },
+      { width: 667, height: 240, cap: 44, full: true, row: true },
     ]) {
       const stage = `New chat ${width}x${height}`;
       await page.setViewportSize({ width, height });
       await field.fill(FIRST);
       await frames(page);
       const before = await layout(field);
-      visibleLayout(before, stage);
+      visibleLayout(before, stage, row);
       await field.fill(MEDIUM);
       await frames(page);
       const grown = await layout(field);
-      visibleLayout(grown, stage);
+      visibleLayout(grown, stage, row);
       anchored(before, grown, stage);
-      if (full) {
+      if (full && !row) {
         assert(
           grown.field.height > before.field.height + 1,
           `${stage}: text did not grow`,
@@ -182,7 +190,7 @@ export async function checkNewChatGrowth(page) {
       await field.fill(LONG);
       await frames(page);
       const capped = await layout(field);
-      visibleLayout(capped, stage);
+      visibleLayout(capped, stage, row);
       anchored(before, capped, stage);
       assert(capped.overflowing, `${stage}: long text does not scroll`);
       assert.equal(
@@ -343,8 +351,8 @@ export async function checkSentComposer(page) {
 }
 
 /** Unsent phone drafts are top-anchored, not bottom-docked like sent chats. */
-export async function checkNewChatLayout(page) {
+export async function checkNewChatLayout(page, row = false) {
   const field = page.getByRole("region", DRAFT).getByRole("textbox", MESSAGE);
   await frames(page);
-  visibleLayout(await layout(field), "New chat");
+  visibleLayout(await layout(field), "New chat", row);
 }

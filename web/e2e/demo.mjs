@@ -36,7 +36,7 @@
  * the first-use usage report question (opted out)
  * and Settings (General shown first with the theme switched from it, the
  * reports switch off, tab notifications off, the paired devices, Members,
- * Integrations and the only bot listed directly under Bots; the
+ * Integrations and the only bot listed in Bot settings; the
  * bot's page, opened from there, keeps its only model as the primary one on
  * Auto, asking for an account when there is none, with no effort, Fast
  * mode, removal, or
@@ -106,16 +106,16 @@
  * neither the app nor the page, with the headers, the message field, and
  * the app controls in view throughout), Settings on a 390px and a 320px
  * screen as a tab whose pages return to the list with focus restored,
- * the bot's page opened from the keyboard under Bots in that list
- * and its only Back to settings restoring focus to the bot's
- * entry there, and the bot's page listing the three
+ * the bot's page opened with the keyboard from the list in Bot settings
+ * and its All bots restoring focus to the bot in that
+ * list, and the bot's page listing the three
  * models with its Approvals on Manual, also on the second device, the
  * Claude Code and then the Codex
  * account each removed after its inline confirmation with its profile
  * directory, taking only its own models out of the bot's page until the
- * bot is back on Auto without an account, while Bots lists the
- * first bot on Manual and the explorer's Scout on Auto, switched between
- * directly; between the two the first bot answers with its Codex model,
+ * bot is back on Auto without an account, while Bot settings lists the
+ * first bot on Manual and the explorer's Scout on Auto; between
+ * the two the first bot answers with its Codex model,
  * and a draft to Scout, left without a model, offers "Select model", whose
  * dialog opens over the draft on a 320px and a 390px screen with the models
  * of the signed-in Codex account in one list and nothing chosen, writes
@@ -2415,8 +2415,9 @@ async function checkFreePlace(page, viewer, initial, rest, shots, stage) {
  * node to the mock VNC server: Screen floats an idle window, moved and
  * resized before Open connects it in place. The small view-only
  * picture, back at the very top right, moves nothing in the chat and leaves
- * its message field usable; it starts pinned, which Screen and Pin screen
- * both switch, and can be dragged anywhere, moved with the arrow keys, and
+ * its message field usable; it starts pinned, which Pin screen switches, and
+ * Screen makes it large and pinned, then small again. It can be dragged
+ * anywhere, moved with the arrow keys, and
  * resized. A press on the picture, by key or click, shows the same session
  * large, beside the chat. Only that offers Take over; Escape then belongs to
  * the node, and Shift+Escape or Exit takeover ends the input.
@@ -2490,15 +2491,21 @@ async function checkScreen(page, rfb, shots) {
     (await pinnedInMenu(page)) === on &&
     (await screenButton(page).getAttribute("aria-pressed")) === String(on);
   check(await pinned(true), `${stage}: a preview does not start pinned`);
-  await screenButton(page).click();
-  await until(`${stage}: unpinned from Screen`, () => pinned(false));
-  check(
-    await viewer.small.isVisible(),
-    `${stage}: unpinning it from Screen closed it`,
-  );
-  // Left pinned: unpinned, it would close by itself during what follows.
   await pressOption(page, "Pin screen");
-  await until(`${stage}: pinned`, () => pinned(true));
+  await until(`${stage}: unpinned from its menu`, () => pinned(false));
+  check(await viewer.small.isVisible(), `${stage}: unpinning it closed it`);
+  // Screen brings it forward, large and pinned, and then makes it small.
+  // Left pinned: unpinned, it would close by itself during what follows.
+  const { connections } = stats;
+  await screenButton(page).click();
+  await visible(viewer.large);
+  await screenButton(page).click();
+  await visible(viewer.small);
+  await until(`${stage}: pinned from Screen`, () => pinned(true));
+  check(
+    stats.connections === connections,
+    `${stage}: Screen connected it again`,
+  );
 
   await checkFreePlace(page, viewer, box.width, rest, shots, stage);
   await checkPreviewResize(page, viewer, box.width, `${stage} resized`);
@@ -3356,9 +3363,9 @@ function focused(locator) {
 /**
  * Opens Settings from the app controls. A wide screen shows General
  * next to the section list; a narrow one shows the list alone, with no
- * entry marked as shown. Open each page or bot directly from that list,
- * using the arrow keys and Enter for a bot on a narrow screen. Going
- * back from any page must restore focus to its entry.
+ * entry marked as shown. A bot opens from the list on the Bot settings page,
+ * with the keyboard on a narrow screen. Going back from any page must restore
+ * focus to its entry, and from a bot's page to the bot in that list.
  */
 async function openSettings(page) {
   await appControls(page)
@@ -3375,41 +3382,47 @@ async function openSettings(page) {
     nav.getByRole("button", { name: title, exact: true });
   const region = (title) =>
     dialog.getByRole("region", { name: title, exact: true });
-  const bots = dialog.getByRole("list", { name: "Recent bots", exact: true });
+  const BOTS = "Bot settings";
+  const bots = region(BOTS).getByRole("list", { name: "Bots", exact: true });
   const botEntry = (name) => bots.getByRole("button", { name, exact: true });
+  const allBots = dialog.getByRole("button", { name: "All bots", exact: true });
   /** The page shown, a section or a bot, or null for the narrow list. */
   let shown = null;
   /** Whether `shown` is a bot's page. */
   let shownBot = false;
-  /** The list entry of the page shown. */
-  const shownEntry = () => (shownBot ? entry("Bot settings") : entry(shown));
+  /** A bot's page leads to the list of bots, that and others to Settings. */
   const backs = async (stage) => {
-    check(
-      (await dialog
-        .getByRole("button", { name: "Back to bots", exact: true })
-        .count()) === 0,
-      `${stage} offers Back to bots`,
-    );
+    await countIs(`${stage}: All bots`, allBots, shownBot ? 1 : 0);
     await countIs(
       `${stage}: Back to settings`,
       dialog.getByRole("button", { name: "Back to settings", exact: true }),
-      narrow ? 1 : 0,
+      narrow && !shownBot ? 1 : 0,
     );
+  };
+  /** Goes back from the bot's page shown to the list of bots. */
+  const toBots = async () => {
+    await backs(`${shown}'s page`);
+    await allBots.click();
+    await gone(region(shown));
+    const left = await visible(botEntry(shown));
+    await until(`All bots returning focus to ${shown}`, () => focused(left));
+    shown = BOTS;
+    shownBot = false;
   };
   /** Goes back from the page shown to the narrow list. */
   const back = async () => {
+    if (shownBot) await toBots();
     await backs(`the narrow page ${shown}`);
     await dialog
       .getByRole("button", { name: "Back to settings", exact: true })
       .click();
     await region(shown).waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
-    const left = await visible(shownEntry());
+    const left = await visible(entry(shown));
     check(
       await focused(left),
       `Back to settings did not return focus to ${shown}`,
     );
     shown = null;
-    shownBot = false;
   };
   /** Shows the narrow list, if a page is shown on a narrow screen. */
   const toList = async () => {
@@ -3438,7 +3451,6 @@ async function openSettings(page) {
     );
     shown = "General";
   }
-  if (!narrow) await visible(bots);
   return {
     dialog,
     narrow,
@@ -3463,12 +3475,16 @@ async function openSettings(page) {
       shownBot = false;
       return shownPage;
     },
-    /** Opens a recent bot on desktop, or chooses from the full roster on phones. */
+    /** Opens a bot from the list on the Bot settings page. */
     async bot(name) {
       if (shown === name && shownBot) return region(name);
-      await toList();
-      if (narrow) {
-        await entry("Bot settings").focus();
+      if (shownBot) {
+        await toBots();
+      } else if (shown !== BOTS && !narrow) {
+        await entry(BOTS).click();
+      } else if (shown !== BOTS) {
+        await toList();
+        await entry(BOTS).focus();
         await page.keyboard.press("ArrowDown");
         check(
           await focused(entry("Skill management")),
@@ -3476,75 +3492,45 @@ async function openSettings(page) {
         );
         await page.keyboard.press("ArrowUp");
         await page.keyboard.press("Enter");
-        const picker = await visible(
-          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
-        );
-        await pickOption(picker, name);
+      }
+      const listed = await visible(botEntry(name));
+      if (narrow) {
+        await listed.focus();
+        await page.keyboard.press("Enter");
       } else {
-        await (await visible(botEntry(name))).click();
+        await listed.click();
       }
       const botPage = await visible(region(name));
       shown = name;
       shownBot = true;
       await backs(`${name}'s page`);
-      check(
-        (await selectedLabel(
-          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
-        )) === name,
-        `the bot picker does not show ${name}`,
-      );
       if (narrow) {
         await nav.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
       } else {
         check(
-          (await entry("Bot settings").getAttribute("aria-current")) ===
-            "page" &&
-            (await botEntry(name).getAttribute("aria-current")) === "page",
-          `Settings does not mark ${name} and Bot settings as shown`,
+          (await entry(BOTS).getAttribute("aria-current")) === "page",
+          "Settings does not mark Bot settings as shown",
         );
       }
       return botPage;
     },
-    /** All of the demo's bots are visible without opening a disclosure. */
+    /** The Bot settings page lists exactly the bots `names`. */
     async assertBots(names, stage) {
-      await toList();
-      if (narrow) {
-        await entry("Bot settings").click();
-        shown = names[0];
-        shownBot = true;
-        const offered = await optionLabels(
-          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
-        );
-        await assertChoices(() => Promise.resolve(offered), names, stage);
-        await back();
-      } else {
-        await countIs(
-          `${stage}: the recent bot shortcuts`,
-          bots.getByRole("listitem"),
-          Math.min(names.length, 4),
-        );
-        for (const name of names.slice(0, 4)) await visible(botEntry(name));
-        const offered = await optionLabels(
-          dialog.getByRole("combobox", { name: "All bots", exact: true }),
-        );
-        check(
-          names.every((name) => offered.includes(name)),
-          `${stage}: All bots omits a bot`,
-        );
-      }
+      await this.show(BOTS);
+      for (const name of names) await visible(botEntry(name));
+      await countIs(
+        `${stage}: the bots listed`,
+        bots.getByRole("listitem"),
+        names.length,
+      );
     },
-    /** Clearing search reveals the chat's bot, marked as shown on desktop. */
+    /** Clearing search keeps the found bot's page, marked on desktop. */
     async assertFound(stage, name = LEAD) {
       await visible(region(name));
-      check(
-        (await selectedLabel(
-          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
-        )) === name,
-        `${stage}: the bot picker does not retain ${name}`,
-      );
+      await visible(allBots);
       if (!narrow) {
         check(
-          (await entry("Bot settings").getAttribute("aria-current")) === "page",
+          (await entry(BOTS).getAttribute("aria-current")) === "page",
           `${stage}: Bot settings is not marked as shown`,
         );
       }
@@ -3613,7 +3599,7 @@ async function showBotTab(bot, name, stage) {
 }
 
 /**
- * The page of the bot `name`, opened from Bots on its tab General,
+ * The page of the bot `name`, opened from Bot settings on its tab General,
  * once its choices are loaded: "Model order" and "Automatic learning" are
  * shown, with no archived chats and no switch to another bot.
  */
