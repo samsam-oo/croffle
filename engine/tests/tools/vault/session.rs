@@ -3,7 +3,7 @@
 
 use std::future::ready;
 
-use croffle_engine::nodes::browser::Target;
+use croffle_engine::nodes::browser::{QUEUE_TIMEOUT, Target};
 
 use super::super::browser_tools::{Viewer, unobserved, unseen};
 use super::super::manage_tools::caused;
@@ -34,12 +34,14 @@ async fn ambiguous_submission_protects_the_whole_profile_even_after_restart() {
         let result = finished(form.call).await.expect("fixed outcome");
         assert_eq!(serde_json::from_str::<Value>(&result).expect("outcome"), json!({"status":"failed"}));
         assert_eq!(device(setup, VAULT, None).await["protected_bots"], json!([setup.bot]));
-        assert_eq!(setup.hub.browser(setup.pool(), setup.device.id, old, json!({"type":"read"}), None, ready(())).await, Err(Fault::Conflict));
+        let side = setup.hub.browser_side(setup.pool(), old, json!({"type":"read"})).await.expect("nobody acts");
+        assert_eq!(setup.hub.browser(setup.pool(), setup.device.id, side, None, ready(())).await, Err(Fault::Conflict));
 
         // A fresh hub has no in-memory history, but knows it is protected.
         let hub = setup.browser.hub();
         let fresh = hub.check_browser(setup.pool(), Target::Default, setup.bot).await.expect("protected");
-        assert_eq!(hub.browser(setup.pool(), setup.device.id, fresh, json!({"type":"read"}), None, ready(())).await, Err(Fault::Forbidden));
+        let side = hub.browser_side(setup.pool(), fresh, json!({"type":"read"})).await.expect("nobody acts");
+        assert_eq!(hub.browser(setup.pool(), setup.device.id, side, None, ready(())).await, Err(Fault::Forbidden));
 
         // The bot keeps its signed-in browser wherever it answers and
         // whatever started that, also while others answer the same message.
@@ -374,6 +376,35 @@ async fn a_lock_withholds_live_results_and_invalidates_pre_lock_decisions() {
             assert_eq!(unlocked["protected_bots"], json!([setup.bot]));
             decide(setup, approval, true).await;
             assert_eq!(finished(queued).await, Err(Fault::Conflict));
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+/// An action that waits for another one holds nothing the lock needs, and is
+/// not sent after it.
+#[tokio::test]
+async fn a_lock_does_not_wait_for_an_action_that_waits() {
+    isolated(
+        "session::a_lock_does_not_wait_for_an_action_that_waits",
+        async |setup| {
+            let service = setup.browser.serve_pins();
+            let mut viewer = Viewer::open(setup, Target::Default).await;
+            viewer.ask("take").await;
+            viewer.ask("release").await;
+            let running = setup.spawn(setup.turn, READ);
+            let read = service.next().await;
+            let waiting = setup.spawn(setup.turn, READ);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let start = tokio::time::Instant::now();
+            let locked = device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
+            assert_eq!(locked["locked"], true);
+            assert_eq!(finished(waiting).await, Err(Fault::Forbidden));
+            assert!(start.elapsed() < QUEUE_TIMEOUT / 2);
+            let page = "Croffle-tab/1 {\"own\":[],\"open\":[]}\nprivate result";
+            read.answer(page, false, &[]).await;
+            assert_eq!(finished(running).await, Err(Fault::Forbidden));
             service.idle().await;
         },
     )

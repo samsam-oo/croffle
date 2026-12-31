@@ -10,6 +10,11 @@ is already under way there. The two never stand in for each other: tell the
 user before you change from one to the other. Each has its own tabs and
 sign-ins, apart from any desktop and not shared with other bots.
 
+Your other chats use the same browser and its sign-ins, each in a tab of its
+own. `tabs` marks those with `(another chat)`: you cannot switch to them or
+close them. To see such a page, open its address yourself. `limited` means that
+another chat kept the browser busy and nothing was sent: try again.
+
 Before you open a service's site to read or change something there, look for
 its tools with `/mcp`, unless the user asked for the site itself or the task is
 about how a page looks or works. For web pages themselves prefer `/browser` to
@@ -25,7 +30,8 @@ page. When work may be open from before (the user says "go on", you did part of
 it in an earlier message, a schedule repeats), call `{"type":"tabs"}` first: if
 a tab holds the page or search you need, switch to it with `tab` and go on from
 what it shows. The current tab showing something else does not mean your work is
-lost. `new_tab` always makes another tab: use it only when you need a second one.
+lost. An index is that of your latest `tabs`, even if tabs were closed since.
+`new_tab` always makes another tab: use it only when you need a second one.
 
 ## Look, act, go on
 

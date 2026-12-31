@@ -378,15 +378,14 @@ async fn pause(context: &Context<'_>, wait: Value) -> Result<(), Fault> {
     super::super::active(context, device).await?;
     let access = context
         .nodes
-        .check_browser(pool, Target::Default, context.bot)
+        .check_chat_browser(pool, Target::Default, context.bot, context.session)
         .await?;
+    let side = browser::side(context, device, access, wait).await?;
     let mut tx = pool.begin().await?;
     private_browser(context, &mut tx, device, access.epoch).await?;
     let private = Some(Private { tx });
     let used = std::future::ready(());
-    let sent = context
-        .nodes
-        .browser(pool, device, access, wait, private, used);
+    let sent = context.nodes.browser(pool, device, side, private, used);
     Box::pin(sent).await.map(drop)
 }
 

@@ -25,6 +25,8 @@ use super::screenshot_socket::Shots;
 use super::*;
 use crate::support::{BrowserCall, BrowserService, MARGIN, STEP, VIEWER_ALIVE, pass};
 
+#[path = "browser_tools/chats.rs"]
+mod chats;
 #[path = "browser_tools/script.rs"]
 mod script;
 
@@ -926,6 +928,15 @@ impl Setup {
         viewer.ask("release").await;
     }
 
+    /// Two turns of the bot side by side in the setup's chat: that of the setup
+    /// from now on, and the other one with its session.
+    async fn parallel(&mut self) -> (i64, i64) {
+        let bots = [self.bot; 2];
+        let turns = super::manage_tools::caused(self, self.session, &bots, "user").await;
+        self.turn = turns[0];
+        (self.session, turns[1])
+    }
+
     /// Another private chat of the bot with a turn of its own; answers both.
     async fn beside(&self) -> (i64, i64) {
         let session: i64 = sqlx::query_scalar(
@@ -1119,7 +1130,7 @@ async fn refs_of_a_look_hold_in_a_protected_profile_until_another_turn_acts() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let service = setup.browser.serve();
     setup.protect().await;
-    let beside = setup.beside().await;
+    let beside = setup.parallel().await;
     let state = landed("t1", PAGE).to_string();
     let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
     let changes = observation("changes", "t1", PAGE, "Controls gone:\n@e2");
@@ -1337,7 +1348,7 @@ async fn steps_in_a_protected_profile_end_when_another_turn_acts() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let (bot, service) = (setup.bot, setup.browser.serve());
     setup.protect().await;
-    let beside = setup.beside().await;
+    let (session, turn) = setup.beside().await;
     let here = landed("t1", PAGE).to_string();
     let page = observation("page", "t1", PAGE, "url: x\n\n@e1");
     setup.look(&service).await;
@@ -1366,7 +1377,16 @@ async fn steps_in_a_protected_profile_end_when_another_turn_acts() {
         .expect("lock the chat");
     call.answer(&here, false, &[]).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    setup.looks_in(&service, beside).await;
+    // In a browser from before tabs of their own that may concern any chat.
+    let tabs = setup.spawn_in(bot, session, turn, r#"/browser {"type":"tabs"}"#);
+    let call = service_call(&service, bot).await;
+    call.answer("0: Form", false, &[]).await;
+    finished(tabs).await.expect("their tabs");
+    let new = r#"/browser {"type":"new_tab","url":"https://example.com/"}"#;
+    let theirs = setup.spawn_in(bot, session, turn, new);
+    let call = service_call(&service, bot).await;
+    call.answer("opened", false, &[]).await;
+    unseen(finished(theirs).await, "opened");
     lock.commit().await.expect("unlock the chat");
     let call = service_call(&service, bot).await;
     assert_eq!(call.action, observe(false), "no second step");
@@ -1562,7 +1582,7 @@ async fn a_later_part_of_a_snapshot_does_not_renew_the_refs_of_its_start() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let service = setup.browser.serve();
     setup.protect().await;
-    let beside = setup.beside().await;
+    let beside = setup.parallel().await;
     setup.look(&service).await;
     setup.looks_in(&service, beside).await;
     let rest = json!({ "type": "snapshot", "offset": 20_480 });

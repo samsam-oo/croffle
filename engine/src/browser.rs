@@ -26,6 +26,12 @@
 //!   whether the tab in the picture can go there, if that is known, and
 //!   `width` how many pixels wide a picture is at 100 % zoom; 1280 where it is
 //!   left out.
+//! - A tab that a chat of the bot works in has that chat's session ID as a
+//!   decimal string in `chat`, and `"busy":true` while a turn of the chat is
+//!   using the browser. A change of either is a `page` too. The chats are
+//!   those of the viewer's own workspace, like the bot. Nothing else of them is
+//!   sent, not even a title. After a restart of the engine no tab has one until
+//!   its chat uses the browser again.
 //! - The viewer sends `{"type":"view","tab":"…"}` to look at the tab with that
 //!   `id` and `{"type":"view","tab":null}` to follow the active one again,
 //!   which every view does at first. It is not answered, needs no control, and
@@ -46,9 +52,11 @@
 //!
 //! **Requests** are answered one at a time, in order:
 //!
-//! - `{"type":"take"}` pauses the bot: it answers `{"type":"ok"}` once the
-//!   bot's running action has ended, after which the viewer alone acts in
-//!   this browser. One viewer at a time has control.
+//! - `{"type":"take"}` pauses the bot in all its chats: it answers
+//!   `{"type":"ok"}` once the bot's running action has ended, after which the
+//!   viewer alone acts in this browser, in the active tab. One viewer at a time
+//!   has control. The chat that acted last goes on in the tab the viewer leaves
+//!   active, unless that one is another chat's.
 //! - `{"type":"release"}` gives control back.
 //! - Every other message is an action for the browser: `open`, `new_tab`,
 //!   `tab`, `close_tab`, `back`, `forward`, `reload`, `pointer`, `type`,
@@ -127,6 +135,7 @@
 //! a thumbnail is `unavailable`.
 
 use std::convert::Infallible;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -583,6 +592,9 @@ impl<'a> Link<'a> {
         let mut renewed = 0;
         let mut sight = Sight::default();
         let mut page: Option<Page> = None;
+        let Session { target, bot, .. } = *self.session;
+        let nodes = &self.session.state.nodes;
+        let mut renamed = nodes.browser_renamed(target, bot);
         let mut missed = 0;
         let mut due = Instant::now();
         loop {
@@ -600,18 +612,32 @@ impl<'a> Link<'a> {
                     Sight::Watch(_) => WATCH_PACE,
                     Sight::Frame(_) => FRAME_PACE,
                 };
-            let looked = tokio::select! {
-                looked = async {
+            let looked = {
+                let mut look = pin!(async {
                     time::sleep_until(start).await;
                     self.session.look(&sight, tab.clone()).await
-                } => looked?,
-                // It would bring what was there before the answer.
-                newer = until(&mut flow, |flow| flow.renewed != renewed) => {
-                    newer?;
-                    continue;
+                });
+                loop {
+                    tokio::select! {
+                        looked = &mut look => break Some(looked?),
+                        // It would bring what was there before the answer.
+                        newer = until(&mut flow, |flow| flow.renewed != renewed) => {
+                            newer?;
+                            break None;
+                        }
+                        // Not a word of the browser: the look goes on.
+                        Ok(()) = renamed.changed() => {
+                            let Some(mut now) = page.clone() else { continue };
+                            nodes.label_browser(target, bot, &mut now);
+                            if page.as_ref() != Some(&now) && self.show(&now, None, renewed).await? {
+                                page = Some(now);
+                            }
+                        }
+                    }
                 }
             };
-            let view = match looked {
+            let Some(looked) = looked else { continue };
+            let mut view = match looked {
                 Ok(Some(view)) => view,
                 Ok(None) => {
                     match tab {
@@ -640,6 +666,7 @@ impl<'a> Link<'a> {
             if let Some(tab) = tab.filter(|tab| !view.page.lists(tab)) {
                 self.leave(&tab);
             }
+            nodes.label_browser(target, bot, &mut view.page);
             // Without a picture that the viewer waits for, ask for it again.
             let answered = view.image.is_some() || !sight.is_empty();
             if !answered {

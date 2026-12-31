@@ -373,6 +373,11 @@ impl Cast {
         });
     }
 
+    /// The tabs as they were listed last.
+    pub(super) fn tabs(&self) -> Vec<Tab> {
+        self.known.borrow().tabs.clone()
+    }
+
     /// The tabs and, if asked for as well, the answer to `dialog status`.
     pub(super) fn listed(&self, tabs: &[Tab], status: Option<&Value>) {
         self.list(tabs.to_vec(), status, Instant::now());
@@ -1649,7 +1654,7 @@ mod tests {
 
         async fn act(&self, action: Value) {
             let action = Action::parse(&action, false).expect("action");
-            let done = self.fake.browser.run(self.bot, &action, LIMIT).await;
+            let done = self.fake.browser.run(self.bot, &action, None, LIMIT).await;
             assert!(done.is_ok(), "{action:?}");
         }
     }
@@ -1794,9 +1799,9 @@ mod tests {
         assert_eq!(
             first["tabs"],
             json!([
-                {"index": 0, "title": "Tab a", "active": true, "id": "ta",
+                {"index": 0, "title": "Tab a", "active": true, "id": "ta", "pin": "ta.a",
                     "url": "https://a.example/"},
-                {"index": 1, "title": "Tab b", "active": false, "id": "tb",
+                {"index": 1, "title": "Tab b", "active": false, "id": "tb", "pin": "tb.b",
                     "url": "https://b.example/"}
             ])
         );

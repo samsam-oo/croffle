@@ -32,7 +32,10 @@
 //! - An input or a look that failed takes the window's look back, so the
 //!   turn looks again instead of trying the same input elsewhere.
 //!
-//! In a bot's browser, an action with a ref needs a new snapshot once the
+//! In a bot's browser every chat works in a tab of its own, so nothing here
+//! says anything of the tabs of other chats. The turn's use of a browser, which
+//! its views show at that tab, ends with the turn ([`Focus::work`]).
+//! An action with a ref needs a new snapshot once the
 //! turn moved to another page or tab, met `conflict`, or had an action fail.
 //! What the engine reads by itself after an action ([`Focus::observed`])
 //! counts as one, but never offers targets for a secure form: only a
@@ -59,7 +62,7 @@ use super::mcp::Catalogs;
 use super::streak::Streak;
 use crate::Fault;
 use crate::nodes::ToolOutput;
-use crate::nodes::browser::Target;
+use crate::nodes::browser::{Target, Working};
 use crate::nodes::observe::{Action, Observation, Window};
 use crate::vault::{self, Role};
 
@@ -80,6 +83,8 @@ pub struct Focus {
     state: Mutex<State>,
     pub(super) catalogs: Catalogs,
     pub(super) streak: Streak,
+    /// The browsers the turn uses, until it ends.
+    working: Mutex<HashMap<Target, Working>>,
     /// At most one external question for review, even on denial or a lost reply.
     pub(super) friend_question: OnceLock<()>,
 }
@@ -425,6 +430,20 @@ impl Focus {
     ) {
         self.state()
             .settle(node, action, cursor, outcome, Instant::now());
+    }
+
+    /// Whether the turn has used the browser `target`.
+    pub(super) fn works(&self, target: Target) -> bool {
+        self.working().contains_key(&target)
+    }
+
+    /// Notes that it does, and with what it tells others so.
+    pub(super) fn work(&self, target: Target, working: Working) {
+        self.working().insert(target, working);
+    }
+
+    fn working(&self) -> MutexGuard<'_, HashMap<Target, Working>> {
+        self.working.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// [`Focus::refuse`] for an action in the browser `target` that relies

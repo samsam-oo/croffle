@@ -601,13 +601,12 @@ async fn a_script_ends_when_the_vault_is_locked_or_the_device_revoked() {
     }
 }
 
-/// Another turn of the bot may have moved on in the same browser.
+/// Another turn of the chat may have moved on in the same tab.
 #[tokio::test]
 async fn a_script_ends_when_another_turn_acts() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let (bot, service) = (setup.bot, setup.browser.serve());
-    setup.turn = super::super::manage_tools::caused(&setup, setup.session, &[bot], "user").await[0];
-    let beside = setup.beside().await;
+    let beside = setup.parallel().await;
     setup.look(&service).await;
     let source = "await page.click('@e1'); await sleep(1500); await page.press('Enter')";
     let task = setup.spawn(setup.turn, &script(source));
