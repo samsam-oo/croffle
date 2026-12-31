@@ -192,11 +192,12 @@ step "rust: format check" cargo fmt --all --check
 step "web: format check" web run format:check
 step "proto: format check" web exec buf format --diff --exit-code ../proto
 
-step "rust: lint (clippy, warnings denied)" cargo clippy --workspace --all-targets --locked -- -D warnings
+# Clippy runs the same compiler front end as `cargo check`, so this is also the
+# Rust type check (ADR 0389).
+step "rust: lint and type check (clippy, warnings denied)" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "proto: lint" web exec buf lint ../proto
 step "web: lint (incl. design-system rules)" web run lint
 
-step "rust: type check" cargo check --workspace --all-targets --locked
 step "web: type check" web run typecheck
 
 step "rust: tests (ephemeral PostgreSQL)" rust_tests

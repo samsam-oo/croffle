@@ -195,7 +195,7 @@ as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
   once after `pnpm install` with
   `pnpm --dir web exec playwright install --only-shell chromium` (into
   `PLAYWRIGHT_BROWSERS_PATH` or the user cache; a missing browser fails
-  gate 15). The runner installs nothing itself.
+  gate 14). The runner installs nothing itself.
 
 The runner stops at the first failing gate with a non-zero exit code and
 prints a summary of the gates that passed. Gates, in order:
@@ -206,17 +206,16 @@ prints a summary of the gates that passed. Gates, in order:
 | 2 | Format check, Rust | `cargo fmt --all --check` |
 | 3 | Format check, web (Prettier) | `pnpm --dir web run format:check` |
 | 4 | Format check, protobuf | `pnpm --dir web exec buf format --diff --exit-code ../proto` |
-| 5 | Lint, Rust (warnings are errors) | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| 5 | Lint and type check, Rust (Clippy, warnings are errors) | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
 | 6 | Lint, protobuf | `pnpm --dir web exec buf lint ../proto` |
 | 7 | Lint, web, including the design-system gate | `pnpm --dir web run lint` |
-| 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
-| 9 | Type check, web | `pnpm --dir web run typecheck` |
-| 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
-| 12 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
-| 13 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
-| 14 | Build, web | `pnpm --dir web run build` |
-| 15 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
+| 8 | Type check, web | `pnpm --dir web run typecheck` |
+| 9 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
+| 10 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
+| 11 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
+| 12 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
+| 13 | Build, web | `pnpm --dir web run build` |
+| 14 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
 
 - **Codegen.** `cargo build`/`test` generate the Rust protobuf types; the web
   `dev`, `build`, `typecheck`, `test`, and `lint` scripts first generate the
@@ -225,7 +224,12 @@ prints a summary of the gates that passed. Gates, in order:
 - **Rust lints.** Workspace lints forbid `unsafe_code` and deny
   `clippy::unwrap_used`, `dbg_macro`, `todo`, and `unimplemented`, in tests
   too.
-- **Test database.** For gate 10 only, the runner creates a throwaway cluster
+- **Rust type check.** Gate 5 is also the type check: Clippy runs the same
+  compiler front end as `cargo check` with the same flags, so a separate
+  `cargo check` gate would repeat it
+  ([ADR 0389](adr/0389-clippy-is-the-rust-type-check-gate.md)). During
+  development `cargo check` stays a valid check.
+- **Test database.** For gate 9 only, the runner creates a throwaway cluster
   in a fresh private directory (`mktemp -d`, mode 0700) with `initdb`, no TCP
   listener (`listen_addresses=''`), a Unix socket in that directory, trust
   authentication, and `fsync` off, then sets `DATABASE_URL` to
@@ -517,7 +521,7 @@ prints a summary of the gates that passed. Gates, in order:
     tests cannot establish delivery through a browser push service, APNs
     or the separately operated gateway.
 - **Node tests.** Unit tests in `node/src/` and integration tests in
-  `node/tests/` (`cli.rs`, `client.rs`) run in gate 10. The `croffle-node`
+  `node/tests/` (`cli.rs`, `client.rs`) run in gate 9. The `croffle-node`
   package builds `croffle`: check help and version, `croffle pair`
   and `croffle run`, and that `croffle channel` cannot act without
   a turn ([ADR 0189](adr/0189-one-cli-for-node-and-channel.md), proposed).
@@ -539,7 +543,7 @@ prints a summary of the gates that passed. Gates, in order:
   the engine and the node check the node wire format against the same
   byte fixtures, written separately into each side's tests.
 - **Native shell.** `native/` is a Cargo workspace member, so gates 2, 5,
-  8, 10, and 13 format, lint, check, test (origin policy, command checks,
+  9, and 12 format, lint and type-check, test (origin policy, command checks,
   which addresses `open_composio` takes,
   [ADR 0095](adr/0095-composio-pages-from-the-app-window.md), proposed,
   which links leave the app,
@@ -631,7 +635,7 @@ prints a summary of the gates that passed. Gates, in order:
   - Change the grant on another device during review. The stale edit must
     not overwrite it or launch a node. Check cancellation, Stop during
     review and an engine that rejects conditional writes as well.
-- **Image tests (gate 12 since M4).** `bash image/tests/run.sh` tests the
+- **Image tests (gate 11 since M4).** `bash image/tests/run.sh` tests the
   node installer, the VM seed builder, first-boot bundle verification,
   and the macOS bundle packager `image/package-macos.sh` (from a fake
   checkout with stand-ins for `cargo`, Apple's tools, and the Cua Driver
@@ -649,7 +653,7 @@ prints a summary of the gates that passed. Gates, in order:
   Dependencies include Python 3 for ZIP fixtures, `jq`, GNU coreutils
   and tar, `gzip`, and glibc `ldd`.
   This does not test vendor signatures, real binaries or Docker mounts.
-- **End-to-end demo (gate 15).** `web/e2e/demo.mjs` drives the built app
+- **End-to-end demo (gate 14).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
   `croffle-engine` (with `croffle-channel` beside it), the standalone
   `croffle` for the node, and `web/dist`. The runner creates a
@@ -943,7 +947,7 @@ explicit delegation (owner-delegated, 2026-12-19):
   canonical order; no raw form or dialog elements and no primitive imports
   outside `ui/`; no inline `style` outside a documented allowlist.
 - **Rule tests:** every rule has a rule test that proves it fails on a bad
-  sample; they run in `pnpm test:design` and in gate 11.
+  sample; they run in `pnpm test:design` and in gate 10.
 - **Disables:** an `eslint-disable` of a design rule needs a description, no
   blanket file-level disables are allowed, and the gate counts the
   disables.
