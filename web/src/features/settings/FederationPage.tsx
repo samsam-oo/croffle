@@ -351,7 +351,7 @@ function Policy({
               aria-expanded={expanded}
               aria-controls={expanded ? accessId : undefined}
               className="
-                w-full justify-start gap-2 rounded-xl px-3 text-left
+                w-full justify-start gap-2 rounded-2xl px-3 text-left
                 whitespace-normal text-foreground
                 hover:bg-secondary
               "

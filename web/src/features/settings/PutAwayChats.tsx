@@ -208,19 +208,6 @@ export function PutAwayChats({
           : []),
       ]);
     };
-    const text = (
-      <>
-        <span className="text-sm font-medium wrap-break-word text-foreground">
-          {title}
-        </span>{" "}
-        <span
-          id={`${detailId}-${key}`}
-          className="text-sm wrap-break-word text-muted-foreground"
-        >
-          {detail}
-        </span>
-      </>
-    );
     return (
       <li
         key={key}
@@ -252,22 +239,36 @@ export function PutAwayChats({
               });
             }}
             className="
-              -ml-2 min-w-0 flex-1 basis-24 flex-col items-start gap-0.5
-              rounded-lg px-2 py-1 text-left font-normal whitespace-normal
+              -mx-2 min-w-0 flex-1 basis-24 justify-between gap-4 rounded-lg
+              px-2 py-1 text-left font-normal whitespace-normal
             "
           >
-            {text}
+            <span
+              className="
+                flex min-w-0 flex-col items-start gap-0.5 wrap-break-word
+              "
+            >
+              <span className="text-sm font-medium text-foreground">
+                {title}
+              </span>{" "}
+              <span
+                id={`${detailId}-${key}`}
+                className="text-sm text-muted-foreground"
+              >
+                {detail}
+              </span>
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                `
+                  size-4 shrink-0 text-muted-foreground transition-transform
+                  duration-150 ease-standard
+                `,
+                shown && "rotate-180",
+              )}
+            />
           </Button>
-          <ChevronDown
-            aria-hidden="true"
-            className={cn(
-              `
-                size-4 shrink-0 text-muted-foreground transition-transform
-                duration-150 ease-standard
-              `,
-              shown && "rotate-180",
-            )}
-          />
         </div>
         {snippet === undefined ? null : (
           <p className="px-5 pb-3 text-sm wrap-break-word text-muted-foreground">

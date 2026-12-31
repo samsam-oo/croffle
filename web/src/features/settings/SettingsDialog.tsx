@@ -1472,7 +1472,8 @@ export function SettingsDialog({
             data-settings-start="page"
             tabIndex={-1}
             className="
-              flex min-h-0 flex-1 flex-col overflow-y-auto bg-background
+              flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain
+              bg-background
             "
             onKeyDown={(event) => {
               if (
