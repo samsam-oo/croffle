@@ -184,9 +184,12 @@ impl Screen {
         sent.expect("send a frame");
     }
 
+    /// The next frame. The engine pings all the while, so the limit is on the
+    /// whole wait: a turn that failed sends none any more.
     async fn next(&mut self) -> Frame {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
-            let message = tokio::time::timeout(Duration::from_secs(20), self.0.next())
+            let message = tokio::time::timeout_at(deadline, self.0.next())
                 .await
                 .expect("a frame arrives in time");
             match message {
