@@ -766,6 +766,9 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
                     .changes
                     .publish(croffle_proto::v1::RpcMethod::ChatTreeChange);
             }
+        } else {
+            // Whoever was first may not be done with the log.
+            log::follow(state, &item.timeline.id).await;
         }
         delivered(state, &me, &item.timeline.id, item.version).await?;
     }
