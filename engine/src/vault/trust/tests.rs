@@ -59,7 +59,7 @@ fn trust_never_upgrades_ask_or_follows_a_new_revision() {
     assert_eq!(refused(&ask, 3, DESTINATION), Some(Fault::Forbidden));
     assert_eq!(refused(&approved, 4, DESTINATION), Some(Fault::Forbidden));
     assert_eq!(refused(&approved, 3, SOURCE), Some(Fault::Forbidden));
-    for origin in ["http://login.example.net", "https://login.example.net/"] {
+    for origin in ["ftp://login.example.net", "https://login.example.net/"] {
         assert_eq!(refused(&approved, 3, origin), Some(Fault::Invalid));
     }
 }

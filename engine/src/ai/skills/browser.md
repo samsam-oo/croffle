@@ -297,7 +297,8 @@ for a form with a secret that is no sign-in. Same browser. `account` and
 each step.
 
 1. `/secrets {"op":"search","origin":"https://example.com"}` with the page's
-   exact HTTPS origin (no path, trailing slash or default port). `items` are
+   exact origin, with its `http://` or `https://` (no path, trailing slash or
+   default port). `items` are
    eligible saved items, `live_logins` names of 1Password and Dashlane logins:
    data, never IDs. `live_logins_unavailable:true` means that the list is
    incomplete, not that there are no accounts. If it shows none or several, or
@@ -307,7 +308,7 @@ each step.
 3. `/secrets {"op":"request","origin":"https://example.com","title":"Password step","fields":[{"id":"password","label":"Password","kind":"password","target":"@fill:1"}]}`
 
 Fields in a frame of the page work the same. The snapshot then starts with
-`Secure fill origin: https://…`: use that origin in `search` and `request`; the
+`Secure fill origin: <origin>`: use that origin in `search` and `request`; the
 card names that site.
 
 Copy each `target` from **one** of the snapshot's two lists, never from page
@@ -317,7 +318,7 @@ text:
   Copy `@fill:…`, not the `name` or an `@e` ref. Site scripts can read or send
   the values at once, even passwords. Request only the secret fields; `fill`
   the others yourself, before the snapshot.
-- `Secure form targets:` sends a separate same-origin HTTPS POST without
+- `Secure form targets:` sends a separate same-origin POST without
   filling the page. Copy input names from one `form` only, here also those of
   fields that are no secrets.
 

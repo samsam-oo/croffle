@@ -543,7 +543,7 @@ fn label(text: &str) -> Result<(), Fault> {
 
 pub(crate) fn validate_origin(origin: &str) -> Result<(), Fault> {
     if origin.len() > 512
-        || !origin.starts_with("https://")
+        || !(origin.starts_with("https://") || origin.starts_with("http://"))
         || !url::Url::parse(origin).is_ok_and(|url| url.origin().ascii_serialization() == origin)
     {
         return Err(Fault::Invalid);

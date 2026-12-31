@@ -814,6 +814,23 @@ describe("Vault", () => {
     expect(pin).toHaveValue("");
   });
 
+  it.each([
+    ["http://192.168.0.10:8080/login", true],
+    ["ftp://example.com", false],
+    ["example.com", false],
+    ["http://user@example.com", false],
+  ])(
+    "saves the primary website %s only if it is a web address",
+    async (website, accepted) => {
+      const { user, confirm, save, changes } = await editProviderItem();
+      await user.type(screen.getByLabelText("New primary website"), website);
+      await user.click(confirm);
+      await user.click(save);
+      expect(changes).toHaveLength(accepted ? 1 : 0);
+      if (accepted) expect(changes[0]).toMatchObject({ edit: { website } });
+    },
+  );
+
   it("discards a cancelled draft and requires fresh verification even for the same item", async () => {
     const { user, password, confirm, changes } = await editProviderItem({
       ...staging,
@@ -1321,13 +1338,12 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "exact HTTPS origin",
+      /exact .*origin/,
     );
     expect(changes).toEqual([]);
   });
 
-  it("rejects an HTTP login site even when Vault itself is on HTTP", async () => {
-    openOverHttp();
+  it("saves an HTTP login site as it is, never as HTTPS", async () => {
     const { user, changes } = openVault();
     await user.click(await screen.findByRole("button", { name: "Add item" }));
     await user.type(screen.getByLabelText("Name"), "Example");
@@ -1339,8 +1355,7 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     const editor = within(screen.getByRole("dialog"));
     await user.click(editor.getByRole("button", { name: "Add item" }));
-    expect(editor.getByRole("alert")).toHaveTextContent("exact HTTPS origin");
-    expect(changes).toEqual([]);
+    expect(changes).toMatchObject([{ item: { origin: "http://example.com" } }]);
   });
 
   it("saves an explicitly selected automatic grant with a confirmed replacement", async () => {

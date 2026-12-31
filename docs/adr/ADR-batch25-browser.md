@@ -54,6 +54,30 @@ address was the same.
 6. **A button's background stays inside what it lies on.** This covers the
    status, the tab cards, the round browser buttons and the menu of the view.
    Touch targets stay at least 44 px.
+7. **Website logins work over plain HTTP as over HTTPS** (owner-decided: no
+   separate permission; the existing logic and safeguards are enough). Secure
+   fill, `login`, the private POST, saved items, live logins, trusted sites
+   and the website of an edited 1Password item accept `http://` origins. There
+   is no HTTP-specific warning, setting or approval. Drafted:
+   - Scheme, host and port must all match. A login saved for `https://` is
+     never found or used by itself on `http://`, or the reverse. Only a paired
+     user can choose it there, as for any other site
+     ([0259](0259-one-time-login-for-another-site.md),
+     [0260](0260-trusted-sites-for-secure-input.md)). `:80` and `:443` equal no
+     port only for `http` and `https` respectively.
+   - A website saved without a scheme still matches nothing
+     ([0245](0245-live-dashlane-logins.md)).
+   - The browser submits only to the page's own origin, scheme included. An
+     HTTPS page never fills an HTTP frame, nor an HTTP page an HTTPS one.
+   - Bot grants, approvals, Auto and Manual, the Vault lock, masking and
+     blocked internal addresses are unchanged. MCP calls still need HTTPS
+     ([0380](0380-saved-secrets-in-commands-and-mcp.md),
+     [0387](0387-live-mcp-logins-follow-permission.md)).
+
+   This amends [0237](0237-vault-and-secure-forms.md) items 2 and 6,
+   [0258](0258-direct-secure-fill.md) items 1 and 3, and the HTTPS-only wording
+   of 0244, 0245, [0246](0246-vault-over-local-http.md), 0259, 0260 and
+   [0284](0284-secure-fill-in-sign-in-frames.md).
 
 ## Alternatives considered
 
@@ -65,11 +89,19 @@ address was the same.
 ## Consequences
 
 - The header no longer unpins a view; "Pin screen" in the menu does.
+- Plain HTTP is not encrypted. Anyone on the network path can read the
+  password, code and session, or change the page so that croffle fills a form
+  of their own. An automatic grant for an `http://` site accepts that risk
+  ([limits](../security.md#sign-in-over-http)).
+- A form on an HTTP page that posts to HTTPS is filled but not submitted.
+- HTTP logins need a new engine and browser image, and new nodes where they
+  read 1Password or Dashlane. **Update the engine first:** an older one refuses
+  a newer node's whole login list if any login in it has an HTTP website.
 - Titles and the chat's own tab need the new engine. Sharper pictures also need
   the new browser image, and an updated desktop app for connected computers.
 - The changes of size were not measured on a phone or tried with a real
   computer's screen.
-- Not verified on real devices.
+- Not verified on real devices or with real provider accounts.
 
 ## Open questions
 

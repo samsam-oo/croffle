@@ -3203,8 +3203,9 @@ references or example values. For example:
     | `failed` | A step failed, its result is unknown, or the page couldn't be read |
   - <a id="sign-in-frames"></a>**Sign-in frames** (proposed
     [ADR 0284](adr/0284-secure-fill-in-sign-in-frames.md)). If the page has no
-    field with a role but exactly one visible HTTPS frame does, `login` and the
-    fill targets of a snapshot use that frame. Everything goes by the frame's
+    field with a role but exactly one visible frame does, `login` and the
+    fill targets of a snapshot use that frame. A frame over HTTP on an HTTPS
+    page, or the reverse, doesn't count. Everything goes by the frame's
     origin. Where it differs from the page's, the snapshot says
     `Secure fill origin: https://idmsa.apple.com` before the targets: use that
     origin in `search` and `request`. The card names the frame's site.
@@ -3233,8 +3234,10 @@ references or example values. For example:
   direct the user to [Settings → Vault](../README.md#external-providers)
   without asking for replacements in chat.
 - Before a `request`, run `search` for the site's exact
-  HTTPS origin. `items` contains saved `id`, `name`, `fields` and `approval`
-  for entries granted to this bot at this exact HTTPS origin (no path,
+  origin, `https://` or `http://` as on the page.
+  [The two are different sites](security.md#sign-in-over-http), and plain HTTP
+  isn't encrypted. `items` contains saved `id`, `name`, `fields` and `approval`
+  for entries granted to this bot at this exact origin (no path,
   trailing slash or default port). Optional `query` filters both saved
   and live display names by case-insensitive substring.
   Expired grants don't count. A 1Password link inherits `auto` for the
@@ -3266,7 +3269,7 @@ references or example values. For example:
   {"fields":[{"id":"email","label":"Email","kind":"email","value":"alex@example.com"},{"id":"note","label":"Note","kind":"text","withheld":true}]}
   ```
 
-  - Both arguments are required: the exact HTTPS origin and an `id` from the
+  - Both arguments are required: the exact origin and an `id` from the
     `items` of `search`. An item without such a field answers
     `{"fields":[]}`. Fields of other kinds aren't listed.
   - `withheld:true` replaces a `value` that looks like a credential or is over
@@ -3287,20 +3290,20 @@ references or example values. For example:
     including on JavaScript-only pages. Page scripts can read and send
     the values immediately. `role` (`username`, `password` or `otp`), where
     the page is clear about it, is what `login` goes by.
-  - **Secure form targets**: for a separate same-origin HTTPS POST, never on a
+  - **Secure form targets**: for a separate same-origin POST, never on a
     page with frames, copy
     unique input names from one `form` (e.g. `password`). Names are
     1–128 bytes with no whitespace, control characters, double quotes
     or backslashes. `@fill:` is reserved.
   - If neither list matches, check the tab and step again without
     reloading. If still unsupported, ask the user to take control.
-    Search again on a change of HTTPS origin.
+    Search again on a change of origin, also from `http://` to `https://`.
 - Request 1–16 fields with distinct IDs and targets. Each `id` starts
   with an ASCII letter followed by up to 47 ASCII letters, digits, `_`
   or `-`. Title and labels are 1–120 characters, no outer whitespace or
   controls. `kind` is `text`, `email`, `url`, `password`, `concealed`,
   `otp`, `api_key`, `ssh_key` or `custom`, not `file`.
-- Search the exact HTTPS origin, then request the form directly. Don't
+- Search the exact origin, then request the form directly. Don't
   ask for permission or an account choice in chat or `/ask`. If in doubt
   about the account, [propose one](#propose-an-account) on the form. Omit
   `item_id` for live or unspecified accounts, even with one match.
@@ -3363,7 +3366,7 @@ references or example values. For example:
   ordinary interactive form even on Auto with one exact match or a
   trusted site, and ends an approval from an earlier step. Only where a form can
   be shown. Keep the
-  **actual** page's exact HTTPS origin and fresh targets, not a saved or
+  **actual** page's exact origin and fresh targets, not a saved or
   guessed website. Don't set the flag to retry a refusal.
   In any pending form without a specified item, only the paired user
   can [look up other logins](security.md#vault-and-secure-forms), choose

@@ -901,8 +901,27 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   entries, item replacements and provider credentials. Dashlane service
   device keys include the master password. Encryption at rest doesn't
   protect this hop.
-  Website destinations must still match the current page's exact HTTPS
+  Website destinations must still match the current page's exact
   origin, even when the user chooses a login saved for another site.
+- <a id="sign-in-over-http"></a>**Signing in to HTTP websites.** Secure
+  forms work on `http://` pages as on `https://` ones, with the same grants,
+  approvals, trust, lock and masking and no extra step or warning. **Plain
+  HTTP isn't encrypted.** Anyone on the network path between the browser
+  service and the site can read the user name, password, code and session,
+  or change the page and its scripts, for example to show a sign-in form of
+  their own that croffle then fills. Save an `http://` login only for sites
+  on a network you trust, with a password used nowhere else.
+  - **Scheme, host and port must all match.** `http://example.com` and
+    `https://example.com` are different sites: a login saved for one is never
+    found, filled or submitted on the other by itself. Only a paired user can
+    choose it there, as for any [other site](#trusted-sites). `:80` and
+    `:443` count as no port only for `http` and `https` respectively. A
+    website saved without a scheme matches neither.
+  - The browser submits only to the page's own origin, so an HTTP page with a
+    form that posts to HTTPS, or the reverse, isn't submitted. An HTTPS page
+    never fills a frame over HTTP, nor an HTTP page one over HTTPS.
+  - Loopback and link-local addresses stay blocked for the browser.
+    [MCP calls](#secrets-in-commands-and-mcp) still need HTTPS.
 - **Device access.** Use an active paired device in the right workspace.
   The usual `Host` and `Origin` checks apply. No URL queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
@@ -1035,7 +1054,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
     with automatic approval. A login from another site needs the same
     separate confirmation as below. Typed values are never covered.
   - It counts only after the browser reported the step as filled or
-    submitted, and is bound to workspace, chat, bot, exact HTTPS origin,
+    submitted, and is bound to workspace, chat, bot, exact origin,
     Vault epoch and that account or login. It ends 10 minutes after
     the answer, however many steps follow. Each of username, password and
     code is used at most once. Later values are read and sent in the name of
@@ -1088,7 +1107,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   email. The reply is `{items,unavailable}`;
   `unavailable:true` means results may be incomplete.
   Apart from exact logins for a proposed account, only
-  authorized, compatible saved items with a different valid HTTPS
+  authorized, compatible saved items with a different valid
   origin and authorized live logins without an exact website match qualify.
   Saved choices show that origin and use the public item revision. Live
   choices have empty `origin` (no website disclosed) and random `op:` or
@@ -1096,7 +1115,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
 - **Confirm the destination separately.** Selecting an alternate alone
   doesn't release anything. Approval must name a listed alternate on
   this request with `item_id`, `once:true`, `other_site` equal to the
-  request's actual HTTPS origin, and `direct:true` only for a fill.
+  request's actual origin, and `direct:true` only for a fill.
   No saving, changed grant or pinned request. Without separate
   [site trust](#trusted-sites), no automatic use beyond the
   [next steps](#next-steps) of this sign-in.
@@ -1109,7 +1128,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   paired user can add `trust_site:true`. It is rejected anywhere else;
   omit it for one-time use. Only live `op:` or `dcli:` choices and saved
   items whose effective approval is `auto` qualify; Ask is never upgraded.
-  Trust binds the workspace, bot, exact HTTPS origin and login revision,
+  Trust binds the workspace, bot, exact origin and login revision,
   not a domain or provider. The engine records it when it dispatches the
   authorized browser write, not on selection. A record doesn't prove the
   fill or sign-in succeeded.
@@ -1129,7 +1148,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   never falls back to another account. Trust is rechecked before dispatch.
 - **Review and revoke trust.** `GET /api/vault` lists `trusted_sites` with
   `id`, `bot`, `origin`, `name` and `source`: the saved item's original
-  HTTPS origin, `1Password` or `Dashlane`. An active paired device can
+  origin, `1Password` or `Dashlane`. An active paired device can
   `POST /api/vault` with `{"op":"revoke_trusted_site","id":"<TRUST_ID>"}`,
   even while Vault is locked or a reader is offline, without an `epoch`.
   A malformed ID returns `400`, an unknown or already revoked one `409`.
@@ -1142,7 +1161,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   consent adds nothing. At the limit, approving new trust fails without
   dispatching. Revoking waits for a dispatch already in progress and stops
   later automatic use, but can't recall dispatched values or end a site session.
-- **Existing 1Password links.** For an `op` link with an exact HTTPS origin,
+- **Existing 1Password links.** For an `op` link with an exact origin,
   the current provider bot list replaces the item's bot list. Each
   listed bot has automatic item approval. Changes apply immediately,
   without rewriting saved links. The Vault overview reports these
@@ -1156,7 +1175,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   its references, origin, bots and expiry are fixed there.
 - **Automatic fill or submission.** Requires Computer use on Auto through
   dispatch. A saved item needs a current automatic grant for this bot
-  and exact HTTPS origin, matching field IDs and kinds, and each ID
+  and exact origin, matching field IDs and kinds, and each ID
   equal to the site's unambiguous HTML input name. Neither an element
   ID nor a fill token counts. A `password` field going to anything but
   a password input requires an interactive decision, even for an
@@ -1172,7 +1191,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   [later steps](#next-steps) is separate. Saved items still need the checks above,
   except that trust replaces the website match. For live 1Password or
   Dashlane logins the connection's bot grant permits use at the exact
-  HTTPS origin, or a site trusted for that login, with compatible fields
+  origin, or a site trusted for that login, with compatible fields
   in the bound default-browser snapshot. A password requires a password
   input, not merely a plausible label. No automatic saving. Otherwise
   ask the user; an exact match needs no second approval. For Discord, Slack, a
@@ -1187,7 +1206,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   AI provider**, stay in the AI command line's session files on the engine,
   not redacted, and enter the chat history if the bot repeats them.
   - It needs the same turn as a search, an unlocked Vault, Computer use on
-    Auto, the exact HTTPS origin and an unexpired item granted to this bot
+    Auto, the exact origin and an unexpired item granted to this bot
     with automatic approval. No card is shown. Items set to ask each time and
     live 1Password or Dashlane logins can't be read. All of this is checked
     again after a provider answered.
@@ -1372,7 +1391,7 @@ computer.
 - **Off by default.** `desktop` on an item is `false` unless a paired
   device turns it on, also for items saved before. It requires automatic
   approval and at least one bot. It doesn't widen website use: secure
-  forms still need the exact HTTPS origin and all their other checks.
+  forms still need the exact origin and all their other checks.
 - **1Password links.** A linked item takes its bots and automatic approval
   from the connection at each use. With the setting on, **a bot added to the
   connection later can type the item too**, and a removed one no longer can.
@@ -1447,9 +1466,9 @@ original key. Revoke exposed credentials and sessions at their sources.
 Only the [original workspace's default browser](#browsers-for-bots)
 supports secure forms. A request uses one fresh snapshot in the same
 turn, one the bot asked for from the start of the text, not the page an
-action answers with. It is bound to the active tab, top HTTPS document,
-URL and selected
-targets, and to the [frame](#sign-in-frames) if they are in one. A new
+action answers with. It is bound to the active tab, top HTTPS or HTTP
+document, URL and selected targets, and to the [frame](#sign-in-frames) if
+they are in one. A new
 snapshot invalidates the old selection. The browser
 rechecks the binding before use. A fixed operation in an isolated
 Chromium world takes values as data, not script text, CLI arguments or
@@ -1482,7 +1501,7 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
   Korean. Each is filled at most once per call, and a call ends when the
   origin changes. The browser clicks the form's first visible submit button
   or presses Enter once in the last filled field. Until it answers, its own
-  form handling may send only a POST over HTTPS to the same origin in the
+  form handling may send only a POST to the same origin in the
   same tab. **This doesn't limit page scripts**: they see the values first
   and can send them anywhere. Nor does it cover a form that a script submits
   later, for example after a CAPTCHA, or into another tab or frame.
@@ -1491,8 +1510,9 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
 - <a id="sign-in-frames"></a>**Sign-in frames**
   ([ADR 0284](adr/0284-secure-fill-in-sign-in-frames.md), proposed). Only if
   the top document has no field marked `username`, `password` or `otp`, the
-  service looks into the page's visible HTTPS frames, at most 8 and up to 3
-  deep. It fills one only if that is the only one with such a field.
+  service looks into the page's visible frames, over HTTPS only or, on an HTTP
+  page, over HTTP only, at most 8 and up to 3 deep. It fills one only if that
+  is the only one with such a field.
   - **The frame's origin is the destination.** Matching, trust, grants, the
     card and Vault activity go by it. The page around the frame has no say, and
     a page of another origin can't read the values. A login saved for another
@@ -1506,9 +1526,10 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
   - **Check the site on the card.** An embedded frame, such as an
     advertisement, can imitate a sign-in, and a hostile page can embed a real
     one and have the bot signed in there.
-  - Two or more sign-in frames, frames that aren't HTTPS or not visible, and
+  - Two or more sign-in frames, frames over HTTP on an HTTPS page or the
+    reverse, frames that aren't visible, and
     closed shadow roots aren't filled. Real Apple pages weren't tested.
-- **Secure form targets** (`submitted`). A separate HTTPS POST to the
+- **Secure form targets** (`submitted`). A separate POST to the
   same origin, without putting the values into the page. One bound form
   action, URL-encoded or multipart, up to 256 controls, unique input
   names (`@fill:` reserved). No frames in the page, `base` elements, image submit
@@ -1739,7 +1760,7 @@ Interactive `search` and secure forms without a specified item each
 check authorized connections on demand, apart from the
 [names kept in memory](#login-names-in-memory). For search, ordinary choices
 and Auto without [site trust](#trusted-sites), a Login's website must
-match the exact HTTPS origin, not just a related domain. Search gives the
+match the exact origin, not just a related domain. Search gives the
 bot matching titles with usernames when available, as in the paired
 user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
@@ -1761,7 +1782,7 @@ is never used, but **stays in memory until the next lookup**, a lock or a
 restart. No timer removes it.
 
 - **What is kept.** For each login its internal locator, title, verified
-  username and the HTTPS origins of its websites, per workspace, connection
+  username and the origins of its websites, per workspace, connection
   revision and Vault epoch. Never values, field references, codes, or the
   path or query of a website. The list is never written to disk, the database
   or a log. Someone who can read the engine's memory can read it.
@@ -1804,10 +1825,13 @@ An engine asks its reader for this with two private operations that
 | `usernames` | `logins`: 1 to 64 IDs from that list | Those that could be read, with `username` if they have one |
 
 **Older nodes refuse both.** Through them only the lookups that never use kept
-names work, so update nodes along with the engine.
+names work, so update nodes along with the engine. An older node also refuses
+every lookup for an [HTTP site](#sign-in-over-http). An engine older than its
+node refuses the whole `all_logins` list if any login in it has an HTTP
+website, so update the engine first.
 
 For both readers the private `other_logins` operation takes the same
-canonical HTTPS `origin` as `logins` but lists only active, versioned
+canonical `origin` as `logins` but lists only active, versioned
 logins **without** an exact match, including a missing website. Neither
 `browse_provider` nor the bot's `catalog` exposes this operation. Only
 the [paired form](#vault-and-secure-forms) can request it, or the engine
@@ -1818,7 +1842,7 @@ results. The same reader access rules, output validation and limits apply.
 | Field of `other_logins` | Value |
 | --- | --- |
 | `action` | `other_logins` |
-| `origin` | The page's exact HTTPS origin, up to 512 bytes |
+| `origin` | The page's exact HTTPS or HTTP origin, up to 512 bytes |
 | `query` | Optional search text, up to 1,100 bytes: not blank, no control characters. Refused for every other action and by older readers |
 
 The engine always sends one. With it, the 1Password reader looks up usernames
@@ -1890,7 +1914,7 @@ for recovery.
 - `vault` and `item` IDs, the listed positive `version` (no edit if
   absent) and `no_passkey: true` for this save only.
 - Optional nonblank `title` (up to 512 UTF-8 bytes) and `website`
-  (absolute HTTPS URL without credentials, query or fragment). This
+  (absolute HTTPS or HTTP URL without credentials, query or fragment). This
   changes only the primary website. Review all remaining sites too:
   existing bot grants can allow automatic login at matching origins.
 - Required `values` object with up to 16 nonempty replacements keyed by
@@ -1970,7 +1994,7 @@ only when resolving `otp`. It never submits a seed.
 Neither the app nor the bot gets those references.
 
 For search, ordinary live choices and Auto without [site trust](#trusted-sites)
-the website must specify HTTPS and match the exact origin. A bare domain
+the website must specify HTTPS or HTTP and match the exact origin. A bare domain
 isn't enough. The reader uses the item's positive
 `modificationDatetime` as its version, not a hash of the values. The
 paired form uses a request-local choice ID, not the catalog UUID.

@@ -181,7 +181,7 @@ it: the card asks the \
 user about it, and only a login they already trust there under that name is used without asking. \
 Never invent one or browse catalog or search to find one. Use choose_login if the user wants to \
 choose. Only where login answers no_fields or refuses on Manual, or for \
-a form that is no sign-in, use op search with the exact HTTPS origin, then op request with targets \
+a form that is no sign-in, use op search with the page's exact origin (http and https are different sites), then op request with targets \
 from one fresh snapshot without offset, as the guide says; never mix Secure fill targets and \
 Secure form targets. Only the user can choose, confirm or trust a different-site login. \
 Login works alike in every turn, whatever started it. Only a conversation on Discord or Slack has \

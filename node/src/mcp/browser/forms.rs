@@ -74,7 +74,6 @@ pub(super) fn submission(args: &Map<String, Value>) -> Result<Submission<'_>, &'
         || binding.len() != 32
         || !binding.bytes().all(|byte| byte.is_ascii_hexdigit())
         || bot <= 0
-        || url.scheme() != "https"
         || url.origin().ascii_serialization() != origin
         || !(1..=16).contains(&pairs.len())
     {
@@ -387,9 +386,10 @@ impl<'a> Active<'a> {
         let frame = find(&tree, &frame.id).ok_or(FAILED)?;
         let part = |name: &str| frame[name].as_str().unwrap_or_default();
         let href = format!("{}{}", part("url"), part("urlFragment"));
+        // Never HTTP and HTTPS on one page: `form.js` refuses HTTPS there too.
         Ok(web_url(&href)
             .ok()
-            .filter(|url| url.scheme() == "https")
+            .filter(|url| url.scheme() == self.url.scheme())
             .and_then(|_| Document::new(page, frame, href)))
     }
 
@@ -648,9 +648,6 @@ impl Document {
 
     /// The unique ID of its isolated world.
     async fn world(&mut self) -> Result<String, &'static str> {
-        if !self.href.starts_with("https:") {
-            return Err(FAILED);
-        }
         let page = &mut self.page;
         page.command("Runtime.enable", json!({})).await?;
         let world = json!({"frameId": page.frame, "worldName": WORLD});
@@ -866,6 +863,11 @@ mod tests {
         let valid = json!({"bot_id": 1, "origin": "https://example.com", "binding":"a".repeat(32), "inputs": [["a", "one"], ["b", "two"]]});
         let accepts = |args: &Value| submission(args.as_object().expect("object")).is_ok();
         assert!(accepts(&valid));
+        for origin in ["http://example.com", "http://192.168.0.10:8080"] {
+            let mut plain = valid.clone();
+            plain["origin"] = origin.into();
+            assert!(accepts(&plain));
+        }
         for (key, value) in [
             ("bot_id", json!(0)),
             ("binding", json!("")),
@@ -874,7 +876,9 @@ mod tests {
             ("origin", json!("https://example.com/")),
             ("origin", json!("https://127.0.0.1")),
             ("origin", json!("https://example.com:443")),
-            ("origin", json!("http://example.com")),
+            ("origin", json!("http://example.com:80")),
+            ("origin", json!("http://127.0.0.1")),
+            ("origin", json!("ftp://example.com")),
             ("inputs", json!([])),
             ("inputs", json!([["a", "1"], ["a", "2"]])),
             ("inputs", json!([["a b", "value"]])),
@@ -1212,12 +1216,13 @@ mod tests {
 
     /// The header and the review of a page that shows `shown`.
     async fn reviewed(shown: Vec<Shown>) -> (Value, Review) {
+        let url = shown[0].url.clone();
         let port = chrome(shown).await;
         let tabs = json!({"tabs": [
-            {"active": true, "type": "page", "targetId": TOP, "url": TOP_URL}
+            {"active": true, "type": "page", "targetId": TOP, "url": url}
         ]});
         let endpoint = json!({"cdpUrl": format!("ws://127.0.0.1:{port}/devtools/browser/test")});
-        let snapshot = json!({"origin": TOP_URL});
+        let snapshot = json!({"origin": url});
         let (header, review) = review(&snapshot, &tabs, &endpoint, "document")
             .await
             .expect("review");
@@ -1235,12 +1240,13 @@ mod tests {
         origin: &str,
         target: &str,
     ) -> Result<Value, &'static str> {
+        let url = Url::parse(&shown[0].url).expect("url");
         let port = chrome(shown).await;
         let inputs = json!([[target, "private"]]);
         let active = Active {
             port,
             target: TOP,
-            url: Url::parse(TOP_URL).expect("url"),
+            url,
         };
         let request = Submission {
             bot: 1,
@@ -1297,6 +1303,44 @@ mod tests {
                 assert_eq!(filled, Ok("idp".into()));
                 shown.pop();
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_http_works_too_but_never_stands_in_for_https() {
+        let role = Some("password");
+        let mut page = shown(&[]);
+        page[0].role = role;
+        page[0].url = "http://10.0.0.5:8080/login".into();
+        let mut framed = shown(&[("idp", TOP, TOP, role)]);
+        framed[0].url = "http://www.example.com/".into();
+        framed[1].url = "http://idp.example/login".into();
+        for (shown, origin, https) in [
+            (page, "http://10.0.0.5:8080", "https://10.0.0.5:8080"),
+            (framed, "http://idp.example", "https://idp.example"),
+        ] {
+            let (header, review) = reviewed(shown.clone()).await;
+            assert_eq!(header["origin"], origin);
+            assert!(review.password("@fill:1"));
+            let id = shown.last().expect("document").id;
+            let fill = |shown, origin| filled(shown, &review, origin, "@fill:1");
+            assert_eq!(fill(shown.clone(), origin).await, Ok(id.into()));
+            // Neither a request nor a page of the other scheme.
+            assert_eq!(fill(shown.clone(), https).await, Err(FAILED));
+            let mut moved = shown;
+            for shown in &mut moved {
+                shown.url = shown.url.replacen("http:", "https:", 1);
+            }
+            assert_eq!(fill(moved, origin).await, Err(FAILED));
+        }
+        // A frame of the other scheme is passed over, whichever is around it.
+        for (top, frame) in [("http", "https"), ("https", "http")] {
+            let mut mixed = shown(&[("idp", TOP, TOP, role)]);
+            mixed[0].url = format!("{top}://www.example.com/");
+            mixed[1].url = format!("{frame}://idp.example/login");
+            let (header, review) = reviewed(mixed).await;
+            assert_eq!(header["origin"], format!("{top}://www.example.com"));
+            assert!(review.frame.is_none());
         }
     }
 

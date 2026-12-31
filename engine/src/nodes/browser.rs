@@ -1338,7 +1338,8 @@ impl Hub {
             || !binding.bytes().all(|byte| byte.is_ascii_hexdigit())
             || !(1..=16).contains(&inputs.len())
             || !Url::parse(origin).is_ok_and(|url| {
-                url.scheme() == "https" && url.origin().ascii_serialization() == origin
+                matches!(url.scheme(), "http" | "https")
+                    && url.origin().ascii_serialization() == origin
             })
         {
             return Err(Fault::Invalid);
@@ -1806,7 +1807,7 @@ mod tests {
             Some(Fault::Invalid)
         );
         for origin in [
-            "http://example.com",
+            "ftp://example.com",
             "https://example.com/",
             "https://user@example.com",
         ] {

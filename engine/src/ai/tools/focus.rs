@@ -202,7 +202,13 @@ impl FormReview {
         }
         let header_end = text.len() - page.len();
         let mut shown = Vec::with_capacity(json.len());
-        if site(page).is_some_and(|page| page != review.origin) {
+        if let Some(page) = site(page).filter(|page| *page != review.origin) {
+            // Nobody on the page could tell that a frame in it is not as safe
+            // as its address says, or that the page around a safe one is not.
+            let secure = |origin: &str| origin.starts_with("https:");
+            if secure(&page) != secure(&review.origin) {
+                return Err(Fault::Unavailable);
+            }
             vault::validate_origin(&review.origin).map_err(|_| Fault::Unavailable)?;
             shown.extend_from_slice(b"Secure fill origin: ");
             shown.extend_from_slice(review.origin.as_bytes());
@@ -1573,6 +1579,35 @@ mod tests {
         for odd in ["https://a.example\nurl: x", "http://a.example", ""] {
             assert_eq!(snapshot(odd), Err(Fault::Unavailable), "{odd}");
             assert!(form(odd).is_err());
+        }
+    }
+
+    #[test]
+    fn a_frame_and_the_page_around_it_have_the_same_scheme() {
+        for (page, frame, bound) in [
+            ("http://www.example.com", "http://signin.example.net", true),
+            (
+                "https://www.example.com",
+                "http://signin.example.net",
+                false,
+            ),
+            (
+                "http://www.example.com",
+                "https://signin.example.net",
+                false,
+            ),
+            ("https://www.example.com", "http://www.example.com", false),
+        ] {
+            let focus = Focus::default();
+            let header = json!({"origin":frame, "binding":"private", "targets":[], "direct":[
+                {"target":"@fill:1", "type":"password", "role":"password"}
+            ]});
+            let text = format!("Croffle-private-form/1 {header}\nurl: {page}/account\n\n@e1");
+            let mut result = Ok(output(&text, None));
+            focus.settle_browser(Target::Default, "snapshot", 1, 3, None, &mut result);
+            assert_eq!(result.is_ok(), bound, "{frame} in {page}");
+            let form = focus.take_form(frame, [("@fill:1", "password")], 3);
+            assert_eq!(form.is_ok(), bound, "{frame} in {page}");
         }
     }
 
