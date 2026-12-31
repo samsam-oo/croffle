@@ -38,7 +38,7 @@ struct Bound<'a> {
     pictures: Vec<Source>,
 }
 
-fn parse(body: Value) -> Result<Map<String, Value>, Fault> {
+pub fn parse(body: Value) -> Result<Map<String, Value>, Fault> {
     match body {
         Value::Object(map) if map.len() <= 24 => Ok(map),
         _ => Err(Fault::Invalid),
@@ -448,7 +448,7 @@ async fn execute_inner(
     .await
 }
 
-pub(in crate::ai::tools) fn image_output(text: &str) -> Option<ToolOutput> {
+pub fn image_output(text: &str) -> Option<ToolOutput> {
     let value: Value = serde_json::from_str(text).ok()?;
     let image = value.get("image")?;
     let mime = match image.get("mime")?.as_str()? {

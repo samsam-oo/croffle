@@ -48,7 +48,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 
-use super::{manage, parse};
+use super::{manual, parse};
 use crate::Fault;
 use crate::auth::Auth;
 use crate::auth::lock_devices;
@@ -62,7 +62,7 @@ use crate::guides::{Guide, guides};
 mod topics;
 
 /// How the agent's `croffle` tool uses skills.
-pub(super) const HELP: &str = "/skill <JSON object> drafts and enables this bot's skills: \
+pub const HELP: &str = "/skill <JSON object> drafts and enables this bot's skills: \
 reusable instructions stored as documents with metadata.kind \"skill\"; never add bot_id or \
 session_id. op is one of: \
 {\"op\":\"create\",\"title\":\"…\",\"summary\":\"…\",\"content\":\"<Markdown>\",\"shared\"?:true} \
@@ -103,7 +103,7 @@ const DEFAULT_LIST: i64 = 20;
 const MAX_LIST: i64 = 50;
 /// Most bytes of the skills of one `list` answer.
 const MAX_LIST_BYTES: usize = 24 * 1024;
-pub(crate) mod device;
+pub mod device;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,7 +159,7 @@ struct Demote {
 
 /// Whether a `/skill` request makes more text reach an AI, or reach more
 /// bots, and so follows the bot's approval policy for skills.
-pub(super) fn gated(op: &str, request: &Value) -> bool {
+pub fn gated(op: &str, request: &Value) -> bool {
     match op {
         "enable" | "promote" => true,
         "create" => request["shared"] == true,
@@ -172,11 +172,7 @@ pub(super) fn gated(op: &str, request: &Value) -> bool {
 /// `Conflict` for a stale version and a title another shared skill has;
 /// `Limited` for enabling or sharing a skill whose summary or body is too long
 /// to show; `Forbidden` for a denied approval.
-pub(super) async fn execute(
-    context: &super::Context<'_>,
-    op: &str,
-    body: Value,
-) -> Result<Value, Fault> {
+pub async fn execute(context: &super::Context<'_>, op: &str, body: Value) -> Result<Value, Fault> {
     let gated = gated(op, &body);
     match op {
         "create" => match parse::<Create>(body) {
@@ -263,7 +259,7 @@ fn manual() -> Value {
     json!({
         "name": MANAGE,
         "summary": "Set up and change Croffle itself with /manage.",
-        "content": manage::GUIDE,
+        "content": manual::GUIDE,
     })
 }
 
@@ -647,7 +643,7 @@ async fn demote(context: &super::Context<'_>, request: Demote) -> Result<Value, 
 
 /// Answers `fault` of a request refused before its approval, recorded
 /// here under `Manual` and by the caller under `Auto`.
-async fn refused(context: &super::Context<'_>, fault: Fault) -> Result<Value, Fault> {
+pub async fn refused(context: &super::Context<'_>, fault: Fault) -> Result<Value, Fault> {
     if context.manual() {
         super::record(context, context.device, 0, Err(fault)).await?;
     }
@@ -715,7 +711,7 @@ mod tests {
         let text = super::super::answer(manual()).expect("one answer");
         let read: Value = serde_json::from_str(&text).expect("a JSON answer");
         assert_eq!(read["name"], "manage");
-        assert_eq!(read["content"], manage::GUIDE);
+        assert_eq!(read["content"], manual::GUIDE);
     }
 
     #[test]

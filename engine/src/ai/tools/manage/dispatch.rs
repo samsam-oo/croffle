@@ -925,7 +925,7 @@ impl Plan {
             Op::RevokeDevice => api::revoke_device(state, node, request).await,
             Op::Chat => chat::tree::organize::post(state, request).await,
             Op::CancelTurn => chat::cancel(state, request).await,
-            Op::Schedules => schedule::handle(state, request).await,
+            Op::Schedules => schedule::handle(services(&state), request).await,
             Op::AddAccount => data::create(State(state.ai_state()), request).await,
             Op::RenameAccount => data::rename(State(state.ai_state()), request).await,
             Op::RemoveAccount => data::remove(State(state.ai_state()), request).await,

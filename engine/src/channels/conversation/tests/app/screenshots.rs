@@ -2,7 +2,7 @@
 //! conversation it answers, on Discord and on Slack.
 
 use super::*;
-use crate::channels::testing::{JPEG, Screen, last_call, png, uploaded};
+use crate::testing::{JPEG, Screen, last_call, png, uploaded};
 
 const SCREENSHOT: &str = r#"/computer {"type":"screenshot"}"#;
 

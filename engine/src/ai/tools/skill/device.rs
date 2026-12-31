@@ -30,7 +30,8 @@ use super::{
 use crate::auth::lock_devices;
 use crate::documents::{self, Actor, Unique};
 use crate::events::Events;
-use crate::http::{self, AppState, MAX_IDEA_BYTES};
+use crate::http::{self, MAX_IDEA_BYTES};
+use crate::services::Services;
 use crate::{Fault, api};
 
 #[derive(Deserialize)]
@@ -219,7 +220,7 @@ const HISTORY: &str = concat!(
 
 /// `POST /api/skills`: [`execute`] for the calling device. Answers `200` with
 /// the result.
-pub(crate) async fn handle(State(state): State<AppState>, request: HttpRequest) -> Response {
+pub async fn handle(State(state): State<Services>, request: HttpRequest) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -238,7 +239,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: HttpRequest) 
 /// unknown skill or bot, and credential-shaped text; `Conflict` for a stale
 /// version and a name already taken; `Limited` for a text too long to enable;
 /// `Unauthorized` for a revoked device.
-pub(crate) async fn execute(
+pub async fn execute(
     pool: &PgPool,
     events: &Events,
     device: i64,

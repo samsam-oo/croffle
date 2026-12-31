@@ -14,7 +14,7 @@ const TYPED: u32 = 120;
 /// What answers a question without its card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Quick {
+pub enum Quick {
     Text,
     Boolean,
     Choice,
@@ -23,7 +23,7 @@ pub(crate) enum Quick {
 /// How the stored `prompt` can be answered by someone who has read only its
 /// title and the question's; `None` when the card says or shows more than
 /// that, or takes another kind of answer.
-pub(crate) fn quick(prompt: &str) -> Option<Quick> {
+pub fn quick(prompt: &str) -> Option<Quick> {
     let prompt: Prompt = serde_json::from_str(prompt).ok()?;
     let [question] = &prompt.questions[..] else {
         return None;

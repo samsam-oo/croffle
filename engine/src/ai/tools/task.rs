@@ -26,7 +26,7 @@ use super::{page, parse};
 use crate::Fault;
 
 /// How the agent's `croffle` tool uses tasks.
-pub(super) const HELP: &str = "/task <JSON object> keeps this bot's task list; never add bot_id or \
+pub const HELP: &str = "/task <JSON object> keeps this bot's task list; never add bot_id or \
 session_id. Tasks are documents of this bot with metadata kind task. op is one of: \
 {\"op\":\"create\",\"title\":\"…\",\"content\"?:\"<Markdown>\",\"priority\"?:p} adds a pending \
 task, priority normal unless given; \
@@ -139,11 +139,7 @@ struct Complete {
 /// Faults: `Invalid` for a malformed request, an out-of-range value, or an
 /// ID that is no task of the bot; `Conflict` for a stale `version`; and
 /// whatever [`Context::document`](super::Context::document) answers.
-pub(super) async fn execute(
-    context: &super::Context<'_>,
-    op: &str,
-    body: Value,
-) -> Result<Value, Fault> {
+pub async fn execute(context: &super::Context<'_>, op: &str, body: Value) -> Result<Value, Fault> {
     match op {
         "create" => {
             let request: Create = parse(body)?;

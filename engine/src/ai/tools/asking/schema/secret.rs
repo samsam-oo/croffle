@@ -482,7 +482,7 @@ fn listed(rest: &str) -> bool {
 
 /// Whether `rest`, the text after a name, asks for what was named or, after
 /// a `label`, is over.
-fn requested(rest: &str, label: bool) -> bool {
+pub fn requested(rest: &str, label: bool) -> bool {
     let asks = |rest: &str| {
         let mut rest = rest.trim_start();
         while let Some(after) = FILLERS.iter().find_map(|word| rest.strip_prefix(word)) {

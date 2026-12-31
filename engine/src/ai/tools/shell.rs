@@ -217,7 +217,7 @@ struct Detail<'a> {
 /// Splits the purpose line off `command`, trimmed as [`risk::parse`] gives
 /// it: the text after a leading `# `, and the command on the lines below.
 /// `None` without such a line or without anything below it.
-pub(super) fn split(command: &str) -> Option<(&str, &str)> {
+pub fn split(command: &str) -> Option<(&str, &str)> {
     let (purpose, command) = command.strip_prefix("# ")?.split_once('\n')?;
     let command = command.trim();
     (!command.is_empty()).then_some((purpose, command))
@@ -225,7 +225,7 @@ pub(super) fn split(command: &str) -> Option<(&str, &str)> {
 
 /// The label of `command`, without its purpose line, whose text is
 /// `purpose`: the operation, and the details that are known and safe.
-pub(super) fn label(command: &str, purpose: Option<&str>) -> Cow<'static, str> {
+pub fn label(command: &str, purpose: Option<&str>) -> Cow<'static, str> {
     let base = kind(command);
     let (programs, more) = programs(command);
     let detail = Detail {
@@ -623,7 +623,7 @@ fn kind(command: &str) -> &'static str {
 /// Whether `command` only reads, so that it may run beside other reads: a
 /// known look at files or a repository, without an option that writes a file
 /// or runs another program. Whatever this cannot tell does not.
-pub(super) fn reads(command: &str) -> bool {
+pub fn reads(command: &str) -> bool {
     let command = split(command).map_or(command, |(_, command)| command);
     matches!(kind(command), STATUS | DIFF | SEARCH | LIST)
         && !command
@@ -652,7 +652,7 @@ fn differs(label: &str, program: &str, word: &str) -> bool {
 /// The node ends every command that ran with a status line of its own, so
 /// that last line decides: a command may itself print `error: ` first, or
 /// a status earlier. Without one, `error: ` marks a failed node tool.
-pub(super) fn outcome(output: &str) -> &'static str {
+pub fn outcome(output: &str) -> &'static str {
     let last = output.rsplit('\n').next().unwrap_or_default();
     let within = |start: &str| last.strip_prefix(start)?.strip_suffix(']');
     let failed = |code: &str| code.parse::<i64>().is_ok_and(|code| code != 0);

@@ -14,7 +14,7 @@ use crate::{Fault, guard};
 
 /// Only marked commands use direct argv. Decode before detecting markers, so
 /// JSON escapes cannot bypass either the credential guard or the private RPC.
-pub(super) fn argv(command: &str) -> Result<Option<Vec<String>>, Fault> {
+pub fn argv(command: &str) -> Result<Option<Vec<String>>, Fault> {
     if !command.trim_start().starts_with('[') && !marked(command) {
         return Ok(None);
     }
@@ -40,7 +40,7 @@ pub(super) fn argv(command: &str) -> Result<Option<Vec<String>>, Fault> {
     Ok(Some(argv))
 }
 
-pub(super) async fn reachable(context: &Context<'_>, node: Option<i64>) -> Result<i64, Fault> {
+pub async fn reachable(context: &Context<'_>, node: Option<i64>) -> Result<i64, Fault> {
     let node = match node {
         Some(node) => node,
         None => context.nodes.only(context.pool, SHELL, context.bot).await?,
@@ -52,7 +52,7 @@ pub(super) async fn reachable(context: &Context<'_>, node: Option<i64>) -> Resul
     Ok(node)
 }
 
-pub(super) async fn prepare(context: &Context<'_>, argv: &[String]) -> Result<Plan, Fault> {
+pub async fn prepare(context: &Context<'_>, argv: &[String]) -> Result<Plan, Fault> {
     let inputs: Vec<_> = argv.iter().map(String::as_str).collect();
     Plan::prepare(
         context.pool,
@@ -66,13 +66,13 @@ pub(super) async fn prepare(context: &Context<'_>, argv: &[String]) -> Result<Pl
 }
 
 /// This is a single approval for both the exact command and all its secret uses.
-pub(super) async fn gated(context: &Context<'_>, plan: &Plan) -> Result<bool, Fault> {
+pub async fn gated(context: &Context<'_>, plan: &Plan) -> Result<bool, Fault> {
     Ok(context.approvals().await?.commands == ApprovalMode::Manual || plan.requires_approval())
 }
 
 /// Authorize after provider I/O, then hold these locks until the complete frame
 /// is written. Nothing remains queued after the authorization is released.
-pub(super) async fn authorize(
+pub async fn authorize(
     context: &Context<'_>,
     allowed: Allowed,
     node: i64,
@@ -92,7 +92,7 @@ pub(super) async fn authorize(
     Ok(tx)
 }
 
-pub(super) async fn carried(
+pub async fn carried(
     tx: sqlx::Transaction<'static, sqlx::Postgres>,
     written: oneshot::Receiver<()>,
 ) -> Result<(), Fault> {
@@ -105,7 +105,7 @@ pub(super) async fn carried(
     .map_err(|_| Fault::Unavailable)?
 }
 
-pub(super) async fn execute(
+pub async fn execute(
     context: &Context<'_>,
     focus: &Focus,
     auth: &Auth,

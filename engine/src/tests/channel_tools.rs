@@ -21,11 +21,11 @@ use crate::ai::tools::{self, Context, Focus};
 use crate::channels::commands::{self, Operation};
 use crate::channels::mocks::Loopback;
 use crate::channels::registry::{self, Connection, Secrets};
-use crate::channels::testing::Database;
 use crate::channels::{Adapter, Channels, Command, Sink};
 use crate::config::ApprovalMode;
 use crate::http::AppState;
 use crate::ingress::IngressPolicy;
+use crate::testing::Database;
 use crate::{Fault, server};
 
 mod directory;

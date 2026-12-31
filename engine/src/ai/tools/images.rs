@@ -67,10 +67,10 @@ mod generate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use generate::{Drawing, Loss};
+pub use generate::{Drawing, Loss};
 
 /// How the agent's `croffle` tool uses `/images`.
-pub(super) const HELP: &str = "/images {\"images\":[s,...],\"caption\"?:s} shows the user 1 to 6 \
+pub const HELP: &str = "/images {\"images\":[s,...],\"caption\"?:s} shows the user 1 to 6 \
 pictures in this chat, in that order, as one gallery with the caption under it. Each s is the \
 https URL of a JPEG or PNG file on a public site: the file itself, not a page that shows it, \
 without a redirect, sign-in, or secret in it, at most 1024 bytes long. For a JPEG or PNG file on a \
@@ -129,7 +129,7 @@ struct Body {
 }
 
 /// Where a picture comes from.
-pub(super) enum Source {
+pub enum Source {
     /// The declared type and the decoded bytes of a `data:` URL.
     Inline(&'static str, Vec<u8>),
     Remote(Url),
@@ -170,7 +170,7 @@ struct Shown<'a> {
 
 /// Why no picture is shown.
 #[derive(Debug)]
-pub(super) enum Failure {
+pub enum Failure {
     /// As for any other action.
     Fault(Fault),
     /// Something about one picture that a fault code alone does not tell.
@@ -184,11 +184,11 @@ pub(super) enum Failure {
 }
 
 /// What came of a request in an automatic reply.
-pub(crate) struct Posted {
+pub struct Posted {
     /// The answer for the CLI.
-    pub(crate) text: String,
+    pub text: String,
     /// Whether pictures were posted.
-    pub(crate) shown: bool,
+    pub shown: bool,
 }
 
 impl Posted {
@@ -198,7 +198,7 @@ impl Posted {
 }
 
 /// The JSON after the verb of an `/images` action.
-pub(super) fn split(action: &str) -> Option<&str> {
+pub fn split(action: &str) -> Option<&str> {
     let (verb, body) = action.split_once(char::is_whitespace)?;
     (verb == "/images").then_some(body)
 }
@@ -212,11 +212,7 @@ pub(super) fn split(action: &str) -> Option<&str> {
 /// `Unavailable` for a file that cannot be loaded, `Conflict` for a
 /// screenshot that `focus`, the turn's own, does not hold and once the turn
 /// is no longer running, and `Unauthorized` for a revoked device.
-pub(super) async fn execute(
-    context: &Context<'_>,
-    focus: &Focus,
-    body: &str,
-) -> Result<String, Fault> {
+pub async fn execute(context: &Context<'_>, focus: &Focus, body: &str) -> Result<String, Fault> {
     let Gallery {
         mut sources,
         caption,
@@ -254,7 +250,7 @@ pub(super) async fn execute(
 /// [`execute`] for the `/images` request `action` of an automatic reply in a
 /// channel conversation: posts the pictures at `destination`, as an upload
 /// ([`channel`]) with the permissions and approvals of one.
-pub(crate) async fn post(
+pub async fn post(
     context: &Context<'_>,
     focus: &Focus,
     action: &str,
@@ -482,7 +478,7 @@ impl Source {
 
     /// Whom the user is asked to let the engine contact, which file to let it
     /// read, or what else is shown beside that.
-    pub(super) fn shown(&self) -> Cow<'_, str> {
+    pub fn shown(&self) -> Cow<'_, str> {
         match self {
             Self::Inline(..) => "inline".into(),
             Self::Screenshot(_) => "screenshot".into(),
@@ -520,7 +516,7 @@ enum Waiting {
 /// such picture, or when what needs
 /// neither node nor download is already more than [`MAX_TOTAL`]. Node files are
 /// read one after the other, for `device` and before any download.
-pub(super) async fn load(
+pub async fn load(
     context: &Context<'_>,
     focus: &Focus,
     device: i64,
@@ -849,7 +845,7 @@ impl From<Fault> for Failure {
 }
 
 impl Failure {
-    pub(super) fn fault(&self) -> Fault {
+    pub fn fault(&self) -> Fault {
         match self {
             Self::Fault(fault) | Self::Told { fault, .. } => *fault,
         }
@@ -867,7 +863,7 @@ impl Failure {
     }
 
     /// [`Failure::answer`] where the caller goes on with the fault.
-    pub(super) fn told(self) -> Option<String> {
+    pub fn told(self) -> Option<String> {
         self.answer().ok()
     }
 

@@ -26,7 +26,7 @@ use super::parse;
 use crate::Fault;
 
 /// How the agent's `croffle` tool uses the notes of a chat.
-pub(super) const HELP: &str = "/thread <JSON object> keeps short notes for this direct chat only, \
+pub const HELP: &str = "/thread <JSON object> keeps short notes for this direct chat only, \
 for what the user asks to keep just here; no other chat, bot, or search sees them, and they are no \
 document; never add bot_id or session_id. op is one of: \
 {\"op\":\"read\"} answers the Notes {version,content}, version 0 before the first note; \
@@ -58,7 +58,7 @@ struct Clear {
 
 /// What `op` is logged as: a step of the bot's memory, like the ones on its
 /// documents.
-pub(super) fn label(op: &str) -> &'static str {
+pub fn label(op: &str) -> &'static str {
     if op == "read" {
         r#"/memory read {"scope":"thread"}"#
     } else {
@@ -67,7 +67,7 @@ pub(super) fn label(op: &str) -> &'static str {
 }
 
 /// Runs one `/thread` request on the turn's chat and answers its notes.
-pub(super) async fn execute(
+pub async fn execute(
     context: &super::Context<'_>,
     op: &str,
     request: Value,

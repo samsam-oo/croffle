@@ -64,7 +64,7 @@ impl Problem {
         Self { at: Some(at), what }
     }
 
-    pub(super) fn running(what: &'static str) -> Self {
+    pub fn running(what: &'static str) -> Self {
         Self { at: None, what }
     }
 }
@@ -199,7 +199,7 @@ enum Expr {
 pub(super) struct Query(Expr);
 
 impl Query {
-    pub(super) fn parse(text: &str) -> Result<Self, Problem> {
+    pub fn parse(text: &str) -> Result<Self, Problem> {
         if text.len() > MAX_QUERY {
             return Err(Problem::running("the query is over 1024 bytes"));
         }

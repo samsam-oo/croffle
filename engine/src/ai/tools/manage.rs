@@ -111,13 +111,13 @@ use crate::mcp::oauth::{COMPLETION_LIFETIME, native_port};
 use crate::{Fault, accounts, api, chat, guard, settings};
 
 mod dispatch;
+#[cfg(test)]
 mod help;
 mod setup;
 #[cfg(test)]
 mod tests;
 
 use dispatch::Plan;
-pub(super) use help::GUIDE;
 
 pub(crate) use crate::approvals::MANAGE as PREFIX;
 

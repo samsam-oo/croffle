@@ -57,7 +57,7 @@ pub(super) struct Order {
 
 impl Order {
     /// The request of `body`, without its `op`.
-    pub(super) fn parse(body: Map<String, Value>) -> Result<Self, Fault> {
+    pub fn parse(body: Map<String, Value>) -> Result<Self, Fault> {
         let Body {
             prompt,
             images,
@@ -168,7 +168,7 @@ pub(super) async fn execute(
 }
 
 /// A picture that is being made, by the `ai_tool` event that shows it.
-pub(crate) struct Drawing {
+pub struct Drawing {
     device: i64,
     bot: i64,
     session: i64,
@@ -179,7 +179,7 @@ pub(crate) struct Drawing {
 impl Drawing {
     /// Logs in `tx` that a picture is being made in a turn of `bot`. The caller
     /// checked there that the turn runs.
-    pub(crate) async fn begin(
+    pub async fn begin(
         tx: &mut Transaction<'_, Postgres>,
         device: i64,
         bot: i64,
@@ -199,7 +199,7 @@ impl Drawing {
     /// Stores in `tx` how it ended and, given a caption, the gallery that shows
     /// the picture, whose cursor it answers. Without one the picture goes
     /// somewhere else. The caller checked in `tx` that the turn runs.
-    pub(crate) async fn end(
+    pub async fn end(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         drawn: &Drawn,
@@ -440,7 +440,7 @@ fn unposted(fault: Fault) -> String {
 /// Why an answer outside the app comes without a picture its model made, or
 /// tried to make, itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Loss {
+pub enum Loss {
     Unmade(Unmade),
     /// The place of the answer did not take it.
     Unposted(Fault),
@@ -450,7 +450,7 @@ pub(crate) enum Loss {
 
 impl Loss {
     /// What the answer says about it, to people who may not know croffle.
-    pub(crate) fn note(self, korean: bool) -> &'static str {
+    pub fn note(self, korean: bool) -> &'static str {
         let (other, translated) = match self {
             Self::Nowhere => (
                 "(A picture was made, but it cannot be shown here.)",

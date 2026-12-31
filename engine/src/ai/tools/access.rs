@@ -41,11 +41,11 @@ use crate::risk::{self, Op};
 
 /// Most calls of one turn on one node, or at MCP servers, at once: one less
 /// than a node takes, so that a turn alone never fills it.
-pub(crate) const MAX_SHARED: usize = MAX_TASKS - 1;
+pub const MAX_SHARED: usize = MAX_TASKS - 1;
 
 /// What one call uses.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Access {
+pub enum Access {
     /// Everything: no other call runs beside it.
     Turn,
     Lanes(Vec<Use>),
@@ -53,7 +53,7 @@ pub(crate) enum Access {
 
 /// How a call uses one lane.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Use {
+pub struct Use {
     lane: Lane,
     /// Whether no other call may use it meanwhile.
     alone: bool,
@@ -129,7 +129,7 @@ struct File {
 impl Access {
     /// What the action text of a call uses; `focus` is that of its turn.
     /// Reads it by the parsers and in the order of [`super::execute`].
-    pub(crate) fn of(action: &str, focus: &Focus) -> Self {
+    pub fn of(action: &str, focus: &Focus) -> Self {
         let used = match action.split_once(char::is_whitespace) {
             Some((
                 verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule"
@@ -144,14 +144,14 @@ impl Access {
     }
 
     /// Whether the two may not run at the same time.
-    pub(crate) fn conflicts(&self, other: &Self) -> bool {
+    pub fn conflicts(&self, other: &Self) -> bool {
         self.any(other, true, |one, two| {
             (one.alone || two.alone) && one.lane.meets(&two.lane)
         })
     }
 
     /// Whether the two may take tasks of the same node or MCP server.
-    pub(crate) fn crowds(&self, other: &Self) -> bool {
+    pub fn crowds(&self, other: &Self) -> bool {
         self.any(other, false, |one, two| one.lane.crowds(&two.lane))
     }
 

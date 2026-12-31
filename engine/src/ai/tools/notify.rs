@@ -29,7 +29,7 @@ use crate::chat::notice::{self, Draft, Route};
 use crate::guard;
 
 /// How the agent's `croffle` tool uses `/notify`.
-pub(super) const HELP: &str = "/notify <JSON object> tells another private chat of the user one \
+pub const HELP: &str = "/notify <JSON object> tells another private chat of the user one \
 fact; never add bot_id or session_id. op is one of: \
 {\"op\":\"list\"} answers {\"chats\":[{\"id\":n,\"title\":s|null,\"bot\":{\"id\":n,\"name\":s},\
 \"same_bot\":bool}]}, the chats you can notify, this bot's first, the latest used first, at most \
@@ -63,11 +63,7 @@ struct Send {
 
 /// Whether the policy for bot handoffs decides this request: a `send` to a
 /// chat of another bot.
-pub(super) async fn gated(
-    context: &super::Context<'_>,
-    op: &str,
-    request: &Value,
-) -> Result<bool, Fault> {
+pub async fn gated(context: &super::Context<'_>, op: &str, request: &Value) -> Result<bool, Fault> {
     if op != "send" {
         return Ok(false);
     }
@@ -89,7 +85,7 @@ pub(super) async fn gated(
 /// chat, this chat, and a text out of range; `Forbidden` for a chat that may
 /// not and for a denied approval; `Limited` over a limit. Logs the
 /// outcome of a `send` itself.
-pub(super) async fn execute(
+pub async fn execute(
     context: &super::Context<'_>,
     op: &str,
     request: Value,

@@ -1,55 +1,169 @@
-//! What the SQL tests below [`crate::channels`] share: a migrated database
-//! of their own in the cluster of `DATABASE_URL`, and paired devices. And
-//! [`Loopback`], for tests that go through the engine's own HTTP server, and
-//! [`Screen`], for those whose bot takes screenshots, and [`codex`], for those
-//! that have pictures made.
+//! What the tests of tool calls share: [`Workspace`], a workspace without its
+//! chats, [`Screen`], for a bot that takes screenshots, and [`codex`], for one
+//! that has pictures made.
 
 use std::fs;
 use std::net::IpAddr;
+use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::db::PgPool;
+use axum::Router;
+use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-pub(crate) use croffle_engine_core::testing::Database;
+pub use croffle_engine_core::testing::*;
 
+use crate::Fault;
+use crate::accounts::ROUTE_BYTES;
+use crate::ai::Ai;
 use crate::auth::{Auth, Kind};
-use crate::http::{self, AppState};
+use crate::channels::Channels;
+use crate::chat::decision;
+use crate::db::PgPool;
+use crate::events::Events;
 use crate::ingress::IngressPolicy;
 use crate::node_wire::{self, Frame, SCREEN};
+use crate::services::{Route, Services};
 use crate::{nodes, server};
+
+/// What serves the link of a [`Screen`].
+pub trait Served {
+    fn pool(&self) -> &PgPool;
+
+    fn router(&self) -> Router;
+}
+
+/// A workspace as far as a tool call sees it.
+#[derive(Clone)]
+pub struct Workspace {
+    services: Services,
+    pub ai: Ai,
+    pub channels: Channels,
+    pub chat: Bots,
+}
+
+/// Its bots with their chats.
+#[derive(Clone)]
+pub struct Bots {
+    pool: PgPool,
+    events: Events,
+    auth: Auth,
+}
+
+impl Workspace {
+    pub fn new(pool: PgPool) -> Self {
+        Self::with_ai(
+            pool,
+            Ai::new(std::env::temp_dir().join("croffle-ai-unused")),
+        )
+    }
+
+    pub fn with_ai(pool: PgPool, ai: Ai) -> Self {
+        let services = Services::alone(pool);
+        Self {
+            chat: Bots {
+                pool: services.pool.clone(),
+                events: services.events.clone(),
+                auth: services.auth.clone(),
+            },
+            services,
+            ai,
+            channels: Channels::default(),
+        }
+    }
+}
+
+impl Bots {
+    /// Adds a bot and answers its chat.
+    pub async fn create(&self, device: i64, name: &str) -> Result<i64, Fault> {
+        Ok(chat(&self.pool, device, name).await.1)
+    }
+
+    pub async fn session_bot(&self, _device: i64, session: i64) -> Result<i64, Fault> {
+        let bot = "SELECT bot_id FROM croffle.sessions WHERE id = $1";
+        Ok(sqlx::query_scalar(bot)
+            .bind(session)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+}
+
+impl Bots {
+    /// Decides the pending approval `id` as the app does.
+    pub async fn decide(&self, device: i64, id: i64, approve: bool) -> Result<(), Fault> {
+        let of = (&self.pool, &self.events, &self.auth);
+        decision::settle(of, device, id, approve, false)
+            .await
+            .map(drop)
+    }
+
+    /// Asks the running `turn` of `session` to stop as the app does.
+    pub async fn cancel(&self, device: i64, session: i64, turn: i64) -> Result<(), Fault> {
+        decision::cancel(&self.pool, &self.auth, device, session, turn).await
+    }
+}
+
+impl Route for Workspace {
+    fn services(&self) -> &Services {
+        &self.services
+    }
+
+    async fn by_route(&self, _route: &[u8; ROUTE_BYTES]) -> Result<Option<Self>, Fault> {
+        Ok(None)
+    }
+}
+
+impl Deref for Workspace {
+    type Target = Services;
+
+    fn deref(&self) -> &Services {
+        &self.services
+    }
+}
+
+impl Served for Workspace {
+    fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    fn router(&self) -> Router {
+        Router::new()
+            .route("/node", get(nodes::upgrade::<Workspace>))
+            .with_state(self.clone())
+    }
+}
 
 /// A picture as a node may send it: start of image, a marker, bytes that are
 /// no text, end of image.
-pub(crate) const JPEG: [u8; 9] = [0xff, 0xd8, 0xff, 0xe0, 0, b'\r', b'\n', 0xff, 0xd9];
+pub const JPEG: [u8; 9] = [0xff, 0xd8, 0xff, 0xe0, 0, b'\r', b'\n', 0xff, 0xd9];
 
 /// A paired node linked to an engine that lets it do nothing but show its
 /// screen: no command runs on it and no file is read from it.
-pub(crate) struct Screen(WebSocketStream<MaybeTlsStream<TcpStream>>);
+pub struct Screen(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Screen {
     /// Serves the engine of `state` and links the node to it.
-    pub(crate) async fn link(state: &AppState) -> Self {
-        let auth = Auth::new(state.pool.clone());
+    pub async fn link(state: &impl Served) -> Self {
+        let auth = Auth::new(state.pool().clone());
         let token = auth.issue(Kind::Node).await.expect("issue a token");
         let node = auth
             .redeem(&token, Kind::Node, IpAddr::from([127, 0, 0, 3]))
             .await
             .expect("pair a node");
-        nodes::grant(&state.pool, node.id, SCREEN)
+        nodes::grant(state.pool(), node.id, SCREEN)
             .await
             .expect("grant the screen");
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         tokio::spawn(server::serve(
             listener,
-            http::router(state.clone()),
+            state.router(),
             IngressPolicy::default(),
             std::future::pending(),
         ));
@@ -71,7 +185,7 @@ impl Screen {
     }
 
     /// The ID of the next task, which must be to look at the screen.
-    pub(crate) async fn asked(&mut self) -> u64 {
+    pub async fn asked(&mut self) -> u64 {
         let task = self.next().await;
         let call: Value = serde_json::from_str(&task.text).expect("a JSON task");
         assert_eq!(call["params"]["name"], "computer_observe", "{call}");
@@ -79,7 +193,7 @@ impl Screen {
     }
 
     /// Answers the task `id` with `image`.
-    pub(crate) async fn answer(&mut self, id: u64, image: &[u8]) {
+    pub async fn answer(&mut self, id: u64, image: &[u8]) {
         let reply = json!({
             "jsonrpc": "2.0", "id": id,
             "result": {"content": [{"type": "text", "text": "{}"}], "isError": false},
@@ -118,7 +232,7 @@ impl Screen {
 
 /// A picture as a node may send it, another one for every `mark`, with bytes
 /// that are no text.
-pub(crate) fn png(mark: u8) -> Vec<u8> {
+pub fn png(mark: u8) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0".to_vec();
     png.extend_from_slice(b"\x1f\x15\xc4\x89");
     png.extend_from_slice(&[0, 0xff, mark, b'\r', b'\n', b'-', b'-']);
@@ -130,7 +244,7 @@ pub(crate) fn png(mark: u8) -> Vec<u8> {
 /// in. It adds the request of each turn as a line to `dir/turns` and then runs
 /// the shell lines of `dir/plan`: `begin` and `picture <base64>` or
 /// `failed <failure>` for a picture of its own, and `answer <text>` to end.
-pub(crate) fn codex(dir: &Path) -> PathBuf {
+pub fn codex(dir: &Path) -> PathBuf {
     const SCRIPT: &str = r#"#!/bin/sh
 [ "$1" != login ] || { echo 'Logged in using ChatGPT'; exit 0; }
 say() { printf '%s\n' "$1"; }
@@ -160,7 +274,7 @@ say '{"id":4,"result":{"turn":{"id":"t1"}}}'
 }
 
 /// Cursor of the event that shows the newest tool call.
-pub(crate) async fn last_call(pool: &PgPool) -> i64 {
+pub async fn last_call(pool: &PgPool) -> i64 {
     sqlx::query_scalar(
         "SELECT max(cursor) FROM croffle.events WHERE kind IN ('ai_tool', 'approval_requested')",
     )
@@ -170,7 +284,7 @@ pub(crate) async fn last_call(pool: &PgPool) -> i64 {
 }
 
 /// The content of the file `name` in the multipart request `body`.
-pub(crate) fn uploaded<'a>(body: &'a [u8], name: &str) -> Option<&'a [u8]> {
+pub fn uploaded<'a>(body: &'a [u8], name: &str) -> Option<&'a [u8]> {
     let find = |from: usize, what: &[u8]| {
         let at = body[from..]
             .windows(what.len())

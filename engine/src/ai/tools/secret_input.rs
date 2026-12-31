@@ -32,9 +32,10 @@ use crate::auth::{Auth, lock_devices};
 use crate::config::ApprovalMode;
 use crate::documents::Unique;
 use crate::events::{Companion, Events};
-use crate::http::{self, AppState};
+use crate::http;
 use crate::nodes::Hub;
 use crate::nodes::browser::Secrets;
+use crate::services::Services;
 use crate::settings::{self, present};
 use crate::vault::trust::{self, Site};
 use crate::vault::{self, Field, Item, Names, Role, Values};
@@ -761,7 +762,7 @@ struct Registry {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Pending(Arc<Registry>);
+pub struct Pending(Arc<Registry>);
 
 struct Registration<'a> {
     pending: &'a Pending,
@@ -792,11 +793,11 @@ impl Companion for Pending {
 
 impl Pending {
     /// The private forms of the workspace of `events`, separate from its log.
-    pub(crate) fn of(events: &Events) -> Self {
+    pub fn of(events: &Events) -> Self {
         events.companion(|changes| Self::with_changes(changes.clone()))
     }
 
-    pub(crate) fn with_changes(changes: crate::changes::Changes) -> Self {
+    pub fn with_changes(changes: crate::changes::Changes) -> Self {
         Self(Arc::new(Registry {
             waiting: Mutex::default(),
             approvals: Approvals::default(),
@@ -978,7 +979,7 @@ struct Listing<'a> {
     requests: Vec<View<'a>>,
 }
 
-async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
+async fn list(state: &Services, device: i64) -> Result<Response, Fault> {
     let pending = &Pending::of(&state.events);
     let cards: Vec<_> = pending
         .lock()
@@ -1038,7 +1039,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
     Ok(api::respond(StatusCode::OK, &Listing { requests }))
 }
 
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let device = match api::device(&state, &headers).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -1109,7 +1110,7 @@ fn look_ahead(context: &Context<'_>, form: Arc<Form>) {
 }
 
 async fn other_logins(
-    state: &AppState,
+    state: &Services,
     device: i64,
     card: &Arc<Card>,
     query: &str,
@@ -1174,7 +1175,7 @@ async fn other_logins(
     Ok(response)
 }
 
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -1767,11 +1768,7 @@ async fn recorded(
     outcome
 }
 
-pub(super) async fn execute(
-    context: &Context<'_>,
-    focus: &Focus,
-    body: &str,
-) -> Result<String, Fault> {
+pub async fn execute(context: &Context<'_>, focus: &Focus, body: &str) -> Result<String, Fault> {
     if body.len() > MAX_JSON_ACTION {
         return Err(Fault::Invalid);
     }

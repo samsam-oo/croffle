@@ -100,7 +100,7 @@ struct Catalog {
 /// The tools of the servers a turn searched, the oldest first. Each belongs
 /// to the exact registration and OAuth grant it was read with.
 #[derive(Default)]
-pub(in crate::ai::tools) struct Catalogs(Mutex<VecDeque<Kept>>);
+pub struct Catalogs(Mutex<VecDeque<Kept>>);
 
 struct Kept {
     server: Server,
@@ -122,7 +122,7 @@ impl Catalogs {
 
     /// Whether the kept tools of the server `id` have a `tool` that only
     /// reads. Its server says so: enough to order calls by, for nothing else.
-    pub(in crate::ai::tools) fn reads(&self, id: &str, tool: &str) -> bool {
+    pub fn reads(&self, id: &str, tool: &str) -> bool {
         self.kept()
             .iter()
             .find(|kept| kept.server.id == id)
@@ -277,7 +277,7 @@ fn fit(item: &Value, room: usize) -> Option<Tool> {
 impl<'a> Query<'a> {
     /// `Invalid` for a `text` that is too long, has control or hidden
     /// characters, or has no letter or digit to look for.
-    pub(super) fn parse(text: &'a str) -> Result<Self, Fault> {
+    pub fn parse(text: &'a str) -> Result<Self, Fault> {
         if text.len() > MAX_QUERY || text.chars().any(|c| c.is_control() || hidden(c)) {
             return Err(Fault::Invalid);
         }

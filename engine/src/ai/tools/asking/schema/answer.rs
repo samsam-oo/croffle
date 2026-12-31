@@ -39,7 +39,7 @@ enum Answer<'a> {
 /// looks like a credential, is `Invalid`. A [`Value`] cannot tell a repeated
 /// key: the caller parses the request as [`Unique`](crate::documents::Unique)
 /// and bounds its size.
-pub(crate) fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
+pub fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
     let prompt = Prompt::deserialize(prompt).map_err(|_| Fault::Invalid)?;
     guarded(answers)?;
     let answers = answers.as_object().ok_or(Fault::Invalid)?;

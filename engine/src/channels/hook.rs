@@ -75,10 +75,10 @@ mod tests {
 
     use super::*;
     use crate::channels::registry::{Config, Secrets};
-    use crate::channels::testing::Database;
     use crate::channels::webhook::{DELIVERIES, JSON, SIGNATURE};
     use crate::db::PgPool;
     use crate::ingress::IngressPolicy;
+    use crate::testing::Database;
 
     fn secrets(token: &str) -> Secrets {
         Secrets {

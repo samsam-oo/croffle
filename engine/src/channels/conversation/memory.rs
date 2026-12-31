@@ -123,7 +123,7 @@ mod tests {
     use sqlx::types::Json;
 
     use super::*;
-    use crate::channels::testing::Database;
+    use crate::testing::Database;
 
     /// Lists user `1` and role `7` in room `10`, and allows both documents.
     async fn setup() -> (Database, Connection) {

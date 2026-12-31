@@ -6,8 +6,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::ai::Ai;
-use crate::channels::testing::codex;
 use crate::settings;
+use crate::testing::codex;
 
 const PROMPT: &str = "A quiet harbor at dawn";
 

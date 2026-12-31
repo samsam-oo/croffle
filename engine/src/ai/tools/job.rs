@@ -27,7 +27,7 @@ use crate::{Fault, guard};
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 
 /// How the agent's `croffle` tool uses `/job`.
-pub(super) const HELP: &str = "/job <JSON object> runs shell commands on a node in the background, \
+pub const HELP: &str = "/job <JSON object> runs shell commands on a node in the background, \
 for what takes longer than the 10 seconds of /run: builds, tests, installs, downloads. op is one \
 of: \
 {\"op\":\"start\",\"node\"?:n,\"command\":\"…\",\"name\"?:\"…\",\"hours\"?:n} starts it and answers {\"id\":n,\
@@ -109,7 +109,7 @@ struct Job {
 /// missing grant, or a chat that may start none, and what
 /// [`Hub::execute`](crate::nodes::Hub::execute) answers for a node that
 /// cannot be reached. A node's own refusal is a text with `error: `.
-pub(super) async fn execute(
+pub async fn execute(
     context: &Context<'_>,
     focus: &Focus,
     auth: &Auth,

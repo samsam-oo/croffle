@@ -12,12 +12,12 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::ai::tools::{self, Focus};
-use crate::channels::testing::{Database, Screen, last_call};
-use crate::http::AppState;
 use crate::ingress::IngressPolicy;
 use crate::nodes::observe::classify;
 use crate::nodes::{self, ToolOutput};
 use crate::outbound;
+use crate::testing::Workspace as AppState;
+use crate::testing::{Database, Screen, last_call};
 
 mod generated;
 
@@ -42,7 +42,7 @@ fn shows(body: &str) -> Result<Gallery, Fault> {
     }
 }
 
-fn parse(body: &Value) -> Result<Gallery, Fault> {
+pub fn parse(body: &Value) -> Result<Gallery, Fault> {
     shows(&body.to_string())
 }
 

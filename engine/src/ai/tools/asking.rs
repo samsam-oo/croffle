@@ -60,14 +60,15 @@ use crate::auth::{Auth, Kind, lock_devices};
 use crate::documents::Unique;
 use crate::events;
 use crate::guard;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 
 use crate::chat::preferences;
-pub(crate) mod schema;
+pub mod schema;
 
 /// Largest accepted body of `POST /api/asking`, in bytes: the largest
 /// answers with some room for JSON escapes the engine writes shorter.
-pub(crate) const MAX_BYTES: usize = 64 * 1024;
+pub const MAX_BYTES: usize = 64 * 1024;
 /// Most bytes of the answers of one card, as compact JSON.
 const MAX_ANSWERS: usize = 32 * 1024;
 /// Most bytes of a stored prompt, as compact JSON.
@@ -77,17 +78,17 @@ const ID_BYTES: usize = 16;
 
 const ANSWERED: &str = "answered";
 /// The user dismissed the card, wrote a message instead or stopped the turn.
-pub(crate) const CANCELLED: &str = "cancelled";
+pub const CANCELLED: &str = "cancelled";
 const EXPIRED: &str = "expired";
 /// The turn ended before anyone answered.
-pub(super) const INTERRUPTED: &str = "interrupted";
+pub const INTERRUPTED: &str = "interrupted";
 
 /// What the AI is told while another card of its turn is open.
 const OCCUPIED: &str = "error: conflict. Another card of yours is still open. Wait for its \
 result, and put questions that do not depend on each other into one /ask.";
 
 /// The JSON after the verb of an `/ask` action.
-pub(crate) fn split(action: &str) -> Option<&str> {
+pub fn split(action: &str) -> Option<&str> {
     let (verb, body) = action.split_once(char::is_whitespace)?;
     (verb == "/ask").then_some(body)
 }
@@ -100,7 +101,7 @@ pub(crate) fn split(action: &str) -> Option<&str> {
 /// Faults: `Invalid` for a malformed or credential-shaped request or an
 /// ineligible answer, `Limited` for a request too large, `Conflict` once the
 /// turn is no longer running, and `Unauthorized` for a revoked device.
-pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault> {
+pub async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault> {
     if body.len() > MAX_JSON_ACTION || body.contains('\0') {
         return Err(Fault::Invalid);
     }
@@ -274,7 +275,7 @@ async fn expire(context: &Context<'_>, request: &str) -> Result<(), Fault> {
 /// sends a message there instead of an answer. Any card of the chat, also
 /// that of another member: the message would wait behind its turn. Call in a
 /// transaction that holds the session row, and notify after commit.
-pub(crate) async fn dismiss(
+pub async fn dismiss(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     session: i64,
@@ -301,7 +302,7 @@ pub(crate) async fn dismiss(
 /// of all of them; a sibling of a concurrent batch that still runs keeps
 /// its own. Call in the transaction that ends the turn, which holds the
 /// session row, and notify after commit. A second call closes nothing more.
-pub(crate) async fn end(
+pub async fn end(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     turn: i64,
@@ -383,7 +384,7 @@ struct View {
 }
 
 /// `GET /api/asking`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         device(&state, &headers).await?;
         overview(&state.pool).await
@@ -496,7 +497,7 @@ struct Acknowledged {
 }
 
 /// `POST /api/asking`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),

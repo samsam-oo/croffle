@@ -31,7 +31,8 @@ use super::super::parse;
 use super::{MAX_ACTIVE, check_text, count, lock_chats, repeat_text};
 use crate::approvals::preapproved;
 use crate::chat::due::{advance, advance_cron};
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::settings::present;
 use crate::{Fault, api, events};
 
@@ -211,7 +212,7 @@ macro_rules! schedules {
 
 /// `GET /api/schedules`: `{"schedules":[…]}`, every schedule of the account,
 /// the soonest first and paused ones last.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let listed = async {
         api::device(&state, &headers).await?;
         let schedules: Vec<Schedule> =

@@ -52,7 +52,7 @@ struct Applied {
     id: Option<i64>,
 }
 
-pub(crate) async fn handle(State(state): State<AiState>, request: Request) -> Response {
+pub async fn handle(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),

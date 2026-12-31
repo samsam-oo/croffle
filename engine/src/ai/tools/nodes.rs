@@ -16,7 +16,7 @@ use crate::node_wire::{BROWSER, FILES, MCP, SCREEN, SHELL};
 use crate::nodes::Reach;
 
 /// How the agent's `croffle` tool uses `/nodes`.
-pub(super) const HELP: &str = "/nodes <JSON object> shows the nodes you may run actions on; it \
+pub const HELP: &str = "/nodes <JSON object> shows the nodes you may run actions on; it \
 never runs anything. op is one of: \
 {\"op\":\"list\",\"limit\"?:n,\"offset\"?:n} answers {\"nodes\":[{\"id\":n,\"online\":bool,\
 \"granted\":[scope],\"effective\":[scope]}],\"next\":n|null,\"default_browser\"?:true}, \
@@ -72,7 +72,7 @@ struct Capabilities {
 /// Runs one `/nodes` request. Faults: `Invalid` for a
 /// malformed request, an unknown, pending, or revoked node, or one not open
 /// to the turn's bot, and whatever [`Hub::tools`] answers.
-pub(super) async fn execute(
+pub async fn execute(
     context: &super::Context<'_>,
     op: &str,
     request: Value,

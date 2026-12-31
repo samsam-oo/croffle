@@ -52,13 +52,10 @@ use crate::{Fault, guard, risk};
 
 mod extended;
 mod sources;
-pub(super) use extended::image_output;
-
-#[cfg(test)]
-mod tests;
+pub use extended::image_output;
 
 /// How the agent's `croffle` tool uses managed channels.
-pub(super) const HELP: &str = "/discord <JSON object> and /slack <JSON object> use the channel \
+pub const HELP: &str = "/discord <JSON object> and /slack <JSON object> use the channel \
 connections configured for this answering bot or granted to it; never add bot_id or session_id. Start with \
 {\"op\":\"connections\"} for {\"connections\":[{\"id\":s,\"name\":s,\"send\":bool,\
 \"react\":bool,\"answering\":bool,\"history\":bool}]}, then \
@@ -189,7 +186,7 @@ fn provider(verb: &str) -> Result<&'static str, Fault> {
 
 /// Whether the request of `op` is a write the bot's channel approval mode
 /// decides. A malformed one is not: it is refused when it runs.
-pub(super) fn gated(op: &str, request: &Value) -> bool {
+pub fn gated(op: &str, request: &Value) -> bool {
     !matches!(op, "connections" | "channels" | "recent")
         && !history::supports(op)
         && Operation::deserialize(request).is_ok_and(|op| op.requires_approval())
@@ -217,7 +214,7 @@ pub(super) fn extended_op(op: &str) -> bool {
 /// Runs one request of the turn's bot. `focus` holds the screenshot an
 /// `upload` may name. `approval` says that it waits for a device's decision
 /// and records its own outcome; else the caller does.
-pub(super) async fn execute(
+pub async fn execute(
     context: &super::Context<'_>,
     focus: &super::Focus,
     verb: &str,
@@ -310,21 +307,21 @@ pub(super) async fn execute(
 /// Destination of an automatic reply's request that names no channel, bound
 /// by the accepted platform event. Other values from the model are ignored in
 /// favor of this verified destination.
-pub(crate) struct PlatformDestination {
+pub struct PlatformDestination {
     /// `discord` or `slack`.
-    pub(crate) provider: String,
-    pub(crate) connection_id: String,
-    pub(crate) channel: String,
-    pub(crate) thread: Option<String>,
-    pub(crate) incoming_thread: Option<String>,
-    pub(crate) message: String,
-    pub(crate) dm: bool,
+    pub provider: String,
+    pub connection_id: String,
+    pub channel: String,
+    pub thread: Option<String>,
+    pub incoming_thread: Option<String>,
+    pub message: String,
+    pub dm: bool,
 }
 
 /// Executes an extended platform action at `destination`, returning `None`
 /// for ordinary channel operations so the caller can use the existing path.
 /// `focus` is the turn's own, the same for each of its calls.
-pub(crate) async fn platform_action(
+pub async fn platform_action(
     context: &super::Context<'_>,
     focus: &super::Focus,
     action: &str,
@@ -337,7 +334,7 @@ pub(crate) async fn platform_action(
 /// `destination`, as one upload under `caption`. `told` gets what the CLI is
 /// told of a picture that could not be loaded, where that says more than the
 /// fault.
-pub(super) async fn show(
+pub async fn show(
     context: &super::Context<'_>,
     focus: &super::Focus,
     pictures: Vec<super::images::Source>,
@@ -351,7 +348,7 @@ pub(super) async fn show(
 
 /// Posts `pictures` the model itself produced, or had made, at `destination`, as
 /// one upload under `caption`.
-pub(crate) async fn post_drawn(
+pub async fn post_drawn(
     context: &super::Context<'_>,
     focus: &super::Focus,
     pictures: Vec<Picture>,
@@ -365,7 +362,7 @@ pub(crate) async fn post_drawn(
 /// `Ok` while the bot may post a picture at `destination`, so that none is made
 /// in vain; `Forbidden` otherwise. [`post_drawn`] checks it again and may still
 /// ask for an approval.
-pub(super) async fn postable(
+pub async fn postable(
     context: &super::Context<'_>,
     destination: &PlatformDestination,
 ) -> Result<(), Fault> {
@@ -514,7 +511,7 @@ async fn prepare(
 /// Runs the write `op` once a device approved it, and records its outcome:
 /// a refusal before the approval as an `error` event, else with the approval
 /// ID. A denial is already recorded by its decision.
-async fn approved(
+pub async fn approved(
     context: &super::Context<'_>,
     verb: &str,
     provider: &str,
@@ -601,7 +598,7 @@ fn approval_text(verb: &str, c: &Connection, op: &Operation) -> Result<String, F
 /// `room`, so that the fixed-room commands cannot go around its grants;
 /// `Forbidden` otherwise. One to all rooms covers every room, also those it
 /// leaves out: the user blocked them on purpose.
-pub(super) async fn legacy(pool: &PgPool, platform: &str, room: &str) -> Result<(), Fault> {
+pub async fn legacy(pool: &PgPool, platform: &str, room: &str) -> Result<(), Fault> {
     let managed = registry::list(pool).await?.iter().any(|c| {
         c.config.provider == platform
             && (c.config.all_rooms || c.config.rooms.iter().any(|known| known == room))

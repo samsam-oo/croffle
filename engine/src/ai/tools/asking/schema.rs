@@ -32,11 +32,11 @@ mod secret;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use answer::validate;
-pub(crate) use quick::{Quick, quick};
+pub use answer::validate;
+pub use quick::{Quick, quick};
 
 /// How the agent's `croffle` tool uses `/ask`.
-pub(crate) const HELP: &str = "In any turn, ask the user via /ask, never in prose. In one \
+pub const HELP: &str = "In any turn, ask the user via /ask, never in prose. In one \
 the user did not start, nobody may be looking: go on without an answer where you can. Only the \
 user sees the card, in the Croffle app; ask other people, such as in a channel, in your reply. \
 /ask <JSON object> without op shows a card and waits for the answers. Never add bot_id or session_id. \

@@ -45,7 +45,7 @@ succession. Repeating it unchanged will not help. Try another way, or finish you
 what is in the way. Your reply is ended if this goes on.]";
 
 /// The stop this engine's environment sets; `None` for no guard.
-pub(crate) fn stop_from_env() -> Option<u32> {
+pub fn stop_from_env() -> Option<u32> {
     stop_at(std::env::var(STOP_VAR).ok().as_deref())
 }
 
@@ -63,7 +63,7 @@ fn stop_at(value: Option<&str>) -> Option<u32> {
 
 /// The identical failures in a row of one turn; the default guards nothing.
 #[derive(Default)]
-pub(super) struct Streak {
+pub struct Streak {
     stop: Option<u32>,
     last: Mutex<Last>,
 }
@@ -76,7 +76,7 @@ struct Last {
 }
 
 impl Streak {
-    pub(super) fn new(stop: Option<u32>) -> Self {
+    pub fn new(stop: Option<u32>) -> Self {
         Self {
             stop,
             last: Mutex::default(),
@@ -84,13 +84,13 @@ impl Streak {
     }
 
     /// Whether the turn is guarded, so that its commands count.
-    pub(super) fn guards(&self) -> bool {
+    pub fn guards(&self) -> bool {
         self.stop.is_some()
     }
 
     /// Counts `command`, which has just finished on `node`, `None` if that is
     /// unknown, with `answer`; answers what to add to it for the CLI.
-    pub(super) fn finished(
+    pub fn finished(
         &self,
         node: Option<i64>,
         command: &str,
@@ -119,7 +119,7 @@ impl Streak {
 
     /// How many identical failures in a row end the turn, or 0 while it may
     /// go on. Once set it stays.
-    pub(super) fn ended(&self) -> u32 {
+    pub fn ended(&self) -> u32 {
         let times = self.last().times;
         self.stop
             .map_or(0, |stop| if times < stop { 0 } else { times })

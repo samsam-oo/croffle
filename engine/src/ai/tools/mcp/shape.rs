@@ -136,7 +136,7 @@ pub(super) enum Answers<'a> {
 
 /// The start of `value`, whose compact JSON is `whole`, as an answer within
 /// `budget`.
-pub(super) fn cut(value: &Value, whole: &str, answers: &Answers<'_>, budget: usize) -> Value {
+pub fn cut(value: &Value, whole: &str, answers: &Answers<'_>, budget: usize) -> Value {
     let several = matches!(answers, Answers::Call { parts: true, .. });
     let about = about(value, whole, several, answers);
     let shrunk = |parts: bool| {
@@ -468,7 +468,7 @@ fn keys(fields: &Map<String, Value>) -> String {
 }
 
 /// The first of `items` that is an object.
-fn record(items: &[Value]) -> Option<&Map<String, Value>> {
+pub fn record(items: &[Value]) -> Option<&Map<String, Value>> {
     items.iter().find_map(Value::as_object)
 }
 

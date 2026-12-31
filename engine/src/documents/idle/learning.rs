@@ -1159,7 +1159,7 @@ mod tests {
 
     #[tokio::test]
     async fn selected_skill_visibility_limits_learning_to_reachable_summaries() {
-        let db = crate::channels::testing::Database::create().await;
+        let db = crate::testing::Database::create().await;
         let device = db.pair().await;
         let mut bots = Vec::new();
         for name in ["Owner", "Chosen", "Other"] {

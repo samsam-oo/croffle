@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::Fault;
 use crate::ai::tools::asking::schema;
 use crate::ai::tools::{
-    bots, browser, channel, files, friends, history, images, job, mcp, nodes, notify, page, room,
+    bots, browser, channel, files, history, images, job, manual, mcp, nodes, notify, page, room,
     schedule, task, thread,
 };
 use crate::documents;
@@ -68,7 +68,7 @@ static TOPICS: [Topic; 17] = [
     topic!(
         "bots",
         "Work with other bots with /bots, /friends and /room; tell another chat with /notify.",
-        [bots::HELP, notify::HELP, friends::HELP, room::HELP]
+        [bots::HELP, notify::HELP, manual::FRIENDS, room::HELP]
     ),
     topic!(
         "skill",

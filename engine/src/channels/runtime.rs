@@ -826,8 +826,8 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
 mod tests {
     use serde_json::json;
 
-    use super::super::testing::Database;
     use super::*;
+    use crate::testing::Database;
 
     const ROOM: &str = "C0ROOM";
     const USER: &str = "U0USER";

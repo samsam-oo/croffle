@@ -52,7 +52,7 @@ use crate::chat::{chain, handoff, tree};
 use crate::guard;
 
 /// How the agent's `croffle` tool uses `/bots`.
-pub(super) const HELP: &str = "/bots <JSON object> works with the other bots of this account; \
+pub const HELP: &str = "/bots <JSON object> works with the other bots of this account; \
 never add bot_id or session_id. op is one of: \
 {\"op\":\"list\"} answers {\"bots\":[{\"id\":n,\"name\":s}]}, every other bot; \
 {\"op\":\"send\",\"target\":id,\"text\":\"…\",\"hidden\"?:bool} queues a one-way message to that bot, after the \
@@ -154,11 +154,7 @@ struct Plan {
 /// no handoff of the chat; `Limited` for a chat with [`handoff::MAX_OPEN`]
 /// open handoffs, a full tree, or an automatic turn that may start nothing
 /// more; `Forbidden` for a denied approval.
-pub(super) async fn execute(
-    context: &super::Context<'_>,
-    op: &str,
-    body: Value,
-) -> Result<Value, Fault> {
+pub async fn execute(context: &super::Context<'_>, op: &str, body: Value) -> Result<Value, Fault> {
     match op {
         "list" => {
             let List {} = parse(body)?;

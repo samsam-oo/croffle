@@ -28,10 +28,10 @@ use crate::ai::tools::{self, Context, Focus};
 use crate::auth::{Auth, Credentials, Kind};
 use crate::channels::mocks::Loopback;
 use crate::channels::registry::{self, Connection};
-use crate::channels::testing::Database;
 use crate::config::ApprovalMode;
 use crate::http::{self, AppState};
 use crate::ingress::IngressPolicy;
+use crate::testing::Database;
 use crate::{Fault, server};
 
 const WAIT: Duration = Duration::from_secs(20);

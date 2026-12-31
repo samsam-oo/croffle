@@ -395,9 +395,9 @@ mod tests {
     use super::*;
     use crate::ai::tools::Context;
     use crate::auth::{Auth, Kind};
-    use crate::channels::testing::Database;
-    use crate::http::AppState;
     use crate::node_wire::FILES;
+    use crate::testing::Database;
+    use crate::testing::Workspace as AppState;
     use axum::Router;
     use axum::extract::State;
     use axum::http::{StatusCode, header};

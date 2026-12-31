@@ -88,13 +88,14 @@ use crate::chat::chain;
 use crate::documents::Unique;
 use crate::events;
 use crate::guard;
-use crate::http::{self, AppState, MAX_SCHEDULE_BYTES};
+use crate::http::{self, MAX_SCHEDULE_BYTES};
 use crate::schedule_cron;
+use crate::services::Services;
 
-pub(crate) use device::get;
+pub use device::get;
 
 /// How the agent's `croffle` tool uses schedules.
-pub(super) const HELP: &str = "/schedule <JSON object> keeps reminders and scheduled prompts of \
+pub const HELP: &str = "/schedule <JSON object> keeps reminders and scheduled prompts of \
 this chat; never add bot_id or session_id. op is one of: \
 {\"op\":\"now\",\"zone\"?:z} answers {\"now\":\"YYYY-MM-DDTHH:MM:SS\",\"zone\":z}, the current \
 local time; \
@@ -311,11 +312,7 @@ struct Plan {
 /// `new_chat`, and ids that are no schedule of the chat; `Limited` for a chat
 /// with [`MAX_ACTIVE`] schedules and for an automatic turn that may start
 /// nothing more; `Forbidden` for a denied create.
-pub(super) async fn execute(
-    context: &super::Context<'_>,
-    op: &str,
-    body: Value,
-) -> Result<Value, Fault> {
+pub async fn execute(context: &super::Context<'_>, op: &str, body: Value) -> Result<Value, Fault> {
     match op {
         "now" => now(context.pool, parse(body)?).await,
         "create" => create(context, body).await,
@@ -339,7 +336,7 @@ pub(super) async fn execute(
 /// same request fields and answers as the agent's `list` and `cancel`.
 /// `Invalid` for an unknown session. Without `session_id`, and for `create`,
 /// it does what [`device::answer`] tells.
-pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+pub async fn handle(State(state): State<Services>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -365,7 +362,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
 }
 
 /// `list` or `cancel` of [`handle`] for `device`.
-pub(super) async fn manage(
+pub async fn manage(
     pool: &PgPool,
     device: i64,
     mut body: Map<String, Value>,

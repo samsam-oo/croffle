@@ -54,7 +54,7 @@ const STACK: usize = 256 * 1024;
 /// Memory of the whole process, for what the interpreter does not count.
 const DATA: u64 = 128 * 1024 * 1024;
 /// Computing time of the whole process, in seconds. Waiting is none.
-pub(crate) const CPU: u64 = 3;
+pub const CPU: u64 = 3;
 /// How far it stands back behind the engine.
 const NICENESS: i32 = 10;
 /// The signal at the end of [`CPU`].
@@ -82,7 +82,7 @@ type Features = (
 /// What a program says, one line each.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Said {
+pub enum Said {
     /// It asks for something of its page and waits for the answer.
     Call(Value),
     /// A line for its console, with the line break.
@@ -95,25 +95,25 @@ pub(crate) enum Said {
 
 /// An error that a program did not catch.
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) struct Thrown {
-    pub(crate) message: String,
+pub struct Thrown {
+    pub message: String,
     /// The line of the program it is from, if known.
-    pub(crate) line: Option<u32>,
+    pub line: Option<u32>,
 }
 
 /// The answer to a [`Said::Call`]: a value, or why it failed.
-pub(crate) type Answer = Result<Value, String>;
+pub type Answer = Result<Value, String>;
 
 /// Why the process of a program is gone without a word.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Broken {
+pub enum Broken {
     /// It used up its computing time.
     Busy,
     Crashed,
 }
 
 /// A running program.
-pub(crate) struct Program {
+pub struct Program {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -121,7 +121,7 @@ pub(crate) struct Program {
 
 impl Program {
     /// Starts `source` in a process of its own.
-    pub(crate) async fn start(source: &str) -> io::Result<Self> {
+    pub async fn start(source: &str) -> io::Result<Self> {
         let mut child = Command::new(executable()?)
             .arg(WORKER)
             .env_clear()
@@ -403,7 +403,7 @@ fn described(exception: &Exception<'_>) -> Thrown {
 }
 
 /// The first `most` bytes of `text`, marked where something is left out.
-fn cut(mut text: String, most: usize) -> String {
+pub fn cut(mut text: String, most: usize) -> String {
     const LEFT_OUT: &str = "… [the rest is left out]";
     if text.len() > most {
         text.truncate(text.floor_char_boundary(most.saturating_sub(LEFT_OUT.len())));

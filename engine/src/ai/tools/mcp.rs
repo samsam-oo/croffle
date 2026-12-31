@@ -119,12 +119,12 @@ mod shape;
 
 use held::{Held, MAX_RESULT, Scope};
 use query::Problem;
-pub(super) use search::Catalogs;
+pub use search::Catalogs;
 use search::Query;
 use shape::Answers;
 
 /// How the agent's `croffle` tool uses `/mcp`.
-pub(super) const HELP: &str = "/mcp <JSON object> uses the MCP servers and connected accounts \
+pub const HELP: &str = "/mcp <JSON object> uses the MCP servers and connected accounts \
 assigned to this bot; never add bot_id or session_id. op is one of: \
 {\"op\":\"list\"} answers {\"servers\":[{\"id\":s,\"name\":s}]}, one id per server or account; \
 {\"op\":\"tools\",\"id\":s,\"query\":s} answers {\"tools\":[{\"name\":s,\"title\"?:s,\
@@ -317,11 +317,7 @@ impl Detail<'_> {
 /// Whether `op` is decided by the bot's `mcp` approval category: every
 /// `call`, and `tools` when `request` names a direct server of the bot.
 /// A registry that cannot be read is logged here as the request's outcome.
-pub(super) async fn gated(
-    context: &super::Context<'_>,
-    op: &str,
-    request: &Value,
-) -> Result<bool, Fault> {
+pub async fn gated(context: &super::Context<'_>, op: &str, request: &Value) -> Result<bool, Fault> {
     let id = match (op, request["id"].as_str()) {
         ("call", _) => return Ok(true),
         ("tools", Some(id)) if !accounts::named(id) => id,
@@ -352,7 +348,7 @@ pub(super) async fn gated(
 /// and there is no first event an outcome could follow. `gated` is what
 /// [`gated`] answered for the request; one that waits for an approval
 /// records its own outcome.
-pub(super) async fn execute(
+pub async fn execute(
     context: &super::Context<'_>,
     focus: &super::Focus,
     op: &str,
@@ -369,7 +365,7 @@ pub(super) async fn execute(
 }
 
 /// The text of the `result` event of a `call` answer.
-pub(super) fn outcome(answer: &Value) -> &'static str {
+pub fn outcome(answer: &Value) -> &'static str {
     if answer["isError"] == true {
         super::MCP_FAILED
     } else {

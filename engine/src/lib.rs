@@ -31,14 +31,14 @@ pub mod script;
 pub mod socket;
 pub mod telemetry;
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
 pub(crate) mod usage;
 pub mod viewer;
 pub mod web;
 
 use croffle_engine_channels::guides;
-#[cfg(test)]
-use croffle_engine_core::testing;
 pub use croffle_engine_core::{
     Fault, auth, config, db, events, guard, ingress, node_wire, outbound, risk, server, settings,
     user_agent,

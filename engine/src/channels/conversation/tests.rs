@@ -19,12 +19,12 @@ use url::Url;
 
 use super::super::kept::{RecentOptions, expire, line, recent, sent};
 use super::super::registry::Secrets;
-use super::super::testing::Database;
 use super::super::{discord, slack as slack_adapter};
 use super::*;
 use crate::ai::Ai;
 use crate::ingress::IngressPolicy;
 use crate::server;
+use crate::testing::Database;
 
 mod app;
 mod history;

@@ -25,7 +25,7 @@ use crate::auth::{Auth, Kind};
 use crate::chat::room;
 
 /// How the agent's `croffle` tool uses `/room`.
-pub(super) const HELP: &str = "/room call <bot id> [<bot id>...], or /room call all for everyone \
+pub const HELP: &str = "/room call <bot id> [<bot id>...], or /room call all for everyone \
 else, brings other participants of this group chat in to answer the same message, or in a turn \
 Croffle started its note, too, once each, right after your finished reply; it is plain words, not \
 JSON. It takes no brief: they see that message or note and your whole reply. Another call in the \
@@ -63,7 +63,7 @@ impl Calls {
 }
 
 /// The words after `/room call` of such an action.
-pub(super) fn call(action: &str) -> Option<SplitWhitespace<'_>> {
+pub fn call(action: &str) -> Option<SplitWhitespace<'_>> {
     let mut words = action.split_whitespace();
     (words.next() == Some("/room") && words.next() == Some("call")).then_some(words)
 }
@@ -71,10 +71,7 @@ pub(super) fn call(action: &str) -> Option<SplitWhitespace<'_>> {
 /// Runs `/room call` with `words`. A call that is not allowed or names
 /// anyone but other members is refused as a whole, with a reason in the
 /// answer rather than a fault.
-pub(super) async fn execute(
-    context: &Context<'_>,
-    words: SplitWhitespace<'_>,
-) -> Result<String, Fault> {
+pub async fn execute(context: &Context<'_>, words: SplitWhitespace<'_>) -> Result<String, Fault> {
     Auth::new(context.pool.clone())
         .check(context.device, Kind::Device)
         .await?;

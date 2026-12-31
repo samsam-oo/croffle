@@ -4,9 +4,9 @@
 use serde_json::json;
 
 use super::*;
-use crate::channels::testing::Database;
 use crate::config::ApprovalMode;
-use crate::http::AppState;
+use crate::testing::Database;
+use crate::testing::Workspace as AppState;
 
 /// Shaped like a credential, but none.
 const SECRET: &str = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");

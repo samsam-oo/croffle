@@ -77,15 +77,15 @@ pub(super) const SNAPSHOT_REST: &str = "snapshot rest";
 /// What one AI turn last saw and where it works, for all its tool calls.
 #[derive(Default)]
 pub struct Focus {
-    state: Mutex<State>,
-    pub(super) catalogs: Catalogs,
-    pub(super) streak: Streak,
+    pub state: Mutex<State>,
+    pub catalogs: Catalogs,
+    pub streak: Streak,
     /// At most one external question for review, even on denial or a lost reply.
-    pub(super) friend_question: OnceLock<()>,
+    pub friend_question: OnceLock<()>,
 }
 
 #[derive(Default)]
-struct State {
+pub struct State {
     /// By node, once an action of the turn went to its screen.
     screens: HashMap<i64, Screen>,
     /// The bot's browsers, the default one and those on nodes.
@@ -144,7 +144,7 @@ pub(super) struct FormBinding {
 }
 
 impl DirectTarget {
-    pub(super) fn target(&self) -> &str {
+    pub fn target(&self) -> &str {
         &self.target
     }
 
@@ -322,7 +322,7 @@ pub(super) enum Relies {
 /// A page the turn knows it is on: its tab and a hash of its address without
 /// the fragment, each where the answer named it.
 #[derive(Clone, Copy)]
-pub(super) struct Place {
+pub struct Place {
     tab: Option<u32>,
     page: Option<u64>,
 }
@@ -346,7 +346,7 @@ impl Place {
 
     /// Whether an action's answer `text` names this page. The tab and the
     /// address count from the first answer on that names them.
-    pub(super) fn stays(&mut self, text: &str) -> bool {
+    pub fn stays(&mut self, text: &str) -> bool {
         let Some((
             _,
             Some(Self {
@@ -398,7 +398,7 @@ impl Focus {
 
     /// How many identical command failures in a row end the turn, or 0 while
     /// it may go on.
-    pub(crate) fn repeated(&self) -> u32 {
+    pub fn repeated(&self) -> u32 {
         self.streak.ended()
     }
 
@@ -408,7 +408,7 @@ impl Focus {
 
     /// Why `action` must not run on the screen of `node` now; `None` when
     /// it may.
-    pub(super) fn refuse(&self, node: i64, action: &Action) -> Option<String> {
+    pub fn refuse(&self, node: i64, action: &Action) -> Option<String> {
         self.state().refuse(node, action, Instant::now())
     }
 
@@ -416,7 +416,7 @@ impl Focus {
     /// as the call whose first event is `cursor`, adds a reminder to its
     /// text where one helps, and leaves out an image the turn already has.
     /// The text also names the image for [`Focus::screenshot`].
-    pub(super) fn settle(
+    pub fn settle(
         &self,
         node: i64,
         action: &Action,
@@ -443,19 +443,19 @@ impl Focus {
 
     /// Notes a screenshot that the turn got of the browser at `version` and
     /// `revision`.
-    pub(super) fn pictured(&self, target: Target, version: Option<(i64, u64)>, revision: u64) {
+    pub fn pictured(&self, target: Target, version: Option<(i64, u64)>, revision: u64) {
         let mut state = self.state();
         state.browsers.entry(target).or_default().picture = Some(Picture { version, revision });
     }
 
     /// The page of the browser `target` as the turn last saw it, if it did.
-    pub(super) fn place(&self, target: Target) -> Option<Place> {
+    pub fn place(&self, target: Target) -> Option<Place> {
         self.state().browsers.get(&target)?.place
     }
 
     /// Whether the turn saw the page as it was at the session's `revision`
     /// and did not move to another one.
-    pub(super) fn fresh(&self, target: Target, revision: u64) -> bool {
+    pub fn fresh(&self, target: Target, revision: u64) -> bool {
         self.state()
             .browsers
             .get(&target)
@@ -464,7 +464,7 @@ impl Focus {
 
     /// Notes a snapshot that the turn asked for at the session's `revision`
     /// and got; one that is only the `rest` of the text keeps what was seen.
-    pub(super) fn looked(&self, target: Target, revision: u64, rest: bool) {
+    pub fn looked(&self, target: Target, revision: u64, rest: bool) {
         let mut state = self.state();
         let browser = state.browsers.entry(target).or_default();
         if !rest || browser.seen == Some(revision) {
@@ -475,7 +475,7 @@ impl Focus {
     /// Notes that the engine showed the turn the page after an action, by a
     /// call sent at `revision` and `version` that answered `state` first.
     /// `pictured` when the screenshot from before still shows the page.
-    pub(super) fn observed(
+    pub fn observed(
         &self,
         target: Target,
         version: Option<(i64, u64)>,
@@ -504,14 +504,14 @@ impl Focus {
     /// Notes that a dialog kept a look at `revision` from a page the turn had
     /// seen as it was before: the next look need not show all of it again.
     /// This one showed no refs, so it does not count for them.
-    pub(super) fn interrupted(&self, target: Target, revision: u64) {
+    pub fn interrupted(&self, target: Target, revision: u64) {
         let mut state = self.state();
         state.browsers.entry(target).or_default().seen = Some(revision.wrapping_add(1));
     }
 
     /// Notes that the engine could not show the turn the page after an
     /// action. A `conflict` means that the user or another turn has it now.
-    pub(super) fn unobserved(&self, target: Target, fault: Fault) {
+    pub fn unobserved(&self, target: Target, fault: Fault) {
         if fault == Fault::Conflict {
             let mut state = self.state();
             let browser = state.browsers.entry(target).or_default();
@@ -563,7 +563,7 @@ impl Focus {
 
     /// Notes that what the turn has of the page is no longer good: it may be
     /// another page, or a program looked at it and the turn did not see that.
-    pub(super) fn left(&self, target: Target) {
+    pub fn left(&self, target: Target) {
         let mut state = self.state();
         if target == Target::Default {
             state.form = None;
@@ -613,7 +613,7 @@ impl Focus {
     /// The bytes, as captured, of the last image the turn received, which
     /// the call at `cursor` captured. `Conflict` for any other cursor: that
     /// image was replaced, or this turn never got it.
-    pub(super) fn screenshot(&self, cursor: i64) -> Result<Vec<u8>, Fault> {
+    pub fn screenshot(&self, cursor: i64) -> Result<Vec<u8>, Fault> {
         let state = self.state();
         let image = state
             .image
@@ -961,7 +961,7 @@ fn named(node: i64, window: Window) -> String {
 }
 
 /// Adds the engine's own `note` after the node's `text`.
-pub(super) fn remind(text: &mut String, note: &str) {
+pub fn remind(text: &mut String, note: &str) {
     text.push_str("\n\n[Croffle] ");
     text.push_str(note);
 }
@@ -1016,7 +1016,7 @@ fn shown(snapshot: &str) -> Option<&str> {
 }
 
 /// The origin of the page a snapshot shows, not of a frame in it.
-pub(super) fn site(snapshot: &str) -> Option<String> {
+pub fn site(snapshot: &str) -> Option<String> {
     let url = Url::parse(shown(snapshot)?).ok()?;
     Some(url.origin().ascii_serialization())
 }

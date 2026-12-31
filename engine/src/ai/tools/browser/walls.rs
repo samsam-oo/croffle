@@ -82,7 +82,7 @@ const BOXES: [&str; 5] = [
 /// the state after an action with what it showed, when its sign-in cannot go
 /// on there. `page` must be such an answer from its start: a later part of a
 /// text starts with the page's own words.
-pub(in crate::ai::tools) fn notice(page: &str) -> Option<&'static str> {
+pub fn notice(page: &str) -> Option<&'static str> {
     let answer = Answer::read(page)?;
     if let Some(url) = provider(&answer.url) {
         if url.host_str() == Some(GOOGLE) {
@@ -103,7 +103,7 @@ pub(in crate::ai::tools) fn notice(page: &str) -> Option<&'static str> {
 }
 
 /// The notice that ends `text`, an answer of the browser tool.
-pub(in crate::ai::tools) fn noted(text: &str) -> Option<&'static str> {
+pub fn noted(text: &str) -> Option<&'static str> {
     [REFUSED, PASSKEY, HUMAN]
         .into_iter()
         .find(|notice| text.ends_with(notice))
@@ -209,7 +209,7 @@ fn step(url: &Url, parent: &str, steps: &[&str]) -> bool {
 }
 
 /// Whether `text` has Google's heading and shortly after it the reason.
-fn refused(text: &str) -> bool {
+pub fn refused(text: &str) -> bool {
     HEADINGS
         .iter()
         .filter_map(|heading| text.split_once(heading))

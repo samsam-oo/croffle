@@ -6,11 +6,13 @@ pub mod chat {
     mod common;
 
     pub use common::*;
+    pub use decision::Action;
 
     pub mod archived;
     pub mod auto_organize;
     pub mod branch;
     pub mod chain;
+    pub mod decision;
     pub mod due;
     pub mod files;
     pub mod handoff;

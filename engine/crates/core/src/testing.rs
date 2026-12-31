@@ -78,23 +78,28 @@ impl Database {
 
     /// The IDs of a new bot of `device` and of its own chat.
     pub async fn chat(&self, device: i64, name: &str) -> (i64, i64) {
-        let bot = sqlx::query_scalar(
-            "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
-        )
-        .bind(name)
-        .bind(device)
-        .fetch_one(&self.pool)
-        .await
-        .expect("add a bot");
-        let session = sqlx::query_scalar(
-            "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, true) RETURNING id",
-        )
-        .bind(bot)
-        .fetch_one(&self.pool)
-        .await
-        .expect("add its chat");
-        (bot, session)
+        chat(&self.pool, device, name).await
     }
+}
+
+/// The IDs of a new bot of `device` and of its own chat.
+pub async fn chat(pool: &PgPool, device: i64, name: &str) -> (i64, i64) {
+    let bot = sqlx::query_scalar(
+        "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(name)
+    .bind(device)
+    .fetch_one(pool)
+    .await
+    .expect("add a bot");
+    let session = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, true) RETURNING id",
+    )
+    .bind(bot)
+    .fetch_one(pool)
+    .await
+    .expect("add its chat");
+    (bot, session)
 }
 
 async fn administer(cluster: &PgConnectOptions, statement: String) {

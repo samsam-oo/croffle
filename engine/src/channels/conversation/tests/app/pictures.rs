@@ -5,7 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use super::*;
-use crate::channels::testing::{codex, uploaded};
+use crate::testing::{codex, uploaded};
 
 const ROOM_600: &str = "channels/600/messages";
 

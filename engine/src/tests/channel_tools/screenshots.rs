@@ -6,7 +6,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use super::*;
-use crate::channels::testing::{Screen, last_call, png, uploaded};
+use crate::testing::{Screen, last_call, png, uploaded};
 
 const SCREENSHOT: &str = r#"/computer {"type":"screenshot"}"#;
 

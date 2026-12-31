@@ -76,7 +76,7 @@ use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
 use crate::guard;
-pub(crate) use crate::hosts::public_host;
+pub use crate::hosts::public_host;
 use crate::nodes::browser::{
     Access, Private, Target, Wait, is_line, is_pixel, is_ref, is_start, is_typed,
 };
@@ -87,7 +87,7 @@ mod script;
 pub(super) mod walls;
 
 /// How the agent's `croffle` tool uses `/browser`.
-pub(super) const HELP: &str = "/browser <JSON object> uses your own web browser in Croffle \
+pub const HELP: &str = "/browser <JSON object> uses your own web browser in Croffle \
 itself: it needs no node and is none. unavailable means it is not running here: say so. \
 /browser@<node-id> <JSON object> uses another browser of yours, on that node, only where \
 /nodes capabilities list browser. Use /browser unless the user wants a node's browser or the \
@@ -426,7 +426,7 @@ impl Call {
 
 /// Splits `/browser[@<node-id>] <body>` into its node selector and body;
 /// `None` for any other verb.
-pub(super) fn split(action: &str) -> Option<(Option<&str>, &str)> {
+pub fn split(action: &str) -> Option<(Option<&str>, &str)> {
     let (head, body) = action.split_once(char::is_whitespace)?;
     let (verb, node) = head
         .split_once('@')
@@ -441,7 +441,7 @@ pub(super) fn split(action: &str) -> Option<(Option<&str>, &str)> {
 /// device, and whatever
 /// [`Hub::check_browser`](crate::nodes::Hub::check_browser) and
 /// [`Hub::browser`](crate::nodes::Hub::browser) answer.
-pub(super) async fn execute(
+pub async fn execute(
     context: &Context<'_>,
     focus: &Focus,
     node: Option<&str>,
@@ -1180,7 +1180,7 @@ fn answered(text: String) -> ToolOutput {
 
 /// The browser on the node with a positive ID, written as in other node
 /// actions.
-pub(super) fn selector(node: &str) -> Result<Target, Fault> {
+pub fn selector(node: &str) -> Result<Target, Fault> {
     node.parse()
         .ok()
         .filter(|&id| id > 0 && node.starts_with(|c: char| c.is_ascii_digit()))

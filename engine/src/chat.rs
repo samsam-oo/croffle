@@ -397,16 +397,6 @@ pub(crate) async fn bots(db: impl PgExecutor<'_>) -> Result<Vec<Bot>, Fault> {
         .collect())
 }
 
-/// A node action that may be dispatched: allowed by the risk classifier or
-/// the approval mode, or approved by an active device. `text` is the
-/// original action text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Action {
-    pub session_id: i64,
-    pub bot_id: i64,
-    pub text: String,
-}
-
 /// A chat message as a socket or connected app sends it.
 #[derive(Clone, Copy)]
 pub(crate) struct Message<'a> {
@@ -517,6 +507,7 @@ impl Chat {
     /// Chat in the default [`ApprovalMode::Auto`] for bots without a stored
     /// approval policy.
     pub fn new(pool: PgPool, events: Events, ai: Ai, nodes: Hub) -> Self {
+        tools::attach_engine();
         Self {
             auth: Auth::new(pool.clone()),
             pool,
@@ -1953,32 +1944,7 @@ impl Chat {
     /// queued messages still follow. `Conflict` when that turn is no
     /// longer running, `Invalid` for an unknown session.
     pub async fn cancel(&self, device: i64, session: i64, turn: i64) -> Result<(), Fault> {
-        if session <= 0 || turn <= 0 {
-            return Err(Fault::Invalid);
-        }
-        self.active(device).await?;
-        let cancelled = sqlx::query(
-            "UPDATE croffle.sessions SET cancel_requested = true \
-             WHERE id = $1 AND (ai_turn = $2 OR $2 = ANY (parallel_turns))",
-        )
-        .bind(session)
-        .bind(turn)
-        .execute(&self.pool)
-        .await?;
-        if cancelled.rows_affected() == 1 {
-            return Ok(());
-        }
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 AND NOT channel_only)",
-        )
-        .bind(session)
-        .fetch_one(&self.pool)
-        .await?;
-        Err(if exists {
-            Fault::Conflict
-        } else {
-            Fault::Invalid
-        })
+        decision::cancel(&self.pool, &self.auth, device, session, turn).await
     }
 
     /// Approves or denies a pending approval on behalf of any active device.
@@ -1999,7 +1965,14 @@ impl Chat {
         approval_id: i64,
         approve: bool,
     ) -> Result<Option<Action>, Fault> {
-        self.settle(device, approval_id, approve, false).await
+        decision::settle(
+            (&self.pool, &self.events, &self.auth),
+            device,
+            approval_id,
+            approve,
+            false,
+        )
+        .await
     }
 
     /// Approves the pending `/manage` request `approval_id`, and nothing
@@ -2011,87 +1984,15 @@ impl Chat {
         device: i64,
         approval_id: i64,
     ) -> Result<(), Fault> {
-        self.settle(device, approval_id, true, true).await.map(drop)
-    }
-
-    /// Stores a decision; an approval only of an action that is a `/manage`
-    /// request exactly when `management` is set, else `Forbidden`.
-    async fn settle(
-        &self,
-        device: i64,
-        approval_id: i64,
-        approve: bool,
-        management: bool,
-    ) -> Result<Option<Action>, Fault> {
-        if approval_id <= 0 {
-            return Err(Fault::Invalid);
-        }
-        self.active(device).await?;
-        let (state, kind) = if approve {
-            ("approved", "approval_approved")
-        } else {
-            ("denied", "approval_denied")
-        };
-        let mut tx = self.pool.begin().await?;
-        // The session row is locked first, as by the end of a turn, so its
-        // turn cannot end between this check and the commit. The asking bot
-        // is the one its `approval_requested` event names; without one,
-        // only a direct chat's own bot, never a group's lead.
-        let decided: Option<(i64, i64, String, bool)> = sqlx::query_as(
-            "WITH s AS (\
-                 SELECT ss.id, ss.ai_turn, ss.parallel_turns, ss.cancel_requested, \
-                     COALESCE((\
-                         SELECT e.bot_id FROM croffle.events e \
-                         WHERE e.approval_id = pa.id AND e.session_id = pa.session_id \
-                           AND e.kind = 'approval_requested' \
-                         ORDER BY e.cursor LIMIT 1), \
-                         CASE WHEN cardinality(ss.members) = 0 THEN ss.bot_id END) AS bot_id \
-                 FROM croffle.sessions ss JOIN croffle.approvals pa ON pa.session_id = ss.id \
-                 WHERE pa.id = $1 FOR SHARE OF ss) \
-             UPDATE croffle.approvals a \
-             SET state = $2, decided_by = $3, decided_at = now() \
-             FROM s \
-             WHERE a.id = $1 AND a.state = 'pending' AND s.id = a.session_id \
-               AND s.bot_id IS NOT NULL \
-               AND ($4 OR starts_with(a.action, $5) = $6) \
-               AND (a.ai_turn IS NULL OR (\
-                   (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
-                   AND NOT s.cancel_requested)) \
-             RETURNING a.session_id, s.bot_id, a.action, a.ai_turn IS NOT NULL",
+        decision::settle(
+            (&self.pool, &self.events, &self.auth),
+            device,
+            approval_id,
+            true,
+            true,
         )
-        .bind(approval_id)
-        .bind(state)
-        .bind(device)
-        .bind(!approve)
-        .bind(tools::manage::PREFIX)
-        .bind(management)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((session_id, bot_id, text, ai)) = decided else {
-            let managed: Option<bool> = sqlx::query_scalar(
-                "SELECT starts_with(action, $2) FROM croffle.approvals WHERE id = $1",
-            )
-            .bind(approval_id)
-            .bind(tools::manage::PREFIX)
-            .fetch_optional(&mut *tx)
-            .await?;
-            return Err(match managed {
-                None => Fault::Invalid,
-                Some(managed) if approve && managed != management => Fault::Forbidden,
-                Some(_) => Fault::Conflict,
-            });
-        };
-        // The approval row stays locked until commit: a revocation that
-        // landed after the first check still voids this decision.
-        self.active(device).await?;
-        let decision = event(kind, bot_id, session_id, approval_id, "");
-        events::append_in(&mut tx, device, decision).await?;
-        self.commit(tx).await?;
-        Ok((approve && !ai).then_some(Action {
-            session_id,
-            bot_id,
-            text,
-        }))
+        .await
+        .map(drop)
     }
 
     async fn active(&self, device: i64) -> Result<(), Fault> {
