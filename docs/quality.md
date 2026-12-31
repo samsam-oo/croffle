@@ -181,7 +181,9 @@ pnpm quality    # runs bash scripts/quality.sh
 ```
 
 Requirements: Rust 1.99.1 with `rustfmt` and `clippy`, Node 24, pnpm
-12.14.0, and PostgreSQL server binaries (`initdb`, `pg_ctl`, `createdb`).
+12.14.0, and PostgreSQL 18 or later server binaries (`initdb`, `pg_ctl`,
+`createdb`); the runner refuses older ones
+([ADR 0390](adr/0390-test-on-the-deployed-postgresql-version.md), proposed).
 The runner looks for them in `$PG_BINDIR`, then `pg_config --bindir`, then
 `initdb` on `PATH`, then the newest `/usr/lib/postgresql/*/bin`. It must run
 as a non-root user. It unsets `DATABASE_URL` and the libpq `PG*` variables
@@ -893,10 +895,10 @@ prints a summary of the gates that passed. Gates, in order:
   runs `pnpm quality` on `ubuntu-24.04` for pushes to `main`, pull requests,
   and manual runs, with read-only `contents` permission and a 60-minute
   limit. Before it, the workflow installs the Tauri system packages above
-  with `apt-get`, the web dependencies, and the Playwright Chromium
-  headless shell. It uses the PostgreSQL binaries preinstalled on the
-  runner image, so the major version may differ from the Compose stack.
-  The workflow has not run on GitHub because nothing has been pushed.
+  with `apt-get`, PostgreSQL 18 from PostgreSQL's own apt repository (the
+  major version of the Compose stacks; the runner image has 16, which cannot
+  apply the migrations), the web dependencies, and the Playwright Chromium
+  headless shell.
 - **Mac bundle workflow (manual, not a gate).**
   [`.github/workflows/macos-node.yml`](../.github/workflows/macos-node.yml)
   ([ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md),

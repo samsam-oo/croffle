@@ -44,6 +44,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends pkg-config libwebkit2gtk-4.1-dev libdbus-1-dev
 
+      # The PostgreSQL preinstalled on the runner image is version 16, which
+      # cannot apply the migrations (0032 needs 17 or later). Install the major
+      # version the Compose stacks use, from PostgreSQL's own apt repository,
+      # without creating or starting a system cluster.
+      - name: Install PostgreSQL 18 server binaries
+        run: |
+          key=/usr/share/keyrings/pgdg.asc
+          sudo curl --fail --silent --show-error --location --output "$key" \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          fingerprint=$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')
+          [[ $fingerprint == B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8 ]]
+          echo "deb [signed-by=$key] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" |
+            sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          echo 'create_main_cluster = false' |
+            sudo tee /etc/postgresql-common/createcluster.d/no-main-cluster.conf
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive \
+            apt-get install --yes --no-install-recommends postgresql-18
+
       - name: Install web dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
@@ -52,7 +72,9 @@ jobs:
       - name: Install Playwright Chromium headless shell
         run: pnpm --dir web exec playwright install --only-shell chromium
 
-      # PostgreSQL comes preinstalled on the runner image; the runner script
-      # finds its initdb/pg_ctl and starts a private Unix-socket-only cluster.
+      # The runner script starts a private Unix-socket-only cluster with the
+      # initdb/pg_ctl in PG_BINDIR.
       - name: Run quality gates
+        env:
+          PG_BINDIR: /usr/lib/postgresql/18/bin
         run: pnpm quality

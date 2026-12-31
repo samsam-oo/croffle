@@ -10,6 +10,8 @@
   does not accept this ADR, or any other ADR, as a whole. The owner also
   confirmed the shared schema licensing default and AGPL-3.0-or-later as
   the AGPL version.
+- Note (2026-12-31): [0390](0390-test-on-the-deployed-postgresql-version.md)
+  (proposed) supersedes only the CI PostgreSQL version in item 6.
 - Note: item 7 describes the M1 stack. The Compose transport was later
   changed to plain HTTP by default with HTTPS as an option; see the
   proposed [0015](0015-local-network-transport-and-ingress.md).
