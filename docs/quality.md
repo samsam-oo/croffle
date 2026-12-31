@@ -862,7 +862,8 @@ prints a summary of the gates that passed. Gates, in order:
   on any request to another origin, a key or token in a URL or the page,
   a usage report
   request, a page error, or a content security policy violation. The
-  run is bounded to 8 minutes (30 s per step), always stops its browsers
+  run is bounded to 15 minutes (30 s per step; a complete run takes about
+  8 minutes on 4 busy cores), always stops its browsers
   and processes and deletes its
   directory, and redacts 64-hex strings and `pair=` fragments from its
   output. When the script is run on its own, `CROFFLE_E2E_PROFILE=debug`

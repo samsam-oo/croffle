@@ -286,8 +286,12 @@ const ENGINE_BIN = path.join(BIN_DIR, `croffle-engine${EXE}`);
 const NODE_BIN = path.join(BIN_DIR, `croffle${EXE}`);
 const WEB_ROOT = path.join(REPO, "web/dist");
 
-/** Upper bound for the whole run, including startup and cleanup. */
-const RUN_TIMEOUT_MS = 8 * 60_000;
+/**
+ * Upper bound for the whole run, including startup and cleanup: a complete run
+ * takes about 8 minutes on 4 busy cores (2026-12-31), so this only ends a hung
+ * one. Each wait has its own, much shorter bound below.
+ */
+const RUN_TIMEOUT_MS = 15 * 60_000;
 /** Upper bound for one wait on the app or a process. */
 const STEP_TIMEOUT_MS = 30_000;
 /** Node presence arrives over the live RPC subscription. */
@@ -8471,11 +8475,12 @@ async function demo(work) {
     .getByRole("button", { name: "Disconnect", exact: true })
     .click();
   await visible(signInPage(page));
-  const cleared = await storageSnapshot(page);
-  check(
-    cleared.keys.length === 0 && cleared.records === 0,
-    "disconnect left stored credentials",
-  );
+  // The page asks to sign in at once and clears the key store right after.
+  let cleared;
+  await until("the stored credentials to go after disconnect", async () => {
+    cleared = await storageSnapshot(page);
+    return cleared.keys.length === 0 && cleared.records === 0;
+  });
   assertOnlyPreferences(cleared, "after disconnect", "light", null);
   await page.reload();
   await visible(signInPage(page));
