@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use crate::chat::private_chat;
 use crate::db::PgPool;
 use serde::Serialize;
 use serde_json::{Value, json};

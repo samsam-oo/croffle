@@ -21,8 +21,8 @@ use serde::Serialize;
 use sqlx::{Postgres, Row as _, Transaction};
 
 use super::Chat;
+use crate::chat::reply::{self, Reply};
 use crate::chat::room;
-use crate::notifications::{self, Reply};
 use crate::{Fault, risk};
 
 /// Longest `text` of a message in the list, in characters.
@@ -90,7 +90,7 @@ const MARKERS: &str = concat!(
         FROM croffle.events p \
         WHERE p.session_id = e.session_id AND p.bot_id = e.bot_id \
             AND p.cursor > t.cursor AND p.cursor < e.cursor AND ",
-    notifications::splitting!("p"),
+    reply::splitting!("p"),
     " ORDER BY p.cursor \
     ) p \
     WHERE e.cursor = ANY ($1) AND e.kind = 'assistant' \
@@ -140,7 +140,7 @@ const LAST: &str = "\
 
 /// The latest message of a chat.
 #[derive(Serialize)]
-pub(in crate::chat) struct Message {
+pub struct Message {
     cursor: i64,
     kind: String,
     bot_id: i64,
@@ -188,7 +188,7 @@ pub(super) async fn fill(
 /// The latest message of the requested chats (all when `ids` is absent)
 /// through `through`, with exactly the tree's command redaction, split-reply
 /// and attachment conventions.
-pub(in crate::chat) async fn load(
+pub async fn load(
     tx: &mut Transaction<'_, Postgres>,
     ids: Option<&[i64]>,
     through: i64,
@@ -326,7 +326,7 @@ fn without_arguments<'a>(
 
 /// The first `limit` characters of `text`, each run of whitespace and
 /// control characters read as one space, without any at either end.
-pub(super) fn one_line(text: &str, limit: usize) -> String {
+pub fn one_line(text: &str, limit: usize) -> String {
     let words = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty());

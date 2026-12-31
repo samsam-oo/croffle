@@ -58,3 +58,31 @@ pub(crate) async fn revoke_manage(
     .await?;
     expired(tx, closed).await
 }
+
+/// Stores `action` as requested and approved by `device` in `tx`, without
+/// any event; `turn` is the AI turn that asked, `None` for the engine's own
+/// background work. `Invalid`, before anything is stored, for text an
+/// approval event could not carry.
+pub async fn preapproved(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    device: i64,
+    turn: Option<i64>,
+    action: &str,
+) -> Result<i64, Fault> {
+    if action.len() > croffle_proto::MAX_CHAT_TEXT_BYTES {
+        return Err(Fault::Invalid);
+    }
+    crate::guard::check(action)?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO croffle.approvals \
+         (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+         VALUES ($1, $2, $3, $4, 'approved', $2, now()) RETURNING id",
+    )
+    .bind(session)
+    .bind(device)
+    .bind(action)
+    .bind(turn)
+    .fetch_one(&mut **tx)
+    .await?)
+}

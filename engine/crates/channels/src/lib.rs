@@ -3,6 +3,8 @@
 //! the messages kept to be quoted. What a message starts is the engine's to
 //! decide ([`channels::Inbox`]).
 
+pub mod guides;
+
 pub mod channels {
     mod base;
 

@@ -14,6 +14,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::chat::turn_runs;
 use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -26,7 +27,7 @@ use tokio::time::{self, Instant};
 use zeroize::Zeroize;
 
 use super::focus::{DirectTarget, FormBinding};
-use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION, turn_runs};
+use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION};
 use crate::auth::{Auth, lock_devices};
 use crate::config::ApprovalMode;
 use crate::documents::Unique;

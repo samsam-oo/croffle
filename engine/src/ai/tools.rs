@@ -258,6 +258,7 @@
 
 use std::time::Duration;
 
+use crate::approvals::preapproved;
 use crate::db::PgPool;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use serde_json::{Map, Value};
@@ -281,6 +282,9 @@ use crate::nodes::observe::{self, Action};
 use crate::nodes::{Hub, ToolOutput};
 use crate::risk::{self, Op};
 use crate::settings::{self, Approvals};
+pub use crate::text::PAGE as DOC_PAGE;
+pub(crate) use crate::text::cut;
+use crate::text::escape_len;
 
 mod access;
 pub(crate) mod asking;
@@ -343,8 +347,6 @@ pub const AI_SCREEN: &str = "ai_screen";
 const MAX_JSON_ACTION: usize = 128 * 1024;
 /// Most bytes of a structured tool answer.
 pub const MAX_DOC_ANSWER: usize = crate::text::MAX_TOOL_ANSWER;
-/// Most bytes of document content in one `/doc` answer.
-pub const DOC_PAGE: usize = 16 * 1024;
 /// The documents of a `context` answer, each paged within one answer.
 const CONTEXT_ROLES: [&str; 3] = ["soul", "user", "memory"];
 /// Most bytes the `content_offset`, `content_bytes`, and `content_next`
@@ -659,34 +661,6 @@ async fn decided(
     } else {
         Err(Fault::Conflict)
     }
-}
-
-/// Stores `action` as requested and approved by `device` in `tx`, without
-/// any event; `turn` is the AI turn that asked, `None` for the engine's own
-/// background work. `Invalid`, before anything is stored, for text an
-/// approval event could not carry.
-async fn preapproved(
-    tx: &mut Transaction<'_, Postgres>,
-    session: i64,
-    device: i64,
-    turn: Option<i64>,
-    action: &str,
-) -> Result<i64, Fault> {
-    if action.len() > MAX_CHAT_TEXT_BYTES {
-        return Err(Fault::Invalid);
-    }
-    guard::check(action)?;
-    Ok(sqlx::query_scalar(
-        "INSERT INTO croffle.approvals \
-         (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
-         VALUES ($1, $2, $3, $4, 'approved', $2, now()) RETURNING id",
-    )
-    .bind(session)
-    .bind(device)
-    .bind(action)
-    .bind(turn)
-    .fetch_one(&mut **tx)
-    .await?)
 }
 
 /// [`ask`] for a call that never answers an image: only the approving
@@ -1195,30 +1169,6 @@ fn size(value: &impl serde::Serialize) -> usize {
     serde_json::to_string(value).map_or(usize::MAX, |text| text.len())
 }
 
-/// The longest prefix that fits the JSON string budget, excluding quotes.
-pub(crate) fn cut(text: &str, budget: usize) -> &str {
-    json_prefix(text, budget, escape_len)
-}
-
-/// One page for a tagged prompt block, which also escapes `<` as `\u003c`.
-pub(super) fn context_page(text: &str) -> &str {
-    if text.len() <= DOC_PAGE / 6 {
-        return text;
-    }
-    json_prefix(text, DOC_PAGE, |c| if c == '<' { 6 } else { escape_len(c) })
-}
-
-fn json_prefix(text: &str, budget: usize, cost: impl Fn(char) -> usize) -> &str {
-    let mut used = 0;
-    for (index, character) in text.char_indices() {
-        used += cost(character);
-        if used > budget {
-            return &text[..index];
-        }
-    }
-    text
-}
-
 /// Cuts the string `content` of `answer` to [`DOC_PAGE`] bytes from
 /// `offset`, or shares out the content of its `soul`, `user`, and
 /// `memory` objects (see [`shares`]).
@@ -1279,15 +1229,6 @@ fn shares(fields: &Map<String, Value>) -> [usize; 3] {
 /// Bytes of `text` as a JSON string, excluding quotes.
 fn escaped(text: &str) -> usize {
     text.chars().map(escape_len).sum()
-}
-
-/// Bytes of `character` in a JSON string.
-fn escape_len(character: char) -> usize {
-    match character {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        control if control < ' ' => 6,
-        other => other.len_utf8(),
-    }
 }
 
 /// Cuts the string `content` of `document` to `budget` bytes, escapes
@@ -1529,39 +1470,7 @@ pub(super) async fn running<'e>(
     db: impl PgExecutor<'e>,
     context: &Context<'_>,
 ) -> Result<(), Fault> {
-    turn_runs(db, context.session, context.bot, context.turn).await
-}
-
-/// `Ok` while `turn` is a running turn of `session` (its `ai_turn` or one
-/// of its `parallel_turns`), the session's batch is not cancelled, and its
-/// lease is live; run by `bot`: the one its `ai_started` event names, the
-/// chat's own bot, a member, or a guest the message named, so no other bot
-/// acts in it, also while siblings of the batch run. `Conflict` otherwise.
-/// Inside a transaction the session row
-/// stays share-locked, so a cancellation commits either before the check or
-/// after the writes.
-pub(crate) async fn turn_runs<'e>(
-    db: impl PgExecutor<'e>,
-    session: i64,
-    bot: i64,
-    turn: i64,
-) -> Result<(), Fault> {
-    sqlx::query_scalar::<_, i32>(
-        "SELECT 1 FROM croffle.sessions s \
-         WHERE s.id = $1 AND (s.ai_turn = $3 OR $3 = ANY (s.parallel_turns)) \
-           AND NOT s.cancel_requested AND s.lease_expires > now() \
-           AND EXISTS (SELECT 1 FROM croffle.events t \
-               WHERE t.cursor = $3 AND t.session_id = s.id AND t.kind = 'ai_started' \
-                 AND t.bot_id = $2) \
-         FOR SHARE OF s",
-    )
-    .bind(session)
-    .bind(bot)
-    .bind(turn)
-    .fetch_optional(db)
-    .await?
-    .map(drop)
-    .ok_or(Fault::Conflict)
+    crate::chat::turn_runs(db, context.session, context.bot, context.turn).await
 }
 
 /// Waits for the decision on `approval` and answers the approving device;

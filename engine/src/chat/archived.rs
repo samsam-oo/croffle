@@ -18,12 +18,13 @@ use tokio::sync::Semaphore;
 
 use super::{search, tree};
 use crate::db::PgPool;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, api};
 
 /// Room for a fully escaped 256-character query, an echoed displayed-title
 /// cursor, and all filters.
-pub(crate) const MAX_BYTES: usize = 8 * 1024;
+pub const MAX_BYTES: usize = 8 * 1024;
 const DEFAULT_LIMIT: i64 = 20;
 const MAX_LIMIT: i64 = 100;
 const STATEMENT_TIME: Duration = Duration::from_secs(2);
@@ -235,7 +236,7 @@ struct Folder {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Role {
+pub enum Role {
     User,
     Assistant,
 }
@@ -304,7 +305,7 @@ struct Chat {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Page {
+pub struct Page {
     chats: Vec<Chat>,
     next: Option<Cursor>,
 }
@@ -447,7 +448,7 @@ async fn details(
     Ok(())
 }
 
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
     }

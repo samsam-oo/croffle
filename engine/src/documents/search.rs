@@ -19,6 +19,7 @@
 use std::time::Duration;
 
 use crate::db::PgPool;
+use crate::documents::dream_topic;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::FromRow;
@@ -29,7 +30,7 @@ use crate::keywords::PARTICLES;
 use crate::{Fault, db, guard};
 
 /// The `search` operation, for the agent tool description.
-pub(crate) const HELP: &str = "search: find this bot's documents, best first. All fields optional: \
+pub const HELP: &str = "search: find this bot's documents, best first. All fields optional: \
 q (words, case-insensitive; each word matches as a substring of the title, aliases, tags, summary, or body, \
 so two-syllable Korean words and words with trailing particles such as 회의를 work; words of 4+ characters \
 also match small typos; with embeddings, also by meaning), phrase (exact substring, case-insensitive), \
@@ -45,8 +46,8 @@ const DEFAULT_LIMIT: i64 = 10;
 const MAX_LIMIT: i64 = 50;
 const MAX_OFFSET: i64 = 10_000;
 /// Most characters of `q` or `phrase`.
-pub(super) const MAX_QUERY: usize = 512;
-pub(super) const MAX_WORDS: usize = 16;
+pub const MAX_QUERY: usize = 512;
+pub const MAX_WORDS: usize = 16;
 const MAX_TAGS: usize = 32;
 const MAX_TAG: usize = 180;
 const STATUSES: [&str; 5] = ["active", "proposed", "accepted", "superseded", "archived"];
@@ -56,16 +57,16 @@ const TYPO_THRESHOLD: &str = "0.5";
 
 /// How long one search may hold up its caller.
 #[derive(Clone, Copy)]
-pub(super) struct Limits {
+pub struct Limits {
     /// Embedding the query; keywords alone answer after that.
-    pub(super) embedding: Duration,
+    pub embedding: Duration,
     /// Each database statement, ended by the server; `None` for no limit.
-    pub(super) statement: Option<Duration>,
+    pub statement: Option<Duration>,
 }
 
 impl Limits {
     /// For a search the caller asked for or that runs in the background.
-    pub(super) const PATIENT: Self = Self {
+    pub const PATIENT: Self = Self {
         embedding: Duration::from_secs(10),
         statement: None,
     };
@@ -205,7 +206,7 @@ macro_rules! snippet {
         )
     };
 }
-pub(super) use snippet;
+pub(crate) use snippet;
 
 /// Parameters: $1 bot, $2 words, $3 trimmed q, $4 phrase, $5 tags,
 /// $6 status, $7 metadata, $8 from, $9 to, $10 linked_from, $11 linked_to,
@@ -326,7 +327,7 @@ macro_rules! says {
         )
     };
 }
-pub(super) use says;
+pub(crate) use says;
 
 const TOPICS: &str = concat!(
     ranked_page!(),
@@ -345,24 +346,24 @@ ORDER BY p.ord
 
 /// A learned topic found for the engine itself.
 #[derive(FromRow)]
-pub(super) struct Topic {
-    pub(super) id: i64,
-    pub(super) title: String,
+pub struct Topic {
+    pub id: i64,
+    pub title: String,
     /// As in the answer of a search.
-    pub(super) snippet: String,
+    pub snippet: String,
     similarity: Option<f64>,
     /// The passage closest in meaning, when embeddings were available.
-    pub(super) chunk: Option<String>,
+    pub chunk: Option<String>,
     /// How many distinct words of the query it has, typos included.
-    pub(super) hits: i64,
+    pub hits: i64,
     /// Whether its title or an alias has one of them.
-    pub(super) named: bool,
+    pub named: bool,
 }
 
 impl Topic {
     /// Whether its meaning is at least as close as the cosine similarity
     /// `floor`. Nearest-neighbor search ranks even unrelated documents.
-    pub(super) fn near(&self, floor: f64) -> bool {
+    pub fn near(&self, floor: f64) -> bool {
         self.similarity.is_some_and(|s| s >= floor)
     }
 }
@@ -465,7 +466,7 @@ impl Page<'_> {
 /// Runs a `search` request for `bot`. [`Fault::Invalid`] for malformed or
 /// out-of-bounds fields; [`Fault::Unavailable`] when `mode` is `semantic`
 /// and embeddings cannot be used.
-pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value, Fault> {
+pub async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value, Fault> {
     let request: Request = serde_json::from_value(request).map_err(|_| Fault::Invalid)?;
     let q = request.q.as_deref().unwrap_or("").trim();
     let phrase = request.phrase.filter(|phrase| !phrase.is_empty());
@@ -556,7 +557,7 @@ pub(crate) async fn run(pool: &PgPool, bot: i64, request: Value) -> Result<Value
 /// embeddings are unavailable or late. Every topic with an embedding is a
 /// candidate: the caller decides with [`Topic::near`] and the words found
 /// which ones have anything to do with `q`. Never counts as a recall.
-pub(super) async fn topics(
+pub async fn topics(
     pool: &PgPool,
     bot: i64,
     q: &str,
@@ -589,7 +590,7 @@ pub(super) async fn topics(
 
 /// The distinct match words of `q`: split on whitespace, surrounding
 /// punctuation and a trailing Korean particle dropped.
-pub(super) fn words(q: &str) -> Vec<String> {
+pub fn words(q: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for word in q.split_whitespace() {
         let word = stem(word.trim_matches(|c: char| !c.is_alphanumeric()));
@@ -622,7 +623,7 @@ fn hangul(c: char) -> bool {
 }
 
 /// A `YYYY-MM-DD` calendar date, unchanged; [`Fault::Invalid`] otherwise.
-pub(super) fn date(value: Option<String>) -> Result<Option<String>, Fault> {
+pub fn date(value: Option<String>) -> Result<Option<String>, Fault> {
     let Some(value) = value else {
         return Ok(None);
     };

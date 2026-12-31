@@ -33,22 +33,23 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::tree;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, api, events, settings};
 
 /// Settings key of [`Choice::by_default`].
-pub(crate) const KEY: &str = settings::HIDDEN_CHATS;
+pub const KEY: &str = settings::HIDDEN_CHATS;
 
 /// What the account chose for chats that apps and bots start.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Choice {
+pub struct Choice {
     /// Whether they start hidden when who starts them says nothing.
     by_default: bool,
 }
 
 /// The stored [`Choice::by_default`]; `false` before any device chose.
-pub(crate) async fn by_default(db: impl PgExecutor<'_>) -> Result<bool, Fault> {
+pub async fn by_default(db: impl PgExecutor<'_>) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT coalesce((SELECT value = 'true' FROM croffle.settings WHERE key = $1), false)",
     )
@@ -58,14 +59,14 @@ pub(crate) async fn by_default(db: impl PgExecutor<'_>) -> Result<bool, Fault> {
 }
 
 /// What [`get`] answers.
-pub(crate) async fn choice(state: &AppState) -> Result<Choice, Fault> {
+pub async fn choice(state: &Services) -> Result<Choice, Fault> {
     Ok(Choice {
         by_default: by_default(&state.pool).await?,
     })
 }
 
 /// Stores `choice` for `device`; answers it.
-pub(crate) async fn choose(state: &AppState, device: i64, choice: Choice) -> Result<Choice, Fault> {
+pub async fn choose(state: &Services, device: i64, choice: Choice) -> Result<Choice, Fault> {
     let mut tx = state.pool.begin().await?;
     settings::put(&mut tx, device, KEY, &choice.by_default.into(), false).await?;
     tx.commit().await?;
@@ -84,7 +85,7 @@ const SHOW: &str = "\
 /// Shows chat `session` again when it is hidden, with the `chat_tree` event
 /// stored as `device`. Takes no tree lock, like [`tree::set_auto_title`]. The
 /// caller appends no event before this and notifies after its commit.
-pub(super) async fn show(
+pub async fn show(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     device: i64,
@@ -101,7 +102,7 @@ pub(super) async fn show(
 }
 
 /// `GET /api/chat/hidden`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         api::device(&state, &headers).await?;
         choice(&state).await
@@ -113,7 +114,7 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 /// `POST /api/chat/hidden`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),

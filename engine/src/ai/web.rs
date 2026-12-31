@@ -7,10 +7,10 @@ use std::sync::atomic::Ordering;
 use crate::db::PgPool;
 use serde::Serialize;
 
-use super::{Piece, Turn, tools};
+use super::{Piece, Turn};
 use crate::config::ApprovalMode;
 use crate::text::invisible;
-use crate::{Fault, guard, risk, settings};
+use crate::{Fault, guard, hosts, risk, settings};
 
 const MAX_QUERY: usize = 200;
 const MAX_SOURCES: usize = 5;
@@ -101,7 +101,7 @@ fn shown(query: &str) -> Option<&str> {
     let query = query.trim();
     let safe = !query.is_empty()
         && !query.contains(['@', '/', '\\', ':'])
-        && !query.split_whitespace().any(tools::mcp::services::host)
+        && !query.split_whitespace().any(hosts::host)
         && !risk::text_sensitive(query)
         && guard::check(query).is_ok();
     safe.then_some(query)
@@ -121,7 +121,7 @@ fn source(raw: &str) -> Option<String> {
     }
     // The parser only needs the origin, not a potentially large result URL.
     let origin = &raw[..scheme.len() + "://".len() + authority.len()];
-    let host = tools::browser::public_host(origin)?;
+    let host = hosts::public_host(origin)?;
     guard::check(&host).ok()?;
     Some(host)
 }

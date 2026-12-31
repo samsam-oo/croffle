@@ -32,7 +32,7 @@ const LIMITS: Limits = Limits {
 };
 
 #[derive(Serialize)]
-pub(crate) struct Note {
+pub struct Note {
     /// Title of the topic.
     note: String,
     text: String,
@@ -41,7 +41,7 @@ pub(crate) struct Note {
 /// The notes of `bot` that have to do with `message`, best first. `terms`
 /// are its content words ([`crate::keywords::terms`]); a message without
 /// any is about nothing a note could answer.
-pub(crate) async fn recall(
+pub async fn recall(
     pool: &PgPool,
     bot: i64,
     message: &str,
@@ -181,9 +181,9 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::channels::testing::Database;
     use crate::documents::embeddings::TEST_SIDECAR;
     use crate::keywords;
+    use crate::testing::Database;
 
     #[tokio::test]
     async fn a_silent_sidecar_leaves_keywords_and_a_credential_leaves_nothing() {

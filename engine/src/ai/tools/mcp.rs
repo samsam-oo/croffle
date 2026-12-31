@@ -108,14 +108,13 @@ use crate::integrations::Target;
 use crate::mcp::oauth::store;
 use crate::mcp::transport::{self, Bearer};
 use crate::mcp::{self, Server};
-use crate::settings::MAX_MCP_NAME_BYTES;
+use crate::names::{hidden, safe_service};
 
 mod accounts;
 mod held;
 mod query;
 mod search;
 mod secrets;
-pub(in crate::ai) mod services;
 mod shape;
 
 use held::{Held, MAX_RESULT, Scope};
@@ -406,34 +405,6 @@ async fn destination(context: &super::Context<'_>, id: &str) -> Result<Destinati
     Ok(Destination::Server(server, grant))
 }
 
-/// `name` when it may be shown to every device as the name of a service.
-fn safe_service(name: &str) -> Option<&str> {
-    let concealed = |c: char| {
-        c.is_control()
-            || hidden(c)
-            || matches!(
-                c,
-                '\u{61c}' | '\u{200b}' | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{feff}'
-            )
-    };
-    let safe = !name.is_empty()
-        && name.len() <= MAX_MCP_NAME_BYTES
-        && !name.chars().any(concealed)
-        && !name.split_whitespace().any(address)
-        && guard::check(name).is_ok();
-    safe.then_some(name)
-}
-
-/// Whether `word` looks like an email address or a URL, with or without its
-/// scheme.
-fn address(word: &str) -> bool {
-    let host = word.split_once(['/', ':', '?', '#']).map(|(host, _)| host);
-    word.contains('@')
-        || word.contains("//")
-        || word.to_ascii_lowercase().contains("www.")
-        || host.is_some_and(|host| host.contains('.') || host.eq_ignore_ascii_case("localhost"))
-}
-
 /// `name` when it is an MCP tool name of the usual form.
 fn safe_tool(name: &str) -> Option<&str> {
     let safe = (1..=MAX_NAME).contains(&name.len())
@@ -603,7 +574,7 @@ async fn authorize(
     };
     let mut tx = context.pool.begin().await?;
     lock_devices(&mut tx, &[context.device, device]).await?;
-    super::turn_runs(&mut *tx, context.session, context.bot, context.turn).await?;
+    crate::chat::turn_runs(&mut *tx, context.session, context.bot, context.turn).await?;
     crate::settings::lock_mcp(&mut tx).await?;
     let still = mcp::registered(&mut tx)
         .await?
@@ -1430,16 +1401,6 @@ fn clean(text: &str) -> String {
     }
 }
 
-/// Control characters other than newline and tab, and bidirectional
-/// formatting characters.
-fn hidden(character: char) -> bool {
-    (character.is_control() && !matches!(character, '\n' | '\t'))
-        || matches!(
-            character,
-            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1573,7 +1534,7 @@ mod tests {
             "Tick\u{61c}ets",
             "Tick\nets",
             key.as_str(),
-            &"n".repeat(MAX_MCP_NAME_BYTES + 1),
+            &"n".repeat(crate::settings::MAX_MCP_NAME_BYTES + 1),
         ] {
             assert_eq!(
                 call_label(name, "echo"),

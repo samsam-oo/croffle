@@ -24,6 +24,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::db::PgPool;
+use crate::documents::dream_topic;
 use sqlx::{Postgres, Transaction};
 use url::{Host, Url};
 
@@ -116,7 +117,7 @@ pub(super) async fn rechunk(
 /// Only passages already embedded count. Fails with
 /// [`Fault::Unavailable`] when no sidecar is configured or it fails, or
 /// when pgvector is not enabled in the database.
-pub(super) async fn nearest(
+pub async fn nearest(
     pool: &PgPool,
     bot: i64,
     q: &str,

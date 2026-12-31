@@ -19,7 +19,7 @@ pub mod chat;
 mod connect;
 pub mod documents;
 pub mod federation;
-mod files;
+pub(crate) use chat::files;
 pub mod healthcheck;
 pub mod http;
 mod inbox;
@@ -37,12 +37,15 @@ pub(crate) mod usage;
 pub mod viewer;
 pub mod web;
 
+use croffle_engine_channels::guides;
+#[cfg(test)]
+use croffle_engine_core::testing;
 pub use croffle_engine_core::{
     Fault, auth, config, db, events, guard, ingress, node_wire, outbound, risk, server, settings,
     user_agent,
 };
 use croffle_engine_core::{
-    approvals, changes, home, images, json, keywords, schedule_cron, state, text,
+    approvals, changes, home, hosts, images, json, keywords, schedule_cron, state, text,
 };
-use croffle_engine_services::{integrations, mcp, services, vault};
+use croffle_engine_services::{integrations, mcp, names, services, vault};
 pub use croffle_engine_services::{nodes, secrets};

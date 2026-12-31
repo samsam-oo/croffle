@@ -17,7 +17,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use url::Url;
 
-use crate::ai::tools::{self, Context, Focus, skill};
+use crate::ai::tools::{self, Context, Focus};
 use crate::channels::commands::{self, Operation};
 use crate::channels::mocks::Loopback;
 use crate::channels::registry::{self, Connection, Secrets};
@@ -1112,7 +1112,7 @@ async fn a_grant_brings_the_built_in_guide() {
     assert_eq!(listed["builtin"][0]["name"], "slack");
     assert_eq!(listed["builtin"][1], Value::Null);
     let pool = &engine.database.pool;
-    let index = skill::index(pool, guest.bot).await.expect("the index");
+    let index = crate::ai::skills(pool, guest.bot).await.expect("the index");
     let index: Value = serde_json::from_str(&index).expect("a JSON index");
     assert_eq!(index[0]["name"], "slack");
 
@@ -1122,20 +1122,28 @@ async fn a_grant_brings_the_built_in_guide() {
     assert_eq!(engine.call(guest, "/skill", discord).await, refused);
     assert!(engine.call(owner, "/skill", read.clone()).await.is_ok());
     assert_eq!(engine.call(outsider, "/skill", read.clone()).await, refused,);
-    let owner_index = skill::index(pool, owner.bot).await.expect("owner index");
+    let owner_index = crate::ai::skills(pool, owner.bot)
+        .await
+        .expect("owner index");
     let owner_index: Value = serde_json::from_str(&owner_index).expect("a JSON index");
     assert_eq!(owner_index[0]["name"], "slack");
-    assert_eq!(skill::index(pool, outsider.bot).await.as_deref(), Ok(""));
+    assert_eq!(
+        crate::ai::skills(pool, outsider.bot).await.as_deref(),
+        Ok("")
+    );
     // The guide on `/manage` needs no grant or approval, and no list has it.
     let manage = json!({"op": "read", "name": "manage"});
     let manage = engine.call(outsider, "/skill", manage).await;
     assert_eq!(manage.expect("the guide")["name"], "manage");
     let listed = engine.call(outsider, "/skill", json!({"op": "list"})).await;
     assert_eq!(listed.expect("a list").get("builtin"), None);
-    assert_eq!(skill::index(pool, outsider.bot).await.as_deref(), Ok(""));
+    assert_eq!(
+        crate::ai::skills(pool, outsider.bot).await.as_deref(),
+        Ok("")
+    );
     engine.change(&c, |config| config.enabled = false).await;
     assert_eq!(engine.call(guest, "/skill", read).await, refused);
-    assert_eq!(skill::index(pool, guest.bot).await.as_deref(), Ok(""));
+    assert_eq!(crate::ai::skills(pool, guest.bot).await.as_deref(), Ok(""));
     engine.finish().await;
 }
 

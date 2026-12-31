@@ -24,7 +24,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::query::plain;
-use crate::ai::tools::{MAX_DOC_ANSWER, escape_len, json_prefix};
+use crate::ai::tools::MAX_DOC_ANSWER;
+use crate::text::{escape_len, json_prefix};
 
 /// Characters of one answer to `call` or `query`: a number, where 0 leaves
 /// only the limit of [`MAX_DOC_ANSWER`] bytes. Read once per process.

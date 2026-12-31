@@ -166,7 +166,7 @@ pub(crate) mod live;
 pub(crate) mod policy;
 pub(crate) mod security;
 mod web_push;
-pub(crate) use content::reply::{Reply, splitting};
+pub(crate) use content::reply::said;
 pub(crate) use content::text::{body, named, title};
 pub(crate) use language::Language;
 pub use web_push::SUBJECT as WEB_PUSH_SUBJECT;

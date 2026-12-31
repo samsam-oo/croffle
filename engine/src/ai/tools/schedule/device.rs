@@ -27,9 +27,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 
-use super::super::{parse, preapproved};
+use super::super::parse;
 use super::{MAX_ACTIVE, check_text, count, lock_chats, repeat_text};
-use crate::chat::schedule::{advance, advance_cron};
+use crate::approvals::preapproved;
+use crate::chat::due::{advance, advance_cron};
 use crate::http::{self, AppState};
 use crate::settings::present;
 use crate::{Fault, api, events};

@@ -14,6 +14,7 @@
 //! it changed anything.
 
 use crate::db::PgPool;
+use crate::documents::skills::{audience, skill};
 use axum::extract::{Request as HttpRequest, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -127,23 +128,6 @@ impl Visibility {
         }
     }
 }
-
-/// Skills API/profile answers describe the actual audience. The API boolean
-/// is true for selected too; its stored boolean is false so old engines fail closed.
-macro_rules! audience {
-    ($d:literal) => {
-        concat!(
-            "'visibility', CASE WHEN ",
-            $d,
-            ".skill_bot_ids IS NOT NULL THEN 'selected' WHEN ",
-            $d,
-            ".shared THEN 'all' ELSE 'owner' END, 'bot_ids', ",
-            $d,
-            ".skill_bot_ids"
-        )
-    };
-}
-pub(crate) use audience;
 
 /// SQL condition that document `d` is a skill a device reaches.
 macro_rules! reached {

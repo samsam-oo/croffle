@@ -5,7 +5,7 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 
 use super::*;
 use crate::auth::{Auth, Kind};
-use crate::channels::testing::Database;
+use crate::testing::Database;
 
 fn prompt() -> Value {
     json!({"title": "Report", "questions": [
@@ -96,7 +96,7 @@ fn a_line_is_bounded_and_cannot_close_its_block() {
 
 struct Engine {
     database: Database,
-    state: AppState,
+    state: Services,
     device: i64,
     session: i64,
     bot: i64,
@@ -105,10 +105,9 @@ struct Engine {
 impl Engine {
     async fn start() -> Self {
         let database = Database::create().await;
-        let state = AppState::new(database.pool.clone());
+        let state = Services::alone(database.pool.clone());
         let device = database.pair().await;
-        let session = state.chat.create(device, "Alpha").await.expect("a bot");
-        let bot = state.chat.session_bot(device, session).await.expect("bot");
+        let (bot, session) = database.chat(device, "Alpha").await;
         Self {
             database,
             state,
@@ -163,10 +162,7 @@ async fn remembered_answers_reach_every_direct_chat_of_their_bot() {
         .await
         .expect("remember");
 
-    let other = engine.state.chat.create(engine.device, "Bravo").await;
-    let other = other.expect("another bot");
-    let other_bot = engine.state.chat.session_bot(engine.device, other).await;
-    let other_bot = other_bot.expect("bot");
+    let (other_bot, other) = engine.database.chat(engine.device, "Bravo").await;
     let direct = engine.chat(Vec::new(), false).await;
     let group = engine.chat(vec![engine.bot, other_bot], false).await;
     let channel = engine.chat(Vec::new(), true).await;

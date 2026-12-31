@@ -923,7 +923,7 @@ impl Plan {
             Op::NodeScopes => nodes::set_scopes(services(&state), node, request).await,
             Op::NodeName => nodes::set_name(services(&state), node, request).await,
             Op::RevokeDevice => api::revoke_device(state, node, request).await,
-            Op::Chat => chat::tree::post(state, request).await,
+            Op::Chat => chat::tree::organize::post(state, request).await,
             Op::CancelTurn => chat::cancel(state, request).await,
             Op::Schedules => schedule::handle(state, request).await,
             Op::AddAccount => data::create(state, request).await,

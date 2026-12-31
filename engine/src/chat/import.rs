@@ -53,7 +53,7 @@ struct ImageFields {
 /// event chunks: a credential can straddle a UTF-8 cut.
 #[derive(Default, Deserialize)]
 #[serde(try_from = "Vec<Chat>")]
-pub(crate) struct Chats(Vec<Chat>);
+pub struct Chats(Vec<Chat>);
 
 impl TryFrom<Vec<Chat>> for Chats {
     type Error = Fault;
@@ -86,7 +86,7 @@ impl TryFrom<Vec<Chat>> for Chats {
     }
 }
 
-pub(crate) struct Transcript {
+pub struct Transcript {
     title: String,
     messages: Vec<Record>,
 }
@@ -99,19 +99,19 @@ struct Record {
 }
 
 impl Transcript {
-    pub(crate) fn title(&self) -> &str {
+    pub fn title(&self) -> &str {
         self.title.trim()
     }
 }
 
 impl Chats {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// Decode pictures with the same limits as a live upload. The encoded
     /// bytes are released as we go and no uploads are staged on the device.
-    pub(crate) async fn decode(self) -> Result<Vec<Transcript>, Fault> {
+    pub async fn decode(self) -> Result<Vec<Transcript>, Fault> {
         let mut transcripts = Vec::with_capacity(self.0.len());
         for Chat(chat) in self.0 {
             let mut messages = Vec::with_capacity(chat.messages.len());
@@ -148,7 +148,7 @@ impl Chats {
 /// Write in session and message order, never sorted by source time. Each
 /// batch binds at most 1024 events and about 1 MiB of payload plus one
 /// message's pictures. No text or picture bytes are copied into the batch.
-pub(crate) async fn append(
+pub async fn append(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     bot: i64,

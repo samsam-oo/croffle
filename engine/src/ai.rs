@@ -780,7 +780,7 @@ impl Ai {
         // Only direct chats get this bot's saved answers.
         let (mode, answers) = tokio::try_join!(
             crate::settings::asking(pool, bot),
-            tools::asking::preferences::load(pool, bot, session),
+            crate::chat::preferences::load(pool, bot, session),
         )?;
         let asking = context::asking_block(mode, &answers);
         let attached = !stream.images.is_empty() || !stream.files.is_empty();
@@ -2074,6 +2074,17 @@ fn remove(path: &Path) -> Result<(), Fault> {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(_) => Err(Fault::Unavailable),
     }
+}
+
+/// What the prompts of `bot` say of its skills: the built-in ones of its
+/// managed channels and its enabled ones.
+async fn skills(pool: &PgPool, bot: i64) -> Result<String, Fault> {
+    let guides = crate::guides::guides(pool, bot, None).await?;
+    let guides = guides
+        .into_iter()
+        .map(crate::guides::Guide::entry)
+        .collect();
+    crate::documents::skills::index(pool, bot, guides).await
 }
 
 #[cfg(test)]

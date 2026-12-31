@@ -8,14 +8,14 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::{MAX_CONTENT_BYTES, guarded, store, write_device_document};
-use crate::ai::tools::skill::{self, Origin};
+use crate::documents::skills::{self as skill, Origin};
 use crate::{Fault, api, guard};
 
 const MAX_SKILLS: usize = 64;
 const MAX_NOTES: usize = 512;
 
 #[derive(Deserialize)]
-pub(crate) struct Note(#[serde(deserialize_with = "api::object")] NoteFields);
+pub struct Note(#[serde(deserialize_with = "api::object")] NoteFields);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,7 +25,7 @@ struct NoteFields {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Skill(#[serde(deserialize_with = "api::object")] Fields);
+pub struct Skill(#[serde(deserialize_with = "api::object")] Fields);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +35,7 @@ struct Fields {
     content: String,
 }
 
-pub(crate) struct BotImport {
+pub struct BotImport {
     soul: Option<String>,
     memory: Option<String>,
     drafts: Vec<Value>,
@@ -43,7 +43,7 @@ pub(crate) struct BotImport {
 }
 
 impl BotImport {
-    pub(crate) fn new(
+    pub fn new(
         soul: Option<String>,
         memory: Option<String>,
         skills: &[Skill],
@@ -91,7 +91,7 @@ impl BotImport {
 
     /// Do the potentially large indexing work before taking the tree and
     /// event locks. Only these new IDs need announcements after that.
-    pub(crate) async fn insert_notes(
+    pub async fn insert_notes(
         &mut self,
         tx: &mut Transaction<'_, Postgres>,
         bot: i64,
@@ -109,7 +109,7 @@ impl BotImport {
     /// `session`: the user's selection approves exactly these versions,
     /// whatever the bot's approval policy. The caller holds the lock on
     /// `device`, taken before the event log.
-    pub(crate) async fn write(
+    pub async fn write(
         self,
         tx: &mut Transaction<'_, Postgres>,
         bot: i64,

@@ -24,7 +24,8 @@ use serde::Serialize;
 use url::form_urlencoded;
 
 use crate::db::PgPool;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, api};
 
 use super::handoff;
@@ -176,7 +177,7 @@ async fn list(pool: &PgPool, asked: Asked) -> Result<Listing, Fault> {
     })
 }
 
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap, uri: Uri) -> Response {
     let listed = async {
         api::device(&state, &headers).await?;
         list(&state.pool, asked(uri.query().unwrap_or_default())?).await
@@ -267,8 +268,8 @@ async fn reply(pool: &PgPool, job: i64, asked: ReplyAsked) -> Result<Reply, Faul
     })
 }
 
-pub(crate) async fn get_reply(
-    State(state): State<AppState>,
+pub async fn get_reply(
+    State(state): State<Services>,
     job: Result<Path<i64>, PathRejection>,
     headers: HeaderMap,
     uri: Uri,

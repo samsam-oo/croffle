@@ -39,7 +39,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::AssertSqlSafe;
 use tokio::sync::Semaphore;
 
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, api, db};
 
 /// Most results of one page.
@@ -50,7 +51,7 @@ const MAX_WORDS: usize = 8;
 /// Fewest letters or digits in a row that the trigram indexes can find.
 const TRIGRAM: usize = 3;
 /// Characters of a snippet before its first match, and in all.
-pub(super) const SNIPPET_LEAD: usize = 40;
+pub const SNIPPET_LEAD: usize = 40;
 const SNIPPET_CHARS: usize = 200;
 /// Characters read for a snippet, so that white space may collapse.
 pub(super) const SNIPPET_WINDOW: i32 = 400;
@@ -216,7 +217,7 @@ struct Query {
 
 /// The shared literal-word query contract, without computing index patterns
 /// for callers that only compare text.
-pub(super) fn words(q: &str) -> Result<Vec<String>, Fault> {
+pub fn words(q: &str) -> Result<Vec<String>, Fault> {
     let trimmed = q.trim();
     if !(MIN_QUERY_CHARS..=MAX_QUERY_CHARS).contains(&trimmed.chars().count())
         || q.chars().any(char::is_control)
@@ -293,7 +294,7 @@ impl From<Found> for Hit {
 
 /// `text` on one line, at most [`SNIPPET_CHARS`] characters of it, with `…`
 /// where text was left out: before it when `cut`, after it when `more`.
-pub(super) fn snippet(text: &str, cut: bool, more: bool) -> String {
+pub fn snippet(text: &str, cut: bool, more: bool) -> String {
     let mut line = String::new();
     if cut {
         line.push('…');
@@ -344,7 +345,7 @@ impl Page {
 }
 
 /// `POST /api/chat/search`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
     }

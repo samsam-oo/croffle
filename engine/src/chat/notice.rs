@@ -32,12 +32,12 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::chain::{self, Step};
 use super::tree::{MAX_TITLE_CHARS, NEW_CHAT, activity, displayed_title};
-use super::{event, schedule};
-use crate::ai::compact::{json_line, private_chat};
+use super::{due, event, private_chat};
+use crate::text::json_line;
 use crate::{Fault, events, guard};
 
 /// Most UTF-8 bytes of a notice; at least one.
-pub(crate) const MAX_TEXT_BYTES: usize = 1024;
+pub const MAX_TEXT_BYTES: usize = 1024;
 /// Most notices of one source turn.
 const MAX_PER_TURN: i64 = 4;
 /// Most notices for one chat that its model has not read yet.
@@ -125,12 +125,12 @@ macro_rules! chat {
 /// A chat as others name it, with its own bot or, in a group, the member
 /// that sends from it.
 #[derive(sqlx::FromRow)]
-pub(crate) struct Chat {
-    pub(crate) id: i64,
+pub struct Chat {
+    pub id: i64,
     /// `None` while the chat has no title yet.
-    pub(crate) title: Option<String>,
-    pub(crate) bot: i64,
-    pub(crate) name: String,
+    pub title: Option<String>,
+    pub bot: i64,
+    pub name: String,
 }
 
 impl Chat {
@@ -177,7 +177,7 @@ async fn check(pool: &PgPool, session: i64, bot: i64) -> Result<(), Fault> {
 /// The other chats that `bot` may notify from the chat `session`, its own
 /// first, then those of other bots, each by latest activity. `Forbidden` when it may
 /// notify none.
-pub(crate) async fn chats(pool: &PgPool, session: i64, bot: i64) -> Result<Vec<Chat>, Fault> {
+pub async fn chats(pool: &PgPool, session: i64, bot: i64) -> Result<Vec<Chat>, Fault> {
     check(pool, session, bot).await?;
     Ok(sqlx::query_as(concat!(
         "SELECT ",
@@ -199,26 +199,26 @@ pub(crate) async fn chats(pool: &PgPool, session: i64, bot: i64) -> Result<Vec<C
 }
 
 /// A notice an AI turn wants to send.
-pub(crate) struct Draft {
+pub struct Draft {
     /// The source chat, the bot that sends from it, and its AI turn, cursor
     /// of the `ai_started`.
-    pub(crate) source: i64,
-    pub(crate) bot: i64,
-    pub(crate) turn: i64,
-    pub(crate) target: i64,
-    pub(crate) text: String,
-    pub(crate) wake: bool,
+    pub source: i64,
+    pub bot: i64,
+    pub turn: i64,
+    pub target: i64,
+    pub text: String,
+    pub wake: bool,
 }
 
 /// The source and the target chat of a [`Draft`] that may be sent now.
-pub(crate) struct Route {
+pub struct Route {
     source: Chat,
-    pub(crate) target: Chat,
+    pub target: Chat,
 }
 
 /// Locks both chats of `draft` until commit, always in the same order, so
 /// that neither changes meanwhile and notices count one after another.
-pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>, draft: &Draft) -> Result<(), Fault> {
+pub async fn lock(tx: &mut Transaction<'_, Postgres>, draft: &Draft) -> Result<(), Fault> {
     sqlx::query(
         "SELECT 1 FROM croffle.sessions WHERE id IN ($1, $2) ORDER BY id FOR NO KEY UPDATE",
     )
@@ -232,7 +232,7 @@ pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>, draft: &Draft) -> R
 /// Checks that `draft` may be sent: `Invalid` for an unknown target,
 /// `Forbidden` when either chat is not eligible, `Limited` at
 /// [`MAX_PER_TURN`], [`MAX_UNREAD`], or [`MAX_WAKES`].
-pub(crate) async fn route(db: &mut PgConnection, draft: &Draft) -> Result<Route, Fault> {
+pub async fn route(db: &mut PgConnection, draft: &Draft) -> Result<Route, Fault> {
     let chats: Vec<Chat> = sqlx::query_as(concat!(
         "SELECT ",
         chat!(),
@@ -293,7 +293,7 @@ pub(crate) async fn route(db: &mut PgConnection, draft: &Draft) -> Result<Route,
 /// the turn, the devices, and the approval, and notifies after commit.
 /// `approval` is only `None` between chats of one bot. `Limited` for a waking
 /// one of an automatic turn that [`chain::extend`] refuses.
-pub(crate) async fn send(
+pub async fn send(
     tx: &mut Transaction<'_, Postgres>,
     draft: &Draft,
     route: &Route,
@@ -338,7 +338,7 @@ pub(crate) async fn send(
 /// Drops every unread notice whose source or target chat is no longer
 /// eligible. For the transaction that archives or deletes chats, once it has
 /// changed them.
-pub(crate) async fn drop_ineligible(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub async fn drop_ineligible(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     // One a turn is just taking is no longer unread, so it is not waited for.
     sqlx::query(concat!(
         "UPDATE croffle.notices SET state = 'dropped' WHERE id IN (\
@@ -354,19 +354,19 @@ pub(crate) async fn drop_ineligible(tx: &mut Transaction<'_, Postgres>) -> Resul
 
 /// A waking notice whose turn has not started.
 #[derive(Clone, Copy, Debug, sqlx::FromRow)]
-pub(crate) struct Pending {
-    pub(crate) id: i64,
+pub struct Pending {
+    pub id: i64,
     /// The sponsor, actor of the turn.
-    pub(crate) device: i64,
+    pub device: i64,
     /// The target chat, where the turn runs.
-    pub(crate) session: i64,
+    pub session: i64,
     /// Microseconds since the Unix epoch at which it was sent.
-    pub(crate) since: i64,
+    pub since: i64,
 }
 
 /// Every waking notice whose turn has not started, oldest first. Drops
 /// those that are no longer allowed.
-pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
+pub async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
     sqlx::query(concat!(
         "UPDATE croffle.notices SET state = 'dropped' WHERE id IN (\
              SELECT n.id FROM croffle.notices n WHERE n.state = 'pending' AND NOT ",
@@ -388,10 +388,10 @@ pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
 /// sponsor, is no longer allowed, or is held by another transaction. The
 /// caller holds the sponsor's device row and the chat's session row under
 /// its lease, and closed the chat's open turn.
-pub(super) async fn claim(
+pub async fn claim(
     tx: &mut Transaction<'_, Postgres>,
     pending: &Pending,
-) -> Result<Option<schedule::Start>, Fault> {
+) -> Result<Option<due::Start>, Fault> {
     let locked: Option<(i64, i64, i64, String, i64)> = sqlx::query_as(concat!(
         "SELECT n.bot_id, n.source_session_id, n.source_bot_id, n.text, n.source_turn \
          FROM croffle.notices n \
@@ -418,7 +418,7 @@ pub(super) async fn claim(
     .bind(sender)
     .fetch_optional(&mut **tx)
     .await?;
-    Ok(source.map(|source| schedule::Start {
+    Ok(source.map(|source| due::Start {
         device: pending.device,
         bot,
         kind: "notice",
@@ -431,7 +431,7 @@ pub(super) async fn claim(
 
 /// Gives the claimed `pending` to the turn `turn` started for it.
 /// `Conflict` when it was not claimed in `tx`.
-pub(super) async fn mark_started(
+pub async fn mark_started(
     tx: &mut Transaction<'_, Postgres>,
     pending: &Pending,
     turn: i64,
@@ -496,7 +496,7 @@ struct Taken {
 /// behind the notices it is given. Claims them for good, so call it once per
 /// turn, when a model is about to get them; again in the same turn it
 /// answers the same ones and those sent since.
-pub(crate) async fn prompt<'a>(
+pub async fn prompt<'a>(
     pool: &PgPool,
     bot: i64,
     session: i64,

@@ -801,8 +801,8 @@ impl Room {
             names(pool, &present),
             soul(pool, bot),
             excerpts(pool, &others),
-            super::tools::skill::index(pool, bot),
-            async { Ok(super::tools::mcp::services::index(pool, bot).await) },
+            super::skills(pool, bot),
+            async { Ok(crate::names::index(pool, bot).await) },
             messages(pool, session, user, turn),
         )?;
         let room = usize::try_from(MAX_MESSAGES).map_err(|_| Fault::Invalid)?;

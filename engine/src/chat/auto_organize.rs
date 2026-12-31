@@ -10,19 +10,20 @@ use sqlx::PgExecutor;
 
 use super::tree;
 use crate::auth::lock_devices;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, api, settings};
 
-pub(crate) const KEY: &str = settings::AUTO_ORGANIZE;
+pub const KEY: &str = settings::AUTO_ORGANIZE;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Choice {
+pub struct Choice {
     enabled: bool,
 }
 
 /// Missing means on; a malformed stored value never enables a helper.
-pub(crate) async fn enabled(db: impl PgExecutor<'_>) -> Result<bool, Fault> {
+pub async fn enabled(db: impl PgExecutor<'_>) -> Result<bool, Fault> {
     let value: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
             .bind(KEY)
@@ -41,7 +42,7 @@ fn effective(value: Option<serde_json::Value>) -> Result<bool, Fault> {
 
 /// Read the choice and any change since the opening in one snapshot.
 /// Check again under the tree lock after the helper answers.
-pub(crate) async fn pending(db: impl PgExecutor<'_>, user: i64) -> Result<bool, Fault> {
+pub async fn pending(db: impl PgExecutor<'_>, user: i64) -> Result<bool, Fault> {
     let (value, unchanged): (Option<serde_json::Value>, bool) = sqlx::query_as(
         "SELECT (SELECT value FROM croffle.settings WHERE key = $1), \
             NOT EXISTS (SELECT 1 FROM croffle.events WHERE cursor > $2 \
@@ -54,13 +55,13 @@ pub(crate) async fn pending(db: impl PgExecutor<'_>, user: i64) -> Result<bool, 
     Ok(effective(value)? && unchanged)
 }
 
-pub(crate) async fn choice(state: &AppState) -> Result<Choice, Fault> {
+pub async fn choice(state: &Services) -> Result<Choice, Fault> {
     Ok(Choice {
         enabled: enabled(&state.pool).await?,
     })
 }
 
-pub(crate) async fn choose(state: &AppState, device: i64, choice: Choice) -> Result<Choice, Fault> {
+pub async fn choose(state: &Services, device: i64, choice: Choice) -> Result<Choice, Fault> {
     let mut tx = state.pool.begin().await?;
     // Serialize with a helper's final title-and-filing transaction.
     tree::lock(&mut tx).await?;
@@ -76,7 +77,7 @@ pub(crate) async fn choose(state: &AppState, device: i64, choice: Choice) -> Res
     Ok(choice)
 }
 
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         api::device(&state, &headers).await?;
         choice(&state).await
@@ -87,7 +88,7 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
     }
 }
 
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),

@@ -49,7 +49,7 @@
 //! built-in skill in it, by name.
 //!
 //! The names of the services the bot can reach with `/mcp`
-//! ([`super::tools::mcp::services::index`]) follow as a
+//! ([`crate::names::index`]) follow as a
 //! `<croffle-services>` block ([`services_block`]), so that the model looks
 //! for their tools before it opens a browser. They are untrusted data like
 //! the skill index, with `<` escaped.
@@ -77,7 +77,7 @@
 //! turn ([`asking_block`]): how often the bot asks the user, unless that is
 //! Balanced, which the built-in guidance describes, and preferences the bot
 //! kept from answers, only in a direct chat of its own
-//! ([`super::tools::asking::preferences`]). Both count for their own message
+//! ([`crate::chat::preferences`]). Both count for their own message
 //! only and are not in the stamp.
 //!
 //! The stored stamp is the documents' revision, `[soul_id, soul_version,
@@ -261,7 +261,7 @@ impl Notes {
 /// The `<croffle-chat-notes>` block of the chat `session` for a turn that gets
 /// no [`Context`] and keeps no provider session; empty without notes.
 pub(super) async fn notes(pool: &PgPool, session: i64) -> Result<String, Fault> {
-    let (version, content) = super::tools::thread::load(pool, session).await?;
+    let (version, content) = crate::chat::notes(pool, session).await?;
     Ok(Notes { version, content }.block(None))
 }
 
@@ -282,9 +282,9 @@ impl Context {
     pub(super) async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<Self, Fault> {
         let (mut context, (version, content), skills, services) = tokio::try_join!(
             Self::documents(pool, bot),
-            super::tools::thread::load(pool, session),
-            super::tools::skill::index(pool, bot),
-            async { Ok(super::tools::mcp::services::index(pool, bot).await) }
+            crate::chat::notes(pool, session),
+            super::skills(pool, bot),
+            async { Ok(crate::names::index(pool, bot).await) }
         )?;
         context.notes = Notes { version, content };
         context.skills = skills;
@@ -475,7 +475,7 @@ impl Context {
                 ("MEMORY", &mut documents.memory, memory_id, memory_version),
             ] {
                 let original = *text;
-                let page = super::tools::context_page(original);
+                let page = crate::text::context_page(original);
                 if page.len() < original.len() {
                     let _ = writeln!(
                         guidance,

@@ -33,6 +33,19 @@ impl Services {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
+impl Services {
+    /// The services of the original workspace in `pool`, reaching no node.
+    pub fn alone(pool: crate::db::PgPool) -> Self {
+        use crate::accounts::{Accounts, Registry};
+
+        // Accounts only point at their registry, which a listener owns.
+        let registry: &'static _ = Box::leak(Box::new(std::sync::Arc::new(Registry::default())));
+        let accounts = Accounts::new(pool.clone(), pool.clone(), registry, None);
+        Self::new(Base::new(pool, accounts), Hub::default())
+    }
+}
+
 impl Deref for Services {
     type Target = Base;
 

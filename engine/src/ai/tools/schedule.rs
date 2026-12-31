@@ -708,7 +708,8 @@ pub(in crate::ai) async fn confirmed_prompt(
     if count(&mut **tx, session).await? >= MAX_ACTIVE {
         return Err(Fault::Limited);
     }
-    let approval = super::preapproved(tx, session, device, None, &plan.approval_text()).await?;
+    let approval =
+        crate::approvals::preapproved(tx, session, device, None, &plan.approval_text()).await?;
     let row = register(tx, session, device, approval, None, bot, &plan).await?;
     events::append_in(tx, device, events::schedules_changed()).await?;
     Ok(row.0)

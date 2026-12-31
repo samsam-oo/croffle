@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 
+use crate::chat::private_chat;
 use crate::db::PgPool;
 
 use super::super::json_line;

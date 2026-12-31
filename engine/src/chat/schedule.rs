@@ -138,6 +138,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
 use super::chain::{self, Step};
+use super::due::{Start, advance, advance_cron};
 use super::{
     Attached, Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree,
 };
@@ -148,7 +149,6 @@ use crate::channels::Channels;
 use crate::events;
 use crate::http::AppState;
 use crate::inbox;
-use crate::schedule_cron;
 
 /// Interval between passes of [`worker`].
 pub const POLL: Duration = Duration::from_secs(5);
@@ -512,72 +512,6 @@ async fn record_run(
     .await?;
     events::append_in(tx, device, events::schedules_changed()).await?;
     Ok(())
-}
-
-/// Moves schedule `id` to its next occurrence, or deletes it when `once`.
-/// Not for a cron schedule, which [`advance_cron`] moves.
-pub(crate) async fn advance(
-    tx: &mut Transaction<'_, Postgres>,
-    id: i64,
-    once: bool,
-) -> Result<(), Fault> {
-    let advance = if once {
-        "DELETE FROM croffle.schedules WHERE id = $1"
-    } else {
-        "UPDATE croffle.schedules \
-         SET due_at = croffle.schedule_next(due_at, zone, recurrence, every_seconds, \
-                                            local_time, now()) \
-         WHERE id = $1"
-    };
-    sqlx::query(advance).bind(id).execute(&mut **tx).await?;
-    Ok(())
-}
-
-/// Moves the cron schedule `id` to the first match of `cron` in `zone`
-/// strictly after `now`, in whole Unix seconds of the database clock, so
-/// matches missed meanwhile are skipped.
-pub(crate) async fn advance_cron(
-    tx: &mut Transaction<'_, Postgres>,
-    id: i64,
-    cron: &str,
-    zone: &str,
-    now: i64,
-) -> Result<(), Fault> {
-    let due = schedule_cron::next(cron, zone, now)?;
-    sqlx::query("UPDATE croffle.schedules SET due_at = to_timestamp($2::bigint) WHERE id = $1")
-        .bind(id)
-        .bind(due)
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
-/// A claimed automatic turn, ready to start: the acting device, the bot
-/// that answers, the event the turn answers, and the model input.
-pub(super) struct Start {
-    pub(super) device: i64,
-    pub(super) bot: i64,
-    pub(super) kind: &'static str,
-    pub(super) text: String,
-    pub(super) prompt: String,
-    /// The turn that asked for it, `None` when a device did, and how this one
-    /// follows from that.
-    pub(super) source: Option<i64>,
-    pub(super) step: Step,
-}
-
-impl Start {
-    fn of(device: i64, step: Step, launch: handoff::Launch) -> Self {
-        Self {
-            device,
-            source: Some(launch.source),
-            step,
-            bot: launch.bot,
-            kind: launch.kind,
-            text: launch.text,
-            prompt: launch.prompt,
-        }
-    }
 }
 
 /// An automatic turn as stored, to run under its lease in the lease's

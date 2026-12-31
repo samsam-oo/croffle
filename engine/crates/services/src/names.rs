@@ -9,11 +9,10 @@
 //! what may be used, and every request is still checked there.
 
 use crate::db::PgPool;
-
-use super::accounts::app_name;
-use super::safe_service;
+use crate::hosts::host;
 use crate::integrations::registry;
-use crate::{mcp, settings};
+use crate::settings::MAX_MCP_NAME_BYTES;
+use crate::{guard, mcp, settings};
 
 /// Most names given.
 const MAX_SERVICES: usize = 32;
@@ -24,7 +23,7 @@ const MAX_SERVICES_BYTES: usize = 2 * 1024;
 /// on one line with `<` escaped, or empty without any. Registries that
 /// cannot be read give none: a missing hint never stops a chat turn, and
 /// `/mcp` itself still reports the fault.
-pub(in crate::ai) async fn index(pool: &PgPool, bot: i64) -> String {
+pub async fn index(pool: &PgPool, bot: i64) -> String {
     match tokio::try_join!(mcp::servers(pool, bot), registry::targets(pool, bot)) {
         Ok((servers, targets)) => {
             let servers = servers.into_iter().map(|server| server.name);
@@ -38,19 +37,6 @@ pub(in crate::ai) async fn index(pool: &PgPool, bot: i64) -> String {
             String::new()
         }
     }
-}
-
-/// Whether `word` may hold a bare host name or IP address, which
-/// [`safe_service`] lets pass: a dot inside it, several colons, or
-/// `localhost`. This also takes names such as `Node.js`: they lose only the
-/// hint.
-pub(in crate::ai) fn host(word: &str) -> bool {
-    let dotted = word
-        .split(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}'])
-        .filter(|label| label.contains(char::is_alphanumeric))
-        .count()
-        > 1;
-    dotted || word.matches(':').count() > 1 || word.to_ascii_lowercase().contains("localhost")
 }
 
 /// The [`index`] text of `names`: whitespace collapsed, names that
@@ -84,6 +70,70 @@ fn render(names: impl Iterator<Item = String>) -> String {
         text.push(']');
     }
     text
+}
+
+/// `name` when it may be shown to every device as the name of a service.
+pub fn safe_service(name: &str) -> Option<&str> {
+    let concealed = |c: char| {
+        c.is_control()
+            || hidden(c)
+            || matches!(
+                c,
+                '\u{61c}' | '\u{200b}' | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{feff}'
+            )
+    };
+    let safe = !name.is_empty()
+        && name.len() <= MAX_MCP_NAME_BYTES
+        && !name.chars().any(concealed)
+        && !name.split_whitespace().any(address)
+        && guard::check(name).is_ok();
+    safe.then_some(name)
+}
+
+/// Whether `word` looks like an email address or a URL, with or without its
+/// scheme.
+pub fn address(word: &str) -> bool {
+    let host = word.split_once(['/', ':', '?', '#']).map(|(host, _)| host);
+    word.contains('@')
+        || word.contains("//")
+        || word.to_ascii_lowercase().contains("www.")
+        || host.is_some_and(|host| host.contains('.') || host.eq_ignore_ascii_case("localhost"))
+}
+
+/// Control characters other than newline and tab, and bidirectional
+/// formatting characters.
+pub fn hidden(character: char) -> bool {
+    (character.is_control() && !matches!(character, '\n' | '\t'))
+        || matches!(
+            character,
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// The display name of an app key, such as `Gmail`.
+pub fn app_name(app: &str) -> String {
+    let known = match app {
+        "github" => "GitHub",
+        "gitlab" => "GitLab",
+        "googlecalendar" => "Google Calendar",
+        "googledocs" => "Google Docs",
+        "googledrive" => "Google Drive",
+        "googlesheets" => "Google Sheets",
+        "googletasks" => "Google Tasks",
+        "hubspot" => "HubSpot",
+        "linkedin" => "LinkedIn",
+        "microsoft_teams" => "Microsoft Teams",
+        "one_drive" => "OneDrive",
+        "youtube" => "YouTube",
+        _ => {
+            let mut name = app.replace(['_', '-'], " ");
+            if let Some(first) = name.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            return name;
+        }
+    };
+    known.to_owned()
 }
 
 #[cfg(test)]

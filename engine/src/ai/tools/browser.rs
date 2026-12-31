@@ -66,7 +66,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::time::{self, Instant};
-use url::{Host, Url};
+use url::Url;
 
 use self::script::SCRIPT;
 use super::focus::{Place, Relies, SNAPSHOT_REST, remind};
@@ -76,6 +76,7 @@ use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
 use crate::guard;
+pub(crate) use crate::hosts::public_host;
 use crate::nodes::browser::{
     Access, Private, Target, Wait, is_line, is_pixel, is_ref, is_start, is_typed,
 };
@@ -273,27 +274,7 @@ const MAX_SCROLL: u64 = 10_000;
 /// Shortest run of letters and digits in a URL path taken for an opaque
 /// handle, such as that of a reset or invitation link, and shortest site
 /// name in a host taken for one.
-const MIN_HANDLE: usize = 20;
-
-/// Last labels of host names that are reserved or used only inside a network.
-const INTERNAL_ENDS: [&str; 14] = [
-    "alt",
-    "arpa",
-    "corp",
-    "example",
-    "home",
-    "internal",
-    "intranet",
-    "invalid",
-    "lan",
-    "local",
-    "localdomain",
-    "localhost",
-    "onion",
-    "test",
-];
-/// Most digits of a host name that is logged; more may be an address or ID.
-const MAX_HOST_DIGITS: usize = 3;
+const MIN_HANDLE: usize = crate::hosts::MIN_HANDLE;
 
 /// The actions of the agent. The empty braces make serde refuse extra
 /// fields of an action without any. A run of [`STEPS`] and a [`SCRIPT`] are
@@ -1229,31 +1210,6 @@ fn with_host(label: String, action: &Value) -> String {
     } else {
         label
     }
-}
-
-/// The host of `url` where it is a public-looking name of two labels, alone
-/// or after `www.`. Any other name is left out as a whole, never shortened:
-/// a further label may name a person, an organization, or a machine. So is
-/// one that may be an address, an ID, or a secret. It decides what is
-/// logged, never what a browser may open.
-pub(in crate::ai) fn public_host(url: &str) -> Option<String> {
-    let url = Url::parse(url).ok()?;
-    let Some(Host::Domain(name)) = url.host() else {
-        return None;
-    };
-    let name = name.strip_suffix('.').unwrap_or(name);
-    let (site, end) = name.strip_prefix("www.").unwrap_or(name).split_once('.')?;
-    let public = (2..=63).contains(&end.len())
-        && end.bytes().all(|b| b.is_ascii_lowercase())
-        && !INTERNAL_ENDS.contains(&end);
-    let plain = (1..MIN_HANDLE).contains(&site.len())
-        && !site.starts_with('-')
-        && !site.ends_with('-')
-        && site
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && site.bytes().filter(u8::is_ascii_digit).count() <= MAX_HOST_DIGITS;
-    (public && plain && !risk::text_sensitive(name)).then(|| name.to_owned())
 }
 
 /// The checked action, steps, or script in `body`.

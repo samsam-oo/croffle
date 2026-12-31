@@ -13,6 +13,7 @@
 use super::super::{Context, running};
 use super::*;
 use crate::integrations::{CONNECTED, Target, client, registry};
+pub(super) use crate::names::app_name;
 
 /// Start of every account ID, which no MCP server ID has.
 const PREFIX: &str = "app_";
@@ -170,32 +171,6 @@ pub(super) fn approval_text(target: &Target, call: &Call) -> Result<String, Faul
         tool = quoted(&call.name)?,
         bytes = arguments.len(),
     ))
-}
-
-/// The display name of an app key, such as `Gmail`.
-pub(super) fn app_name(app: &str) -> String {
-    let known = match app {
-        "github" => "GitHub",
-        "gitlab" => "GitLab",
-        "googlecalendar" => "Google Calendar",
-        "googledocs" => "Google Docs",
-        "googledrive" => "Google Drive",
-        "googlesheets" => "Google Sheets",
-        "googletasks" => "Google Tasks",
-        "hubspot" => "HubSpot",
-        "linkedin" => "LinkedIn",
-        "microsoft_teams" => "Microsoft Teams",
-        "one_drive" => "OneDrive",
-        "youtube" => "YouTube",
-        _ => {
-            let mut name = app.replace(['_', '-'], " ");
-            if let Some(first) = name.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            return name;
-        }
-    };
-    known.to_owned()
 }
 
 #[cfg(test)]

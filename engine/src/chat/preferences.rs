@@ -33,7 +33,8 @@ use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
 use crate::api::{device, read_json, respond};
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::settings::{self, Asking, present};
 
 /// Longest answer that can be remembered, in bytes of its compact JSON as
@@ -59,16 +60,16 @@ struct BotAsking {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
-    bot_id: i64,
+pub struct Change {
+    pub bot_id: i64,
     #[serde(default, deserialize_with = "present")]
-    mode: Option<Asking>,
+    pub mode: Option<Asking>,
     #[serde(default, deserialize_with = "present")]
-    forget: Option<bool>,
+    pub forget: Option<bool>,
 }
 
 /// `GET /api/ai/asking`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         settings::every_asking(&state.pool).await
@@ -86,7 +87,7 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 /// `POST /api/ai/asking`.
-pub(crate) async fn set(State(state): State<AppState>, request: Request) -> Response {
+pub async fn set(State(state): State<Services>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -106,7 +107,7 @@ pub(crate) async fn set(State(state): State<AppState>, request: Request) -> Resp
     }
 }
 
-async fn store(state: &AppState, device: i64, bot: i64, mode: Asking) -> Result<(), Fault> {
+async fn store(state: &Services, device: i64, bot: i64, mode: Asking) -> Result<(), Fault> {
     let value = serde_json::to_value(mode).map_err(|_| Fault::Unavailable)?;
     let mut tx = state.pool.begin().await?;
     settings::put(&mut tx, device, &settings::asking_key(bot), &value, false).await?;
@@ -133,12 +134,12 @@ async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
 }
 
 /// Has `bot` remember the answers to the questions `ids` of `prompt`, which
-/// the caller validated with [`super::schema::validate`].
+/// the caller validated with `ai::tools::asking`.
 ///
 /// `Invalid`, and nothing may be committed, for an ID that is unknown or
 /// repeated, a question not answered (hidden, skipped, or delegated), a file,
 /// or an answer longer than [`MAX_ANSWER`].
-pub(super) async fn remember(
+pub async fn remember(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     prompt: &Value,
@@ -238,7 +239,7 @@ fn label(question: &Value, id: &str) -> Result<String, Fault> {
 /// The answers `bot` remembers, newest first, for a turn in `session`: one
 /// JSON line of at most [`MAX_LINE`] bytes with `<` escaped, or empty when
 /// there are none or the chat is no direct one of `bot`.
-pub(in crate::ai) async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<String, Fault> {
+pub async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<String, Fault> {
     let rows: Vec<(String, String, Value)> = sqlx::query_as(
         "SELECT p.topic, p.question, p.answer FROM croffle.asking_preferences p \
          JOIN croffle.sessions s ON s.id = $2 AND s.bot_id = p.bot_id \

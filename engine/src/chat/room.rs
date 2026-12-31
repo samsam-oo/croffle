@@ -14,34 +14,34 @@ use crate::db::PgPool;
 use crate::Fault;
 
 /// Whom a message is for, as [`responder`] finds.
-pub(super) struct Responder<'a> {
+pub struct Responder<'a> {
     /// The distinct bots it addresses, in order and never empty: the named
     /// ones, a direct chat's own bot first, or the chat's own bot or lead
     /// alone for an unaddressed message.
-    pub(super) bots: Vec<i64>,
+    pub bots: Vec<i64>,
     /// The typed command after a whitespace-only mention prefix, or the
     /// entire original prose. Direct references never retarget commands.
-    pub(super) command: &'a str,
+    pub command: &'a str,
     /// The title helper's opening: group addressing prefixes removed, but
     /// direct references and mentions within prose kept.
-    pub(super) opening: &'a str,
+    pub opening: &'a str,
     /// Those of `bots` that are guests.
-    pub(super) guests: Vec<i64>,
+    pub guests: Vec<i64>,
     /// Whether each of `bots` answers with its own saved model alone: in a group.
-    pub(super) own_models: bool,
+    pub own_models: bool,
     /// Whether the chat still waits for an automatic title.
-    pub(super) unnamed: bool,
+    pub unnamed: bool,
 }
 
 /// Whether `text` starts as a message or reply with mentions does.
-pub(crate) fn mentions(text: &str) -> bool {
+pub fn mentions(text: &str) -> bool {
     text.trim_start().starts_with('@')
 }
 
 /// Whom `text` in `session` is for.
 /// `Invalid` for an unknown session, one that only holds a channel
 /// conversation, or in a group a leading mention that names nobody.
-pub(super) async fn responder<'a>(
+pub async fn responder<'a>(
     pool: &PgPool,
     session: i64,
     text: &'a str,
@@ -82,7 +82,7 @@ pub(super) async fn responder<'a>(
 /// once: first those `reply`, its reply, asks by starting with their
 /// mentions and a nonblank question, then those it `called`. Empty in a
 /// direct chat.
-pub(super) async fn brought_in(
+pub async fn brought_in(
     pool: &PgPool,
     session: i64,
     bot: i64,
@@ -100,7 +100,7 @@ pub(super) async fn brought_in(
 
 /// The ID and name of each member of group `session` other than `bot`, the
 /// lead first; `None` for a direct chat.
-pub(crate) async fn others(
+pub async fn others(
     pool: &PgPool,
     session: i64,
     bot: i64,
@@ -130,7 +130,7 @@ async fn group(pool: &PgPool, session: i64) -> Result<Option<(i64, Vec<(i64, Str
 
 /// The ID and name of each of `members`, in their order; none for a deleted
 /// bot.
-pub(super) async fn named(pool: &PgPool, members: &[i64]) -> Result<Vec<(i64, String)>, Fault> {
+pub async fn named(pool: &PgPool, members: &[i64]) -> Result<Vec<(i64, String)>, Fault> {
     Ok(sqlx::query_as(
         "SELECT b.id, b.name FROM unnest($1::bigint[]) WITH ORDINALITY AS m(id, n) \
          JOIN croffle.bots b ON b.id = m.id ORDER BY m.n",
@@ -171,7 +171,7 @@ fn brought_in_among(
 }
 
 /// The bots a mention in one chat may name, each with its ID and name.
-pub(crate) struct Roster<'n> {
+pub struct Roster<'n> {
     lead: i64,
     group: bool,
     /// The members of a group, or the one bot of a direct chat.
@@ -182,7 +182,7 @@ pub(crate) struct Roster<'n> {
 
 impl<'n> Roster<'n> {
     /// User routing, distinct from the leading-only AI reply parser.
-    pub(crate) fn user_addressed<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str), Fault> {
+    pub fn user_addressed<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str), Fault> {
         self.user_message(text)
             .map(|(bots, command, _)| (bots, command))
     }
@@ -287,7 +287,7 @@ impl<'n> Roster<'n> {
 
     /// For the chat of `lead` and, in a group, `members`; `names` are those
     /// of every bot of the account.
-    pub(crate) fn new(
+    pub fn new(
         lead: i64,
         members: &[i64],
         names: impl IntoIterator<Item = (i64, &'n str)>,
@@ -310,7 +310,7 @@ impl<'n> Roster<'n> {
     /// The bots that the leading mentions of `text` address, as the module
     /// docs describe, with the text after them: none, with all of `text`,
     /// when it names nobody. Only a group refuses a leading mention.
-    pub(super) fn addressed<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str), Fault> {
+    pub fn addressed<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str), Fault> {
         let mut rest = text.trim_start();
         let mut ids: Vec<i64> = Vec::new();
         let mut add = |id: i64| {
@@ -406,7 +406,7 @@ impl<'n> Roster<'n> {
 
 /// Resolve direct-chat references as data without invoking the named bots.
 /// Kept separate from the user's words, including when a message steers a turn.
-pub(super) async fn references(pool: &PgPool, session: i64, text: &str) -> Result<String, Fault> {
+pub async fn references(pool: &PgPool, session: i64, text: &str) -> Result<String, Fault> {
     if !text.contains('@') {
         return Ok(String::new());
     }

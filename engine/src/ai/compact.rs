@@ -15,6 +15,7 @@ use super::{Ai, Hold, Profile, Turn, context, data, web};
 use crate::Fault;
 use crate::config::ApprovalMode;
 use crate::events;
+use crate::text::json_line;
 
 /// The direct chat `$1` as the session row `s`, unless it is archived, also
 /// one of a connected app or a channel conversation: where idle work on its
@@ -37,56 +38,7 @@ macro_rules! stale {
     };
 }
 
-/// Whose content may go to other chats: what the user and the bot said to
-/// each other alone, never what a connected app or a channel wrote. What a
-/// turn may do does not depend on it.
-/// `s` is the session row. `direct` is the same for the session row `$chat`,
-/// archived or not.
-macro_rules! private_chat {
-    (scope) => {
-        concat!(
-            private_chat!(direct "s"),
-            " AND NOT s.archived AND NOT EXISTS (\
-                 SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)"
-        )
-    };
-    (direct $chat:literal) => {
-        concat!(
-            $chat,
-            ".members = '{}' AND NOT ",
-            $chat,
-            ".channel_only AND NOT ",
-            $chat,
-            ".connected_app AND NOT EXISTS (\
-                 SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = ",
-            $chat,
-            ".id)"
-        )
-    };
-    // $1 bots, $2 session, as in /history. An import is an ordered prefix
-    // of the chat, not a series of AI turns. Each final cursor names one
-    // message, even for consecutive messages from the same speaker.
-    (imports) => {
-        "SELECT a.cursor AS id, a.bot_id AS bot, a.image_count AS images, \
-                CASE a.kind WHEN 'import_user' THEN 'user' ELSE 'assistant' END AS role, \
-                COALESCE(( \
-                    SELECT string_agg(p.text, '' ORDER BY p.cursor) FROM croffle.events p \
-                    WHERE p.session_id = a.session_id AND p.bot_id = a.bot_id \
-                      AND p.kind = a.kind || '_part' AND p.cursor < a.cursor \
-                      AND p.cursor > COALESCE(( \
-                          SELECT e.cursor FROM croffle.events e \
-                          WHERE e.session_id = a.session_id AND e.bot_id = a.bot_id \
-                            AND e.kind IN ('import_user', 'import_assistant') \
-                            AND e.cursor < a.cursor ORDER BY e.cursor DESC LIMIT 1 \
-                      ), 0) \
-                ), '') || a.text AS text \
-         FROM croffle.sessions s JOIN croffle.events a \
-           ON a.session_id = s.id AND a.bot_id = s.bot_id \
-         WHERE s.id = $2 AND s.bot_id = ANY ($1) AND a.cursor < s.ai_turn \
-           AND a.kind IN ('import_user', 'import_assistant') AND s.members = '{}'"
-    };
-}
-pub(crate) use private_chat;
+pub(crate) use crate::chat::private_chat;
 
 pub(crate) mod api;
 mod history;
@@ -97,14 +49,6 @@ pub(super) mod recall;
 /// recalled notes and chats may use what's left. Documents, skills and
 /// services are separate. Never cut the user's input.
 const REPLAY_BYTES: usize = 48 * 1024;
-
-/// `value` as one line of JSON for a tagged prompt block, which nothing in it
-/// can close.
-pub(crate) fn json_line(value: &impl serde::Serialize) -> String {
-    serde_json::to_string(value)
-        .expect("plain data as JSON")
-        .replace('<', "\\u003c")
-}
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Reading {

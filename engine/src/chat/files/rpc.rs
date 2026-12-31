@@ -6,14 +6,14 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::{File, Kind, MAX_TEXT, stage_locked, valid_name, visible_data, visible_files};
-use crate::http::AppState;
+use crate::services::Services;
 use crate::{Fault, images};
 
 /// At most 132 MiB of original and extracted bytes across all connections.
 /// A permit stays with an upload through validation and its storage commit.
 static UPLOADS: Semaphore = Semaphore::const_new(12);
 
-pub(crate) struct Upload {
+pub struct Upload {
     meta: v1::RpcUpload,
     kind: Kind,
     data: Vec<u8>,
@@ -22,7 +22,7 @@ pub(crate) struct Upload {
 }
 
 impl Upload {
-    pub(crate) fn new(meta: v1::RpcUpload) -> Result<Self, Fault> {
+    pub fn new(meta: v1::RpcUpload) -> Result<Self, Fault> {
         let kind = match meta.kind.as_str() {
             "text" => Kind::Text,
             "csv" => Kind::Csv,
@@ -55,7 +55,7 @@ impl Upload {
 
     /// Accepts exactly the chunk just credited, even across the boundary
     /// between the original and its extracted UTF-8 text.
-    pub(crate) fn push(&mut self, chunk: v1::RpcChunk) -> Result<Option<u32>, Fault> {
+    pub fn push(&mut self, chunk: v1::RpcChunk) -> Result<Option<u32>, Fault> {
         let offset = self.data.len() + self.text.len();
         let size = self.meta.size as usize + self.meta.text_size as usize;
         if offset == size
@@ -74,11 +74,7 @@ impl Upload {
         Ok((next < size).then_some(next as u32))
     }
 
-    pub(crate) async fn finish(
-        self,
-        state: &AppState,
-        device: i64,
-    ) -> Result<v1::RpcUploaded, Fault> {
+    pub async fn finish(self, state: &Services, device: i64) -> Result<v1::RpcUploaded, Fault> {
         if self.data.len() != self.meta.size as usize
             || self.text.len() != self.meta.text_size as usize
         {
@@ -165,10 +161,7 @@ fn fingerprint(file: &File) -> [u8; 32] {
 
 /// The gateway authenticates and selects this device's workspace before
 /// calling either read operation; both enforce visible-event ownership.
-pub(crate) async fn list(
-    state: &AppState,
-    request: v1::RpcListFiles,
-) -> Result<v1::RpcFiles, Fault> {
+pub async fn list(state: &Services, request: v1::RpcListFiles) -> Result<v1::RpcFiles, Fault> {
     let files = visible_files(&state.pool, request.cursor)
         .await?
         .into_iter()
@@ -182,10 +175,7 @@ pub(crate) async fn list(
     Ok(v1::RpcFiles { files })
 }
 
-pub(crate) async fn download(
-    state: &AppState,
-    request: v1::RpcDownload,
-) -> Result<v1::RpcData, Fault> {
+pub async fn download(state: &Services, request: v1::RpcDownload) -> Result<v1::RpcData, Fault> {
     let index = i16::try_from(request.index).map_err(|_| Fault::Invalid)?;
     let offset = i32::try_from(request.offset).map_err(|_| Fault::Invalid)?;
     let (size, data) = visible_data(

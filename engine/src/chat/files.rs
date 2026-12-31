@@ -27,11 +27,11 @@ use crate::db::PgPool;
 use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 
-use crate::ai::compact::json_line;
 use crate::images::original;
+use crate::text::json_line;
 use crate::{Fault, images};
 
-pub(crate) mod rpc;
+pub mod rpc;
 
 /// Largest text of a file, in bytes of UTF-8.
 const MAX_TEXT: usize = 1024 * 1024;
@@ -179,7 +179,7 @@ async fn stage_locked(
 
 /// A file of an event as a new upload, for the message field it goes back to.
 #[derive(Serialize)]
-pub(crate) struct Restaged {
+pub struct Restaged {
     id: String,
     name: String,
     r#type: String,
@@ -190,7 +190,7 @@ pub(crate) struct Restaged {
 
 /// Copies the files of the event at `cursor` to new uploads of `device`, in
 /// order, as [`images::restage`] does pictures.
-pub(crate) async fn restage(
+pub async fn restage(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     cursor: i64,
@@ -246,7 +246,7 @@ pub(crate) async fn restage(
 /// repeated, or of another device is `Invalid`; the caller then rolls `tx`
 /// back, which leaves the others usable. The event's `file_count` must be the
 /// number of `ids`.
-pub(crate) async fn attach(
+pub async fn attach(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     cursor: i64,
@@ -363,7 +363,7 @@ const CLOSE: &str = "</croffle-files>\n\n";
 /// What the model is told of the files of the `user` event at `cursor`,
 /// before the text of the message: every file, and its text when that of all
 /// of them is at most [`MAX_INLINE`]. Nothing in a file can end the block.
-pub(crate) async fn block(pool: &PgPool, cursor: i64) -> Result<Arc<str>, Fault> {
+pub async fn block(pool: &PgPool, cursor: i64) -> Result<Arc<str>, Fault> {
     let files: Vec<Shown> = sqlx::query_as(concat!(
         "SELECT f.position, f.name, f.type, f.text_bytes, f.truncated, \
              CASE WHEN sum(f.text_bytes) OVER () <= $2 \

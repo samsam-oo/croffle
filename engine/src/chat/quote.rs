@@ -35,8 +35,9 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 
-use crate::ai::compact::json_line;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
+use crate::text::json_line;
 use crate::{Fault, api, guard};
 
 /// Most messages one request asks for.
@@ -55,8 +56,8 @@ const MARK_CHARS: usize = 512;
 const SLACK: usize = 1024;
 
 /// The message at a cursor.
-pub(crate) struct Quote {
-    pub(crate) cursor: i64,
+pub struct Quote {
+    pub cursor: i64,
     /// By the user, not a bot.
     user: bool,
     bot: i64,
@@ -260,7 +261,7 @@ const TEXTS: &str = concat!(
 /// The messages of `session` that `cursors` name, in that order, with at most
 /// `chars` characters of their text, itself at most [`TOLD_CHARS`]. A cursor
 /// is left out when it names no message, or none that devices see there.
-pub(crate) async fn load(
+pub async fn load(
     pool: &PgPool,
     session: i64,
     cursors: &[i64],
@@ -390,7 +391,7 @@ fn units(text: &str) -> i64 {
 }
 
 /// The byte at which `text` reaches `offset` UTF-16 code units, or its end.
-pub(super) fn byte(text: &str, offset: i64) -> usize {
+pub fn byte(text: &str, offset: i64) -> usize {
     let mut passed = 0;
     text.char_indices()
         .find(|(_, c)| {
@@ -413,7 +414,7 @@ fn start(text: &str, chars: usize) -> (String, bool) {
 
 /// A quoted message as one JSON object for a model.
 #[derive(Serialize)]
-pub(crate) struct Line<'a> {
+pub struct Line<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<i64>,
     /// `user`, or the name of the bot.
@@ -433,7 +434,7 @@ fn is_zero(count: &i32) -> bool {
 
 impl Quote {
     /// For a transcript of its chat: who wrote it and how it starts.
-    pub(crate) fn mark(&self) -> Line<'_> {
+    pub fn mark(&self) -> Line<'_> {
         self.line(MARK_BYTES)
     }
 
@@ -461,7 +462,7 @@ impl Quote {
 
 /// The messages that the `reply_to` of messages of `session` name, for their
 /// [`Quote::mark`]; zeros name none, and without others nothing is read.
-pub(crate) async fn answered(
+pub async fn answered(
     pool: &PgPool,
     session: i64,
     reply_to: impl Iterator<Item = i64>,
@@ -477,7 +478,7 @@ pub(crate) async fn answered(
 
 /// `Invalid` unless `cursor` names a message that shows in `session`, or is
 /// zero for none.
-pub(super) async fn check(pool: &PgPool, session: i64, cursor: i64) -> Result<(), Fault> {
+pub async fn check(pool: &PgPool, session: i64, cursor: i64) -> Result<(), Fault> {
     if cursor == 0 || !load(pool, session, &[cursor], 1).await?.is_empty() {
         Ok(())
     } else {
@@ -498,7 +499,7 @@ const CLOSE: &str = "</croffle-reply>\n\n";
 /// What the model is told, before the text of a message, of the message of
 /// `session` at `cursor` that it answers. Nothing in it can end the block. `running` is the turn that takes the message in while it
 /// runs: `/history` reads nothing there from that turn's own message on.
-pub(super) async fn block(
+pub async fn block(
     pool: &PgPool,
     session: i64,
     cursor: i64,
@@ -578,7 +579,7 @@ impl From<Quote> for Shown {
 }
 
 /// `POST /api/chat/quotes`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
     }

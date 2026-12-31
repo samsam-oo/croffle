@@ -66,6 +66,9 @@
 use std::collections::HashMap;
 
 use crate::db::PgPool;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -73,12 +76,12 @@ use sqlx::{Postgres, Transaction};
 
 use self::folders::{Destination, Folders};
 use super::latest::one_line;
-use super::{MAX_TITLE_CHARS, NEW_CHAT};
+use super::{Change, Changed, MAX_TITLE_CHARS, NEW_CHAT};
 use crate::ai::MAX_PROMPT;
 use crate::chat::{MAX_NAME_CHARS, room};
-use crate::http::AppState;
+use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
-use crate::{Fault, events, guard};
+use crate::{Fault, api, events, guard};
 
 pub(in crate::chat) mod automatic;
 mod folders;
@@ -373,6 +376,29 @@ impl Drop for Report {
             filed = self.filed,
             "organize ended"
         );
+    }
+}
+
+/// `POST /api/chat/tree`.
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+    let device = match api::device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let change: Change = match api::read_json_within(request, MAX_TREE_BYTES).await {
+        Ok(change) => change,
+        Err(response) => return response,
+    };
+    let changed = match change {
+        // They commit on their own: no transaction or lock is held while
+        // the AI answers.
+        Change::Organize {} => run(&state, device).await,
+        Change::UndoOrganize { id } => undo(&state, device, id).await,
+        change => super::apply(&state, device, change).await,
+    };
+    match changed {
+        Ok(id) => api::respond(StatusCode::OK, &Changed { id }),
+        Err(fault) => http::fault(fault),
     }
 }
 

@@ -19,7 +19,6 @@
 //! `ai::context`). They are logged only as the `/memory` steps of
 //! [`label`], never with their text.
 
-use crate::db::PgPool;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -122,14 +121,4 @@ pub(super) async fn execute(
     .await?;
     tx.commit().await?;
     Ok(json!({"version": version, "content": content}))
-}
-
-/// The version and text of the notes of the chat `session`: version 0 in one
-/// that never had any.
-pub(in crate::ai) async fn load(pool: &PgPool, session: i64) -> Result<(i64, String), Fault> {
-    let notes = sqlx::query_as("SELECT notes_version, notes FROM croffle.sessions WHERE id = $1")
-        .bind(session)
-        .fetch_optional(pool)
-        .await?;
-    Ok(notes.unwrap_or_default())
 }

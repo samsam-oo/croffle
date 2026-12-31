@@ -32,9 +32,10 @@ use url::form_urlencoded;
 
 use super::{NODE_WAIT, Placed, ended, first_part, kill, millis, record, shown_state};
 use crate::events::Events;
-use crate::http::{self, AppState};
+use crate::http;
 use crate::nodes::Hub;
 use crate::nodes::commands::MAX_TAIL;
+use crate::services::Services;
 use crate::{Fault, api, guard};
 
 /// Most commands [`list`] answers of one chat.
@@ -55,7 +56,7 @@ struct Stored {
 
 /// A command as a device sees it.
 #[derive(Serialize)]
-pub(crate) struct Job {
+pub struct Job {
     id: i64,
     session_id: i64,
     bot_id: i64,
@@ -81,14 +82,14 @@ impl From<Stored> for Job {
 
 /// Answer of [`list`].
 #[derive(Serialize)]
-pub(crate) struct Listing {
+pub struct Listing {
     cursor: i64,
     jobs: Vec<Job>,
 }
 
 /// Answer of [`log`].
 #[derive(Serialize)]
-pub(crate) struct Log {
+pub struct Log {
     job: Job,
     command: String,
     /// The latest output, at most 12 KiB; empty when it wrote nothing.
@@ -136,11 +137,7 @@ macro_rules! jobs {
 
 /// The commands of all chats that run or are being stopped, or the newest of
 /// the chat `session`; `Invalid` for a chat no device sees.
-pub(crate) async fn list(
-    pool: &PgPool,
-    events: &Events,
-    session: Option<i64>,
-) -> Result<Listing, Fault> {
+pub async fn list(pool: &PgPool, events: &Events, session: Option<i64>) -> Result<Listing, Fault> {
     // Read first: cursors commit in order, so the later rows hold every
     // change up to it.
     let cursor = events.latest().await?;
@@ -204,12 +201,7 @@ async fn find(pool: &PgPool, id: i64) -> Result<Found, Fault> {
 /// The command `id` with its latest output: from its node, which remembers
 /// it for a day after its end, or else as stored. Records an end it learns
 /// of, but the bot has not seen that.
-pub(crate) async fn log(
-    pool: &PgPool,
-    nodes: &Hub,
-    events: &Events,
-    id: i64,
-) -> Result<Log, Fault> {
+pub async fn log(pool: &PgPool, nodes: &Hub, events: &Events, id: i64) -> Result<Log, Fault> {
     let mut found = find(pool, id).await?;
     let mut online = false;
     let mut told = None;
@@ -245,7 +237,7 @@ pub(crate) async fn log(
 
 /// Stops the command `id` for the user of `device`, as the bot's own
 /// [`stop`](super::stop) does, but its end then starts no turn.
-pub(crate) async fn stop(
+pub async fn stop(
     pool: &PgPool,
     nodes: &Hub,
     events: &Events,
@@ -266,7 +258,7 @@ pub(crate) async fn stop(
 }
 
 /// `GET /api/jobs`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap, uri: Uri) -> Response {
     let listed = async {
         api::device(&state, &headers).await?;
         let session = asked(uri.query().unwrap_or_default())?;
@@ -292,8 +284,8 @@ fn asked(query: &str) -> Result<Option<i64>, Fault> {
 }
 
 /// `GET /api/jobs/{id}`.
-pub(crate) async fn get_one(
-    State(state): State<AppState>,
+pub async fn get_one(
+    State(state): State<Services>,
     id: Result<Path<i64>, PathRejection>,
     headers: HeaderMap,
 ) -> Response {
@@ -313,8 +305,8 @@ pub(crate) async fn get_one(
 struct Empty {}
 
 /// `POST /api/jobs/{id}/stop`.
-pub(crate) async fn post_stop(
-    State(state): State<AppState>,
+pub async fn post_stop(
+    State(state): State<Services>,
     id: Result<Path<i64>, PathRejection>,
     request: Request,
 ) -> Response {

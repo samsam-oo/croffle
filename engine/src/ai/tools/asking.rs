@@ -40,6 +40,7 @@
 //!
 //! Both need `Authorization: Bearer <key>` of any active device.
 
+use crate::chat::turn_runs;
 use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -51,7 +52,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, MissedTickBehavior};
 
-use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running, turn_runs};
+use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running};
 use crate::Fault;
 use crate::ai;
 use crate::api::{device, read_json_bytes, respond};
@@ -61,7 +62,7 @@ use crate::events;
 use crate::guard;
 use crate::http::{self, AppState};
 
-pub(crate) mod preferences;
+use crate::chat::preferences;
 pub(crate) mod schema;
 
 /// Largest accepted body of `POST /api/asking`, in bytes: the largest

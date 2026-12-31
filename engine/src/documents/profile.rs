@@ -16,8 +16,9 @@ use sqlx::{Postgres, Transaction};
 
 use super::{Actor, Unique, announce, guarded, store};
 use crate::auth::lock_devices;
-use crate::http::{self, AppState, MAX_BOT_PROFILE_BYTES};
+use crate::http::{self, MAX_BOT_PROFILE_BYTES};
 use crate::images::Picture;
+use crate::services::Services;
 use crate::{Fault, api, chat, guard};
 
 const MAX_BIO_CHARS: usize = 160;
@@ -27,21 +28,21 @@ const MAX_LOOK_WORD_BYTES: usize = 16;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Save {
-    pub(super) name: String,
-    pub(super) bio: String,
-    pub(super) photo: String,
+pub struct Save {
+    pub name: String,
+    pub bio: String,
+    pub photo: String,
     /// How the drawn picture looks; `None` leaves it as it is.
-    pub(super) look: Option<String>,
-    pub(super) version: i64,
-    pub(super) soul: String,
+    pub look: Option<String>,
+    pub version: i64,
+    pub soul: String,
 }
 
 pub(super) fn fits_bio(text: &str) -> bool {
     text.chars().nth(MAX_BIO_CHARS).is_none()
 }
 
-pub(super) fn bio(summary: &str) -> &str {
+pub fn bio(summary: &str) -> &str {
     match summary.char_indices().nth(MAX_BIO_CHARS) {
         Some((end, _)) => &summary[..end],
         None => summary,
@@ -174,7 +175,7 @@ async fn get(tx: &mut Transaction<'_, Postgres>, bot: i64, device: i64) -> Resul
 
 /// `POST /api/bots/profile`. Authenticate before reading or decoding images,
 /// then lock the device again in the transaction that reads or writes data.
-pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+pub async fn handle(State(state): State<Services>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -191,7 +192,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
 }
 
 async fn execute(
-    state: &AppState,
+    state: &Services,
     device: i64,
     mut body: Map<String, Value>,
 ) -> Result<Value, Fault> {

@@ -63,6 +63,7 @@
 use std::time::Duration;
 
 use crate::db::PgPool;
+use crate::documents::{direct, newest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -70,10 +71,10 @@ use tokio::time::{self, MissedTickBehavior};
 
 use super::super::{Actor, Unique, authorize, review_write};
 use super::{CLAIM, MAX_ATTEMPTS, NO_CHANGE, QUIET, RETRY, clip, shown};
-use crate::ai::tools::skill::{self, Origin};
 use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FAILED};
 use crate::ai::{self, Ai, ledger};
 use crate::channels::history;
+use crate::documents::skills::{self as skill, Origin};
 use crate::events::Events;
 use crate::settings::{self, Learning, learnable};
 use crate::{Fault, guard};

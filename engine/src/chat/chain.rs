@@ -32,7 +32,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use crate::Fault;
 
 /// Depth at which an automatic turn may start nothing more.
-pub(crate) const MAX_DEPTH: i16 = 4;
+pub const MAX_DEPTH: i16 = 4;
 /// Most schedules, bot jobs, waking notices, and background commands all
 /// automatic turns of one root start.
 pub(crate) const MAX_STARTED: i32 = 24;
@@ -41,7 +41,7 @@ const ANY_DEPTH: i16 = i16::MAX;
 
 /// How an automatic turn follows from the turn that asked for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     Next,
     Repeat,
     Same,
@@ -50,7 +50,7 @@ pub(crate) enum Step {
 /// Records the place of the automatic turn `turn`, which `source` asked for;
 /// `None` when no turn did, but a device, a friend, or a bot or webhook in a
 /// channel.
-pub(crate) async fn started(
+pub async fn started(
     tx: &mut Transaction<'_, Postgres>,
     turn: i64,
     source: Option<i64>,
@@ -73,7 +73,7 @@ pub(crate) async fn started(
 
 /// Puts `turns`, whose bots `caller` brought in, where `caller` is; nowhere
 /// when that is a person's turn.
-pub(super) async fn joined(
+pub async fn joined(
     tx: &mut Transaction<'_, Postgres>,
     caller: i64,
     turns: &[i64],
@@ -93,12 +93,12 @@ pub(super) async fn joined(
 /// `Limited` when [`extend`] would now refuse `items` things that `turn`
 /// starts. It counts nothing: this only spares the user a question about what
 /// could not run.
-pub(crate) async fn check(db: &mut PgConnection, turn: i64, items: usize) -> Result<(), Fault> {
+pub async fn check(db: &mut PgConnection, turn: i64, items: usize) -> Result<(), Fault> {
     room(db, turn, items, MAX_DEPTH).await
 }
 
 /// [`check`] for [`extend_command`].
-pub(crate) async fn check_command(db: &mut PgConnection, turn: i64) -> Result<(), Fault> {
+pub async fn check_command(db: &mut PgConnection, turn: i64) -> Result<(), Fault> {
     room(db, turn, 1, ANY_DEPTH).await
 }
 
@@ -121,7 +121,7 @@ async fn room(db: &mut PgConnection, turn: i64, items: usize, end: i16) -> Resul
 /// Counts `items` things that `turn` starts in `tx`; `Limited` for an
 /// automatic turn that is too deep or whose root has started too many. A
 /// person's turn always may.
-pub(crate) async fn extend(
+pub async fn extend(
     tx: &mut Transaction<'_, Postgres>,
     turn: i64,
     items: usize,
@@ -131,10 +131,7 @@ pub(crate) async fn extend(
 
 /// [`extend`] by a background command, whose end is no step deeper: it counts
 /// for the root at any depth.
-pub(crate) async fn extend_command(
-    tx: &mut Transaction<'_, Postgres>,
-    turn: i64,
-) -> Result<(), Fault> {
+pub async fn extend_command(tx: &mut Transaction<'_, Postgres>, turn: i64) -> Result<(), Fault> {
     count(tx, turn, 1, ANY_DEPTH).await
 }
 
@@ -179,7 +176,7 @@ async fn count(
 /// `most` active ones of that bot were already made by automatic turns, in
 /// whatever chats. The limit of each chat does not bound those made in chats
 /// that runs opened. Only final while the caller holds the bot's row.
-pub(crate) async fn own_schedules(
+pub async fn own_schedules(
     db: &mut PgConnection,
     turn: i64,
     bot: i64,

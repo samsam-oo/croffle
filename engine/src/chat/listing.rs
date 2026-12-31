@@ -83,7 +83,7 @@
 //!     hiding an archived chat takes it out of the archive;
 //!   - `{"op":"organize"}` files loose chats and puts folders first at
 //!     each level. It answers the undo ID, or 0 when it changed nothing;
-//!     `{"op":"undo_organize","id":n}` undoes it (module `organize`).
+//!     `{"op":"undo_organize","id":n}` undoes it (`tree::organize`).
 //!
 //!   Each change commits with a `chat_tree` event (bot, session, and
 //!   approval 0, empty text) that tells devices to read the tree again.
@@ -104,7 +104,7 @@
 //! renamed. Until then the chat shows the start of its first message as
 //! above.
 
-use axum::extract::{Request, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use croffle_proto::v1;
@@ -113,18 +113,19 @@ use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::hidden;
-use crate::http::{self, AppState, MAX_TREE_BYTES};
+use crate::http;
 use crate::mcp::oauth;
+use crate::services::Services;
 use crate::text::invisible;
 use crate::{Fault, api, events, guard};
 
-pub(super) mod latest;
-pub(super) mod organize;
+pub mod latest;
 
 /// The SQL expression of a chat's `activity`, the session being aliased
 /// `s`: the cursor of its newest event other than those of creating it,
 /// notices, the state of background commands, and channel messages, which no
 /// device sees, or 0. A macro so that queries can `concat!` it.
+#[macro_export]
 macro_rules! activity {
     () => {
         "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
@@ -132,13 +133,14 @@ macro_rules! activity {
              'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), 0)"
     };
 }
-pub(crate) use activity;
+pub use crate::activity;
 
 /// The SQL expression of a chat's displayed title, the session being
 /// aliased `s`: its own, or for one titled `$1` ([`NEW_CHAT`]) the first
 /// `$2` characters of its first `user` message with text, if any, on one
 /// line. An import at the start keeps its explicit title even when a user
 /// later continues the chat. Reads that message by `events_session_cursor`.
+#[macro_export]
 macro_rules! displayed_title {
     () => {
         "CASE WHEN s.title = $1 THEN coalesce(( \
@@ -151,7 +153,7 @@ macro_rules! displayed_title {
         ), s.title) ELSE s.title END"
     };
 }
-pub(crate) use displayed_title;
+pub use crate::displayed_title;
 
 /// Title of a new chat until it is named automatically or by a person;
 /// shown as the start of its first message meanwhile.
@@ -166,7 +168,7 @@ pub const MAX_MEMBERS: usize = 64;
 pub const MAX_CHATS: i64 = 4096;
 /// Places in [`MAX_CHATS`] that scheduled runs never take. Chats are not
 /// deleted, so a frequent schedule would otherwise use up all of them.
-pub(super) const RESERVED_CHATS: i64 = 1024;
+pub const RESERVED_CHATS: i64 = 1024;
 /// Most folders one engine holds.
 pub const MAX_FOLDERS: i64 = 1024;
 
@@ -273,15 +275,15 @@ struct Fork {
 
 /// An ID is unique only within its kind.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::FromRow)]
-struct Entry {
-    kind: Item,
-    id: i64,
+pub struct Entry {
+    pub kind: Item,
+    pub id: i64,
 }
 
 /// One change of `POST /api/chat/tree`.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Change {
+pub enum Change {
     Chat {
         bot_id: i64,
         members: Vec<i64>,
@@ -334,7 +336,7 @@ enum Change {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[repr(i32)]
-enum Item {
+pub enum Item {
     Chat = 0,
     Folder = 1,
     Room = 2,
@@ -343,7 +345,7 @@ enum Item {
 /// Only private chats and folders can be renamed or archived.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Editable {
+pub enum Editable {
     Chat,
     Folder,
 }
@@ -411,12 +413,12 @@ fn required<'de, D: Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error
 }
 
 #[derive(Serialize)]
-struct Changed {
-    id: i64,
+pub struct Changed {
+    pub id: i64,
 }
 
 /// `GET /api/chat/tree`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         api::device(&state, &headers).await?;
         load(&state).await
@@ -427,32 +429,9 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
     }
 }
 
-/// `POST /api/chat/tree`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
-    let device = match api::device(&state, request.headers()).await {
-        Ok(device) => device,
-        Err(fault) => return http::fault(fault),
-    };
-    let change: Change = match api::read_json_within(request, MAX_TREE_BYTES).await {
-        Ok(change) => change,
-        Err(response) => return response,
-    };
-    let changed = match change {
-        // They commit on their own: no transaction or lock is held while
-        // the AI answers.
-        Change::Organize {} => organize::run(&state, device).await,
-        Change::UndoOrganize { id } => organize::undo(&state, device, id).await,
-        change => apply(&state, device, change).await,
-    };
-    match changed {
-        Ok(id) => api::respond(StatusCode::OK, &Changed { id }),
-        Err(fault) => http::fault(fault),
-    }
-}
-
 /// Folders, chats with their latest messages, room IDs and the order from
 /// one snapshot, as [`get`] answers them.
-pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
+pub async fn load(state: &Services) -> Result<impl Serialize, Fault> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -477,7 +456,7 @@ pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
 
 /// Applies `change` for `device` with its `chat_tree` event; returns the
 /// ID of the item created or changed.
-async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fault> {
+pub async fn apply(state: &Services, device: i64, change: Change) -> Result<i64, Fault> {
     let mut tx = state.pool.begin().await?;
     lock(&mut tx).await?;
     // A move may take chats into an archived folder.
@@ -551,8 +530,8 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
 /// one that exists it means nothing.
 /// `Unauthorized` when the connection is gone, `Forbidden` when it may not
 /// chat, and `Limited` past [`MAX_CHATS`].
-pub(crate) async fn connected_session(
-    state: &AppState,
+pub async fn connected_session(
+    state: &Services,
     grant: i64,
     bot: i64,
     hidden: Option<bool>,
@@ -691,7 +670,7 @@ fn marked_title(mark: &str, name: &str) -> String {
 /// a [`scheduled_title`]; `schedule` is the schedule while it goes on
 /// repeating. The caller holds [`lock`], found at least [`RESERVED_CHATS`]
 /// [`places`], and commits and notifies.
-pub(super) async fn scheduled_chat(
+pub async fn scheduled_chat(
     tx: &mut Transaction<'_, Postgres>,
     home: i64,
     schedule: Option<i64>,
@@ -724,10 +703,7 @@ pub(super) async fn scheduled_chat(
 /// when that one or a folder around it is archived. A primary chat goes by its
 /// bot's name, so its fork is named by its first message. The caller holds
 /// [`lock`], stores the `chat_tree` event, commits and notifies.
-pub(super) async fn forked_chat(
-    tx: &mut Transaction<'_, Postgres>,
-    source: i64,
-) -> Result<i64, Fault> {
+pub async fn forked_chat(tx: &mut Transaction<'_, Postgres>, source: i64) -> Result<i64, Fault> {
     let (bot, members, folder, title): (i64, Vec<i64>, Option<i64>, String) = sqlx::query_as(
         "SELECT s.bot_id, s.members, CASE WHEN NOT EXISTS ( \
              SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id \
@@ -760,7 +736,7 @@ pub(super) async fn forked_chat(
 /// wall time `due` (`YYYY-MM-DDTHH:MM:SS`): the start of the prompt on one
 /// line, then the date and time. A start that makes no valid title is
 /// replaced.
-pub(super) fn scheduled_title(prompt: &str, due: &str) -> String {
+pub fn scheduled_title(prompt: &str, due: &str) -> String {
     let when = format!(" · {} {}", &due[5..10], &due[11..16]);
     let room = MAX_TITLE_CHARS - when.chars().count();
     let mut start = latest::one_line(prompt, room + 1);
@@ -793,7 +769,7 @@ const UNARCHIVE: &str = "\
 /// `chat_tree` event stored as `device`; any other chat is
 /// left alone, without an event. The caller holds [`lock`], taken before
 /// any row, and the session row, and commits and notifies.
-pub(super) async fn unarchive(
+pub async fn unarchive(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     device: i64,
@@ -810,7 +786,7 @@ pub(super) async fn unarchive(
 }
 
 /// Makes `tx` the only one changing the tree until it ends.
-pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(TREE_LOCK)
         .execute(&mut **tx)
@@ -826,7 +802,7 @@ pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault
 /// Takes no tree lock: the one conditional update locks the session row,
 /// which a concurrent rename also updates, so whichever commits second
 /// sees the other's outcome. The caller commits and notifies.
-pub(crate) async fn set_auto_title(
+pub async fn set_auto_title(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     title: &str,
@@ -853,7 +829,7 @@ pub(crate) async fn set_auto_title(
 
 /// The `chat_tree` event of a change: everything but its kind empty, so it
 /// shows in no chat and carries no title.
-pub(super) fn notice() -> v1::Event {
+pub fn notice() -> v1::Event {
     v1::Event {
         kind: "chat_tree".to_owned(),
         ..v1::Event::default()
@@ -862,7 +838,7 @@ pub(super) fn notice() -> v1::Event {
 
 /// `title` trimmed, when it is 1 to [`MAX_TITLE_CHARS`] characters without
 /// control characters or credentials.
-pub(crate) fn checked(title: &str) -> Result<&str, Fault> {
+pub fn checked(title: &str) -> Result<&str, Fault> {
     let title = title.trim();
     let chars = title.chars().count();
     if chars == 0 || chars > MAX_TITLE_CHARS || title.chars().any(char::is_control) {
@@ -875,7 +851,7 @@ pub(crate) fn checked(title: &str) -> Result<&str, Fault> {
 /// A new bot gets one primary session and a separate archived direct
 /// session for each reviewed chat. Take the tree lock before the event
 /// lock. Allocate IDs in request order, including for repeated titles.
-pub(super) async fn bot_chats(
+pub async fn bot_chats(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     titles: &[&str],
@@ -906,7 +882,7 @@ pub(super) async fn bot_chats(
 
 /// How many more chats [`MAX_CHATS`] allows. All writers of listed sessions
 /// hold the tree lock through commit.
-pub(super) async fn places(tx: &mut Transaction<'_, Postgres>) -> Result<i64, Fault> {
+pub async fn places(tx: &mut Transaction<'_, Postgres>) -> Result<i64, Fault> {
     let chats: i64 =
         sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE NOT channel_only")
             .fetch_one(&mut **tx)
@@ -964,7 +940,7 @@ async fn create_chat(
 }
 
 /// Inserts a folder with the checked `title`.
-async fn create_folder(tx: &mut Transaction<'_, Postgres>, title: &str) -> Result<i64, Fault> {
+pub async fn create_folder(tx: &mut Transaction<'_, Postgres>, title: &str) -> Result<i64, Fault> {
     let folders: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.chat_folders")
         .fetch_one(&mut **tx)
         .await?;
@@ -1005,7 +981,7 @@ async fn reorder(
 }
 
 /// Replaces the whole order under the tree lock.
-async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &[Entry]) -> Result<(), Fault> {
+pub async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &[Entry]) -> Result<(), Fault> {
     let (kinds, ids): (Vec<_>, Vec<_>) = order
         .iter()
         .map(|entry| (entry.kind as i32, entry.id))
@@ -1022,7 +998,7 @@ async fn save_order(tx: &mut Transaction<'_, Postgres>, order: &[Entry]) -> Resu
 }
 
 /// Every listed item once, in order (see [`ORDER`]).
-async fn entries(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Entry>, Fault> {
+pub async fn entries(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<Entry>, Fault> {
     Ok(sqlx::query_as(ORDER).fetch_all(&mut **tx).await?)
 }
 

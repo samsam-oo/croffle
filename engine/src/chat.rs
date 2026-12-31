@@ -292,6 +292,7 @@ use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+pub use common::*;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -312,7 +313,6 @@ use crate::channels::Channels;
 use crate::config::ApprovalMode;
 use crate::documents::import::BotImport;
 use crate::events::{self, Events};
-use crate::files;
 use crate::guard;
 use crate::http::{self, AppState};
 use crate::images::{self, Picture};
@@ -326,26 +326,37 @@ mod branch;
 mod calls;
 pub(crate) mod chain;
 pub(crate) mod channel;
+mod common;
 mod connected;
 mod delete;
 mod drain;
+pub(crate) mod due;
+pub mod files;
 pub(crate) mod fork;
 pub(crate) mod handoff;
 pub(crate) mod hidden;
 pub(crate) mod import;
 pub mod job;
 mod lifecycle;
+mod listing;
 pub(crate) mod notice;
+pub(crate) mod preferences;
 mod queue;
 pub(crate) mod quote;
 pub(crate) mod read;
+pub(crate) mod reply;
 pub(crate) mod rewind;
 pub(crate) mod room;
 pub(crate) mod runaway;
 pub mod schedule;
 pub(crate) mod search;
 mod title;
-pub(crate) mod tree;
+/// The chat list, and [`organize`], which has the AI sort it.
+pub mod tree {
+    pub(crate) mod organize;
+
+    pub use super::listing::*;
+}
 pub(crate) mod waits;
 
 use calls::Calls;
@@ -359,7 +370,6 @@ use queue::{Mark, Open, Queue, Slot, Target, Want};
 use room::Responder;
 use runaway::{Limits, Verdict};
 
-const MAX_NAME_CHARS: usize = 64;
 const MAX_BOTS: i64 = 64;
 /// Longest one AI turn may run, a minute past the adapter's own limit for
 /// one account.
@@ -379,15 +389,6 @@ pub const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// Pieces buffered between the adapter and the turn.
 const PIECE_QUEUE: usize = 32;
-/// What the AI is asked when a message is images without text.
-const IMAGES_ONLY: &str = "Describe the attached images.";
-/// The same when it has files, alone or beside images.
-const FILES_ONLY: &str = "Summarize what is attached to this message.";
-/// The `ai_failed` code [`recover`] stores for a turn that the engine
-/// stopped in the middle of (restart, reload, crash, or stop), as opposed
-/// to a [`Fault`] of the turn itself.
-pub const INTERRUPTED: &str = "interrupted";
-
 /// A bot and its session, as listed to every active device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Bot {
@@ -1680,7 +1681,7 @@ impl Chat {
         self.auth.active().await?;
         let mut tx = self.pool.begin().await?;
         lock_devices(&mut tx, &[running.device]).await?;
-        tools::turn_runs(&mut *tx, running.session, running.bot, running.turn).await?;
+        turn_runs(&mut *tx, running.session, running.bot, running.turn).await?;
         reply.mark(&mut tx, running, at).await?;
         let call = v1::Event {
             text: label,
@@ -2241,31 +2242,6 @@ async fn leave(tx: &mut Transaction<'_, Postgres>, session: i64, turn: i64) -> R
     Ok(())
 }
 
-/// Retrieve the initiating message even if the provider lost its thread.
-/// A queued turn names the exact earlier message, not necessarily the last
-/// one before the turn; so does a group member's follow-up, whose message
-/// carries the first member's `bot_id`. Automatic turns have no initiating
-/// user message, and one of images alone has no text to retrieve.
-async fn original_request(
-    tx: &mut Transaction<'_, Postgres>,
-    session: i64,
-    turn: i64,
-) -> Result<Option<String>, Fault> {
-    let text: Option<String> = sqlx::query_scalar(
-        "SELECT u.text FROM croffle.events t JOIN croffle.events u \
-             ON u.session_id = t.session_id AND u.actor_id = t.actor_id \
-         WHERE t.session_id = $1 AND t.cursor = $2 AND t.kind = 'ai_started' \
-           AND u.kind = 'user' AND u.cursor < t.cursor \
-           AND (t.text = '' OR t.text = u.cursor::text) \
-         ORDER BY u.cursor DESC LIMIT 1",
-    )
-    .bind(session)
-    .bind(turn)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(text.filter(|text| !text.is_empty()))
-}
-
 /// Why `running` has to stop, if it does, as `query`, `live_turn!` with any
 /// lock, tells.
 async fn stopped<'e>(
@@ -2376,11 +2352,6 @@ fn prompt<'a>(text: &'a str, uploads: Uploads<'_>) -> &'a str {
     }
 }
 
-/// Whether `prompt` stands in for the text of a message without any.
-pub(crate) fn wordless(prompt: &str) -> bool {
-    matches!(prompt, IMAGES_ONLY | FILES_ONLY)
-}
-
 /// Stores `ai_started` of a new turn in `session` and makes it the
 /// session's turn; returns its cursor. `cause` is the cursor of the event
 /// the turn answers when stored earlier (a queued `user` or an automatic
@@ -2461,15 +2432,6 @@ fn parse<'a>(
         return Err(Fault::Invalid);
     }
     Ok(request)
-}
-
-/// The same one-line name at creation and on a later profile change.
-pub(crate) fn bot_name(name: &str) -> Result<&str, Fault> {
-    let name = name.trim();
-    if !(1..=MAX_NAME_CHARS).contains(&name.chars().count()) || name.chars().any(char::is_control) {
-        return Err(Fault::Invalid);
-    }
-    Ok(name)
 }
 
 /// Checks chat text before anything is stored: `Invalid` when empty, too
@@ -2704,29 +2666,6 @@ impl Reply {
     }
 }
 
-/// `text` cut into event texts of at most [`MAX_CHAT_TEXT_BYTES`], each
-/// after its last whitespace where there is one, so that no cut splits a
-/// word.
-fn chunks(mut text: &str) -> impl Iterator<Item = &str> {
-    std::iter::from_fn(move || {
-        if text.is_empty() {
-            return None;
-        }
-        let mut end = text.floor_char_boundary(MAX_CHAT_TEXT_BYTES);
-        if end < text.len()
-            && let Some((at, space)) = text[..end]
-                .char_indices()
-                .rev()
-                .find(|(_, c)| c.is_whitespace())
-        {
-            end = at + space.len_utf8();
-        }
-        let (chunk, rest) = text.split_at(end);
-        text = rest;
-        Some(chunk)
-    })
-}
-
 /// Insert the bot before its documents and chats, still under the roster lock.
 async fn add_bot(
     tx: &mut Transaction<'_, Postgres>,
@@ -2740,17 +2679,6 @@ async fn add_bot(
     .bind(device)
     .fetch_one(&mut **tx)
     .await?)
-}
-
-fn event(kind: &str, bot_id: i64, session_id: i64, approval_id: i64, text: &str) -> v1::Event {
-    v1::Event {
-        kind: kind.to_owned(),
-        bot_id,
-        session_id,
-        approval_id,
-        text: text.to_owned(),
-        ..v1::Event::default()
-    }
 }
 
 /// Exclusive right to run one turn in a session. Released explicitly after

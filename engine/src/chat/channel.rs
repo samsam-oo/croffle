@@ -203,7 +203,7 @@ impl Turn {
     async fn live(&self) -> Result<Transaction<'static, Postgres>, Fault> {
         let mut tx = self.pool.begin().await?;
         lock_devices(&mut tx, &[self.device]).await?;
-        tools::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
+        crate::chat::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
         Ok(tx)
     }
 

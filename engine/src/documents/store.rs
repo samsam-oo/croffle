@@ -77,12 +77,12 @@ use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::{Actor, profile};
-use crate::ai::tools::skill;
+use crate::documents::skills as skill;
 use crate::{Fault, guard};
 
 const MAX_TITLE_CHARS: usize = 180;
 const MAX_SUMMARY_BYTES: usize = 2 * 1024;
-pub(crate) const MAX_CONTENT_BYTES: usize = 64 * 1024;
+pub const MAX_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_USER_BYTES: usize = 8 * 1024;
 const MAX_CONTEXT_SUMMARY_BYTES: usize = 512;
 const MAX_TAGS: usize = 32;
@@ -162,14 +162,14 @@ macro_rules! document {
             ", 'updated_at', ",
             utc!("d.updated_at"),
             ") || CASE WHEN d.shared OR d.skill_bot_ids IS NOT NULL THEN jsonb_build_object('shared', true, ",
-            crate::ai::tools::skill::device::audience!("d"),
+            crate::documents::skills::audience!("d"),
             ") ELSE '{}'::jsonb END"
         )
     };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub enum Role {
     Plain,
     Soul,
     Memory,
@@ -234,18 +234,18 @@ struct LinkRequest {
 /// The fields of `create` and `edit`; `id` and `version` only for `edit`.
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
-    id: Option<i64>,
-    version: Option<i64>,
-    title: Option<String>,
-    summary: Option<String>,
-    tags: Option<Vec<String>>,
-    aliases: Option<Vec<String>>,
-    status: Option<String>,
-    metadata: Option<Map<String, Value>>,
-    content: Option<String>,
-    links: Option<Vec<i64>>,
-    sources: Option<Vec<i64>>,
+pub struct Change {
+    pub id: Option<i64>,
+    pub version: Option<i64>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub aliases: Option<Vec<String>>,
+    pub status: Option<String>,
+    pub metadata: Option<Map<String, Value>>,
+    pub content: Option<String>,
+    pub links: Option<Vec<i64>>,
+    pub sources: Option<Vec<i64>>,
 }
 
 /// The locked row an `edit` or `link` applies to; content is compared in
@@ -266,7 +266,7 @@ struct Current {
 
 /// Answers `context`, `read`, and `history` of `actor` on `bot`'s
 /// documents, and on USER when the actor [`sees_user`].
-pub(super) async fn read<'e>(
+pub async fn read<'e>(
     pool: impl PgExecutor<'e>,
     bot: i64,
     actor: Actor,
@@ -306,7 +306,7 @@ pub(super) async fn read<'e>(
                 ", 'created_at', ",
                 utc!("d.created_at"),
                 ") || CASE WHEN d.shared OR d.skill_bot_ids IS NOT NULL THEN jsonb_build_object('shared', true, ",
-                crate::ai::tools::skill::device::audience!("d"),
+                crate::documents::skills::audience!("d"),
                 ") ELSE '{}'::jsonb END FROM croffle.document_versions v \
                  WHERE v.document_id = d.id AND v.version = $3) END \
                  FROM croffle.documents d WHERE d.id = $1 AND ",
@@ -381,7 +381,7 @@ fn withhold(document: &mut Value, bot: i64) {
 /// caller holds the row's lock and has checked that it is a skill.
 /// [`Fault::Conflict`] when another shared skill has its title, which spoils
 /// `tx`.
-pub(crate) async fn share(
+pub async fn share(
     tx: &mut Transaction<'_, Postgres>,
     id: i64,
     owner: Option<i64>,
@@ -416,7 +416,7 @@ fn taken(error: sqlx::Error) -> Fault {
 
 /// Runs `create`, `edit`, or `link` of `actor` on `bot`'s documents inside
 /// `tx` and answers the resulting Document. The caller commits.
-pub(super) async fn write(
+pub async fn write(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     actor: Actor,
@@ -476,7 +476,7 @@ pub(super) async fn write(
 ///   within what `/skill enable` accepts.
 /// - `sources` are `assistant` events of direct chats, or answers on Discord
 ///   in `croffle.discord_turns`.
-pub(super) async fn review(
+pub async fn review(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     actor: Actor,
@@ -516,7 +516,7 @@ async fn document(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<Value, 
 pub(super) struct NewNote(Change);
 
 impl NewNote {
-    pub(super) fn checked(title: String, content: String) -> Result<Self, Fault> {
+    pub fn checked(title: String, content: String) -> Result<Self, Fault> {
         if content.trim().is_empty() {
             return Err(Fault::Invalid);
         }
@@ -531,11 +531,7 @@ impl NewNote {
         }))
     }
 
-    pub(super) async fn insert(
-        self,
-        tx: &mut Transaction<'_, Postgres>,
-        bot: i64,
-    ) -> Result<i64, Fault> {
+    pub async fn insert(self, tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<i64, Fault> {
         create(tx, bot, self.0, false).await
     }
 }
@@ -973,7 +969,7 @@ fn sees_user(actor: Actor) -> bool {
 }
 
 /// Whether `actor` may change a document of `role`.
-fn authorize(actor: Actor, role: Role) -> Result<(), Fault> {
+pub fn authorize(actor: Actor, role: Role) -> Result<(), Fault> {
     match (actor, role) {
         (Actor::Device(_), _)
         | (Actor::Idle { .. }, Role::Memory)
@@ -1122,7 +1118,7 @@ fn normalize(mut change: Change) -> Result<Change, Fault> {
 }
 
 /// Free text of at most `max` bytes; PostgreSQL text holds no NUL.
-pub(super) fn text(value: &str, max: usize) -> Result<(), Fault> {
+pub fn text(value: &str, max: usize) -> Result<(), Fault> {
     if value.len() > max || value.contains('\0') {
         return Err(Fault::Invalid);
     }

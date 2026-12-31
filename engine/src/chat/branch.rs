@@ -23,14 +23,14 @@ use crate::Fault;
 
 /// Events of a session, oldest first, as far as [`Log::kept`] needs them.
 #[derive(Clone, sqlx::FromRow)]
-pub(super) struct Entry {
-    pub(super) cursor: i64,
-    pub(super) kind: String,
-    pub(super) bot_id: i64,
+pub struct Entry {
+    pub cursor: i64,
+    pub kind: String,
+    pub bot_id: i64,
     /// Of an `ai_started`, `ai_steered` and `job_state`; empty for any other.
-    pub(super) text: String,
+    pub text: String,
     /// Whether its text has a word.
-    pub(super) worded: bool,
+    pub worded: bool,
 }
 
 /// What a turn leaves in the log between its start and its ending. Anything
@@ -64,14 +64,14 @@ fn ends(kind: &str) -> bool {
 
 /// One AI turn of the session.
 #[derive(Debug)]
-pub(super) struct Turn {
+pub struct Turn {
     /// Cursor of its `ai_started`.
-    pub(super) start: i64,
+    pub start: i64,
     bot: i64,
     /// Cursor of the event it answers, 0 when that is not in the log.
     question: i64,
     /// Cursor and kind of its ending, `None` while it runs.
-    pub(super) ending: Option<(i64, String)>,
+    pub ending: Option<(i64, String)>,
     /// The messages it took in: each `user` cursor, that of its `ai_steered`,
     /// and the offset in the reply, in UTF-16 code units.
     steered: Vec<(i64, i64, i64)>,
@@ -79,7 +79,7 @@ pub(super) struct Turn {
 
 /// Up to where a chat is kept.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Until {
+pub enum Until {
     /// All of it but turns that still run.
     End,
     /// What comes before the message at this cursor.
@@ -92,28 +92,28 @@ pub(super) enum Until {
 
 /// A reply that ends where it took in the first message that is not kept.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Cut {
+pub struct Cut {
     /// Cursor of its `ai_started`.
-    pub(super) turn: i64,
+    pub turn: i64,
     /// Cursor of its ending, which is not kept.
-    pub(super) ending: i64,
+    pub ending: i64,
     /// Where its text ends, in UTF-16 code units.
-    pub(super) offset: i64,
+    pub offset: i64,
 }
 
 /// What [`Log::kept`] finds.
-pub(super) struct Kept {
+pub struct Kept {
     /// For each entry whether it is kept.
-    pub(super) entries: Vec<bool>,
-    pub(super) cuts: Vec<Cut>,
+    pub entries: Vec<bool>,
+    pub cuts: Vec<Cut>,
 }
 
 /// The events of a session with their turns.
-pub(super) struct Log {
-    pub(super) entries: Vec<Entry>,
+pub struct Log {
+    pub entries: Vec<Entry>,
     /// For each entry the place of its turn, if it is part of one.
     turn_of: Vec<Option<usize>>,
-    pub(super) turns: Vec<Turn>,
+    pub turns: Vec<Turn>,
     /// For each command the place of the turn that began it, `None` for one
     /// from before the first entry, and its first event.
     jobs: HashMap<i64, (Option<usize>, i64)>,
@@ -135,7 +135,7 @@ impl Entry {
     }
 
     /// Whether it tells that a background command still runs.
-    pub(super) fn runs(&self) -> bool {
+    pub fn runs(&self) -> bool {
         self.kind == "job_state"
             && self
                 .job()
@@ -153,16 +153,13 @@ const ENTRIES: &str = "\
 
 impl Log {
     /// All of `session`.
-    pub(super) async fn whole(
-        tx: &mut Transaction<'_, Postgres>,
-        session: i64,
-    ) -> Result<Self, Fault> {
+    pub async fn whole(tx: &mut Transaction<'_, Postgres>, session: i64) -> Result<Self, Fault> {
         Self::from(tx, session, 0).await
     }
 
     /// As much of `session` as [`Until::Before`] the message at `cursor`
     /// needs: from the oldest turn on that may still have run then.
-    pub(super) async fn around(
+    pub async fn around(
         tx: &mut Transaction<'_, Postgres>,
         session: i64,
         cursor: i64,
@@ -255,19 +252,19 @@ impl Log {
     }
 
     /// The turn of bot `bot` that had the event at `cursor`.
-    pub(super) fn turn_at(&self, bot: i64, cursor: i64) -> Option<&Turn> {
+    pub fn turn_at(&self, bot: i64, cursor: i64) -> Option<&Turn> {
         self.turns
             .iter()
             .rfind(|turn| turn.bot == bot && turn.start <= cursor)
     }
 
     /// The turn of the entry at `at`, if it is part of one.
-    pub(super) fn turn(&self, at: usize) -> Option<&Turn> {
+    pub fn turn(&self, at: usize) -> Option<&Turn> {
         self.turn_of[at].map(|place| &self.turns[place])
     }
 
     /// What is kept up to `until`; never anything of a turn that still runs.
-    pub(super) fn kept(&self, until: Until) -> Kept {
+    pub fn kept(&self, until: Until) -> Kept {
         // The last question, and how late turns to that same one may end.
         let (question, message, last) = match until {
             Until::End => (i64::MAX, i64::MAX, i64::MAX),
@@ -337,7 +334,7 @@ impl Log {
 /// The ending of a reply that is cut at `cut`, as the kinds and texts of the
 /// events in its place: the text of a finished one up to there, or how
 /// another ended.
-pub(super) async fn ending(
+pub async fn ending(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     cut: &Cut,
@@ -374,7 +371,7 @@ pub(super) async fn ending(
 /// Stores what [`ending`] found for the turn `turn` of `session`, copied
 /// from the event at `origin`, whose bot, device and time it keeps. The
 /// caller holds the log ([`crate::events::lock`]). Answers the last cursor.
-pub(super) async fn close(
+pub async fn close(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     origin: i64,
@@ -402,16 +399,17 @@ pub(super) async fn close(
 /// SQL condition that messages of the chat `s` can be taken back and the chat
 /// forked: one that only a channel or a connected app talks in has another
 /// side, which would not know.
+#[macro_export]
 macro_rules! own_chat {
     () => {
         "NOT s.channel_only AND NOT s.connected_app AND NOT EXISTS ( \
              SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
     };
 }
-pub(super) use own_chat;
+pub use crate::own_chat;
 
 /// `Invalid` unless `session` is such a chat.
-pub(super) async fn check(pool: &PgPool, session: i64) -> Result<(), Fault> {
+pub async fn check(pool: &PgPool, session: i64) -> Result<(), Fault> {
     let own: bool = sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
         own_chat!(),

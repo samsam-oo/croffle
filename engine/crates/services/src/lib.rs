@@ -6,6 +6,7 @@
 
 pub mod integrations;
 pub mod mcp;
+pub mod names;
 pub mod nodes;
 pub mod secrets;
 pub mod services;
@@ -14,6 +15,6 @@ pub mod vault;
 #[cfg(test)]
 use croffle_engine_core::server;
 use croffle_engine_core::{
-    Fault, accounts, api, auth, changes, db, events, guard, home, http, ingress, node_wire,
+    Fault, accounts, api, auth, changes, db, events, guard, home, hosts, http, ingress, node_wire,
     outbound, risk, settings, state,
 };

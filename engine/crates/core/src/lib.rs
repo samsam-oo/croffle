@@ -14,6 +14,7 @@ pub mod db;
 pub mod events;
 pub mod guard;
 pub mod home;
+pub mod hosts;
 pub mod http;
 pub mod images;
 pub mod ingress;

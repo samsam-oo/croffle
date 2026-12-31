@@ -175,7 +175,7 @@ writes, and may delegate further parts if the assignment needs it.\n\n";
 
 /// Work ready to start as an AI turn.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Work {
+pub enum Work {
     /// A job by ID, in its target chat.
     Job(i64),
     /// The report of a `delegate` by handoff ID, in its source chat.
@@ -184,31 +184,31 @@ pub(crate) enum Work {
 
 /// One item of [`pending`].
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Pending {
+pub struct Pending {
     /// The sponsor, actor of the turn.
-    pub(crate) device: i64,
+    pub device: i64,
     /// The chat the turn runs in.
-    pub(crate) session: i64,
-    pub(crate) work: Work,
+    pub session: i64,
+    pub work: Work,
     /// The root of the work's tree.
     root: i64,
     /// Microseconds since the Unix epoch at which the work became ready.
-    pub(crate) since: i64,
+    pub since: i64,
 }
 
 /// What a claimed item starts with.
-pub(crate) struct Launch {
+pub struct Launch {
     /// The bot that answers: a job's target, or a report's source bot.
-    pub(crate) bot: i64,
+    pub bot: i64,
     /// Kind of the visible cause event: `bot_message`, `assignment`, or
     /// `report`.
-    pub(crate) kind: &'static str,
+    pub kind: &'static str,
     /// Text of the cause event.
-    pub(crate) text: String,
+    pub text: String,
     /// What the model reads.
-    pub(crate) prompt: String,
+    pub prompt: String,
     /// The turn that asked for it.
-    pub(crate) source: i64,
+    pub source: i64,
 }
 
 /// Whether the turn that asked for the handoff `h` still shows.
@@ -219,7 +219,7 @@ macro_rules! asked {
 }
 
 /// Open handoffs of the source chat `session` whose turns still show.
-pub(crate) async fn open<'e>(db: impl PgExecutor<'e>, session: i64) -> Result<i64, Fault> {
+pub async fn open<'e>(db: impl PgExecutor<'e>, session: i64) -> Result<i64, Fault> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT count(*) FROM croffle.handoffs h \
          WHERE h.session_id = $1 AND h.state = 'open' AND ",
@@ -233,10 +233,7 @@ pub(crate) async fn open<'e>(db: impl PgExecutor<'e>, session: i64) -> Result<i6
 /// The job that `turn` carries out, if any, so that what it delegates is part
 /// of that job: the turn that started a job of a `delegate`, or one that
 /// reports on what the job handed on.
-pub(crate) async fn assignment<'e>(
-    db: impl PgExecutor<'e>,
-    turn: i64,
-) -> Result<Option<i64>, Fault> {
+pub async fn assignment<'e>(db: impl PgExecutor<'e>, turn: i64) -> Result<Option<i64>, Fault> {
     Ok(sqlx::query_scalar(
         "SELECT j.id FROM croffle.handoff_jobs j \
          JOIN croffle.handoffs h ON h.id = j.handoff_id AND h.mode = 'delegate' \
@@ -249,11 +246,11 @@ pub(crate) async fn assignment<'e>(
 
 /// Where a nested handoff belongs in its tree.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Parent {
+pub struct Parent {
     job: i64,
     root: i64,
     /// Level of the new handoff.
-    pub(crate) depth: i16,
+    pub depth: i16,
 }
 
 /// The place of a new handoff to `targets` that the turn `turn` of `job`
@@ -261,7 +258,7 @@ pub(crate) struct Parent {
 /// open; `Invalid` for a target that delegated on the way to the job;
 /// `Limited` beyond [`MAX_DEPTH`] or [`MAX_TREE_JOBS`]. Only final under the
 /// lock of the tree.
-pub(crate) async fn place<'e>(
+pub async fn place<'e>(
     db: impl PgExecutor<'e>,
     job: i64,
     turn: i64,
@@ -332,31 +329,31 @@ async fn lock_tree(
 }
 
 /// An approved handoff to store with [`enqueue`].
-pub(crate) struct Request<'a> {
+pub struct Request<'a> {
     /// The source chat.
-    pub(crate) session: i64,
+    pub session: i64,
     /// The source bot.
-    pub(crate) bot: i64,
+    pub bot: i64,
     /// The asking AI turn, cursor of its `ai_started`.
-    pub(crate) turn: i64,
+    pub turn: i64,
     /// The approving device, or of a nested handoff its tree's sponsor.
-    pub(crate) sponsor: i64,
-    pub(crate) approval: i64,
+    pub sponsor: i64,
+    pub approval: i64,
     /// `send` or `delegate`.
-    pub(crate) mode: &'static str,
+    pub mode: &'static str,
     /// The place [`place`] gave a `delegate` of a job's turn.
-    pub(crate) parent: Option<Parent>,
+    pub parent: Option<Parent>,
     /// Whether the jobs run in hidden chats, not the targets' primary ones.
-    pub(crate) hidden: bool,
+    pub hidden: bool,
     /// Target bot ID, its name as shown for approval, and its brief, in
     /// order.
-    pub(crate) jobs: &'a [(i64, String, String)],
+    pub jobs: &'a [(i64, String, String)],
 }
 
 /// Whether what the chat `session` hands on is hidden when its bot says
 /// nothing: work of a hidden chat stays out of the list, and any other
 /// follows the user's default.
-pub(crate) async fn hides(pool: &PgPool, session: i64) -> Result<bool, Fault> {
+pub async fn hides(pool: &PgPool, session: i64) -> Result<bool, Fault> {
     let source: Option<bool> =
         sqlx::query_scalar("SELECT hidden FROM croffle.sessions WHERE id = $1")
             .bind(session)
@@ -373,7 +370,7 @@ pub(crate) async fn hides(pool: &PgPool, session: i64) -> Result<bool, Fault> {
 /// one also what [`place`] refuses, checked again under the tree's lock, and
 /// for an automatic turn what [`chain::extend`] refuses.
 /// Answers the receipt.
-pub(crate) async fn enqueue(
+pub async fn enqueue(
     tx: &mut Transaction<'_, Postgres>,
     request: &Request<'_>,
 ) -> Result<Value, Fault> {
@@ -472,7 +469,7 @@ pub(crate) async fn enqueue(
 
 /// The handoff `id` of the source chat `session` with each job's state and
 /// outcome; `Invalid` for a handoff of another chat or none.
-pub(crate) async fn status(pool: &PgPool, session: i64, bot: i64, id: i64) -> Result<Value, Fault> {
+pub async fn status(pool: &PgPool, session: i64, bot: i64, id: i64) -> Result<Value, Fault> {
     let handoff: Option<(String, String, Option<i64>)> = sqlx::query_as(
         "SELECT mode, state, report_turn FROM croffle.handoffs \
          WHERE id = $1 AND session_id = $2 AND bot_id = $3",
@@ -532,7 +529,7 @@ struct Readable {
 /// the original chat; a recipient may read its brief only after delivery in
 /// that job's chat. Visible linked turns, not merely knowledge of an ID,
 /// establish that access. Results never expose neighbouring turns or bots.
-pub(crate) async fn read(
+pub async fn read(
     pool: &PgPool,
     session: i64,
     bot: i64,
@@ -574,7 +571,7 @@ pub(crate) async fn read(
     let offset = request.offset.unwrap_or(0);
     let page = if request.kind == "brief" {
         let rest = brief.get(offset..).ok_or(Fault::Invalid)?;
-        let text = crate::ai::tools::cut(rest, READ_PAGE_BYTES);
+        let text = crate::text::cut(rest, READ_PAGE_BYTES);
         Page {
             text: text.to_owned(),
             next: (text.len() < rest.len()).then_some(offset + text.len()),
@@ -612,7 +609,7 @@ pub(crate) async fn read(
 /// by a caller can override the turn's authority.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Read {
+pub struct Read {
     id: i64,
     target: i64,
     kind: String,
@@ -623,7 +620,7 @@ pub(crate) struct Read {
 /// subtree no job not yet started and no report starts any more. Answers
 /// `{"id","cancelled":true}`, also for one already cancelled; `Conflict` once
 /// it is done, `Invalid` for a handoff of another chat or none.
-pub(crate) async fn cancel(
+pub async fn cancel(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     id: i64,
@@ -656,7 +653,7 @@ pub(crate) async fn cancel(
 /// subtree: as with [`cancel`], the whole handoff, not a partial report. Jobs already running
 /// in other chats keep their own endings. The caller holds the bot and those
 /// sessions for update, so no further handoff can name them.
-pub(super) async fn retire(
+pub async fn retire(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     sessions: &[i64],
@@ -766,7 +763,7 @@ macro_rules! sent {
 /// what it belongs to was cancelled. A job is left to [`settle`], which reads that ending. When the
 /// user had asked to stop the turns, no report opens again, and a job gives
 /// up its other start and everything it handed on.
-pub(super) async fn cut(tx: &mut Transaction<'_, Postgres>, session: i64) -> Result<(), Fault> {
+pub async fn cut(tx: &mut Transaction<'_, Postgres>, session: i64) -> Result<(), Fault> {
     let open: Option<(Vec<i64>, bool)> = sqlx::query_as(
         "SELECT array_prepend(ai_turn, parallel_turns), cancel_requested \
          FROM croffle.sessions WHERE id = $1 AND ai_turn IS NOT NULL FOR UPDATE",
@@ -956,7 +953,7 @@ async fn settle(tx: &mut Transaction<'_, Postgres>, root: i64) -> Result<(), Fau
 /// to wait for, and lists the work ready to start, oldest first: jobs not
 /// yet started of open handoffs, and the report of each open `delegate`
 /// whose jobs all ended, a root's only while its turn shows (`asked!`).
-pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
+pub async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
     let changed: Vec<i64> = sqlx::query_scalar(concat!(
         "SELECT coalesce(h.root_id, h.id) FROM croffle.handoff_jobs j \
          JOIN croffle.handoffs h ON h.id = j.handoff_id ",
@@ -1018,7 +1015,7 @@ pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
 /// tree is held by another transaction. The caller holds the sponsor's
 /// device row, the chat's session row under its lease, and closed the
 /// chat's open turn.
-pub(crate) async fn claim(
+pub async fn claim(
     tx: &mut Transaction<'_, Postgres>,
     pending: &Pending,
 ) -> Result<Option<Launch>, Fault> {
@@ -1037,7 +1034,7 @@ pub(crate) async fn claim(
 /// or the handoff is done with its report, which is now the turn of the job
 /// that handed the work on, if one did. `Conflict` when it was not claimed
 /// in `tx`.
-pub(crate) async fn mark_started(
+pub async fn mark_started(
     tx: &mut Transaction<'_, Postgres>,
     pending: &Pending,
     turn: i64,
@@ -1348,9 +1345,9 @@ async fn jobs<'e>(db: impl PgExecutor<'e>, id: i64) -> Result<Vec<Job>, Fault> {
     .await?)
 }
 
-pub(super) struct Page {
-    pub(super) text: String,
-    pub(super) next: Option<usize>,
+pub struct Page {
+    pub text: String,
+    pub next: Option<usize>,
 }
 
 /// Reads a bounded window without joining or copying the whole reply. The
@@ -1412,7 +1409,7 @@ pub(super) async fn reply_page<'e>(
     if !seen {
         return Err(Fault::Invalid);
     }
-    let kept = crate::ai::tools::cut(&text, budget).len();
+    let kept = crate::text::cut(&text, budget).len();
     let next = (kept < text.len()).then_some(offset + kept);
     text.truncate(kept);
     Ok(Page { text, next })
@@ -1455,7 +1452,7 @@ fn preview(out: &mut String, text: &str, budget: usize, id: i64, bot: i64, kind:
 /// Appends `text` to `out` with every line behind `> `, in at most
 /// `budget` bytes: a line that does not fit is cut and ends with [`CUT`],
 /// and nothing follows it.
-pub(super) fn quote(out: &mut String, text: &str, budget: usize) -> bool {
+pub fn quote(out: &mut String, text: &str, budget: usize) -> bool {
     // Room a cut line takes besides its text.
     const MARK: usize = 3 + CUT.len();
     let mut room = budget;

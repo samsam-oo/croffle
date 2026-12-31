@@ -1,8 +1,8 @@
 use croffle_proto::v1;
 
 use super::*;
-use crate::channels::testing::Database;
 use crate::events::Events;
+use crate::testing::Database;
 
 #[test]
 fn patterns_leave_no_wildcard_of_the_user() {

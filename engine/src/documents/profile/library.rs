@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
-use crate::ai::tools::skill::overridden;
+use crate::documents::skills::overridden;
 use crate::documents::{Actor, announce, search, store};
 
 #[derive(Deserialize)]
@@ -120,7 +120,7 @@ macro_rules! entries {
                         SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = p.bot_id
                             AND a.document_id = p.id AND a.version = p.version),
                     'shared', (p.shared OR p.skill_bot_ids IS NOT NULL), 'overridden', p.overridden,
-                    "#, crate::ai::tools::skill::device::audience!("p"), r#",
+                    "#, crate::documents::skills::audience!("p"), r#",
                     'links', CASE WHEN p.skill THEN '[]'::jsonb ELSE to_jsonb(ARRAY(
                         SELECT l.target_id FROM croffle.document_links l
                         JOIN visible v ON v.id = l.target_id AND NOT v.skill
