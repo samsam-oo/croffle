@@ -301,3 +301,28 @@ it("keeps invitations live but stops counting messages and requests on closure",
     unread: 0,
   });
 });
+
+it("neither counts nor previews a bot that gave no reply", () => {
+  const before = snapshot(1);
+  const [local] = before.rooms;
+  if (local === undefined) throw new Error("No room");
+  const silence: Message = {
+    id: "silent",
+    kind: "reply",
+    author: "kai",
+    via_bot: true,
+    target: null,
+    reply_to: "0",
+    text: "(no reply)",
+  };
+  const room = {
+    ...local.room,
+    messages: [...local.room.messages, silence],
+  };
+  const { result, rerender } = renderHook(
+    ({ people }) => useThreads(people, null, null),
+    { initialProps: { people: before } },
+  );
+  rerender({ people: { ...before, rooms: [{ ...local, room }] } });
+  expect(result.current).toMatchObject([{ unread: 0, summary: "Kai: Hello" }]);
+});

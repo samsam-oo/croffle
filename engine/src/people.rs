@@ -42,6 +42,10 @@ pub(crate) use transport::{close_invitations, refresh};
 /// Longest a request waits for its question to be worded.
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const MAX_TEXT: usize = 4096;
+/// The text of a `reply` by a bot that chose to say nothing. It is an ordinary
+/// reply between engines: one from before it could be silent takes it, knows
+/// that the question is done, and shows these words. Any other shows nothing.
+pub(crate) const NO_REPLY: &str = "(no reply)";
 const CONFIRM: &str = "Yes, please ask.";
 const CANCEL: &str = "No, thanks.";
 

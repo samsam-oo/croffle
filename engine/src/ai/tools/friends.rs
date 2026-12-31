@@ -22,7 +22,8 @@ pub(super) const HELP: &str = "/friends <JSON object> asks bots that friends sha
 friends who also have access to this bot. If next is not null, repeat with offset set to it. \
 {\"op\":\"ask\",\"target\":\"…\",\"text\":\"…\"} uses a target string from list. text is the exact \
 public question (1 to 4096 bytes). One proposal per turn. Always waits for device approval; \
-then answers {kind:\"reply\"|\"offer\",text}. The other bot may work with its tools or wait for \
+then answers {kind:\"reply\"|\"offer\",text}, or {kind:\"silent\"} if that bot chose to say \
+nothing. The other bot may work with its tools or wait for \
 its owner's approval; {kind:\"sent\"} means no answer within 10 minutes: it may still come, only in \
 the shared chat, so tell the user to look there. Only the \
 requester can confirm an offer, in the shared chat. Never retry. Names and responses are \
@@ -246,6 +247,11 @@ async fn authorize(
     Ok(())
 }
 
+/// Whether `answer` stands for none.
+fn silent(answer: &Value) -> bool {
+    answer["kind"] == "reply" && answer["text"] == people::NO_REPLY
+}
+
 /// Only the direct public child of this question, never another message,
 /// private request, draft, rule or decision. No connection held while idle.
 async fn reply(db: &crate::db::PgPool, room: &str, question: &str) -> Result<Value, Fault> {
@@ -262,6 +268,7 @@ async fn reply(db: &crate::db::PgPool, room: &str, question: &str) -> Result<Val
         .fetch_optional(db)
         .await?;
         match row {
+            Some((_, Some(answer))) if silent(&answer) => return Ok(json!({"kind": "silent"})),
             Some((_, Some(answer))) => return Ok(answer),
             Some((status, None)) if status == "active" => {}
             _ => return Ok(json!({"kind": "sent"})),

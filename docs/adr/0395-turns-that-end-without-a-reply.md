@@ -53,8 +53,13 @@ answer without text was a failure in croffle itself.
    a question or request that expects an answer, delegated work, an
    approval, a failure and work left undone.
 
-A question from a friend or a shared room is not covered: its asker waits for
-a message, which the protocol between engines requires to have text.
+8. **Questions of friends and shared rooms** (owner decision, 2026-12-31). The
+   bot answers `{"kind":"silent"}`. Its asker waits for a message, which every
+   engine requires to be of a known kind, with known fields and with text. So
+   the room gets an ordinary `reply` with the fixed text `(no reply)`. This
+   engine shows, counts and announces nothing for it, and `/friends` answers
+   `{"kind":"silent"}`. An older engine shows those words, and there too the
+   question is done. A silent answer never stands for a decline or an offer.
 
 ## Alternatives considered
 
@@ -62,11 +67,15 @@ a message, which the protocol between engines requires to have text.
 - **A croffle action that ends the turn in silence**: the CLI would still ask
   the model for visible text after the call, and channel answers without app
   tools have no such action.
+- **A new message kind or field for shared rooms**: older engines refuse a
+  message or a whole room with one, and the asker would wait on.
 - **Keeping the notes before a silent ending**: the chat would show, and alert
   about, a "Let me check" that nothing follows.
 
 ## Consequences
 
+- On an engine from before this decision, a silent answer to a friend shows as
+  "(no reply)". A bot's reply of just these words does not show.
 - A bot that answers first and then ends with the mark takes its answer back.
   The instructions say so; the streamed pieces remain in the event log.
 - A reply that is only the word `NO_REPLY` cannot be shown.
@@ -78,4 +87,4 @@ a message, which the protocol between engines requires to have text.
 
 ## Open questions
 
-- Should silence reach questions of friends and shared rooms?
+None yet.

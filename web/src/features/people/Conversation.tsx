@@ -55,7 +55,13 @@ import {
   roomBotPhotoId,
   type RoomParticipant,
 } from "./roomMentions";
-import { roomRows, type RoomRow, type SendAction, type Sent } from "./roomRows";
+import {
+  isSilent,
+  roomRows,
+  type RoomRow,
+  type SendAction,
+  type Sent,
+} from "./roomRows";
 import type { SharedThread } from "./threads";
 import {
   activeMembers,
@@ -593,7 +599,8 @@ function RoomLog({
   const reply = useMemo(
     () =>
       local.room.messages.findLast(
-        (message) => message.via_bot && message.kind === "reply",
+        (message) =>
+          message.via_bot && message.kind === "reply" && !isSilent(message),
       ),
     [local],
   );

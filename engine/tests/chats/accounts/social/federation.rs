@@ -668,3 +668,51 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     a.finish().await;
     b.finish().await;
 }
+
+/// Between engines silence is an ordinary reply, which also one from before
+/// takes: it knows of no other kind or field.
+#[tokio::test]
+async fn a_silent_answer_crosses_to_another_engine_as_an_ordinary_reply() {
+    let (a, b) = connected().await;
+    let (alice, bob) = (&a.owner, &b.owner);
+    let [guide] = bots(bob, ["Guide"]).await;
+    configure(bob, &[&guide], &b.harness.pool, &b.fakes, "", TOKEN_A).await;
+    bob.post(SOCIAL, &grant(alice, &[&guide])).await;
+    exchange(&b, &a).await;
+    let mut chat = fresh(bob);
+    chat["members"][0]["bot_id"] = guide.clone();
+    let id = &alice.post(SOCIAL, &chat).await["room"];
+    exchange(&a, &b).await;
+    b.fakes.review(&json!({"kind":"silent"}).to_string());
+    alice
+        .post(PEOPLE, &send(id, Some(bob), "Thanks!", false))
+        .await;
+    exchange(&a, &b).await;
+    exchange(&b, &a).await;
+    for viewer in [alice, bob] {
+        let snapshot = viewer.get(PEOPLE).await;
+        let messages = room(&snapshot, id)["messages"].as_array().expect("log");
+        let [question, reply] = messages.as_slice() else {
+            panic!("one question and its end: {messages:?}")
+        };
+        let mut fields: Vec<&str> = reply
+            .as_object()
+            .expect("a message")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                "author", "id", "kind", "reply_to", "target", "text", "via_bot"
+            ]
+        );
+        assert_eq!(reply["reply_to"], question["id"]);
+        assert_eq!(reply["kind"], "reply");
+        assert_eq!(reply["text"], "(no reply)");
+    }
+    assert_eq!(alice.get("/api/inbox").await["items"], json!([]));
+    a.finish().await;
+    b.finish().await;
+}

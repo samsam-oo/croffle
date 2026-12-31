@@ -7,6 +7,7 @@ import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
 import { handle } from "./address";
 import { chatParticipants, roomBotLabel } from "./roomMentions";
+import { isSilent } from "./roomRows";
 import {
   isDirectReview,
   memberLabel,
@@ -122,7 +123,7 @@ function thread(
     };
   }
   const directOwner = direct ? (peerLabel ?? names[0]) : undefined;
-  const message = room.messages.at(-1);
+  const message = room.messages.findLast((post) => !isSilent(post));
   const author = room.members.find(({ id }) => id === message?.author);
   const speaker = message?.via_bot
     ? t("people.chat.previewBot", {
@@ -253,7 +254,11 @@ export function useThreads(
     let unread = 0;
     for (let index = before; index < messages.length; index += 1) {
       const message = messages[index];
-      if (!message || (message.author === local.me && !message.via_bot))
+      if (
+        !message ||
+        (message.author === local.me && !message.via_bot) ||
+        isSilent(message)
+      )
         continue;
       // A multi-address question is appended atomically in adjacent rows.
       if (

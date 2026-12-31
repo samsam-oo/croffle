@@ -83,14 +83,23 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // host's append order even when a poll delivered several posts together.
 // A direct owner sees the confirmed bot's name, not a title that can
 // identify other bots the requester chose, nor the requester's account ID.
-// Cleanup keeps a read for as long as its post is a candidate.
+// Cleanup keeps a read for as long as its post is a candidate. A bot's reply
+// that stands for none (`$3`) is no activity.
 const POSTS: &str = "\
-    WITH candidates AS ( \
+    WITH silent AS MATERIALIZED ( \
+        SELECT r.id AS room, m.post->>'id' AS target \
+        FROM croffle.people_rooms r \
+        CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') m(post) \
+        WHERE r.id IN (SELECT room FROM croffle.inbox_posts WHERE kind = 'reply' \
+                AND received_at >= now() - interval '168 hours') \
+          AND m.post->>'text' = $3 AND m.post->>'kind' = 'reply' \
+    ), candidates AS ( \
         SELECT room, target, pos, received_at, \
             CASE WHEN $2 = ANY(mentions) THEN 'mention' ELSE kind END AS activity \
         FROM croffle.inbox_posts \
-        WHERE kind IN ('request', 'offer') OR (received_at >= now() - interval '168 hours' \
-            AND (kind = 'reply' OR $2 = ANY(mentions))) \
+        WHERE (kind IN ('request', 'offer') OR (received_at >= now() - interval '168 hours' \
+            AND (kind = 'reply' OR $2 = ANY(mentions)))) \
+          AND (room, target) NOT IN (SELECT room, target FROM silent) \
     ), marked AS ( \
         SELECT c.*, max(c.pos) FILTER (WHERE v.id IS NOT NULL) OVER (PARTITION BY c.room, c.activity, \
             CASE WHEN c.activity IN ('request', 'offer') THEN c.target END) AS seen \
@@ -158,6 +167,7 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
     let posts: Vec<Post> = sqlx::query_as(POSTS)
         .bind(viewer.id)
         .bind(viewer.username)
+        .bind(people::NO_REPLY)
         .fetch_all(&state.pool)
         .await?;
     let mut items = Vec::with_capacity(friends.len() + posts.len());

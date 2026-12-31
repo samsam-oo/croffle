@@ -10,7 +10,7 @@ import { handle } from "./address";
 import { BriefField } from "./BriefField";
 import { Audience, label, Speaker, Waiting } from "./Conversation";
 import { roomParticipants } from "./roomMentions";
-import { threads } from "./roomRows";
+import { isSilent, threads } from "./roomRows";
 import type { Contact, Local, Message, RoomBot, RoomProps } from "./types";
 
 type Props = Pick<RoomProps, "busy" | "run"> & {
@@ -63,7 +63,7 @@ function Responses({
   const cards = [];
   for (let i = room.messages.length - 1; i >= 0; i--) {
     const message = room.messages[i];
-    if (!message || answered.has(message.id)) continue;
+    if (!message || answered.has(message.id) || isSilent(message)) continue;
     const question = questions.get(message.id);
     if (!question || !askedBy(local, question, bot)) continue;
     cards.push(

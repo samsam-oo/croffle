@@ -1,6 +1,17 @@
 import { dayStarts } from "../chat/days";
 import type { Action, Local, Message } from "./types";
 
+/**
+ * What a bot that chose to say nothing replies with, as between engines, where
+ * it ends the question (`people::NO_REPLY` in the engine). It never shows.
+ */
+const NO_REPLY = "(no reply)";
+
+/** Whether `message` stands for no reply. */
+export function isSilent({ kind, text, via_bot: viaBot }: Message): boolean {
+  return viaBot && kind === "reply" && text === NO_REPLY;
+}
+
 /** Each chain has one question. Follow immutable reply links, not the latest offer. */
 export function threads(messages: readonly Message[]) {
   const questions = new Map<string, Message>();
@@ -161,8 +172,9 @@ export function roomRows(
   local: Local,
   sent: readonly Sent[],
 ): readonly RoomRow[] {
-  const { messages, keys, times, answers } = withSent(local, sent);
-  const { questions, answered } = threads(messages);
+  const { messages: all, keys, times, answers } = withSent(local, sent);
+  const { questions, answered } = threads(all);
+  const messages = all.filter((message) => !isSilent(message));
   // A room is always there from its start.
   const days = dayStarts(
     messages.map(({ id }) => ({ key: id, time: times.get(id) })),
