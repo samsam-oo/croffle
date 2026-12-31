@@ -8,19 +8,15 @@ export default {
   "skills.thisBot": "이 봇만",
   "skills.selectedBots": "선택한 봇",
   "skills.selectedBots.hint": "직접 고르기",
-  "skills.selectedBots.detail":
-    "선택한 봇은 같은 내용과 활성화 상태를 함께 사용해요. 만든 봇은 계속 사용할 수 있어요.",
+  "skills.selectedBots.detail": "만든 봇은 계속 사용할 수 있어요.",
   "skills.activation.selected": "선택한 봇 {count}개가 이 버전을 사용해요.",
   "skills.selectedBots.count": "선택한 봇 {count}",
   "skills.sharing.question": "어떤 봇이 사용할까요?",
   "skills.ownerRemoved": "만든 봇이 삭제됐어요",
   "skills.owner": "{bot} 봇이 만든 스킬",
-  "skills.security": "스킬은 작업 방법이에요. 봇의 도구 권한은 바뀌지 않아요.",
   "skills.search": "스킬 이름, 내용, 봇 검색",
   "skills.search.empty": "검색 결과가 없어요.",
   "skills.list.count": "모든 스킬 {count}",
-  "skills.list.columns": "적용 범위 · 상태",
-  "skills.list.hint": "직접 만든 스킬과 봇이 배운 스킬을 함께 보여요.",
   "skills.status.enabled": "• 활성",
   "skills.status.disabled": "• 꺼짐",
   "skills.back": "모든 스킬",
@@ -98,7 +94,6 @@ export default {
   "skills.problem.unconfirmed":
     "엔진의 확인을 받지 못했어요. 스킬을 확인하고 다시 시도해 주세요.",
 
-  "skills.page.description": "스킬마다 사용할 봇을 선택하세요.",
   "skills.page.empty": "아직 스킬이 없어요.",
   "skills.page.empty.hint":
     "여기서 직접 만들거나 봇이 스킬을 배우게 해 주세요.",

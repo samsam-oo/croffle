@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, ChevronRight, Plus, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, Plus, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { t, type PlainKey } from "../../i18n";
@@ -109,12 +109,7 @@ export function SkillsPage({
     </Button>
   );
   return (
-    <SettingsPage
-      wide
-      title={t("settings.page.skills")}
-      description={t("skills.page.description")}
-      action={add}
-    >
+    <SettingsPage wide title={t("settings.page.skills")} action={add}>
       <Announcer note={note === null ? null : t(note)} />
       <SettingsSection
         id={SKILLS_ID}
@@ -159,16 +154,9 @@ export function SkillsPage({
                   }}
                 />
               </div>
-              <div
-                className="
-                  flex justify-between gap-2 px-1 text-xs text-muted-foreground
-                "
-              >
-                <span>
-                  {t("skills.list.count", { count: data?.total ?? 0 })}
-                </span>
-                <span>{t("skills.list.columns")}</span>
-              </div>
+              <p className="px-1 text-xs text-muted-foreground">
+                {t("skills.list.count", { count: data?.total ?? 0 })}
+              </p>
               {data === undefined ? (
                 online && error === null ? (
                   <LoadingRows>{t("skills.loading")}</LoadingRows>
@@ -273,14 +261,6 @@ export function SkillsPage({
                   />
                 </>
               )}
-              <p
-                className="
-                  flex items-start gap-2 px-1 text-xs text-muted-foreground
-                "
-              >
-                <BookOpen aria-hidden="true" className="size-4 shrink-0" />
-                {t("skills.list.hint")}
-              </p>
             </div>
             <div
               className={cn(

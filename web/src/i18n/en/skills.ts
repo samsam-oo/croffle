@@ -8,8 +8,7 @@ export default {
   "skills.thisBot": "This bot only",
   "skills.selectedBots": "Selected bots",
   "skills.selectedBots.hint": "Choose bots",
-  "skills.selectedBots.detail":
-    "Selected bots share the same content and activation. The original bot keeps access.",
+  "skills.selectedBots.detail": "The original bot keeps access.",
   "skills.activation.selected": {
     one: "{count} selected bot can use this skill.",
     other: "{count} selected bots can use this skill.",
@@ -21,17 +20,12 @@ export default {
   "skills.sharing.question": "Which bots should use it?",
   "skills.ownerRemoved": "Original bot removed",
   "skills.owner": "Made by {bot}",
-  "skills.security":
-    "Skills guide how bots work. They do not change a bot’s permissions.",
   "skills.search": "Search skill titles, content and bots",
   "skills.search.empty": "No matching skills.",
   "skills.list.count": {
     one: "All skills · {count}",
     other: "All skills · {count}",
   },
-  "skills.list.columns": "Scope · Status",
-  "skills.list.hint":
-    "Skills you create and skills learned by bots appear together.",
   "skills.status.enabled": "• Enabled",
   "skills.status.disabled": "• Disabled",
   "skills.back": "All skills",
@@ -111,7 +105,6 @@ export default {
   "skills.problem.unconfirmed":
     "The engine did not confirm this. Check the skill, then try again.",
 
-  "skills.page.description": "Choose which bots use each skill.",
   "skills.page.empty": "No skills yet.",
   "skills.page.empty.hint": "Create a skill here or let a bot learn one.",
   "skills.loading": "Loading the skills…",

@@ -1,4 +1,4 @@
-import { ArrowLeft, FileText, ShieldCheck } from "lucide-react";
+import { ArrowLeft, FileText } from "lucide-react";
 import {
   useCallback,
   useId,
@@ -274,10 +274,6 @@ export function SkillDetail({
           </ChannelPanel>
         </>
       )}
-      <p className="flex items-start gap-2 text-xs text-muted-foreground">
-        <ShieldCheck aria-hidden="true" className="size-4 shrink-0" />
-        {t("skills.security")}
-      </p>
     </>
   );
   return embedded ? (
