@@ -76,6 +76,17 @@ async fn task(node: &mut Node) -> (u64, String) {
     (id, what.expect("a path or command").to_owned())
 }
 
+/// The next `count` tasks `node` gets while none of them is answered, by
+/// path: calls that run together reach it in any order.
+async fn together(node: &mut Node, count: usize) -> Vec<(u64, String)> {
+    let mut tasks = Vec::new();
+    for _ in 0..count {
+        tasks.push(task(node).await);
+    }
+    tasks.sort_by(|one, two| one.1.cmp(&two.1));
+    tasks
+}
+
 /// Nothing reaches `node` for a while.
 async fn waits(node: &mut Node) {
     let early = tokio::time::timeout(EARLY, node.task()).await;
@@ -132,9 +143,10 @@ async fn reads_overlap(provider: &str) {
     let before = setup.env.events.latest().await.expect("latest cursor");
     let turn = setup.env.spawn("read both");
     let (id, node) = &mut setup.nodes[0];
-    let one = task(node).await;
-    // The first one still waits for its answer.
-    let two = task(node).await;
+    let reads = together(node, 2).await;
+    let [one, two] = &reads[..] else {
+        unreachable!()
+    };
     assert_eq!((one.1.as_str(), two.1.as_str()), ("a", "b"));
     node.answer(two.0, "of b", false).await;
     wait_until(|| answers(&setup.env, provider).len() == 1).await;
@@ -196,8 +208,11 @@ async fn a_write_waits_for_the_reads_before_it_and_the_next_read_for_the_write()
         let before = setup.env.events.latest().await.expect("latest cursor");
         let turn = setup.env.spawn("change it");
         let (id, node) = &mut setup.nodes[0];
-        let one = task(node).await;
-        let two = task(node).await;
+        let reads = together(node, 2).await;
+        let [one, two] = &reads[..] else {
+            unreachable!()
+        };
+        assert_eq!((one.1.as_str(), two.1.as_str()), ("a", "b"));
         waits(node).await;
         node.answer(one.0, "old a", false).await;
         waits(node).await;
@@ -282,10 +297,7 @@ async fn a_turn_never_asks_more_of_a_node_than_it_takes() {
     let before = setup.env.events.latest().await.expect("latest cursor");
     let turn = setup.env.spawn("read all");
     let node = &mut setup.nodes[0].1;
-    let mut open = Vec::new();
-    for _ in 1..nodes::MAX_TASKS {
-        open.push(task(node).await);
-    }
+    let mut open = together(node, nodes::MAX_TASKS - 1).await;
     waits(node).await;
     for next in 0..7 {
         let (id, file) = open.remove(0);

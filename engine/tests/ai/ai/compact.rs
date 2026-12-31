@@ -55,7 +55,11 @@ async fn completed(env: &Env, kind: &str) -> Value {
     loop {
         let info = context(env, env.session).await;
         assert_ne!(info["status"], "failed", "{info}");
-        if info["compact_count"] == 1 && info["status"] != "compacting" {
+        // One reading can still say "busy": the chat was held when it began,
+        // and the job that held it ended before the reading did.
+        if info["compact_count"] == 1
+            && !["compacting", "busy"].contains(&info["status"].as_str().expect("status"))
+        {
             assert_eq!(info["compact_kind"], kind, "{info}");
             return info;
         }
