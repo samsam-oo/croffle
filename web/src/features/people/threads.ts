@@ -189,7 +189,10 @@ function thread(
     };
   }
   const directOwner = direct ? (peerLabel ?? names[0]) : undefined;
-  const message = room.messages.at(-1);
+  const message = room.messages.findLast(
+    ({ kind, deleted }) =>
+      kind !== "change" && kind !== "note" && deleted !== true,
+  );
   const speaker =
     message === undefined ||
     // The other person, where there is nobody else.
@@ -318,7 +321,13 @@ export function useThreads(
     let unread = 0;
     for (let index = before; index < messages.length; index += 1) {
       const message = messages[index];
-      if (!message || (message.author === local.me && !message.via_bot))
+      if (
+        !message ||
+        message.kind === "change" ||
+        message.kind === "note" ||
+        message.deleted === true ||
+        (message.author === local.me && !message.via_bot)
+      )
         continue;
       // A multi-address question is appended atomically in adjacent rows.
       if (

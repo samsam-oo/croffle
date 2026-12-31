@@ -89,6 +89,7 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // With `$3` rooms are read from the log and listed among the chats, with
 // their unread posts, so an ordinary message is nothing for the Inbox.
 // An offer is done once its card is answered, and is found where that shows.
+// An edited post is told with its latest text. A deleted one has no pointer.
 const POSTS: &str = "\
     WITH candidates AS ( \
         SELECT i.room, i.target, i.pos, i.received_at, s.id IS NOT NULL AS logged, \
@@ -96,7 +97,7 @@ const POSTS: &str = "\
         FROM croffle.inbox_posts i \
         LEFT JOIN croffle.chat_sessions s ON $3 AND s.room = i.room \
         LEFT JOIN LATERAL (SELECT p.post->>'step' AS step FROM croffle.chat_events p \
-            WHERE p.session_id = s.id AND p.room_seq > 0 AND p.room_seq > i.pos \
+            WHERE p.session_id = s.id AND p.room_seq > 0 AND p.room_seq > i.pos AND p.of_seq = 0 \
             ORDER BY p.room_seq LIMIT 1) e ON true \
         WHERE i.kind = 'request' OR (i.kind = 'offer' AND NOT EXISTS ( \
                 SELECT 1 FROM croffle.asking q WHERE q.room = i.room AND q.offer = i.target \
@@ -116,7 +117,12 @@ const POSTS: &str = "\
             CASE WHEN activity IN ('request', 'offer') THEN target END) \
     ), latest AS MATERIALIZED ( \
         SELECT a.*, r.timeline->>'title' AS title, r.timeline->'members' AS members, \
-               r.timeline->'messages'->a.pos AS post, r.bot_id, r.direct_owner \
+               r.timeline->'messages'->a.pos AS post, r.bot_id, r.direct_owner, \
+               CASE WHEN a.activity IN ('reply', 'mention') THEN ( \
+                   SELECT c.msg->>'text' FROM jsonb_array_elements(r.timeline->'messages') \
+                       WITH ORDINALITY AS c (msg, n) \
+                   WHERE c.n > a.pos + 1 AND c.msg->>'kind' = 'edit' AND c.msg->>'of' = a.target \
+                   ORDER BY c.n DESC LIMIT 1) END AS edited \
         FROM ranked a JOIN croffle.people_rooms r ON r.id = a.room \
         WHERE a.rank = 1 AND r.me = $1 AND r.status = 'active' \
           AND (NOT r.direct_owner OR a.activity = 'request') \
@@ -141,7 +147,8 @@ const POSTS: &str = "\
            ELSE m->>'name' END AS sender, \
            a.post->>'via_bot' IS NOT DISTINCT FROM 'true' AS bot, \
            CASE WHEN NOT a.direct_owner THEN a.post->>'author' END AS author, \
-           CASE WHEN a.activity IN ('reply', 'mention') THEN a.post->>'text' ELSE '' END AS body \
+           CASE WHEN a.activity IN ('reply', 'mention') THEN coalesce(a.edited, a.post->>'text') \
+                ELSE '' END AS body \
     FROM latest a JOIN LATERAL jsonb_array_elements(a.members) m ON m->>'id' = a.post->>'author' \
     LEFT JOIN croffle.people_requests p ON a.activity = 'request' AND p.room = a.room \
         AND p.confirmation = a.target AND p.decision IS NULL \

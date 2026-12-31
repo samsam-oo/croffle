@@ -407,7 +407,9 @@ pub(super) async fn install(
     if !messages.is_empty() {
         for msg in &mut messages {
             posts::withhold(msg);
-            if !msg.text.is_empty() || (msg.files.is_none() && msg.batch.is_none()) {
+            if !msg.text.is_empty()
+                || (msg.files.is_none() && msg.batch.is_none() && msg.of.is_none())
+            {
                 crate::people::check_text(&msg.text, crate::people::MAX_TEXT)?;
             }
             if !policy::valid_id(&msg.id)
@@ -417,6 +419,7 @@ pub(super) async fn install(
                     msg.batch.as_deref(),
                     msg.reply_to.as_deref(),
                     msg.target.as_deref(),
+                    msg.of.as_deref(),
                 ]
                 .into_iter()
                 .flatten()
@@ -480,7 +483,7 @@ pub(super) async fn install(
         .bind(token)
         .execute(&mut **tx)
         .await?;
-        files::expect(tx, room, &timeline.messages).await?;
+        files::expect(tx, room, &timeline.messages, 0).await?;
     } else {
         let mut timeline = proposal.header;
         if history.iter().any(|m| {
@@ -510,7 +513,7 @@ pub(super) async fn install(
             return Err(Fault::Conflict);
         }
         expand::replace_seats(tx, room, &audience, &audience.users).await?;
-        files::expect(tx, room, &timeline.messages).await?;
+        files::expect(tx, room, &timeline.messages, 0).await?;
     }
     grant_missing(tx, room, &proposal.actor, &approved.missing).await?;
     pending::strand(tx, Some(room), Some(token)).await

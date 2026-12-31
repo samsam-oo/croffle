@@ -104,10 +104,19 @@ pub(super) async fn file(device: &Device, cursor: i64, index: u32) -> Result<Vec
     }
 }
 
-/// The entries of `room` as the app of `device` reads them.
+/// The entries of `room` as the app of `device` reads them. The chat of someone
+/// who just joined comes a moment after the room itself.
 pub(super) async fn events(device: &Device, pool: &PgPool, room: &Value) -> Vec<Value> {
     device.get(PEOPLE).await;
-    let session = chat(pool, room).await.expect("the chat").id;
+    let found = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let Some(chat) = chat(pool, room).await {
+                break chat;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+    let session = found.await.expect("the chat").id;
     let page = device
         .post(
             "/api/chat/history",

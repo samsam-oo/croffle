@@ -87,6 +87,13 @@ function newId(): string {
   return made.toString(16).padStart(32, "a0");
 }
 
+const KINDS: Readonly<Record<string, string>> = {
+  note: "post_note",
+  edit: "post_edit",
+  delete: "post_delete",
+  react: "post_react",
+};
+
 function draft(
   sessionId: number,
   text: string,
@@ -96,7 +103,7 @@ function draft(
   const { files = [] } = fields;
   const images = files.filter(({ image }) => image).length;
   return {
-    kind: step === "note" ? "post_note" : "post",
+    kind: KINDS[step] ?? "post",
     sessionId: BigInt(sessionId),
     text,
     createdAtMs: BigInt(at),
@@ -164,7 +171,20 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
         "Who can look after support in the first hour?",
         { id: OFFER, author: NOOR },
       ],
-      [30 * MINUTE, "I can.", { author: IVY, quote: OFFER }],
+      [
+        30 * MINUTE,
+        "I can, until noon.",
+        {
+          author: IVY,
+          quote: OFFER,
+          edited: true,
+          reactions: [
+            { emoji: "👍", by: [ME, NOOR] },
+            { emoji: "🙏", by: [ROWAN] },
+          ],
+        },
+      ],
+      [20 * MINUTE, "", { author: ROWAN, deleted: true }],
       [
         12 * MINUTE,
         "[withheld: credential-shaped text]",
@@ -173,7 +193,11 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
       [
         9 * MINUTE,
         "Perfect. I'll send the invitation at 9:55.",
-        { author: ME },
+        {
+          author: ME,
+          edited: true,
+          reactions: [{ emoji: "🎉", by: [IVY] }],
+        },
       ],
       [
         9 * MINUTE,
@@ -405,7 +429,7 @@ export function roomHeads(): readonly unknown[] {
         last_seq: last(id),
         reads: {},
         named: true,
-        can: ["room_log", "live", "files"],
+        can: ["room_log", "live", "files", "edits"],
         behind: [],
         pending: [],
         ...fields,
@@ -430,7 +454,7 @@ export function roomHeads(): readonly unknown[] {
         { ...person(IVY, "Ivy"), joined_after: 9 },
         { ...person(SAM, "Sam"), left_after: 5 },
       ],
-      { reads: { [NOOR]: seq, [ROWAN]: Math.min(seq, 14), [IVY]: 12 } },
+      { reads: { [NOOR]: seq, [ROWAN]: Math.min(seq, 15), [IVY]: 12 } },
     ),
     ...head(CLUB, IVY, [person(ME, "Alex"), person(IVY, "Ivy")], {
       can: [],
@@ -478,6 +502,9 @@ interface Change {
   readonly quote?: string;
   readonly image_ids?: readonly string[];
   readonly file_ids?: readonly string[];
+  readonly post?: string;
+  readonly emoji?: string;
+  readonly on?: boolean;
 }
 
 /** The message at `cursor` of the preview. */
@@ -499,6 +526,13 @@ export function changeRoom(change: Change): unknown {
         author: ME,
         step: "note",
       });
+      return { ok: true };
+    }
+    case "edit":
+    case "delete":
+    case "react": {
+      const { post: of = "", emoji = "", on = false } = change;
+      post(room, text, { author: ME, step: op, of, emoji, on });
       return { ok: true };
     }
     case "send":

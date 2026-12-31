@@ -55,6 +55,7 @@ export {
   PRIMARY_TITLE,
   primaryTree,
 } from "./tree";
+export { withChanges, type PostChanges } from "./postChanges";
 export { isPendingId, pendingId } from "./outbox";
 export type { RoomSignal } from "./roomSignals";
 export { readMark } from "./reads";

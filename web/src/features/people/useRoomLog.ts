@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { MAX_QUOTES, type ChatEvent, type Engine } from "../connection";
+import {
+  MAX_QUOTES,
+  withChanges,
+  type ChatEvent,
+  type Engine,
+  type PostChanges,
+} from "../connection";
 import type { ChatHistories } from "../chat/histories";
 import { Kept } from "../chat/kept";
 import { useChatHistory, type ChatHistoryWindow } from "../chat/useChatHistory";
@@ -77,6 +83,7 @@ export function useJump(target: string | null, visits = 0): Jump {
   };
 }
 
+const NO_CHANGES: PostChanges = new Map();
 const NO_POSTS: ReadonlyMap<string, ChatEvent | null> = new Map();
 
 /**
@@ -138,16 +145,21 @@ export function useRoomLog(
   draft: string | undefined,
 ): RoomLogWindow & Pick<Jump, "onOpen"> {
   const { members } = head.room;
+  const { postChanges: changes = NO_CHANGES } = engine;
   const { found, wanted, setWanted } = useKnownPosts(engine, session);
   const known = useMemo<KnownPosts>(
     () =>
       new Map(
         Array.from(found, ([id, event]) => [
           id,
-          event === null ? null : postOf(event, members),
+          event === null
+            ? null
+            : (withChanges([event], changes).map((now) =>
+                postOf(now, members),
+              )[0] ?? null),
         ]),
       ),
-    [found, members],
+    [found, members, changes],
   );
   const cursor =
     asked === null
@@ -163,7 +175,10 @@ export function useRoomLog(
     missing: new Kept<readonly string[]>(),
   }));
   const events = kept.events.of(history.events);
-  const local = useMemo(() => withPosts(head, events), [head, events]);
+  const local = useMemo(
+    () => withPosts(head, withChanges(events, changes)),
+    [head, events, changes],
+  );
   const recent = kept.latest.of(
     useMemo(
       () => engine.events.filter(({ sessionId }) => sessionId === session),
@@ -171,8 +186,11 @@ export function useRoomLog(
     ),
   );
   const latest = useMemo(
-    () => recent.flatMap((event) => postOf(event, members) ?? []),
-    [recent, members],
+    () =>
+      withChanges(recent, changes).flatMap(
+        (event) => postOf(event, members) ?? [],
+      ),
+    [recent, members, changes],
   );
   const missing = useMemo(() => {
     const posts = missingPosts(local, known, draft);

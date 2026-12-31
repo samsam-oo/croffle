@@ -1090,6 +1090,19 @@ function chatPost(value: Json): MessageInitShape<typeof PostSchema> {
         image: file["image"] === true,
       };
     }),
+    of: text(fields["of"] ?? ""),
+    emoji: text(fields["emoji"] ?? ""),
+    on: flag(fields["on"] ?? false),
+    deleted: flag(fields["deleted"] ?? false),
+    edited: flag(fields["edited"] ?? false),
+    changed: int64(fields["changed"] ?? 0n, 0n),
+    reactions: list(fields["reactions"] ?? []).map((entry) => {
+      const reaction = record(entry);
+      return {
+        emoji: text(reaction["emoji"]),
+        by: list(reaction["by"] ?? null).map(text),
+      };
+    }),
   };
 }
 

@@ -13,9 +13,10 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use super::super::super::{Publication, publish};
 use super::{Fault, Message, Value, files, policy};
 use crate::http::AppState;
+use crate::people::edits;
 use crate::people::files::RoomFile;
 
-/// One post, possibly to several bots.
+/// One post, possibly to several bots, or what changes one.
 #[derive(Serialize, sqlx::FromRow)]
 pub(crate) struct PendingPost {
     id: String,
@@ -24,6 +25,9 @@ pub(crate) struct PendingPost {
     #[sqlx(json(nullable))]
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<RoomFile>>,
+    /// The post that an edit or deletion is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    of: Option<String>,
     /// `sending`, or `not_sent` once only its author can send it again.
     state: String,
 }
@@ -38,7 +42,7 @@ pub(super) async fn kept(
     if !messages.iter().all(|m| {
         matches!(
             m.kind.as_str(),
-            "message" | "confirm" | "cancel" | policy::NOTE
+            "message" | "confirm" | "cancel" | policy::NOTE | edits::EDIT | edits::DELETE
         )
     }) {
         return Ok(None);
@@ -118,7 +122,7 @@ pub(super) async fn refuse(db: &mut PgConnection, room: &str, body: &Value) -> R
 pub(crate) async fn unsent(state: &AppState, room: &str) -> Result<Vec<PendingPost>, Fault> {
     Ok(sqlx::query_as(
         "SELECT item AS id, post->0->>'kind' AS kind, post->0->>'text' AS text, \
-             post->0->'files' AS files, state \
+             post->0->'files' AS files, post->0->>'of' AS of, state \
          FROM croffle.room_approvals WHERE room = $1 AND author = $2 AND post IS NOT NULL \
          ORDER BY created_at, item",
     )

@@ -1,5 +1,5 @@
 /** What the log tells of a friend or group chat, as its screen shows it. */
-import { t } from "../../i18n";
+import { t, type PlainKey } from "../../i18n";
 import type { ChatEvent, FileType } from "../connection";
 import type { SendAction, Sent } from "./roomRows";
 import {
@@ -83,7 +83,7 @@ export function attachedOf(
   };
 }
 
-/** The post that `event` is; null for a later kind of entry. */
+/** The post that `event` is; null for an entry that is none. */
 export function postOf(
   event: ChatEvent,
   members: readonly Member[],
@@ -119,6 +119,9 @@ export function postOf(
     text,
     via_bot: by !== 0,
     ...attachedOf(post.files),
+    ...(post.edited ? { edited: true } : {}),
+    ...(post.deleted ? { deleted: true } : {}),
+    ...(post.reactions.length === 0 ? {} : { reactions: post.reactions }),
   };
 }
 
@@ -174,6 +177,50 @@ export function filesBlocked(local: Local, say = t): string | null | undefined {
   return names === ""
     ? say("people.files.unavailable")
     : say("people.files.older", { names });
+}
+
+/** The emoji a post can get; the engine takes no other. */
+export const REACTIONS = [
+  { emoji: "👍", name: "people.react.thumbsUp" },
+  { emoji: "👎", name: "people.react.thumbsDown" },
+  { emoji: "❤️", name: "people.react.heart" },
+  { emoji: "😂", name: "people.react.laugh" },
+  { emoji: "😮", name: "people.react.surprise" },
+  { emoji: "😢", name: "people.react.sad" },
+  { emoji: "🎉", name: "people.react.party" },
+  { emoji: "🙏", name: "people.react.thanks" },
+] as const satisfies readonly { emoji: string; name: PlainKey }[];
+
+/**
+ * Why no post can be edited, deleted or reacted to now, null when they can;
+ * undefined where a chat has none of it, as its posts are not in the log.
+ */
+export function editsBlocked(local: Local, say = t): string | null | undefined {
+  if (local.log === undefined || local.room.status !== "active")
+    return undefined;
+  if (local.log.can.has("edits")) return null;
+  const names = olderNames(local);
+  return names === ""
+    ? say("people.edit.unavailable")
+    : say("people.edit.older", { names });
+}
+
+/** Whether the user here can give the post another text. */
+export function canEdit(
+  me: string,
+  { author, via_bot: viaBot, kind }: Message,
+): boolean {
+  return (
+    author === me && !viaBot && (kind === "message" || kind === "decision")
+  );
+}
+
+/** Whether they can delete it, which they also can what their bot wrote. */
+export function canDelete(me: string, { author, kind }: Message): boolean {
+  return (
+    author === me &&
+    (kind === "message" || kind === "reply" || kind === "decision")
+  );
 }
 
 /** The new name a note tells of; null when it is not about one. */
@@ -233,7 +280,9 @@ export function outgoing(
   if (log === undefined) return sent;
   const posted = new Set(latest.map(({ id }) => id));
   const taken = new Set<string>();
-  const waiting = log.pending.filter(({ id }) => !posted.has(id));
+  const waiting = log.pending.filter(
+    ({ id, kind }) => kind === "message" && !posted.has(id),
+  );
   const entries: Sent[] = [];
   for (const entry of sent) {
     const own =

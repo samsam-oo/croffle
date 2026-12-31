@@ -57,6 +57,7 @@ export function roomSeats(threads: readonly SharedThread[]): RoomSeats {
 interface Waiting {
   readonly cursor: bigint;
   readonly post?: {
+    readonly id: string;
     readonly author: string;
     readonly byBot: boolean;
     readonly seq: number;
@@ -207,6 +208,10 @@ class UnreadCounts {
           if (this.#clear(id, event.cursor)) changed = true;
           continue;
         }
+        if (event.kind === "post_delete") {
+          if (this.#drop(id, event.post?.of ?? "")) changed = true;
+          continue;
+        }
         // A message read as it arrives changes nothing to show.
         if (id === reading) {
           arrived ||= isMessage(event);
@@ -218,6 +223,7 @@ class UnreadCounts {
               : {
                   cursor,
                   post: {
+                    id: post.id,
                     author: post.author,
                     byBot: post.authorBot !== 0n,
                     seq: Number(post.roomSeq),
@@ -240,6 +246,16 @@ class UnreadCounts {
   /** The chat whose messages the user sees now, if any. */
   #reading(): number | null {
     return document.visibilityState === "hidden" ? null : this.#readingId;
+  }
+
+  /** The post `post` of chat `id` was deleted; false when it was read. */
+  #drop(id: number, post: string): boolean {
+    const messages = this.#unread.get(id);
+    const left = messages?.filter((unread) => unread.post?.id !== post) ?? [];
+    if (messages === undefined || left.length === messages.length) return false;
+    if (left.length === 0) this.#unread.delete(id);
+    else this.#unread.set(id, left);
+    return true;
   }
 
   /** Clears chat `id` up to `cursor`; false when that held nothing unread. */

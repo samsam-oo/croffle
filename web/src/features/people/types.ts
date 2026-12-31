@@ -234,9 +234,19 @@ export interface Message {
   cursor?: bigint;
   author: string;
   author_bot?: number;
-  /** A `note` tells of a new name of the room, and only in the log. */
+  /**
+   * A `note` tells of a new name of the room. A `change` only keeps the place
+   * of an edit, deletion or reaction, which the post it is about has.
+   */
   kind:
-    "message" | "reply" | "offer" | "confirm" | "cancel" | "decision" | "note";
+    | "message"
+    | "reply"
+    | "offer"
+    | "confirm"
+    | "cancel"
+    | "decision"
+    | "note"
+    | "change";
   target: string | null;
   target_bot?: number;
   batch?: string;
@@ -246,6 +256,19 @@ export interface Message {
   via_bot: boolean;
   /** Absent without any. */
   attached?: Attached;
+  /** The text is not the first one. */
+  edited?: true;
+  /** Only its place is left: it has no text and nothing attached. */
+  deleted?: true;
+  /** Absent without any. */
+  reactions?: readonly Reaction[];
+}
+
+/** An emoji that people added to a post, first those who did first. */
+export interface Reaction {
+  readonly emoji: string;
+  /** Their accounts. */
+  readonly by: readonly string[];
 }
 
 /** The images and files of a post. */
@@ -265,11 +288,17 @@ export interface Timeline {
 }
 
 /** What every server in a room supports, as far as the app shows it. */
-export type RoomAbility = "room_log" | "live" | "files";
+export type RoomAbility = "room_log" | "live" | "files" | "edits";
 
-/** A post of mine that another server has yet to put in the room. */
+/**
+ * A post of mine, or an edit or deletion of one, that another server has yet to
+ * put in the room.
+ */
 export interface PendingPost {
   readonly id: string;
+  readonly kind: "message" | "edit" | "delete";
+  /** The post that an edit or deletion is about. */
+  readonly of?: string;
   readonly text: string;
   readonly attached?: Attached;
   readonly state: "sending" | "not_sent";
@@ -359,6 +388,9 @@ export type Action =
     }
   | { op: "confirm" | "cancel"; room: string; offer: string }
   | { op: "rename"; room: string; title: string }
+  | { op: "edit"; room: string; post: string; text: string }
+  | { op: "delete"; room: string; post: string }
+  | { op: "react"; room: string; post: string; emoji: string; on: boolean }
   | { op: "typing" | "fetch"; room: string }
   | { op: "resend" | "discard"; room: string; id: string }
   | {

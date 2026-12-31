@@ -2250,6 +2250,13 @@ output. Report which scenarios were actually exercised:
   an older server in the chat the dialog names whose it is. Repeat with nine
   people on two servers. Verify the two remaining members can continue and either can
   close for both. Try the same without federation.
+- In a chat on two servers, edit, react to and delete posts on either, also
+  while the other is offline and with a reply that quotes the post. Afterwards
+  look for the old text in both apps: the chat, the list, search, the Inbox and
+  the picture that came with it, also after a restart and for someone added
+  later. Edit a question while a bot answers it, and delete one that waits for
+  its owner: no second answer, and none at all. Check the menu, the emoji and
+  the delete dialog by keyboard and by press and hold on a phone.
 - Separately exercise a **legacy invitation room** from an earlier release.
   Creating, inviting and joining must be refused by the engine and missing
   from the app. Reading, writing and closing must go on.

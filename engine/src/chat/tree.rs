@@ -141,12 +141,13 @@ macro_rules! activity {
          AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
              'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), 0)"
     };
-    // Of a chat with friends: its newest message, by `events_room_seq`. Its
-    // greatest cursor would be looked for among the posts of all chats.
+    // Of a chat with friends: its newest message, also a deleted one, as
+    // deleting moves no chat. It is found by `events_room_seq`: the greatest
+    // cursor would be looked for among the posts of all chats.
     (posts) => {
         concat!(
-            "coalesce((SELECT e.cursor FROM croffle.chat_events e \
-             WHERE e.session_id = s.id AND e.room_seq > 0 AND ",
+            "coalesce((SELECT e.cursor FROM croffle.event_records e \
+             WHERE e.session_id = s.id AND e.room_seq > 0 AND e.hidden_by = 0 AND ",
             crate::chat::posts::shown!("e"),
             " ORDER BY e.room_seq DESC LIMIT 1), 0)"
         )

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::time::timeout;
 
+use super::edits::Latest;
 use super::parts::Parts;
 use super::{AI_TIMEOUT, Local, MAX_TEXT, Member, Message, check_text, files, transport, turn};
 use crate::ai::MAX_PROMPT;
@@ -284,7 +285,7 @@ async fn prompt(
     let before = match question {
         Some(q) => messages
             .iter()
-            .position(|m| m == q)
+            .position(|m| m.id == q.id)
             .ok_or(Fault::Conflict)?,
         None => messages.len(),
     };
@@ -325,17 +326,23 @@ async fn prompt(
             || active_bot.is_none()
             || direct_turn_bot(earlier, message) == active_bot
     };
+    let latest = Latest::of(messages);
     let quoted = question
         .and_then(|q| local.quotes.get(&q.id))
         .and_then(|id| earlier.iter().find(|m| m.id == *id))
-        .filter(|message| visible(message));
-    if let Some(message) = quoted {
+        .filter(|message| visible(message))
+        .and_then(|message| latest.show(message));
+    if let Some(message) = &quoted {
         append(&mut prompt, Quote::Quoted(message))?;
     }
     recall(state, bot, query, &notes, &mut prompt).await?;
-    let history = earlier.iter().rev().filter(|message| visible(message));
+    let history = earlier
+        .iter()
+        .rev()
+        .filter(|message| visible(message))
+        .filter_map(|message| latest.show(message));
     for message in history.take(12) {
-        if !append(&mut prompt, Quote::Earlier(message))? {
+        if !append(&mut prompt, Quote::Earlier(&message))? {
             break;
         }
     }
@@ -554,7 +561,10 @@ pub(super) async fn answer(
     bot: i64,
     parts: &mut Parts,
 ) -> Result<Answer, Fault> {
-    let work = Work::Answer { question };
+    let shown = Latest::of(&local.room.messages).show(question);
+    let work = Work::Answer {
+        question: shown.as_ref().ok_or(Fault::Conflict)?,
+    };
     let prompt = prompt(state, local, bot, question.target_bot, work).await?;
     let named = files::of_question(&local.room.messages, question);
     let attached = files::told(state.accounts.control(), &local.room.id, named).await?;

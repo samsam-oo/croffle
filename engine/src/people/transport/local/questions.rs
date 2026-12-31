@@ -30,7 +30,7 @@ pub(crate) struct Place {
 macro_rules! last {
     () => {
         "to_char(greatest(r.created_at, \
-             to_timestamp(r.sent_at[cardinality(r.sent_at)] / 1000.0)) AT TIME ZONE 'UTC', \
+             to_timestamp(r.sent_at[croffle.last_post(r.timeline)] / 1000.0)) AT TIME ZONE 'UTC', \
              'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')"
     };
 }
@@ -52,7 +52,7 @@ pub(crate) async fn private_chats<'e>(
              AND cardinality(b.bot_ids) = 1 \
          WHERE a.user_id = $1 AND a.bot_id IS NULL AND NOT a.departed AND NOT b.departed \
          ORDER BY greatest(r.created_at, to_timestamp( \
-             r.sent_at[cardinality(r.sent_at)] / 1000.0)) DESC, r.created_at DESC, r.id",
+             r.sent_at[croffle.last_post(r.timeline)] / 1000.0)) DESC, r.created_at DESC, r.id",
     ))
     .bind(me)
     .fetch_all(db)
@@ -76,7 +76,7 @@ pub(crate) async fn shared_rooms<'e>(
          CROSS JOIN LATERAL unnest(b.bot_ids) bot \
          WHERE a.user_id = $1 AND $2 = ANY (a.bot_ids) AND NOT a.departed AND NOT b.departed \
          ORDER BY greatest(r.created_at, to_timestamp( \
-             r.sent_at[cardinality(r.sent_at)] / 1000.0)) DESC, r.created_at DESC, r.id, b.user_id, bot",
+             r.sent_at[croffle.last_post(r.timeline)] / 1000.0)) DESC, r.created_at DESC, r.id, b.user_id, bot",
     ))
     .bind(me)
     .bind(own)

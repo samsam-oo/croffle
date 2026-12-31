@@ -68,6 +68,7 @@ import {
   pairingToken,
   chatMessage,
 } from "./protocol";
+import { isPostChange, type PostChanges } from "./postChanges";
 import { ReadReports, readMark } from "./reads";
 import {
   parseRoomSignal,
@@ -234,6 +235,7 @@ export interface Snapshot {
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
+  postChanges: PostChanges;
 }
 
 type Resource = "bots" | "nodes" | "devices" | "tree";
@@ -400,6 +402,8 @@ export class EngineClient {
   readonly #reads = new ReadReports((mark) => this.#postRead(mark));
   /** Read marks of shared rooms the log told of; replaced on change. */
   #roomReads: ReadonlyMap<string, number> = new Map();
+  /** Kept beside `#events`, which drops old ones; replaced on change. */
+  #postChanges: PostChanges = new Map();
   /** Whether live events were appended since `#published` was copied. */
   #unpublished = false;
   /** Whether any of those is more than a piece of a reply. */
@@ -1414,6 +1418,7 @@ export class EngineClient {
       chatBranches: this.#chatBranches,
       chatRooms: this.#chatRooms,
       roomReads: this.#roomReads,
+      postChanges: this.#postChanges,
     };
   }
 
@@ -1911,6 +1916,7 @@ export class EngineClient {
     this.#messages.clear();
     this.#reads.clear();
     this.#roomReads = new Map();
+    this.#postChanges = new Map();
   }
 
   readonly #onOnline = (): void => {
@@ -2134,6 +2140,15 @@ export class EngineClient {
       compactTurn(this.#events, event);
     }
     this.#remember(room, event);
+    const { of = "" } = event.post ?? {};
+    if (isPostChange(event)) {
+      this.#postChanges = new Map(this.#postChanges).set(of, [
+        ...(this.#postChanges.get(of) ?? []),
+        event,
+      ]);
+      // The tree tells what the latest message is by now.
+      if (event.kind !== "post_react") this.#messages.delete(room);
+    }
     this.#events.push(event);
     if (this.#events.length > MAX_EVENTS) {
       this.#trim();
@@ -2148,7 +2163,12 @@ export class EngineClient {
         this.#fetch("bots");
       }
       // A note tells of a new name.
-      if (TREE_CHANGES[event.kind] === true || event.kind === "post_note") {
+      if (
+        TREE_CHANGES[event.kind] === true ||
+        event.kind === "post_note" ||
+        event.kind === "post_edit" ||
+        event.kind === "post_delete"
+      ) {
         this.#fetch("tree");
       } else if (PIECES[event.kind] !== true) {
         this.#touch(room, event.kind, first);
@@ -2229,6 +2249,7 @@ export class EngineClient {
     }
     // The engine knows whose post it is, and who is told of it.
     if (kind === "post") return this.#ready && isShownPost(event);
+    if (kind === "post_react") return this.#ready && event.post?.on === true;
     if (kind === "ai_started") {
       this.#open.set(turnKey(event), {
         cursor: event.cursor,

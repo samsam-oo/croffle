@@ -19,7 +19,8 @@
 //! A page that knows chats with friends (module [`super::posts`]) also gets
 //! what was said there: such a result has the role `post`, `bot_id` 0, and
 //! `author` and `author_bot`, the account that wrote it and its bot or 0. One
-//! post to several bots is one result.
+//! post to several bots is one result. An edited one is found by what it says
+//! now, at the place of its last edit, and a deleted one never.
 //!
 //! `cursor` names the message in its chat: the event with the words, or for
 //! an imported message its last event, by which the app shows it. A page has
@@ -125,8 +126,8 @@ macro_rules! holds {
     };
 }
 
-/// The newest `$4` messages before `$3`, by `events_messages` and
-/// `events_posts`: how many there were, the oldest of them, and those with
+/// The newest `$4` messages before `$3`, by `events_messages`, `events_posts`
+/// and `events_edits`: how many there were, the oldest of them, and those with
 /// every word. Messages of other chats count too, but their text is not read.
 const READ: &str = concat!(
     scope!(),
@@ -136,17 +137,23 @@ const READ: &str = concat!(
     holds!("e.text"),
     " AND NOT ",
     posts::repeated!("e"),
+    " AND NOT ",
+    posts::superseded!("e"),
     " END AS hit \
          FROM ( \
-             (SELECT cursor, session_id, text, room_seq, post FROM croffle.chat_events \
+             (SELECT cursor, session_id, text, room_seq, of_seq, post FROM croffle.chat_events \
              WHERE cursor < $3 AND kind IN ('user', 'assistant', 'assistant_part', \
                  'import_user', 'import_assistant', 'import_user_part', 'import_assistant_part') \
              ORDER BY cursor DESC LIMIT $4) \
              UNION ALL \
-             (SELECT p.cursor, p.session_id, p.text, p.room_seq, p.post \
+             (SELECT p.cursor, p.session_id, p.text, p.room_seq, p.of_seq, p.post \
              FROM croffle.chat_events p WHERE $5 AND p.cursor < $3 AND ",
     posts::shown!("p"),
     " ORDER BY p.cursor DESC LIMIT $4) \
+             UNION ALL \
+             (SELECT p.cursor, p.session_id, p.text, p.room_seq, p.of_seq, p.post \
+             FROM croffle.chat_events p WHERE $5 AND p.cursor < $3 AND p.kind = 'post_edit' \
+             ORDER BY p.cursor DESC LIMIT $4) \
              ORDER BY cursor DESC LIMIT $4 \
          ) e LEFT JOIN shown s ON s.id = e.session_id \
      ) m",
@@ -177,8 +184,10 @@ fn lookup(patterns: usize) -> String {
             imported!(),
             "{like} OR $5 AND ",
             posts::shown!("e"),
-            "{like}) AND NOT ",
+            "{like} OR $5 AND e.kind = 'post_edit'{like}) AND NOT ",
             posts::repeated!("e"),
+            " AND NOT ",
+            posts::superseded!("e"),
             " AND ",
             holds!("e.text"),
         ),
@@ -187,8 +196,8 @@ fn lookup(patterns: usize) -> String {
 }
 
 /// The events `$3` as results, newest first, with `$6` characters of text
-/// from `$4` before the first match. An imported message is named by its last
-/// event and shown once, for its newest event with every word, wherever a
+/// from `$4` before the first match. An edit is named by its post. An imported
+/// message is named by its last event and shown once, for its newest event with every word, wherever a
 /// page ends.
 const SHOW: &str = concat!(
     scope!(),
@@ -198,10 +207,14 @@ const SHOW: &str = concat!(
          char_length(e.text) >= x.start + $6 AS more \
      FROM croffle.chat_events e JOIN shown s ON s.id = e.session_id \
      CROSS JOIN LATERAL ( \
-         SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
-         WHERE n.session_id = e.session_id AND n.cursor >= e.cursor \
+         (SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
+         WHERE e.of_seq = 0 AND n.session_id = e.session_id AND n.cursor >= e.cursor \
              AND n.kind NOT IN ('import_user_part', 'import_assistant_part') \
-         ORDER BY n.cursor LIMIT 1 \
+         ORDER BY n.cursor LIMIT 1) \
+         UNION ALL \
+         SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
+         WHERE e.of_seq > 0 AND n.session_id = e.session_id AND n.room_seq > 0 \
+             AND n.room_seq = e.of_seq \
      ) m \
      CROSS JOIN LATERAL ( \
          SELECT greatest(min(strpos(lower(e.text), w.word)) - $4, 1) AS start FROM words w \

@@ -41,7 +41,10 @@
 //! It also leaves out the entries of friend and group chats (`people/log.rs`),
 //! which only `croffle.chat_events` has. Of this module only what serves
 //! devices reads that: `recent` and `visible` when the subscription asks for
-//! rooms, `history` for the chat that shows one, and `latest`.
+//! rooms, `history` for the chat that shows one, and `latest`. They return a
+//! post as it is now ([`posts::revise`]), and only the place of a deleted one
+//! (`croffle.deleted_posts`). The entries that change posts are news for
+//! `visible` alone.
 //! The events a forked chat begins with (see `chat/fork.rs`) are no news to a
 //! device: only `Events::history` returns them.
 //!
@@ -61,6 +64,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast;
 
 use crate::ai::tools::{manage, secret_input};
+use crate::chat::posts;
 use crate::nodes::Image;
 use crate::people::files::RoomFile;
 use crate::screenshots::{self, Shot};
@@ -110,6 +114,17 @@ pub(crate) struct Post {
     /// As many as its event counts pictures and files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) files: Vec<RoomFile>,
+    /// The post that an edit, deletion or reaction is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) emoji: Option<String>,
+    /// Whether that reaction is added or taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) on: Option<bool>,
+    /// Only where the post was, as `croffle.deleted_posts` has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) deleted: bool,
 }
 
 impl Post {
@@ -127,6 +142,13 @@ impl Post {
             quote: self.quote.unwrap_or_default(),
             batch: self.batch.unwrap_or_default(),
             files: self.files.into_iter().map(RoomFile::wire).collect(),
+            of: self.of.unwrap_or_default(),
+            emoji: self.emoji.unwrap_or_default(),
+            on: self.on.unwrap_or_default(),
+            deleted: self.deleted,
+            edited: false,
+            changed: 0,
+            reactions: Vec::new(),
         }
     }
 }
@@ -208,16 +230,22 @@ macro_rules! news {
 /// with leaving `pending`, so no extra event belongs to a turn, approval or
 /// question that the window shows closed.
 const RECENT: &str = concat!(
-    "WITH tail AS (SELECT ",
+    "WITH tail AS (SELECT * FROM ((SELECT ",
     columns!(shown),
     " FROM croffle.chat_events e \
         LEFT JOIN croffle.chat_sessions s ON s.id = e.session_id \
         WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') \
-            AND ($3 OR e.room_seq = 0) AND ",
+            AND ($3 OR e.room_seq = 0) AND e.of_seq = 0 AND ",
     news!(),
     " AND ",
     shown!(),
-    " ORDER BY e.cursor DESC LIMIT $1 \
+    " ORDER BY e.cursor DESC LIMIT $1) UNION ALL (SELECT ",
+    columns!(),
+    " FROM croffle.deleted_posts e \
+        JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
+        WHERE $3 AND ",
+    news!(),
+    " ORDER BY e.cursor DESC LIMIT $1)) newest ORDER BY cursor DESC LIMIT $1 \
     ), edge AS ( \
         SELECT min(cursor) AS cursor FROM tail \
     ), running AS ( \
@@ -272,9 +300,10 @@ const RECENT: &str = concat!(
     ORDER BY cursor"
 );
 
-/// Visible events after `$1`, oldest first, by the primary key.
+/// Visible events after `$1`, oldest first, by the primary key. Of the edits of
+/// a post only the latest: nobody gets a text that was replaced.
 const VISIBLE: &str = concat!(
-    "SELECT ",
+    "SELECT * FROM ((SELECT ",
     columns!(shown),
     " FROM croffle.chat_events e \
     LEFT JOIN croffle.chat_sessions s ON s.id = e.session_id \
@@ -282,31 +311,45 @@ const VISIBLE: &str = concat!(
     news!(),
     " AND ",
     shown!(),
-    " ORDER BY e.cursor LIMIT $2"
+    " AND (e.kind <> 'post_edit' OR NOT ",
+    posts::superseded!("e"),
+    ") ORDER BY e.cursor LIMIT $2) UNION ALL (SELECT ",
+    columns!(),
+    " FROM croffle.deleted_posts e \
+    JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
+    WHERE $3 AND e.cursor > $1 AND ",
+    news!(),
+    " ORDER BY e.cursor LIMIT $2)) next ORDER BY cursor LIMIT $2"
 );
 
 /// One session's visible events before `$2`, newest first, by
 /// `events_session_cursor`.
 const OLDER: &str = concat!(
-    "SELECT ",
+    "SELECT * FROM ((SELECT ",
     columns!(),
     " FROM croffle.chat_events e \
-    WHERE e.session_id = $1 AND e.cursor < $2 AND e.kind <> 'channel' AND EXISTS ( \
-        SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only \
-    ) \
-    ORDER BY e.cursor DESC LIMIT $3"
+    WHERE e.session_id = $1 AND e.cursor < $2 AND e.kind <> 'channel' AND e.of_seq = 0 \
+    ORDER BY e.cursor DESC LIMIT $3) UNION ALL (SELECT ",
+    columns!(),
+    " FROM croffle.deleted_posts e WHERE e.session_id = $1 AND e.cursor < $2 \
+    ORDER BY e.cursor DESC LIMIT $3)) older \
+    WHERE EXISTS (SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only) \
+    ORDER BY cursor DESC LIMIT $3"
 );
 
 /// One session's visible events after `$2`, oldest first, by
 /// `events_session_cursor`.
 const NEWER: &str = concat!(
-    "SELECT ",
+    "SELECT * FROM ((SELECT ",
     columns!(),
     " FROM croffle.chat_events e \
-    WHERE e.session_id = $1 AND e.cursor > $2 AND e.kind <> 'channel' AND EXISTS ( \
-        SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only \
-    ) \
-    ORDER BY e.cursor LIMIT $3"
+    WHERE e.session_id = $1 AND e.cursor > $2 AND e.kind <> 'channel' AND e.of_seq = 0 \
+    ORDER BY e.cursor LIMIT $3) UNION ALL (SELECT ",
+    columns!(),
+    " FROM croffle.deleted_posts e WHERE e.session_id = $1 AND e.cursor > $2 \
+    ORDER BY e.cursor LIMIT $3)) newer \
+    WHERE EXISTS (SELECT 1 FROM croffle.chat_sessions WHERE id = $1 AND NOT channel_only) \
+    ORDER BY cursor LIMIT $3"
 );
 
 /// Direction and exclusive cursor of an [`Events::history`] page.
@@ -405,7 +448,7 @@ impl Events {
             .fetch_all(&self.pool)
             .await?;
         let through = rows.last().map_or(latest, |last| latest.max(last.0));
-        Ok((rows.into_iter().map(event).collect(), through))
+        Ok((self.shown_now(rows).await?, through))
     }
 
     /// Up to 100 events for a device with a cursor greater than `after`, in
@@ -435,7 +478,7 @@ impl Events {
             Some(last) => latest.max(last.0),
             None => latest,
         };
-        Ok((rows.into_iter().map(event).collect(), through))
+        Ok((self.shown_now(rows).await?, through))
     }
 
     /// Up to 40 visible events of session `session_id` beyond the exclusive
@@ -470,7 +513,14 @@ impl Events {
         if let Bound::Before(_) = bound {
             rows.reverse();
         }
-        Ok((rows.into_iter().map(event).collect(), more))
+        Ok((self.shown_now(rows).await?, more))
+    }
+
+    /// The events `rows` for a device, posts as they are by now.
+    async fn shown_now(&self, rows: Vec<Row>) -> Result<Vec<v1::Event>, Fault> {
+        let mut events: Vec<v1::Event> = rows.into_iter().map(event).collect();
+        posts::revise(&self.pool, &mut events).await?;
+        Ok(events)
     }
 
     /// Whether session `session_id` exists and devices may see it: not one

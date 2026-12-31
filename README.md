@@ -4847,6 +4847,20 @@ bot access closes affected chats. Earlier posts remain. Unblocking
 doesn't restore the friendship or bot choices. Changes can take time to
 reach other engines.
 
+**To change a message in a chat with friends**, open its menu: right-click it,
+or press and hold it on a phone.
+
+- **React** adds one of eight emoji, and pressing it again takes yours back.
+  Everyone sees who reacted.
+- **Edit** gives your own message another text, marked as edited. A bot that
+  already began to answer isn't asked again.
+- **Delete** removes your own message, or an answer of your bot, for everyone
+  in the chat. **Deleted message** stays in its place, and you can't undo it.
+  A question that is still open is withdrawn. Copies on other servers and in
+  backups may remain.
+
+If someone's server is too old for this, the app says whose.
+
 **Leave chat** in **Chat details** takes effect with one tap, without
 confirmation. **With just two people, this ends the chat for both.**
 With three or more people, only you and your bots leave. Anyone still in

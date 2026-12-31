@@ -255,7 +255,7 @@ pub(super) async fn append(
         .bind(domain)
         .execute(&mut *db)
         .await?;
-    files::expect(db, room, &timeline.messages[at..]).await
+    files::expect(db, room, &timeline.messages, at).await
 }
 
 pub(super) fn check_owned(

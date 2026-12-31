@@ -46,11 +46,12 @@ use crate::people::live::{Origin, Signal};
 
 pub(crate) const PATH: &str = "/api/federation/link";
 /// What this version supports, by the names all versions share.
-pub(crate) const FEATURES: [&str; 6] = [
+pub(crate) const FEATURES: [&str; 7] = [
     "room_log",
     signals::FEATURE,
     "asks",
     crate::people::files::FEATURE,
+    crate::people::edits::FEATURE,
     crate::people::REJOIN,
     crate::people::LARGE,
 ];

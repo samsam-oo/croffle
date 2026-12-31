@@ -10,6 +10,7 @@ use crate::support::accounts::repeat_ids;
 
 mod answers;
 mod direct;
+mod edits;
 mod expand;
 mod federation;
 mod group;

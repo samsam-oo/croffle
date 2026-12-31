@@ -264,7 +264,7 @@ pub(crate) struct HistoryPost {
     step: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     to: String,
-    #[serde(skip_serializing_if = "unaddressed")]
+    #[serde(skip_serializing_if = "zero")]
     to_bot: i64,
     #[serde(skip_serializing_if = "String::is_empty")]
     answers: String,
@@ -274,6 +274,27 @@ pub(crate) struct HistoryPost {
     batch: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     files: Vec<HistoryFile>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    of: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    emoji: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    on: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    edited: bool,
+    #[serde(skip_serializing_if = "zero")]
+    changed: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reactions: Vec<HistoryReaction>,
+}
+
+/// [`v1::PostReaction`].
+#[derive(Serialize)]
+struct HistoryReaction {
+    emoji: String,
+    by: Vec<String>,
 }
 
 /// [`v1::PostFile`].
@@ -302,8 +323,8 @@ impl From<v1::PostFile> for HistoryFile {
     clippy::trivially_copy_pass_by_ref,
     reason = "serde passes a reference"
 )]
-fn unaddressed(bot: &i64) -> bool {
-    *bot == 0
+fn zero(number: &i64) -> bool {
+    *number == 0
 }
 
 impl From<v1::Post> for HistoryPost {
@@ -320,6 +341,20 @@ impl From<v1::Post> for HistoryPost {
             quote: post.quote,
             batch: post.batch,
             files: post.files.into_iter().map(HistoryFile::from).collect(),
+            of: post.of,
+            emoji: post.emoji,
+            on: post.on,
+            deleted: post.deleted,
+            edited: post.edited,
+            changed: post.changed,
+            reactions: post
+                .reactions
+                .into_iter()
+                .map(|reaction| HistoryReaction {
+                    emoji: reaction.emoji,
+                    by: reaction.by,
+                })
+                .collect(),
         }
     }
 }

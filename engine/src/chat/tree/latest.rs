@@ -27,7 +27,7 @@ use crate::{Fault, risk};
 
 /// The newest post that people see in each chat with friends, up to `$3`, of
 /// `$2` or all, with its first `$1` characters. The files of one to several
-/// bots are at its first entry.
+/// bots are at its first entry, which its edits name as well.
 ///
 /// Both lookups walk back in `events_room_seq` and stop by their `LIMIT`: under
 /// row security a bound that looks into `post`, or only calculates, is no range
@@ -38,7 +38,9 @@ const POSTS: &str = concat!(
      FROM croffle.chat_sessions s CROSS JOIN LATERAL ( \
          SELECT e.cursor, e.author, e.author_bot, e.created_at_ms, \
              nullif(f.image_count, 0) AS image_count, nullif(f.file_count, 0) AS file_count, \
-             left(ltrim(e.text, E' \\t\\r\\n'), $1) AS text \
+             left(ltrim(coalesce(",
+    posts::edited!("s.id", "f.room_seq"),
+    ", e.text), E' \\t\\r\\n'), $1) AS text \
          FROM croffle.chat_events e CROSS JOIN LATERAL ( \
              SELECT * FROM ( \
                  SELECT b.room_seq, b.post, b.image_count, b.file_count \

@@ -629,7 +629,14 @@ async fn an_upgrade_keeps_every_event_and_guards_the_new_columns() {
         let error = error.as_database_error().and_then(|error| error.code());
         error.expect("SQLSTATE").into_owned()
     };
-    for column in ["room_seq", "author", "author_bot", "post", "workspace_id"] {
+    for column in [
+        "room_seq",
+        "author",
+        "author_bot",
+        "post",
+        "workspace_id",
+        "of_seq",
+    ] {
         let sql = format!("UPDATE croffle.event_records SET {column} = {column}");
         assert_eq!(refused(sql).await, "42501", "{column}");
     }
@@ -717,8 +724,6 @@ const WIDE: &[&str] = &[
     "people/files.rs",
     // The rooms as the app lists them.
     "people/heads.rs",
-    // Writes and compares the copies.
-    "people/log.rs",
     // The chat of a room where the engine itself asks, and what it asks about.
     "people/questions.rs",
     // Numbers of what was read.
@@ -740,6 +745,8 @@ const RECORDS: &[&str] = &[
     "db/importer.rs",
     "inbox.rs",
     "integrations/tests/engine.rs",
+    // Writes and compares the copies of rooms, also of what was deleted.
+    "people/log.rs",
 ];
 
 fn sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {

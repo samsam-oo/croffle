@@ -21,6 +21,12 @@
 //! Rows always name the exact bot, also where the document leaves out the
 //! number of an only bot and `merge` writes it into old messages later.
 //!
+//! What changes a post names it by its number (`of_seq`). Deleting one marks its
+//! row and those of its edits and reactions with the number of the deletion
+//! (`deleted_by`) in the transaction that adds that, and all views leave them
+//! out. A row whose document says already that it was deleted is never without
+//! the mark. Nothing removes it.
+//!
 //! [`worker`] fills the chats of rooms from before this existed, compares every
 //! copy with its document, and then turns on [`KEY`], which says that rooms may
 //! be read from the log. Both are written either way, so turning it off
@@ -38,7 +44,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::Semaphore;
 use tokio::time;
 
-use super::{Message, files, policy, reads, transport};
+use super::{Message, edits, files, policy, reads, transport};
 use crate::accounts::Accounts;
 use crate::db::PgPool;
 use crate::events::{self, Post};
@@ -81,6 +87,8 @@ struct Source {
     follow: &'static str,
     /// Up to `$3` messages after number `$2`.
     read: &'static str,
+    /// What was deleted after number `$2` and up to `$3`: the [`Deleted`] posts.
+    deleted: &'static str,
 }
 
 macro_rules! follow {
@@ -109,6 +117,29 @@ macro_rules! read {
             " r CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') \
                  WITH ORDINALITY AS m (msg, n) \
              WHERE r.id = $1 AND m.n > $2 ORDER BY m.n LIMIT $3"
+        )
+    };
+}
+
+/// The entries that go with each deletion: those of the post, which can be
+/// several to several bots, and what changed it.
+macro_rules! deleted {
+    ($table:literal) => {
+        concat!(
+            "WITH m AS MATERIALIZED ( \
+                 SELECT n, msg->>'id' AS id, msg->>'kind' AS kind, msg->>'of' AS of, \
+                     msg->>'batch' AS batch \
+                 FROM croffle.",
+            $table,
+            " r CROSS JOIN LATERAL jsonb_array_elements(r.timeline->'messages') \
+                     WITH ORDINALITY AS e (msg, n) \
+                 WHERE r.id = $1 AND r.timeline->'messages' @> '[{\"kind\": \"delete\"}]' \
+             ), d AS ( \
+                 SELECT m.n AS by, m.of AS id, t.batch FROM m JOIN m t ON t.id = m.of \
+                 WHERE m.kind = 'delete' AND m.n > $2 AND m.n <= $3 \
+             ) SELECT m.n AS seq, d.by FROM m JOIN d ON m.id = d.id \
+             UNION SELECT m.n, d.by FROM m JOIN d ON m.batch = d.batch \
+             UNION SELECT m.n, d.by FROM m JOIN d ON m.of = d.id AND m.kind <> 'delete'"
         )
     };
 }
@@ -146,6 +177,7 @@ impl Replica {
                           ELSE croffle.asked_title(r.timeline) END"
                 ),
                 read: read!("people_rooms"),
+                deleted: deleted!("people_rooms"),
             },
             Self::Ordering => Source {
                 lock: "SELECT last_seq FROM croffle.local_rooms WHERE id = $1 FOR UPDATE",
@@ -156,6 +188,7 @@ impl Replica {
                        FROM croffle.local_rooms r WHERE r.id = $1 RETURNING id",
                 follow: follow!("local_rooms", "r.timeline->>'title'"),
                 read: read!("local_rooms"),
+                deleted: deleted!("local_rooms"),
             },
         }
     }
@@ -175,7 +208,7 @@ impl Replica {
                     $which,
                     " AND (s.id IS NULL OR (r.status = 'closed' AND NOT s.archived) OR ",
                     $last,
-                    " > coalesce((SELECT max(e.room_seq) FROM croffle.chat_events e \
+                    " > coalesce((SELECT max(e.room_seq) FROM croffle.event_records e \
                                   WHERE e.session_id = s.id AND e.room_seq > 0), 0)) \
                       ORDER BY r.created_at DESC"
                 )
@@ -215,8 +248,30 @@ struct Record {
     created_at_ms: i64,
     image_count: i32,
     file_count: i32,
+    /// The number of the entry that deleted it, or zero.
+    deleted_by: i64,
     #[sqlx(json)]
     post: Post,
+}
+
+/// By the number of each entry that was deleted, that of its deletion.
+type Deleted = HashMap<i64, i64>;
+
+/// What was deleted in `room` by an entry after number `after` and up to
+/// `through`.
+async fn deleted(
+    tx: &mut Transaction<'_, Postgres>,
+    copy: Replica,
+    room: &str,
+    (after, through): (i64, i64),
+) -> Result<Deleted, Fault> {
+    let deleted: Vec<(i64, i64)> = sqlx::query_as(copy.source().deleted)
+        .bind(room)
+        .bind(after)
+        .bind(through)
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(deleted.into_iter().collect())
 }
 
 impl Record {
@@ -320,7 +375,7 @@ impl Seats {
 }
 
 impl Entry {
-    fn record(self, seats: &Seats) -> Result<Record, Outdated> {
+    fn record(self, seats: &Seats, deleted: &Deleted) -> Result<Record, Outdated> {
         let Self {
             seq,
             message,
@@ -343,10 +398,12 @@ impl Entry {
             }
             None => None,
         };
-        let kind = if message.kind == policy::NOTE {
-            "post_note"
-        } else {
-            "post"
+        let kind = match message.kind.as_str() {
+            policy::NOTE => "post_note",
+            edits::EDIT => "post_edit",
+            edits::DELETE => "post_delete",
+            edits::REACT => "post_react",
+            _ => "post",
         };
         let files = message.files.unwrap_or_default();
         let images = files.iter().filter(|file| file.image).count() as i32;
@@ -359,6 +416,7 @@ impl Entry {
             created_at_ms: message.sent_at.unwrap_or(arrived),
             image_count: images,
             file_count: files.len() as i32 - images,
+            deleted_by: deleted.get(&seq).copied().unwrap_or_default(),
             post: Post {
                 id: message.id,
                 step: message.kind,
@@ -368,9 +426,71 @@ impl Entry {
                 quote: message.quote.or(quote),
                 batch: message.batch,
                 files,
+                of: message.of,
+                emoji: message.emoji,
+                on: message.on,
+                deleted: false,
             },
         })
     }
+}
+
+/// The number of the post that each of `records` changes, or zero.
+async fn targets(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    records: &[Record],
+) -> Result<Vec<i64>, Fault> {
+    let named: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r.post.of.as_deref())
+        .collect();
+    if named.is_empty() {
+        return Ok(vec![0; records.len()]);
+    }
+    let stored: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT post->>'id', room_seq FROM croffle.event_records \
+         WHERE session_id = $1 AND kind = 'post' AND post->>'id' = ANY ($2)",
+    )
+    .bind(session)
+    .bind(named)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut numbers: HashMap<&str, i64> =
+        stored.iter().map(|(id, seq)| (id.as_str(), *seq)).collect();
+    numbers.extend(records.iter().map(|r| (r.post.id.as_str(), r.room_seq)));
+    records
+        .iter()
+        .map(|record| match record.post.of.as_deref() {
+            Some(of) => numbers.get(of).copied().ok_or(Fault::Conflict),
+            None => Ok(0),
+        })
+        .collect()
+}
+
+/// Takes the entries of `session` that `deleted` names away, but those of them
+/// that already are.
+async fn hide(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    deleted: &Deleted,
+) -> Result<(), Fault> {
+    if deleted.is_empty() {
+        return Ok(());
+    }
+    let (entries, by): (Vec<i64>, Vec<i64>) = deleted.iter().unzip();
+    sqlx::query(
+        "UPDATE croffle.event_records e SET deleted_by = d.by \
+         FROM unnest($2::bigint[], $3::bigint[]) AS d (seq, by) \
+         WHERE e.session_id = $1 AND e.room_seq > 0 AND e.room_seq = d.seq \
+             AND e.deleted_by = 0",
+    )
+    .bind(session)
+    .bind(entries)
+    .bind(by)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn append(
@@ -378,6 +498,7 @@ async fn append(
     session: i64,
     records: &[Record],
 ) -> Result<(), Fault> {
+    let targets = targets(tx, session, records).await?;
     let column = |of: fn(&Record) -> i64| records.iter().map(of).collect::<Vec<_>>();
     let texts = |of: fn(&Record) -> &str| records.iter().map(of).collect::<Vec<_>>();
     // Nobody's device, so that no entry carries the authority of one.
@@ -386,13 +507,16 @@ async fn append(
         .await?;
     events::lock(tx).await?;
     sqlx::query(
-        "INSERT INTO croffle.chat_events (actor_id, bot_id, session_id, approval_id, \
+        "INSERT INTO croffle.event_records (actor_id, bot_id, session_id, approval_id, \
              room_seq, kind, author, author_bot, text, created_at_ms, post, \
-             image_count, file_count) \
-         SELECT 0, 0, $1, 0, seq, kind, author, author_bot, body, time_ms, post, images, files \
+             image_count, file_count, of_seq, deleted_by) \
+         SELECT 0, 0, $1, 0, seq, kind, author, author_bot, body, time_ms, post, images, files, \
+             of_seq, deleted_by \
          FROM unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::text[], \
-                     $7::bigint[], $8::jsonb[], $9::integer[], $10::integer[]) \
-             AS m (seq, kind, author, author_bot, body, time_ms, post, images, files) \
+                     $7::bigint[], $8::jsonb[], $9::integer[], $10::integer[], $11::bigint[], \
+                     $12::bigint[]) \
+             AS m (seq, kind, author, author_bot, body, time_ms, post, images, files, of_seq, \
+                   deleted_by) \
          ORDER BY seq",
     )
     .bind(session)
@@ -405,6 +529,8 @@ async fn append(
     .bind(records.iter().map(|r| Json(&r.post)).collect::<Vec<_>>())
     .bind(records.iter().map(|r| r.image_count).collect::<Vec<_>>())
     .bind(records.iter().map(|r| r.file_count).collect::<Vec<_>>())
+    .bind(targets)
+    .bind(column(|r| r.deleted_by))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -438,7 +564,7 @@ async fn fill(
         return Ok(Step::Nothing);
     };
     let known: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT s.id, coalesce((SELECT max(e.room_seq) FROM croffle.chat_events e \
+        "SELECT s.id, coalesce((SELECT max(e.room_seq) FROM croffle.event_records e \
                                 WHERE e.session_id = s.id AND e.room_seq > 0), 0) \
          FROM croffle.session_records s \
          WHERE s.room = $1 AND s.ordering = $2 AND s.deleted_at IS NULL",
@@ -476,14 +602,23 @@ async fn fill(
             .bind(PAGE)
             .fetch_all(&mut **tx)
             .await?;
+        // Later pages can delete what is on this one.
+        let more = stored + PAGE < last;
+        let deletes = |entry: &Entry| entry.message.kind == edits::DELETE;
+        let gone = if more || entries.iter().any(deletes) {
+            deleted(tx, copy, room, (stored, last)).await?
+        } else {
+            Deleted::new()
+        };
         let records: Result<Vec<Record>, Outdated> = entries
             .into_iter()
-            .map(|entry| entry.record(seats))
+            .map(|entry| entry.record(seats, &gone))
             .collect();
         let Ok(records) = records else {
             return Ok(Step::Outdated);
         };
         append(tx, session, &records).await?;
+        hide(tx, session, &gone).await?;
         if copy == Replica::Member {
             reads::carry(tx, room, session).await?;
         }
@@ -766,7 +901,8 @@ async fn workspaces(control: &PgPool) -> Result<Vec<(String, PgPool)>, Fault> {
 }
 
 /// [`Compared::Same`] when the chat holds exactly the entries of the document:
-/// every number once, and with it ID, author, bots, step, target, text and time.
+/// every number once, and with it ID, author, bots, step, target, text and time,
+/// and what was deleted by which.
 async fn matches(
     tx: &mut Transaction<'_, Postgres>,
     copy: Replica,
@@ -774,6 +910,15 @@ async fn matches(
     session: i64,
     seats: &Seats,
 ) -> Result<Compared, Fault> {
+    // From the table: the views leave out what was deleted.
+    let last: i64 = sqlx::query_scalar(
+        "SELECT coalesce(max(room_seq), 0) FROM croffle.event_records \
+         WHERE session_id = $1 AND room_seq > 0",
+    )
+    .bind(session)
+    .fetch_one(&mut **tx)
+    .await?;
+    let deleted = deleted(tx, copy, room, (0, i64::MAX)).await?;
     let mut after = 0;
     loop {
         let entries: Vec<Entry> = sqlx::query_as(copy.source().read)
@@ -784,8 +929,8 @@ async fn matches(
             .await?;
         let stored: Vec<Record> = sqlx::query_as(
             "SELECT room_seq, kind, author, author_bot, text, created_at_ms, post, \
-                 image_count, file_count \
-             FROM croffle.chat_events WHERE session_id = $1 AND room_seq > $2 \
+                 image_count, file_count, deleted_by \
+             FROM croffle.event_records WHERE session_id = $1 AND room_seq > $2 \
              ORDER BY room_seq LIMIT $3",
         )
         .bind(session)
@@ -795,10 +940,15 @@ async fn matches(
         .await?;
         let wanted = entries.len();
         if wanted < stored.len()
-            || !entries
-                .into_iter()
-                .zip(&stored)
-                .all(|(entry, stored)| entry.record(seats).is_ok_and(|entry| stored.holds(entry)))
+            || !entries.into_iter().zip(&stored).all(|(entry, stored)| {
+                entry.record(seats, &deleted).is_ok_and(|mut entry| {
+                    // By an entry that this copy still lacks.
+                    if stored.deleted_by == 0 && entry.deleted_by > last {
+                        entry.deleted_by = 0;
+                    }
+                    stored.holds(entry)
+                })
+            })
         {
             return Ok(Compared::Different);
         }

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use croffle_proto::MAX_CREATED_AT_MS;
 
-use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text, files};
+use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text, edits, files};
 use crate::Fault;
 
 /// Most people in a room at once. Provisional until
@@ -360,6 +360,12 @@ pub(super) fn equip(
     Ok(())
 }
 
+/// Whether the time of `msg`, if any, is one a page can show.
+pub(super) fn dated(msg: &Message) -> bool {
+    msg.sent_at
+        .is_none_or(|at| (0..=MAX_CREATED_AT_MS).contains(&at))
+}
+
 /// Anyone who can write in a room can rename it, never a bot.
 fn note(room: &Timeline, msg: &Message, scope: Scope) -> Result<(), Fault> {
     if msg.reply_to.is_some()
@@ -412,9 +418,10 @@ fn transition<'a>(
                 || msg.quote.is_some()
                 || msg.sent_at.is_some()
                 || msg.files.is_some()))
-        || msg
-            .sent_at
-            .is_some_and(|at| !(0..=MAX_CREATED_AT_MS).contains(&at))
+        || msg.of.is_some()
+        || msg.emoji.is_some()
+        || msg.on.is_some()
+        || !dated(msg)
     {
         return Err(Fault::Invalid);
     }
@@ -435,7 +442,7 @@ fn transition<'a>(
     if let Some(quote) = &msg.quote
         && (msg.kind != "message"
             || msg.via_bot
-            || prior(quote).is_none_or(|(_, post)| post.kind == NOTE))
+            || prior(quote).is_none_or(|(_, post)| post.kind == NOTE || edits::is_change(post)))
     {
         return Err(Fault::Invalid);
     }
@@ -501,6 +508,18 @@ fn transition<'a>(
     Ok(())
 }
 
+/// The place of the question that `msg` answers or follows.
+fn asked<'a>(
+    msg: &'a Message,
+    prior: impl Fn(&str) -> Option<(usize, &'a Message)>,
+) -> Option<usize> {
+    let (mut at, mut found) = prior(msg.reply_to.as_deref()?)?;
+    while let Some(parent) = &found.reply_to {
+        (at, found) = prior(parent)?;
+    }
+    Some(at)
+}
+
 /// Append to a known valid timeline. An identical retransmission acknowledges
 /// the original post even after closure; it never adds another copy.
 pub(super) fn append(room: &mut Timeline, msg: Message) -> Result<(), Fault> {
@@ -534,7 +553,25 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     {
         return Err(Fault::Conflict);
     }
-    transition(room, &msg, scope, room.messages.len(), prior)?;
+    let changes = |of: &str| {
+        let of = of.to_owned();
+        room.messages
+            .iter()
+            .filter(move |m| m.of.as_ref() == Some(&of))
+    };
+    if edits::is_change(&msg) && scope != Scope::Exchange {
+        let earlier = changes(msg.of.as_deref().unwrap_or_default());
+        edits::check(room, &msg, true, prior, earlier)?;
+    } else {
+        transition(room, &msg, scope, room.messages.len(), prior)?;
+        // Nobody hears more of a question that its author deleted.
+        if let Some(at) = asked(&msg, prior) {
+            let first = &room.messages[edits::first(&room.messages, at)];
+            if changes(&first.id).any(|change| change.kind == edits::DELETE) {
+                return Err(Fault::Conflict);
+            }
+        }
+    }
     unshared(room.messages.iter().chain([&msg]))?;
     if scope == Scope::Exchange && msg.kind == "message" {
         usage(room)?.record(&msg)?;
@@ -669,6 +706,7 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     let mut usage = Usage::default();
     let mut seen: HashMap<&str, (usize, &Message, bool)> =
         HashMap::with_capacity(room.messages.len());
+    let mut changes: HashMap<&str, Vec<&Message>> = HashMap::new();
     for (position, msg) in room.messages.iter().enumerate() {
         let absent = |id: &str| {
             scope == Scope::LocalHistory
@@ -687,9 +725,23 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
             }
             *answered = true;
         }
-        transition(room, msg, scope, position, |id| {
-            seen.get(id).map(|&(at, m, _)| (at, m))
-        })?;
+        let prior = |id: &str| seen.get(id).map(|&(at, m, _)| (at, m));
+        if edits::is_change(msg) && scope != Scope::Exchange {
+            let earlier = changes.entry(msg.of.as_deref().unwrap_or_default());
+            let earlier = earlier.or_default();
+            edits::check(room, msg, false, prior, earlier.iter().copied())?;
+            earlier.push(msg);
+        } else {
+            transition(room, msg, scope, position, prior)?;
+            if !changes.is_empty()
+                && let Some(at) = asked(msg, prior)
+                && let first = &room.messages[edits::first(&room.messages, at)]
+                && let Some(changes) = changes.get(first.id.as_str())
+                && changes.iter().any(|change| change.kind == edits::DELETE)
+            {
+                return Err(Fault::Conflict);
+            }
+        }
         if seen.insert(&msg.id, (position, msg, false)).is_some() {
             return Err(Fault::Conflict);
         }
@@ -757,6 +809,9 @@ mod tests {
             quote: None,
             sent_at: None,
             files: None,
+            of: None,
+            emoji: None,
+            on: None,
         }
     }
 
@@ -1603,6 +1658,109 @@ mod tests {
         assert!(append_batch_local(&mut room, uneven).is_err());
         append_batch_local(&mut room, both).expect("one reply to several bots");
         validate_local(&room).expect("history");
+    }
+
+    fn change(n: usize, author: &str, kind: &str, of: usize) -> Message {
+        Message {
+            of: Some(message_id(of)),
+            text: if kind == "edit" { "Later" } else { "" }.into(),
+            ..post(n, author, kind, None)
+        }
+    }
+
+    fn reaction(n: usize, author: &str, of: usize, on: bool) -> Message {
+        Message {
+            emoji: Some("🎉".into()),
+            on: Some(on),
+            ..change(n, author, "react", of)
+        }
+    }
+
+    #[test]
+    fn only_its_author_changes_a_post_and_only_until_it_is_deleted() {
+        let mut room = group();
+        append_local(&mut room, post(1, OTHER, "message", None)).expect("a post");
+        append_local(&mut room, ask(2, GUEST, 3)).expect("a question");
+        append_local(&mut room, answer(3, "reply", 2, 3)).expect("an answer");
+        for refused in [
+            change(4, HOST, "edit", 1),
+            change(4, HOST, "delete", 1),
+            // A bot's words are not its owner's to rewrite.
+            change(4, GUEST, "edit", 3),
+            change(4, OTHER, "edit", 9),
+            change(4, OTHER, "edit", 4),
+            reaction(4, HOST, 1, false),
+            Message {
+                emoji: Some("🍩".into()),
+                ..reaction(4, HOST, 1, true)
+            },
+            Message {
+                text: String::new(),
+                ..change(4, OTHER, "edit", 1)
+            },
+            Message {
+                text: "why".into(),
+                ..change(4, OTHER, "delete", 1)
+            },
+            Message {
+                via_bot: true,
+                ..change(4, OTHER, "delete", 1)
+            },
+            Message {
+                on: Some(true),
+                ..change(4, OTHER, "delete", 1)
+            },
+            Message {
+                quote: Some(message_id(1)),
+                ..change(4, OTHER, "edit", 1)
+            },
+            Message {
+                of: Some(message_id(1)),
+                ..post(4, OTHER, "message", None)
+            },
+        ] {
+            reject_local(&mut room, refused);
+        }
+        append_local(&mut room, reaction(4, HOST, 1, true)).expect("a reaction");
+        reject_local(&mut room, reaction(5, HOST, 1, true));
+        append_local(&mut room, change(5, OTHER, "edit", 1)).expect("an edit");
+        reject_local(&mut room, change(6, OTHER, "edit", 5));
+        append_local(&mut room, change(6, GUEST, "delete", 3)).expect("their bot's answer");
+        append_local(&mut room, change(7, OTHER, "delete", 1)).expect("their own");
+        for refused in [
+            change(8, OTHER, "delete", 1),
+            change(8, OTHER, "edit", 1),
+            reaction(8, HOST, 1, false),
+        ] {
+            reject_local(&mut room, refused);
+        }
+        validate_local(&room).expect("history");
+    }
+
+    #[test]
+    fn nobody_answers_a_deleted_question() {
+        let mut room = group();
+        append_batch_local(&mut room, batch()).expect("one question to several bots");
+        let (first, second) = (room.messages[0].clone(), room.messages[1].clone());
+        let to = |msg: &Message| (msg.target.clone(), msg.target_bot);
+        let delete = |of: &Message| Message {
+            of: Some(of.id.clone()),
+            ..change(20, HOST, "delete", 1)
+        };
+        // The first entry stands for the message.
+        reject_local(&mut room, delete(&second));
+        append_local(&mut room, delete(&first)).expect("deleted");
+        for question in [&first, &second] {
+            let (Some(owner), bot) = to(question) else {
+                panic!("a question")
+            };
+            let reply = Message {
+                author_bot: bot,
+                reply_to: Some(question.id.clone()),
+                ..post(21, &owner, "reply", None)
+            };
+            reject_local(&mut room, reply);
+        }
     }
 
     #[test]

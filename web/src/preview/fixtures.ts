@@ -22,6 +22,7 @@ import {
   type TreeChange,
 } from "../features/connection";
 import { RequestError } from "../features/connection/http";
+import { isPostChange } from "../features/connection/postChanges";
 import {
   MAX_TITLE_CHARS,
   checkChange,
@@ -1812,6 +1813,16 @@ function createDemo() {
   };
 }
 
+/** What was done to posts of friend and group chats, by post. */
+function changesOf(events: readonly ChatEvent[]) {
+  const changes = new Map<string, ChatEvent[]>();
+  for (const event of events.filter(isPostChange)) {
+    const { of = "" } = event.post ?? {};
+    changes.set(of, [...(changes.get(of) ?? []), event]);
+  }
+  return changes;
+}
+
 /** The preview's engine: fixture data plus memory-only actions. */
 export function useFixtureEngine(): Engine {
   const [demo] = useState(createDemo);
@@ -1841,6 +1852,7 @@ export function useFixtureEngine(): Engine {
       defaultBrowser: false,
       devices: state.devices,
       events: state.events,
+      postChanges: changesOf(state.events),
       pending: state.pending,
       tree: readTree(state),
       status: "online",

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
 
-use super::Local;
 use super::transport::{self, PendingPost};
+use super::{Local, edits};
 use crate::Fault;
 use crate::db::PgPool;
 use crate::http::AppState;
@@ -76,7 +76,9 @@ pub(super) async fn load(state: &AppState, rooms: &[String]) -> Result<Vec<Head>
         head.behind = older(peers);
         if waiting.contains(&head.room) {
             head.pending = transport::unsent(state, &head.room).await?;
-            head.pending.retain(|post| post.kind == "message");
+            head.pending.retain(|post| {
+                matches!(post.kind.as_str(), "message" | edits::EDIT | edits::DELETE)
+            });
         }
     }
     Ok(heads)

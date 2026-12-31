@@ -6,6 +6,7 @@ import type { ModelOverride, ProblemKey } from "./types";
 import {
   ChatModelSchema,
   type Event,
+  type Post,
   SendChatSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import { problemText } from "./problems";
@@ -140,6 +141,7 @@ export function isPost(
     | "kind"
     | "post"
     | "sessionId"
+    | "text"
   >,
 ): boolean {
   const { post } = event;
@@ -171,20 +173,52 @@ export function isPost(
     (post.toBot === 0n) === (post.to === "") &&
     absentOrId(post.answers) &&
     absentOrId(post.quote) &&
-    absentOrId(post.batch)
+    absentOrId(post.batch) &&
+    hasChanges(event.kind, post) &&
+    (!post.deleted || event.text === "")
+  );
+}
+
+const CHANGE = /^post_(?:edit|delete|react)$/u;
+const MAX_EMOJI_BYTES = 32;
+
+/** Whether `post` has what an entry of `kind` can have besides. */
+function hasChanges(kind: string, post: Post): boolean {
+  const { of, emoji, on, deleted, edited, changed, reactions } = post;
+  const isEmoji = (text: string) =>
+    text !== "" && encoder.encode(text).length <= MAX_EMOJI_BYTES;
+  return (
+    (CHANGE.test(kind) ? isUploadId(of) : of === "") &&
+    (kind === "post_react" ? isEmoji(emoji) : emoji === "" && !on) &&
+    (changed === 0n
+      ? !edited && reactions.length === 0
+      : kind === "post" && !deleted && changed > post.roomSeq) &&
+    (!deleted ||
+      (kind === "post" && post.files.length === 0 && post.quote === "")) &&
+    new Set(reactions.map((reaction) => reaction.emoji)).size ===
+      reactions.length &&
+    reactions.every(
+      ({ emoji: name, by }) =>
+        isEmoji(name) && by.length > 0 && by.every(isUploadId),
+    )
   );
 }
 
 /**
  * Whether `event` is a post that shows in a friend or group chat. What the
- * asker answered to an offer is there for the engines alone, and an edit or a
- * new name of the chat is no message.
+ * asker answered to an offer is there for the engines alone, and an edit, a
+ * new name of the chat or the place of a deleted post is no message.
  */
 export function isShownPost({
   kind,
   post,
 }: Pick<Event, "kind" | "post">): boolean {
-  return kind === "post" && post?.step !== "confirm" && post?.step !== "cancel";
+  return (
+    kind === "post" &&
+    post?.step !== "confirm" &&
+    post?.step !== "cancel" &&
+    post?.deleted !== true
+  );
 }
 
 /** Whether `value` has the shape of an effort level; never Auto. */

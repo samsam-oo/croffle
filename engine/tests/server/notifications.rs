@@ -1735,6 +1735,59 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                 );
             }
 
+            // What changes a post: the first reaction of each person tells the
+            // author of the post, and nobody else hears of anything.
+            fx.alerts(&tab, json!({"replies":true})).await;
+            for (what, author, n, other, news) in [
+                (
+                    "an edit",
+                    friend,
+                    1,
+                    json!({"kind":"edit", "of":id('2')}),
+                    false,
+                ),
+                (
+                    "a reaction to one's post",
+                    friend,
+                    2,
+                    json!({"kind":"react", "of":id('3'), "emoji":"👍", "on":true, "text":""}),
+                    true,
+                ),
+                (
+                    "taking it back",
+                    friend,
+                    3,
+                    json!({"kind":"react", "of":id('3'), "emoji":"👍", "on":false, "text":""}),
+                    false,
+                ),
+                (
+                    "another by the same person",
+                    friend,
+                    4,
+                    json!({"kind":"react", "of":id('3'), "emoji":"🎉", "on":true, "text":""}),
+                    false,
+                ),
+                (
+                    "a reaction to a friend's post",
+                    me,
+                    5,
+                    json!({"kind":"react", "of":id('2'), "emoji":"👍", "on":true, "text":""}),
+                    false,
+                ),
+                (
+                    "a deletion",
+                    friend,
+                    6,
+                    json!({"kind":"delete", "of":id('5'), "text":""}),
+                    false,
+                ),
+            ] {
+                let mut message = group.message('0', author, &other);
+                message["id"] = json!(format!("{n:032x}"));
+                let cursor = group.arrive(&[message]).await;
+                assert_eq!(shows(cursor).await, news, "{what}");
+            }
+
             // One message to two bots.
             let to = |digit: char, bot: i64| {
                 let other = json!({"target":friend, "target_bot":bot, "batch":id('0')});

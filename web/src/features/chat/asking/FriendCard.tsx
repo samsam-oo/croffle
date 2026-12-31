@@ -106,14 +106,17 @@ export function FriendCard({ ask }: { readonly ask: FriendAsk }) {
           ) : null}
         </div>
       </header>
-      <blockquote
-        className="
-          rounded-lg bg-surface px-3 py-2 text-sm wrap-anywhere
-          whitespace-pre-wrap
-        "
-      >
-        <PlainText text={ask.question} />
-      </blockquote>
+      {/* It has none once the question was deleted. */}
+      {ask.question === "" ? null : (
+        <blockquote
+          className="
+            rounded-lg bg-surface px-3 py-2 text-sm wrap-anywhere
+            whitespace-pre-wrap
+          "
+        >
+          <PlainText text={ask.question} />
+        </blockquote>
+      )}
       {problem === null ? null : (
         <p role="alert" className="text-sm wrap-anywhere text-destructive">
           {problem.message}

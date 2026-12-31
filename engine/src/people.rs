@@ -4,6 +4,7 @@
 //! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
+pub(crate) mod edits;
 pub(crate) mod files;
 mod heads;
 pub mod invitation_rooms;
@@ -230,6 +231,26 @@ struct Message {
         skip_serializing_if = "Option::is_none"
     )]
     files: Option<Vec<RoomFile>>,
+    /// The post that an entry of [`edits`] is about, and what a reaction adds
+    /// (`on`) or takes back.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    of: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    emoji: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    on: Option<bool>,
 }
 
 /// The text of a `note`, as JSON: the room has a new name.
@@ -272,6 +293,9 @@ impl Message {
             quote: None,
             sent_at: None,
             files: None,
+            of: None,
+            emoji: None,
+            on: None,
         })
     }
 }
@@ -536,7 +560,8 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
 /// A weak validator for the owner's view. The room version covers people,
 /// messages and status; revision also covers bot-only additions. Times and
 /// quotes only change with a message. Opening or deciding a private request
-/// may precede its visible effect in the room. Read the validator *first* so
+/// may precede its visible effect in the room, and its question can have a new
+/// text. Read the validator *first* so
 /// a concurrent change cannot be missed by the next poll. Unchanged polls
 /// never fetch a transcript or draft. With `log`, what a [`Head`] has counts
 /// too, and a transcript is only read to check a pending request.
@@ -557,7 +582,12 @@ async fn overview(state: &AppState, headers: &HeaderMap, log: bool) -> Result<Re
     let visible: Vec<(String, i32, i64, bool, Option<String>)> = sqlx::query_as(
         "SELECT r.id, CASE WHEN r.direct_owner THEN (p.question ? 'target_bot')::int ELSE r.version END, \
                 CASE WHEN r.direct_owner THEN 0 ELSE r.revision END, \
-                r.replies AND NOT r.direct_owner, p.confirmation \
+                r.replies AND NOT r.direct_owner, \
+                p.confirmation || ':' || (SELECT count(*) \
+                    FROM jsonb_array_elements(r.timeline->'messages') q \
+                    JOIN jsonb_array_elements(r.timeline->'messages') e \
+                        ON e->>'kind' = 'edit' AND e->>'of' = q->>'id' \
+                    WHERE q->>'id' = p.question_id OR q->>'batch' = p.question->>'batch') \
          FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p \
            ON r.status = 'active' AND p.room = r.id AND p.confirmation IS NOT NULL AND p.decision IS NULL \
          WHERE p.confirmation IS NOT NULL OR (NOT r.direct_owner AND (r.status <> 'closed' OR r.id IN ( \
@@ -632,6 +662,7 @@ async fn overview(state: &AppState, headers: &HeaderMap, log: bool) -> Result<Re
                     local.sent_at.clear();
                     local.quotes.clear();
                 }
+                edits::redact(&mut local.room.messages);
                 Listed { local, head }
             })
             .collect();
@@ -749,6 +780,23 @@ enum Change {
     Fetch {
         room: String,
     },
+    /// Gives one's own post another text.
+    Edit {
+        room: String,
+        post: String,
+        text: String,
+    },
+    /// Takes one's own post, or that of one's bot, away for everyone.
+    Delete {
+        room: String,
+        post: String,
+    },
+    React {
+        room: String,
+        post: String,
+        emoji: String,
+        on: bool,
+    },
 }
 
 impl Change {
@@ -769,6 +817,9 @@ impl Change {
                 (room, [Some(offer.as_str()), None])
             }
             Self::Resolve { room, request, .. } => (room, [Some(request.as_str()), None]),
+            Self::Edit { room, post, .. }
+            | Self::Delete { room, post }
+            | Self::React { room, post, .. } => (room, [Some(post.as_str()), None]),
         };
         if !policy::valid_id(room) || !references.into_iter().flatten().all(policy::valid_id) {
             return Err(Fault::Invalid);
@@ -832,6 +883,22 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         Change::Resend { room, id } => transport::resend(state, device, &room, &id).await?,
         Change::Discard { room, id } => transport::discard(state, &room, &id).await?,
         Change::Send(request) => return send(state, device, request).await,
+        Change::Edit { room, post, text } => {
+            let change = edits::Change::Edit(text);
+            return edits::change(state, device, &room, &post, change).await;
+        }
+        Change::Delete { room, post } => {
+            return edits::change(state, device, &room, &post, edits::Change::Delete).await;
+        }
+        Change::React {
+            room,
+            post,
+            emoji,
+            on,
+        } => {
+            let change = edits::Change::React { emoji, on };
+            return edits::change(state, device, &room, &post, change).await;
+        }
         Change::Fetch { room } => {
             if local(state, &room).await?.local_policy.is_none() {
                 return Err(Fault::Forbidden);
@@ -1102,6 +1169,9 @@ async fn respond_to_offer(
             quote: None,
             sent_at: None,
             files: None,
+            of: None,
+            emoji: None,
+            on: None,
         },
     )
     .await

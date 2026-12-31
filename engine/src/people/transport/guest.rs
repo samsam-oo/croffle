@@ -387,6 +387,9 @@ mod tests {
                 quote: None,
                 sent_at: None,
                 files: None,
+                of: None,
+                emoji: None,
+                on: None,
             }],
         };
         let mut incoming = room.clone();

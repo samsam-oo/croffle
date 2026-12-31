@@ -15,7 +15,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{Fault, Member, Message, Timeline, id, normalize_roster, normalize_seats, policy};
 use crate::federation::{enqueue_needing, settings, supports};
-use crate::people::files;
+use crate::people::{edits, files};
 
 pub(super) use delivery::{audience, broadcast, departure};
 pub(crate) use pending::{PendingPost, discard, resend, unsent, waiting};
@@ -102,8 +102,8 @@ const OLD_FIELDS: [&str; 10] = [
 ];
 
 /// What every server must support that stores `messages`, a JSON array. All that
-/// take files take the other additions.
-fn needs(messages: &Value) -> &'static [&'static str] {
+/// take files or changes of posts take the other additions.
+fn needs(messages: &Value) -> Vec<&'static str> {
     let old = |message: &Value| {
         message["kind"]
             .as_str()
@@ -112,13 +112,15 @@ fn needs(messages: &Value) -> &'static [&'static str] {
                 .as_object()
                 .is_some_and(|fields| fields.keys().all(|key| OLD_FIELDS.contains(&key.as_str())))
     };
-    match messages.as_array() {
-        Some(messages) if messages.iter().any(|message| !message["files"].is_null()) => {
-            &["room_log", files::FEATURE]
-        }
-        Some(messages) if !messages.iter().all(old) => &["room_log"],
-        _ => &[],
+    let messages = messages.as_array().map_or(&[][..], Vec::as_slice);
+    if messages.iter().all(old) {
+        return Vec::new();
     }
+    let with = |key: &str| messages.iter().any(|message| !message[key].is_null());
+    let mut needs = vec!["room_log"];
+    needs.extend(with("files").then_some(files::FEATURE));
+    needs.extend(with("of").then_some(edits::FEATURE));
+    needs
 }
 
 /// Without these an entry stays the same one under the same number. An older
@@ -175,7 +177,7 @@ async fn outdated(
     for message in messages.as_array_mut().into_iter().flatten() {
         strip(message, &ADDITIONS);
     }
-    let mut needed = needs(&messages).to_vec();
+    let mut needed = needs(&messages);
     needed.extend(policy::needed(&timeline.members));
     behind(db, users, &needed).await
 }
@@ -245,7 +247,7 @@ pub(crate) async fn outdated_guests(
     for message in messages.as_array_mut().into_iter().flatten() {
         strip(message, &ADDITIONS);
     }
-    let mut needed = needs(&messages).to_vec();
+    let mut needed = needs(&messages);
     needed.extend(policy::needed(&timeline.members));
     // Whoever left and stays away still counts, with their bots.
     let mut people = members.len();
@@ -280,7 +282,7 @@ async fn send(
     epoch: &str,
     action: Value,
 ) -> Result<(), Fault> {
-    let mut needs = needs(&action["messages"]).to_vec();
+    let mut needs = needs(&action["messages"]);
     needs.extend(roster_needs(&action));
     let mut body = json!({"room": room, "epoch": epoch});
     body["action"] = action;
@@ -468,6 +470,14 @@ mod tests {
         assert_eq!(
             needs(&json!([message(), with_files])),
             ["room_log", "files"]
+        );
+        let mut reaction = message();
+        reaction["kind"] = json!("react");
+        reaction["of"] = json!("a");
+        assert_eq!(needs(&json!([reaction])), ["room_log", "edits"]);
+        assert_eq!(
+            needs(&json!([with_files, reaction])),
+            ["room_log", "files", "edits"]
         );
     }
 }

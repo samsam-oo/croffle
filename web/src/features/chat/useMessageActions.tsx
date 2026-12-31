@@ -186,7 +186,19 @@ export function useMessageActions<T extends MessageTarget>({
                 },
               },
             ]),
-        ...(unsent === undefined ? (others?.(target) ?? []) : []),
+        ...(unsent === undefined ? (others?.(target) ?? []) : []).map(
+          (action) => {
+            const { blocked } = action;
+            return blocked === undefined
+              ? action
+              : {
+                  ...action,
+                  run: () => {
+                    tell(() => blocked);
+                  },
+                };
+          },
+        ),
         ...(branching === undefined ||
         key === undefined ||
         !branching.forks(key)

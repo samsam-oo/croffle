@@ -6,6 +6,7 @@ use super::{
     Fault, Json, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json, outdated,
     pending, send, settings,
 };
+use crate::people::edits;
 
 #[derive(sqlx::FromRow)]
 struct Peer {
@@ -121,7 +122,7 @@ async fn page(
 ) -> Result<(), Fault> {
     let at = peer.queued as usize;
     let end = (at + PAGE).min(peer.history as usize);
-    let messages = timeline.messages.get(at..end).ok_or(Fault::Conflict)?;
+    let messages = edits::withheld(&timeline.messages, at, end).ok_or(Fault::Conflict)?;
     send(
         db,
         &peer.domain,

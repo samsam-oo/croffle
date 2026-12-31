@@ -55,6 +55,9 @@ interface PostFields {
   readonly quote?: string;
   readonly batch?: string;
   readonly files?: NonNullable<MessageInitShape<typeof PostSchema>["files"]>;
+  readonly deleted?: boolean;
+  readonly edited?: boolean;
+  readonly reactions?: { emoji: string; by: string[] }[];
 }
 
 /** The entry numbered `seq` of the room, an hour before noon by default. */
@@ -371,7 +374,7 @@ describe("the posts of a chat with friends in the log", () => {
     expect(posts).toHaveBeenCalledExactlyOnceWith(BigInt(SESSION), ["old"]);
   });
 
-  it("never offers to take back, edit or fork a post", async () => {
+  it("never offers to take back or fork a post", async () => {
     const { user, log } = open([entry(1, "Mine", { author: "lea" })]);
     await user.pointer({
       keys: "[MouseRight]",
@@ -381,13 +384,207 @@ describe("the posts of a chat with friends in the log", () => {
       (item) => item.textContent,
     );
     expect(names.join()).toMatch(/Read by/u);
-    expect(names.join()).not.toMatch(/take back|edit|fork|rewind/iu);
+    expect(names.join()).not.toMatch(/take back|fork|rewind/iu);
+  });
+});
+
+describe("changing a post", () => {
+  const EDITS = { can: new Set(["room_log", "live", "edits"] as const) };
+  const mine = entry(1, "Mine", { author: "lea" });
+
+  const choose = async (
+    { user, log }: ReturnType<typeof open>,
+    text: string,
+    name: string,
+  ) => {
+    await user.pointer({ keys: "[MouseRight]", target: log().getByText(text) });
+    await user.click(await screen.findByRole("menuitem", { name }));
+  };
+
+  it("edits in the message field, whose draft waits meanwhile", async () => {
+    const room = open([mine], { log: EDITS });
+    const { user, field, run } = room;
+    await user.type(field(), "A draft");
+    await choose(room, "Mine", "Edit");
+    const editor = screen.getByRole("form", { name: "Editing message" });
+    expect(within(editor).getByRole("textbox")).toHaveFocus();
+    await user.type(within(editor).getByRole("textbox"), "!{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "edit",
+      room: "room",
+      post: "p1",
+      text: "Mine!",
+    });
+    await waitFor(() => {
+      expect(editor).not.toBeInTheDocument();
+    });
+    expect(field()).toHaveValue("A draft");
+  });
+
+  it("keeps what was typed when it could not be saved", async () => {
+    const room = open([mine], { log: EDITS });
+    room.run.mockRejectedValueOnce(new Error("refused"));
+    await choose(room, "Mine", "Edit");
+    const editor = screen.getByRole("form", { name: "Editing message" });
+    const field = within(editor).getByRole("textbox");
+    await room.user.type(field, "!{Enter}");
+    await waitFor(() => {
+      expect(editor).toHaveAttribute("aria-busy", "false");
+    });
+    expect(field).toHaveValue("Mine!");
+    // Escape leaves the post as it was.
+    await room.user.type(field, "{Escape}");
+    expect(editor).not.toBeInTheDocument();
+    expect(room.run).toHaveBeenCalledOnce();
+  });
+
+  it("deletes only after saying what that does", async () => {
+    const room = open([mine], { log: EDITS });
+    await choose(room, "Mine", "Delete");
+    const dialog = within(screen.getByRole("dialog"));
+    expect(
+      dialog.getByText(
+        "Deleted for everyone in this chat. Copies on other servers and in backups may remain.",
+      ),
+    ).toBeVisible();
+    expect(room.run).not.toHaveBeenCalled();
+    await room.user.click(dialog.getByRole("button", { name: "Delete" }));
+    expect(room.run).toHaveBeenCalledExactlyOnceWith({
+      op: "delete",
+      room: "room",
+      post: "p1",
+    });
+  });
+
+  it("offers only what the user may do", async () => {
+    const { user, log } = open(
+      [
+        entry(1, "Kai's"),
+        entry(2, "My bot's", {
+          author: "lea",
+          authorBot: 1,
+          step: "reply",
+          answers: "p1",
+        }),
+      ],
+      { log: EDITS },
+    );
+    const names = async (text: string) => {
+      await user.pointer({
+        keys: "[MouseRight]",
+        target: log().getByText(text),
+      });
+      const items = await screen.findAllByRole("menuitem");
+      await user.keyboard("{Escape}");
+      return items.map(({ textContent }) => textContent);
+    };
+    const theirs = await names("Kai's");
+    expect(theirs).toContain("React");
+    expect(theirs).not.toContain("Edit");
+    expect(theirs).not.toContain("Delete");
+    const bots = await names("My bot's");
+    expect(bots).toContain("Delete");
+    expect(bots).not.toContain("Edit");
+  });
+
+  it("says whose server is too old instead of doing it", async () => {
+    const room = open([mine], { log: { behind: ["kai"] } });
+    await choose(room, "Mine", "Edit");
+    expect(
+      await screen.findByText(/The Croffle server of Kai needs an update/u),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("form", { name: "Editing message" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows a deleted post as one that nothing can be done with", async () => {
+    const { user, log } = open(
+      [
+        entry(1, "", { deleted: true }),
+        entry(2, "I agree", { author: "lea", quote: "p1" }),
+      ],
+      { log: EDITS },
+    );
+    const post = within(log().getByRole("article", { name: "Kai" }));
+    expect(post.queryByRole("button")).not.toBeInTheDocument();
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: post.getByText("Deleted message"),
+    });
+    expect(screen.queryByRole("menuitem")).not.toBeInTheDocument();
+    expect(log().getByRole("article", { name: "You" })).toHaveTextContent(
+      "Deleted message",
+    );
+  });
+
+  it("adds and takes back reactions, and tells whose they are", async () => {
+    const room = open(
+      [
+        entry(1, "Party?", {
+          edited: true,
+          reactions: [
+            { emoji: "👍", by: ["lea", "ben"] },
+            { emoji: "🎉", by: ["kai"] },
+          ],
+        }),
+      ],
+      { log: EDITS },
+    );
+    const { user, log, run } = room;
+    expect(log().getByText("edited")).toBeVisible();
+    const own = log().getByRole("button", {
+      name: "Thumbs up, 2 people: You and Ben",
+    });
+    expect(own).toHaveAttribute("aria-pressed", "true");
+    await user.click(own);
+    expect(run).toHaveBeenLastCalledWith({
+      op: "react",
+      room: "room",
+      post: "p1",
+      emoji: "👍",
+      on: false,
+    });
+    await choose(room, "Party?", "React");
+    await user.click(screen.getByRole("button", { name: "Heart" }));
+    expect(run).toHaveBeenLastCalledWith({
+      op: "react",
+      room: "room",
+      post: "p1",
+      emoji: "❤️",
+      on: true,
+    });
+    await choose(room, "Party?", "Who reacted");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Kai");
+  });
+
+  it("offers to send again an edit that another server did not take", async () => {
+    const { user, run } = open([mine], {
+      log: {
+        ...EDITS,
+        pending: [
+          {
+            id: "change",
+            kind: "edit",
+            of: "p1",
+            text: "Mine!",
+            state: "not_sent",
+          },
+        ],
+      },
+    });
+    await user.click(screen.getByRole("button", { name: /send again/iu }));
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "resend",
+      room: "room",
+      id: "change",
+    });
   });
 });
 
 describe("a post on its way", () => {
   const pending = (state: "sending" | "not_sent") => ({
-    pending: [{ id: "new", text: "See you", state }],
+    pending: [{ id: "new", kind: "message" as const, text: "See you", state }],
   });
 
   it("stays the same element until the room has it", async () => {

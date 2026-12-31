@@ -34,6 +34,7 @@ use crate::support::TestServer;
 use crate::support::domain;
 
 mod asks;
+mod edits;
 mod files;
 mod rejoin;
 

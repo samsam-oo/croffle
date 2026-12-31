@@ -27,6 +27,7 @@ use sqlx::{PgConnection, PgExecutor};
 use tokio::sync::Semaphore;
 use tokio::time::{self, Instant};
 
+use super::edits::{self, Latest};
 use super::{Message, policy};
 use crate::accounts::Accounts;
 use crate::ai::compact::json_line;
@@ -261,14 +262,32 @@ pub(super) async fn keep(
     Ok(())
 }
 
-/// Orders whatever files of `messages`, new in `room`, are not here yet.
+/// Orders whatever files of the `messages` of `room` from the place `from` on,
+/// which are new, are not here yet, and none that was deleted by now.
 pub(super) async fn expect(
     db: &mut PgConnection,
     room: &str,
     messages: &[Message],
+    from: usize,
 ) -> Result<(), Fault> {
+    let new = &messages[from..];
+    let latest = Latest::of(new);
+    if from > 0 && new.iter().any(|message| message.kind == edits::DELETE) {
+        let ids: Vec<&str> = named(&messages[..from])
+            .filter(|(message, _)| latest.deleted(message))
+            .map(|(_, file)| file.id.as_str())
+            .collect();
+        sqlx::query(
+            "DELETE FROM croffle.chat_files \
+             WHERE room = $1 AND name = ANY ($2) AND source IS NOT NULL",
+        )
+        .bind(room)
+        .bind(ids)
+        .execute(&mut *db)
+        .await?;
+    }
     let (mut ids, mut sizes, mut digests, mut authors) = (vec![], vec![], vec![], vec![]);
-    for (message, file) in named(messages) {
+    for (message, file) in named(new).filter(|(message, _)| !latest.deleted(message)) {
         ids.push(file.id.as_str());
         sizes.push(i32::try_from(file.total()).map_err(|_| Fault::Invalid)?);
         digests.push(file.sha256.as_str());
@@ -331,7 +350,7 @@ pub(super) async fn retry(control: &PgPool, room: &str) -> Result<(), Fault> {
 
 /// The part from byte `at` of a file of `room`, for the server `peer`: the one
 /// that orders the room, or one with someone in it where this one does. `None`
-/// also while this server lacks the file itself.
+/// also while this server lacks the file itself, and once its post is deleted.
 pub(crate) async fn part(
     pool: &PgPool,
     peer: &str,
@@ -348,7 +367,11 @@ pub(crate) async fn part(
          JOIN croffle.local_rooms r ON r.id = f.room \
          WHERE f.room = $1 AND f.name = $2 AND f.source IS NULL AND f.size > $4 \
            AND (r.origin = $3 OR (r.origin IS NULL AND r.status = 'active' AND EXISTS ( \
-               SELECT FROM croffle.room_peers p WHERE p.room = r.id AND p.domain = $3)))",
+               SELECT FROM croffle.room_peers p WHERE p.room = r.id AND p.domain = $3))) \
+           AND NOT EXISTS (SELECT FROM jsonb_array_elements(r.timeline->'messages') d \
+               JOIN jsonb_array_elements(r.timeline->'messages') m ON m->>'id' = d->>'of' \
+               WHERE d->>'kind' = 'delete' \
+                   AND m->'files' @> jsonb_build_array(jsonb_build_object('id', $2::text)))",
     )
     .bind(room)
     .bind(file)

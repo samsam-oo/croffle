@@ -3608,9 +3608,20 @@ agreeing, everything stays as in the older versions.
   also after their author left. A friend's bot that answers a question gets its
   images and up to 16 KiB of text of its files, as data and not as
   instructions.
+- **Editing and deleting.** People edit only their own messages and delete only
+  those and what their own bot answered. The latest text is the only one that
+  the app, search, the list, quotes, the Inbox and bots get. Deleting takes the
+  post with all its edits and pictures out of all of these, for every account
+  at once and for good; undoing, copying or repairing a chat does not bring it
+  back. It is not erasure: the engine keeps the entry in the room's record and
+  in backups, and so do other servers, which a dishonest one can go on showing.
+  A server that joins later gets a placeholder instead of the text. Someone who
+  left before the deletion keeps what they had. A question deleted while it is
+  open is withdrawn, and an answer to it is not posted.
 - **Alerts.** Every new post by someone else can alert, once per device. An
   offer to you and a mention are Important, everything else follows the replies
-  setting. The text is fixed: it names no person, room or excerpt. **Muted**
+  setting. The first reaction of each person to your post alerts you like a
+  reply; edits, deletions and other reactions alert nobody. The text is fixed: it names no person, room or excerpt. **Muted**
   also silences mentions. Your own posts, history from before you joined and
   what arrived before the change never alert.
 
@@ -6113,6 +6124,11 @@ TLS checks of the exchange.
   room. A broken transfer goes on where it stopped. Bytes with another digest
   are thrown away; after five failures the server asks again only when a person
   does. Other failures wait up to an hour. No image or file can be sent while a
+  member's server cannot take them.
+- **Edits, deletions and reactions** are entries in the order of the room, with
+  the same proof as a post, which covers the post they are about, the emoji and
+  the text. Every server checks again who may do it. A server that was offline
+  hides a deleted post with the delivery that tells of it. None is sent while a
   member's server cannot take them.
 - **Older servers.** The answer to the first message lists what a server
   supports. Without one, nothing is sent that an older server would refuse.

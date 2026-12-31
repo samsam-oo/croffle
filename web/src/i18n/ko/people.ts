@@ -231,6 +231,37 @@ export default {
   "people.rename.unavailable": "지금은 이 채팅의 이름을 바꿀 수 없어요.",
   "people.files.older":
     "아직 여기에 이미지와 파일을 보낼 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.edit": "수정",
+  "people.edit.hint": "Enter로 저장, Shift+Enter로 줄바꿈, Esc로 취소해요.",
+  "people.edit.older":
+    "아직 여기서는 메시지를 수정하거나 삭제하거나 반응을 남길 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.edit.save": "저장",
+  "people.edit.unavailable":
+    "지금은 이 채팅에서 메시지를 수정하거나 삭제하거나 반응을 남길 수 없어요.",
+  "people.edited": "수정됨",
+  "people.delete": "삭제",
+  "people.delete.confirm": "삭제",
+  "people.delete.copies": "다른 서버와 백업에는 사본이 남아 있을 수 있어요.",
+  "people.delete.everyone": "이 채팅의 모두에게서 삭제돼요.",
+  "people.delete.title": "이 메시지를 삭제할까요?",
+  "people.react": "반응 남기기",
+  "people.react.chip": "{emoji} {count}명: {names}",
+  "people.react.group": "반응",
+  "people.react.heart": "하트",
+  "people.react.laugh": "웃겨요",
+  "people.react.party": "축하해요",
+  "people.react.sad": "슬퍼요",
+  "people.react.surprise": "놀라워요",
+  "people.react.thanks": "고마워요",
+  "people.react.thumbsDown": "별로예요",
+  "people.react.thumbsUp": "좋아요",
+  "people.react.who": "반응한 사람",
+  "people.change.deleting": "삭제하고 있어요…",
+  "people.change.discard": "그대로 두기",
+  "people.change.notDeleted": "누가 들어오거나 나가서 아직 삭제하지 못했어요.",
+  "people.change.notEdited":
+    "누가 들어오거나 나가서 수정한 내용을 보내지 못했어요.",
+  "people.change.saving": "수정한 내용을 보내고 있어요…",
   "people.files.unavailable":
     "지금은 이 채팅에 이미지와 파일을 보낼 수 없어요.",
 
@@ -305,6 +336,8 @@ export default {
   "people.room.start": "채팅방 시작",
   "people.room.waiting": "호스트가 시작하기를 기다리고 있어요.",
 
+  "people.problem.changedOften":
+    "이 메시지를 너무 여러 번 바꿨어요. 새 메시지로 써 주세요.",
   "people.problem.addressUnreachable":
     "요청을 보내지 못했어요. 주소나 내 서버의 페더레이션 설정을 확인해 주세요.",
   "people.problem.alreadyConnected":

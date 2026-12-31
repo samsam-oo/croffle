@@ -94,6 +94,16 @@ pub const UPLOAD_ID_BYTES: usize = 32;
 /// Longest [`v1::PostFile::name`], in characters.
 pub const MAX_FILE_NAME_CHARS: usize = 128;
 
+/// Most [`v1::Post::reactions`], and most accounts of each.
+pub const MAX_POST_REACTIONS: usize = 8;
+pub const MAX_REACTORS: usize = 64;
+
+/// Longest [`v1::PostReaction::emoji`] and [`v1::Post::emoji`], in bytes.
+pub const MAX_EMOJI_BYTES: usize = 32;
+
+/// Kinds of the entries that change a post.
+const CHANGES: [&str; 3] = ["post_edit", "post_delete", "post_react"];
+
 /// [`v1::Event::kind`] of a gallery the AI shows.
 pub const ASSISTANT_IMAGES: &str = "assistant_images";
 
@@ -287,6 +297,7 @@ fn validate_event(event: &v1::Event) -> Result<(), WireError> {
         check(event.bot_id == 0, "bot_id")?;
         check(event.session_id > 0, "session_id")?;
         validate_post(post)?;
+        validate_changes(event, post)?;
     } else {
         check(event.actor_id > 0, "actor_id")?;
     }
@@ -352,6 +363,53 @@ fn validate_post(post: &v1::Post) -> Result<(), WireError> {
                 && file.size > 0
         }),
         "files",
+    )
+}
+
+/// What only some kinds of entries have.
+fn validate_changes(event: &v1::Event, post: &v1::Post) -> Result<(), WireError> {
+    let kind = event.kind.as_str();
+    check(
+        CHANGES.contains(&kind) == !post.of.is_empty() && (post.of.is_empty() || is_id(&post.of)),
+        "of",
+    )?;
+    let is_emoji = |emoji: &str| (1..=MAX_EMOJI_BYTES).contains(&emoji.len());
+    let reacts = kind == "post_react";
+    check(
+        if reacts {
+            is_emoji(&post.emoji)
+        } else {
+            post.emoji.is_empty() && !post.on
+        },
+        "emoji",
+    )?;
+    check(
+        !post.deleted
+            || (kind == POST
+                && event.text.is_empty()
+                && post.files.is_empty()
+                && post.quote.is_empty()
+                && post.changed == 0),
+        "deleted",
+    )?;
+    check(
+        post.changed == 0 || (kind == POST && post.changed > post.room_seq),
+        "changed",
+    )?;
+    check(!post.edited || post.changed > 0, "edited")?;
+    let reactions = &post.reactions;
+    check(
+        reactions.len() <= MAX_POST_REACTIONS
+            && (reactions.is_empty() || post.changed > 0)
+            && reactions.iter().enumerate().all(|(at, reaction)| {
+                is_emoji(&reaction.emoji)
+                    && (1..=MAX_REACTORS).contains(&reaction.by.len())
+                    && reaction.by.iter().all(|user| is_id(user))
+                    && reactions[..at]
+                        .iter()
+                        .all(|other| other.emoji != reaction.emoji)
+            }),
+        "reactions",
     )
 }
 
@@ -608,7 +666,55 @@ mod tests {
             quote: id(),
             batch: id(),
             files: Vec::new(),
+            of: String::new(),
+            emoji: String::new(),
+            on: false,
+            deleted: false,
+            edited: false,
+            changed: 0,
+            reactions: Vec::new(),
         }
+    }
+
+    /// The largest reaction there can be.
+    fn reaction(emoji: char) -> v1::PostReaction {
+        v1::PostReaction {
+            emoji: emoji.to_string().repeat(MAX_EMOJI_BYTES / emoji.len_utf8()),
+            by: vec!["ab".repeat(UPLOAD_ID_BYTES / 2); MAX_REACTORS],
+        }
+    }
+
+    fn of(c: &str) -> Post {
+        Post {
+            of: c.repeat(UPLOAD_ID_BYTES),
+            ..Post::default()
+        }
+    }
+
+    fn changed(changed: i64, reactions: Vec<v1::PostReaction>) -> Post {
+        Post {
+            changed,
+            reactions,
+            ..Post::default()
+        }
+    }
+
+    /// The smallest entry of a kind of its own.
+    fn entry(kind: &str, post: Post) -> Envelope {
+        let id = |c: &str| c.repeat(UPLOAD_ID_BYTES);
+        envelope(Payload::Event(Event {
+            text: String::new(),
+            ..posted(
+                kind,
+                Post {
+                    room_seq: 1,
+                    author: id("a"),
+                    id: id("b"),
+                    step: "message".to_owned(),
+                    ..post
+                },
+            )
+        }))
     }
 
     /// The largest file of a post.
@@ -1073,6 +1179,77 @@ mod tests {
             ),
             (event_post("post", post()), Ok(())),
             (event_post("post_note", post()), Ok(())),
+            (entry("post_edit", of("c")), Ok(())),
+            (entry("post_delete", of("c")), Ok(())),
+            (entry("post_edit", Post::default()), invalid("of")),
+            (entry("post_edit", of("C")), invalid("of")),
+            (entry("post", of("c")), invalid("of")),
+            (entry("post_react", of("c")), invalid("emoji")),
+            (
+                entry(
+                    "post_react",
+                    Post {
+                        emoji: "\u{1F44D}".to_owned(),
+                        on: true,
+                        ..of("c")
+                    },
+                ),
+                Ok(()),
+            ),
+            (
+                entry(
+                    "post_edit",
+                    Post {
+                        on: true,
+                        ..of("c")
+                    },
+                ),
+                invalid("emoji"),
+            ),
+            (
+                entry(
+                    "post",
+                    Post {
+                        deleted: true,
+                        ..Post::default()
+                    },
+                ),
+                Ok(()),
+            ),
+            (
+                event_post(
+                    "post",
+                    Post {
+                        deleted: true,
+                        quote: String::new(),
+                        ..post()
+                    },
+                ),
+                invalid("deleted"),
+            ),
+            (
+                entry(
+                    "post",
+                    Post {
+                        edited: true,
+                        ..Post::default()
+                    },
+                ),
+                invalid("edited"),
+            ),
+            (entry("post", changed(1, Vec::new())), invalid("changed")),
+            (
+                entry("post", changed(2, vec![reaction('a'), reaction('b')])),
+                Ok(()),
+            ),
+            (
+                entry("post", changed(2, vec![reaction('a'), reaction('a')])),
+                invalid("reactions"),
+            ),
+            (
+                entry("post", changed(0, vec![reaction('a')])),
+                invalid("reactions"),
+            ),
             (
                 event_post(
                     "post",
@@ -1275,6 +1452,13 @@ mod tests {
             post: Some(
                 Post {
                     files: vec![post_file(); MAX_CHAT_ATTACHMENTS],
+                    of: "ab".repeat(UPLOAD_ID_BYTES / 2),
+                    emoji: "a".repeat(MAX_EMOJI_BYTES),
+                    on: true,
+                    deleted: true,
+                    edited: true,
+                    changed: -1,
+                    reactions: vec![reaction('a'); MAX_POST_REACTIONS],
                     ..post()
                 }
                 .into(),

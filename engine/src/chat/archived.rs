@@ -57,8 +57,8 @@ const LIST: &str = concat!(
             s.archived, coalesce(f.archived, false) AS archived_by_folder, \
             greatest(r.archived_at_ms, f.archived_at_ms) AS archived_at_ms, \
             floor(extract(epoch FROM s.created_at) * 1000)::bigint AS created_at_ms, \
-            coalesce((SELECT max(e.cursor) FROM croffle.chat_events e \
-                WHERE e.session_id = s.id AND e.cursor <= $3 \
+            coalesce((SELECT max(e.cursor) FROM croffle.event_records e \
+                WHERE e.session_id = s.id AND e.cursor <= $3 AND e.hidden_by = 0 \
                     AND CASE WHEN e.room_seq = 0 \
                         THEN e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', 'notice', \
                             'notice_sent', 'job_state', 'chat_rewound', 'chat_restored') \
@@ -87,10 +87,15 @@ const LIST: &str = concat!(
                 'cut', x.start > 1, 'text', substr(e.text, x.start, $22), \
                 'more', char_length(e.text) >= x.start + $22) AS message_source \
             FROM croffle.chat_events e CROSS JOIN LATERAL ( \
-                SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
-                WHERE n.session_id = e.session_id AND n.cursor >= e.cursor AND n.cursor <= $3 \
+                (SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
+                WHERE e.of_seq = 0 AND n.session_id = e.session_id AND n.cursor >= e.cursor \
+                    AND n.cursor <= $3 \
                     AND n.kind NOT IN ('import_user_part', 'import_assistant_part') \
-                ORDER BY n.cursor LIMIT 1 \
+                ORDER BY n.cursor LIMIT 1) \
+                UNION ALL \
+                SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
+                WHERE e.of_seq > 0 AND n.session_id = e.session_id AND n.room_seq > 0 \
+                    AND n.room_seq = e.of_seq \
             ) m CROSS JOIN LATERAL ( \
                 SELECT greatest(min(strpos(lower(e.text), lower(w))) - $21, 1) AS start \
                 FROM unnest($14::text[]) w \
@@ -99,9 +104,11 @@ const LIST: &str = concat!(
                 AND e.session_id = c.id AND e.cursor <= $3 \
                 AND (e.kind IN ('user', 'assistant', 'assistant_part', \
                     'import_user', 'import_assistant', \
-                    'import_user_part', 'import_assistant_part') OR ",
+                    'import_user_part', 'import_assistant_part', 'post_edit') OR ",
     posts::shown!("e"),
-    ") AND NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
+    ") AND NOT ",
+    posts::superseded!("e"),
+    " AND NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
                     WHERE strpos(lower(e.text), lower(w)) = 0) \
             ORDER BY e.cursor DESC LIMIT 1 \
         ) hit ON true WHERE \
@@ -119,7 +126,7 @@ const LIST: &str = concat!(
                         AND NOT EXISTS (SELECT 1 FROM unnest($14::text[]) w \
                             WHERE strpos(lower(b.name), lower(w)) = 0)) \
                 OR hit.message_source IS NOT NULL) \
-    ) SELECT k.*, (SELECT nullif(e.created_at_ms, 0) FROM croffle.chat_events e \
+    ) SELECT k.*, (SELECT nullif(e.created_at_ms, 0) FROM croffle.event_records e \
         WHERE e.cursor = k.activity) AS last_activity_at_ms, \
         coalesce((SELECT jsonb_agg(jsonb_build_object('id', b.id, 'name', b.name) \
             ORDER BY b.id <> k.bot_id, array_position(k.members, b.id), b.id) \

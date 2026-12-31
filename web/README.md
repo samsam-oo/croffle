@@ -147,7 +147,8 @@ loads in pages. `PeopleGet` with `log: true` then leaves the posts out. The
 screen also shows who is typing, a bot's answer as it is written, and how many
 have not read a post. Rename it from its title. Images and files work as in a
 chat with a bot; one that is still on its way from another server says so, and
-can be asked for again when it takes long. What an older server in the
+can be asked for again when it takes long. The menu of a post reacts to it,
+edits it in the message field, or deletes it for everyone. What an older server in the
 room can't do is off, with a note that names whose server needs an update.
 With an older engine, or the setting off, rooms work as before.
 

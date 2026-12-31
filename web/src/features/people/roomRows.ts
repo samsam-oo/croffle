@@ -227,9 +227,15 @@ export function isLine(row: LogRow | undefined): row is RoomLine {
   return row !== undefined && "line" in row;
 }
 
-/** What the asker said to an offer is for the servers alone. */
+/**
+ * What the asker said to an offer is for the servers alone, and a change of a
+ * post shows with the post.
+ */
 function isHidden({ seq, kind }: Message): boolean {
-  return seq !== undefined && (kind === "confirm" || kind === "cancel");
+  return (
+    kind === "change" ||
+    (seq !== undefined && (kind === "confirm" || kind === "cancel"))
+  );
 }
 
 /** The one answer to `question`, before and after there is a post of it. */
@@ -390,7 +396,9 @@ export function roomRows(
       adjacent: question !== undefined && question === before,
       // What answers it may be among the posts that are not loaded.
       waits:
-        newer || (question !== undefined && hasEnded(question))
+        newer ||
+        (question !== undefined &&
+          (question.deleted === true || hasEnded(question)))
           ? []
           : posts.flatMap((post) => {
               const own = said.get(post.id);

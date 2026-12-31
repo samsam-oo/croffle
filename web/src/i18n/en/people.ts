@@ -229,6 +229,41 @@ export default {
   "people.rename.unavailable": "This chat can’t be renamed right now.",
   "people.files.older":
     "Images and files can’t be sent here yet. The Croffle server of {names} needs an update first.",
+  "people.edit": "Edit",
+  "people.edit.hint":
+    "Enter to save, Shift+Enter for a new line, Escape to cancel.",
+  "people.edit.older":
+    "Messages can’t be edited, deleted or reacted to here yet. The Croffle server of {names} needs an update first.",
+  "people.edit.save": "Save",
+  "people.edit.unavailable":
+    "Messages can’t be edited, deleted or reacted to in this chat right now.",
+  "people.edited": "edited",
+  "people.delete": "Delete",
+  "people.delete.confirm": "Delete",
+  "people.delete.copies": "Copies on other servers and in backups may remain.",
+  "people.delete.everyone": "Deleted for everyone in this chat.",
+  "people.delete.title": "Delete this message?",
+  "people.react": "React",
+  "people.react.chip": {
+    one: "{emoji}, {count} person: {names}",
+    other: "{emoji}, {count} people: {names}",
+  },
+  "people.react.group": "Reactions",
+  "people.react.heart": "Heart",
+  "people.react.laugh": "Laugh",
+  "people.react.party": "Celebrate",
+  "people.react.sad": "Sad",
+  "people.react.surprise": "Surprised",
+  "people.react.thanks": "Thanks",
+  "people.react.thumbsDown": "Thumbs down",
+  "people.react.thumbsUp": "Thumbs up",
+  "people.react.who": "Who reacted",
+  "people.change.deleting": "Deleting…",
+  "people.change.discard": "Leave it as it is",
+  "people.change.notDeleted":
+    "Not deleted yet, because someone joined or left.",
+  "people.change.notEdited": "Edit not sent, because someone joined or left.",
+  "people.change.saving": "Sending your edit…",
   "people.files.unavailable":
     "Images and files can’t be sent in this chat right now.",
 
@@ -302,6 +337,8 @@ export default {
   "people.room.start": "Start room",
   "people.room.waiting": "Waiting for the host to start.",
 
+  "people.problem.changedOften":
+    "You changed this message too often. Write a new one instead.",
   "people.problem.addressUnreachable":
     "Could not send the request. Check the address or your server’s federation.",
   "people.problem.alreadyConnected":

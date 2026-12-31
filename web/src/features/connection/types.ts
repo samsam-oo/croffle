@@ -789,4 +789,9 @@ export interface Engine {
    * chats are `chat_read` events in `events`. Absent (fixtures): none.
    */
   roomReads?: ReadonlyMap<string, number>;
+  /**
+   * The edits, deletions and reactions told since this page loaded, for posts
+   * it has or gets from elsewhere; see `withChanges`. Absent (fixtures): none.
+   */
+  postChanges?: ReadonlyMap<string, readonly Event[]>;
 }

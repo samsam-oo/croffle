@@ -14,7 +14,7 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::super::files::{self, Uploads};
-use super::super::{Local, Period, RoomBot, log};
+use super::super::{Local, Period, RoomBot, edits, log};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
 pub(crate) use expand::{expand, roster};
@@ -838,7 +838,10 @@ async fn append_as(
     let before = timeline.messages.len();
     match publication {
         Publication::Single(mut msg) => {
-            if msg.author != author {
+            if msg.author != author
+                || (edits::is_change(&msg)
+                    && !crate::federation::room_supports(db, room, edits::FEATURE).await?)
+            {
                 return Err(Fault::Forbidden);
             }
             policy::equip(std::slice::from_mut(&mut *msg), capable, files, quote, now)?;
@@ -872,7 +875,7 @@ async fn append_as(
         .bind(Json(&quotes))
         .execute(&mut *db)
         .await?;
-        files::expect(db, room, &timeline.messages[before..]).await?;
+        files::expect(db, room, &timeline.messages, before).await?;
         federated::broadcast(db, room).await?;
     }
     Ok(())

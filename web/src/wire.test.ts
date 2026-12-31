@@ -383,6 +383,24 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "event-post-react": postEvent(319n, "post_react", "", {
+    roomSeq: 7n,
+    author: "a".repeat(32),
+    id: "1".repeat(32),
+    step: "react",
+    of: "b".repeat(32),
+    emoji: "👍",
+    on: true,
+  }),
+  "event-post-changed": postEvent(320n, "post", "hey", {
+    roomSeq: 3n,
+    author: "a".repeat(32),
+    id: "b".repeat(32),
+    step: "message",
+    edited: true,
+    changed: 8n,
+    reactions: [{ emoji: "👍", by: ["a".repeat(32), "c".repeat(32)] }],
+  }),
   "event-post-bot": postEvent(316n, "post", "hi", {
     roomSeq: 4n,
     author: "c".repeat(32),
@@ -501,7 +519,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(28);
+    expect(invalid).toHaveLength(30);
     expect(
       valid.length +
         malformed.length +

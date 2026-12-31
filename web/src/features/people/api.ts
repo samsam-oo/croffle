@@ -159,13 +159,15 @@ function message(
     kind !== "offer" &&
     kind !== "confirm" &&
     kind !== "cancel" &&
-    kind !== "decision"
+    kind !== "decision" &&
+    kind !== "note" &&
+    fields["of"] === undefined
   )
     throw invalid();
   const result: Message = {
     id: identifier(fields["id"]),
     author: identifier(fields["author"]),
-    kind,
+    kind: fields["of"] === undefined ? (kind as Message["kind"]) : "change",
     target: fields["target"] === null ? null : identifier(fields["target"]),
     reply_to:
       fields["reply_to"] === null ? null : identifier(fields["reply_to"]),
@@ -191,6 +193,51 @@ function message(
     result.batch = identifier(fields["batch"]);
   }
   return result;
+}
+
+/**
+ * Gives each of `messages` what the entries of `values` that change it say. The
+ * engine put the latest text in already.
+ */
+function applyChanges(
+  messages: readonly Message[],
+  values: readonly Json[],
+): void {
+  for (const value of values) {
+    const fields = record(value);
+    if (fields["of"] === undefined) continue;
+    const of = identifier(fields["of"]);
+    const post = messages.find(({ id }) => id === of);
+    if (post === undefined) throw invalid();
+    for (const entry of post.batch === undefined
+      ? [post]
+      : messages.filter(({ batch }) => batch === post.batch)) {
+      if (fields["kind"] === "edit") entry.edited = true;
+      else if (fields["kind"] === "delete") {
+        entry.deleted = true;
+        delete entry.edited;
+        delete entry.reactions;
+      } else if (fields["kind"] === "react") {
+        const emoji = text(fields["emoji"]);
+        const user = identifier(fields["author"]);
+        const others = (entry.reactions ?? []).map((reaction) => ({
+          emoji: reaction.emoji,
+          by:
+            reaction.emoji === emoji
+              ? reaction.by.filter((id) => id !== user)
+              : reaction.by,
+        }));
+        if (flag(fields["on"])) {
+          const known = others.find((reaction) => reaction.emoji === emoji);
+          if (known === undefined) others.push({ emoji, by: [user] });
+          else known.by = [...known.by, user];
+        }
+        const left = others.filter(({ by }) => by.length > 0);
+        if (left.length === 0) delete entry.reactions;
+        else entry.reactions = left;
+      }
+    }
+  }
 }
 
 function validateDirect({ local, me, bot_id, room }: Local) {
@@ -224,6 +271,7 @@ function validateDirect({ local, me, bot_id, room }: Local) {
   }
   if (me !== requester.id) throw invalid();
   for (const post of messages) {
+    if (post.kind === "note" || post.kind === "change") continue;
     if (post.kind === "message") {
       if (
         post.author !== me ||
@@ -257,6 +305,7 @@ const ABILITIES: Readonly<Record<string, RoomAbility>> = {
   room_log: "room_log",
   live: "live",
   files: "files",
+  edits: "edits",
 };
 /** Posts that wait for another server at once, far more than one person has. */
 const MAX_PENDING_POSTS = 1024;
@@ -285,9 +334,16 @@ function head(fields: Record<string, Json>): RoomHead | undefined {
 function pendingPost(value: Json): PendingPost {
   const fields = record(value);
   const state = fields["state"];
-  if (state !== "sending" && state !== "not_sent") throw invalid();
+  const kind = fields["kind"] ?? "message";
+  if (
+    (state !== "sending" && state !== "not_sent") ||
+    (kind !== "message" && kind !== "edit" && kind !== "delete")
+  )
+    throw invalid();
   return {
     id: identifier(fields["id"]),
+    kind,
+    ...(kind === "message" ? {} : { of: identifier(fields["of"]) }),
     text: text(fields["text"]),
     ...attached(fields["files"]),
     state,
@@ -377,6 +433,7 @@ function local(value: Json): Local {
       messages: messages.map((item) => message(item, members, friends)),
     },
   };
+  applyChanges(result.room.messages, messages);
   if (direct) {
     result.room.direct = true;
     validateDirect(result);
@@ -793,7 +850,9 @@ export function problem(error: unknown, action: Action): PlainKey {
     case "limited":
       return action.op === "send"
         ? "people.problem.roomFull"
-        : "people.problem.roomLimited";
+        : action.op === "edit" || action.op === "react"
+          ? "people.problem.changedOften"
+          : "people.problem.roomLimited";
     case "forbidden":
     case "invalid":
     case "not_found":

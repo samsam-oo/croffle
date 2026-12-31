@@ -226,6 +226,9 @@ message Event {
   // room event whose text is JSON, {"from":"…","to":"…"} for a new name. The
   // account's own posts are "post" as well. They are sent only to a
   // subscription with RpcSubscribe.rooms.
+  // "post_edit", whose text is the new one, "post_delete" and "post_react"
+  // change the post Post.of. A "post" is always sent as it is at that time,
+  // so only a change with a number after its Post.changed is news.
   string kind = 2;
   // Related bot, or zero when not relevant. Must not be negative.
   int64 bot_id = 3;
@@ -281,7 +284,8 @@ message Post {
   int64 author_bot = 3;
   string id = 4;
   // "message", "reply", "offer", "confirm", "cancel" or "decision" for a
-  // "post", "note" for a "post_note"; shaped like Event.kind.
+  // "post", "note" for a "post_note", "edit", "delete" or "react" for what
+  // changes a post; shaped like Event.kind.
   string step = 5;
   // Person whose bot a message asks, and that bot, numbered by them: zero
   // without `to`, -1 as for author_bot.
@@ -299,6 +303,28 @@ message Post {
   // by its cursor and their place among the pictures or the files; the engine
   // may still have to get one from another server.
   repeated PostFile files = 11;
+  // Post that a "post_edit", "post_delete" or "post_react" changes, of one
+  // message to several bots its first entry; only for those.
+  string of = 12;
+  // What a "post_react" adds, or takes back without `on`; only for that. 1 to
+  // 32 bytes of UTF-8.
+  string emoji = 13;
+  bool on = 14;
+  // Only the place of a post that was deleted: it has no text, files, quote or
+  // reactions.
+  bool deleted = 15;
+  // The text is not the first one.
+  bool edited = 16;
+  // room_seq of the last "post_edit" or "post_react" that this has, or zero.
+  int64 changed = 17;
+  // At most 8, each with another emoji, those added first in front.
+  repeated PostReaction reactions = 18;
+}
+
+message PostReaction {
+  string emoji = 1;
+  // The 1 to 64 accounts that added it, in that order.
+  repeated string by = 2;
 }
 
 // A picture or file of a post.

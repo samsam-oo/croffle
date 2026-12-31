@@ -5,7 +5,8 @@
 //! was there before the user joined, or repeats a message for another bot. An
 //! offer whose card shows in the chat that asked alerts there, by its card. The
 //! question to a bot's owner is an Inbox item of its own (`extras`), as only
-//! that knows whether it still waits.
+//! that knows whether it still waits. Of what changes a post only the first
+//! time that someone reacts to it with anything alerts, and only its author.
 //!
 //! A post counts from when it arrived here: another server's clock can be
 //! wrong, and a link down. What arrived before rooms were read from the log had
@@ -41,23 +42,40 @@ macro_rules! arrived {
     };
 }
 
-/// Whether the entry `e` is a post that anyone but its author is told of. What
-/// an own bot asks others was sent by its owner; what it answers was not.
+/// Whether the entry `e` is somebody's first reaction to a post of the user.
+macro_rules! reacted {
+    () => {
+        "(e.kind = 'post_react' AND e.post->>'on' = 'true' AND e.author <> r.me \
+          AND EXISTS (SELECT 1 FROM croffle.chat_events p \
+              WHERE p.session_id = e.session_id AND p.room_seq > 0 AND p.room_seq = e.of_seq \
+                  AND p.author = r.me AND p.author_bot = 0) \
+          AND NOT EXISTS (SELECT 1 FROM croffle.chat_events p \
+              WHERE p.session_id = e.session_id AND p.of_seq > 0 AND p.of_seq = e.of_seq \
+                  AND p.kind = 'post_react' AND p.author = e.author \
+                  AND p.room_seq < e.room_seq))"
+    };
+}
+
+/// Whether the entry `e` is a post that anyone but its author is told of, or a
+/// reaction that the user is. What an own bot asks others was sent by its owner;
+/// what it answers was not.
 macro_rules! news {
     ($since:literal) => {
         concat!(
-            "(",
-            posts::shown!("e"),
-            " AND e.room_seq > s.history_end AND ",
+            "(e.room_seq > s.history_end AND ",
             arrived!(),
             " >= ",
             $since,
+            " AND (",
+            reacted!(),
+            " OR ",
+            posts::shown!("e"),
             " AND (e.author <> r.me OR (e.author_bot <> 0 AND e.post->>'step' <> 'message')) \
              AND NOT ",
             posts::repeated!("e"),
             " AND NOT (e.post->>'step' = 'offer' AND EXISTS ( \
                 SELECT 1 FROM croffle.asking c WHERE c.room = s.room \
-                    AND c.offer = e.post->>'id' AND c.session_id <> s.id)))"
+                    AND c.offer = e.post->>'id' AND c.session_id <> s.id))))"
         )
     };
 }

@@ -27,8 +27,10 @@ use serde::Serialize;
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction};
 
+use super::edits::Latest;
 use super::{CANCEL, CONFIRM, Member, Message, Timeline, id, transport, turn};
 use crate::ai::tools::{asking, schedule};
+use crate::chat::posts;
 use crate::events;
 use crate::http::AppState;
 use crate::{Fault, guard};
@@ -98,10 +100,12 @@ fn asked<'a>(room: &'a Timeline, me: &str) -> Vec<Asked<'a>> {
         .collect()
 }
 
-/// Whether `question` can still be answered: the room is open, and neither its
-/// author nor the owner of the asked bot has left since.
-fn open(room: &Timeline, question: &Message) -> bool {
+/// Whether `question` can still be answered: the room is open, its author did
+/// not delete it, and neither they nor the owner of the asked bot has left
+/// since.
+fn open(room: &Timeline, latest: &Latest<'_>, question: &Message) -> bool {
     room.status == "active"
+        && !latest.deleted(question)
         && question
             .target
             .as_deref()
@@ -170,6 +174,7 @@ async fn settle(state: &AppState, room: &str) -> Result<bool, Fault> {
     // What was there before the engine raised cards keeps its buttons.
     if offers_seen != 0 {
         let asked = asked(&timeline, &me);
+        let latest = Latest::of(&timeline.messages);
         let cards: Vec<Card> = sqlx::query_as(
             "SELECT request_id, offer, session_id, status, delivery FROM croffle.asking \
              WHERE room = $1 ORDER BY request_id FOR UPDATE",
@@ -179,9 +184,9 @@ async fn settle(state: &AppState, room: &str) -> Result<bool, Fault> {
         .await?;
         for asked in &asked {
             let Some(offer) = asked.offer else { continue };
-            let open = open(&timeline, asked.question);
+            let open = open(&timeline, &latest, asked.question);
             match cards.iter().find(|card| card.offer == offer.id) {
-                Some(card) => any |= update(&mut tx, card, asked, open).await?,
+                Some(card) => any |= update(&mut tx, card, asked, open, &latest).await?,
                 None if open && asked.said.is_none() => {
                     let raised = raise(&mut tx, &timeline, asked.question, offer).await?;
                     any |= raised;
@@ -190,7 +195,7 @@ async fn settle(state: &AppState, room: &str) -> Result<bool, Fault> {
                 None => {}
             }
         }
-        any |= finish(&mut tx, &timeline, &asked).await?;
+        any |= finish(&mut tx, &timeline, &latest, &asked).await?;
     }
     if complete {
         sqlx::query("UPDATE croffle.people_rooms SET offers_seen = version WHERE id = $1")
@@ -208,7 +213,23 @@ async fn update(
     card: &Card,
     asked: &Asked<'_>,
     open: bool,
+    latest: &Latest<'_>,
 ) -> Result<bool, Fault> {
+    if latest.deleted(asked.question)
+        && asked.answer.is_none()
+        && matches!(card.delivery.as_deref(), Some("sending" | "sent"))
+        && card.status != asking::INTERRUPTED
+    {
+        // Said already, and nobody hears it or answers it any more.
+        sqlx::query(
+            "UPDATE croffle.asking SET status = $2, delivery = 'sent' WHERE request_id = $1",
+        )
+        .bind(&card.request_id)
+        .bind(asking::INTERRUPTED)
+        .execute(&mut **tx)
+        .await?;
+        return Ok(true);
+    }
     let delivery = asked.said.map(|_| match asked.answer {
         Some(_) => "decided",
         None => "sent",
@@ -353,6 +374,7 @@ async fn raise(
 async fn finish(
     tx: &mut Transaction<'_, Postgres>,
     room: &Timeline,
+    latest: &Latest<'_>,
     asked: &[Asked<'_>],
 ) -> Result<bool, Fault> {
     let waiting: Vec<Waiting> = sqlx::query_as(
@@ -367,13 +389,18 @@ async fn finish(
     for Waiting { id, question } in waiting {
         let asked = asked.iter().find(|asked| asked.question.id == question);
         let answer = asked.and_then(|asked| asked.answer);
-        if asked.is_some_and(|asked| asked.said.is_some_and(|said| said.kind == "cancel")) {
+        // Whoever says no or deletes the question wants no answer.
+        if asked.is_some_and(|asked| {
+            asked.said.is_some_and(|said| said.kind == "cancel") || latest.deleted(asked.question)
+        }) {
             sqlx::query("UPDATE croffle.handoffs SET state = 'cancelled' WHERE id = $1")
                 .bind(id)
                 .execute(&mut **tx)
                 .await?;
         } else if answer.is_some()
-            || asked.map_or(room.status != "active", |asked| !open(room, asked.question))
+            || asked.map_or(room.status != "active", |asked| {
+                !open(room, latest, asked.question)
+            })
         {
             sqlx::query(
                 "UPDATE croffle.handoffs SET ready_at = clock_timestamp(), answer = $2 \
@@ -514,6 +541,9 @@ impl Said {
                 quote: None,
                 sent_at: None,
                 files: None,
+                of: None,
+                emoji: None,
+                on: None,
             };
             transport::post(state, &self.room, message).await
         };
@@ -647,7 +677,7 @@ struct Told {
 
 /// The open cards, oldest first, after those that ended lately.
 pub(crate) async fn cards(state: &AppState) -> Result<Vec<View>, Fault> {
-    let told: Vec<Told> = sqlx::query_as(
+    let told: Vec<Told> = sqlx::query_as(concat!(
         "SELECT * FROM ( \
              SELECT a.request_id, a.session_id, a.room, a.offer, a.status, a.delivery, \
                  a.created_at, r.status = 'active' AS active, \
@@ -656,13 +686,20 @@ pub(crate) async fn cards(state: &AppState) -> Result<Vec<View>, Fault> {
                  q.text AS question \
              FROM croffle.asking a JOIN croffle.people_rooms r ON r.id = a.room \
              JOIN croffle.chat_sessions s ON s.room = a.room AND NOT s.channel_only \
-             JOIN croffle.chat_events q ON q.session_id = s.id AND q.kind = 'post' \
-                 AND q.post->>'id' = a.question \
+             JOIN LATERAL ( \
+                 SELECT e.post, coalesce(",
+        posts::edited!("s.id", posts::first_entry!("e")),
+        ", e.text) AS text \
+                 FROM croffle.chat_events e WHERE e.session_id = s.id AND e.kind = 'post' \
+                     AND e.post->>'id' = a.question \
+                 UNION ALL SELECT d.post, d.text FROM croffle.deleted_posts d \
+                 WHERE d.session_id = s.id AND d.post->>'id' = a.question \
+             ) q ON true \
              WHERE a.room IS NOT NULL AND (a.status = 'pending' \
                  OR a.closed_at > now() - make_interval(days => $1)) \
              ORDER BY a.status = 'pending' DESC, a.created_at DESC LIMIT $2 \
-         ) c ORDER BY created_at, request_id",
-    )
+         ) c ORDER BY created_at, request_id"
+    ))
     .bind(TOLD_DAYS)
     .bind(MAX_TOLD)
     .fetch_all(&state.pool)
@@ -710,7 +747,7 @@ pub(crate) struct Outcome {
 }
 
 /// The outcome of `question`, which the post `answer` ended, from the copy of
-/// `room`.
+/// `room`, with what both say now.
 pub(crate) async fn outcome(
     tx: &mut Transaction<'_, Postgres>,
     room: &str,
@@ -724,6 +761,7 @@ pub(crate) async fn outcome(
             .await?
             .ok_or(Fault::Conflict)?;
     let find = |id: &str| timeline.messages.iter().find(|message| message.id == id);
+    let latest = Latest::of(&timeline.messages);
     let asked = find(question).ok_or(Fault::Conflict)?;
     let owner = timeline
         .members
@@ -733,7 +771,7 @@ pub(crate) async fn outcome(
     let answer = match answer {
         Some(id) => {
             let answer = find(id).ok_or(Fault::Conflict)?;
-            Some((answer.text.clone(), answer.via_bot))
+            Some((latest.text(answer).to_owned(), answer.via_bot))
         }
         None => None,
     };
@@ -743,7 +781,7 @@ pub(crate) async fn outcome(
             .bot_name(asked.target_bot)
             .unwrap_or_default()
             .to_owned(),
-        question: asked.text.clone(),
+        question: latest.text(asked).to_owned(),
         answer,
     })
 }

@@ -1,4 +1,4 @@
-import { Eye } from "lucide-react";
+import { Eye, Pencil, SmilePlus, Trash2, Users } from "lucide-react";
 import {
   Activity,
   Fragment,
@@ -72,10 +72,20 @@ import { useWide } from "../shell/useWide";
 import { BriefField } from "./BriefField";
 import { RoomDrafts } from "./drafts";
 import { QUIET, type RoomNow } from "./live";
+import { DeletePost, PostEditor } from "./PostEditor";
 import { ProfileAvatar } from "./ProfileAvatar";
+import { ReactedBy, ReactionChips, ReactionPicker } from "./Reactions";
 import { ReadBy, UnreadCount } from "./ReadBy";
 import { RoomField, type RoomFieldHandle } from "./RoomField";
-import { filesBlocked, outgoing, readersOf, shownText } from "./roomLog";
+import {
+  canDelete,
+  canEdit,
+  editsBlocked,
+  filesBlocked,
+  outgoing,
+  readersOf,
+  shownText,
+} from "./roomLog";
 import {
   chatParticipants,
   roomBotLabel,
@@ -101,6 +111,7 @@ import {
   roomBots,
   type Local,
   type Message,
+  type PendingPost,
   type RoomProps,
 } from "./types";
 import {
@@ -325,7 +336,8 @@ function Waiting({
 }
 
 /** The text of `post` on a line, or what it came with alone. */
-function wording({ text, attached }: Message, say = t): string {
+function wording({ text, attached, deleted }: Message, say = t): string {
+  if (deleted === true) return say("chat.reply.gone");
   return (
     shownText(text, say) ||
     attachmentsLabel(attached?.images ?? 0, attached?.files.length ?? 0, say)
@@ -339,6 +351,7 @@ function quotedPost(
   say = t,
 ): Quoted {
   if (post === null) return { state: "gone" };
+  if (post !== "loading" && post.deleted === true) return { state: "gone" };
   if (post === "loading") return { state: "loading" };
   const { author, author_bot: bot, via_bot: viaBot } = post;
   const owner = members.find(({ id }) => id === author);
@@ -363,9 +376,61 @@ interface Unsent {
   readonly discard: (entry: Sent) => void;
 }
 
+/** What changes the posts that are there. */
+interface Changing {
+  /** Undefined while nobody can. */
+  readonly react:
+    ((post: string, emoji: string, on: boolean) => void) | undefined;
+  /** By post, an edit or deletion that another server has yet to take. */
+  readonly pending: ReadonlyMap<string, PendingPost>;
+  /** Sends such a one again, or lets go of it. */
+  readonly settle: (op: "resend" | "discard", id: string) => void;
+}
+
+/** An edit or deletion of a post on its way, or what became of it. */
+function PendingChange({
+  change: { id, kind, state },
+  busy,
+  onSettle,
+}: {
+  readonly change: PendingPost;
+  readonly busy: boolean;
+  readonly onSettle: Changing["settle"];
+}) {
+  const deletes = kind === "delete";
+  if (state === "sending")
+    return (
+      <p role="status" className="px-2 text-xs text-muted-foreground">
+        {t(deletes ? "people.change.deleting" : "people.change.saving")}
+      </p>
+    );
+  return (
+    <div className="flex max-w-full flex-wrap items-center gap-1 px-2">
+      <p role="alert" className="text-xs wrap-anywhere text-destructive">
+        {t(deletes ? "people.change.notDeleted" : "people.change.notEdited")}
+      </p>
+      {(["resend", "discard"] as const).map((op) => (
+        <Button
+          key={op}
+          variant="ghost"
+          size="sm"
+          className="px-1 font-semibold text-foreground"
+          disabled={busy}
+          onClick={() => {
+            onSettle(op, id);
+          }}
+        >
+          {t(op === "resend" ? "chat.send.retry" : "people.change.discard")}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 /** What a room's rows get besides their own, the same for all. */
 interface PostContext extends Controls {
   readonly unsent: Unsent;
+  readonly changing: Changing;
   /** Where images and files are read; undefined where no post has any. */
   readonly source: Pick<Engine, "key" | "log"> | undefined;
   /** Asks for those that have not come once more. */
@@ -468,6 +533,7 @@ const Post = memo(function Post({
   onMention,
   onOpen,
   unsent,
+  changing,
   source,
   onFetch,
   onReaders,
@@ -489,6 +555,7 @@ const Post = memo(function Post({
   arriving,
   sought,
   linked,
+  outlined,
   onSendMount,
 }: PostContext & {
   readonly row: RoomRow;
@@ -505,6 +572,8 @@ const Post = memo(function Post({
   /** The post a link asked for, and whether it is marked still. */
   readonly sought: boolean;
   readonly linked: boolean;
+  /** It is edited in the message field. */
+  readonly outlined: boolean;
   readonly onSendMount: (entry: HTMLLIElement | null) => void;
 }) {
   useLocale();
@@ -529,7 +598,8 @@ const Post = memo(function Post({
     : members.find(({ id }) => id === message.author);
   const name = owner === undefined ? "" : memberLabel(owner, members);
   const text = shownText(message.text);
-  const { cursor, attached } = message;
+  const { cursor, attached, edited = false, deleted = false } = message;
+  const change = deleted ? undefined : changing.pending.get(message.id);
   const refused = sending?.pending?.state === "not_sent" ? sending : undefined;
   const target: MessageTarget = {
     // Without an ID of the room's own, nothing can answer it yet.
@@ -592,7 +662,7 @@ const Post = memo(function Post({
   if (fresh && arriving === null) setFresh(false);
   const time = at === undefined ? null : <MessageTime time={at} mine={mine} />;
   const count =
-    unread === 0 ? null : (
+    unread === 0 || deleted ? null : (
       <UnreadCount
         count={unread}
         onOpen={() => {
@@ -613,11 +683,18 @@ const Post = memo(function Post({
     );
   } else if (sending !== undefined) {
     state = end ? <Sending since={at ?? 0} /> : null;
-  } else if (count !== null || (end && time !== null)) {
+  } else if (count !== null || edited || (end && time !== null)) {
+    const mark = edited ? (
+      <span className="px-1 text-xs text-muted-foreground">
+        {t("people.edited")}
+      </span>
+    ) : null;
     state = (
       <>
         {mine ? count : null}
+        {mine ? mark : null}
         {end ? time : null}
+        {mine ? null : mark}
         {mine ? null : count}
       </>
     );
@@ -657,6 +734,12 @@ const Post = memo(function Post({
       note={
         refused !== undefined ? (
           <SendProblem text={t("people.notSent.why")} />
+        ) : change !== undefined ? (
+          <PendingChange
+            change={change}
+            busy={busy}
+            onSettle={changing.settle}
+          />
         ) : status === "active" && question !== undefined ? (
           waits.map((item) => (
             <Waiting
@@ -670,9 +753,12 @@ const Post = memo(function Post({
           ))
         ) : null
       }
-      barOf={live === undefined ? () => barOf(target) : undefined}
+      barOf={live === undefined && !deleted ? () => barOf(target) : undefined}
       onSwipe={
-        onReply === undefined || sending !== undefined || live !== undefined
+        onReply === undefined ||
+        sending !== undefined ||
+        live !== undefined ||
+        deleted
           ? undefined
           : () => {
               onReply(target);
@@ -723,6 +809,7 @@ const Post = memo(function Post({
           <MessageText
             text={wording(question)}
             onQuickActions={(event) => {
+              if (question.deleted === true) return;
               onActions(event, {
                 key: question.id,
                 text: shownText(question.text),
@@ -767,7 +854,14 @@ const Post = memo(function Post({
           {wording(message)}
         </p>
       ) : null}
-      {live?.text === null ? (
+      {deleted ? (
+        <p
+          tabIndex={sought ? -1 : undefined}
+          className={cn(bubble(mine, end), "text-muted-foreground")}
+        >
+          {t("chat.reply.gone")}
+        </p>
+      ) : live?.text === null ? (
         <p className={cn(bubble(mine, end), "text-muted-foreground")}>
           {tx("people.answering", {
             bot: (
@@ -795,9 +889,22 @@ const Post = memo(function Post({
           onQuickActions={(event) => {
             if (live === undefined) onActions(event, target);
           }}
-          className={cn(bubble(mine, end))}
+          className={cn(bubble(mine, end), outlined && "message-editor")}
         />
       )}
+      <ReactionChips
+        post={message}
+        me={local.me}
+        members={members}
+        mine={mine}
+        onReact={
+          changing.react === undefined
+            ? undefined
+            : (emoji, on) => {
+                changing.react?.(message.id, emoji, on);
+              }
+        }
+      />
     </MessageRow>
   );
 });
@@ -840,8 +947,11 @@ function RoomLog({
   loaded,
   stream,
   onCopy,
+  edited,
   ...rest
 }: Omit<PostContext, "local"> & {
+  /** The post in the message field, by its ID. */
+  readonly edited: string | undefined;
   /** With its posts. */
   readonly local: Local;
   readonly sent: readonly Sent[];
@@ -895,7 +1005,10 @@ function RoomLog({
   const reply = useMemo(
     () =>
       local.room.messages.findLast(
-        (message) => message.via_bot && message.kind === "reply",
+        (message) =>
+          message.via_bot &&
+          message.kind === "reply" &&
+          message.deleted !== true,
       ),
     [local],
   );
@@ -1083,6 +1196,7 @@ function RoomLog({
                 arriving={cameIn(row, index, own)}
                 sought={row === found}
                 linked={marked && row === found}
+                outlined={edited === post}
                 onOpen={onOpen}
                 onSendMount={onSendMount}
               />
@@ -1532,8 +1646,48 @@ function Messages({
     };
   }, [busy, chat, drafts, id, run]);
   const [reading, setReading] = useState<string | null>(null);
+  /** What is being done with a post, by its ID. */
+  const [doing, setDoing] = useState<{
+    readonly what: "edit" | "delete" | "react" | "who";
+    readonly post: string;
+  } | null>(null);
+  const done = () => {
+    setDoing(null);
+  };
+  const chosen =
+    doing === null
+      ? undefined
+      : local.room.messages.find(({ id }) => id === doing.post);
+  // Deleted meanwhile, or of a part of the log that is not loaded any more.
+  if (doing !== null && (chosen === undefined || chosen.deleted === true))
+    setDoing(null);
+  const editing =
+    doing?.what === "edit" && status === "active" ? chosen : undefined;
+  const waiting = local.log?.pending;
+  const reacts = editsBlocked(local) === null;
+  const changing = useMemo<Changing>(
+    () => ({
+      react: reacts
+        ? (target, emoji, on) => {
+            // The room shell reports failures.
+            run({ op: "react", room: id, post: target, emoji, on }).catch(
+              () => undefined,
+            );
+          }
+        : undefined,
+      pending: new Map(
+        waiting?.flatMap((change) =>
+          change.of === undefined ? [] : [[change.of, change]],
+        ),
+      ),
+      settle: (op, change) => {
+        run({ op, room: id, id: change }).catch(() => undefined);
+      },
+    }),
+    [reacts, run, id, waiting],
+  );
   // Only a public message answers a post, and only while one can be written.
-  const writing = status === "active" && !brief;
+  const writing = status === "active" && !brief && editing === undefined;
   const answers = local.replies === true;
   const reply = useCallback(
     ({ key }: MessageTarget) => {
@@ -1583,19 +1737,75 @@ function Messages({
   );
   const logged = chat !== undefined && direct !== true;
   const others = useCallback(
-    ({ key }: MessageTarget): readonly MessageAction[] =>
-      logged && key !== undefined
-        ? [
-            {
-              id: "readers",
-              label: say("people.read.open"),
-              icon: Eye,
-              run: () => {
-                setReading(key);
+    ({ key }: MessageTarget): readonly MessageAction[] => {
+      if (key === undefined) return [];
+      const { current: room } = pressed;
+      const post = room.room.messages.find((message) => message.id === key);
+      const refusal = editsBlocked(room, say);
+      const blocked = refusal ?? undefined;
+      const act = (what: "edit" | "delete" | "react" | "who") => () => {
+        setDoing({ what, post: key });
+      };
+      const changes = post !== undefined && refusal !== undefined;
+      return [
+        ...(changes
+          ? [
+              {
+                id: "react",
+                label: say("people.react"),
+                icon: SmilePlus,
+                bar: true,
+                blocked,
+                run: act("react"),
               },
-            },
-          ]
-        : [],
+            ]
+          : []),
+        ...(post?.reactions === undefined
+          ? []
+          : [
+              {
+                id: "who",
+                label: say("people.react.who"),
+                icon: Users,
+                run: act("who"),
+              },
+            ]),
+        ...(logged
+          ? [
+              {
+                id: "readers",
+                label: say("people.read.open"),
+                icon: Eye,
+                run: () => {
+                  setReading(key);
+                },
+              },
+            ]
+          : []),
+        ...(changes && canEdit(room.me, post)
+          ? [
+              {
+                id: "edit",
+                label: say("people.edit"),
+                icon: Pencil,
+                blocked,
+                run: act("edit"),
+              },
+            ]
+          : []),
+        ...(changes && canDelete(room.me, post)
+          ? [
+              {
+                id: "delete",
+                label: say("people.delete"),
+                icon: Trash2,
+                blocked,
+                run: act("delete"),
+              },
+            ]
+          : []),
+      ];
+    },
     [logged, say],
   );
   const {
@@ -1616,6 +1826,8 @@ function Messages({
         stream={stream}
         sent={sent}
         unsent={unsent}
+        changing={changing}
+        edited={editing?.id}
         source={source}
         onFetch={stream?.onFetch}
         onReaders={setReading}
@@ -1636,6 +1848,27 @@ function Messages({
           }}
         />
       )}
+      {chosen === undefined ? null : doing?.what === "delete" ? (
+        <DeletePost
+          busy={busy}
+          onDelete={() => run({ op: "delete", room: id, post: chosen.id })}
+          onClose={done}
+        />
+      ) : doing?.what === "react" ? (
+        <ReactionPicker
+          post={chosen}
+          me={local.me}
+          onReact={(emoji, on) => changing.react?.(chosen.id, emoji, on)}
+          onClose={done}
+        />
+      ) : doing?.what === "who" ? (
+        <ReactedBy
+          post={chosen}
+          me={local.me}
+          members={local.room.members}
+          onClose={done}
+        />
+      ) : null}
       {overlays}
     </>
   );
@@ -1705,13 +1938,27 @@ function Messages({
             {t("people.field.friendsBot")}
           </p>
         ) : null}
+        {editing === undefined ? null : (
+          <PostEditor
+            key={editing.id}
+            post={editing}
+            busy={busy}
+            onCancel={() => {
+              flushSync(done);
+              field.current?.focus();
+            }}
+            onSave={(text) =>
+              run({ op: "edit", room: id, post: editing.id, text })
+            }
+          />
+        )}
         {/* Keep the unsent public draft for Cancel, never as a brief. */}
-        <Activity mode={brief ? "hidden" : "visible"}>
+        <Activity mode={brief || editing !== undefined ? "hidden" : "visible"}>
           <RoomField
             ref={field}
             room={id}
             drafts={drafts}
-            busy={busy || brief !== null}
+            busy={busy || brief !== null || editing !== undefined}
             mentions={
               !soleBot && (bots.length > 0 || direct)
                 ? {

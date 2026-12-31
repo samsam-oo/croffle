@@ -751,7 +751,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   New and existing shares include questions through a
   friend's own bot. Room-only access includes the same choice within
   that room ([0223](docs/adr/0223-asking-through-your-bot.md), proposed).
-  In rooms with other people everyone sees every post. Select the title
+  In rooms with other people everyone sees every post. You can edit your own,
+  delete them and what your bots answered for everyone, and react to any.
+  Select the title
   to see members and bot owners or add people and bots on the
   **Chat details** page. Any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)

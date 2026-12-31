@@ -28,7 +28,8 @@
 //! - With `"posts":["…",…]`, as many IDs of posts in place of `cursors`, it
 //!   answers `{"posts":[{"cursor":n,"created_at_ms":n,"text":"…","post":{…}}]}`
 //!   for a chat with friends, whose posts name each other by ID. `post` is as in
-//!   `POST /api/chat/history`. One that is not in that chat is left out. Only
+//!   `POST /api/chat/history`, and so is what an edited or deleted one says.
+//!   One that is not in that chat is left out. Only
 //!   devices read these: no bot is told of them here.
 
 use std::collections::HashMap;
@@ -38,12 +39,15 @@ use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use croffle_proto::v1;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::compact::json_line;
 use crate::api::HistoryPost;
 use crate::http::{self, AppState};
 use crate::{Fault, api, events, guard, people};
+
+use super::posts;
 
 /// Most messages one request asks for.
 const MAX_CURSORS: usize = 40;
@@ -574,6 +578,7 @@ struct ShownPost {
 #[derive(sqlx::FromRow)]
 struct PostRow {
     cursor: i64,
+    session_id: i64,
     created_at_ms: i64,
     text: String,
     room_seq: i64,
@@ -583,14 +588,16 @@ struct PostRow {
     post: events::Post,
 }
 
-/// The posts `$2` of chat `$1`, by `events_room_post`, with the first `$3`
-/// characters of each.
+/// The posts `$2` of chat `$1`, by `events_room_post`, and the places of those
+/// that were deleted.
 const POSTS: &str = "\
-    SELECT e.cursor, e.created_at_ms, left(e.text, $3) AS text, e.room_seq, e.author, \
-           e.author_bot, e.post \
-    FROM croffle.chat_events e \
-    JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
-    WHERE e.session_id = $1 AND e.kind = 'post' AND e.post->>'id' = ANY ($2) \
+    SELECT e.* FROM ( \
+        SELECT cursor, session_id, created_at_ms, text, room_seq, author, author_bot, post \
+        FROM croffle.chat_events WHERE session_id = $1 AND kind = 'post' AND post->>'id' = ANY ($2) \
+        UNION ALL \
+        SELECT cursor, session_id, created_at_ms, text, room_seq, author, author_bot, post \
+        FROM croffle.deleted_posts WHERE session_id = $1 AND post->>'id' = ANY ($2) \
+    ) e JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
     ORDER BY e.cursor";
 
 /// A [`Quote`] as devices get it.
@@ -639,13 +646,13 @@ async fn shown(
     Asked {
         session_id,
         cursors,
-        posts,
+        posts: wanted,
     }: &Asked,
 ) -> Result<Answer, Fault> {
     if *session_id <= 0 {
         return Err(Fault::Invalid);
     }
-    match (cursors, posts) {
+    match (cursors, wanted) {
         (Some(cursors), None) if distinct(cursors) && cursors.iter().all(|cursor| *cursor > 0) => {
             let quotes = load(pool, *session_id, cursors, SHOWN_CHARS).await?;
             Ok(Answer::Quotes {
@@ -656,11 +663,12 @@ async fn shown(
             let rows: Vec<PostRow> = sqlx::query_as(POSTS)
                 .bind(session_id)
                 .bind(ids)
-                .bind(SHOWN_CHARS as i32)
                 .fetch_all(pool)
                 .await?;
+            let mut events: Vec<v1::Event> = rows.into_iter().map(v1::Event::from).collect();
+            posts::revise(pool, &mut events).await?;
             Ok(Answer::Posts {
-                posts: rows.into_iter().map(ShownPost::from).collect(),
+                posts: events.into_iter().filter_map(ShownPost::new).collect(),
             })
         }
         _ => Err(Fault::Invalid),
@@ -676,17 +684,34 @@ fn distinct<T: PartialEq>(items: &[T]) -> bool {
             .all(|(at, item)| !items[..at].contains(item))
 }
 
-impl From<PostRow> for ShownPost {
+impl From<PostRow> for v1::Event {
     fn from(row: PostRow) -> Self {
+        let post = row.post.wire(row.room_seq, row.author, row.author_bot);
         Self {
             cursor: row.cursor,
+            session_id: row.session_id,
+            kind: croffle_proto::POST.to_owned(),
             created_at_ms: row.created_at_ms,
             text: row.text,
-            post: row
-                .post
-                .wire(row.room_seq, row.author, row.author_bot)
-                .into(),
+            post: Some(post.into()),
+            ..Self::default()
         }
+    }
+}
+
+impl ShownPost {
+    /// The first [`SHOWN_CHARS`] characters of `event`, a post.
+    fn new(event: v1::Event) -> Option<Self> {
+        let mut text = event.text;
+        if let Some((end, _)) = text.char_indices().nth(SHOWN_CHARS) {
+            text.truncate(end);
+        }
+        Some(Self {
+            cursor: event.cursor,
+            created_at_ms: event.created_at_ms,
+            text,
+            post: (*event.post?).into(),
+        })
     }
 }
 

@@ -133,6 +133,26 @@ an event then names them in order under `files`, beside `image_count` and
 event only. `ImageDownload`, `RpcListFiles` and `RpcDownload` read them by that
 event, and answer `conflict` while they are on their way.
 
+A post is changed by these operations, which also answer `old_server` while
+`can` has no `edits`. Of one message to several bots `post` may be any entry.
+
+| `op`     | Fields                        | Effect                                                                                          |
+| -------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| `edit`   | `room`, `post`, `text`        | Another text for the caller's own message. `forbidden` for any other, and for what a bot wrote. |
+| `delete` | `room`, `post`                | Deletes the caller's message, or an answer of their bot, for everyone and for good.             |
+| `react`  | `room`, `post`, `emoji`, `on` | Adds (`on: true`) or takes back a reaction, one of 👍 👎 ❤️ 😂 😮 😢 🎉 🙏.                     |
+
+One person can edit and react to one post at most 64 times (`limited`);
+deleting it always works. On a deleted post all but deleting answer `conflict`.
+
+Subscribers with `rooms: true` get them as events `post_edit` (with the new
+text), `post_delete` and `post_react`, whose `post.of` is the post. A `post`
+always comes as it is at that moment: with the latest text, `edited`,
+`reactions`, and in `changed` the number of the last change in it, so apply
+only changes with a greater `room_seq`. A deleted one has `deleted` and no
+text, files or quote. In `pending`, `kind` is `message`, `edit` or `delete`,
+and `of` names the post of the last two.
+
 `RpcSubscribed.through` advances over invisible events without disclosing
 them and must not skip unapplied visible events. `Ready` carries snapshot
 capabilities and the device identity. Channel-only history stays excluded.
