@@ -629,6 +629,7 @@ async fn context(
         m,
         rules: policy::rules(c, m),
         thread,
+        opens: None,
         turn,
     };
     let mut data = json!({ "message": {} });
@@ -1785,13 +1786,13 @@ async fn discord_types_where_the_answer_goes() {
             "channels/100/typing",
             vec![room_post],
         ),
-        // The thread is there before the answer, so typing shows in it.
+        // The thread comes with the answer, so typing shows in the room.
         (
             "204",
             None,
             "thread",
-            "channels/204/typing",
-            vec!["channels/204/messages"],
+            "channels/100/typing",
+            vec!["channels/100/messages/204/threads", "channels/204/messages"],
         ),
     ] {
         live.c.config.rules.reply = reply.to_owned();
@@ -1801,11 +1802,8 @@ async fn discord_types_where_the_answer_goes() {
             ..message(id, GUILD_USER, "what shipped?")
         };
         // Renewed for as long as it takes.
-        let (mut during, done) = live.think(&live.state, &m, typed, 3).await;
+        let (during, done) = live.think(&live.state, &m, typed, 3).await;
         assert_eq!(done, Ok(()), "{id}");
-        if id == "204" {
-            assert_eq!(during.remove(0).0, "channels/100/messages/204/threads");
-        }
         assert_eq!(names(&during), [typed; 3], "{id}");
         // One more may have been under way.
         let mut after = live.calls();
@@ -1939,19 +1937,24 @@ async fn a_silent_answer_leaves_nothing_in_the_channel() {
 
 #[tokio::test]
 async fn a_silent_answer_only_ends_typing_on_discord() {
-    let live = Live::with("NO_REPLY", "discord", typing_rules("same")).await;
-    let m = Incoming {
-        room: GUILD_ROOM.to_owned(),
-        ..message("201", GUILD_USER, "ㅇㅋ")
-    };
+    let mut live = Live::with("NO_REPLY", "discord", typing_rules("same")).await;
     let typed = "channels/100/typing";
-    let (_, done) = live.think(&live.state, &m, typed, 1).await;
-    assert_eq!(done, Ok(()));
-    sleep(typing::RENEW * 3).await;
-    let mut after = live.calls();
-    // One may have been under way.
-    after.retain(|(method, _)| method != typed);
-    assert!(after.is_empty(), "{after:?}");
+    // Not even an empty thread stays.
+    for (reply, id) in [("same", "201"), ("thread", "202")] {
+        live.c.config.rules.reply = reply.to_owned();
+        let m = Incoming {
+            room: GUILD_ROOM.to_owned(),
+            ..message(id, GUILD_USER, "ㅇㅋ")
+        };
+        let (during, done) = live.think(&live.state, &m, typed, 1).await;
+        assert_eq!(done, Ok(()), "{reply}");
+        assert_eq!(names(&during), [typed], "{reply}");
+        sleep(typing::RENEW * 3).await;
+        let mut after = live.calls();
+        // One may have been under way.
+        after.retain(|(method, _)| method != typed);
+        assert!(after.is_empty(), "{reply}: {after:?}");
+    }
     live.db.drop().await;
 }
 

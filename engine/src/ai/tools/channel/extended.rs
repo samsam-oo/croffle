@@ -359,6 +359,9 @@ async fn execute_inner(
     } else {
         None
     };
+    let opens = destination
+        .filter(|_| matches!(op, "upload" | "rich"))
+        .and_then(|destination| destination.opens.as_deref());
     *approval_slot = approval;
     async {
         tools::running(context.pool, context).await?;
@@ -381,6 +384,9 @@ async fn execute_inner(
             tools::active(context, approval.map_or(context.device, |allowed| allowed.device))
                 .await?;
             registry::current(context.pool, &c).await?;
+            if let Some(thread) = opens {
+                thread.open(context.pool, &c).await?;
+            }
             platform::execute(context.pool, &c, &operation, loaded).await
         } else if op == "read_file" {
             tools::active(context, context.device).await?;
@@ -442,6 +448,9 @@ async fn execute_inner(
             tools::active(context, approval.map_or(context.device, |allowed| allowed.device))
                 .await?;
             registry::current(context.pool, &c).await?;
+            if let Some(thread) = opens {
+                thread.open(context.pool, &c).await?;
+            }
             platform::execute(context.pool, &c, &operation, Vec::new()).await
         }
     }

@@ -1,6 +1,5 @@
-//! The Discord thread a message is answered in: there as soon as the message
-//! is accepted, before the bot types or thinks, and never replaced by the
-//! room it hangs from.
+//! The Discord thread a message is answered in: opened only once something is
+//! posted there, and never replaced by the room it hangs from.
 
 use super::*;
 
@@ -28,39 +27,28 @@ fn acts(live: &Live) -> Vec<(String, Value)> {
 }
 
 #[tokio::test]
-async fn a_thread_is_there_before_the_bot_types_or_thinks() {
+async fn a_thread_comes_with_the_answer() {
     let live = Live::with(ANSWER, "discord", typing_rules("thread")).await;
     let m = hail("204", "what shipped?");
-    let made = json!({ "id": "204", "type": 11, "parent_id": GUILD_ROOM });
-    live.fake
-        .answer(&opening("204"), Duration::from_millis(300), made);
-    let opened = async {
-        live.fake.until(&opening("204"), 1).await;
-        // Long enough for typing and the AI to start, if they did not wait.
-        sleep(Duration::from_millis(150)).await;
-        assert!(live.asked().is_empty());
-        live.calls()
-    };
-    let (before, done) = tokio::join!(opened, live.process(&live.state, &m));
+    // Until then typing shows in the room.
+    let typed = "channels/100/typing";
+    let (during, done) = live.think(&live.state, &m, typed, 2).await;
     assert_eq!(done, Ok(()));
-    assert_eq!(names(&before), [opening("204")]);
-    // Named after the message; there is no answer yet.
-    assert_eq!(before[0].1["name"], "what shipped?");
-
-    let calls = live.calls();
-    let (typed, rest): (Vec<_>, Vec<_>) = calls
-        .into_iter()
-        .partition(|(method, _)| method.ends_with("/typing"));
-    assert!(!typed.is_empty());
-    assert!(names(&typed).iter().all(|at| *at == "channels/204/typing"));
-    assert_eq!(names(&rest), ["channels/204/messages"]);
-    assert_eq!(rest[0].1["content"], ANSWER);
+    assert_eq!(names(&during), [typed; 2]);
+    let rest = acts(&live);
+    assert_eq!(
+        names(&rest),
+        [opening("204").as_str(), "channels/204/messages"]
+    );
+    // Named after the message, not the answer.
+    assert_eq!(rest[0].1["name"], "what shipped?");
+    assert_eq!(rest[1].1["content"], ANSWER);
     // The message is in the room, so nothing in the thread can quote it.
-    assert!(rest[0].1.get("message_reference").is_none());
+    assert!(rest[1].1.get("message_reference").is_none());
 
     // Accepted once, started once.
     assert_eq!(live.process(&live.state, &m).await, Ok(()));
-    assert!(live.calls().is_empty());
+    assert!(acts(&live).is_empty());
 
     // What follows in the thread stays there and starts no other.
     let next = within("204", hail("205", "and before?"));
@@ -153,7 +141,7 @@ async fn only_an_answer_in_a_new_thread_starts_one() {
 }
 
 #[tokio::test]
-async fn without_its_thread_a_message_is_not_answered_at_all() {
+async fn without_its_thread_an_answer_is_not_posted_at_all() {
     let rules = json!({
         "receive_only": false, "reply": "thread", "processing": "👀", "failed": "❌",
     });
@@ -168,13 +156,18 @@ async fn without_its_thread_a_message_is_not_answered_at_all() {
         live.fake.deny(&opening(id), status);
         let m = hail(id, "what shipped?");
         assert_eq!(live.process(&live.state, &m).await, Err(fault), "{id}");
-        let calls = live.calls();
-        // Neither typing nor a word in the room, only the mark on the message.
-        assert_eq!(calls.len(), 2, "{id}: {:?}", names(&calls));
-        assert_eq!(calls[0].0, opening(id));
+        let calls = acts(&live);
+        // No word in the room, only the marks on the message.
+        let mark = |emoji: &str| format!("{ROOM_POST}/{id}/reactions/{emoji}/@me");
+        let (busy, failed) = (mark("%F0%9F%91%80"), mark("%E2%9D%8C"));
         assert_eq!(
-            calls[1].0,
-            format!("{ROOM_POST}/{id}/reactions/%E2%9D%8C/@me")
+            names(&calls),
+            [
+                busy.as_str(),
+                opening(id).as_str(),
+                busy.as_str(),
+                failed.as_str()
+            ]
         );
         let last = shown(&live.db).await.pop().expect("an event");
         assert_eq!(
@@ -183,9 +176,8 @@ async fn without_its_thread_a_message_is_not_answered_at_all() {
         );
         // Not tried again for the same message.
         assert_eq!(live.process(&live.state, &m).await, Ok(()), "{id}");
-        assert!(live.calls().is_empty(), "{id}");
+        assert!(acts(&live).is_empty(), "{id}");
     }
-    assert!(live.asked().is_empty());
     live.db.drop().await;
 }
 
@@ -227,12 +219,12 @@ async fn a_failed_answer_never_falls_back_to_the_room() {
         [opening("240").as_str(), "channels/240/messages"]
     );
 
-    // Nor is there anything to say when the AI fails.
+    // Without an answer there is no thread.
     fs::write(live.dir.path().join("fail"), "").expect("make the AI fail");
     let done = live
         .process(&live.state, &hail("241", "what shipped?"))
         .await;
     assert!(done.is_err());
-    assert_eq!(names(&acts(&live)), [opening("241")]);
+    assert!(acts(&live).is_empty());
     live.db.drop().await;
 }

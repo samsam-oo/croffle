@@ -13,6 +13,7 @@
 //! messages that still wait for their own turn: those of the same person or
 //! thread, and those that would not get an answer as things are.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db::PgPool;
@@ -26,6 +27,7 @@ use super::{
     readable, registry,
 };
 use crate::Fault;
+use crate::channels::commands::NewThread;
 
 /// Between two looks for something new while an answer is written.
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 });
@@ -76,6 +78,8 @@ pub(super) struct Source<'a> {
     pub(super) m: &'a Incoming,
     pub(super) rules: &'a Rules,
     pub(super) thread: Option<&'a str>,
+    /// `thread`, if the answer has yet to open it.
+    pub(super) opens: Option<Arc<NewThread>>,
     pub(super) turn: &'a Turn,
 }
 

@@ -66,7 +66,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use tokio::sync::mpsc;
 
-use super::commands::{self, Operation};
+use super::commands::{self, NewThread, Operation};
 use super::policy::{self, Incoming, Rules};
 use super::registry::{self, Connection};
 use super::slack::stop;
@@ -731,17 +731,13 @@ async fn respond(
             return Err(fault);
         }
     };
-    let prepared = match commands::prepare_thread(pool, c, m, thread).await {
-        Ok(prepared) => prepared,
-        Err(fault) => {
-            let ended = fail(state, c, m, &turn, fault.into()).await;
-            mark(pool, c, m, "react", &rules.failed).await;
-            return ended;
-        }
-    };
     // Before anything shows that there is something to stop.
     let mut stop = stop::listen(&state.channels, c, m, thread);
-    let typing = Typing::start(pool, c, m, rules, thread);
+    // A thread that the answer opens is not there yet, and never is if the
+    // bot gives none: typing shows where the message is.
+    let opens = NewThread::of(c, m, thread);
+    let there = thread.filter(|_| opens.is_none());
+    let typing = Typing::start(pool, c, m, rules, there);
     mark(pool, c, m, "react", &rules.processing).await;
     let source = Source {
         pool,
@@ -749,10 +745,11 @@ async fn respond(
         m,
         rules,
         thread,
+        opens,
         turn: &turn,
     };
     // Recorded before the marks: an edited connection ends this early.
-    let (last, ended) = match reply(state, &source, prepared, typing, &mut stop).await {
+    let (last, ended) = match reply(state, &source, typing, &mut stop).await {
         Ok(Outcome::Posted(id, text)) => {
             let recorded = posted(state, c, m, thread, &turn, &id, &text).await;
             let followed = policy::participated(pool, c, m, decision).await;
@@ -817,12 +814,11 @@ async fn posted(
 
 /// Asks the AI and posts its answer, which ends `typing` either way. `stop`
 /// counts until something is posted. Posting is never cut short, as nobody
-/// could tell then whether the answer is there. `prepared` is what [`commands::prepare_thread`]
-/// answered.
+/// could tell then whether the answer is there. A Discord thread of its own is
+/// opened only for an answer to post.
 async fn reply(
     state: &AppState,
     source: &Source<'_>,
-    prepared: bool,
     typing: Typing,
     stop: &mut Option<stop::Listener>,
 ) -> Result<Outcome, Halt> {
@@ -851,6 +847,12 @@ async fn reply(
         typing.clear().await;
         return Ok(Outcome::Pictures);
     }
+    if let Some(thread) = &source.opens
+        && let Err(fault) = thread.open(&state.pool, c).await
+    {
+        typing.clear().await;
+        return Err(fault.into());
+    }
     let op = Operation {
         op: "reply".to_owned(),
         channel: m.room.clone(),
@@ -858,7 +860,7 @@ async fn reply(
         thread: thread.map(str::to_owned),
         text,
         dm: m.dm,
-        prepared,
+        prepared: source.opens.is_some(),
         ..Operation::default()
     };
     let posted = typing.post(&state.pool, c, &op, stop.as_ref()).await?;
@@ -883,6 +885,7 @@ async fn answer(
         rules,
         thread,
         turn,
+        ..
     } = *source;
     let place = match (thread, m.dm) {
         (Some(_), _) => "thread",
@@ -1065,6 +1068,7 @@ async fn hook(
         m,
         rules: policy::rules(c, m),
         thread: None,
+        opens: None,
         turn: &turn,
     };
     match handle(state, &source).await {

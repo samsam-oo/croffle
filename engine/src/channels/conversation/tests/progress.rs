@@ -649,6 +649,7 @@ async fn what_a_lookup_returned_is_no_news_any_more() {
         m: &m,
         rules: policy::rules(&c, &m),
         thread: Some("2"),
+        opens: None,
         turn: &turn,
     };
     let typing = Typing::start(pool, &c, &m, source.rules, source.thread);

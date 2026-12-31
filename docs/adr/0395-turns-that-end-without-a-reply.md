@@ -39,7 +39,10 @@ answer without text was a failure in croffle itself.
      with `/room call`. This amends the "nonblank reply" condition of
      [0085](0085-lead-answers-and-may-bring-in-others.md);
    - a channel gets no post and no completed reaction, and the typing sign
-     and processing reaction go;
+     and processing reaction go. The Discord thread of an answer is opened only
+     once something is posted in it (owner decision, 2026-12-31), so none is
+     left empty; until then typing shows in the channel. This replaces the
+     early threads of [0106](0106-progress-in-slack-and-early-threads-in-discord.md);
    - delegated work is done, and its report says "(no reply text)";
    - a connected app gets an empty answer with `"status":"no_reply"`, and with
      several bots "(no reply)" under the name of a silent one.
@@ -67,13 +70,12 @@ a message, which the protocol between engines requires to have text.
 - A bot that answers first and then ends with the mark takes its answer back.
   The instructions say so; the streamed pieces remain in the event log.
 - A reply that is only the word `NO_REPLY` cannot be shown.
-- Discord opens the thread of an answer before the bot starts, so that typing
-  shows in it. A silent answer leaves that thread empty.
+- A missing permission to open Discord threads shows only after the bot has
+  written its answer, which is then not posted.
 - Verified with the fake CLIs, and the two real CLIs against a local stand-in
   for their providers. How well real models choose when to stay silent is not
   verified.
 
 ## Open questions
 
-- Should Discord open the thread only once there is an answer?
 - Should silence reach questions of friends and shared rooms?

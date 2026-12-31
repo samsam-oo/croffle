@@ -106,7 +106,13 @@ async fn begin(state: &AppState, source: &Source<'_>) -> Result<Turn, Fault> {
 
 /// Where a request without a channel goes; `None` for a webhook event.
 fn destination(source: &Source<'_>) -> Option<tools::PlatformDestination> {
-    let Source { c, m, thread, .. } = *source;
+    let Source {
+        c,
+        m,
+        thread,
+        ref opens,
+        ..
+    } = *source;
     (c.config.provider != "incoming").then(|| tools::PlatformDestination {
         provider: c.config.provider.clone(),
         connection_id: c.id.clone(),
@@ -115,6 +121,7 @@ fn destination(source: &Source<'_>) -> Option<tools::PlatformDestination> {
         incoming_thread: m.thread.clone(),
         message: m.id.clone(),
         dm: m.dm,
+        opens: opens.clone(),
     })
 }
 
@@ -266,7 +273,7 @@ async fn notice(source: &Source<'_>) {
     if destination(source).is_none() {
         return;
     }
-    let op = Operation {
+    let mut op = Operation {
         op: "reply".to_owned(),
         channel: m.room.clone(),
         message: m.id.clone(),
@@ -278,11 +285,16 @@ async fn notice(source: &Source<'_>) {
         }
         .to_owned(),
         dm: m.dm,
-        // Opened before the run started.
-        prepared: commands::opens_thread(c, m, thread),
         ..Operation::default()
     };
-    let posted = tokio::time::timeout(WAIT, commands::deliver(pool, c, &op)).await;
+    let posted = tokio::time::timeout(WAIT, async {
+        if let Some(thread) = &source.opens {
+            thread.open(pool, c).await?;
+            op.prepared = true;
+        }
+        commands::deliver(pool, c, &op).await
+    })
+    .await;
     if let Err(fault) = posted.unwrap_or(Err(Fault::Unavailable)) {
         tracing::warn!(
             connection = c.id,
