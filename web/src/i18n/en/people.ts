@@ -144,10 +144,6 @@ export default {
   "people.ask.start": "Start chat",
   "people.ask.startWith": "Start chat with {count} bots",
 
-  "people.delegate.asked": "{from} asked {to}",
-  "people.delegate.closed": "Closed",
-  "people.delegate.history": "Questions for friends’ bots",
-
   "people.brief": "Private brief",
   "people.brief.asking": "Asking…",
   "people.brief.cancel": "Cancel private brief",

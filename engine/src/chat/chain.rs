@@ -25,7 +25,9 @@
 //! - Members that a turn brings in answer the same event in its place
 //!   ([`joined`]) and bring in nobody themselves.
 //! - A question from a friend or a shared room is a root of its own, one step
-//!   deep: a bot may have asked it ([`crate::people`]).
+//!   deep: a bot may have asked it ([`crate::people`]). So is what came of a
+//!   question to a friend's bot ([`super::handoff`]): each such question was
+//!   approved by a person, and what follows from the answer goes back to it.
 
 use sqlx::{PgConnection, Postgres, Transaction};
 

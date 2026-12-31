@@ -348,7 +348,10 @@ pub(super) async fn install(
         .transpose()?;
     if let Some(timeline) = approved.current {
         expand::replace_seats(tx, room, &audience, &audience.users).await?;
-        sqlx::query("UPDATE croffle.local_rooms SET timeline = $2, dm = $3, federation_epoch = $4 WHERE id = $1")
+        sqlx::query(
+            "UPDATE croffle.local_rooms SET timeline = $2, \
+             dm = CASE WHEN dm IS NOT NULL THEN $3 END, federation_epoch = $4 WHERE id = $1",
+        )
         .bind(room)
         .bind(Json(&timeline))
         .bind(dm)
@@ -370,7 +373,7 @@ pub(super) async fn install(
         policy::validate_local(&timeline)?;
         let inserted = sqlx::query(
             "INSERT INTO croffle.local_rooms (id, origin, federation_epoch, timeline, dm) \
-             SELECT $1, $2, $3, $4, CASE WHEN $6 OR NOT EXISTS ( \
+             SELECT $1, $2, $3, $4, CASE WHEN NOT EXISTS ( \
                 SELECT FROM croffle.local_rooms WHERE dm = $5 AND status = 'active') THEN $5 END \
              ON CONFLICT DO NOTHING",
         )
@@ -379,7 +382,6 @@ pub(super) async fn install(
         .bind(token)
         .bind(Json(&timeline))
         .bind(dm)
-        .bind(direct)
         .execute(&mut **tx)
         .await?;
         if inserted.rows_affected() != 1 {

@@ -1,7 +1,7 @@
 import type { AskRequest } from "../features/chat/asking/types";
 import type { Bot, ChatEvent, ChatRoom } from "../features/connection";
 import type { Item, Sender } from "../features/inbox/api";
-import { changeRoom, roomHeads } from "./rooms";
+import { answerFriendCard, changeRoom, friendCards, roomHeads } from "./rooms";
 
 /**
  * Design preview only: what the Inbox lists, the question that waits in it,
@@ -333,9 +333,11 @@ export function inbox(
       return { ok: true };
     }
     case "GET /api/asking":
-      return { requests: asking ? [question()] : [] };
+      return { requests: asking ? [question()] : [], cards: friendCards() };
     case "POST /api/asking":
-      return answer(sent);
+      return answerFriendCard(sent)
+        ? Response.json({ ok: true })
+        : answer(sent);
     case "GET /api/people":
       return {
         profile: { id: ME, name: "Alex" },

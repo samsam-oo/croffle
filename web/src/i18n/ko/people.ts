@@ -151,10 +151,6 @@ export default {
   "people.ask.start": "채팅 시작",
   "people.ask.startWith": "봇 {count}개와 채팅 시작",
 
-  "people.delegate.asked": "{to}에게 보낸 {from}의 질문",
-  "people.delegate.closed": "닫힘",
-  "people.delegate.history": "친구 봇에게 한 질문",
-
   "people.brief": "비공개 지시",
   "people.brief.asking": "질문을 보내는 중…",
   "people.brief.cancel": "비공개 지시 취소",

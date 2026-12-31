@@ -13,6 +13,7 @@ mod direct;
 mod expand;
 mod federation;
 mod group;
+mod questions;
 mod room_chats;
 mod room_log;
 

@@ -82,7 +82,8 @@ macro_rules! reply {
 /// SQL condition that the turn `$turn`, the cursor of its `ai_started`, goes
 /// back to somebody else's words and so may not change what a bot remembers:
 /// a turn that answers a friend or a shared room (`croffle.people_sessions`),
-/// any other in its hidden chat, and whatever these started. Each automatic
+/// any other in its hidden chat, one that passes on what a friend's bot
+/// answered (`croffle.handoffs`), and whatever these started. Each automatic
 /// turn names the root it came from (`croffle.turn_chains`), but a run of a
 /// repeating schedule is a root of its own, so it goes on with the turn that
 /// asked for the schedule.
@@ -100,8 +101,14 @@ macro_rules! forbids_memory {
                  JOIN croffle.approvals a ON a.id = s.approval_id \
                  WHERE k.turn = c.turn AND k.root = k.turn AND a.ai_turn IS NOT NULL\
              ) earlier (turn)) \
-             SELECT 1 FROM cause c JOIN croffle.events e ON e.cursor = c.turn \
-             JOIN croffle.people_sessions p ON p.session_id = e.session_id)"
+             SELECT 1 FROM cause c WHERE EXISTS (\
+                 SELECT 1 FROM croffle.events e \
+                 JOIN croffle.people_sessions p ON p.session_id = e.session_id \
+                 WHERE e.cursor = c.turn) \
+             OR EXISTS (SELECT 1 FROM croffle.handoffs h \
+                 WHERE h.mode = 'friend' AND h.report_turn = c.turn) \
+             OR EXISTS (SELECT 1 FROM croffle.handoffs h \
+                 WHERE h.mode = 'friend' AND h.cut_turn = c.turn))"
         )
     };
 }

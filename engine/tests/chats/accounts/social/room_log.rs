@@ -708,6 +708,8 @@ const WIDE: &[&str] = &[
     "people/heads.rs",
     // Writes and compares the copies.
     "people/log.rs",
+    // The chat of a room where the engine itself asks, and what it asks about.
+    "people/questions.rs",
     // Numbers of what was read.
     "people/reads.rs",
 ];

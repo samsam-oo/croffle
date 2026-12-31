@@ -58,7 +58,8 @@ pub(super) struct Question {
 /// earlier one). The prompt only decides whether a quick answer is possible;
 /// one over 8 KiB holds more than such a question and stays in the database.
 /// Never return the card's answers, an approval's action, or anything that
-/// tells which channel session it is of, a question's words included.
+/// tells which channel session it is of, a question's words included. The
+/// engine's own card names a friend, so it only says that an answer is needed.
 const SOURCE: &str = concat!(
     "SELECT e.cursor, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session_id, \
            e.bot_id, t.cursor AS turn, b.name AS bot, \
@@ -69,10 +70,10 @@ const SOURCE: &str = concat!(
     " END END AS room, \
            coalesce(c.kind IN ('scheduled', 'check_back', 'reminder'), false) AS scheduled, \
            e.kind, e.created_at_ms, \
-           CASE WHEN $4 AND q.request_id IS NOT NULL AND NOT s.channel_only THEN \
+           CASE WHEN $4 AND q.turn IS NOT NULL AND NOT s.channel_only THEN \
                coalesce(q.prompt::json #>> '{questions,0,title}', q.title) END AS question, \
-           CASE WHEN $4 THEN q.title END AS card, \
-           CASE WHEN $4 THEN q.request_id END AS request_id, \
+           CASE WHEN $4 AND q.turn IS NOT NULL THEN q.title END AS card, \
+           CASE WHEN $4 AND q.turn IS NOT NULL THEN q.request_id END AS request_id, \
            CASE WHEN $4 AND octet_length(q.prompt) <= 8192 THEN q.prompt END AS prompt, \
            CASE WHEN $4 THEN i.text END AS caption \
     FROM croffle.events e \
@@ -91,8 +92,9 @@ const SOURCE: &str = concat!(
         ON c.cursor = CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END \
     LEFT JOIN croffle.asking q \
         ON e.kind = 'ask_requested' AND q.request_id = e.text \
-        AND q.session_id = e.session_id AND q.bot_id = e.bot_id AND q.turn = t.cursor \
-        AND q.status = 'pending' AND q.expires_at > now() \
+        AND q.session_id = e.session_id AND q.status = 'pending' \
+        AND (q.room IS NOT NULL OR (q.bot_id = e.bot_id AND q.turn = t.cursor \
+            AND q.expires_at > now())) \
     LEFT JOIN LATERAL ( \
         SELECT i.text FROM croffle.events i \
         WHERE e.kind = 'assistant' AND e.text !~ '\\S' \
@@ -104,7 +106,7 @@ const SOURCE: &str = concat!(
         WHEN 'approval_requested' THEN e.bot_id > 0 AND a.id IS NOT NULL \
             AND (a.ai_turn IS NULL OR (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
                 AND NOT s.cancel_requested AND s.lease_expires > now()) \
-        WHEN 'ask_requested' THEN e.bot_id > 0 AND q.request_id IS NOT NULL \
+        WHEN 'ask_requested' THEN q.request_id IS NOT NULL \
         WHEN 'assistant' THEN e.bot_id > 0 AND NOT s.channel_only \
             AND (NOT s.hidden OR c.kind = 'check_back') \
             AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel', 'bot_message', 'notice') \

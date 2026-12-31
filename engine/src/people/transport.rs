@@ -22,10 +22,11 @@ pub(super) use guest::{leave, sync};
 pub(super) use local::authorize_audience;
 pub(crate) use local::refresh;
 pub(crate) use local::{
-    ChatMode, chat, chat_bots, closures, deliverable, expand, normalize_roster, outdated_guests,
-    post_question, receive, rejected, roster, sever, simplify, withdrawn,
+    Ask, ChatMode, Place, Spot, ask, chat_bots, closures, deliverable, expand, normalize_roster,
+    outdated_guests, private_chats, receive, rejected, review, roster, sever, shared_rooms,
+    simplify, withdrawn,
 };
-pub(super) use local::{PendingPost, discard, resend, unnamed, unsent, waiting};
+pub(super) use local::{PendingPost, discard, posted, resend, unnamed, unsent, waiting};
 
 const MAX_ROOMS: i64 = 32;
 const ROOM: &str = "Croffle-Room";

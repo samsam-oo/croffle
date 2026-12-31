@@ -2210,9 +2210,12 @@ output. Report which scenarios were actually exercised:
 - From a private direct turn, propose a question on Auto. Check the
   exact wording and both identities before approving. Deny, revoke
   while waiting and retry separately: no unapproved or duplicate post.
-  Check the sender, room audience, return of only the public response,
-  and separate consent for an offer. Try from a group and an automated
-  turn; neither may ask through `/friends`.
+  Check that a new private chat opens with the question as its title, that a
+  second question can go on there, and that one in a shared chat names everyone who will see it.
+  Close the app and restart the engine before the answer: it still comes to the chat
+  that asked, once. For an offer, answer the card with yes, then another with no, also with
+  two pages open and with the friend's server offline: the owner sees nothing before a yes and
+  one request after it. Archive the chat with the card: it moves to the chat with the friend's bot.
 - Check [federation](security.md#federation) starts disabled. Use separate
   loopback engines. Exercise owner, admin, member and unpaired access to
   policy, mutual allowlists, blocks and blocked-over-allowed precedence.

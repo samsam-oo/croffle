@@ -84,15 +84,17 @@ struct Source {
 }
 
 macro_rules! follow {
-    ($table:literal) => {
+    ($table:literal, $title:literal) => {
         concat!(
-            "UPDATE croffle.session_records s SET title = r.timeline->>'title', \
-                 archived = s.archived OR r.status = 'closed', \
+            "UPDATE croffle.session_records s SET title = ",
+            $title,
+            ", archived = s.archived OR r.status = 'closed', \
                  hidden = s.hidden AND r.status <> 'closed' \
              FROM croffle.",
             $table,
-            " r WHERE r.id = $1 AND s.id = $2 AND (s.title <> r.timeline->>'title' \
-                 OR (r.status = 'closed' AND NOT s.archived))"
+            " r WHERE r.id = $1 AND s.id = $2 AND (s.title <> ",
+            $title,
+            " OR (r.status = 'closed' AND NOT s.archived))"
         )
     };
 }
@@ -130,13 +132,19 @@ impl Replica {
                 open: "INSERT INTO croffle.session_records \
                            (is_primary, placed_by_hand, room, channel_only, title, folder_id, \
                             archived, created_at, history_end) \
-                       SELECT false, true, r.id, r.direct_owner, r.timeline->>'title', \
+                       SELECT false, true, r.id, r.direct_owner, \
+                           CASE WHEN r.direct_owner THEN r.timeline->>'title' \
+                                ELSE croffle.asked_title(r.timeline) END, \
                            r.folder_id, r.status = 'closed', r.created_at, coalesce(( \
                                SELECT (m->>'joined_after')::bigint \
                                FROM jsonb_array_elements(r.timeline->'members') m \
                                WHERE m->>'id' = r.me), 0) \
                        FROM croffle.people_rooms r WHERE r.id = $1 RETURNING id",
-                follow: follow!("people_rooms"),
+                follow: follow!(
+                    "people_rooms",
+                    "CASE WHEN r.direct_owner THEN r.timeline->>'title' \
+                          ELSE croffle.asked_title(r.timeline) END"
+                ),
                 read: read!("people_rooms"),
             },
             Self::Ordering => Source {
@@ -146,7 +154,7 @@ impl Replica {
                        SELECT false, r.id, true, true, r.timeline->>'title', \
                            r.status = 'closed', r.created_at \
                        FROM croffle.local_rooms r WHERE r.id = $1 RETURNING id",
-                follow: follow!("local_rooms"),
+                follow: follow!("local_rooms", "r.timeline->>'title'"),
                 read: read!("local_rooms"),
             },
         }

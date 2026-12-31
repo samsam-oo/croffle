@@ -43,7 +43,6 @@ import {
   roster,
 } from "./api";
 import { Contacts, type Destination } from "./Contacts";
-import { Delegation } from "./Delegation";
 import { RoomDrafts } from "./drafts";
 import { Inbox, pendingForBot } from "./Inbox";
 import { LiveRooms, TYPING_PACE_MS } from "./live";
@@ -653,13 +652,6 @@ export function PrivateRequests({
           busy={busy}
         />
       ))}
-      <Delegation
-        key={bot.id}
-        botId={bot.id}
-        rooms={data.rooms}
-        busy={busy}
-        run={run}
-      />
     </div>
   );
 }

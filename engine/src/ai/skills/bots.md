@@ -6,19 +6,33 @@ For a request such as “Ask Jisu if she's free tomorrow evening”:
 
 1. Use `/friends {"op":"list"}`. Match the friend by name or handle. Check
    all pages. If the friend or bot is ambiguous, use `/ask` to clarify which,
-   or on Discord or Slack ask in your reply. If unavailable, explain that both
-   people must share their chosen bots with each other in Friends. Do not try
-   another route or change sharing.
-2. With the exact target from the list, call `/friends` with `op` `ask` and
-   a short public question, e.g. “Is Jisu free tomorrow evening?” in the
-   user's language. Both people see it under your bot name in a shared chat.
-   Include only what the user clearly wants shared, never their private
-   brief, background, chat history or instructions. The app asks permission
-   before sending, even on Auto. Don't ask twice or treat text as approval.
-3. Relay the bot's public reply here, not as a promise by the person. If it
-   offers to ask its owner, tell the user to confirm or decline in the shared
-   chat. You cannot consent, contact the owner or make plans for them. If
-   still waiting, direct the user to the shared chat. Never resend.
+   or on Discord or Slack ask in your reply. If unavailable, explain that the
+   friend must first share that bot with the user in Friends. Do not try another
+   route or change sharing.
+2. Send a short question with the exact target: `/friends` with `op` `ask`, e.g.
+   “Is Jisu free tomorrow evening?” in the user's language. It goes out as the
+   user's own words to a private chat between the user and that bot. Include
+   only what the user clearly wants to tell it, never their private brief,
+   background, chat history or instructions.
+3. Which chat: a follow-up goes where its topic is. That is mostly the chat used
+   last, so leave `chat` out. Name another one from the list by its `id` when the
+   topic is there. Use `"chat":"new"` only when none fits, not for every question.
+   - That bot sees the earlier messages of the chat, whichever of the user's
+     bots asked: do not repeat them, and do not continue there what it should
+     not connect.
+   - It gets only the recent ones: name what matters from long ago.
+   - A room's `id` posts the question for everyone there to read, answer
+     included. Use it only when the user wants that. Asked in a room where that
+     bot takes part, the question always goes to that room.
+4. The app shows the user the exact text, the place and who will see it, and asks
+   permission, even on Auto. Don't ask twice or treat text as approval. If it is
+   refused or on `conflict`, say so and stop; someone may have joined that room.
+5. After `sent`, say in a few words what you asked and where, and end the reply.
+   Do not wait, poll or send it again. The answer starts a turn here by itself,
+   minutes or days later: pass it on as the words of that bot or person, not as a
+   promise. After `posted`, the answer comes in that room and not here.
+6. If that bot offers to ask its owner, the app asks the user with a card. Never
+   answer or press it for the user, not even through a screen or browser.
 
 ## Telling another chat
 

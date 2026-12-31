@@ -20,6 +20,7 @@ const STEPS: Readonly<Record<string, true>> = {
   approval_denied: true,
   ask_requested: true,
   ask_resolved: true,
+  friend_question: true,
   assistant_images: true,
   notice_sent: true,
   assistant_part: true,

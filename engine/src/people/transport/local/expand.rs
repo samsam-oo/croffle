@@ -118,24 +118,28 @@ pub(super) async fn expand_as(
         return federated::expand(tx, &origin, room, me, &known, &members, &owned).await;
     }
 
-    // Never reuse an expanded ordinary room as a DM. A private Ask remains
-    // keyed by its exact selection; a collision must not merge two histories.
+    // Never reuse an expanded ordinary room as a DM. The first private Ask
+    // remains keyed by its exact selection, and those beside it by none; a
+    // collision must not merge two histories.
     let dm = timeline
         .direct
         .then(|| dm_key(&members, true))
         .transpose()?;
     replace_seats(tx, room, &audience, &changed).await?;
     grant_missing(tx, room, me, &missing).await?;
-    sqlx::query("UPDATE croffle.local_rooms SET dm = $2, timeline = $3 WHERE id = $1")
-        .bind(room)
-        .bind(dm)
-        .bind(Json(&timeline))
-        .execute(&mut **tx)
-        .await
-        .map_err(|err| match err.as_database_error() {
-            Some(error) if error.is_unique_violation() => Fault::Conflict,
-            _ => Fault::from(err),
-        })?;
+    sqlx::query(
+        "UPDATE croffle.local_rooms SET dm = CASE WHEN dm IS NOT NULL THEN $2 END, \
+             timeline = $3 WHERE id = $1",
+    )
+    .bind(room)
+    .bind(dm)
+    .bind(Json(&timeline))
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| match err.as_database_error() {
+        Some(error) if error.is_unique_violation() => Fault::Conflict,
+        _ => Fault::from(err),
+    })?;
     federated::audience(tx, room, me).await
 }
 

@@ -7,6 +7,9 @@ import {
   EventSchema,
   PostSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import { AskingContext } from "../chat/asking/cards";
+import type { FriendAsk } from "../chat/asking/types";
+import type { AskingView } from "../chat/asking/useAsking";
 import { ChatHistories } from "../chat/histories";
 import type { ChatEvent, Engine, RoomSignal } from "../connection";
 import { engineWith } from "../../test/engine";
@@ -71,7 +74,17 @@ function entry(
   });
 }
 
+const NO_ASKS: AskingView = {
+  requests: [],
+  cards: [],
+  settled: true,
+  missed: new Set(),
+  reload: () => Promise.resolve(),
+  submit: () => Promise.resolve(),
+};
+
 interface Options {
+  readonly asking?: AskingView;
   readonly members?: readonly Member[];
   readonly log?: Partial<RoomHead>;
   readonly direct?: boolean;
@@ -81,7 +94,13 @@ interface Options {
 /** The chat of Lea with Kai and Ben, whose posts are in the log. */
 function open(
   first: readonly ChatEvent[],
-  { members = [LEA, KAI, BEN], log = {}, direct = false, posts }: Options = {},
+  {
+    members = [LEA, KAI, BEN],
+    log = {},
+    direct = false,
+    posts,
+    asking = NO_ASKS,
+  }: Options = {},
 ) {
   let events = first;
   let head = log;
@@ -127,14 +146,16 @@ function open(
       onLatest: vi.fn(),
     };
     return (
-      <Conversation
-        local={local}
-        run={run}
-        busy={false}
-        pending={[]}
-        drafts={drafts}
-        stream={stream}
-      />
+      <AskingContext value={asking}>
+        <Conversation
+          local={local}
+          run={run}
+          busy={false}
+          pending={[]}
+          drafts={drafts}
+          stream={stream}
+        />
+      </AskingContext>
     );
   };
   const { rerender } = render(view());
@@ -163,6 +184,34 @@ const rows = () =>
     .map((row) => row.textContent);
 
 describe("the posts of a chat with friends in the log", () => {
+  it("asks about an offer right below it where the question was asked", () => {
+    const ask: FriendAsk = {
+      request_id: "a".repeat(32),
+      session_id: String(SESSION),
+      room: "room",
+      offer: "p2",
+      name: "Kai",
+      bot: "Scout",
+      shared: true,
+      question: "Is Kai home?",
+      state: "open",
+    };
+    const { log } = open(
+      [
+        entry(1, ask.question, { author: "lea", to: "kai", toBot: 9 }),
+        entry(2, "Shall I ask?", {
+          authorBot: 9,
+          step: "offer",
+          answers: "p1",
+        }),
+      ],
+      { asking: { ...NO_ASKS, cards: [ask] } },
+    );
+    const card = log().getByRole("article", { name: "Ask Kai?" });
+    expect(within(card).getByRole("button", { name: "Yes" })).toBeVisible();
+    expect(log().queryByRole("button", { name: "Open chat" })).toBeNull();
+  });
+
   it("names the others beside their posts and never the user", () => {
     const { log } = open([
       entry(1, "Hello"),

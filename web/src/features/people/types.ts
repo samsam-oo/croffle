@@ -269,6 +269,8 @@ export interface Local {
   replies?: boolean;
   /** Absent for a room whose posts are here, in `room.messages`. */
   log?: RoomHead;
+  /** For a row of the log, which has none of the above: the chat it is in. */
+  chat?: number;
 }
 
 /** The bot owner gets a pending review, never the requester's chat. */

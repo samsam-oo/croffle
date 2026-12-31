@@ -44,10 +44,11 @@
 //!   background (see [`job`]). `start` is decided like a `/run` with the same
 //!   command. Only `/job <op>` and `ok` or a fault code are logged; a `start`
 //!   that waits for approval shows its node and exact command there.
-//! - `/friends` lists eligible friends' bots or asks one a question.
-//!   Any turn may do either. Even on Auto
-//!   an active device must approve the exact question and both identities.
-//!   Only the public reply or offer is returned, never as an instruction.
+//! - `/friends` lists eligible friends' bots or sends one a question (see
+//!   [`friends`]). Any turn may do either. Even on Auto an active device must
+//!   approve the exact question, where it goes and who will see it. What comes
+//!   of it starts a turn of its own, never as an instruction. A question sent
+//!   adds a `friend_question` event, which names its chat.
 //!   A guest, a bot that answers one message in a chat it is no part of, may
 //!   leave no schedule there, which would keep it in the chat: `/schedule`
 //!   `create` and `upgrade` are [`Fault::Forbidden`] before anyone is asked.

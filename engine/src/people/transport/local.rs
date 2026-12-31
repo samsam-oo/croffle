@@ -5,6 +5,7 @@
 
 mod expand;
 mod federated;
+mod questions;
 
 use std::collections::BTreeMap;
 
@@ -20,36 +21,30 @@ pub(crate) use federated::{
     PendingPost, closures, deliverable, discard, outdated_guests, receive, rejected, resend, sever,
     simplify, unsent, waiting, withdrawn,
 };
+pub(in crate::people) use questions::posted;
+pub(crate) use questions::{Ask, Place, Spot, ask, private_chats, review, shared_rooms};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatMode {
     Shared,
     Fresh,
     Direct,
+    /// Another private chat with the same bot, beside those there are.
+    Question,
 }
 
-/// `/friends ask` approves exactly one sending bot and one receiving bot.
-pub(crate) async fn chat(
-    state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
-    members: Vec<(String, Option<i64>)>,
-    bot_id: Option<i64>,
+/// A chat to open, unless its mode finds one that is there.
+struct Opening {
+    /// Of the chat, if it is a new one.
+    id: String,
+    /// The others, with the bots of theirs that take part.
+    members: Vec<(String, Vec<i64>)>,
+    /// Those of whoever opens it.
+    bot_ids: Vec<i64>,
     title: String,
-) -> Result<String, Fault> {
-    let members = members
-        .into_iter()
-        .map(|(user, bot)| (user, bot.into_iter().collect()))
-        .collect();
-    chat_bots(
-        state,
-        tx,
-        members,
-        bot_id.into_iter().collect(),
-        title,
-        ChatMode::Shared,
-        Vec::new(),
-    )
-    .await
+    mode: ChatMode,
+    /// Bots the opener may add without having shared them.
+    owned: Vec<(i64, String)>,
 }
 
 fn dm_key(members: &[(String, Vec<i64>)], direct: bool) -> Result<String, Fault> {
@@ -296,11 +291,15 @@ pub(in crate::people) fn unnamed(room: &Timeline) -> bool {
         && default_title(&room.members, room.direct).is_ok_and(|title| title == room.title)
 }
 
+/// A private chat with someone's bot counts only for who opened it: the owner
+/// neither sees nor can close it.
 async fn capacity(tx: &mut Transaction<'_, Postgres>, users: &[&str]) -> Result<(), Fault> {
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.local_members m \
          JOIN croffle.local_rooms r ON r.id = m.room WHERE m.user_id = ANY($1) \
-         AND NOT m.departed AND r.status = 'active' GROUP BY m.user_id HAVING count(*) >= $2)",
+         AND NOT m.departed AND r.status = 'active' \
+         AND (m.bot_id IS NULL OR r.timeline->>'direct' IS NULL) \
+         GROUP BY m.user_id HAVING count(*) >= $2)",
     )
     .bind(users)
     .bind(MAX_ROOMS)
@@ -315,16 +314,41 @@ async fn capacity(tx: &mut Transaction<'_, Postgres>, users: &[&str]) -> Result<
 pub(crate) async fn chat_bots(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
-    mut members: Vec<(String, Vec<i64>)>,
+    members: Vec<(String, Vec<i64>)>,
     bot_ids: Vec<i64>,
     title: String,
     mode: ChatMode,
     owned: Vec<(i64, String)>,
 ) -> Result<String, Fault> {
+    let me = state.accounts.id().await?;
+    let opening = Opening {
+        id: id()?,
+        members,
+        bot_ids,
+        title,
+        mode,
+        owned,
+    };
+    open(tx, me, opening).await
+}
+
+async fn open(
+    tx: &mut Transaction<'_, Postgres>,
+    me: String,
+    opening: Opening,
+) -> Result<String, Fault> {
+    let Opening {
+        id,
+        mut members,
+        bot_ids,
+        title,
+        mode,
+        owned,
+    } = opening;
     if mode != ChatMode::Fresh && !owned.is_empty() {
         return Err(Fault::Invalid);
     }
-    let direct = mode == ChatMode::Direct;
+    let direct = matches!(mode, ChatMode::Direct | ChatMode::Question);
     if direct
         && (!title.is_empty()
             || !bot_ids.is_empty()
@@ -335,7 +359,6 @@ pub(crate) async fn chat_bots(
     if !title.is_empty() {
         policy::label(&title, 120)?;
     }
-    let me = state.accounts.id().await?;
     members.push((me.clone(), bot_ids));
     normalize_roster(&mut members)?;
     let audience = Audience::new(&members);
@@ -357,7 +380,7 @@ pub(crate) async fn chat_bots(
         // Keep the first active room as the canonical DM for legacy callers.
         // Additional fresh rooms have independent histories and no DM key.
         match existing {
-            Some(_) if mode == ChatMode::Fresh => None,
+            Some(_) if matches!(mode, ChatMode::Fresh | ChatMode::Question) => None,
             Some(room) => return Ok(room),
             None => Some(key),
         }
@@ -371,7 +394,7 @@ pub(crate) async fn chat_bots(
         title
     };
     let timeline = Timeline {
-        id: id()?,
+        id,
         title,
         direct,
         host: roster[0].id.clone(),
@@ -578,6 +601,8 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             changed |= upsert.execute(&state.pool).await?.rows_affected() != 0;
         }
         if changed {
+            // Before the log, so that a card is there when its offer alerts.
+            super::super::questions::follow(state, &item.timeline.id).await;
             log::follow(state, &item.timeline.id).await;
             state
                 .changes
@@ -699,32 +724,9 @@ async fn current(
     .ok_or(Fault::Conflict)
 }
 
-/// The bot of `/friends ask` already wrote the exact public question the
-/// device approved. Do not run another model over it. The caller holds the
-/// device, turn, both users and both grants through the commit of `chat`.
-pub(crate) async fn post_question(
-    db: &mut PgConnection,
-    room: &str,
-    author: &str,
-    target: String,
-    text: String,
-) -> Result<String, Fault> {
-    let message = Message::question(author.to_owned(), Some(target), text, true)?;
-    let id = message.id.clone();
-    append_as(
-        db,
-        room,
-        author,
-        Authority::Proposal,
-        Publication::Single(message.into()),
-        None,
-    )
-    .await?;
-    Ok(id)
-}
-
 enum Authority<'a> {
     Workspace(&'a Local),
+    /// A device approved the exact text for the exact place ([`questions`]).
     Proposal,
     Peer,
 }
@@ -754,7 +756,6 @@ async fn append_as(
     let local = match authority {
         Authority::Workspace(local) => Some(local),
         Authority::Peer if origin.is_some() => return Err(Fault::Forbidden),
-        Authority::Proposal if timeline.direct => return Err(Fault::Forbidden),
         _ => None,
     };
     // Revocation and changes to grants take the same room lock. Each
@@ -779,8 +780,8 @@ async fn append_as(
     .bind(local.and_then(|l| l.local_policy))
     .bind(local.and_then(|l| l.bot_id))
     .bind(matches!(authority, Authority::Peer))
-    // Neither private Ask nor `/friends ask` can use room access.
-    .bind((!matches!(authority, Authority::Proposal) && !timeline.direct).then_some(room))
+    // Private Ask cannot use room access.
+    .bind((!timeline.direct).then_some(room))
     .fetch_all(&mut *db)
     .await?;
     check_members(&timeline, &members)?;

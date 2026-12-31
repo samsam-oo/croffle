@@ -176,6 +176,8 @@ describe("dropping files on a chat", () => {
         asking={{
           requests: [request],
           missed: new Set(),
+          cards: [],
+          settled: true,
           reload: vi.fn(),
           submit: vi.fn(),
         }}

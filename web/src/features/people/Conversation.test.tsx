@@ -4,9 +4,11 @@ import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { engineWith } from "../../test/engine";
-import { navigate } from "../shell/navigation";
+import { currentRoute, navigate } from "../shell/navigation";
+import { AskingContext } from "../chat/asking/cards";
+import type { FriendAsk } from "../chat/asking/types";
+import type { AskingView } from "../chat/asking/useAsking";
 import { Conversation } from "./Conversation";
-import { Delegation } from "./Delegation";
 import { RoomDrafts } from "./drafts";
 import { Inbox } from "./Inbox";
 import { Room } from "./Room";
@@ -1786,107 +1788,46 @@ describe("Shared conversation", () => {
   });
 });
 
-describe("Delegation in a private bot chat", () => {
-  function direct() {
-    const { props, user } = setup();
-    return { user, props: { botId: 1, busy: false, run: props.run } };
-  }
-
-  it("shows only this bot’s delegated chains and follows the exact offer", async () => {
-    const { user, props } = direct();
-    const unrelated = {
-      ...question,
-      id: "another",
-      via_bot: false,
-      text: "Other question",
-    };
-    const dm = {
-      ...local,
-      local: true,
-      room: {
-        ...local.room,
-        members: local.room.members.slice(0, 2),
-        messages: [question, unrelated, offer],
-      },
-    };
-    const other = {
-      ...dm,
-      bot_id: 2,
-      room: {
-        ...dm.room,
-        id: "other",
-        messages: [{ ...question, text: "Another bot" }],
-      },
-    };
-    const { rerender } = render(<Delegation {...props} rooms={[dm, other]} />);
-    await user.click(
-      screen.getByRole("button", { name: "Questions for friends’ bots" }),
-    );
-    expect(screen.getByText(question.text)).toBeInTheDocument();
-    expect(screen.queryByText(unrelated.text)).not.toBeInTheDocument();
-    expect(screen.queryByText("Another bot")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Yes, ask" }));
-    expect(props.run).toHaveBeenLastCalledWith({
-      op: "confirm",
-      room: "room",
-      offer: "offer",
-    });
-    const confirm: Message = {
-      ...question,
-      id: "yes",
-      kind: "confirm",
-      reply_to: offer.id,
-      target: null,
-      via_bot: false,
-      text: "Please ask.",
-    };
-    const answer: Message = {
-      ...offer,
-      id: "answer",
-      kind: "decision",
-      reply_to: confirm.id,
-      text: "Wednesday works.",
-    };
-    const room = {
-      ...dm.room,
-      messages: [...dm.room.messages, confirm, answer],
-    };
-    rerender(<Delegation {...props} rooms={[{ ...dm, room }]} />);
-    expect(screen.getByText(answer.text)).toBeInTheDocument();
-    expect(screen.queryByText(offer.text)).not.toBeInTheDocument();
+describe("An offer that has a card", () => {
+  const messages: Message[] = [{ ...question, via_bot: false }, offer];
+  const head = { ...local, room: { ...local.room, messages } };
+  const card: FriendAsk = {
+    request_id: "a".repeat(32),
+    session_id: "12",
+    room: "room",
+    offer: offer.id,
+    name: "Kai",
+    bot: "Scout",
+    shared: true,
+    question: question.text,
+    state: "open",
+  };
+  const view = (cards: readonly FriendAsk[], settled = true) => ({
+    requests: [],
+    cards,
+    settled,
+    missed: new Set<bigint>(),
+    reload: () => Promise.resolve(),
+    submit: () => Promise.resolve(),
   });
 
-  it("shows only the delegated chains authored by the current bot in a multi-bot room", async () => {
-    const { props, user } = direct();
-    const messages: Message[] = [
-      { ...question, author_bot: 1, target_bot: 2, text: "Echo’s question" },
-      {
-        ...question,
-        id: "second",
-        author_bot: 2,
-        target_bot: 2,
-        text: "Note’s question",
-      },
-      { ...offer, author_bot: 2, reply_to: "second" },
-    ];
-    render(
-      <Delegation
-        {...props}
-        botId={2}
-        rooms={[{ ...group, room: { ...group.room, messages } }]}
-      />,
+  it("leads to the chat whose question it is, and has no buttons of its own", async () => {
+    const { props, user } = setup();
+    const chat = (asking: AskingView) => (
+      <AskingContext value={asking}>
+        <Conversation {...props} local={head} />
+      </AskingContext>
     );
-    await user.click(
-      screen.getByRole("button", { name: "Questions for friends’ bots" }),
-    );
-    expect(screen.getByText("Note’s question")).toBeInTheDocument();
-    expect(screen.queryByText("Echo’s question")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "No, cancel" }));
-    expect(props.run).toHaveBeenCalledExactlyOnceWith({
-      op: "cancel",
-      room: "room",
-      offer: "offer",
-    });
+    // Its card may be about to come: an older offer alone has two buttons.
+    const { rerender } = render(chat(view([], false)));
+    expect(screen.queryByRole("button", { name: "Yes, ask" })).toBeNull();
+    rerender(chat(view([])));
+    expect(screen.getByRole("button", { name: "Yes, ask" })).toBeVisible();
+    rerender(chat(view([card])));
+    expect(screen.queryByRole("button", { name: "Yes, ask" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open chat" }));
+    expect(currentRoute().chat).toBe("12");
+    expect(props.run).not.toHaveBeenCalled();
   });
 });
 

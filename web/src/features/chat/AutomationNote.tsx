@@ -1,6 +1,7 @@
 import {
   Bell,
   BotMessageSquare,
+  MessageCircleReply,
   ClipboardCheck,
   type LucideIcon,
   Send,
@@ -60,6 +61,11 @@ const KINDS: Readonly<
   report: {
     title: "chatTools.automation.report",
     Icon: ClipboardCheck,
+    subject: false,
+  },
+  friend_result: {
+    title: "chatTools.automation.friendResult",
+    Icon: MessageCircleReply,
     subject: false,
   },
 };

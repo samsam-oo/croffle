@@ -88,6 +88,7 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // Cleanup keeps a read for as long as its post is a candidate.
 // With `$3` rooms are read from the log and listed among the chats, with
 // their unread posts, so an ordinary message is nothing for the Inbox.
+// An offer is done once its card is answered, and is found where that shows.
 const POSTS: &str = "\
     WITH candidates AS ( \
         SELECT i.room, i.target, i.pos, i.received_at, s.id IS NOT NULL AS logged, \
@@ -97,7 +98,9 @@ const POSTS: &str = "\
         LEFT JOIN LATERAL (SELECT p.post->>'step' AS step FROM croffle.chat_events p \
             WHERE p.session_id = s.id AND p.room_seq > 0 AND p.room_seq > i.pos \
             ORDER BY p.room_seq LIMIT 1) e ON true \
-        WHERE i.kind IN ('request', 'offer') OR (i.received_at >= now() - interval '168 hours' \
+        WHERE i.kind = 'request' OR (i.kind = 'offer' AND NOT EXISTS ( \
+                SELECT 1 FROM croffle.asking q WHERE q.room = i.room AND q.offer = i.target \
+                    AND q.status <> 'pending')) OR (i.received_at >= now() - interval '168 hours' \
             AND ($2 = ANY(i.mentions) \
                 OR (i.kind = 'reply' AND e.step IS DISTINCT FROM 'message'))) \
     ), marked AS ( \
@@ -119,6 +122,9 @@ const POSTS: &str = "\
           AND (NOT r.direct_owner OR a.activity = 'request') \
     ) \
     SELECT a.room, a.target, a.activity, a.total, a.unread, a.logged, \
+           q.session_id AS session, q.request_id AS request, (SELECT max(e.cursor) \
+               FROM croffle.events e WHERE e.session_id = q.session_id \
+                   AND e.kind = 'ask_requested' AND e.text = q.request_id) AS cursor, \
            CASE WHEN a.direct_owner THEN ( \
                SELECT coalesce(o->>'bot', b->>'name') FROM jsonb_array_elements(a.members) o \
                LEFT JOIN LATERAL jsonb_array_elements(o->'bots') b ON b->'id' = p.question->'target_bot' \
@@ -137,6 +143,9 @@ const POSTS: &str = "\
     FROM latest a JOIN LATERAL jsonb_array_elements(a.members) m ON m->>'id' = a.post->>'author' \
     LEFT JOIN croffle.people_requests p ON a.activity = 'request' AND p.room = a.room \
         AND p.confirmation = a.target AND p.decision IS NULL \
+    LEFT JOIN croffle.asking q ON a.activity = 'offer' AND q.room = a.room \
+        AND q.offer = a.target AND EXISTS ( \
+            SELECT 1 FROM croffle.sessions c WHERE c.id = q.session_id) \
     WHERE a.activity <> 'request' OR (a.bot_id IS NOT NULL AND p.question->>'target' = $1 \
            AND a.post->>'kind' = 'confirm' AND a.post->>'via_bot' = 'false' \
            AND p.response->>'author' = $1 AND p.response->>'id' = a.post->>'reply_to' \
@@ -153,6 +162,10 @@ struct Post {
     total: i64,
     unread: i64,
     logged: bool,
+    /// Of the card for an offer in a chat of its own.
+    session: Option<i64>,
+    request: Option<String>,
+    cursor: Option<i64>,
     at: i64,
     sender: String,
     bot: bool,
@@ -210,19 +223,26 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
             "reply" => ("reply", notifications::body(&post.body, texts.message_sent)),
             _ => return Err(Fault::Unavailable),
         };
+        let id = format!("room:{}:{}", post.room, post.target);
+        let elsewhere = post.session.is_some();
+        // A question like any other in the chat that has its card.
+        let (kind, room, target) = match post.request {
+            Some(request) if elsewhere => ("question", None, request),
+            _ => (kind, Some(post.room), post.target),
+        };
         items.push(Item {
-            id: format!("room:{}:{}", post.room, post.target),
+            id,
             kind,
             title: notifications::title(&post.sender, Some(&post.title), None),
             body,
             at: post.at,
             count: post.total,
             read: false,
-            pending: matches!(kind, "request" | "offer"),
-            session: None,
-            cursor: None,
-            room: Some(post.room),
-            target: Some(post.target),
+            pending: matches!(kind, "request" | "offer" | "question"),
+            session: post.session.map(|session| session.to_string()),
+            cursor: post.cursor.map(|cursor| cursor.to_string()),
+            room,
+            target: Some(target),
             // The author of a bot's post is the bot's owner.
             sender: Some(Sender {
                 kind: if post.bot { "bot" } else { "person" },
@@ -232,8 +252,9 @@ pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<It
             chat: Some(notifications::title(&post.title, None, None)),
             unread: post.unread,
             action: None,
-            // Whether the owner still has to decide is known here alone.
-            logged: post.logged && kind != "request",
+            // Whether the owner still has to decide is known here alone. The
+            // card has an event of its own.
+            logged: elsewhere || (post.logged && kind != "request"),
         });
     }
     items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));

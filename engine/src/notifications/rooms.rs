@@ -2,7 +2,8 @@
 //! the log. Every post by someone else gets one, also by a bot, for its most
 //! important reason: it asks the user something, answers them, mentions them,
 //! or is simply new. Nothing alerts for what is no message (`chat/posts.rs`),
-//! was there before the user joined, or repeats a message for another bot. The
+//! was there before the user joined, or repeats a message for another bot. An
+//! offer whose card shows in the chat that asked alerts there, by its card. The
 //! question to a bot's owner is an Inbox item of its own (`extras`), as only
 //! that knows whether it still waits.
 //!
@@ -54,7 +55,9 @@ macro_rules! news {
             " AND (e.author <> r.me OR (e.author_bot <> 0 AND e.post->>'step' <> 'message')) \
              AND NOT ",
             posts::repeated!("e"),
-            ")"
+            " AND NOT (e.post->>'step' = 'offer' AND EXISTS ( \
+                SELECT 1 FROM croffle.asking c WHERE c.room = s.room \
+                    AND c.offer = e.post->>'id' AND c.session_id <> s.id)))"
         )
     };
 }

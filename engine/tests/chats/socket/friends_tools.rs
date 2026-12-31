@@ -94,25 +94,14 @@ pub(super) async fn until(client: &mut Client, kind: &str) -> v1::Event {
     }
 }
 
-async fn expect_no_access(client: &mut Client, session: i64, fakes: &Fakes) {
-    client.send(send_chat(session, BRIEF)).await;
-    until(client, "assistant").await;
-    let replies = answers(fakes);
-    assert_eq!(
-        serde_json::from_str::<Value>(&replies[0]).expect("list")["bots"],
-        json!([])
-    );
-    assert!(replies[1].contains("forbidden"));
-}
-
 async fn review(client: &mut Client, session: i64) -> i64 {
     client.send(send_chat(session, BRIEF)).await;
     let event = until(client, "approval_requested").await;
     assert_eq!(event.session_id, session);
-    assert!(event.text.starts_with("Ask @jisu’s shared bot?"));
-    assert!(event.text.contains("From: @mina · \"Scout\""));
+    assert!(event.text.starts_with("Ask @jisu’s bot?"));
     assert!(event.text.contains("To: @jisu · \"Planner\""));
-    assert!(event.text.contains("Both of you"));
+    assert!(event.text.contains("Only you see this chat."));
+    assert!(!event.text.contains("Scout"));
     assert!(event.text.ends_with(PUBLIC));
     assert!(!event.text.contains(BRIEF));
     event.approval_id
@@ -126,7 +115,7 @@ pub(super) fn decide(approval_id: i64, approve: bool) -> Payload {
 }
 
 #[tokio::test]
-async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_returns() {
+async fn a_question_needs_fresh_consent_and_goes_out_at_once() {
     let db = TestDb::migrated().await;
     let admin = db.pool().await;
     let pool = db::runtime(&admin).await.expect("runtime role");
@@ -172,11 +161,18 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         json!({"op":"ask", "target":target, "text":PUBLIC})
     );
     fakes.plan("codex", TOKEN_A, "tools");
-    let attempts = [LIST.to_owned(), ask.clone()];
-    fakes.actions(&attempts);
+    fakes.actions(&[LIST.to_owned(), ask.clone()]);
+    client.send(send_chat(session, BRIEF)).await;
+    until(&mut client, "assistant").await;
+    let replies = answers(&fakes);
+    assert_eq!(
+        serde_json::from_str::<Value>(&replies[0]).expect("list")["bots"],
+        json!([])
+    );
+    assert!(replies[1].contains("forbidden"));
 
-    // A pre-upgrade grant is enough for the recipient, but the sender must
-    // also be shared. Adding it in Friends needs no further settings.
+    // A pre-upgrade grant of the asked bot is enough: the friend is told
+    // nothing of the asking one.
     sqlx::query(
         "INSERT INTO croffle.bot_shares (owner_id, friend_id, bot_id, bot_name, allow_bots, rules) \
          VALUES ($1, $2, $3, 'Planner', false, '')",
@@ -187,12 +183,6 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     .execute(&harness.pool)
     .await
     .expect("pre-upgrade grant");
-    expect_no_access(&mut client, session, &fakes).await;
-    mina.post(
-        SOCIAL,
-        &json!({"op":"grant", "user":jisu.user, "bot_ids":[sender]}),
-    )
-    .await;
     let approval = review(&mut client, session).await;
     assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
     client.send(decide(approval, false)).await;
@@ -201,33 +191,24 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     let listed: Value = serde_json::from_str(&replies[0]).expect("list");
     assert_eq!(
         listed["bots"],
-        json!([{"name":"Jisu", "username":"jisu", "bot":"Planner", "target":target}])
+        json!([{"name":"Jisu", "username":"jisu", "bot":"Planner", "target":target,
+                "chats":[], "rooms":[]}])
     );
     assert!(replies[1].contains("forbidden"));
     assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
 
-    // Restoring either grant with identical labels or changing a handle
-    // must invalidate an outstanding approval.
+    // Restoring the grant with identical labels or changing a handle must
+    // invalidate an outstanding approval.
     fakes.actions(std::slice::from_ref(&ask));
-    for change in [
-        Some((&mina, &jisu, sender)),
-        Some((&jisu, &mina, recipient)),
-        None,
-    ] {
+    for restored in [true, false] {
         let approval = review(&mut client, session).await;
-        if let Some((owner, friend, id)) = change {
-            owner
-                .post(
-                    SOCIAL,
-                    &json!({"op":"revoke","user":friend.user,"bot_id":id}),
-                )
-                .await;
-            owner
-                .post(
-                    SOCIAL,
-                    &json!({"op":"grant","user":friend.user,"bot_ids":[id]}),
-                )
-                .await;
+        if restored {
+            for change in [
+                json!({"op":"revoke", "user":mina.user, "bot_id":recipient}),
+                json!({"op":"grant", "user":mina.user, "bot_ids":[recipient]}),
+            ] {
+                jisu.post(SOCIAL, &change).await;
+            }
         } else {
             jisu.post(ACCOUNTS, &profile("renamed")).await;
         }
@@ -238,8 +219,8 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     }
     jisu.post(ACCOUNTS, &profile("jisu")).await;
 
-    // One send even when the model repeats the call. A subsequent turn
-    // uses the same chat, and cannot receive the earlier reply by mistake.
+    // One question even when the model repeats the call. The turn does not
+    // wait: it ends before the friend's bot was asked.
     fakes.actions(&[ask.clone(), ask]);
     let reply = json!({"kind":"reply", "text":"After 7 pm."});
     let offer = json!({"kind":"offer", "language":"en", "draft":"Private draft"});
@@ -249,77 +230,50 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         client.send(decide(approval, true)).await;
         let sent = until(&mut client, "result").await;
         assert_eq!(sent.approval_id, approval);
-        people::tick(&state).await.expect("answer shared question");
+        let line = until(&mut client, "friend_question").await;
+        let line: Value = serde_json::from_str(&line.text).expect("line");
         let end = until(&mut client, "assistant").await;
         assert_eq!(end.session_id, session);
         let replies = answers(&fakes);
-        let answer: Value = serde_json::from_str(&replies[0]).expect("answer in private turn");
-        if index == 0 {
-            assert_eq!(answer, reply);
-        } else {
-            assert_eq!(answer, json!({"kind":"offer", "text":"Shall I ask?"}));
-        }
+        let answer: Value = serde_json::from_str(&replies[0]).expect("where it went");
+        assert_eq!(
+            answer,
+            json!({"kind":"sent", "chat":line["room"], "title":PUBLIC, "continued":index == 1})
+        );
         assert!(replies[1].contains("limited"));
+        people::tick(&state).await.expect("answer the question");
         let view = mina.get(PEOPLE).await;
-        let rooms = view["rooms"].as_array().expect("shared chats");
+        let rooms = view["rooms"].as_array().expect("private chats");
         assert_eq!(rooms.len(), 1);
         let messages = rooms[0]["room"]["messages"].as_array().expect("timeline");
         assert_eq!(messages.len(), (index + 1) * 2);
         let question = &messages[index * 2];
         assert_eq!(question["author"], mina.user);
         assert_eq!(question["target"], jisu.user);
-        assert_eq!(question["via_bot"], true);
+        assert_eq!(question["via_bot"], false);
         assert_eq!(question["text"], PUBLIC);
         assert_eq!(messages[index * 2 + 1]["reply_to"], question["id"]);
         assert!(!view.to_string().contains(BRIEF));
         assert!(!view.to_string().contains("Private draft"));
+        assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
     }
     let prompt = fakes.record("review-codex-bravo");
     assert!(prompt.contains(PUBLIC));
-    assert!(!prompt.contains(BRIEF));
-    // Even with a real offer ID, no tool op can accept it for Mina.
-    let view = mina.get(PEOPLE).await;
-    let room = &view["rooms"][0]["room"];
-    let confirm = json!({"op":"confirm", "room":room["id"], "offer":room["messages"][3]["id"]});
-    fakes.actions(&[format!("/friends {confirm}")]);
-    client.send(send_chat(session, "Continue")).await;
-    until(&mut client, "assistant").await;
-    assert!(answers(&fakes)[0].contains("invalid"));
-    people::tick(&state)
-        .await
-        .expect("check for owner requests");
-    assert_eq!(jisu.get(PEOPLE).await["pending"], json!([]));
-
+    assert!(!prompt.contains(BRIEF) && !prompt.contains("Scout"));
     let target = format!("{}:{sender}", mina.user);
-    ask_from_a_channel(&harness, &state, &jisu, recipient, &target).await;
-
-    // Selecting Scout for a new room cannot replace the reciprocal grant
-    // for a private turn.
     mina.post(
         SOCIAL,
-        &json!({"op":"revoke","user":jisu.user,"bot_id":sender}),
+        &json!({"op":"grant", "user":jisu.user, "bot_ids":[sender]}),
     )
     .await;
-    let fresh = json!({"op":"chat","fresh":true,"title":"","bot_id":sender,
-        "members":[{"user":jisu.user,"bot_id":recipient}]});
-    let id = &mina.post(SOCIAL, &fresh).await["room"];
-    fakes.actions(&attempts);
-    expect_no_access(&mut client, session, &fakes).await;
-    let view = jisu.get(PEOPLE).await;
-    let active = view["rooms"]
-        .as_array()
-        .expect("rooms")
-        .iter()
-        .find(|r| r["room"]["id"] == *id)
-        .expect("new room");
-    assert_eq!(active["room"]["messages"], json!([]));
+    ask_from_a_channel(&harness, &state, &jisu, recipient, &target).await;
     client.close().await;
     drop(state);
     finish(harness).await;
 }
 
 /// A person's message in a hidden channel conversation asks the same way: a
-/// paired device decides, and the reply comes back in the same call.
+/// paired device decides.
 async fn ask_from_a_channel(
     harness: &Harness,
     state: &AppState,
@@ -384,34 +338,11 @@ async fn ask_from_a_channel(
         assert_eq!(asked.session_id, 0);
         assert!(asked.text.ends_with(question));
         client.send(decide(asked.approval_id, true)).await;
-        // As the friend's own worker, which belongs to another workspace.
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let answered = sqlx::query(
-                    "UPDATE croffle.local_rooms r SET timeline = jsonb_set(r.timeline, \
-                         '{messages}', r.timeline->'messages' || jsonb_build_array( \
-                             q.m || jsonb_build_object('id', repeat('0a', 16), 'kind', 'reply', \
-                                 'text', 'Yes, at noon.', 'reply_to', q.m->>'id'))) \
-                     FROM croffle.local_rooms o \
-                     CROSS JOIN LATERAL jsonb_array_elements(o.timeline->'messages') q(m) \
-                     WHERE o.id = r.id AND q.m->>'text' = $1",
-                )
-                .bind(question)
-                .execute(pool)
-                .await
-                .expect("reply");
-                if answered.rows_affected() == 1 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .expect("question sent in time");
     });
     client.close().await;
-    let answer: Value = serde_json::from_str(&answer.expect("a reply").text).expect("JSON");
-    assert_eq!(answer, json!({"kind":"reply", "text":"Yes, at noon."}));
+    let answer: Value = serde_json::from_str(&answer.expect("sent").text).expect("JSON");
+    assert_eq!(answer["kind"], "sent");
+    assert_eq!(answer["title"], question);
 }
 
 #[tokio::test]

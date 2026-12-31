@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, MessagesSquare } from "lucide-react";
 import {
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -67,6 +68,8 @@ import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
 import { AskEntry } from "./asking/AskEntry";
 import { AskSummary } from "./asking/AskSummary";
+import { AskingContext } from "./asking/cards";
+import { FriendCard } from "./asking/FriendCard";
 import { SubmitError } from "./asking/SubmitError";
 import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
@@ -702,6 +705,7 @@ const Entry = memo(function Entry({
       : () => {
           onReply(targetOf(text));
         };
+  const asking = use(AskingContext);
   // Paging may bring an entry back, and a background tab would play all it
   // missed at once: neither arrives.
   const arrives = (key: string) =>
@@ -1007,6 +1011,65 @@ const Entry = memo(function Entry({
               resolved={item.resolved}
               actor={actorName(item.actorId, engine)}
             />
+          </Arrival>
+        </LogItem>
+      );
+    case "friend_ask": {
+      const ask = asking?.cards.find(
+        ({ request_id: id, session_id: chat }) =>
+          id === item.requestId && chat === String(bot.sessionId),
+      );
+      return ask === undefined ? null : (
+        <LogItem
+          className="
+            mt-4 flex gap-3
+            sm:pr-12
+            sm:max-lg:mt-6
+            lg:gap-2 lg:pr-10
+          "
+        >
+          <Lane named={group} className="max-sm:hidden" />
+          <Arrival arriving={arriving} className="flex min-w-0 flex-1 flex-col">
+            <FriendCard key={ask.request_id} ask={ask} />
+          </Arrival>
+        </LogItem>
+      );
+    }
+    case "friend_question":
+      return (
+        <LogItem
+          className="
+            mt-4 flex gap-2 pr-8
+            sm:gap-3 sm:pr-24
+            lg:gap-2 lg:pr-10
+          "
+        >
+          <Lane named={group} />
+          <Arrival
+            arriving={arriving}
+            className="
+              flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm
+              text-muted-foreground
+            "
+          >
+            <MessagesSquare aria-hidden="true" className="size-4 shrink-0" />
+            <span className="min-w-0 wrap-anywhere">
+              <PlainText
+                text={t("chatAsking.friend.asked", {
+                  bot: item.bot,
+                  name: item.name,
+                })}
+              />
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                navigate("chat", `shared/${item.room}`);
+              }}
+            >
+              {t("chatAsking.friend.open")}
+            </Button>
           </Arrival>
         </LogItem>
       );

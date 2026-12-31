@@ -580,7 +580,7 @@ impl Start {
     fn of(device: i64, step: Step, launch: handoff::Launch) -> Self {
         Self {
             device,
-            source: Some(launch.source),
+            source: launch.source,
             step,
             bot: launch.bot,
             kind: launch.kind,

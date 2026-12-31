@@ -23,7 +23,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::db::PgPool;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
@@ -101,12 +101,12 @@ pub(super) async fn run(
 
 /// The owner's device the turn acts for. Sharing a bot or joining a room is
 /// stored without one, and it might be gone by now.
-async fn device(pool: &PgPool) -> Result<i64, Fault> {
+pub(super) async fn device<'e>(db: impl PgExecutor<'e>) -> Result<i64, Fault> {
     sqlx::query_scalar(
         "SELECT id FROM croffle.devices WHERE kind = 'device' \
          ORDER BY last_connected_at DESC NULLS LAST, id DESC LIMIT 1",
     )
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?
     .ok_or(Fault::Unauthorized)
 }

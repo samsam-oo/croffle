@@ -45,7 +45,7 @@ use crate::people::live::{Origin, Signal};
 
 pub(crate) const PATH: &str = "/api/federation/link";
 /// What this version supports, by the names all versions share.
-pub(crate) const FEATURES: [&str; 2] = ["room_log", signals::FEATURE];
+pub(crate) const FEATURES: [&str; 3] = ["room_log", signals::FEATURE, "asks"];
 const MAX_FEATURES: usize = 32;
 
 /// The first message, and any reply.

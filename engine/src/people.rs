@@ -10,6 +10,7 @@ pub mod live;
 pub mod log;
 mod parts;
 mod policy;
+pub(crate) mod questions;
 pub(crate) mod reads;
 mod transport;
 mod turn;
@@ -42,8 +43,9 @@ pub use parts::stream_from_env;
 pub(crate) use policy::{label, valid_id};
 use transport::Publication;
 pub(crate) use transport::{
-    ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
-    outdated_guests, post_question, receive, rejected, roster, sever, simplify, withdrawn,
+    Ask, ChatMode, Place, Spot, ask, chat_bots, closures, deliverable, exchange, expand,
+    normalize_roster, outdated_guests, private_chats, receive, rejected, review, roster, sever,
+    shared_rooms, simplify, withdrawn,
 };
 pub(crate) use transport::{close_invitations, refresh};
 
@@ -309,10 +311,18 @@ struct Notice {
     bot_id: i64,
 }
 
-fn id() -> Result<String, Fault> {
+pub(crate) fn id() -> Result<String, Fault> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(hex::encode(bytes))
+}
+
+/// What a private chat that begins with the question `text` is called in the
+/// list of its asker, as `croffle.asked_title` has it.
+pub(crate) fn asked_title(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = line.char_indices().nth(80).map_or(line.len(), |(at, _)| at);
+    line[..end].trim_end().to_owned()
 }
 
 pub(crate) fn check_text(text: &str, max: usize) -> Result<(), Fault> {
@@ -730,8 +740,12 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         Change::Resend { room, id } => transport::resend(state, device, &room, &id).await?,
         Change::Discard { room, id } => transport::discard(state, &room, &id).await?,
         Change::Send(request) => send(state, device, request).await?,
-        Change::Confirm { room, offer } => respond_to_offer(state, &room, offer, true).await?,
-        Change::Cancel { room, offer } => respond_to_offer(state, &room, offer, false).await?,
+        Change::Confirm { room, offer } => {
+            respond_to_offer(state, device, &room, offer, true).await?;
+        }
+        Change::Cancel { room, offer } => {
+            respond_to_offer(state, device, &room, offer, false).await?;
+        }
         Change::Resolve {
             room,
             request,
@@ -915,12 +929,18 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     }
 }
 
+/// Two buttons under the offer, of a page or an offer from before the engine
+/// asked with a card.
 async fn respond_to_offer(
     state: &AppState,
+    device: i64,
     room: &str,
     offer: String,
     confirm: bool,
 ) -> Result<(), Fault> {
+    if questions::respond(state, device, room, &offer, confirm).await? {
+        return Ok(());
+    }
     let author = state.accounts.id().await?;
     let (kind, text) = if confirm {
         ("confirm", CONFIRM)
@@ -965,6 +985,7 @@ async fn due(state: &AppState) -> Result<Vec<String>, Fault> {
         Err(fault) => return Err(fault),
     }
     log::catch_up(state).await?;
+    questions::catch_up(state).await?;
     Ok(sqlx::query_scalar(
         "SELECT id FROM croffle.people_rooms \
          WHERE (worker_until IS NULL OR worker_until <= now()) AND (close_pending \

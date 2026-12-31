@@ -2,6 +2,15 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 
 import type { ChatEvent, ChatRoom, RoomSignal } from "../features/connection";
 import { PostSchema } from "../generated/croffle/v1/envelope_pb";
+import {
+  ASKING_CHAT,
+  FAR_OFFER,
+  NEAR_OFFER,
+  answerFriendAsk,
+  askingLog,
+  friendAsks,
+  words,
+} from "./friendAsks";
 
 /**
  * Design preview only: friend and group chats whose posts are in the fixture
@@ -42,9 +51,8 @@ const ROOM_IDS: ReadonlyMap<string, number> = new Map([
   [PRIVATE, PRIVATE_CHAT],
 ]);
 
-const chat = (id: number, room: string, title: string): ChatRoom => ({
+const chat = (id: number, title: string): ChatRoom => ({
   id,
-  room,
   title,
   botId: 0,
   members: [],
@@ -55,16 +63,18 @@ const chat = (id: number, room: string, title: string): ChatRoom => ({
 });
 
 export const ROOM_CHATS: readonly ChatRoom[] = [
-  chat(LAUNCH_CHAT, LAUNCH, "Launch day"),
-  chat(CLUB_CHAT, CLUB, "Reading club"),
-  chat(PRIVATE_CHAT, PRIVATE, "Fern"),
+  { ...chat(LAUNCH_CHAT, "Launch day"), room: LAUNCH },
+  { ...chat(CLUB_CHAT, "Reading club"), room: CLUB },
+  { ...chat(PRIVATE_CHAT, "Fern"), room: PRIVATE },
+  { ...chat(ASKING_CHAT, words.title), botId: JUNIPER },
 ];
 
 /** An entry of a room in the fixture log. */
 export type RoomDraft = Pick<
   ChatEvent,
   "kind" | "sessionId" | "text" | "createdAtMs" | "post"
->;
+> &
+  Partial<Pick<ChatEvent, "botId">>;
 
 type Fields = Omit<MessageInitShape<typeof PostSchema>, "$typeName" | "id"> & {
   readonly id?: string;
@@ -161,6 +171,22 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
         { author: ME },
       ],
       [
+        8 * MINUTE,
+        words.near,
+        { id: "ad".repeat(16), author: ME, to: ROWAN, toBot: BigInt(FERN) },
+      ],
+      [
+        7 * MINUTE,
+        words.offer,
+        {
+          id: NEAR_OFFER,
+          author: ROWAN,
+          authorBot: BigInt(FERN),
+          step: "offer",
+          answers: "ad".repeat(16),
+        },
+      ],
+      [
         MINUTE,
         "Which pages are the slowest right now?",
         { id: CHECK, author: NOOR, to: ROWAN, toBot: BigInt(FERN) },
@@ -192,20 +218,47 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
           answers: "ab".repeat(16),
         },
       ],
+      [
+        6 * MINUTE,
+        words.question,
+        { id: "ac".repeat(16), author: ME, to: ROWAN, toBot: BigInt(FERN) },
+      ],
+      [
+        5 * MINUTE,
+        words.offer,
+        {
+          id: FAR_OFFER,
+          author: ROWAN,
+          authorBot: BigInt(FERN),
+          step: "offer",
+          answers: "ac".repeat(16),
+        },
+      ],
     ],
   ],
 ]);
 
 /** Every post the rooms begin with, each numbered in its room. */
-export const ROOM_POSTS: readonly RoomDraft[] = [...LINES].flatMap(
-  ([session, lines]) =>
+export const ROOM_POSTS: readonly RoomDraft[] = [
+  ...[...LINES].flatMap(([session, lines]) =>
     lines.map(([ago, text, fields], index) =>
       draft(session, text, LOADED - ago, {
         ...fields,
         roomSeq: BigInt(index + 1),
       }),
     ),
-);
+  ),
+  ...askingLog(PRIVATE),
+];
+
+/** What the engine asks about offers of a friend's bot. */
+export const friendCards = () =>
+  friendAsks(PRIVATE, LAUNCH_CHAT).map((card) =>
+    card.offer === NEAR_OFFER ? { ...card, room: LAUNCH } : card,
+  );
+
+export const answerFriendCard = (body: string) =>
+  demo !== null && answerFriendAsk(demo, LAUNCH_CHAT, body);
 
 /** The preview's state, as far as its rooms need it. */
 export interface RoomsDemo {

@@ -18,7 +18,9 @@ import {
 import {
   parseAction,
   parseChannelCommand,
+  parseFriendQuestion,
   parseNotice,
+  type FriendQuestion,
   type NoticeText,
 } from "./text";
 import { DRAW } from "./pictures";
@@ -226,6 +228,21 @@ export type Item =
       /** Who answered. */
       readonly actorId: bigint;
     }
+  | {
+      /**
+       * Where the engine asks about an offer of a friend's bot, and what came
+       * of it, which the engine lists as well.
+       */
+      readonly type: "friend_ask";
+      readonly key: string;
+      readonly requestId: string;
+    }
+  | ({
+      /** A bot asked a friend's bot in the chat with that one. */
+      readonly type: "friend_question";
+      readonly key: string;
+      readonly botId: bigint;
+    } & FriendQuestion)
   | ({ readonly type: "outcome"; readonly key: string } & Outcome)
   | {
       readonly type: "automation";
@@ -236,7 +253,8 @@ export type Item =
         | "scheduled"
         | "assignment"
         | "bot_message"
-        | "report";
+        | "report"
+        | "friend_result";
       readonly text: string;
       /** Reveal the trigger when its automatic reply failed. */
       readonly replyFailed: boolean;
@@ -1018,6 +1036,7 @@ function readLog(
       item !== null &&
       item.type !== "images" &&
       item.type !== "ask" &&
+      item.type !== "friend_question" &&
       item.type !== "notice"
     ) {
       settle(current, "step");
@@ -1293,6 +1312,7 @@ function readLog(
       case "assignment":
       case "bot_message":
       case "report":
+      case "friend_result":
         items.push({
           type: "automation",
           key,
@@ -1575,7 +1595,24 @@ function readLog(
         }
         break;
       }
+      case "friend_question": {
+        const read = parseFriendQuestion(text);
+        if (read === null) break;
+        const asks: Item = { type: "friend_question", key, botId, ...read };
+        const current = turns.get(botId);
+        if (current === undefined) items.push(asks);
+        else separate(current, asks);
+        break;
+      }
       case "ask_requested": {
+        if (botId === 0n) {
+          // One that moved away and came back shows where it is now.
+          const before = asked.get(text);
+          if (before !== undefined) items[before.index] = null;
+          items.push({ type: "friend_ask", key, requestId: text });
+          asked.set(text, { index: items.length - 1, key });
+          break;
+        }
         const current = turns.get(botId);
         if (current === undefined) {
           items.push(null);
@@ -1587,7 +1624,7 @@ function readLog(
       }
       case "ask_resolved": {
         const resolved = parseResolved(text);
-        if (resolved === null) {
+        if (resolved === null || botId === 0n) {
           break;
         }
         const place = asked.get(resolved.requestId);
@@ -1864,6 +1901,8 @@ export function activityOf(items: readonly Item[]): Activity {
       item.type !== "notice" &&
       item.type !== "job" &&
       item.type !== "picture" &&
+      item.type !== "friend_ask" &&
+      item.type !== "friend_question" &&
       item.type !== "context_compacted" &&
       !unsaid(item),
   );

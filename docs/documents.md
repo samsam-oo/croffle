@@ -2605,26 +2605,52 @@ For example, when asked
 
 ```text
 /friends {"op":"list"}
-/friends {"op":"ask","target":"<TARGET_FROM_LIST>","text":"Is Jisu free tomorrow evening?"}
+/friends {"op":"ask","target":"<TARGET_FROM_LIST>","chat":"new","text":"Is Jisu free tomorrow evening?"}
 ```
 
 - `list` finds eligible targets, not an account directory. The sending
   bot and the friend's bot must each be shared with the other person in
   Friends. Earlier shares count; room-only access doesn't. Use the
-  returned `target`, not a display name or a bot number.
-- `ask` proposes the exact question (up to 4096 bytes). The paired user
-  must approve it even on Auto. This isn't an `/ask` questionnaire.
-  Approval permits one post as the sending bot, not a rewrite or an
-  exchange on the person's behalf. Both people and [anyone added later](../README.md#add-people-or-bots-to-a-chat)
-  can read the shared post. This tool
-  cannot open or post to a private Ask chat with [one](../README.md#ask-a-friends-bot-one-to-one)
-  or [several](../README.md#ask-multiple-bots) of the friend's bots.
-- A public reply or offer returns to the turn that asked if it comes within 10
-  minutes. The other bot may work with its tools or wait for its owner first, so
-  check the shared chat for a late response. Only the requester can accept a
-  follow-up offer. This tool cannot change sharing, choose an arbitrary
-  server or answer a private request. See
+  returned `target`, not a display name or a bot number. Each target has
+  `chats`, your private chats with that bot, and `rooms`, the shared chats it is
+  in, both with their IDs and titles, latest first, at most 8 each.
+- `ask` proposes the exact question (up to 4096 bytes) and where it goes. The
+  paired user must approve it even on Auto. This isn't an `/ask` questionnaire.
+  Approval permits this one question, not a rewrite or an exchange on the
+  person's behalf.
+- `chat` is `"new"` for a new private chat with the bot, titled by the question,
+  or the ID of one of `chats` to go on there. Only you see such a chat; the
+  friend's bot answers in it, and its owner may learn what it is about when the
+  bot works on it. A room of `rooms` posts the question to everyone there,
+  if you ask for that. The approval says which. From a chat with
+  friends that the target is in, the question always goes into that chat.
+- The answer comes at once, without waiting for the bot:
+  `{"kind":"sent","chat","title","continued"}`, or `{"kind":"posted","chat",
+  "title"}` for a room. `"only_chat":true` says that the friend's server is of
+  an older release, which knows one private chat for each bot: `"new"` goes on in that
+  one.
+- When the friend's bot or the friend answers in a private chat, one automatic turn
+  brings the answer to the chat that asked, wherever the app is, also after a
+  restart. If the chat is closed first, that turn says so. After **No** there is none.
+  An answer in a room stays there. A chat can wait for 16 answers.
+- If the bot offers to ask its owner, the [question whether to do so](#questions-to-a-friend)
+  appears in the chat where you asked. This tool cannot answer it,
+  change sharing, choose an arbitrary server or answer a private request. See
   [questions and private requests](../README.md#questions-and-private-requests).
+
+#### Questions to a friend
+
+An offer of a friend's bot shows as a card with **Yes** and **No** only: no
+free text, no way to dismiss it, and no bot of yours can answer it. The card is
+in the chat you asked from, or in the chat with the friend's bot when that
+is where you asked, or when the first one was archived, deleted or no
+longer shows your question. It says that your name and the question are shared
+and, in a shared chat, that everyone there will see the answer.
+
+Only a yes sends anything to the friend. The same yes is sent again until
+the friend's server has it, so a lost connection never asks twice. The first answer of
+any of your devices counts. The card then says that it waits for the friend,
+that nobody was asked, or that the chat was closed.
 
 ### Agent tool `/bots`
 
@@ -3658,7 +3684,8 @@ is consent, a delegation, or a sign to take the recommendation or a default.
   the outcome, the title, and a short summary without file contents. Multiline
   answers keep their original line breaks for the bot; summaries collapse
   whitespace to one line per actual question, within 1024 bytes. `/ask`
-  writes no `ai_tool` or `result`.
+  writes no `ai_tool` or `result`. A [question to a friend](#questions-to-a-friend)
+  writes the same two events with bot 0 and an empty title and summary.
 
 #### How often a bot asks
 

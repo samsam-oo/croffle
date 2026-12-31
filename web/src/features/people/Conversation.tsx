@@ -3,6 +3,7 @@ import {
   Activity,
   Fragment,
   memo,
+  use,
   useCallback,
   useEffect,
   useId,
@@ -18,6 +19,8 @@ import { flushSync } from "react-dom";
 import { listFormat, t, tx, useLocale, useT } from "../../i18n";
 import { Badge, Button, cn, useWorkspaceShortcut } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { AskingContext } from "../chat/asking/cards";
+import { FriendCard } from "../chat/asking/FriendCard";
 import { bubble } from "../chat/bubble";
 import { LogEdges } from "../chat/ChatHeader";
 import { DayDivider } from "../chat/DayDivider";
@@ -54,7 +57,7 @@ import {
   type MessageTarget,
 } from "../chat/useMessageActions";
 import { useMessageLog } from "../chat/useMessageLog";
-import { messageUrl, useRouteParam } from "../shell/navigation";
+import { messageUrl, navigate, useRouteParam } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { BriefField } from "./BriefField";
 import { RoomDrafts } from "./drafts";
@@ -194,6 +197,7 @@ function Offer({
   busy,
   offer,
 }: Controls & { readonly offer: Message }) {
+  const asking = use(AskingContext);
   const [sent, setSent] = useState(false);
   function choose(op: "confirm" | "cancel") {
     setSent(true);
@@ -202,6 +206,30 @@ function Offer({
       setSent(false);
     });
   }
+  const card = asking?.cards.find((entry) => entry.offer === offer.id);
+  if (card !== undefined) {
+    if (card.session_id === String(local.chat)) {
+      return <FriendCard key={card.request_id} ask={card} />;
+    }
+    return card.state !== "open" ? null : (
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-xs text-muted-foreground">
+          {t("chatAsking.friend.elsewhere")}
+        </p>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            navigate("chat", card.session_id);
+          }}
+        >
+          {t("chatAsking.friend.open")}
+        </Button>
+      </div>
+    );
+  }
+  // The card of a new offer is about to come. One from before cards has these.
+  if (asking !== null && !asking.settled) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p className="w-full text-sm text-muted-foreground">
@@ -230,7 +258,7 @@ function Offer({
   );
 }
 
-export function Waiting({
+function Waiting({
   local,
   run,
   busy,
@@ -250,6 +278,13 @@ export function Waiting({
     return null;
   if (message.kind === "offer" && question.author === local.me) {
     return <Offer local={local} run={run} busy={busy} offer={message} />;
+  }
+  if (message.kind === "cancel" && question.author === local.me) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {t("chatAsking.friend.notAsked")}
+      </p>
+    );
   }
   if (
     question.target === null ||
@@ -714,6 +749,7 @@ function withoutPosts(local: Local): Local {
     revision: local.log === undefined ? revision : 0,
     room: { ...room, messages: [] },
     ...(local.local === undefined ? {} : { local: local.local }),
+    ...(local.log === undefined ? {} : { chat: local.log.session }),
   };
 }
 

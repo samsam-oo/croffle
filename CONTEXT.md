@@ -807,10 +807,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   separate room. No private Ask history goes with it.
   In a private chat with one bot, a person can ask it to question a
   friend's bot if each has shared their bot with the other in Friends.
-  It needs approval of the exact public question
-  even on Auto. Both people see the exchange; the sending bot can relay
-  the answer in private. A shared bot reasons from private context.
-  Separately, only the requester's yes
+  It needs approval of the exact question and its chat even on Auto. The
+  question goes into a private chat with that bot, new or continued, or into
+  a shared chat if asked to. The answer comes back to the chat that asked
+  as an automatic turn, which may not write memory. A shared bot reasons from
+  private context. Separately, only the requester's yes, on a card of the engine,
   sends a follow-up to its owner, who can approve the exact reply
   once, decline or answer in person.
   Trust the operator and host. A model can disclose too much; see the

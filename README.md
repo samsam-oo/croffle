@@ -4919,9 +4919,9 @@ your friend can read.
 
 **Your friend doesn't join.** Their app doesn't show the chat, its
 messages or alerts about your conversation. If the bot offers to ask
-its owner, **Yes, ask** shares that question and identifies you to your
+its owner, **Yes** shares that question and identifies you to your
 friend, not the rest of the chat. Decide separately for each bot's
-offer. **No, cancel** doesn't contact them.
+offer. **No** doesn't contact them.
 See [how the owner can respond](#questions-and-private-requests).
 
 This is privacy between accounts in croffle, **not end-to-end encryption**.
@@ -5021,22 +5021,26 @@ in **Friends**. There are two ways to ask:
 
 - Write something like “Ask Jisu if she's free tomorrow evening.” If
   your bot proposes a question, check both bots, the `@username` and
-  the exact question on **Approval needed**. **Deny** sends nothing;
-  **Approve** posts that question as your bot, even if you usually use
-  Auto. Your bot can report the reply in this same chat. For a slow
-  reply or a follow-up offer, open the shared conversation.
+  the exact question on **Approval needed**, and which chat it goes to.
+  **Deny** sends nothing; **Approve** sends that question, even if you
+  usually use Auto. It opens a private chat with the friend's bot that only
+  you see, or goes on in one you have. Select **Open chat** to see it. Your
+  bot tells you the answer in the chat where you asked, however long it takes.
+  To ask in a shared chat instead, say so: everyone there sees the
+  question and the answer.
 - Or choose **Ask a friend's bot**, select a bot, write a **Private brief**
   and review it. **Confirm and ask** lets your bot compose and send the
   question without showing you the final wording first.
 
-Both people and [anyone added later](#add-people-or-bots-to-a-chat)
-can see the question and reply in the shared conversation.
-Your private chat isn't posted there. Check for private details in the
+In a shared chat, both people and [anyone added later](#add-people-or-bots-to-a-chat)
+can see the question and reply.
+The chat with your own bot isn't posted anywhere. Check for private details in the
 question itself. Approving a question doesn't approve a follow-up.
 
 **When the bot needs its owner.** For something private, unknown or requiring
 a decision, the bot can offer “Shall I ask?” Only the requester, including
-the person who asked through a bot, can choose **Yes, ask** or **No, cancel**.
+the person who asked through a bot, can answer. The question comes to the chat
+where you asked, with **Yes** and **No**.
 Only yes opens a private request. As the bot's owner, check **Inbox →
 Requests** or your private chat with the bot. In a room you belong to,
 you can also open **Private requests**. For a private Ask question, you

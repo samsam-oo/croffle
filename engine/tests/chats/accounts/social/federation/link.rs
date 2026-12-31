@@ -33,6 +33,8 @@ use super::*;
 use crate::support::TestServer;
 use crate::support::domain;
 
+mod asks;
+
 const LINK: &str = "/api/federation/link";
 const EXCHANGE: &str = "/api/federation/exchange";
 const PATIENCE: Duration = Duration::from_secs(30);

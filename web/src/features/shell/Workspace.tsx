@@ -22,6 +22,7 @@ import {
   type PendingSend,
 } from "../connection";
 import { MESSAGES } from "../connection/client";
+import { AskingContext } from "../chat/asking/cards";
 import { useAsking } from "../chat/asking/useAsking";
 import { attachmentsOf } from "../chat/attachments";
 import { ChannelApprovals } from "../chat/ChannelApprovals";
@@ -1070,8 +1071,12 @@ export function Workspace({
       const chat = Number(session_id);
       asks.set(chat, (asks.get(chat) ?? new Set()).add(Number(bot_id)));
     }
+    for (const { session_id, state } of asking.cards) {
+      const chat = Number(session_id);
+      if (state === "open") asks.set(chat, asks.get(chat) ?? new Set());
+    }
     return asks;
-  }, [asking.requests]);
+  }, [asking.requests, asking.cards]);
   // Whether the new chat is the page open, for its request's end.
   const drafting = useRef(false);
   const newChat = useNewChat({
@@ -2700,7 +2705,9 @@ export function Workspace({
   return (
     <ProfileContext value={profiles}>
       <ChatDetailsContext value={hasDetails ? details.history : null}>
-        <JobsProvider engine={engine}>{content}</JobsProvider>
+        <AskingContext value={asking}>
+          <JobsProvider engine={engine}>{content}</JobsProvider>
+        </AskingContext>
       </ChatDetailsContext>
       <DialogExit>
         {profileBot === null ? null : (

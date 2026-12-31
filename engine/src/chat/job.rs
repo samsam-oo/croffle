@@ -1065,7 +1065,7 @@ pub(crate) async fn claim(
         kind: "job_done",
         text,
         prompt: prompt.trim_end().to_owned(),
-        source: turn,
+        source: Some(turn),
     }))
 }
 

@@ -245,7 +245,8 @@ struct Found {
 /// it.
 pub(in crate::ai) async fn subject(pool: &PgPool, turn: i64) -> Result<String, Fault> {
     let text: Option<String> = sqlx::query_scalar(
-        "SELECT CASE WHEN c.kind IN ('assignment', 'bot_message', 'report', 'notice') \
+        "SELECT CASE WHEN c.kind IN ('assignment', 'bot_message', 'report', 'notice', \
+                                    'friend_result') \
                      THEN substr(c.text, strpos(c.text, E'\\n\\n') + 2) ELSE c.text END \
          FROM croffle.events t JOIN croffle.events c \
            ON c.cursor = CASE WHEN t.text <> '' THEN t.text::bigint END \

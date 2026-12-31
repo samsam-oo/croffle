@@ -109,6 +109,8 @@ function open(before: readonly ChatEvent[], room?: ChatRoom) {
       asking={{
         requests: shown.asks ?? [],
         missed: new Set(),
+        cards: [],
+        settled: true,
         reload: vi.fn(),
         submit: vi.fn(),
       }}
