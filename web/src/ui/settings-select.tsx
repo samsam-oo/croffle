@@ -9,7 +9,7 @@ import {
 } from "react";
 
 import { cn } from "./cn";
-import { place } from "./place";
+import { place, roomFor } from "./place";
 
 /** One choice of a `SettingsSelect`. */
 interface SettingsSelectOption {
@@ -44,7 +44,7 @@ export type SettingsSelectProps = Omit<
 
 /** Gap between the button and its list, in px (spacing 1). */
 const GAP = 4;
-/** Distance kept from the edges of the viewport and dialog, as `place`. */
+/** Distance kept from the edges of the dialog, as `place` does of the page. */
 const EDGE = 8;
 /** How long after a letter the next one continues the same word. */
 const TYPING_MS = 500;
@@ -68,12 +68,8 @@ function fit(list: HTMLElement) {
   if (box === undefined) {
     return;
   }
-  const { offsetTop: ceiling, height } = window.visualViewport ?? {
-    offsetTop: 0,
-    height: window.innerHeight,
-  };
-  const room =
-    Math.max(box.top - ceiling, ceiling + height - box.bottom) - GAP - EDGE;
+  const { ceiling, floor } = roomFor(list);
+  const room = Math.max(box.top - ceiling, floor - box.bottom) - GAP;
   list.style.setProperty("--popup-min-width", `${String(box.width)}px`);
   list.style.setProperty("--popup-room", `${String(Math.floor(room))}px`);
   const width = list.offsetWidth;

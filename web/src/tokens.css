@@ -438,6 +438,52 @@
   translate: 0 1px;
 }
 
+/* The menu of a long press: wide, with tall rows, over a page that shows
+ * through. */
+@utility touch-menu {
+  min-width: 15.625rem;
+  background-color: color-mix(in oklab, var(--popover) 88%, transparent);
+  backdrop-filter: blur(1.5rem);
+
+  & [role="menuitem"] {
+    min-height: 2.875rem;
+    outline-offset: -2px;
+  }
+
+  @media (forced-colors: active) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* What dims and blurs the page under a lifted message (ui/lift.ts). */
+@utility lift-scrim {
+  background-color: var(--overlay);
+  backdrop-filter: blur(0.5rem);
+  animation: fade-in 200ms var(--ease-enter);
+}
+
+/* The lifted message comes a little closer, and up if its menu needs room. */
+@utility lift-card {
+  scale: var(--lift-scale);
+  translate: 0 var(--lift-y);
+  transform-origin: var(--lift-origin);
+  animation: lift-in 200ms var(--ease-standard);
+
+  /* What is in the copy has arrived. */
+  & * {
+    animation: none;
+  }
+}
+
+@keyframes lift-in {
+  from {
+    scale: 1;
+    translate: 0 0;
+    box-shadow: none;
+  }
+}
+
 /*
  * The name of the chat list's Organize button slides open to its own width,
  * nothing else. Its one child clips the text and has no padding of its own.
@@ -666,11 +712,25 @@
 }
 
 /*
- * A toast's distance above the bottom edge: 6rem over the visible
- * viewport's bottom, so an open keyboard never covers it.
+ * A toast's distance above the bottom edge: at least 6rem over the visible
+ * viewport's bottom, so an open keyboard never covers it, and clear of the
+ * message field, however tall, and of the phone's tabs. A browser that cannot
+ * tell where those are leaves room for a phone's field with one line.
  */
 @utility toast-offset {
   bottom: calc(6rem + var(--keyboard-inset));
+
+  @media (width < 64rem) {
+    bottom: calc(10.25rem + var(--bottom-gap) + var(--keyboard-inset));
+  }
+
+  @supports (bottom: anchor(--message-field top, 0px)) {
+    bottom: max(
+      6rem + var(--keyboard-inset),
+      anchor(--message-field top, 0px) + 0.75rem,
+      anchor(--workspace-tabs top, 0px) + 0.75rem
+    );
+  }
 }
 
 /* Use on the last row or fixed controls, not their containing pane. */
@@ -707,6 +767,7 @@
  * outer edge, even when the tabs no longer contribute any height. */
 @utility workspace-tabs {
   display: grid;
+  anchor-name: --workspace-tabs;
 
   html[data-keyboard-open] & {
     display: none;
@@ -766,7 +827,13 @@
 /* Around the message field and its buttons. From `lg` up, one line of text
  * and the buttons beside it make a 42px pill. */
 @utility composer-box {
+  anchor-name: --message-field;
   padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+
+  /* That of a new chat is far up its page: a toast goes below it. */
+  .new-chat-compose & {
+    anchor-name: none;
+  }
 
   @media (pointer: coarse) {
     padding-block: 0.25rem;
@@ -3334,13 +3401,9 @@
     /* Undo a popover's own `inset: 0`. */
     right: auto;
     bottom: auto;
-    max-height: calc(var(--viewport-height) - 1rem);
-  }
-
-  /* The auto edges undo a popover's own `inset: 0`. */
-  [data-slot="viewer-options"] {
-    right: auto;
-    bottom: auto;
+    max-height: calc(
+      var(--viewport-height) - var(--safe-top) - var(--home-inset) - 1rem
+    );
   }
 
   /*
@@ -3349,6 +3412,11 @@
    */
   [data-held] {
     -webkit-touch-callout: none;
+  }
+
+  /* Its copy stands over the page meanwhile (ui/lift.ts). */
+  [data-lifted] {
+    opacity: 0;
   }
 
   /*

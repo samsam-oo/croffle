@@ -5072,19 +5072,27 @@ describe("Long press on a message", () => {
     return fireEvent(target, touched);
   }
 
-  it.each(["a question", /^an answer/u])(
-    "opens the actions of %s at the finger, without a click as it lifts",
-    (text) => {
+  it.each<[string | RegExp, string]>([
+    ["a question", "160px"],
+    [/^an answer/u, "100px"],
+  ])(
+    "opens the actions of %s below it, without a click as it lifts",
+    (text, end) => {
       show();
       const target = within(log()).getByText(text);
+      const bubble = target.closest<HTMLElement>('[data-slot="bubble"]');
+      if (bubble === null) throw new Error("The text has no bubble.");
+      vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(100, 80, 60, 20),
+      );
 
       touch("touchStart", target, [120, 90]);
       wait(399);
       expect(menu()).toBeNull();
       wait(1);
       const opened = menu();
-      expect(opened?.style.getPropertyValue("--popup-x")).toBe("120px");
-      expect(opened?.style.getPropertyValue("--popup-y")).toBe("90px");
+      expect(opened?.style.getPropertyValue("--popup-x")).toBe(end);
+      expect(opened?.style.getPropertyValue("--popup-y")).toBe("108px");
       expect(
         screen.getAllByRole("menuitem").map((item) => item.textContent),
       ).toEqual(["Reply", "Copy", "Select text", "Copy link"]);
