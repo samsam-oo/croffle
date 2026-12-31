@@ -22,10 +22,12 @@
 //!
 //! The [`NOTE_AT`]th failure carries [`NOTE`] to the CLI. The one at the stop
 //! ends the turn, which reads it from [`Streak::ended`] and stops as for too
-//! many tool calls (`chat::runaway`).
+//! many tool calls (`chat::runaway`). That module counts the calls that end in
+//! a fault, which it tells apart by [`identity`].
 //!
 //! Only a digest of the last failure is kept, in memory and for the turn.
 
+use std::borrow::Cow;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sha2::{Digest, Sha256};
@@ -130,6 +132,32 @@ impl Streak {
     }
 }
 
+/// Digest of an action, the same for the same call.
+pub(crate) type Identity = [u8; 32];
+
+/// Tells `action` from other calls. Space around it, the order of JSON fields
+/// and the `# <purpose>` line of a `/run` make no other call.
+pub(crate) fn identity(action: &str) -> Identity {
+    let action = action.trim();
+    let (verb, body) = action
+        .split_once(char::is_whitespace)
+        .unwrap_or((action, ""));
+    let body = body.trim();
+    let body = match serde_json::from_str::<serde_json::Value>(body) {
+        Ok(request) if request.is_object() => request.to_string().into(),
+        _ if verb == "/run" || verb.starts_with("/run@") => {
+            Cow::Borrowed(shell::split(body).map_or(body, |(_, command)| command))
+        }
+        _ => Cow::Borrowed(body),
+    };
+    Sha256::new()
+        .chain_update(verb.len().to_be_bytes())
+        .chain_update(verb)
+        .chain_update(body.as_bytes())
+        .finalize()
+        .into()
+}
+
 fn digest(node: i64, command: &str, output: &str) -> [u8; 32] {
     Sha256::new()
         .chain_update(node.to_be_bytes())
@@ -153,6 +181,31 @@ mod tests {
         (1..=times)
             .filter(|_| streak.finished(Some(1), COMMAND, Ok(FAILED)).is_some())
             .collect()
+    }
+
+    #[test]
+    fn the_same_call_written_differently_has_one_identity() {
+        for (one, other) in [
+            ("/run@1 ls", " /run@1  ls\n"),
+            ("/run ls", "/run # List the files\nls"),
+            (
+                r#"/doc {"op":"read","id":1}"#,
+                r#"/doc { "id": 1, "op": "read" }"#,
+            ),
+        ] {
+            assert_eq!(identity(one), identity(other), "{one}");
+        }
+        for (one, other) in [
+            ("/run@1 ls", "/run@2 ls"),
+            ("/run ls a", "/run ls  a"),
+            ("/read notes", "/run notes"),
+            (
+                r#"/doc {"op":"read","id":1}"#,
+                r#"/doc {"op":"read","id":2}"#,
+            ),
+        ] {
+            assert_ne!(identity(one), identity(other), "{one}");
+        }
     }
 
     #[test]

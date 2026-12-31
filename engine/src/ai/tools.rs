@@ -313,7 +313,7 @@ pub use focus::Focus;
 pub(crate) use images::{Drawing, Loss, post as post_images};
 pub use room::Calls;
 pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
-pub(crate) use streak::stop_from_env as repeat_stop;
+pub(crate) use streak::{Identity, identity, stop_from_env as repeat_stop};
 
 /// Database poll while waiting for a decision, for decisions made on other
 /// engine instances and for cancellation of the turn.

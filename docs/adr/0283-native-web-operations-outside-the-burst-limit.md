@@ -14,6 +14,8 @@
     item 1, only for native web operations;
   - [0199](0199-provider-web-search.md) item 2, only that the first web
     report over the burst ends the reply.
+- Superseded in part by
+  [0390](0390-tool-calls-wait-instead-of-being-refused.md) (proposed, 2026-12-31): the total is 1000 and leaves a last answer.
 - Unchanged: every limit on `croffle` tool calls, how a reply ends, and who
   gets web search.
 

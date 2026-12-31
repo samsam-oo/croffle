@@ -322,7 +322,7 @@ prints a summary of the gates that passed. Gates, in order:
 - **Parallel call tests.** `ai/parallel.rs` covers calls sent together by
   both fake CLIs against mock nodes that answer only when told: overlapping
   reads, a write between reads, writes on two nodes, more reads than a node
-  takes, an approval beside a read, Stop, and the runaway limit, with the
+  takes, an approval beside a read, Stop, and calls that fail together, with the
   `call_id` of the outcomes. It also covers one command that keeps failing
   the same way in a watched and in a scheduled turn.
 - **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
@@ -334,11 +334,10 @@ prints a summary of the gates that passed. Gates, in order:
   step's model, effort, and Fast mode reaching its CLI, a chat's
   override of model, effort, or Fast mode changing only the first step,
   and no further step after text or a tool call), idle
-  timeout, cancellation, tool calls, and replies ended for too many of them
-  ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
-  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md)),
-  while quick batches of the CLI's own web searches finish within the total
-  ([ADR 0283](adr/0283-native-web-operations-outside-the-burst-limit.md));
+  timeout, cancellation, tool calls, calls that wait for their pace beside
+  text and Stop, failures in a row that go on, and replies ended for an
+  endless loop, web searches included, after a chance to answer
+  ([ADR 0390](adr/0390-tool-calls-wait-instead-of-being-refused.md));
   since
   [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) also
   `POST /api/ai/models` against fake model lists (Codex `model/list`

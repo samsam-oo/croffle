@@ -9,6 +9,10 @@ use serde_json::Value;
 use super::Turn;
 use crate::Fault;
 
+/// Most calls remembered of one run: more than the turn's limit on tool calls
+/// (`chat::runaway`) lets it make, which ends such a turn first.
+const MAX_KEPT: usize = 2048;
+
 #[derive(Default)]
 pub(super) struct Web {
     // Keep the id after completion: a repeated pair is still just one call.
@@ -83,7 +87,7 @@ impl Web {
         }
         // Bound even a stream that never returns any results (so never
         // reaches the shared tool-call limit). Never retain a whole block.
-        if self.calls.len() >= 256 || id.len() > 256 {
+        if self.calls.len() >= MAX_KEPT || id.len() > 256 {
             return Err(Fault::Unavailable);
         }
         let input = |key: &str| {

@@ -2,7 +2,7 @@
 //! nodes that answer only when told: calls that cannot affect each other run
 //! at the same time, shown by each reaching its node while the other still
 //! waits there; the others keep their order. Each outcome names its call, a
-//! Stop ends them all, and the limits on failing calls still hold.
+//! Stop ends them all, and calls that fail together leave the turn running.
 
 use std::time::Duration;
 
@@ -76,6 +76,17 @@ async fn task(node: &mut Node) -> (u64, String) {
     (id, what.expect("a path or command").to_owned())
 }
 
+/// The next `count` tasks `node` gets, by path: calls start in order, but the
+/// overlapping ones may reach it in any.
+async fn tasks(node: &mut Node, count: usize) -> Vec<(u64, String)> {
+    let mut open = Vec::new();
+    for _ in 0..count {
+        open.push(task(node).await);
+    }
+    open.sort_by(|one, other| one.1.cmp(&other.1));
+    open
+}
+
 /// Nothing reaches `node` for a while.
 async fn waits(node: &mut Node) {
     let early = tokio::time::timeout(EARLY, node.task()).await;
@@ -132,9 +143,9 @@ async fn reads_overlap(provider: &str) {
     let before = setup.env.events.latest().await.expect("latest cursor");
     let turn = setup.env.spawn("read both");
     let (id, node) = &mut setup.nodes[0];
-    let one = task(node).await;
-    // The first one still waits for its answer.
-    let two = task(node).await;
+    // Neither has its answer yet.
+    let both = tasks(node, 2).await;
+    let (one, two) = (&both[0], &both[1]);
     assert_eq!((one.1.as_str(), two.1.as_str()), ("a", "b"));
     node.answer(two.0, "of b", false).await;
     wait_until(|| answers(&setup.env, provider).len() == 1).await;
@@ -196,12 +207,11 @@ async fn a_write_waits_for_the_reads_before_it_and_the_next_read_for_the_write()
         let before = setup.env.events.latest().await.expect("latest cursor");
         let turn = setup.env.spawn("change it");
         let (id, node) = &mut setup.nodes[0];
-        let one = task(node).await;
-        let two = task(node).await;
+        let both = tasks(node, 2).await;
         waits(node).await;
-        node.answer(one.0, "old a", false).await;
+        node.answer(both[0].0, "old a", false).await;
         waits(node).await;
-        node.answer(two.0, "old b", false).await;
+        node.answer(both[1].0, "old b", false).await;
         let (write, name, arguments) = node.task().await;
         assert_eq!(
             (name.as_str(), arguments),
@@ -282,10 +292,7 @@ async fn a_turn_never_asks_more_of_a_node_than_it_takes() {
     let before = setup.env.events.latest().await.expect("latest cursor");
     let turn = setup.env.spawn("read all");
     let node = &mut setup.nodes[0].1;
-    let mut open = Vec::new();
-    for _ in 1..nodes::MAX_TASKS {
-        open.push(task(node).await);
-    }
+    let mut open = tasks(node, nodes::MAX_TASKS - 1).await;
     waits(node).await;
     for next in 0..7 {
         let (id, file) = open.remove(0);
@@ -454,18 +461,23 @@ async fn a_repeated_command_failure_ends_only_an_unwatched_turn() {
     }
 }
 
+/// Each of them fails for itself: the model is told that calls keep failing,
+/// and the turn goes on.
 #[tokio::test(flavor = "multi_thread")]
-async fn failing_calls_sent_together_still_end_the_turn() {
+async fn failing_calls_sent_together_leave_the_turn_running() {
     for provider in ["codex", "claude"] {
         // No such node.
         let reads = |_: &[i64]| (0..8).map(|file| format!("/read@999 {file}")).collect();
         let setup = Setup::start(provider, ApprovalMode::Auto, 0, reads).await;
         let turn = setup.env.say("read them").await;
-        turn.assert_failed("runaway");
+        turn.assert_reply("tools done");
         let failed = turn.outcomes();
-        assert!((4..8).contains(&failed.len()), "{provider}: {failed:?}");
+        assert_eq!(failed.len(), 8, "{provider}: {failed:?}");
         assert!(failed.iter().all(|(_, fault)| *fault == "invalid"));
-        setup.env.fakes.assert_stopped(provider, "alpha").await;
+        let answers = answers(&setup.env, provider);
+        assert!(answers.iter().all(|(_, text)| text.starts_with("invalid")));
+        let noted = answers.iter().filter(|(_, text)| text != "invalid");
+        assert_eq!(noted.count(), 2, "{provider}: {answers:?}");
         setup.finish().await;
     }
 }
