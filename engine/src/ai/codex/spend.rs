@@ -103,7 +103,7 @@ fn fresh(tokens: Tokens) -> Tokens {
 }
 
 /// The file of the thread, and its length before the turn.
-pub(in crate::ai) struct Rollout {
+pub struct Rollout {
     path: PathBuf,
     from: u64,
 }
@@ -257,7 +257,7 @@ fn kind(head: &[u8]) -> &[u8] {
 /// Replaces the calls seen by those in the file of the thread, the summaries
 /// of compactions included, if it has them all. Returns whether the parts
 /// hold every call that is known of.
-pub(in crate::ai) fn settle(
+pub fn settle(
     parts: &mut Parts,
     rollout: Option<Rollout>,
     turn: Option<&str>,

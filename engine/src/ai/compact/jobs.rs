@@ -16,14 +16,14 @@ use tokio::task::{self, AbortHandle, Id};
 use crate::Fault;
 use crate::ai::Ai;
 use crate::ai::data::{Attempt, Provider};
-use crate::chat::Chat;
+use crate::ai::state::Chats;
 use crate::config::ApprovalMode;
 
 const MAX_RUNNING: usize = 2;
 const MAX_TRACKED: usize = 64;
 
 #[derive(Clone)]
-pub(in crate::ai) struct Jobs {
+pub struct Jobs {
     state: Arc<Mutex<State>>,
     slots: Arc<Semaphore>,
 }
@@ -61,7 +61,7 @@ impl Jobs {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(in crate::ai) fn cancel(&self, session: i64) {
+    pub fn cancel(&self, session: i64) {
         let mut state = self.lock();
         state.failures.retain(|&(id, _)| id != session);
         if let Occupied(entry) = state.tasks.entry(session)
@@ -71,7 +71,7 @@ impl Jobs {
         }
     }
 
-    pub(in crate::ai) fn status(&self, session: i64, account: Option<i64>) -> Option<&'static str> {
+    pub fn status(&self, session: i64, account: Option<i64>) -> Option<&'static str> {
         let state = self.lock();
         if let Some(entry) = state.tasks.get(&session)
             && entry.phase != Phase::Sleeping
@@ -90,7 +90,7 @@ impl Jobs {
 
     /// Returns whether compaction is near enough to skip preparing a CLI.
     /// Keep any one-message model override in memory only, with this timer.
-    pub(in crate::ai) fn schedule(
+    pub fn schedule(
         &self,
         ai: &Ai,
         pool: &PgPool,
@@ -117,17 +117,17 @@ impl Jobs {
 
     /// The worker owns lease acquisition even if the client disconnects
     /// mid-request. Await only admission, never a login probe or a model.
-    pub(in crate::ai) async fn manual(
+    pub async fn manual(
         &self,
         ai: &Ai,
         pool: &PgPool,
-        chat: &Chat,
+        chats: &Arc<dyn Chats>,
         session: i64,
         account: i64,
     ) -> Result<(), Fault> {
         let (tx, rx) = oneshot::channel();
-        let work = work::Work::new(ai, pool, session, account, chat.approval_default());
-        self.spawn(session, account, None, work.manual(chat.clone(), tx))?;
+        let work = work::Work::new(ai, pool, session, account, chats.approval_default());
+        self.spawn(session, account, None, work.manual(chats.clone(), tx))?;
         rx.await.map_err(|_| Fault::Unavailable)?
     }
 

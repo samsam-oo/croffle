@@ -34,7 +34,7 @@ use crate::images::{MAX_INPUT, Picture};
 use crate::{Fault, guard};
 
 /// Most reference pictures of one generation, the most Codex takes.
-pub(crate) const MAX_REFERENCES: usize = 5;
+pub const MAX_REFERENCES: usize = 5;
 /// Longest run of one account, when shorter than the attempt limit.
 const MAX: Duration = Duration::from_secs(600);
 /// How long a run may go on once its outcome is known, to tell what it used.
@@ -56,7 +56,7 @@ const DECLINED: &str = "DECLINED";
 /// Accounts whose picture allowance is used up, until when. Kept in memory
 /// only.
 #[derive(Clone, Default)]
-pub(super) struct Spent(Arc<Mutex<HashMap<i64, Instant>>>);
+pub struct Spent(Arc<Mutex<HashMap<i64, Instant>>>);
 
 impl Spent {
     fn accounts(&self) -> MutexGuard<'_, HashMap<i64, Instant>> {
@@ -66,7 +66,7 @@ impl Spent {
     /// The allowance of `account` is used up until `resets_at`, in Unix
     /// seconds, or for [`RETRY`] if that is not known, has passed, or cannot
     /// be right.
-    pub(super) fn note(&self, account: i64, resets_at: Option<i64>) {
+    pub fn note(&self, account: i64, resets_at: Option<i64>) {
         let left = resets_at
             .and_then(|at| UNIX_EPOCH.checked_add(Duration::from_secs(at.try_into().ok()?)))
             .and_then(|at| at.duration_since(SystemTime::now()).ok())
@@ -75,11 +75,11 @@ impl Spent {
         self.accounts().insert(account, Instant::now() + left);
     }
 
-    pub(super) fn forget(&self, account: i64) {
+    pub fn forget(&self, account: i64) {
         self.accounts().remove(&account);
     }
 
-    pub(super) fn holds(&self, account: i64) -> bool {
+    pub fn holds(&self, account: i64) -> bool {
         self.accounts()
             .get(&account)
             .is_some_and(|until| *until > Instant::now())
@@ -118,31 +118,31 @@ pub type Passed = (i64, Unmade);
 /// A finished picture.
 #[derive(Debug)]
 pub struct Made {
-    pub(crate) picture: Picture,
-    pub(crate) account: i64,
+    pub picture: Picture,
+    pub account: i64,
     /// Whether the engine made it smaller to fit a chat.
-    pub(crate) reduced: bool,
-    pub(crate) passed: Vec<Passed>,
+    pub reduced: bool,
+    pub passed: Vec<Passed>,
 }
 
 /// A generation without a picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lost {
-    pub(crate) why: Unmade,
+    pub why: Unmade,
     /// The account that was tried last, if any was.
-    pub(crate) account: Option<i64>,
+    pub account: Option<i64>,
     /// Those tried before it.
-    pub(crate) passed: Vec<Passed>,
+    pub passed: Vec<Passed>,
     /// What the provider or model said about it: short, checked by the guard,
     /// for the bot alone, untrusted.
-    pub(crate) said: Option<String>,
+    pub said: Option<String>,
 }
 
 pub type Drawn = Result<Made, Lost>;
 
 impl Unmade {
     /// The name in events and for the bot.
-    pub(crate) fn code(self) -> &'static str {
+    pub fn code(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::NoAccount => "no_account",
@@ -166,7 +166,7 @@ impl Unmade {
 
 /// The picture `encoded` holds in standard base64 and whether it had to be
 /// reduced for a chat.
-pub(super) async fn fitted(encoded: &str) -> Result<(Picture, bool), Unmade> {
+pub async fn fitted(encoded: &str) -> Result<(Picture, bool), Unmade> {
     let encoded = encoded.trim();
     if encoded.len() > MAX_INPUT.div_ceil(3) * 4 {
         return Err(Unmade::TooLarge);
@@ -237,7 +237,7 @@ impl Ai {
     /// accounts ([`data::painting`]) that can. The usage records name `origin`.
     /// Dropping the future stops the CLI. It holds a whole run of a CLI, so it
     /// is boxed here, out of the stack of the tool calls it is one of.
-    pub(crate) fn draw<'a>(
+    pub fn draw<'a>(
         &'a self,
         pool: &'a PgPool,
         origin: Origin,
@@ -506,8 +506,8 @@ mod tests {
     use super::*;
     use crate::ai::IDLE;
     use crate::ai::ledger::Kind;
-    use crate::channels::testing::Database;
     use crate::settings;
+    use crate::testing::Database;
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUDAAAACkAGE0Zn1yAAAAAElFTkSuQmCC";
 

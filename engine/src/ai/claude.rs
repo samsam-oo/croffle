@@ -98,9 +98,9 @@ mod usage;
 mod web;
 mod window;
 
-pub(super) use fork::compact;
-pub(super) use spend::{Baseline, Models, settle};
-pub(super) use window::{AutoCompact, SETTING as AUTOCOMPACT, VAR as AUTOCOMPACT_VAR};
+pub use fork::compact;
+pub use spend::{Baseline, Models, settle};
+pub use window::{AutoCompact, SETTING as AUTOCOMPACT, VAR as AUTOCOMPACT_VAR};
 
 /// Name of the SDK-type MCP server and of its only tool.
 const SERVER: &str = "croffle";
@@ -170,16 +170,12 @@ fn skill(turn: &Turn<'_>) -> [&'static str; 3] {
 
 /// Runs one turn and returns the CLI's session id for the next `--resume`.
 /// A review runs without storing its session, so its id may be empty.
-pub(super) async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
+pub async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
     run_child(launch(command, turn, false)?, turn).await
 }
 
 /// Spawn only. Dropping the process kills its whole process group.
-pub(super) fn launch(
-    mut command: Command,
-    turn: &Turn<'_>,
-    warm: bool,
-) -> Result<super::Process, Fault> {
+pub fn launch(mut command: Command, turn: &Turn<'_>, warm: bool) -> Result<super::Process, Fault> {
     configure(&mut command, turn, warm);
     super::spawn(command)
 }

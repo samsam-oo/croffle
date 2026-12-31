@@ -92,7 +92,7 @@ pub struct Helper {
 }
 
 /// Drop the socket before removing its directory.
-pub(super) struct Active {
+pub struct Active {
     listener: UnixListener,
     helper: Helper,
 }
@@ -111,15 +111,15 @@ impl Helper {
     /// own (or one level up, for test binaries under `deps`); missing, or
     /// any failure here, is [`Fault::Unavailable`]. Call inside the Tokio
     /// runtime.
-    pub(super) fn start(bot: i64, session: i64) -> Result<Active, Fault> {
+    pub fn start(bot: i64, session: i64) -> Result<Active, Fault> {
         Self::prepare(bot, session)?.activate()
     }
 
-    pub(super) fn prepare(bot: i64, session: i64) -> Result<Self, Fault> {
+    pub fn prepare(bot: i64, session: i64) -> Result<Self, Fault> {
         Self::with_program(&program()?, bot, session)
     }
 
-    pub(super) fn activate(self) -> Result<Active, Fault> {
+    pub fn activate(self) -> Result<Active, Fault> {
         let listener = UnixListener::bind(&self.socket).map_err(|_| Fault::Unavailable)?;
         Ok(Active {
             listener,
@@ -161,12 +161,12 @@ impl Helper {
 
     /// The directory holding only `croffle`, to put first on the CLI's
     /// `PATH`.
-    pub(super) fn bin(&self) -> &Path {
+    pub fn bin(&self) -> &Path {
         &self.bin
     }
 
     /// The variables the CLI needs to reach this attempt.
-    pub(super) fn env(&self) -> impl Iterator<Item = (&'static str, &OsStr)> {
+    pub fn env(&self) -> impl Iterator<Item = (&'static str, &OsStr)> {
         [
             (SOCKET, self.socket.as_os_str()),
             (TOKEN, OsStr::new(self.token.as_str())),
@@ -180,7 +180,7 @@ impl Helper {
 impl Active {
     /// Serves calls through `turn`'s tool until dropped. Never returns in
     /// practice: a failed accept is retried after a short pause.
-    pub(super) async fn serve(&self, turn: &Turn<'_>) -> Fault {
+    pub async fn serve(&self, turn: &Turn<'_>) -> Fault {
         let mut running = FuturesUnordered::new();
         let pause = tokio::time::sleep(Duration::ZERO);
         tokio::pin!(pause);

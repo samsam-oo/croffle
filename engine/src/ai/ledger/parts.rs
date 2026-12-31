@@ -4,16 +4,16 @@ use crate::usage::prices;
 
 /// Token counts of one or more calls; `None` was not reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::ai) struct Tokens {
+pub struct Tokens {
     /// Input that was neither read from nor written to the cache.
-    pub(in crate::ai) input: Option<i64>,
-    pub(in crate::ai) cache_write: Option<i64>,
+    pub input: Option<i64>,
+    pub cache_write: Option<i64>,
     /// The part of `cache_write` that is kept for an hour.
-    pub(in crate::ai) cache_write_1h: Option<i64>,
-    pub(in crate::ai) cache_read: Option<i64>,
+    pub cache_write_1h: Option<i64>,
+    pub cache_read: Option<i64>,
     /// Output, reasoning included.
-    pub(in crate::ai) output: Option<i64>,
-    pub(in crate::ai) reasoning: Option<i64>,
+    pub output: Option<i64>,
+    pub reasoning: Option<i64>,
 }
 
 impl Tokens {
@@ -28,7 +28,7 @@ impl Tokens {
         }
     }
 
-    pub(in crate::ai) fn plus(self, other: Self) -> Self {
+    pub fn plus(self, other: Self) -> Self {
         self.with(other, |a, b| match (a, b) {
             (Some(a), Some(b)) => Some(a.saturating_add(b)),
             (a, b) => a.or(b),
@@ -37,23 +37,23 @@ impl Tokens {
 
     /// The larger of two counts of the same calls, each of which may have
     /// missed some.
-    pub(in crate::ai) fn most(self, other: Self) -> Self {
+    pub fn most(self, other: Self) -> Self {
         self.with(other, Option::max)
     }
 
     /// The growth of a running total since `earlier`; `None` if it shrank.
-    pub(in crate::ai) fn since(self, earlier: Self) -> Option<Self> {
+    pub fn since(self, earlier: Self) -> Option<Self> {
         let grown = self.with(earlier, |now, then| Some(now? - then.unwrap_or(0)));
         grown.counts().all(|count| count >= 0).then_some(grown)
     }
 
     /// Whether nothing was counted, reported as such or not.
-    pub(in crate::ai) fn is_empty(self) -> bool {
+    pub fn is_empty(self) -> bool {
         self.counts().all(|count| count == 0)
     }
 
     /// All that was sent, cached or not.
-    pub(in crate::ai) fn prompt(self) -> i64 {
+    pub fn prompt(self) -> i64 {
         [self.input, self.cache_write, self.cache_read]
             .into_iter()
             .flatten()
@@ -76,23 +76,23 @@ impl Tokens {
 
 /// The tokens of a run that share a price.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ai) struct Part {
+pub struct Part {
     /// Used beside the conversation.
-    pub(in crate::ai) side: bool,
+    pub side: bool,
     /// As [`prices::canonical`] names it; empty if unknown.
-    pub(in crate::ai) model: String,
-    pub(in crate::ai) fast: bool,
-    pub(in crate::ai) long: bool,
-    pub(in crate::ai) tokens: Tokens,
+    pub model: String,
+    pub fast: bool,
+    pub long: bool,
+    pub tokens: Tokens,
 }
 
 /// The parts of a run, one for each price.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(in crate::ai) struct Parts(pub(in crate::ai) Vec<Part>);
+pub struct Parts(pub Vec<Part>);
 
 impl Parts {
     /// Adds to the part of the same price, or a new one, and returns where.
-    pub(in crate::ai) fn add(&mut self, part: Part) -> usize {
+    pub fn add(&mut self, part: Part) -> usize {
         let same = |known: &Part| {
             (known.side, known.fast, known.long) == (part.side, part.fast, part.long)
                 && known.model == part.model
@@ -106,7 +106,7 @@ impl Parts {
     }
 
     /// Adds one call of the conversation, whose prompt settles its price.
-    pub(in crate::ai) fn call(&mut self, model: &str, fast: bool, tokens: Tokens) -> usize {
+    pub fn call(&mut self, model: &str, fast: bool, tokens: Tokens) -> usize {
         let model = prices::canonical(model);
         self.add(Part {
             side: false,
@@ -117,16 +117,16 @@ impl Parts {
         })
     }
 
-    pub(in crate::ai) fn raise(&mut self, at: usize, tokens: Tokens) {
+    pub fn raise(&mut self, at: usize, tokens: Tokens) {
         self.0[at].tokens = self.0[at].tokens.plus(tokens);
     }
 
-    pub(in crate::ai) fn total(&self) -> Tokens {
+    pub fn total(&self) -> Tokens {
         sum(self.0.iter())
     }
 }
 
-pub(in crate::ai) fn sum<'a>(parts: impl Iterator<Item = &'a Part>) -> Tokens {
+pub fn sum<'a>(parts: impl Iterator<Item = &'a Part>) -> Tokens {
     parts.fold(Tokens::default(), |sum, part| sum.plus(part.tokens))
 }
 

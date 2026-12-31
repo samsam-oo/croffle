@@ -27,13 +27,13 @@ use crate::channels::history;
 
 /// One read a run asks for: [`ACTION`], or an action that
 /// [`history::parse_action`] accepts for the provider of its [`Requests`].
-pub(crate) struct Request {
-    pub(crate) action: String,
-    pub(crate) reply: oneshot::Sender<Result<String, Fault>>,
+pub struct Request {
+    pub action: String,
+    pub reply: oneshot::Sender<Result<String, Fault>>,
 }
 
 /// Where a one-shot run asks for its reads, and which ones it may ask for.
-pub(crate) struct Requests {
+pub struct Requests {
     sender: mpsc::Sender<Request>,
     provider: Option<&'static str>,
     local: bool,
@@ -42,11 +42,7 @@ pub(crate) struct Requests {
 impl Requests {
     /// `provider` (`discord` or `slack`) allows its older messages, `local`
     /// allows [`ACTION`]; at least one of them must be allowed.
-    pub(crate) fn new(
-        sender: mpsc::Sender<Request>,
-        provider: Option<&'static str>,
-        local: bool,
-    ) -> Self {
+    pub fn new(sender: mpsc::Sender<Request>, provider: Option<&'static str>, local: bool) -> Self {
         Self {
             sender,
             provider,
@@ -56,7 +52,7 @@ impl Requests {
 }
 
 /// The only action without older messages.
-pub(crate) const ACTION: &str = "/channel-context";
+pub const ACTION: &str = "/channel-context";
 /// The whole description of the `croffle` tool with only [`ACTION`].
 const DESCRIPTION: &str = "Read again the recent messages of the conversation you are \
 answering. action is exactly \"/channel-context\", without arguments; there is no other action. \
@@ -71,7 +67,7 @@ const MAX_HISTORY: usize = 4;
 const MAX_CALLS: usize = 8;
 
 /// The reads of one run.
-pub(super) struct Lookup<'a> {
+pub struct Lookup<'a> {
     requests: &'a Requests,
     calls: AtomicUsize,
     reads: AtomicUsize,
@@ -79,7 +75,7 @@ pub(super) struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
-    pub(super) fn new(requests: &'a Requests) -> Self {
+    pub fn new(requests: &'a Requests) -> Self {
         Self {
             requests,
             calls: AtomicUsize::new(0),
@@ -89,7 +85,7 @@ impl<'a> Lookup<'a> {
     }
 
     /// The description of the tool and the schema of its `action`.
-    pub(super) fn offered(&self) -> (Cow<'static, str>, Value) {
+    pub fn offered(&self) -> (Cow<'static, str>, Value) {
         let Some(provider) = self.requests.provider else {
             return (
                 DESCRIPTION.into(),
@@ -115,19 +111,19 @@ answer from what you already have. {}",
     }
 
     /// Counts one tool call, whatever it asks for.
-    pub(super) fn count(&self) {
+    pub fn count(&self) {
         self.calls.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Whether the run called the tool too often and must end.
-    pub(super) fn spent(&self) -> bool {
+    pub fn spent(&self) -> bool {
         self.calls.load(Ordering::Relaxed) > MAX_CALLS
     }
 
     /// Answers one tool call. An action the run was not offered fails, as
     /// does a read too many ([`Fault::Limited`]), both without a request;
     /// an answer over [`MAX_PROMPT`] is [`Fault::Invalid`].
-    pub(super) async fn read(&self, action: &str) -> Result<String, Fault> {
+    pub async fn read(&self, action: &str) -> Result<String, Fault> {
         self.count();
         let (used, most) = if action == ACTION {
             if !self.requests.local {
@@ -163,7 +159,7 @@ answer from what you already have. {}",
 /// order, then with [`Fault::Unavailable`]; the task returns the actions
 /// asked for once the requests are gone.
 #[cfg(test)]
-pub(super) fn serve(
+pub fn serve(
     provider: Option<&'static str>,
     local: bool,
     answers: Vec<Result<String, Fault>>,

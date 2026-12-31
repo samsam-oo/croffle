@@ -163,7 +163,7 @@ const EMPTY: i64 = 0;
 /// static skill built into the engine, sent at system level with every
 /// attempt of a direct or group chat, so every session, resumed ones
 /// included, follows this build's text. It holds no bot or user data.
-pub(super) const MEMORY_SKILL: &str = include_str!("memory.md");
+pub const MEMORY_SKILL: &str = include_str!("memory.md");
 
 /// [`MEMORY_SKILL`] of `turn`, followed by the group guidance in a group
 /// chat: one system-level text, for a CLI that takes one.
@@ -213,7 +213,7 @@ pub(super) fn asking_block(mode: Asking, answers: &str) -> String {
 
 /// SOUL, USER, MEMORY, the active skill index, and the service names of a
 /// bot and the notes of its chat as read at the start of a turn.
-pub(super) struct Context {
+pub struct Context {
     soul: String,
     bot_name: Option<String>,
     user: String,
@@ -260,7 +260,7 @@ impl Notes {
 
 /// The `<croffle-chat-notes>` block of the chat `session` for a turn that gets
 /// no [`Context`] and keeps no provider session; empty without notes.
-pub(super) async fn notes(pool: &PgPool, session: i64) -> Result<String, Fault> {
+pub async fn notes(pool: &PgPool, session: i64) -> Result<String, Fault> {
     let (version, content) = crate::chat::notes(pool, session).await?;
     Ok(Notes { version, content }.block(None))
 }
@@ -279,7 +279,7 @@ impl Context {
     /// Reads the bot's SOUL and MEMORY, the shared USER, and their
     /// revision in one statement, the notes of the direct chat `session`, and
     /// the bot's active skill index and service names.
-    pub(super) async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<Self, Fault> {
+    pub async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<Self, Fault> {
         let (mut context, (version, content), skills, services) = tokio::try_join!(
             Self::documents(pool, bot),
             crate::chat::notes(pool, session),
@@ -377,7 +377,7 @@ impl Context {
     }
 
     /// The revision to store with the provider session once the turn ends.
-    pub(super) fn stamp(&self) -> &[i64] {
+    pub fn stamp(&self) -> &[i64] {
         &self.stamp
     }
 
@@ -403,11 +403,7 @@ impl Context {
     /// The text to send for `prompt`: `resumed` is `None` for a new
     /// provider session, else the stamp the resumed one last received
     /// (`None` when unknown).
-    pub(super) fn prompt<'p>(
-        &self,
-        prompt: &'p str,
-        resumed: Option<Option<&[i64]>>,
-    ) -> Cow<'p, str> {
+    pub fn prompt<'p>(&self, prompt: &'p str, resumed: Option<Option<&[i64]>>) -> Cow<'p, str> {
         let current = parse(&self.stamp);
         let received = resumed.map(|stamp| stamp.map(parse));
         let documents = self.documents_block(received.map(|got| got.map(|got| got.revision)));
@@ -997,10 +993,9 @@ mod tests {
     /// An answer in a channel conversation gets nothing else of the app.
     #[tokio::test]
     async fn the_notes_of_a_channel_conversation_come_as_the_same_block() {
-        let db = crate::channels::testing::Database::create().await;
+        let db = crate::testing::Database::create().await;
         let device = db.pair().await;
-        let state = crate::http::AppState::new(db.pool.clone());
-        let own = state.chat.create(device, "Bot").await.expect("a chat");
+        let (_, own) = db.chat(device, "Bot").await;
         assert_eq!(notes(&db.pool, own).await, Ok(String::new()));
         let session: i64 = sqlx::query_scalar(
             "INSERT INTO croffle.sessions \

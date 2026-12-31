@@ -10,8 +10,9 @@ use croffle_proto::v1;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::Notify;
 
+use super::data::Profile;
 use super::ledger::Bill;
-use super::{Ai, Hold, Profile, Turn, context, data, web};
+use super::{Ai, Hold, Turn, context, data, web};
 use crate::Fault;
 use crate::config::ApprovalMode;
 use crate::events;
@@ -38,12 +39,12 @@ macro_rules! stale {
     };
 }
 
-pub(crate) use crate::chat::private_chat;
+pub use crate::chat::private_chat;
 
-pub(crate) mod api;
+pub mod api;
 mod history;
-pub(super) mod jobs;
-pub(super) mod recall;
+pub mod jobs;
+pub mod recall;
 
 /// The current input and continuation get first claim on this space;
 /// recalled notes and chats may use what's left. Documents, skills and
@@ -51,20 +52,20 @@ pub(super) mod recall;
 const REPLAY_BYTES: usize = 48 * 1024;
 
 #[derive(Default, Clone, Copy)]
-pub(super) struct Reading {
-    pub(super) used: Option<i64>,
-    pub(super) window: Option<i64>,
-    pub(super) compacted: bool,
-    pub(super) before: Option<i64>,
-    pub(super) overflow: bool,
+pub struct Reading {
+    pub used: Option<i64>,
+    pub window: Option<i64>,
+    pub compacted: bool,
+    pub before: Option<i64>,
+    pub overflow: bool,
 }
 
 /// The latest observation in one attempt, not a sum of billable work. A
 /// compact boundary invalidates the old count, not the model's capacity.
 #[derive(Default)]
-pub(super) struct Meter {
+pub struct Meter {
     /// The sum of billable work, kept apart for the usage records.
-    pub(super) bill: Bill,
+    pub bill: Bill,
     reading: Mutex<Reading>,
     boundary: Notify,
     applied: Option<(Arc<Boundaries>, i64)>,
@@ -73,7 +74,7 @@ pub(super) struct Meter {
 /// Confirmed native boundaries of one stored chat turn. The chat records
 /// them in its ordered transactions, including any still pending at its end.
 #[derive(Default)]
-pub(crate) struct Boundaries {
+pub struct Boundaries {
     state: Mutex<BoundaryState>,
     changed: Notify,
 }
@@ -89,21 +90,21 @@ impl Boundaries {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) async fn changed(&self) {
+    pub async fn changed(&self) {
         self.changed.notified().await;
     }
 
     #[cfg(test)]
-    pub(super) fn count(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.state().accounts.len()
     }
 
-    pub(crate) fn pending(&self) -> bool {
+    pub fn pending(&self) -> bool {
         let state = self.state();
         state.accounts.len() > state.stored
     }
 
-    pub(crate) async fn store(
+    pub async fn store(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         device: i64,
@@ -138,7 +139,7 @@ impl Boundaries {
         Ok(count)
     }
 
-    pub(crate) fn committed(&self, count: usize) {
+    pub fn committed(&self, count: usize) {
         self.state().stored = count;
     }
 }
@@ -169,7 +170,7 @@ fn tokens(value: i64) -> Option<i64> {
 }
 
 impl Meter {
-    pub(super) fn track(&mut self, applied: Option<Arc<Boundaries>>, account: i64) {
+    pub fn track(&mut self, applied: Option<Arc<Boundaries>>, account: i64) {
         self.applied = applied.map(|applied| (applied, account));
     }
 
@@ -177,7 +178,7 @@ impl Meter {
         self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn usage(&self, used: i64, window: Option<i64>) {
+    pub fn usage(&self, used: i64, window: Option<i64>) {
         let mut reading = self.reading();
         if let Some(used) = tokens(used) {
             reading.used = Some(used);
@@ -187,13 +188,13 @@ impl Meter {
         }
     }
 
-    pub(super) fn window(&self, window: i64) {
+    pub fn window(&self, window: i64) {
         if let Some(window) = tokens(window) {
             self.reading().window = Some(window);
         }
     }
 
-    pub(super) fn compacted(&self) {
+    pub fn compacted(&self) {
         let mut reading = self.reading();
         reading.compacted = true;
         if let Some(before) = reading.used.take() {
@@ -207,15 +208,15 @@ impl Meter {
     }
 
     /// Waits for a compaction, also one reported before this call.
-    pub(super) async fn boundary(&self) {
+    pub async fn boundary(&self) {
         self.boundary.notified().await;
     }
 
-    pub(super) fn overflow(&self) {
+    pub fn overflow(&self) {
         self.reading().overflow = true;
     }
 
-    pub(super) fn snapshot(&self) -> Reading {
+    pub fn snapshot(&self) -> Reading {
         *self.reading()
     }
 }
@@ -223,17 +224,17 @@ impl Meter {
 /// What a direct turn of any cause goes on from. A turn elsewhere has nothing
 /// of it. A `stale!` provider session is `pending` a fold.
 #[derive(Default, sqlx::FromRow)]
-pub(super) struct Resume {
+pub struct Resume {
     remote: Option<String>,
     context: Option<Vec<i64>>,
     pending: Option<String>,
     prepared: bool,
-    pub(super) keep_warm: bool,
+    pub keep_warm: bool,
     recall: bool,
 }
 
 impl Resume {
-    pub(super) async fn load(pool: &PgPool, session: i64, account: i64) -> Result<Self, Fault> {
+    pub async fn load(pool: &PgPool, session: i64, account: i64) -> Result<Self, Fault> {
         Ok(sqlx::query_as(concat!(
             "SELECT a.remote, a.context, CASE WHEN ",
             stale!("s"),
@@ -257,7 +258,7 @@ impl Resume {
         .await?)
     }
 
-    pub(super) fn remote(&self, recovering: bool) -> Option<&str> {
+    pub fn remote(&self, recovering: bool) -> Option<&str> {
         if recovering || self.pending.as_deref() == Some("fold") {
             None
         } else {
@@ -265,7 +266,7 @@ impl Resume {
         }
     }
 
-    pub(super) async fn prompt<'a>(
+    pub async fn prompt<'a>(
         &self,
         pool: &PgPool,
         ids: (i64, i64, i64),
@@ -373,7 +374,7 @@ impl Resume {
 /// provider session. A retry always starts cold, so it has no `turn.resume`
 /// of its own. A rate limit is not context overflow. Nothing, including a
 /// dispatched steering message or a timeout, may already have acted.
-pub(super) fn retry(turn: &Turn<'_>, fault: Fault) -> bool {
+pub fn retry(turn: &Turn<'_>, fault: Fault) -> bool {
     turn.resume.is_some()
         && !turn.acted()
         && !turn.stalled()
@@ -401,7 +402,7 @@ pub(super) async fn unstamp(pool: &PgPool, session: i64, account: i64, remote: O
 
 /// Drops the checkpoints of `session` that cover a turn from `from` on, the
 /// first one any of which was taken back, in the transaction that does it.
-pub(crate) async fn rewound(
+pub async fn rewound(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
     from: i64,
@@ -422,11 +423,7 @@ pub(crate) async fn rewound(
 /// session, seeded from history, since one belongs to one chat only. `remote`
 /// names none until then, as for any `fold`. A checkpoint comes along only
 /// with a later turn: the last one copied may end where it took in a message.
-pub(crate) async fn fork(
-    tx: &mut Transaction<'_, Postgres>,
-    source: i64,
-    fork: i64,
-) -> Result<(), Fault> {
+pub async fn fork(tx: &mut Transaction<'_, Postgres>, source: i64, fork: i64) -> Result<(), Fault> {
     sqlx::query(concat!(
         "WITH mapped AS ( \
              SELECT c.account_id, c.turn_id AS turn, n.cursor AS copy \
@@ -462,18 +459,18 @@ pub(crate) async fn fork(
 
 /// Hand the winning account to the chat, keeping it held until the ending
 /// transaction commits. A failed, cancelled or revoked turn just drops it.
-pub(crate) struct Completion {
-    pub(super) _hold: Hold,
-    pub(super) profile: Profile,
-    pub(super) attempt: data::Attempt,
-    pub(super) overridden: bool,
-    pub(super) remote: String,
+pub struct Completion {
+    pub _hold: Hold,
+    pub profile: Profile,
+    pub attempt: data::Attempt,
+    pub overridden: bool,
+    pub remote: String,
     /// `None` after a native compaction during the turn, which may have
     /// dropped what the session had received: the next message brings the
     /// documents, notes and both lists again.
-    pub(super) stamp: Option<Vec<i64>>,
-    pub(super) reading: Reading,
-    pub(super) recovered: bool,
+    pub stamp: Option<Vec<i64>>,
+    pub reading: Reading,
+    pub recovered: bool,
     pub(super) adopted: bool,
 }
 
@@ -481,7 +478,7 @@ impl Completion {
     /// In the transaction that locked and checked the live `ai_started`
     /// cursor and stores `assistant`. A prepared switch becomes applied here,
     /// not when a background worker merely prepares it.
-    pub(crate) async fn store(
+    pub async fn store(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         (device, bot, session): (i64, i64, i64),
@@ -562,7 +559,7 @@ impl Completion {
     }
 
     /// Never start idle work for an uncommitted reply or a guessed reading.
-    pub(crate) async fn committed(
+    pub async fn committed(
         self,
         ai: &Ai,
         pool: &PgPool,

@@ -13,8 +13,8 @@ use super::super::history::{self, Checkpoint};
 use crate::Fault;
 use crate::ai::data::{self, Attempt, Profile, Provider};
 use crate::ai::ledger::{Origin, Record};
+use crate::ai::state::Chats;
 use crate::ai::{Ai, claude, codex, login, web};
-use crate::chat::Chat;
 use crate::config::ApprovalMode;
 
 const JOB_LIMIT: Duration = Duration::from_secs(75);
@@ -95,10 +95,10 @@ impl Work {
 
     pub(super) async fn manual(
         self,
-        chat: Chat,
+        chats: Arc<dyn Chats>,
         admitted: oneshot::Sender<Result<(), Fault>>,
     ) -> Result<(), Fault> {
-        let lease = match chat.compaction_lease(self.session).await {
+        let lease = match chats.reserve(self.session).await {
             Ok(lease) => lease,
             Err(fault) => {
                 let _ = admitted.send(Err(fault));

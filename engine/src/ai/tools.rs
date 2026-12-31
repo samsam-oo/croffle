@@ -296,6 +296,7 @@ mod files;
 mod focus;
 mod friends;
 mod history;
+pub(crate) mod ideas;
 mod images;
 mod job;
 pub(crate) mod manage;

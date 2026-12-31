@@ -22,24 +22,25 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::config::ApprovalMode;
 use crate::db::PgPool;
 use tokio::sync::mpsc;
 
 use super::data::{self, Attempt, Provider};
 use super::ledger::{Kind, Origin, Record};
 use super::lookup::{Lookup, Requests};
-use super::{Ai, AttemptRun, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer, tools};
+use super::{Ai, AttemptRun, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer};
 use crate::Fault;
 
 /// Longest review, when shorter than the attempt limit.
 const MAX: Duration = Duration::from_secs(600);
 /// Longest review reply, in bytes.
-pub(crate) const MAX_REPLY: usize = 32 * 1024;
+pub const MAX_REPLY: usize = 32 * 1024;
 /// How often a running review looks for a foreground turn.
 const POLL: Duration = Duration::from_secs(1);
 
 /// Why a one-shot run ([`Ai::one_shot`]) gave no reply.
-pub(super) enum Stop {
+pub enum Stop {
     /// The account answered, stalled, or ran out of time: nothing else may
     /// be tried.
     Final(Fault),
@@ -49,11 +50,21 @@ pub(super) enum Stop {
     Next(Fault),
 }
 
+/// The turn that [`Ai::run_people`] answers.
+pub struct PeopleTurn<'a> {
+    pub pool: &'a PgPool,
+    pub bot: i64,
+    pub session: i64,
+    /// Cursor of its `ai_started` event.
+    pub turn: i64,
+    pub approval_mode: ApprovalMode,
+}
+
 impl Ai {
     /// [`Ai::answer`], giving way to the foreground: a chat turn of the bot
     /// running at the start or starting meanwhile is [`Fault::Conflict`].
     /// Dropping the future stops the CLI.
-    pub(crate) async fn review(
+    pub async fn review(
         &self,
         pool: &PgPool,
         bot: i64,
@@ -75,7 +86,7 @@ impl Ai {
     /// no usable account is [`Fault::Unauthorized`]. Dropping the future
     /// stops the CLI. The usage records name the run's kind and the chat it
     /// belongs to, if any.
-    pub(crate) async fn answer(
+    pub async fn answer(
         &self,
         pool: &PgPool,
         bot: i64,
@@ -90,9 +101,9 @@ impl Ai {
     /// bot's model choices and every tool, in a provider session that is
     /// never resumed or stored. A `private` question must not advance
     /// `last_check` in the owner's app.
-    pub(crate) async fn run_people(
+    pub async fn run_people(
         &self,
-        turn: &tools::Context<'_>,
+        turn: &PeopleTurn<'_>,
         prompt: &str,
         private: bool,
         tx: mpsc::Sender<Piece>,
@@ -134,7 +145,7 @@ impl Ai {
     /// with text already filtered for this reply, or with a failure, of
     /// which the model sees only the code. An account that called the tool
     /// is the last one tried.
-    pub(crate) async fn answer_with_context(
+    pub async fn answer_with_context(
         &self,
         pool: &PgPool,
         bot: i64,
@@ -193,7 +204,7 @@ impl Ai {
     /// most `limit`, isolated: no tool except the lookup of `requests`, no
     /// channel helper, no context, and no stored provider session. Returns the reply text, at most [`MAX_REPLY`] bytes
     /// ([`Fault::Invalid`] beyond), not yet checked by the guard.
-    pub(super) async fn one_shot(
+    pub async fn one_shot(
         &self,
         pool: &PgPool,
         attempt: &Attempt,

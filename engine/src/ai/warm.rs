@@ -24,7 +24,7 @@ const LIFETIME: Duration = Duration::from_secs(180);
 
 /// Each workspace has its own entries, even when account numbers repeat.
 #[derive(Clone, Default)]
-pub(super) struct Pool(Arc<Mutex<Vec<Entry>>>);
+pub struct Pool(Arc<Mutex<Vec<Entry>>>);
 
 struct Key {
     settings: Arc<Settings>,

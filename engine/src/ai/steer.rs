@@ -31,7 +31,7 @@ use crate::images::Picture;
 /// Where an interactive turn ([`super::Ai::run_interactive`]) sends its
 /// reply, and the user messages that may steer it; `inbox: None` never
 /// steers.
-pub(crate) struct Stream {
+pub struct Stream {
     pub tx: mpsc::Sender<Piece>,
     pub inbox: Option<Inbox>,
     /// The pictures of the user's message, in order.
@@ -54,7 +54,7 @@ pub(crate) struct Stream {
 
 /// A user message offered to a running turn. Dropped without an answer, it
 /// is uncertain once [`Input::dispatched`], else simply not delivered.
-pub(crate) struct Input {
+pub struct Input {
     /// The message as the user wrote it, after the blocks on the message it
     /// answers and on its files, if any, passed to the CLI as is; may be empty
     /// with `images`.
@@ -70,12 +70,12 @@ pub(crate) struct Input {
 impl Input {
     /// The message of the `user` event at `cursor`, and where its outcome
     /// arrives.
-    pub(crate) fn new(cursor: i64, text: &str) -> (Self, oneshot::Receiver<Result<bool, Fault>>) {
+    pub fn new(cursor: i64, text: &str) -> (Self, oneshot::Receiver<Result<bool, Fault>>) {
         Self::with_images(cursor, text, Arc::default())
     }
 
     /// [`Input::new`] for a message with pictures, if any.
-    pub(crate) fn with_images(
+    pub fn with_images(
         cursor: i64,
         text: &str,
         images: Arc<[Picture]>,
@@ -94,22 +94,22 @@ impl Input {
     /// Marks the input as possibly delivered: call it right before writing
     /// it to the CLI. Dropping it unanswered after this is
     /// [`Fault::Unavailable`], never a silent fallback.
-    pub(crate) fn dispatched(&mut self) {
+    pub fn dispatched(&mut self) {
         self.dispatched = true;
     }
 
     /// The CLI explicitly refused the input: it stays the chat's to queue.
-    pub(crate) fn reject(mut self) {
+    pub fn reject(mut self) {
         self.answer(Ok(false));
     }
 
     /// The `user` event of the message.
-    pub(super) fn cursor(&self) -> i64 {
+    pub fn cursor(&self) -> i64 {
         self.cursor
     }
 
     /// The CLI took the input into the running turn.
-    pub(super) fn accept(mut self) {
+    pub fn accept(mut self) {
         self.answer(Ok(true));
     }
 
@@ -131,17 +131,17 @@ impl Drop for Input {
 
 /// The receiving end of [`channel`], owned by one interactive run. Inputs
 /// still waiting in it when the run ends are dropped undelivered.
-pub(crate) struct Inbox(Mutex<mpsc::Receiver<Input>>);
+pub struct Inbox(Mutex<mpsc::Receiver<Input>>);
 
 impl Inbox {
     /// The next offered input; `None` once every sender is gone.
-    pub(super) async fn recv(&self) -> Option<Input> {
+    pub async fn recv(&self) -> Option<Input> {
         self.0.lock().await.recv().await
     }
 }
 
 /// A channel for steering one running turn, holding one input at a time.
-pub(crate) fn channel() -> (mpsc::Sender<Input>, Inbox) {
+pub fn channel() -> (mpsc::Sender<Input>, Inbox) {
     let (tx, rx) = mpsc::channel(1);
     (tx, Inbox(Mutex::new(rx)))
 }

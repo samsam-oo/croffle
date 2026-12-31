@@ -12,6 +12,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::ai::state::AiState;
 use crate::db::PgPool;
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
@@ -128,6 +129,16 @@ impl AppState {
     /// nodes.
     pub fn nodes(&self) -> &Hub {
         &self.nodes
+    }
+
+    /// What the handlers of AI accounts, models and settings use of it.
+    pub(crate) fn ai_state(&self) -> AiState {
+        AiState {
+            services: self.services.clone(),
+            ai: self.ai.clone(),
+            logins: self.logins.clone(),
+            chats: Arc::new(self.chat.clone()),
+        }
     }
 
     /// The event log handle whose wake-ups reach this state's subscribers.

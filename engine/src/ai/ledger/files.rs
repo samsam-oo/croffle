@@ -8,7 +8,7 @@ use rustix::fs::{Mode, OFlags};
 
 /// The regular file `inner` of the profile `home`; `None` if it is not there
 /// or any step on the way is a link.
-pub(in crate::ai) fn open(home: &Path, inner: &Path) -> Option<File> {
+pub fn open(home: &Path, inner: &Path) -> Option<File> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let mut at = rustix::fs::open(home, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
     let mut steps = inner.components().peekable();
@@ -29,7 +29,7 @@ pub(in crate::ai) fn open(home: &Path, inner: &Path) -> Option<File> {
 
 /// `path`, as the CLI named it, within `home`; `None` if it is elsewhere. The
 /// CLI may have resolved links that lead to its profile.
-pub(in crate::ai) fn within(home: &Path, path: &Path) -> Option<PathBuf> {
+pub fn within(home: &Path, path: &Path) -> Option<PathBuf> {
     if let Ok(inner) = path.strip_prefix(home) {
         return Some(inner.to_owned());
     }

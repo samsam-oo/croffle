@@ -132,7 +132,7 @@ use crate::nodes::Image;
 mod spend;
 
 use spend::Spend;
-pub(super) use spend::{Rollout, settle};
+pub use spend::{Rollout, settle};
 
 /// Name of the dynamic tool.
 const TOOL: &str = "croffle";
@@ -263,7 +263,7 @@ pub(super) const ARGS: [&str; 33] = [
 pub(super) const NO_IMAGES: [&str; 2] = ["--disable", "image_generation"];
 
 /// Starts a single-use app server without sending it any requests.
-pub(super) fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, Fault> {
+pub fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, Fault> {
     command.args(ARGS);
     if turn.painter.is_none() {
         command.args(NO_IMAGES);
@@ -272,7 +272,7 @@ pub(super) fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, F
 }
 
 /// Runs one turn and returns the Codex thread id for the next resume.
-pub(super) async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
+pub async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
     run_child(launch(command, turn)?, turn).await
 }
 
@@ -287,7 +287,7 @@ pub(super) async fn run_child(mut child: Process, turn: &Turn<'_>) -> Result<Str
 
 /// The compact operation accepts only a thread id. Resume the chosen model
 /// but never set sticky thread overrides for turn-only effort or Fast mode.
-pub(super) async fn compact(
+pub async fn compact(
     command: Command,
     remote: &str,
     model: &str,

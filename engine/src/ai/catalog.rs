@@ -71,8 +71,9 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::data::{self, Profile, Provider};
 use super::{Ai, claude, codex, read_line, spawn};
+use crate::ai::state::AiState;
 use crate::api::{device, read_json, respond};
-use crate::http::{self, AppState};
+use crate::http;
 use crate::text::invisible;
 use crate::{Fault, guard};
 
@@ -123,16 +124,16 @@ const DATE_DIGITS: usize = 8;
 
 /// One model an account's CLI reports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Model {
+pub struct Model {
     /// The ID passed to the CLI.
-    pub(crate) id: String,
-    pub(crate) label: String,
+    pub id: String,
+    pub label: String,
     /// Reasoning effort levels, in the CLI's order and syntax.
-    pub(crate) efforts: Vec<String>,
+    pub efforts: Vec<String>,
     /// Whether the model runs in Fast mode.
-    pub(crate) fast: bool,
+    pub fast: bool,
     /// Whether the CLI runs this model when none is named.
-    pub(crate) default: bool,
+    pub default: bool,
     /// The full ID an alias stands for (Claude Code only).
     #[serde(skip)]
     resolved: Option<String>,
@@ -149,7 +150,7 @@ impl Model {
 /// The catalogs of the accounts; see the module documentation. Cheap to
 /// clone.
 #[derive(Clone, Default)]
-pub(crate) struct Catalog(Arc<Cache>);
+pub struct Catalog(Arc<Cache>);
 
 struct Cache {
     slots: Mutex<HashMap<i64, Slot>>,
@@ -188,7 +189,7 @@ impl Entry {
 impl Catalog {
     /// Drops what is kept for `account`. A discovery still running keeps
     /// its answer to itself.
-    pub(crate) fn forget(&self, account: i64) {
+    pub fn forget(&self, account: i64) {
         self.slots().remove(&account);
     }
 
@@ -242,7 +243,7 @@ impl Ai {
     /// an account its CLI finds signed out is [`Fault::Conflict`]; a CLI
     /// that is missing, fails, answers malformed data, or exceeds
     /// [`DEADLINE`] is [`Fault::Unavailable`].
-    pub(super) async fn models(&self, profile: &Profile) -> Result<Arc<[Model]>, Fault> {
+    pub async fn models(&self, profile: &Profile) -> Result<Arc<[Model]>, Fault> {
         self.models_since(profile, None).await
     }
 
@@ -724,7 +725,7 @@ fn efforts<'a>(levels: impl Iterator<Item = &'a Value>) -> Vec<String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Ask {
+pub struct Ask {
     account_id: i64,
     #[serde(default)]
     refresh: bool,
@@ -736,7 +737,7 @@ struct Listing<'a> {
 }
 
 /// `POST /api/ai/models`.
-pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+pub async fn handle(State(state): State<AiState>, request: Request) -> Response {
     let start = Instant::now();
     if let Err(fault) = device(&state, request.headers()).await {
         return http::fault(fault);
@@ -752,11 +753,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
 }
 
 /// The models [`handle`] answers `asked`, which arrived at `start`.
-pub(crate) async fn look_up(
-    state: &AppState,
-    asked: Ask,
-    start: Instant,
-) -> Result<Arc<[Model]>, Fault> {
+pub async fn look_up(state: &AiState, asked: Ask, start: Instant) -> Result<Arc<[Model]>, Fault> {
     let since = asked.refresh.then_some(start);
     let account = asked.account_id;
     if account <= 0 {

@@ -703,7 +703,7 @@ impl Plan {
             Op::Ai => value(data::listing(pool).await?),
             Op::ImageAccounts => value(data::every_images(pool).await?),
             Op::Helper => value(data::helper(pool).await?),
-            Op::Approvals => value(data::every_approvals(state).await?),
+            Op::Approvals => value(data::every_approvals(&state.ai_state()).await?),
             Op::Learning => value(data::every_learning(pool).await?),
             Op::Telemetry => value(telemetry::status(state).await?),
             Op::McpNode => {
@@ -716,7 +716,7 @@ impl Plan {
             Op::History => value(api::history(state, parse(Value::Object(body))?).await?),
             Op::Models => {
                 let asked = parse(Value::Object(body))?;
-                let models = catalog::look_up(state, asked, Instant::now()).await?;
+                let models = catalog::look_up(&state.ai_state(), asked, Instant::now()).await?;
                 Ok(json!({"models": *models}))
             }
             Op::Schedules => schedule::manage(pool, device, body).await,
@@ -926,15 +926,15 @@ impl Plan {
             Op::Chat => chat::tree::organize::post(state, request).await,
             Op::CancelTurn => chat::cancel(state, request).await,
             Op::Schedules => schedule::handle(state, request).await,
-            Op::AddAccount => data::create(state, request).await,
-            Op::RenameAccount => data::rename(state, request).await,
-            Op::RemoveAccount => data::remove(state, request).await,
-            Op::Login => login::handle(state, request).await,
-            Op::SetAi => data::settings(state, request).await,
-            Op::SetImageAccounts => data::set_images(state, request).await,
-            Op::SetHelper => data::set_helper(state, request).await,
-            Op::SetApprovals => data::set_approvals(state, request).await,
-            Op::SetLearning => data::set_learning(state, request).await,
+            Op::AddAccount => data::create(State(state.ai_state()), request).await,
+            Op::RenameAccount => data::rename(State(state.ai_state()), request).await,
+            Op::RemoveAccount => data::remove(State(state.ai_state()), request).await,
+            Op::Login => login::handle(State(state.ai_state()), request).await,
+            Op::SetAi => data::settings(State(state.ai_state()), request).await,
+            Op::SetImageAccounts => data::set_images(State(state.ai_state()), request).await,
+            Op::SetHelper => data::set_helper(State(state.ai_state()), request).await,
+            Op::SetApprovals => data::set_approvals(State(state.ai_state()), request).await,
+            Op::SetLearning => data::set_learning(State(state.ai_state()), request).await,
             Op::SetTelemetry => telemetry::set(state, request).await,
             Op::ChangeMcp => mcp::post(services(&state), request).await,
             Op::ChangeMcpOauth => {

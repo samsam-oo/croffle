@@ -9,7 +9,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 
-use crate::http::{self, AppState};
+use crate::ai::state::AiState;
+use crate::http;
 use crate::{Fault, api};
 
 #[derive(Deserialize)]
@@ -53,16 +54,16 @@ struct Context {
 }
 
 /// `POST /api/chat/context`.
-pub(crate) async fn context(State(state): State<AppState>, request: Request) -> Response {
+pub async fn context(State(state): State<AiState>, request: Request) -> Response {
     handle(&state, request, false).await
 }
 
 /// `POST /api/chat/compact` admits a job, not a long-running HTTP request.
-pub(crate) async fn compact(State(state): State<AppState>, request: Request) -> Response {
+pub async fn compact(State(state): State<AiState>, request: Request) -> Response {
     handle(&state, request, true).await
 }
 
-async fn handle(state: &AppState, request: Request, start: bool) -> Response {
+async fn handle(state: &AiState, request: Request, start: bool) -> Response {
     if let Err(fault) = api::device(state, request.headers()).await {
         return http::fault(fault);
     }
@@ -76,7 +77,7 @@ async fn handle(state: &AppState, request: Request, start: bool) -> Response {
     }
 }
 
-async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result<Context, Fault> {
+async fn snapshot(state: &AiState, selection: Selection, start: bool) -> Result<Context, Fault> {
     let Selection {
         session_id,
         account_id,
@@ -122,7 +123,7 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
         // A manual compaction can itself hold the session lease and queue slot.
         Some("compacting") => "compacting",
         Some("busy") => "busy",
-        _ if context.busy || state.chat.queued_or_running(session_id) => "busy",
+        _ if context.busy || state.chats.queued_or_running(session_id) => "busy",
         _ if context.pending => "ready",
         status => status.unwrap_or("idle"),
     };
@@ -132,7 +133,7 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
         if !context.can_compact {
             return Err(Fault::Conflict);
         }
-        jobs.manual(&state.ai, &state.pool, &state.chat, session_id, account)
+        jobs.manual(&state.ai, &state.pool, &state.chats, session_id, account)
             .await?;
         context.status = "compacting";
         context.can_compact = false;
@@ -142,7 +143,7 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
 
 /// `POST /api/chat/context/settings`. Derive the bot from the chat in the
 /// write itself so the request cannot independently name another bot.
-pub(crate) async fn settings(State(state): State<AppState>, request: Request) -> Response {
+pub async fn settings(State(state): State<AiState>, request: Request) -> Response {
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
     }

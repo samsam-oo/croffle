@@ -186,7 +186,7 @@ others in, who then see the note and your reply.";
 
 /// Guidance of every group turn, after the memory skill. It holds no bot
 /// or user data.
-pub(super) const GUIDE: &str = "You are one AI participant in a Croffle group chat with the \
+pub const GUIDE: &str = "You are one AI participant in a Croffle group chat with the \
 user and other bots, or a guest: a bot the user's message named in a group or one-to-one chat it \
 is no part of. Everyone in the room sees every reply. Each bot answers with its own saved \
 AI model, which may be another one than yours, so never assume theirs. A turn's first \
@@ -362,17 +362,17 @@ with @, and do not ask or bring in other bots: no bot answers after you."
 }
 
 /// The bots a chat consists of.
-pub(super) struct Chat {
+pub struct Chat {
     /// Whether it is a group.
-    pub(super) group: bool,
+    pub group: bool,
     /// The members of a group, or the one bot of a direct chat. Any other
     /// bot that answers in the chat is a guest.
-    pub(super) bots: Vec<i64>,
+    pub bots: Vec<i64>,
 }
 
 impl Chat {
     /// `None` for an unknown session.
-    pub(super) async fn load(pool: &PgPool, session: i64) -> Result<Option<Self>, Fault> {
+    pub async fn load(pool: &PgPool, session: i64) -> Result<Option<Self>, Fault> {
         let chat: Option<(i64, Vec<i64>)> =
             sqlx::query_as("SELECT bot_id, members FROM croffle.sessions WHERE id = $1")
                 .bind(session)
@@ -389,7 +389,7 @@ impl Chat {
     }
 
     /// The guests that ever answered in it, as `session`, by ID.
-    pub(super) async fn guests(&self, pool: &PgPool, session: i64) -> Result<Vec<i64>, Fault> {
+    pub async fn guests(&self, pool: &PgPool, session: i64) -> Result<Vec<i64>, Fault> {
         Ok(sqlx::query_scalar(
             "SELECT b.id FROM croffle.bot_records b \
              WHERE b.id <> ALL ($2) AND EXISTS (SELECT 1 FROM croffle.events t \
@@ -404,7 +404,7 @@ impl Chat {
 }
 
 /// The names of `bots`, in their order, also of deleted ones.
-pub(super) async fn names(pool: &PgPool, bots: &[i64]) -> Result<Vec<(i64, String)>, Fault> {
+pub async fn names(pool: &PgPool, bots: &[i64]) -> Result<Vec<(i64, String)>, Fault> {
     Ok(sqlx::query_as(
         "SELECT b.id, b.name FROM unnest($1::bigint[]) WITH ORDINALITY AS m (id, n) \
          JOIN croffle.bot_records b ON b.id = m.id ORDER BY m.n",
@@ -469,7 +469,7 @@ const EXCERPTS: &str = "SELECT c.bot_id, left(d.content, $2) FROM croffle.bot_co
      WHERE c.bot_id = ANY ($1) AND d.content <> ''";
 
 /// The room context of one group turn, read once at its start.
-pub(super) struct Room {
+pub struct Room {
     /// The `<croffle-group>` block, then the `<croffle-skills>` block when
     /// the bot has active skills and the `<croffle-services>` block when it
     /// has services, each with its blank line.
@@ -605,7 +605,7 @@ start of its text.\n";
 /// The `<croffle-guests>` block, with its blank line, for the running direct
 /// turn of the chat's own `bot` in `session`; empty when no guest answers
 /// beside it or answered since its last finished turn.
-pub(super) async fn beside(pool: &PgPool, bot: i64, session: i64) -> Result<String, Fault> {
+pub async fn beside(pool: &PgPool, bot: i64, session: i64) -> Result<String, Fault> {
     let live: Option<(i64, i64, bool, Vec<i64>)> = sqlx::query_as(BESIDE)
         .bind(session)
         .bind(bot)
@@ -765,7 +765,7 @@ impl Room {
     /// recent messages of `session` before its running turn, and the bot's
     /// active skill index and service names. `prompt` is what the turn
     /// answers. `Invalid` for a bot outside the chat without a running turn.
-    pub(super) async fn load(
+    pub async fn load(
         pool: &PgPool,
         bot: i64,
         session: i64,
@@ -892,7 +892,7 @@ impl Room {
     }
 
     /// The text to send for the turn's `prompt`.
-    pub(super) fn prompt(&self, prompt: &str) -> String {
+    pub fn prompt(&self, prompt: &str) -> String {
         format!("{}{prompt}", self.block)
     }
 }

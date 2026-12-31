@@ -28,7 +28,7 @@ use crate::{Fault, guard};
 
 /// Longest helper run, waiting for its turn and every account tried
 /// included.
-pub(crate) const DEADLINE: Duration = Duration::from_secs(80);
+pub const DEADLINE: Duration = Duration::from_secs(80);
 /// Most helper runs at a time.
 const MAX_RUNS: usize = 3;
 /// Part of the ID of every Luna model, between hyphens.

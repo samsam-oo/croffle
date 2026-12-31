@@ -158,7 +158,7 @@ fn read(usage: &Value, earlier: Tokens) -> Tokens {
 }
 
 /// Totals by model name, as [`named`] gives it.
-pub(in crate::ai) type Models = HashMap<String, Tokens>;
+pub type Models = HashMap<String, Tokens>;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,7 +201,7 @@ fn merge(used: HashMap<String, Used>) -> Option<Models> {
 
 /// Where `modelUsage` starts from in a run.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(in crate::ai) enum Baseline {
+pub enum Baseline {
     /// A session of its own.
     #[default]
     Zero,
@@ -214,7 +214,7 @@ pub(in crate::ai) enum Baseline {
 impl Baseline {
     /// Notes the transcript of the session `resume`, before the CLI gets the
     /// prompt. Only looks it up; [`settle`] reads it.
-    pub(in crate::ai) fn note(home: Option<&Path>, resume: Option<&str>) -> Self {
+    pub fn note(home: Option<&Path>, resume: Option<&str>) -> Self {
         let Some(session) = resume else {
             return Self::Zero;
         };
@@ -321,12 +321,7 @@ fn line(file: &File, start: u64, len: u64) -> io::Result<Option<Vec<u8>>> {
 
 /// Adds the CLI's side calls to the calls seen, and returns whether the
 /// parts now hold every call of the run. Otherwise they are left as they are.
-pub(in crate::ai) fn settle(
-    parts: &mut Parts,
-    models: Option<Models>,
-    baseline: Baseline,
-    over: &Over,
-) -> bool {
+pub fn settle(parts: &mut Parts, models: Option<Models>, baseline: Baseline, over: &Over) -> bool {
     let Some(models) = models else {
         return false;
     };

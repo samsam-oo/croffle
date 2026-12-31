@@ -214,12 +214,7 @@ fn select(rows: Vec<Hit>) -> Vec<Hit> {
 
 /// `/history` `recall`: chats only, and `Forbidden` while the bot's setting
 /// is off.
-pub(in crate::ai) async fn lookup(
-    pool: &PgPool,
-    bot: i64,
-    session: i64,
-    q: &str,
-) -> Result<Value, Fault> {
+pub async fn lookup(pool: &PgPool, bot: i64, session: i64, q: &str) -> Result<Value, Fault> {
     let off: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.chat_context_settings \
          WHERE bot_id = $1 AND NOT recall)",
@@ -244,7 +239,7 @@ struct Found {
 /// without the line that says which bot or chat it came from, never the
 /// engine's framing. Empty for the end of a command, whose event only names
 /// it.
-pub(in crate::ai) async fn subject(pool: &PgPool, turn: i64) -> Result<String, Fault> {
+pub async fn subject(pool: &PgPool, turn: i64) -> Result<String, Fault> {
     let text: Option<String> = sqlx::query_scalar(
         "SELECT CASE WHEN c.kind IN ('assignment', 'bot_message', 'report', 'notice') \
                      THEN substr(c.text, strpos(c.text, E'\\n\\n') + 2) ELSE c.text END \
@@ -260,13 +255,13 @@ pub(in crate::ai) async fn subject(pool: &PgPool, turn: i64) -> Result<String, F
 
 /// What a turn is about, empty when there is nothing to look up. All
 /// attempts of the turn share what it finds.
-pub(in crate::ai) struct Query<'a> {
+pub struct Query<'a> {
     text: &'a str,
     found: OnceCell<Found>,
 }
 
 impl<'a> Query<'a> {
-    pub(in crate::ai) fn new(text: &'a str) -> Self {
+    pub fn new(text: &'a str) -> Self {
         Self {
             text,
             found: OnceCell::new(),

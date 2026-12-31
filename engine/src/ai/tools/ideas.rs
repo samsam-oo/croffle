@@ -9,11 +9,12 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ai::state::AiState;
 use crate::ai::tools::schedule;
 use crate::api::{device, read_json_within, respond};
 use crate::auth::lock_devices;
 use crate::documents::{self, Unique};
-use crate::http::{self, AppState};
+use crate::http;
 use crate::{Fault, settings};
 
 #[derive(Deserialize)]
@@ -51,7 +52,7 @@ struct Applied {
     id: Option<i64>,
 }
 
-pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn handle(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -66,7 +67,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
     }
 }
 
-async fn apply(state: &AppState, device: i64, body: Value) -> Result<Option<i64>, Fault> {
+async fn apply(state: &AiState, device: i64, body: Value) -> Result<Option<i64>, Fault> {
     documents::guarded(&body)?;
     let Action {
         bot_id: bot,

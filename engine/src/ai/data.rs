@@ -149,8 +149,6 @@
 //! once: every later sign-in, and a first one that did not switch, leaves
 //! the settings alone.
 
-pub(crate) mod ideas;
-
 use std::collections::HashSet;
 
 use crate::db::PgPool;
@@ -160,9 +158,10 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 
+use crate::ai::state::AiState;
 use crate::api::{device, optional_object, read_json, read_json_within, respond};
 use crate::documents::Unique;
-use crate::http::{self, AppState};
+use crate::http;
 use crate::settings::{self, Approvals, BotAi, Helper, Learning, Painters, Permissions, Step};
 use crate::{Fault, guard};
 
@@ -294,7 +293,7 @@ pub(crate) enum Painting {
 }
 
 impl Painting {
-    pub(crate) fn accounts(&self) -> &[i64] {
+    pub fn accounts(&self) -> &[i64] {
         match self {
             Self::Off => &[],
             Self::Auto(accounts) | Self::Chosen(accounts) => accounts,
@@ -305,7 +304,7 @@ impl Painting {
     /// the first in order. It follows from the settings and the accounts there
     /// are, never from their limits or sign-ins, so that the tools of a chat
     /// change only with them.
-    pub(crate) fn native(&self, account: i64) -> bool {
+    pub fn native(&self, account: i64) -> bool {
         self.accounts().first() == Some(&account)
     }
 }
@@ -362,7 +361,7 @@ pub async fn profile(pool: &PgPool, id: i64) -> Result<Profile, Fault> {
 }
 
 /// The accounts last known to be signed in, in ID order.
-pub(super) async fn signed_in(pool: &PgPool) -> Result<Vec<Profile>, Fault> {
+pub async fn signed_in(pool: &PgPool) -> Result<Vec<Profile>, Fault> {
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT id, provider, dir FROM croffle.ai_accounts \
          WHERE status = 'signed_in' ORDER BY id",
@@ -668,7 +667,7 @@ struct Done {
 const DONE: Done = Done { ok: true };
 
 /// `GET /api/ai`.
-pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn list(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         listing(&state.pool).await
@@ -680,7 +679,7 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
 }
 
 /// `POST /api/ai/accounts`.
-pub(crate) async fn create(State(state): State<AppState>, request: Request) -> Response {
+pub async fn create(State(state): State<AiState>, request: Request) -> Response {
     if let Err(fault) = device(&state, request.headers()).await {
         return http::fault(fault);
     }
@@ -695,7 +694,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
 }
 
 /// `POST /api/ai/settings`.
-pub(crate) async fn settings(State(state): State<AppState>, request: Request) -> Response {
+pub async fn settings(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -731,7 +730,7 @@ pub(crate) async fn settings(State(state): State<AppState>, request: Request) ->
 }
 
 /// `GET /api/ai/helper`.
-pub(crate) async fn get_helper(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn get_helper(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let found = async {
         device(&state, &headers).await?;
         helper(&state.pool).await
@@ -743,7 +742,7 @@ pub(crate) async fn get_helper(State(state): State<AppState>, headers: HeaderMap
 }
 
 /// `POST /api/ai/helper`.
-pub(crate) async fn set_helper(State(state): State<AppState>, request: Request) -> Response {
+pub async fn set_helper(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -762,7 +761,7 @@ pub(crate) async fn set_helper(State(state): State<AppState>, request: Request) 
 }
 
 /// `GET /api/ai/images`.
-pub(crate) async fn images(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn images(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         every_images(&state.pool).await
@@ -774,7 +773,7 @@ pub(crate) async fn images(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 /// What [`images`] answers.
-pub(crate) async fn every_images(pool: &PgPool) -> Result<impl Serialize, Fault> {
+pub async fn every_images(pool: &PgPool) -> Result<impl Serialize, Fault> {
     let rows = settings::every_painters(pool).await?;
     let bots = rows
         .into_iter()
@@ -784,7 +783,7 @@ pub(crate) async fn every_images(pool: &PgPool) -> Result<impl Serialize, Fault>
 }
 
 /// `POST /api/ai/images`.
-pub(crate) async fn set_images(State(state): State<AppState>, request: Request) -> Response {
+pub async fn set_images(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -806,7 +805,7 @@ pub(crate) async fn set_images(State(state): State<AppState>, request: Request) 
 }
 
 /// `GET /api/ai/approvals`.
-pub(crate) async fn approvals(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn approvals(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         every_approvals(&state).await
@@ -818,8 +817,8 @@ pub(crate) async fn approvals(State(state): State<AppState>, headers: HeaderMap)
 }
 
 /// What [`approvals`] answers.
-pub(crate) async fn every_approvals(state: &AppState) -> Result<impl Serialize, Fault> {
-    let rows = settings::every_approvals(&state.pool, state.chat.approval_default()).await?;
+pub async fn every_approvals(state: &AiState) -> Result<impl Serialize, Fault> {
+    let rows = settings::every_approvals(&state.pool, state.chats.approval_default()).await?;
     let bots = rows
         .into_iter()
         .map(|(bot_id, approvals)| BotApprovals { bot_id, approvals })
@@ -828,7 +827,7 @@ pub(crate) async fn every_approvals(state: &AppState) -> Result<impl Serialize, 
 }
 
 /// `POST /api/ai/approvals`.
-pub(crate) async fn set_approvals(State(state): State<AppState>, request: Request) -> Response {
+pub async fn set_approvals(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -848,7 +847,7 @@ pub(crate) async fn set_approvals(State(state): State<AppState>, request: Reques
 }
 
 /// `GET /api/ai/learning`.
-pub(crate) async fn learning(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn learning(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         every_learning(&state.pool).await
@@ -860,7 +859,7 @@ pub(crate) async fn learning(State(state): State<AppState>, headers: HeaderMap) 
 }
 
 /// What [`learning`] answers.
-pub(crate) async fn every_learning(pool: &PgPool) -> Result<impl Serialize, Fault> {
+pub async fn every_learning(pool: &PgPool) -> Result<impl Serialize, Fault> {
     let rows = settings::every_learning(pool).await?;
     let bots = rows
         .into_iter()
@@ -870,7 +869,7 @@ pub(crate) async fn every_learning(pool: &PgPool) -> Result<impl Serialize, Faul
 }
 
 /// `POST /api/ai/learning`.
-pub(crate) async fn set_learning(State(state): State<AppState>, request: Request) -> Response {
+pub async fn set_learning(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -893,7 +892,7 @@ pub(crate) async fn set_learning(State(state): State<AppState>, request: Request
 }
 
 /// `GET /api/ai/dreams`.
-pub(crate) async fn dreams(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn dreams(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         let bots = sqlx::query_as(
@@ -910,7 +909,7 @@ pub(crate) async fn dreams(State(state): State<AppState>, headers: HeaderMap) ->
 }
 
 /// `GET /api/ai/permissions`.
-pub(crate) async fn permissions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn permissions(State(state): State<AiState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
         settings::every_permissions(&state.pool).await
@@ -931,7 +930,7 @@ pub(crate) async fn permissions(State(state): State<AppState>, headers: HeaderMa
 }
 
 /// `POST /api/ai/permissions`.
-pub(crate) async fn set_permissions(State(state): State<AppState>, request: Request) -> Response {
+pub async fn set_permissions(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -954,7 +953,7 @@ pub(crate) async fn set_permissions(State(state): State<AppState>, request: Requ
 }
 
 /// `POST /api/ai/rename`.
-pub(crate) async fn rename(State(state): State<AppState>, request: Request) -> Response {
+pub async fn rename(State(state): State<AiState>, request: Request) -> Response {
     if let Err(fault) = device(&state, request.headers()).await {
         return http::fault(fault);
     }
@@ -969,7 +968,7 @@ pub(crate) async fn rename(State(state): State<AppState>, request: Request) -> R
 }
 
 /// `POST /api/ai/remove`.
-pub(crate) async fn remove(State(state): State<AppState>, request: Request) -> Response {
+pub async fn remove(State(state): State<AiState>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -990,7 +989,7 @@ pub(crate) async fn remove(State(state): State<AppState>, request: Request) -> R
 }
 
 /// What [`list`] answers.
-pub(crate) async fn listing(pool: &PgPool) -> Result<impl Serialize, Fault> {
+pub async fn listing(pool: &PgPool) -> Result<impl Serialize, Fault> {
     type Row = (i64, String, String, String, Option<i64>, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, provider, label, status, \
@@ -1095,7 +1094,7 @@ async fn store_helper(pool: &PgPool, device: i64, helper: &Helper) -> Result<(),
 ///
 /// `Invalid` for an unknown account or a malformed model; `Conflict` for an
 /// account whose last known status is not signed in.
-pub(crate) async fn lock_new_choice(
+pub async fn lock_new_choice(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     ai: BotModel,
@@ -1242,7 +1241,7 @@ fn fast_keys(choice: Option<&BotAi>) -> HashSet<FastKey> {
 /// one of another provider, one not signed in (or signing in), or a CLI
 /// that cannot tell. The account is held from loading its profile until its
 /// CLI has answered, so a removal waits for the check.
-async fn reports_fast(state: &AppState, step: &Step) -> Result<bool, Fault> {
+async fn reports_fast(state: &AiState, step: &Step) -> Result<bool, Fault> {
     let Some(provider) = step.provider else {
         return Ok(false);
     };
@@ -1285,7 +1284,7 @@ async fn reports_fast(state: &AppState, step: &Step) -> Result<bool, Fault> {
     Ok(state.ai.supports_fast(&profile, &step.model).await)
 }
 
-async fn choose(state: &AppState, device: i64, bot_id: i64, choice: BotAi) -> Result<(), Fault> {
+async fn choose(state: &AiState, device: i64, bot_id: i64, choice: BotAi) -> Result<(), Fault> {
     if bot_id <= 0 {
         return Err(Fault::Invalid);
     }
@@ -1454,7 +1453,7 @@ async fn choose_default(
 
 /// Removes account `id` while no run, login, or status check uses it.
 /// Returns whether a bot's choice changed.
-async fn erase(state: &AppState, device: i64, id: i64) -> Result<bool, Fault> {
+async fn erase(state: &AiState, device: i64, id: i64) -> Result<bool, Fault> {
     if id <= 0 {
         return Err(Fault::Invalid);
     }
@@ -1605,7 +1604,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::channels::testing::Database;
+    use crate::testing::Database;
 
     /// The order decides which account pays for a picture, and a choice never
     /// reaches past the accounts it names.

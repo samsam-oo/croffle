@@ -7,9 +7,9 @@
 //! the size at the model's own window.
 
 /// The engine's own setting: a token count, `auto`, or `off`.
-pub(in crate::ai) const SETTING: &str = "CROFFLE_CLAUDE_AUTOCOMPACT";
+pub const SETTING: &str = "CROFFLE_CLAUDE_AUTOCOMPACT";
 /// The variable Claude Code reads the size from, in tokens.
-pub(in crate::ai) const VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+pub const VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 const DEFAULT: i64 = 200_000;
 const LARGE: i64 = 1_000_000;
@@ -24,7 +24,7 @@ const LARGE_MODELS: [&str; 3] = [
 
 /// Where sessions compact, by model unless [`SETTING`] says otherwise.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::ai) enum AutoCompact {
+pub enum AutoCompact {
     #[default]
     ByModel,
     Tokens(i64),
@@ -36,7 +36,7 @@ pub(in crate::ai) enum AutoCompact {
 impl AutoCompact {
     /// Reads [`SETTING`]: a count is clamped to what the CLI takes, and
     /// `None` stands for anything that is no setting.
-    pub(in crate::ai) fn parse(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         let value = value.trim();
         if value.eq_ignore_ascii_case("auto") || value.eq_ignore_ascii_case("off") {
             return Some(Self::Cli);
@@ -53,7 +53,7 @@ impl AutoCompact {
 
     /// The size for runs of `model` (empty for the CLI's default), in
     /// tokens; `None` leaves it to the CLI.
-    pub(in crate::ai) fn tokens(self, model: &str) -> Option<i64> {
+    pub fn tokens(self, model: &str) -> Option<i64> {
         match self {
             Self::ByModel if LARGE_MODELS.iter().any(|m| m.eq_ignore_ascii_case(model)) => {
                 Some(LARGE)

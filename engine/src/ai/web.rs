@@ -19,11 +19,7 @@ const MAX_SOURCES: usize = 5;
 /// something of croffle's own started it, for the CLI prepared for the next
 /// one or a compaction, and for a channel turn, which always answers a person.
 /// A launch never inherits another attempt's permission.
-pub(super) async fn enabled(
-    pool: &PgPool,
-    bot: i64,
-    fallback: ApprovalMode,
-) -> Result<bool, Fault> {
+pub async fn enabled(pool: &PgPool, bot: i64, fallback: ApprovalMode) -> Result<bool, Fault> {
     Ok(settings::approvals(pool, bot, fallback).await?.computer == ApprovalMode::Auto)
 }
 

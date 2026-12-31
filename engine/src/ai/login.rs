@@ -84,9 +84,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::data::{self, Profile, Provider};
 use super::{Ai, Exclusive, Hold, Process, Signer};
+use crate::ai::state::AiState;
 use crate::auth::{Auth, Kind};
 use crate::events::Events;
-use crate::http::{self, AppState};
+use crate::http;
 use crate::{Fault, api};
 
 /// How long a login flow and its prompt live.
@@ -213,7 +214,7 @@ enum Action {
 }
 
 /// `POST /api/ai/login`.
-pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> Response {
+pub async fn handle(State(state): State<AiState>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -243,7 +244,7 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
 impl Logins {
     async fn act(
         &self,
-        state: &AppState,
+        state: &AiState,
         device: i64,
         account: i64,
         action: Action,
@@ -297,7 +298,7 @@ impl Logins {
 
     async fn start(
         &self,
-        state: &AppState,
+        state: &AiState,
         device: i64,
         account: i64,
         bot: Option<i64>,
@@ -427,7 +428,7 @@ impl Logins {
     }
 
     /// The device that started the flow of `account`, if there is one.
-    pub(super) fn starter(&self, account: i64) -> Option<i64> {
+    pub fn starter(&self, account: i64) -> Option<i64> {
         self.lock().get(&account).map(|flow| flow.device)
     }
 
@@ -455,7 +456,7 @@ async fn bot_exists(pool: &PgPool, bot: i64) -> Result<bool, Fault> {
 /// Starts the login CLI of `profile` in its private profile directory
 /// (created first: Codex refuses a missing `CODEX_HOME`) and records the
 /// account as signed out without a label.
-async fn launch(state: &AppState, profile: &Profile) -> Result<Process, Fault> {
+async fn launch(state: &AiState, profile: &Profile) -> Result<Process, Fault> {
     let mut command = state.ai.command(profile)?;
     let stdin = match profile.provider {
         Provider::Codex => {
@@ -745,14 +746,14 @@ async fn feed(stdin: &mut ChildStdin, code: &str) -> Result<(), Fault> {
 /// Whether `profile` is signed in, by the CLI's own status command, and
 /// records the answer. The caller holds the profile lock, and no login of
 /// the account runs ([`Ai::signing_in`]).
-pub(super) async fn signed_in(ai: &Ai, pool: &PgPool, profile: &Profile) -> Result<bool, Fault> {
+pub async fn signed_in(ai: &Ai, pool: &PgPool, profile: &Profile) -> Result<bool, Fault> {
     let (signed_in, label) = status(ai, profile).await?;
     data::checked(pool, profile.id, signed_in, label.as_deref()).await?;
     Ok(signed_in)
 }
 
 /// Probe under the profile lock without publishing a change to the account.
-pub(super) async fn status(ai: &Ai, profile: &Profile) -> Result<(bool, Option<String>), Fault> {
+pub async fn status(ai: &Ai, profile: &Profile) -> Result<(bool, Option<String>), Fault> {
     tokio::time::timeout(PROBE_TIMEOUT, probe(ai, profile))
         .await
         .map_err(|_| Fault::Unavailable)?

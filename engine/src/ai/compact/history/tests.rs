@@ -2,8 +2,8 @@ use croffle_proto::v1;
 use serde_json::Value;
 
 use super::*;
-use crate::channels::testing::Database;
-use crate::http::AppState;
+use crate::events::Events;
+use crate::testing::Database;
 
 fn message(turn: i64, role: &str, text: &str) -> Message {
     Message {
@@ -131,7 +131,7 @@ fn repeated_fallback_keeps_prior_context_without_nesting_or_storing_secrets() {
 
 struct Chat {
     db: Database,
-    state: AppState,
+    events: Events,
     device: i64,
     session: i64,
     account: i64,
@@ -140,10 +140,9 @@ struct Chat {
 
 async fn chat() -> Chat {
     let db = Database::create().await;
-    let state = AppState::new(db.pool.clone());
+    let events = Events::new(db.pool.clone());
     let device = db.pair().await;
-    let session = state.chat.create(device, "Bot").await.expect("chat");
-    let bot = state.chat.session_bot(device, session).await.expect("bot");
+    let (bot, session) = db.chat(device, "Bot").await;
     let account: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.ai_accounts(provider, label, dir) \
          VALUES ('codex', 'Alpha', repeat('a', 32)) RETURNING id",
@@ -162,7 +161,7 @@ async fn chat() -> Chat {
     .expect("provider session");
     Chat {
         db,
-        state,
+        events,
         device,
         session,
         account,
@@ -232,7 +231,7 @@ async fn a_long_fold_samples_the_opening_and_quotes_only_before_the_six_turn_tai
 async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
     let Chat {
         db,
-        state,
+        events,
         device,
         session,
         account,
@@ -241,8 +240,7 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
     let event = async |kind: &str, text: &str, image_count: u32| {
         // The question also has a file.
         let file_count = u32::from(kind == "user" && image_count == 2);
-        state
-            .events
+        events
             .append(
                 device,
                 v1::Event {
@@ -269,7 +267,7 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
         reply_to: question,
         ..v1::Event::default()
     };
-    let correction = state.events.append(device, correction).await;
+    let correction = events.append(device, correction).await;
     let correction = correction.expect("append a reply").cursor;
     let turn = event("ai_started", &question.to_string(), 0).await;
     event("user", "still queued", 0).await;

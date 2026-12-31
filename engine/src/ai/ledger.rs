@@ -33,10 +33,10 @@ use super::{Ai, claude, codex};
 use crate::usage::prices;
 use crate::{Fault, guard};
 
-pub(super) mod files;
+pub mod files;
 mod parts;
 
-pub(super) use parts::{Part, Parts, Tokens, sum};
+pub use parts::{Part, Parts, Tokens, sum};
 
 /// Longest model name taken from a CLI, in bytes.
 const MAX_MODEL: usize = 128;
@@ -44,7 +44,7 @@ const MAX_MODEL: usize = 128;
 /// What a run was for. Who started it comes before where it ran: an
 /// automatic turn in a group is automatic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// A message in the app to the chat's own bot.
     Chat,
     /// The same, answered by a member of a group.
@@ -98,18 +98,18 @@ impl Kind {
 
 /// Where a run belongs, as far as it does.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Origin {
-    pub(crate) kind: Kind,
+pub struct Origin {
+    pub kind: Kind,
     /// `None` with a `session` stands for the chat's own bot.
-    pub(crate) bot: Option<i64>,
-    pub(crate) session: Option<i64>,
+    pub bot: Option<i64>,
+    pub session: Option<i64>,
     /// Cursor of the turn's `ai_started`.
-    pub(crate) turn: Option<i64>,
+    pub turn: Option<i64>,
 }
 
 impl Origin {
     /// A run that shortens the context of `session`.
-    pub(super) fn compaction(session: i64) -> Self {
+    pub fn compaction(session: i64) -> Self {
         Self {
             kind: Kind::Compaction,
             bot: None,
@@ -120,7 +120,7 @@ impl Origin {
 }
 
 /// A model name from a CLI as prices know it; `None` if it is not one.
-pub(super) fn named(name: &str) -> Option<&str> {
+pub fn named(name: &str) -> Option<&str> {
     let plain = (1..=MAX_MODEL).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_graphic())
         && guard::check(name).is_ok();
@@ -136,7 +136,7 @@ struct Call {
 }
 
 #[derive(Default)]
-struct Spent {
+pub struct Spent {
     sent: bool,
     /// The model the CLI says it runs, and the one it was told to.
     model: Option<String>,
@@ -172,7 +172,7 @@ impl Spent {
 
 /// What one run has used so far.
 #[derive(Default)]
-pub(super) struct Bill(Mutex<Spent>);
+pub struct Bill(Mutex<Spent>);
 
 impl Bill {
     fn spent(&self) -> MutexGuard<'_, Spent> {
@@ -180,12 +180,12 @@ impl Bill {
     }
 
     /// The CLI has the prompt, so the provider may have been called.
-    pub(super) fn sent(&self) {
+    pub fn sent(&self) {
         self.spent().sent = true;
     }
 
     /// The model the CLI says it runs, for a run that left the choice to it.
-    pub(super) fn model(&self, name: &str) {
+    pub fn model(&self, name: &str) {
         if named(name).is_some() {
             self.spent().model = Some(name.to_owned());
         }
@@ -193,7 +193,7 @@ impl Bill {
 
     /// One more call of the conversation starts; `fast` is `None` where the
     /// CLI does not tell and the run's own setting has to do.
-    pub(super) fn call(&self, fast: Option<bool>) {
+    pub fn call(&self, fast: Option<bool>) {
         let mut spent = self.spent();
         spent.settle_call();
         spent.calls += 1;
@@ -206,7 +206,7 @@ impl Bill {
 
     /// Replaces the counts of the running call, and its model and speed
     /// where they are known.
-    pub(super) fn used(&self, model: Option<&str>, fast: Option<bool>, tokens: Tokens) {
+    pub fn used(&self, model: Option<&str>, fast: Option<bool>, tokens: Tokens) {
         let mut spent = self.spent();
         let call = spent.call.get_or_insert(Call {
             model: None,
@@ -224,7 +224,7 @@ impl Bill {
 
     /// The running call is over. `more` is what it and those before it used
     /// beyond their own counts, and goes with the latest.
-    pub(super) fn settled(&self, more: Tokens) {
+    pub fn settled(&self, more: Tokens) {
         let mut spent = self.spent();
         spent.settle_call();
         if more.is_empty() {
@@ -243,26 +243,26 @@ impl Bill {
     }
 
     /// What Claude says its process has used, `None` while it works on.
-    pub(super) fn models(&self, models: Option<claude::Models>) {
+    pub fn models(&self, models: Option<claude::Models>) {
         self.spent().models = models;
     }
 
-    pub(super) fn rollout(&self, rollout: Option<codex::Rollout>) {
+    pub fn rollout(&self, rollout: Option<codex::Rollout>) {
         self.spent().rollout = rollout;
     }
 
     /// The id of the one turn a Codex run has.
-    pub(super) fn turn(&self, id: Option<&str>) {
+    pub fn turn(&self, id: Option<&str>) {
         self.spent().turn = id.map(str::to_owned);
     }
 
     /// One more tool call, whatever became of it.
-    pub(super) fn tool(&self) {
+    pub fn tool(&self) {
         self.spent().tools += 1;
     }
 
     #[cfg(test)]
-    pub(super) fn read(&self) -> (i64, Tokens) {
+    pub fn read(&self) -> (i64, Tokens) {
         let spent = self.spent();
         let call = spent.call.as_ref().map(|call| call.tokens);
         let total = spent.parts.total().plus(call.unwrap_or_default());
@@ -271,7 +271,7 @@ impl Bill {
 
     /// The counts so far, for the tests of the adapters' `settle`.
     #[cfg(test)]
-    pub(super) fn take(&self) -> (Parts, Option<claude::Models>) {
+    pub fn take(&self) -> (Parts, Option<claude::Models>) {
         let mut spent = std::mem::take(&mut *self.spent());
         spent.settle_call();
         (spent.parts, spent.models)
@@ -279,18 +279,18 @@ impl Bill {
 }
 
 /// What an adapter needs to settle the counts of a run that is over.
-pub(super) struct Over {
+pub struct Over {
     /// The profile directory; `None` if it is not usable.
-    pub(super) home: Option<PathBuf>,
+    pub home: Option<PathBuf>,
     /// The run only shortens a chat's context.
-    pub(super) compaction: bool,
+    pub compaction: bool,
     /// The context was shortened, by such a run or during a turn.
-    pub(super) compacted: bool,
-    pub(super) fast: bool,
+    pub compacted: bool,
+    pub fast: bool,
 }
 
 /// The row of one run, stored when this is dropped.
-pub(super) struct Record {
+pub struct Record {
     pool: PgPool,
     origin: Origin,
     account: i64,
@@ -308,7 +308,7 @@ pub(super) struct Record {
 impl Record {
     /// Starts the clock of a run that [`Meter`] measures, before its CLI gets
     /// the prompt. `resume` is the CLI's session it goes on with.
-    pub(super) fn start(
+    pub fn start(
         pool: &PgPool,
         origin: Origin,
         (ai, profile): (&Ai, &Profile),
@@ -348,7 +348,7 @@ impl Record {
     /// The run ended by itself or at its own time limit. One that is dropped
     /// without this was cancelled: stopped by a person, newer work, or a
     /// limit on more than this run.
-    pub(super) fn ended(mut self, ok: bool) {
+    pub fn ended(mut self, ok: bool) {
         self.outcome = if ok { "ok" } else { "failed" };
     }
 }

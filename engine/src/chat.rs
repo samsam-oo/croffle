@@ -288,6 +288,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::ai::state::{Chats, Reserved};
 use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -295,7 +296,7 @@ use axum::response::Response;
 pub use croffle_engine_records::chat::*;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use futures_util::FutureExt;
-use futures_util::future::join_all;
+use futures_util::future::{BoxFuture, join_all};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::{mpsc, oneshot};
@@ -492,6 +493,24 @@ pub struct Chat {
     /// Identical command failures in a row that end a turn nobody watches;
     /// `None` for no such guard.
     repeat_stop: Option<u32>,
+}
+
+impl Chats for Chat {
+    fn approval_default(&self) -> ApprovalMode {
+        Self::approval_default(self)
+    }
+
+    fn queued_or_running(&self, session: i64) -> bool {
+        Self::queued_or_running(self, session)
+    }
+
+    fn reserve(&self, session: i64) -> BoxFuture<'_, Result<Box<dyn Reserved>, Fault>> {
+        async move {
+            let lease = self.compaction_lease(session).await?;
+            Ok(Box::new(lease) as Box<dyn Reserved>)
+        }
+        .boxed()
+    }
 }
 
 impl Chat {
@@ -2741,6 +2760,16 @@ impl Lease {
         free(&self.pool, self.session, self.token()).await;
         self.token = None;
         drop(self.slot.take());
+    }
+}
+
+impl Reserved for Lease {
+    fn token(&self) -> i64 {
+        Self::token(self)
+    }
+
+    fn release(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Self::release(*self).boxed()
     }
 }
 
