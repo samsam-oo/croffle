@@ -2846,9 +2846,28 @@
   width: 10rem;
 }
 
-/* Leave room for the first row's focus outline below search. */
+/* Leave room for the first row's focus outline below search. A drag past
+ * either end stays in the list, except where the rail around it may have to
+ * scroll too: on a short screen, or over a phone's keyboard. */
 @utility roster-scroll {
   scroll-padding-top: 0.25rem;
+  overscroll-behavior-y: contain;
+
+  @media (width < 64rem) and (height < 32rem) {
+    overscroll-behavior-y: auto;
+  }
+
+  @media (width < 64rem) {
+    html[data-keyboard-open] & {
+      overscroll-behavior-y: auto;
+    }
+  }
+}
+
+/* Creating a bot: a focused field stops above the buttons at the bottom, with
+ * their padding, the home indicator and the field's focus outline. */
+@utility create-bot-scroll {
+  scroll-padding-bottom: calc(5rem + var(--bottom-gap));
 }
 
 /* Readable width of the pairing screen. */

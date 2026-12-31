@@ -2204,8 +2204,8 @@ export function Workspace({
                   col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
                   focus-visible:outline-none
                   max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
-                  max-lg:edge-top max-lg:edge-right max-lg:edge-left
-                  max-lg:bg-sidebar max-lg:pane-layer
+                  max-lg:overscroll-contain max-lg:edge-top max-lg:edge-right
+                  max-lg:edge-left max-lg:bg-sidebar max-lg:pane-layer
                   lg:rail-list
                 `,
                 railCovered &&
