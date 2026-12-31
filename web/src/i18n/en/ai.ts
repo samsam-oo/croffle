@@ -15,7 +15,7 @@ export default {
   "ai.input.enter": "Enter to send",
   "ai.input.hint": "Shift + Enter starts a new line.",
   "ai.privacy.hint": "Send app usage and errors to the project.",
-  "ai.privacy.note": "Applies to everyone on this server.",
+  "ai.privacy.note": "Applies only to your account.",
   "ai.auto": "Auto",
   "ai.bot.none": "No bots yet.",
   "ai.bot.profile": "Profile",

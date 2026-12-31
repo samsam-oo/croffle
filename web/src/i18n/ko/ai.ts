@@ -15,7 +15,7 @@ export default {
   "ai.input.enter": "Enter로 보내기",
   "ai.input.hint": "Shift + Enter로 줄을 바꿔요.",
   "ai.privacy.hint": "앱 사용 기록과 오류를 프로젝트에 보내요.",
-  "ai.privacy.note": "이 서버의 모든 사용자에게 적용돼요.",
+  "ai.privacy.note": "내 계정에만 적용돼요.",
   "ai.auto": "자동",
   "ai.bot.none": "아직 봇이 없어요.",
   "ai.bot.profile": "프로필",
