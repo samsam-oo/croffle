@@ -21,6 +21,7 @@ import {
   type RefObject,
   use,
   useCallback,
+  useEffect,
   useEffectEvent,
   useId,
   useImperativeHandle,
@@ -146,7 +147,11 @@ interface Shell {
   /** Null where there is no browser to switch to. */
   readonly showBrowser: (() => void) | null;
   readonly closeOverview: () => void;
+  /** Has `listener` hear when a zoom starts and ends. Returns what ends that. */
+  readonly onMotion: (listener: MotionListener) => () => void;
 }
+
+type MotionListener = (moving: boolean) => void;
 
 const ShellContext = createContext<Shell | null>(null);
 
@@ -161,6 +166,22 @@ function useShell(): Shell {
 /** How the window around it lies on the page. Inside a `ViewerFrame`. */
 export function useViewerLayout(): ViewerLayout {
   return useShell().layout;
+}
+
+/**
+ * Tells `listener` when the window around it starts to zoom and when it is
+ * there. Inside a `ViewerFrame`.
+ */
+export function useViewerMotion(listener: MotionListener): void {
+  const { onMotion } = useShell();
+  const tell = useEffectEvent(listener);
+  useEffect(
+    () =>
+      onMotion((moving) => {
+        tell(moving);
+      }),
+    [onMotion],
+  );
 }
 
 /** Where the expanded view fills a phone, as `phone-stage` in tokens.css. */
@@ -691,7 +712,7 @@ function SourceSwitch({
  * Only an expanded view can be controlled, which gives the window a tint.
  * Opening it never moves the focus; expanding and minimizing it does. What
  * changes with the layout has `transition-none`, so the old one is never
- * painted on the way.
+ * painted on the way: only useScreenZoom moves it, with the plates.
  */
 export function ViewerFrame({
   id,
@@ -764,7 +785,11 @@ export function ViewerFrame({
   const resizeHintId = useId();
   const menuId = useId();
   const layer = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const boxPlate = useRef<HTMLDivElement>(null);
+  const pagePlate = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLDivElement>(null);
+  const listeners = useRef(new Set<MotionListener>());
   const options = useRef<HTMLButtonElement>(null);
   const counter = useRef<HTMLButtonElement>(null);
   const overview = useRef<HTMLDivElement>(null);
@@ -821,6 +846,14 @@ export function ViewerFrame({
     setListing(false);
   }, []);
 
+  const onMotion = useCallback((listener: MotionListener) => {
+    const { current } = listeners;
+    current.add(listener);
+    return () => {
+      current.delete(listener);
+    };
+  }, []);
+
   const withBrowser = sources.includes("browser");
   const shell = useMemo(
     () => ({
@@ -836,6 +869,7 @@ export function ViewerFrame({
           }
         : null,
       closeOverview,
+      onMotion,
     }),
     [
       layout,
@@ -846,6 +880,7 @@ export function ViewerFrame({
       withBrowser,
       onSwitch,
       closeOverview,
+      onMotion,
     ],
   );
 
@@ -867,7 +902,14 @@ export function ViewerFrame({
   );
   const covers = useCovers(box, trigger, place, width, !small);
   const onRight = corner.endsWith("right");
-  const zoom = useScreenZoom(media);
+  const zoom = useScreenZoom(
+    { box, page: media, boxPlate, pagePlate, backdrop },
+    (moving) => {
+      for (const listener of listeners.current) {
+        listener(moving);
+      }
+    },
+  );
   useModalLayer(layer, covering);
   useLayoutEffect(() => (beside ? takeDock(id) : undefined), [beside, id]);
 
@@ -1050,17 +1092,36 @@ export function ViewerFrame({
         }
       }}
     >
-      {/* Apart from the picture, which would else fade in with it. */}
-      {covering ? (
-        <div
-          aria-hidden="true"
-          data-control={controlled ? "" : undefined}
-          className={cn(
-            "pointer-events-none screen-backdrop animate-fade-in",
-            layout === "phone" && "screen-surface",
-          )}
-        />
-      ) : null}
+      {/* Apart from the picture, which would else fade in with it. It stays to
+          fade out as a large window becomes small. */}
+      <div
+        ref={backdrop}
+        aria-hidden="true"
+        data-control={covering && controlled ? "" : undefined}
+        className={cn(
+          "pointer-events-none screen-backdrop",
+          covering ? "animate-fade-in" : "z-sticky hidden",
+          phone && "screen-surface",
+        )}
+      />
+      {/* What the window and the page are drawn on while they zoom. */}
+      <div
+        ref={boxPlate}
+        aria-hidden="true"
+        data-control={controlled ? "" : undefined}
+        className={cn(
+          "pointer-events-none fixed hidden origin-top-left screen-surface",
+          !covering && "z-sticky",
+        )}
+      />
+      <div
+        ref={pagePlate}
+        aria-hidden="true"
+        className={cn(
+          `pointer-events-none fixed hidden origin-top-left bg-surface-raised`,
+          !covering && "z-sticky",
+        )}
+      />
       <div
         ref={box}
         id={id}

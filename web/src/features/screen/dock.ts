@@ -48,6 +48,29 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+/** Each notes what shows before the window moves, and returns what follows. */
+const followers = new Set<() => () => void>();
+
+/** Has `follow` run ahead of each move of the window. Returns what ends that. */
+export function followWindow(follow: () => () => void): () => void {
+  followers.add(follow);
+  return () => {
+    followers.delete(follow);
+  };
+}
+
+/**
+ * Runs `change`, which gives the window another place at once, and has what
+ * lies beside it go to its own along with the window (motion.ts).
+ */
+export function moveWindow(change: () => void): void {
+  const follow = Array.from(followers, (follower) => follower());
+  change();
+  for (const go of follow) {
+    go();
+  }
+}
+
 export function useDock(): Dock {
   return useSyncExternalStore(subscribe, () => dock);
 }

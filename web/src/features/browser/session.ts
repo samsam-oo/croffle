@@ -153,6 +153,11 @@ export interface BrowserSession {
    */
   view: (tab: string | null) => void;
   /**
+   * While held, keeps what is to be drawn, and of several pictures only the
+   * last one. That one is drawn once it is let go.
+   */
+  hold: (held: boolean) => void;
+  /**
    * A small picture of a tab. They come one at a time, each after the input
    * that waits. Rejected when there is none, which leaves the view as it is.
    */
@@ -421,6 +426,8 @@ export function openBrowser({
   let delivering = false;
   let upcoming: Upcoming | null = null;
   let drawing = false;
+  /** Nothing is to be drawn now. */
+  let resting = false;
   /** The engine was asked for pictures. */
   let watching = false;
   let missed = 0;
@@ -721,7 +728,7 @@ export function openBrowser({
 
   /** Draws what is `upcoming`, then what came meanwhile. */
   const paint = () => {
-    if (drawing || upcoming === null) {
+    if (drawing || resting || upcoming === null) {
       return;
     }
     const { picture: image, page, moves: caughtUp } = upcoming;
@@ -1018,6 +1025,13 @@ export function openBrowser({
         picked = true;
         look(target.id);
       }
+    },
+    hold(next) {
+      if (closed || next === resting) {
+        return;
+      }
+      resting = next;
+      paint();
     },
     thumbnail(tab) {
       if (

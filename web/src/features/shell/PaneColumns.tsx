@@ -13,6 +13,7 @@ import { t } from "../../i18n";
 import { cn, glide } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
 import { offerDock, useDock } from "../screen/dock";
+import { usePaneGlide } from "../screen/usePaneGlide";
 import {
   loadRosterWidth,
   loadScreenWidth,
@@ -211,7 +212,8 @@ function Divider({ className, ...props }: ComponentProps<"div">) {
  * this device; while the window has no room for it, the pane is narrower
  * without forgetting it. The Inbox in the bot list's place shares the width,
  * but is never narrower than its messages need. When that moves the
- * conversation, it is laid out once and glides there with the Inbox.
+ * conversation, it is laid out once and glides there with the Inbox, and so it
+ * does with a screen that comes to its side or leaves it.
  *
  * Until a width is chosen for the bot list, the default in tokens.css applies
  * untouched. The panes come in as children, so a drag re-renders the grid
@@ -239,6 +241,7 @@ export function PaneColumns({
   readonly children: ReactNode;
 }) {
   const grid = useRef<HTMLDivElement>(null);
+  const plate = useRef<HTMLDivElement>(null);
   const [preferred, setPreferred] = useState(loadRosterWidth);
   const [screenPreferred, setScreenPreferred] = useState(loadScreenWidth);
   const [room, setRoom] = useState<{ width: number; rem: number } | null>(null);
@@ -344,6 +347,8 @@ export function PaneColumns({
     [wide],
   );
 
+  usePaneGlide(conversation, plate);
+
   /** Saves `width`, or without one the default. */
   const save = (width: number | undefined) => {
     setPreferred(width);
@@ -374,6 +379,13 @@ export function PaneColumns({
         lg:workspace-columns lg:bg-sidebar
       "
     >
+      <div
+        ref={plate}
+        aria-hidden="true"
+        className="
+          pointer-events-none fixed hidden origin-top-left bg-background
+        "
+      />
       {children}
       {/* Widen toward the chat, not over the roster scrollbar. */}
       {wide ? (

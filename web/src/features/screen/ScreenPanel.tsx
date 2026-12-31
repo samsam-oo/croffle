@@ -1223,9 +1223,9 @@ function ChatScreen({
  * leads to standby. Unpinned in the menu, a view follows the bots' work and
  * closes after it. The window switches between the two sources, also while one
  * is live, and pins that choice. Every state belongs to one chat: opening
- * another closes the window and forgets what was chosen. Only a live browser is remembered, in `views`: back in its chat it
- * opens again as it was, view-only, unless it would have closed by itself
- * meanwhile.
+ * another closes the window and forgets what was chosen. Only a live browser is
+ * remembered, in `views`: back in its chat it opens again as it was, view-only,
+ * unless it would have closed by itself meanwhile.
  *
  * A bot's browser is the default one, a service of the engine's own, or one
  * on a paired node that offers it; where there are several, they are chosen

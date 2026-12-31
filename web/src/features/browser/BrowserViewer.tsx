@@ -17,6 +17,7 @@ import type { Bot } from "../connection";
 import { MonitorFrame, ViewerNotice } from "../screen/Monitor";
 import {
   useViewerLayout,
+  useViewerMotion,
   ViewerContent,
   type ViewerProps,
   type ViewerStatus,
@@ -307,6 +308,11 @@ export function BrowserViewer({
       session.current = null;
     };
   }, [nodeId, botId, chat, deviceKey]);
+
+  // Drawing on the way would hold up the zoom.
+  useViewerMotion((moving) => {
+    session.current?.hold(moving);
+  });
 
   useEffect(() => {
     if (!expanded) {
