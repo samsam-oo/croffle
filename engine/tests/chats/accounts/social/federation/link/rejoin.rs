@@ -72,13 +72,16 @@ async fn someone_on_another_server_comes_back_to_a_chat_that_went_on_without_it(
         .as_array_mut()
         .expect("members")
         .push(json!({"user":carol.user, "bot_id":null}));
-    until("the bots are shared", async || {
-        let view = a.owner().get(SOCIAL).await;
-        contact(&view, b.owner())["bots"]
-            .as_array()
-            .is_some_and(|bots| bots.len() == 2)
-    })
-    .await;
+    // Each friend gets them in deliveries of their own.
+    for friend in [a.owner(), &carol] {
+        until("the bots are shared", async || {
+            let view = friend.get(SOCIAL).await;
+            contact(&view, b.owner())["bots"]
+                .as_array()
+                .is_some_and(|bots| bots.len() == 2)
+        })
+        .await;
+    }
     let id = &a.owner().post(SOCIAL, &trip).await["room"];
     a.say(id, "Hello").await;
     until("the chat", async || b.texts(id).await.len() == 1).await;

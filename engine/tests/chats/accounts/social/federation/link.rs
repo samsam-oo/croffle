@@ -567,8 +567,9 @@ async fn an_older_server_gets_only_what_it_knows_and_is_not_blocked() {
         b.texts(&second).await.len() == 2
     })
     .await;
+    // The receipt comes after the post.
+    until("only the first chat waits", async || a.queued().await == 2).await;
     assert_eq!(b.texts(&first).await.len(), 2, "its order would break");
-    assert_eq!(a.queued().await, 2);
     for node in [&a, &b] {
         let view = node.owner().get(PEOPLE).await;
         assert_eq!(super::room(&view, &first)["status"], "active");

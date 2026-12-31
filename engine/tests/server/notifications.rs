@@ -3217,8 +3217,17 @@ async fn many_withheld_alerts_are_all_sent_and_block_nobody() {
             fx.phone(&token('a')).await;
             fx.watch().await;
             let computer = fx.computer().await;
-            // More at once than can wait their grace period.
-            futures_util::future::join_all((0..MANY).map(|_| fx.approval(fx.session, None))).await;
+            // More at once than can wait their grace period. The log takes one
+            // at a time, and what waits for one of the ten connections longer
+            // than five seconds fails, so a few are stored side by side.
+            futures_util::StreamExt::for_each_concurrent(
+                futures_util::stream::iter(0..MANY),
+                5,
+                async |_| {
+                    fx.approval(fx.session, None).await;
+                },
+            )
+            .await;
             fx.register(&token('b')).await;
             fx.reply().await;
             assert_eq!(fx.call().await.token, token('b'));
