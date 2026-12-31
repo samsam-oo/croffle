@@ -141,13 +141,14 @@ macro_rules! activity {
          AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
              'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), 0)"
     };
-    // Of a chat with friends: its newest message.
+    // Of a chat with friends: its newest message, by `events_room_seq`. Its
+    // greatest cursor would be looked for among the posts of all chats.
     (posts) => {
         concat!(
-            "coalesce((SELECT max(e.cursor) FROM croffle.chat_events e \
-             WHERE e.session_id = s.id AND ",
+            "coalesce((SELECT e.cursor FROM croffle.chat_events e \
+             WHERE e.session_id = s.id AND e.room_seq > 0 AND ",
             crate::chat::posts::shown!("e"),
-            "), 0)"
+            " ORDER BY e.room_seq DESC LIMIT 1), 0)"
         )
     };
 }

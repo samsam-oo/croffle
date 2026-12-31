@@ -412,7 +412,7 @@ mod tests {
             .fetch_all(&mut *tx)
             .await
             .expect("plan");
-        posts::testing::assert_quick(&list, &["events_session_cursor"], 0);
+        posts::testing::assert_quick(&list, &["events_room_seq"], 0);
         let found = load(&mut tx, None, i64::MAX, true).await.expect("list");
         let Some(Last::Post(post)) = found.get(&chat) else {
             panic!("the newest post")
