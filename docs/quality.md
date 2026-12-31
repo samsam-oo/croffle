@@ -2287,7 +2287,7 @@ output. Report which scenarios were actually exercised:
   Nothing may be missing, doubled or unread again.
 - Before raising the number of people in a room, or after changing how posts are
   stored or delivered, run the
-  [load measurement](adr/0390-friend-and-group-chats-in-the-chat-log.md#load) by
+  [load measurement](adr/0403-friend-and-group-chats-in-the-chat-log.md#load) by
   itself. It is ignored in ordinary runs.
 - Break the [live link](security.md#live-link) while posting on both sides, put a
   proxy without WebSockets before one engine, and use a build of the last release

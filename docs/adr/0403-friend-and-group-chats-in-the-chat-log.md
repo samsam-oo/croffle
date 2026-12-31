@@ -1,4 +1,4 @@
-# 0390 — Friend and group chats in the chat log
+# 0403 — Friend and group chats in the chat log
 
 - Status: proposed
 - Date: 2026-12-31
@@ -876,15 +876,15 @@ the switch is off.
 
 In this order. The numbers can change when the branch is merged.
 
-- `0191_room_posts.sql`: rows, views, `last_seq`.
-- `0192_federation_link.sql`: features, held deliveries, unsent posts.
-- `0193_room_reads.sql`: read numbers, indexes for search and alerts.
-- `0194_friend_questions.sql`: questions as handoffs, the engine's cards.
-- `0195_room_files.sql`: files of rooms.
-- `0196_room_edits.sql`: `of_seq`, `deleted_by`, the view of deleted posts.
-- `0197_room_periods.sql`: people who come back, larger rooms.
-- `0198_room_history.sql`: `past`.
-- `0199_post_alerts.sql`: the alert category for posts.
+- `0196_room_posts.sql`: rows, views, `last_seq`.
+- `0197_federation_link.sql`: features, held deliveries, unsent posts.
+- `0198_room_reads.sql`: read numbers, indexes for search and alerts.
+- `0199_friend_questions.sql`: questions as handoffs, the engine's cards.
+- `0200_room_files.sql`: files of rooms.
+- `0201_room_edits.sql`: `of_seq`, `deleted_by`, the view of deleted posts.
+- `0202_room_periods.sql`: people who come back, larger rooms.
+- `0203_room_history.sql`: `past`.
+- `0204_post_alerts.sql`: the alert category for posts.
 
 None adds a table or drops a table, a message or history. The one for `past`
 replaces the generated column `people_rooms.version`, which was made from the
