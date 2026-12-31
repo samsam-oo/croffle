@@ -13,7 +13,7 @@
 # everything it needs: it never downloads at start (HF_HUB_OFFLINE=1), runs
 # without any network route out, and receives only the passages and queries
 # the engine sends it. Changing the revision needs the matching digests, and
-# the engine's MODEL constant (engine/src/documents/embeddings.rs) must name
+# the engine's MODEL constant (engine/crates/records/src/documents/embeddings.rs) must name
 # it so that stored embeddings are recomputed.
 #
 # The upstream CPU image exists for linux/amd64 only.

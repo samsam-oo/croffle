@@ -1,4 +1,4 @@
-//! Browser destinations for the CLI prompts in `engine/src/ai/login.rs`.
+//! Browser destinations for the CLI prompts in `engine/crates/ai/src/ai/login.rs`.
 
 use url::{Position, Url};
 

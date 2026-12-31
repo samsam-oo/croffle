@@ -154,11 +154,13 @@ owner decision 2026-12-31; the examples are drafted):
   check of what it touches (`cargo check`, `pnpm --dir web run typecheck`),
   format and lint where its files changed, and the tests that exercise the
   changed behavior, for example one engine test binary
-  (`cargo test -p croffle-engine --test chats`), one crate's unit tests, or
+  (`cargo test -p croffle-engine --test chats`), one crate's unit tests
+  (`cargo test -p croffle-engine-ai`; the engine is
+  [several crates](adr/0396-build-the-engine-from-several-crates.md)), or
   the web tests of the changed module. Run each with the commands in the
   [gate table](#gate-commands).
 - **Shared code** includes its dependents. A database migration runs every
-  engine test binary (`cargo test -p croffle-engine`), since each test
+  engine test binary (`cargo test -p 'croffle-engine*'`), since each test
   starts from a template built from all migrations. A protobuf or wire type
   change runs both sides: `cargo test -p croffle-proto`, the engine and node
   tests that use the changed messages, and the web type check and wire
@@ -238,7 +240,7 @@ prints a summary of the gates that passed. Gates, in order:
   directory is kept and the run fails. The first engine test that needs a
   migrated database applies all migrations to a template,
   `croffle_test_template_<hash of the migrations>`
-  (`engine/src/test_database.rs`), and each test copies it into a database
+  (`engine/crates/core/src/test_database.rs`), and each test copies it into a database
   of its own. In a cluster you keep for your own runs, the templates stay
   for the next run. After migrations change, the old ones can be dropped.
 - **Engine integration tests.** Four test binaries, so that a change to one
@@ -1217,7 +1219,7 @@ understand a screen stays unverified until people are tested with it.
   tool must be outside the code-mode script, and a picture that takes over 30
   seconds must arrive before the turn ends. The shell tools must stay off with it.
   A run that only draws must offer no tool but that one: check the other keys of
-  `draw_only` in `engine/src/ai/codex.rs`. Compare the `imageGeneration` items of a
+  `draw_only` in `engine/crates/ai/src/ai/codex.rs`. Compare the `imageGeneration` items of a
   finished, a refused and a limited picture, and the error the model is told, with
   what the engine reads.
 - For [masked secrets and one-time codes](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),

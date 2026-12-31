@@ -35,6 +35,7 @@ const ENGINE = join(process.env.CARGO_TARGET_DIR, 'debug', 'croffle-engine');
 // directories watched recursively, and files watched through their directory
 // so that editors that save by renaming a new file into place are still seen.
 const SOURCE_DIRS = [
+  'engine/crates',
   'engine/src',
   'engine/migrations',
   'node/channel/src',
@@ -45,7 +46,13 @@ const SOURCE_DIRS = [
 const SOURCE_FILE = /\.(rs|sql|proto|md)$/;
 const MANIFESTS = {
   '.': ['Cargo.toml', 'Cargo.lock'],
-  engine: ['Cargo.toml', 'build.rs'],
+  engine: ['Cargo.toml'],
+  'engine/crates/ai': ['Cargo.toml'],
+  'engine/crates/channels': ['Cargo.toml'],
+  'engine/crates/core': ['Cargo.toml', 'build.rs'],
+  'engine/crates/records': ['Cargo.toml'],
+  'engine/crates/services': ['Cargo.toml'],
+  'engine/crates/tools': ['Cargo.toml'],
   proto: ['Cargo.toml', 'build.rs'],
   native: ['Cargo.toml'],
   node: ['Cargo.toml'],

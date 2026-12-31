@@ -1035,7 +1035,7 @@ It takes only counts, model names and response IDs from there.
 add up to the run's: `side` for calls beside the conversation, `model` without
 release date and context size, `fast`, and `long` for calls whose prompt is long
 enough to cost more. `cache_write_1h_tokens` is the part of `cache_write_tokens`
-kept for an hour. The prices are in `engine/src/usage/prices.rs`, with their date
+kept for an hour. The prices are in `engine/crates/core/src/usage/prices.rs`, with their date
 and sources. When you update them, change `AS_OF` too.
 
 Tokens by day, bot, kind and model over the last two weeks:

@@ -53,8 +53,9 @@ pub async fn cancel(
     })
 }
 
-/// Stores a decision with the checks of `Chat::decide`; an approval only of an action that is a `/manage`
-/// request exactly when `management` is set, else `Forbidden`.
+/// Stores a decision with the checks of `Chat::decide`; an approval only of an
+/// action that is a `/manage` request exactly when `management` is set, else
+/// `Forbidden`.
 pub async fn settle(
     (pool, events, auth): (&PgPool, &Events, &Auth),
     device: i64,

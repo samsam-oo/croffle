@@ -1,7 +1,7 @@
 /**
  * What the rules of a Discord or Slack connection may hold, checked before
  * they are saved, and ready-made sets of them. The engine checks them again
- * (engine/src/channels/policy.rs) and has the last word on a regular
+ * (engine/crates/channels/src/channels/policy.rs) and has the last word on a regular
  * expression, whose dialect the browser does not share.
  */
 import { t, type PlainKey } from "../../i18n";
