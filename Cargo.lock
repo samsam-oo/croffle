@@ -891,6 +891,7 @@ dependencies = [
  "chrono-tz",
  "croffle-channel",
  "croffle-engine-core",
+ "croffle-engine-services",
  "croffle-proto",
  "croffle-provider",
  "croner",
@@ -956,6 +957,34 @@ dependencies = [
  "url",
  "webpki-roots 1.0.11",
  "zune-jpeg",
+]
+
+[[package]]
+name = "croffle-engine-services"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "croffle-engine-core",
+ "croffle-proto",
+ "croffle-provider",
+ "data-encoding",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hex",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ base64 = "0.22.1"
 chrono = { version = "0.4.42", default-features = false }
 chrono-tz = { version = "0.10.4", default-features = false }
 croffle-engine-core = { path = "engine/crates/core" }
+croffle-engine-services = { path = "engine/crates/services" }
 croffle-channel = { path = "node/channel" }
 croffle-provider = { path = "node/provider" }
 croffle-proto = { path = "proto" }

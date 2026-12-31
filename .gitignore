@@ -6,9 +6,9 @@
 *.key
 secrets/
 # Except this engine source module: only the named file, nothing else there.
-!/engine/src/secrets/
-/engine/src/secrets/*
-!/engine/src/secrets/migration.rs
+!/engine/crates/services/src/secrets/
+/engine/crates/services/src/secrets/*
+!/engine/crates/services/src/secrets/migration.rs
 # Default AI account profiles (CLI logins) of an engine run without
 # CROFFLE_AI_HOME, XDG_DATA_HOME, or HOME.
 .croffle-ai/

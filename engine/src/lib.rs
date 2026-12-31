@@ -23,23 +23,17 @@ mod files;
 pub mod healthcheck;
 pub mod http;
 mod inbox;
-mod integrations;
 pub mod logging;
-mod mcp;
-pub mod nodes;
 pub mod notifications;
 pub mod people;
 pub mod rpc;
 mod screenshots;
 pub mod script;
-pub mod secrets;
-mod services;
 pub mod socket;
 pub mod telemetry;
 #[cfg(test)]
 mod tests;
 pub(crate) mod usage;
-pub(crate) mod vault;
 pub mod viewer;
 pub mod web;
 
@@ -48,3 +42,5 @@ pub use croffle_engine_core::{
     user_agent,
 };
 use croffle_engine_core::{approvals, changes, home, images, keywords, schedule_cron, state, text};
+use croffle_engine_services::{integrations, mcp, services, vault};
+pub use croffle_engine_services::{nodes, secrets};
