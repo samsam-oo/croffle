@@ -78,6 +78,28 @@ address was the same.
    [0258](0258-direct-secure-fill.md) items 1 and 3, and the HTTPS-only wording
    of 0244, 0245, [0246](0246-vault-over-local-http.md), 0259, 0260 and
    [0284](0284-secure-fill-in-sign-in-frames.md).
+8. **A larger, sharper page** (owner-decided: 1536x864, JPEG quality 80). The
+   browser window is 1536x864 and every picture for the viewer and the AI has
+   quality 80. A pixel of the picture is still a pixel of the page.
+9. **Every chat of a bot has a tab of its own** (requested by the owner; rules
+   drafted). The engine remembers in memory which chat has which tab.
+   - Each action goes to its chat's tab; the node switches and acts in one
+     step. A chat's first `open` takes a new tab, or an empty or matching one
+     that nobody has. A popup belongs to the chat whose page opened it.
+   - A tab's number means the list the chat was last given. A chat can't act in
+     or close another one's tab, and is told so.
+   - Chats take turns: one waits up to 10 seconds, then gets `limited`. It
+     holds no database lock meanwhile. A user who takes control, a cancelled or
+     ended turn and a Vault lock end the wait.
+   - A secure form is filled in the tab that was reviewed, after the same
+     checks of origin and document as before.
+   - A dialog left open in a chat's tab is dismissed, never accepted, when
+     another chat goes on.
+   - Tabs of ended chats stay open and become free. The engine remembers at
+     most 64 chats per bot and browser.
+   - An older node is sent no new field: a second chat's `open` becomes a new
+     tab and actions in another chat's tab are refused, but a tab's number can
+     still shift there.
 
 ## Alternatives considered
 
@@ -101,6 +123,13 @@ address was the same.
   the new browser image, and an updated desktop app for connected computers.
 - The changes of size were not measured on a phone or tried with a real
   computer's screen.
+- Pictures have about 1.5 times the pixels, so more traffic, and an AI may
+  count more tokens for a screenshot.
+- Switching tabs clears agent-browser's element numbers. The bot looks again
+  before it acts, so chats that alternate are slower.
+- A dialog in a background tab can still hold up agent-browser 0.45.0 for up to
+  25 seconds. The unchanged image did the same.
+- `/secrets` with two chats was not run from the engine to a real site.
 - Not verified on real devices or with real provider accounts.
 
 ## Open questions

@@ -42,6 +42,8 @@ own.
    same proportions: 2560 pixels wide at 50 %, 640 at 200 %. Any other percent
    is `invalid`. Service and node map it to `set viewport` with a scale of 1.
    It applies to every tab of that bot's browser.
+   *Amended 2026-12-31 by [ADR-batch25-browser](ADR-batch25-browser.md): the
+   page is 1536 pixels wide at 100 %.*
 3. **Only a person zooms.** The engine refuses `zoom` from the bot and needs
    control for it like any other action of a viewer.
 4. **The bot's next look sets it back to 100 %.** After a person had control

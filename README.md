@@ -6507,6 +6507,8 @@ time without moving the bot. The small view is only for watching.
 A tab that a chat uses shows the bot's face and the chat's title, with a dot
 while the bot works in it. The view shows the tab of the open chat first. If you
 choose another one, it stays there until you go back or make the view small.
+Chats with the same bot each work in a tab of their own and take turns. If one
+is busy for over 10 seconds, the bot in the other is told to try again.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 
