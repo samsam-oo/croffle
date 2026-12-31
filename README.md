@@ -1785,8 +1785,9 @@ opens by itself, view-only, and follows the bot from one to the other. It
 closes 30 seconds after the work ends, and stays when the bot goes on
 within that time; shell and file work does not open it. While it is
 pinned or large it stays on what it shows. A view you open with
-"Open" or switch yourself is pinned; press "Screen", or "Pin screen" in the
-view's menu, again to let it follow the bot and close by itself.
+"Open" or switch yourself is pinned; press "Pin screen" in the view's menu to
+let it follow the bot and close by itself. While a view is open, "Screen"
+makes it large and pins it, and makes a large one small again.
 
 Drag the view anywhere you like: it stays exactly where you let go, also in
 the middle or at the very bottom over the message field, and always wholly

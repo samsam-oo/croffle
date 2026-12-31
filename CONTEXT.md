@@ -1663,11 +1663,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser opens on its own too, view-only. A view that opened on its own
   follows the AI between the two and closes 30 seconds after the work
   ends, counted anew when the bot goes on; a pinned or expanded one stays
-  as it is. "Screen" in the header is a toggle for that pin (also asked
-  for by the owner that day), the same one as "Pin screen": with nothing
-  open it pins and shows the view on standby, on a live view it only pins
-  or unpins, and unpinned means automatic again, also for a view the user
-  opened. Switching by hand pins. Stopping a view keeps the running turns that
+  as it is. With nothing open, "Screen" in the header pins and shows the view on
+  standby. On a live view it makes it large and pins it, and makes a large
+  one small again (owner-reported 2026-12-31; details drafted in proposed
+  [ADR-batch25-browser](docs/adr/ADR-batch25-browser.md)). "Pin screen" in
+  the menu pins or unpins, and unpinned means automatic again, also for a
+  view the user opened. Switching by hand pins. Stopping a view keeps the running turns that
   used it from opening either source again. Only one source is connected
   at a time, and an unavailable one says why. When a node offers a browser
   too, "Browser to view" chooses between it and "Default browser" on

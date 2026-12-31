@@ -46,6 +46,7 @@ import {
 } from "./lifecycle";
 import { ViewerNotice } from "./Monitor";
 import { nodeLabel } from "./nodeLabel";
+import { useRaise } from "./raise";
 import { BROWSER, openTo, SCREEN } from "./scopes";
 import { ScreenViewer } from "./ScreenViewer";
 import type { Place as Rest } from "./useCorner";
@@ -313,6 +314,8 @@ function ChatScreen({
   const picture = useRef<HTMLButtonElement>(null);
   /** What connects: "Open", or "Reconnect" to an inactive browser. */
   const preview = useRef<HTMLButtonElement>(null);
+  /** Changes the size of the live window, as its own button does. */
+  const resize = useRef<((large: boolean) => void) | null>(null);
   /**
    * Where the focus was last: inside the window, or elsewhere. `wanted` while
    * what the user just did is to move it.
@@ -711,10 +714,39 @@ function ChatScreen({
     viewing?.attempt,
   ].join(":");
 
-  /** What the Screen button does. */
+  /** Brings the open view forward: large, connected, and kept open. */
+  const bringForward = (current: Viewing) => {
+    if (current.inactive) {
+      reconnect();
+    }
+    if (!pinned) {
+      togglePin();
+    }
+    if (!current.expanded) {
+      resize.current?.(true);
+    }
+  };
+  useRaise((session, asked) => {
+    if (
+      session === sessionId &&
+      shown !== null &&
+      viewing !== null &&
+      sameTarget(asked, shown)
+    ) {
+      bringForward(viewing);
+    }
+  });
+  /** What the Screen button does: each press shows in the window. */
   const press = () => {
     if (viewing !== null) {
-      togglePin();
+      if (shown === null && !inactive) {
+        // What it waits for cannot be shown, but another may be.
+        choose(null, [...viewing.left, ...turnsOn(state, viewing.target)]);
+      } else if (expanded && !inactive) {
+        resize.current?.(false);
+      } else {
+        bringForward(viewing);
+      }
     } else if (choosing) {
       close();
     } else {
@@ -1108,6 +1140,7 @@ function ChatScreen({
             box={box}
             picture={picture}
             trigger={trigger}
+            resize={resize}
             title={target === null ? "" : nameOf(target)}
             face={shownBot ?? worker}
             viewKey={viewerKey}
@@ -1177,11 +1210,12 @@ function ChatScreen({
  * where "Open" connects to a node's own screen ("Computer") or a bot's browser
  * ("Browser"), and "Stop preview" leads back there. It also opens by itself,
  * live, when a bot of this chat, or a guest that answers in it, starts to act
- * on either in front of the user. The button pins what is live; unpinned, it
- * follows the bots' work and closes after it. The window switches between the
- * two sources, also while one is live, and pins that choice. Every state
- * belongs to one chat: opening another closes the window and forgets what was
- * chosen. Only a live browser is remembered, in `views`: back in its chat it
+ * on either in front of the user. While one is live, the button makes it large
+ * and pins it, and makes a large one small again; while one is waited for, it
+ * leads to standby. Unpinned in the menu, a view follows the bots' work and
+ * closes after it. The window switches between the two sources, also while one
+ * is live, and pins that choice. Every state belongs to one chat: opening
+ * another closes the window and forgets what was chosen. Only a live browser is remembered, in `views`: back in its chat it
  * opens again as it was, view-only, unless it would have closed by itself
  * meanwhile.
  *

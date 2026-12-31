@@ -8210,6 +8210,17 @@ describe("what a bot was allowed to do on this page", () => {
     expect(await screen.findByLabelText("Screen preview")).toHaveTextContent(
       "Inbox · Default browser",
     );
+    // Asked for again, what is open already comes forward.
+    expect(
+      screen.getByRole("button", { name: "Expand screen" }),
+    ).toBeInTheDocument();
+    await allow(open);
+    expect(
+      screen.queryByRole("button", { name: "Expand screen" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Screen preview")).toHaveTextContent(
+      "Inbox · Default browser",
+    );
   });
 
   it("drafts a new chat without creating or sending anything", async () => {

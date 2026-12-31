@@ -17,11 +17,13 @@ import {
 import {
   createContext,
   type ReactNode,
+  type Ref,
   type RefObject,
   use,
   useCallback,
   useEffectEvent,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -670,6 +672,7 @@ export function ViewerFrame({
   id,
   box,
   trigger,
+  resize,
   picture,
   title,
   face,
@@ -694,6 +697,8 @@ export function ViewerFrame({
   readonly box: RefObject<HTMLDivElement | null>;
   /** The page's button for the window, hidden while the small one covers it. */
   readonly trigger: RefObject<HTMLElement | null>;
+  /** Gets what makes a live window large or small from outside it. */
+  readonly resize?: Ref<(large: boolean) => void>;
   /** Gets the button that moves the small window; null while expanded. */
   readonly picture: RefObject<HTMLButtonElement | null>;
   /** What is shown or offered; empty while nothing is. */
@@ -909,6 +914,7 @@ export function ViewerFrame({
       live?.onExpand(next);
     });
   };
+  useImperativeHandle(resize, () => expand);
   const fill = (next: boolean) => {
     zoom(() => {
       setFilled(next);

@@ -65,6 +65,7 @@ import { archiveIndex, chatTitle, isUnusedPrimary } from "../roster/explorer";
 import { Roster, type Relisted } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { useLeftViews } from "../screen/leftViews";
+import { raiseScreen } from "../screen/raise";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
@@ -1836,13 +1837,10 @@ export function Workspace({
     ) {
       throw new Error(t("shell.act.noScreen"));
     }
-    showPage(
-      viewerPage(
-        BigInt(room.id),
-        { nodeId: action.node_id, botId: null },
-        leader.id,
-      ),
-    );
+    const sessionId = BigInt(room.id);
+    const target = { nodeId: action.node_id, botId: null };
+    raiseScreen(sessionId, target);
+    showPage(viewerPage(sessionId, target, leader.id));
   });
   useLocalAction("open_browser", (action) => {
     const { room, bot: leader } = showable(action.chat_id);
@@ -1869,6 +1867,7 @@ export function Workspace({
     if (node !== undefined && !openTo(node, botId)) {
       throw new Error(t("shell.act.botWithoutNode"));
     }
+    raiseScreen(sessionId, { nodeId, botId });
     showPage(viewerPage(sessionId, { nodeId, botId }, leader.id));
   });
   useLocalAction("new_chat", (action) => {

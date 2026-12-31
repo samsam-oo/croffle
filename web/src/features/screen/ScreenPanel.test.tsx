@@ -25,6 +25,7 @@ import type { Bot, ChatEvent, Engine, NodeInfo } from "../connection";
 import { navigate } from "../shell/navigation";
 import { offerDock } from "./dock";
 import { openScreen, type ScreenPhase } from "./screen";
+import { raiseScreen } from "./raise";
 import { ScreenPanel } from "./ScreenPanel";
 
 /** Not a real key; only used to prove it stays out of URLs. */
@@ -3575,31 +3576,62 @@ describe("a bot acting on a screen", () => {
   });
 
   describe("pinned from the header", () => {
-    it.each(["Screen", "Pin screen"])(
-      "keeps the view as it is with %s, on the same connection",
-      async (control) => {
-        const { receive } = start();
-        receive([uses(11, 10, 4)]);
-        await streaming("/api/nodes/4/screen");
-        fireEvent.click(choice(control));
-        expect(trigger()).toEqual({ pinned: true, open: true });
-        expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "true");
+    it("keeps the view as it is with Pin screen, on the same connection", async () => {
+      const { receive } = start();
+      receive([uses(11, 10, 4)]);
+      await streaming("/api/nodes/4/screen");
+      fireEvent.click(choice("Pin screen"));
+      expect(trigger()).toEqual({ pinned: true, open: true });
+      expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "true");
 
-        receive([event(12, "assistant")]);
-        await wait(LINGER * 2);
-        expect(viewed()).toBe("Screen of Studio");
-        fireEvent.click(choice(control));
-        expect(trigger()).toEqual({ pinned: false, open: true });
-        expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "false");
-        expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
-      },
-    );
+      receive([event(12, "assistant")]);
+      await wait(LINGER * 2);
+      expect(viewed()).toBe("Screen of Studio");
+      fireEvent.click(choice("Pin screen"));
+      expect(trigger()).toEqual({ pinned: false, open: true });
+      expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "false");
+      expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
+    });
+
+    it("comes forward on each press of Screen, and goes small again, on the same connection", async () => {
+      const { receive } = start();
+      receive([uses(11, 10, 4)]);
+      await streaming("/api/nodes/4/screen");
+      fireEvent.click(button("Screen"));
+      expect(button("Minimize screen")).toBeInTheDocument();
+      expect(trigger()).toEqual({ pinned: true, open: true });
+      fireEvent.click(button("Screen"));
+      expect(button("Expand screen")).toBeInTheDocument();
+
+      // Pinned and small, a press opens it once more instead of letting go.
+      fireEvent.click(button("Screen"));
+      expect(button("Minimize screen")).toBeInTheDocument();
+      receive([event(12, "assistant")]);
+      await wait(LINGER * 2);
+      expect(viewed()).toBe("Screen of Studio");
+      expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
+    });
+
+    it("comes forward when the screen it shows is asked for, not another", () => {
+      const { receive } = start();
+      receive([uses(11, 10, 4)]);
+      act(() => {
+        raiseScreen(CHAT, { nodeId: 6, botId: null });
+        raiseScreen(99n, { nodeId: 4, botId: null });
+      });
+      expect(button("Expand screen")).toBeInTheDocument();
+      act(() => {
+        raiseScreen(CHAT, { nodeId: 4, botId: null });
+      });
+      expect(button("Minimize screen")).toBeInTheDocument();
+      expect(trigger()).toEqual({ pinned: true, open: true });
+    });
 
     it("goes back to following the bot when unpinned during its turn", async () => {
       const { receive } = start();
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Screen"));
-      fireEvent.click(button("Screen"));
+      fireEvent.click(choice("Pin screen"));
+      fireEvent.click(choice("Pin screen"));
       await wait(LINGER * 2);
       expect(viewed()).toBe("Screen of Studio");
 
@@ -3618,15 +3650,15 @@ describe("a bot acting on a screen", () => {
       fireEvent.click(button("Open"));
       expect(trigger()).toEqual({ pinned: true, open: true });
       await wait(LINGER * 2);
-      fireEvent.click(button("Screen"));
+      fireEvent.click(choice("Pin screen"));
       await wait(LINGER - 1);
       expect(viewed()).toBe("Screen of Studio");
 
       // Pinned again in time, it stays, and the time starts over after that.
-      fireEvent.click(button("Screen"));
+      fireEvent.click(choice("Pin screen"));
       await wait(LINGER * 2);
       expect(viewed()).toBe("Screen of Studio");
-      fireEvent.click(button("Screen"));
+      fireEvent.click(choice("Pin screen"));
       await wait(LINGER - 1);
       expect(viewed()).toBe("Screen of Studio");
       await wait(1);
@@ -3650,17 +3682,15 @@ describe("a bot acting on a screen", () => {
       expect(viewed()).toBeNull();
     });
 
-    it("only changes the pin of a screen it waits for", () => {
+    it("leads from a screen it waits for to another", () => {
       const { receive } = start();
       receive([uses(11, 10, 4)]);
-      receive([], { nodes: [{ ...screenNode, online: false }] });
-      for (const pinned of [true, false]) {
-        fireEvent.click(button("Screen"));
-        expect(trigger()).toEqual({ pinned, open: true });
-        expect(popup()).toHaveTextContent("Waiting for Studio");
-      }
-      receive([], { nodes });
-      expect(viewed()).toBe("Screen of Studio");
+      receive([], { nodes: [{ ...screenNode, online: false }, otherNode] });
+      expect(viewed()).toBeNull();
+      fireEvent.click(button("Screen"));
+      expect(popup()).toHaveTextContent("Laptop");
+      fireEvent.click(button("Open"));
+      expect(viewed()).toBe("Screen of Laptop");
     });
 
     it("is unpinned by Close screen, and so is the next one", () => {
@@ -3694,7 +3724,7 @@ describe("a bot acting on a screen", () => {
       fireEvent.click(button("Screen"));
       fireEvent.click(button("Open"));
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Screen"));
+      fireEvent.click(choice("Pin screen"));
       visibility.mockReturnValue("hidden");
       fireEvent(document, new Event("visibilitychange"));
       expect(trigger()).toEqual(CLOSED);
@@ -3991,7 +4021,7 @@ describe("a bot acting on a screen", () => {
 
       // Unpinning alone neither moves it nor connects again.
       const { length } = FakeSocket.instances;
-      fireEvent.click(button("Screen"));
+      fireEvent.click(choice("Pin screen"));
       expect(subject()).toBe("Ada · Default browser");
       expect(FakeSocket.instances).toHaveLength(length);
       receive([uses(13, 10, 4)]);
@@ -4090,7 +4120,7 @@ describe("a bot acting on a screen", () => {
         receive([browsesDefault(12, 10)]);
         expect(subject()).toBe("Ada · Cloud");
 
-        fireEvent.click(button("Screen"));
+        fireEvent.click(choice("Pin screen"));
         expect(subject()).toBe("Ada · Cloud");
         receive([browsesDefault(13, 10)]);
         expect(subject()).toBe("Ada · Default browser");
