@@ -35,6 +35,12 @@ export default {
   "settings.group.connections": "Connections",
   "settings.group.administration": "Administration",
   "settings.group.other": "Other",
+  "settings.bots.search": "Search bots",
+  "settings.bots.channels": {
+    one: "{count} channel",
+    other: "{count} channels",
+  },
+  "settings.bots.noMatch": "No bots match your search.",
   "settings.noBots": "No bots yet.",
   "settings.page.general": "General",
   "settings.page.notifications": "Notifications",

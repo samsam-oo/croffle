@@ -2,12 +2,8 @@ import type { Area } from "../messages";
 
 export default {
   "ai.account": "Account",
-  "ai.general.about": "Theme and language apply only to this device.",
   "ai.organize": "Chat organization",
   "ai.organize.auto": "Auto-organize new chats",
-  "ai.organize.hint": "Name chats by topic and put them in folders.",
-  "ai.organize.note": "Chats you moved yourself are not reorganized.",
-  "ai.organize.helperHint": "Used for chat titles and organization.",
   "ai.preference.loading": "Loading the saved choice…",
   "ai.preference.loadFailed": "Could not load the saved choice.",
   "ai.preference.saveFailed": "Could not save this choice.",
@@ -15,7 +11,7 @@ export default {
   "ai.input.enter": "Enter to send",
   "ai.input.hint": "Shift + Enter starts a new line.",
   "ai.privacy.hint": "Send app usage and errors to the project.",
-  "ai.privacy.note": "Applies to everyone on this server.",
+  "ai.privacy.note": "Applies only to your account.",
   "ai.auto": "Auto",
   "ai.bot.none": "No bots yet.",
   "ai.bot.profile": "Profile",

@@ -2,7 +2,6 @@ import type { Area } from "../messages";
 
 export default {
   "vault.title": "금고",
-  "vault.description": "민감한 정보를 보관하고 봇이 사용할 범위를 정해요.",
   "vault.builtIn": "기본 제공 금고",
   "vault.engine": "엔진",
   "vault.node": "노드 {id}",
@@ -200,7 +199,7 @@ export default {
   "vault.live.edit.badTitle":
     "제목은 비워 둘 수 없고, 제어 문자 없이 512바이트 이하여야 해요.",
   "vault.live.edit.badWebsite":
-    "로그인 정보, 쿼리(?), 프래그먼트(#)가 없는 2KB 이하의 HTTPS 주소를 입력해 주세요.",
+    "로그인 정보, 쿼리(?), 프래그먼트(#)가 없는 2KB 이하의 http:// 또는 https:// 주소를 입력해 주세요.",
   "vault.live.edit.badUsername":
     "사용자 이름은 비워 둘 수 없고 512바이트 이하여야 해요. URL이나 토큰은 쓸 수 없어요.",
   "vault.live.edit.tooMuch":
@@ -256,7 +255,7 @@ export default {
   "vault.editor.problem.dashlane":
     "dcli devices register로 받은 dls_ 값만 붙여 넣어 주세요.",
   "vault.editor.problem.origin":
-    "경로와 끝의 슬래시 없이 정확한 HTTPS 주소를 입력해 주세요.",
+    "경로와 끝의 슬래시 없이 http:// 또는 https://로 시작하는 정확한 주소를 입력해 주세요.",
   "vault.editor.problem.values":
     "값은 인코딩된 파일까지 모두 합해 128KB 이하여야 해요.",
   "vault.editor.problem.reference": "참조는 하나에 2KB 이하여야 해요.",

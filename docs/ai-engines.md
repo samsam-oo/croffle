@@ -1494,17 +1494,16 @@ when you press Enter or leave it
    CLI reports one (Claude Code on sign-in or check, Codex only after its
    first chat run; cleared on sign-out). A signed-out account is
    skipped.
-5. **Choose per bot.** Under **Bots** in Settings, choose a bot by
-   name. Up to six appear first based on recent and frequent chats;
-   "Show more" reveals the rest (proposed
-   [ADR 0168](adr/0168-settings-navigation.md)). Each bot has four tabs: "General"
+5. **Choose per bot.** Settings → **Bot settings** lists your bots with the
+   first account that answers each; choose one
+   ([ADR-batch25-settings](adr/ADR-batch25-settings.md)). Each bot has four tabs: "General"
    ("Model order", "Image generation" ([who makes its
    pictures](#image-generation)), "Asking" (step 7), and "Automatic
    learning" (step 8)),
    "Access" (approvals and "Manage Croffle", step 6), "Channels" (what the
    bot may do on a Discord or Slack connection, step 6), and "Apps"
-   (connected accounts, connected apps, and the app inbox). On a phone "Back
-   to settings" returns to the page list. Searching Settings for "Model order",
+   (connected accounts, connected apps, and the app inbox). "All bots"
+   returns to the list. Searching Settings for "Model order",
    "Image generation", "Approvals", "Asking", or "Automatic learning" opens the
    open chat's bot (else the first) at that section, on its tab. "Model
    order" applies to that bot only and is tried top to bottom

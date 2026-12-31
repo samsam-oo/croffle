@@ -25,7 +25,6 @@ export interface ArchiveItem {
     readonly name: string;
   }[];
   readonly people: readonly string[];
-  readonly returning: number;
   readonly messageCount: number | undefined;
   readonly created: number | undefined;
   readonly active: number | undefined;
@@ -129,7 +128,6 @@ export function archiveItems(
         name: names.get(id) ?? t("roster.unknownBot"),
       })),
       people: [],
-      returning,
       messageCount:
         !hasSharedRooms &&
         records.length === contents.length &&
@@ -170,7 +168,6 @@ export function archiveItems(
         name: members.names[at] ?? t("roster.unknownBot"),
       })),
       people: [],
-      returning: 1,
       messageCount: record?.message_count,
       created: record?.first_message_at_ms ?? record?.created_at_ms,
       active: record?.last_message_at_ms ?? undefined,
@@ -227,7 +224,6 @@ export function archiveItems(
         name,
       })),
       people: room.peers?.map(({ name }) => name) ?? [],
-      returning: 0,
       messageCount,
       created,
       active,

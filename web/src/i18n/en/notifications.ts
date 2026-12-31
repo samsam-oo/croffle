@@ -2,15 +2,12 @@ import type { Area } from "../messages";
 
 export default {
   "notifications.title": "Notifications",
-  "notifications.about": "Choose the notifications you receive on this device.",
   "notifications.device": "This device",
   "notifications.categories": "Notifications to receive",
   "notifications.phone": "Notify your phone",
   "notifications.security": "Security · key-read alerts",
   "notifications.security.hint":
     "Notify you when a bot reads a key from the Vault.",
-  "notifications.security.audit":
-    "Key values are never shown. Audit records are kept even when alerts are off.",
   "notifications.test.action": "Send a test notification",
   "notifications.test.body":
     "This is a test. This device can get notifications.",

@@ -13,8 +13,7 @@ export default {
   "policies.approvals.commands": "명령과 파일",
   "policies.approvals.commands.hint": "노드에서 위험한 명령 실행, 파일 접근",
   "policies.approvals.mcp": "MCP 도구",
-  "policies.approvals.mcp.hint":
-    "서버와 앱의 도구 호출. 봇에 허용한 1Password/Dashlane 연결에서 실시간으로 가져오는 로그인 정보는 HTTPS 출처가 정확히 일치하면 수동 모드에서만 승인을 요청해요.",
+  "policies.approvals.mcp.hint": "서버와 앱의 도구 호출",
   "policies.approvals.mcpSetup": "MCP 설정",
   "policies.approvals.mcpSetup.hint": "서버 추가와 봇 지정, 앱 계정 이름 변경",
   "policies.approvals.computer": "컴퓨터 사용",

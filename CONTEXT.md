@@ -1283,7 +1283,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   naming/filing are recorded in proposed
   [0381](docs/adr/0381-skills-for-chosen-bots.md),
   [0382](docs/adr/0382-security-notifications.md) and
-  [0383](docs/adr/0383-first-message-title-and-filing.md). Update the engine
+  [0383](docs/adr/0383-first-message-title-and-filing.md). Bot settings
+  lists the bots first, with a search, and the sidebar has no shortcuts to
+  them; pages have no introductory sentences; the theme is chosen from
+  pictures of the app; and only 1Password has a connect button of its own in
+  the Vault (owner decisions, 2026-12-31;
+  [ADR-batch25-settings](docs/adr/ADR-batch25-settings.md)). Update the engine
   and web client together for these features and archive metadata/search.
   Design confirmation is not a verification result.
 - Select menus in the web client (asked for by the user, 2026-12-22;
@@ -1332,6 +1337,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `/chats/<chat number>/messages/<cursor>` a chat at one message
   (see Message links below), `/chats` the chat list on a phone,
   `/settings/<page>` a Settings page,
+  `/settings/bot-settings` the list of bots,
   `/settings/bot-settings/<bot number>` one bot's page, and
   `/settings` the page list on a phone. Since a further request of the
   user that day, `/settings/<page>/<ID>` names the channel, node, device,
@@ -2324,12 +2330,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   `{"bots":[{"bot_id","approvals"}]}` lists every bot's effective
   policy in ID order; `POST /api/ai/approvals` `{"bot_id","approvals"}`
   → `{"ok":true}` saves a whole policy; `GET /api/ai` and
-  `POST /api/ai/settings` are unchanged. In the Settings sidebar,
-  Bots lists up to six bots directly, favoring recent and frequent
-  chats. "Show more" reveals the rest in place; "Show less" folds
-  them away (proposed [0168](docs/adr/0168-settings-navigation.md),
-  amending [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)).
-  Choosing a bot opens its page directly, titled with its name. Since
+  `POST /api/ai/settings` are unchanged. Bot settings opens on a list of
+  every bot, and choosing one opens its page, titled with its name (owner
+  decision, 2026-12-31;
+  [ADR-batch25-settings](docs/adr/ADR-batch25-settings.md)). Since
   2026-12-24 (the user asked for a simpler structure instead of more
   switches; the tabs are drafted in the proposed
   [0136](docs/adr/0136-bot-settings-by-task.md)) that page has four
@@ -4545,7 +4549,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | One approval per sign-in and cached login names | proposed | Owner direction, 2026-12-29: look up and cache login names ahead of time, and don't ask again at the password or code step after an account was approved. [0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md) drafts names in memory reused for 5 minutes, a lookup that starts with the card, and an approval for the same chat, bot and exact site for 10 minutes. Not tried with a real 1Password account or site. Amends 0243, 0244, 0265 and 0269 in part; trusted sites (0260) unchanged. Open: whether both times suit real use. |
 | The default browser says Linux everywhere | proposed | The owner reported on 2026-12-29 that Cloudflare's check failed even when they did it themselves in a bot's browser. [0299](docs/adr/0299-the-default-browser-says-linux-everywhere.md) drafts `linux` as the default on Dokploy too, since a false Windows alone made the check fail, sans-serif fonts and a screen larger than the window in the browser image, and what a bot offers when a check still fails. No way around checks. The default needs only the setting; fonts and screen need a new browser image, the bot's wording a new engine. Supersedes 0262 item 2 in part. Open: whether `windows` and `macos` should go. |
 | Emails and names entered by the bot | proposed | Owner direction, 2026-12-29: values that are not passwords, such as an email, may be typed by the AI directly even when they are managed in Vault. [0292](docs/adr/0292-the-bot-enters-emails-and-names-itself.md) drafts `/secrets` `read` for email, text and URL fields of items for automatic use, its conditions and when a bot proposes an account. Amends 0237 and 0265 in part. Optional Inbox notices for reads are covered by [0382](docs/adr/0382-security-notifications.md); reading in Discord and Slack remains open. |
-| Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
+| Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. Reversed by the owner on 2026-12-31: Bot settings lists the bots on its page ([ADR-batch25-settings](docs/adr/ADR-batch25-settings.md)) |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |

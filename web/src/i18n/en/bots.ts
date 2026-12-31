@@ -332,8 +332,6 @@ export default {
   "bots.look.shy": "Shy",
   "bots.look.cool": "Cool",
   "bots.look.quirky": "Quirky",
-  "bots.hidden.description":
-    "Review app and bot conversations that continue outside the chat list.",
   "bots.hidden.search": "Search titles, bots and messages",
   "bots.hidden.count": {
     one: "{count} hidden chat",
@@ -341,8 +339,5 @@ export default {
   },
   "bots.hidden.noMatches": "No hidden chats match your search.",
   "bots.hidden.explanation":
-    "Hidden chats keep working and remain searchable. Approvals, questions, failures and reminders still appear in the Inbox. Sending a message brings the chat back to the list.",
-  "bots.settings.description":
-    "Manage how this bot talks, connects and asks for permission.",
-  "bots.settings.workspace": "My bot · Private workspace",
+    "Sending a message brings the chat back to the list.",
 } as const satisfies Area<"bots">;

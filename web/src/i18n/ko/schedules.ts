@@ -2,7 +2,6 @@ import type { Area } from "../messages";
 
 export default {
   "schedules.title": "예약",
-  "schedules.description": "정해진 시간에 봇이 할 일을 살펴보세요.",
   "schedules.schedule": "예약",
   "schedules.offline": "예약을 변경하려면 엔진에 연결해 주세요.",
   "schedules.bot": "봇",

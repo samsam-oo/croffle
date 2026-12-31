@@ -466,14 +466,16 @@ describe("Vault", () => {
       items: [],
       available: [{ kind: "op", node: null, fields: [] }, dashlane],
     });
-    const connect = await screen.findByRole("button", {
-      name: "Connect Dashlane",
-    });
     expect(
-      screen.getByRole("button", { name: "Connect 1Password" }),
+      await screen.findByRole("button", { name: "Connect 1Password" }),
     ).toBeVisible();
-    await user.click(connect);
+    expect(
+      screen.queryByRole("button", { name: "Connect Dashlane" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add provider" }));
     const editor = within(screen.getByRole("dialog"));
+    await user.click(editor.getByLabelText("Provider and location"));
+    await user.click(editor.getByRole("option", { name: "Dashlane · Engine" }));
     expect(editor.getByLabelText("Provider and location")).toHaveTextContent(
       "Dashlane · Engine",
     );
@@ -509,9 +511,9 @@ describe("Vault", () => {
       available: [dashlane],
     });
     expect(
-      await screen.findByRole("button", { name: "Connect Dashlane" }),
+      await screen.findByRole("button", { name: "Add provider" }),
     ).toBeVisible();
-    expect(screen.queryByText(/1Password/)).toBeNull();
+    expect(screen.queryByText(/Connect Dashlane|1Password/)).toBeNull();
     setOverview({ ...mixed, providers: [team], available: [dashlane] });
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     const test = await screen.findByRole("button", { name: "Test connection" });
@@ -1321,7 +1323,7 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "exact HTTPS origin",
+      /exact .*origin/,
     );
     expect(changes).toEqual([]);
   });
@@ -1339,7 +1341,7 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     const editor = within(screen.getByRole("dialog"));
     await user.click(editor.getByRole("button", { name: "Add item" }));
-    expect(editor.getByRole("alert")).toHaveTextContent("exact HTTPS origin");
+    expect(editor.getByRole("alert")).toHaveTextContent(/exact .*origin/);
     expect(changes).toEqual([]);
   });
 

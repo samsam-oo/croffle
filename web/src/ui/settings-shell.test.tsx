@@ -165,6 +165,26 @@ function BotPage({ id }: { readonly id: number | undefined }) {
   );
 }
 
+/** The section's own page, which opens each bot's. */
+function BotList({ bots }: { readonly bots: readonly SettingsShellSubpage[] }) {
+  const jumps = useContext(SettingsJumpContext);
+  return (
+    <SettingsPage title="Bots">
+      {bots.map(({ id, title }) => (
+        <Button
+          key={id}
+          data-settings-subpage={id}
+          onClick={() => {
+            jumps?.openPage(id);
+          }}
+        >
+          {title}
+        </Button>
+      ))}
+    </SettingsPage>
+  );
+}
+
 function BotsHarness({
   bots = BOTS,
   preferredId = 2,
@@ -181,8 +201,7 @@ function BotsHarness({
       icon: BotIcon,
       items: [{ id: "order", title: "Model order" }],
       subpages: {
-        label: "Bots",
-        empty: "No bots yet.",
+        all: "All bots",
         preferredId,
         entries: bots,
       },
@@ -192,10 +211,12 @@ function BotsHarness({
     <>
       <SettingsShell sections={sections}>
         {(id, subpageId) =>
-          id === "bot-settings" ? (
-            <BotPage id={subpageId} />
-          ) : (
+          id !== "bot-settings" ? (
             <AppearancePage />
+          ) : subpageId === undefined ? (
+            <BotList bots={bots} />
+          ) : (
+            <BotPage id={subpageId} />
           )
         }
       </SettingsShell>
@@ -770,8 +791,7 @@ describe("SettingsShell settings in the place", () => {
               icon: BotIcon,
               items: [],
               subpages: {
-                label: "Bots",
-                empty: "No bots yet.",
+                all: "All bots",
                 loading: bots.length === 0,
                 entries: bots,
               },
@@ -780,7 +800,9 @@ describe("SettingsShell settings in the place", () => {
           place={{ section: "bot-settings", subpage: 5, item: "order" }}
           onPlaceChange={vi.fn()}
         >
-          {(_, subpageId) => <BotPage id={subpageId} />}
+          {(_, subpageId) =>
+            subpageId === undefined ? null : <BotPage id={subpageId} />
+          }
         </SettingsShell>
       </>
     );
@@ -791,9 +813,6 @@ describe("SettingsShell settings in the place", () => {
 
     rerender(shell(MANY_BOTS));
     expect(screen.getByRole("region", { name: "Bot 5" })).toBeVisible();
-    expect(
-      screen.getByRole("combobox", { name: "Choose bot" }),
-    ).toHaveTextContent("Sam");
     expect(document.getElementById("order")).toHaveAttribute(
       "data-settings-highlight",
     );
@@ -837,45 +856,64 @@ describe("SettingsShell settings in the place", () => {
 });
 
 describe("SettingsShell subpages", () => {
-  it("has one bot-settings entry and four recent shortcuts in ranked order", () => {
+  it("lists the bots on the section's page only, with one entry in the rail", async () => {
+    const user = userEvent.setup();
     render(<BotsHarness bots={MANY_BOTS} />);
-    expect(screen.getByRole("button", { name: "Bots" })).toBeVisible();
-    const recent = within(screen.getByRole("list", { name: "Recent bots" }));
-    expect(
-      recent.getAllByRole("button").map((button) => button.textContent),
-    ).toEqual(["Ada (1)", "Ada (2)", "Grace", "Lin"]);
-    expect(screen.getByRole("region", { name: "Appearance" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Max" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    const list = within(screen.getByRole("region", { name: "Bots" }));
+    expect(list.getAllByRole("button")).toHaveLength(MANY_BOTS.length);
+    expect(screen.queryByRole("region", { name: /^Bot / })).toBeNull();
   });
 
-  it("switches bots in one mounted page, with recent shortcuts and the chooser", async () => {
+  it("opens a bot from the list and returns to its row", async () => {
+    const user = userEvent.setup();
+    render(<BotsHarness bots={MANY_BOTS} />);
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    await user.click(screen.getByRole("button", { name: "Max" }));
+    expect(screen.getByRole("heading", { name: "Bot 4" })).toHaveFocus();
+    expect(screen.queryByRole("region", { name: "Bots" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Bots" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    await user.click(screen.getByRole("button", { name: "All bots" }));
+    expect(screen.queryByRole("region", { name: "Bot 4" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Max" })).toHaveFocus();
+
+    // The rail's entry leads to the list as well, and Back to the bot.
+    await user.click(
+      screen.getByRole("button", { name: "Back within settings" }),
+    );
+    expect(screen.getByRole("region", { name: "Bot 4" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    expect(screen.getByRole("region", { name: "Bots" })).toBeVisible();
+  });
+
+  it("switches bots from a search in one mounted page", async () => {
     botPageMounted.mockClear();
     const user = userEvent.setup();
     render(<BotsHarness />);
-    await user.click(screen.getByRole("button", { name: "Ada (2)" }));
+    const field = screen.getByRole("searchbox");
+    await user.type(field, "Ada (2){Enter}");
     expect(screen.getByRole("region", { name: "Bot 2" })).toBeVisible();
-    await user.click(screen.getByRole("combobox", { name: "Choose bot" }));
-    await user.click(screen.getByRole("option", { name: "Grace" }));
+    await user.clear(field);
+    await user.type(field, "Grace{Enter}");
     expect(screen.getByRole("region", { name: "Bot 3" })).toBeVisible();
     expect(botPageMounted).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens a bot outside the recent shortcuts with the all-bots picker", async () => {
-    const user = userEvent.setup();
-    render(<BotsHarness bots={MANY_BOTS} />);
-    await user.click(screen.getByRole("combobox", { name: "All bots" }));
-    await user.click(screen.getByRole("option", { name: "Max" }));
-    expect(screen.getByRole("region", { name: "Bot 4" })).toBeVisible();
   });
 
   it("never substitutes another bot when the chosen one is removed", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<BotsHarness />);
+    await user.click(screen.getByRole("button", { name: "Bots" }));
     await user.click(screen.getByRole("button", { name: "Grace" }));
     rerender(<BotsHarness bots={BOTS.slice(0, 2)} />);
     expect(screen.queryByRole("region", { name: /^Bot / })).toBeNull();
     expect(screen.getByText("This page is no longer available.")).toBeVisible();
-    rerender(<BotsHarness bots={[]} />);
-    expect(screen.getByText("No bots yet.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "All bots" }));
+    expect(screen.getByRole("button", { name: "Ada (1)" })).toBeVisible();
   });
 
   it("searches all bots and opens the preferred bot for a setting", async () => {
@@ -887,16 +925,13 @@ describe("SettingsShell subpages", () => {
     await user.clear(field);
     await user.type(field, "model order{Enter}");
     expect(screen.getByRole("region", { name: "Bot 5" })).toBeVisible();
-    expect(
-      screen.getByRole("combobox", { name: "Choose bot" }),
-    ).toHaveTextContent("Sam");
   });
 
-  it("opens the preferred bot from the section result", async () => {
+  it("opens the list from the section result", async () => {
     const user = userEvent.setup();
     render(<BotsHarness />);
     await user.type(screen.getByRole("searchbox"), "bots{Enter}");
-    expect(screen.getByRole("region", { name: "Bot 2" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Bots" })).toBeVisible();
   });
 
   it("keeps an exact bot name ahead of an exact setting title", async () => {
@@ -904,75 +939,32 @@ describe("SettingsShell subpages", () => {
     render(<BotsHarness bots={[...BOTS, { id: 99, title: "Model order" }]} />);
     await user.type(screen.getByRole("searchbox"), "model order{Enter}");
     expect(screen.getByRole("region", { name: "Bot 99" })).toBeVisible();
-    expect(screen.queryByRole("list", { name: "Recent bots" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Model order", current: true }),
     ).toHaveAttribute("aria-current", "true");
   });
 
-  it.each([false, true])(
-    "returns the current bot to its general page when reselected (phone: %s)",
-    async (phone) => {
-      if (phone) stubPhone();
-      const asked = vi.fn();
-      function CurrentBot() {
-        const [place, setPlace] = useState<SettingsShellPlace | null>({
-          section: "bot-settings",
-          subpage: 2,
-          item: "order",
-        });
-        return (
-          <SettingsShell
-            sections={[
-              {
-                id: "bot-settings",
-                title: "Bots",
-                group: "Bots",
-                icon: BotIcon,
-                items: [{ id: "order", title: "Model order" }],
-                subpages: {
-                  label: "Bots",
-                  empty: "No bots yet.",
-                  entries: BOTS,
-                },
-              },
-            ]}
-            place={place}
-            onPlaceChange={(next, mode) => {
-              asked(next, mode);
-              setPlace(next);
-            }}
-          >
-            {(_, id) => <BotPage id={id} />}
-          </SettingsShell>
-        );
-      }
-      const user = userEvent.setup();
-      render(<CurrentBot />);
-      const chooser = screen.getByRole("combobox", { name: "Choose bot" });
-      expect(chooser).toHaveTextContent("Ada (2)");
-      await user.click(chooser);
-      if (phone) await user.keyboard("{Enter}");
-      else await user.click(screen.getByRole("option", { name: "Ada (2)" }));
-      expect(asked).toHaveBeenLastCalledWith(
-        { section: "bot-settings", subpage: 2, item: null },
-        "push",
-      );
-      expect(chooser).toHaveTextContent("Ada (2)");
-      expect(document.getElementById("order")).not.toHaveAttribute(
-        "data-settings-highlight",
-      );
-    },
-  );
-
-  it("returns a phone to its section entry after choosing a bot", async () => {
+  it("goes back on a phone from a bot to the list, then to Settings", async () => {
     stubPhone();
     const user = userEvent.setup();
     render(<BotsHarness bots={MANY_BOTS} />);
     await user.click(screen.getByRole("button", { name: "Bots" }));
-    await user.click(screen.getByRole("combobox", { name: "Choose bot" }));
-    await user.click(screen.getByRole("option", { name: "Max" }));
+    await user.click(screen.getByRole("button", { name: "Max" }));
     expect(screen.getByRole("region", { name: "Bot 4" })).toBeVisible();
+    // The list stays under the bot's page, out of use.
+    expect(screen.queryByRole("region", { name: "Bots" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Back to settings" }),
+    ).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "All bots" }));
+    expect(screen.queryByRole("region", { name: "Bot 4" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Max" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Max" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Max" })).toHaveFocus();
+
     await user.click(screen.getByRole("button", { name: "Back to settings" }));
     expect(screen.getByRole("button", { name: "Bots" })).toHaveFocus();
   });

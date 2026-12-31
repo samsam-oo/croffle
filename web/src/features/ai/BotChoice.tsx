@@ -412,23 +412,12 @@ export function BotChoice({
   return (
     <SettingsPage
       title={labels.get(bot.id) ?? bot.name}
-      description={t("bots.settings.description")}
-      scope={
-        <div className="flex min-w-0 items-center gap-4 py-1">
-          <BotAvatar
-            name={labels.get(bot.id) ?? bot.name}
-            botId={bot.id}
-            size="xl"
-          />
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-sm font-semibold wrap-break-word">
-              {labels.get(bot.id) ?? bot.name}
-            </span>
-            <span className="text-sm text-muted-foreground">
-              {t("bots.settings.workspace")}
-            </span>
-          </div>
-        </div>
+      picture={
+        <BotAvatar
+          name={labels.get(bot.id) ?? bot.name}
+          botId={bot.id}
+          size="xl"
+        />
       }
       action={
         <span role="status" className="text-sm text-muted-foreground">
