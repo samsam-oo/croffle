@@ -3603,7 +3603,9 @@ describe("archived chats", () => {
         name: new RegExp(`^${title} (?:Chat|Folder)\\b`, "u"),
       }),
     );
-    return within(page).getByRole("button", { name: `Restore ${title}` });
+    return within(page).getByRole("button", {
+      name: new RegExp(`^Restore (?:chat|folder): ${title}$`, "u"),
+    });
   }
 
   /** The engine's tree, with archive changes applied once confirmed. */

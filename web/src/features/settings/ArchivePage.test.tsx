@@ -119,11 +119,11 @@ it("keeps closed history readable while loading and excludes it from folder rest
     }),
   );
   await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
-  const restore = screen.getByRole("button", { name: "Restore Work" });
+  const restore = screen.getByRole("button", { name: "Restore folder: Work" });
   expect(restore).toBeDisabled();
   expect(restore).toHaveAccessibleDescription("Folder · 1 chat");
   expect(
-    screen.queryByRole("button", { name: "Restore Trip" }),
+    screen.queryByRole("button", { name: "Restore chat: Trip" }),
   ).not.toBeInTheDocument();
 });
 
@@ -154,7 +154,7 @@ it("shows only outermost archives, excluding hidden chats and separately archive
   ).toEqual(["Work"]);
   await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   expect(
-    screen.getByRole("button", { name: "Restore Work" }),
+    screen.getByRole("button", { name: "Restore folder: Work" }),
   ).toHaveAccessibleDescription("Folder · 2 chats");
   rerender(
     page(
@@ -177,7 +177,7 @@ it("shows only outermost archives, excluding hidden chats and separately archive
   expect(list().queryByText("Hidden")).not.toBeInTheDocument();
   await user.click(list().getByRole("button", { name: /^Old(?: |$)/u }));
   expect(
-    screen.getByRole("button", { name: "Restore Old" }),
+    screen.getByRole("button", { name: "Restore folder: Old" }),
   ).toHaveAccessibleDescription("Folder · 2 chats · In Work › Plans");
 });
 
@@ -383,7 +383,7 @@ it("searches only visible closed-room messages after opt-in and keeps history re
     screen.getByRole("button", { name: "View history: Trip" }),
   ).toBeEnabled();
   expect(
-    screen.queryByRole("button", { name: "Restore Trip" }),
+    screen.queryByRole("button", { name: "Restore chat: Trip" }),
   ).not.toBeInTheDocument();
   expect(screen.queryByText("Moved to archive")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Back to list" }));
@@ -457,7 +457,7 @@ it("keeps folder results searchable by descendant bots and filters their type", 
   ).toEqual(["Work"]);
   await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   expect(
-    screen.getByRole("button", { name: "Restore Work" }),
+    screen.getByRole("button", { name: "Restore folder: Work" }),
   ).toHaveAccessibleDescription("Folder · 1 chat");
 });
 
@@ -514,12 +514,16 @@ it("recovers metadata and restore errors, preserving the original folder change 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
   await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
-  await user.click(screen.getByRole("button", { name: "Restore Work" }));
+  await user.click(
+    screen.getByRole("button", { name: "Restore folder: Work" }),
+  );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Couldn't restore Work.",
   );
   expect(screen.queryByText("Restored Work.")).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Restore Work" }));
+  await user.click(
+    screen.getByRole("button", { name: "Restore folder: Work" }),
+  );
   expect(await screen.findByText("Restored Work.")).toBeInTheDocument();
   expect(changeTree).toHaveBeenLastCalledWith({
     op: "archive",
@@ -547,7 +551,9 @@ it("lets a restored item go at the press, not when the engine answers", async ()
   await waitFor(() => {
     expect(api).toHaveBeenCalledOnce();
   });
-  await user.click(screen.getByRole("button", { name: "Restore Work" }));
+  await user.click(
+    screen.getByRole("button", { name: "Restore folder: Work" }),
+  );
   expect(list().queryByRole("button")).not.toBeInTheDocument();
   expect(screen.getByText("Restored Work.")).toBeInTheDocument();
   await waitFor(() => {

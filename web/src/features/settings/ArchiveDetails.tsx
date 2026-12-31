@@ -255,9 +255,12 @@ export function ArchiveDetails({
               <Button
                 disabled={!canRestore}
                 onClick={onRestore}
-                aria-label={t("settings.archived.restoreOf", {
-                  title: item.title,
-                })}
+                aria-label={t(
+                  item.kind === "folder"
+                    ? "settings.archived.restoreFolderOf"
+                    : "settings.archived.restoreChatOf",
+                  { title: item.title },
+                )}
                 aria-description={item.detail}
                 className="w-full rounded-full"
               >

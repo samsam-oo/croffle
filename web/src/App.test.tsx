@@ -7932,7 +7932,7 @@ describe("the page in the address", () => {
         }),
       );
       const restore = await screen.findByRole("button", {
-        name: `Restore ${name}`,
+        name: `Restore ${kind}: ${name}`,
       });
       expect(fake.get().changeTree).not.toHaveBeenCalled();
       await user.click(restore);
