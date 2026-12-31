@@ -405,7 +405,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
     }
     let field = match method {
         BotProfile | Skills | Documents | SchedulesChange | ChannelsChange | ConnectedApps
-        | ConnectedAppConsent | IntegrationsChange | VaultChange => "op",
+        | ConnectedAppConsent | IntegrationsChange | VaultChange | ChatTreeChange => "op",
         Manage | AiLogin | VaultRequestsChange => "action",
         _ => return true,
     };
@@ -428,7 +428,9 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
         (BotProfile | Skills | Documents | Manage | ChannelsChange | ConnectedAppConsent, _) => {
             false
         }
-        (SchedulesChange, Some("list" | "now" | "runs"))
+        // The event it logs tells every device already.
+        (ChatTreeChange, Some("fold"))
+        | (SchedulesChange, Some("list" | "now" | "runs"))
         | (ConnectedApps, Some("get"))
         | (IntegrationsChange, Some("apps" | "existing" | "poll"))
         | (VaultChange, Some("browse_provider"))

@@ -2712,6 +2712,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   Open and closed folders show the total unread messages in the chats
   listed inside, never how many chats they hold (owner direction,
   2026-12-29; proposed [0169](docs/adr/0169-unread-messages-on-folders.md)).
+  Closing or opening a folder applies at once on all of the account's
+  devices and is kept (owner direction, 2026-12-31). A folder that opens to
+  show the chat just opened does so on that device alone (drafted in the
+  proposed
+  [batch25-list](docs/adr/ADR-batch25-list-folders-and-reads.md)).
 - Chat explorer and group chats (owner direction, 2026-12-20: several
   chats per bot, bots in the sidebar opening their chats like folders,
   folders inside folders, group chats, a VS Code Explorer-like left

@@ -13,6 +13,8 @@
 //!
 //! Folders hold any chats and nest up to eight deep. Each nested folder
 //! includes its `parent_id` in the response; roots omit it.
+//! `closed` is whether the user closed the folder, on whichever device; it
+//! hides nothing.
 //! `archived` marks only the item itself: clients hide what lies in an
 //! archived folder, and an archived chat stays usable. Nothing is deleted.
 //! `hidden` marks a chat that goes on out of the list (module
@@ -32,7 +34,7 @@
 //! own ([`connected_session`]), listed and changed like any other.
 //!
 //! - `GET /api/chat/tree` answers `{"folders":[{"id":n,"title":"…",
-//!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
+//!   "archived":bool,"closed":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,"hidden":bool,
 //!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
 //!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n,
@@ -79,6 +81,7 @@
 //!   - `{"op":"pin","id":n,"pinned":bool}` pins a chat;
 //!   - `{"op":"archive","kind":"chat"|"folder","id":n,"archived":bool}`;
 //!     archiving a hidden chat ends its hiding;
+//!   - `{"op":"fold","id":n,"closed":bool}` closes or opens a folder;
 //!   - `{"op":"hide","id":n,"hidden":bool}` hides a chat or shows it again;
 //!     hiding an archived chat takes it out of the archive;
 //!   - `{"op":"organize"}` files loose chats and puts folders first at
@@ -188,7 +191,8 @@ const CHATS: &str = concat!(
      FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
 );
 
-const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
+const FOLDERS: &str =
+    "SELECT id, title, archived, closed, parent_id FROM croffle.chat_folders ORDER BY id";
 
 const ROOMS: &str = "\
     SELECT roster_id AS id, id AS room_id, folder_id FROM croffle.roster_rooms ORDER BY roster_id";
@@ -237,6 +241,7 @@ struct Folder {
     id: i64,
     title: String,
     archived: bool,
+    closed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_id: Option<i64>,
 }
@@ -319,6 +324,10 @@ enum Change {
         id: i64,
         archived: bool,
     },
+    Fold {
+        id: i64,
+        closed: bool,
+    },
     Hide {
         id: i64,
         hidden: bool,
@@ -375,6 +384,7 @@ const MOVE_CHAT: &str = "UPDATE croffle.sessions SET folder_id = $2, placed_by_h
 /// Updating the view excludes closed rooms and worker copies just as on read.
 const MOVE_ROOM: &str = "UPDATE croffle.roster_rooms SET folder_id = $2 WHERE roster_id = $1";
 const PIN: &str = "UPDATE croffle.sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
+const FOLD: &str = "UPDATE croffle.chat_folders SET closed = $2 WHERE id = $1";
 /// Shown again, a chat leaves an archived folder for the root, as
 /// [`UNARCHIVE`] does, or it would go from one hidden place to another.
 const HIDE: &str = "\
@@ -487,6 +497,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
             | Change::Archive { archived: true, .. }
             | Change::Hide { hidden: true, .. }
     );
+    let fold = matches!(change, Change::Fold { .. });
     let id = match change {
         Change::Chat {
             bot_id,
@@ -531,6 +542,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
         Change::Archive { kind, id, archived } => {
             update(&mut tx, kind.archive(), id, archived).await?
         }
+        Change::Fold { id, closed } => update(&mut tx, FOLD, id, closed).await?,
         Change::Hide { id, hidden } => update(&mut tx, HIDE, id, hidden).await?,
         // `post` runs these itself.
         Change::Organize {} | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
@@ -538,9 +550,14 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
     if hides {
         super::notice::drop_ineligible(&mut tx).await?;
     }
-    events::append_in(&mut tx, device, notice()).await?;
+    let event = events::append_in(&mut tx, device, notice()).await?;
     tx.commit().await?;
-    state.events.notify();
+    if fold {
+        // Its event alone has each device read the tree, and only once.
+        state.events.notify_of(&event.kind);
+    } else {
+        state.events.notify();
+    }
     Ok(id)
 }
 
