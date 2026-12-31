@@ -25,13 +25,13 @@ pub(super) const PACE: Duration = Duration::from_millis(250);
 const BEAT: Duration = Duration::from_secs(5);
 /// Longest wait for the next part before those shown disappear.
 const SILENCE: Duration = Duration::from_secs(15);
-/// Set to `1` to let rooms see the reply of a bot grow.
+/// Set to `0` to show rooms only that a bot answers, not its reply growing.
 const STREAM_VAR: &str = "CROFFLE_STREAM_ROOM_ANSWERS";
 
-/// [`AppState::stream_answers`] as the engine's environment has it: off unless
-/// asked for.
+/// [`AppState::stream_answers`] as the engine's environment has it: on unless
+/// turned off.
 pub fn stream_from_env() -> bool {
-    std::env::var(STREAM_VAR).is_ok_and(|value| value.trim() == "1")
+    std::env::var(STREAM_VAR).map_or(true, |value| value.trim() != "0")
 }
 
 /// The parts of one answer.
@@ -52,9 +52,10 @@ pub(super) struct Parts {
 
 impl Parts {
     /// The parts of the answer of `bot` to `question`, none of them shown yet.
-    /// This alone decides whether a room gets text before it is posted: only
-    /// with [`AppState::stream_answers`], since no real AI provider has shown
-    /// yet that it keeps to the format. Rooms joined by code get no signal.
+    /// This alone decides whether a room gets text before it is posted: with
+    /// [`AppState::stream_answers`], whichever provider answers. Both keep to
+    /// the format (`tests/fixtures/room_answers.json`); a new one has to show
+    /// that first. Rooms joined by code get no signal.
     pub(super) fn new(state: &AppState, local: &Local, question: &Message, bot: i64) -> Self {
         Self {
             live: state.live.clone(),
@@ -82,26 +83,9 @@ impl Parts {
         local: &Local,
         raw: &str,
     ) -> Result<(), Fault> {
-        if self.over {
+        let Some(text) = self.due(raw)? else {
             return Ok(());
-        }
-        let ready = match ai::body(raw).filter(|_| self.streams) {
-            Some(body) => ai::releasable(body)?,
-            None => "",
         };
-        let text = &ready[self.sent.min(ready.len())..];
-        let quiet = self.heard.map(|heard| heard.elapsed());
-        if text.is_empty() {
-            if self.sent > 0 {
-                if quiet.is_some_and(|quiet| quiet >= SILENCE) {
-                    self.gone();
-                }
-                return Ok(());
-            }
-            if quiet.is_some_and(|quiet| quiet < BEAT) {
-                return Ok(());
-            }
-        }
         transport::authorize_audience(state, local, self.bot).await?;
         self.live.publish(Signal::Part {
             room: self.room.clone(),
@@ -114,6 +98,31 @@ impl Parts {
         self.sent += text.len();
         self.heard = Some(Instant::now());
         Ok(())
+    }
+
+    /// What of `raw` goes out now: new text, or none to tell that the bot still
+    /// answers. `None` for nothing; after [`SILENCE`] that also takes back the
+    /// text shown.
+    fn due<'a>(&mut self, raw: &'a str) -> Result<Option<&'a str>, Fault> {
+        if self.over {
+            return Ok(None);
+        }
+        let ready = match ai::body(raw).filter(|_| self.streams) {
+            Some(body) => ai::releasable(body)?,
+            None => "",
+        };
+        let text = &ready[self.sent.min(ready.len())..];
+        let quiet = self.heard.map(|heard| heard.elapsed());
+        if !text.is_empty() {
+            return Ok(Some(text));
+        }
+        if self.sent == 0 {
+            return Ok(quiet.is_none_or(|quiet| quiet >= BEAT).then_some(""));
+        }
+        if quiet.is_some_and(|quiet| quiet >= SILENCE) {
+            self.gone();
+        }
+        Ok(None)
     }
 
     /// Takes back whatever is shown and shows nothing more.
@@ -137,5 +146,62 @@ impl Parts {
 impl Drop for Parts {
     fn drop(&mut self) {
         self.gone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parts of which `sent` bytes were shown, the last one `ago`.
+    fn parts(live: &Live, sent: usize, ago: Duration) -> Parts {
+        Parts {
+            live: live.clone(),
+            room: "room".into(),
+            question: "question".into(),
+            author: "author".into(),
+            bot: 1,
+            streams: true,
+            sent,
+            heard: Some(Instant::now().checked_sub(ago).expect("a time before")),
+            over: false,
+        }
+    }
+
+    #[test]
+    fn text_disappears_after_fifteen_seconds_without_more() {
+        let live = Live::default();
+        let mut signals = live.subscribe();
+        let raw = "{\"kind\":\"reply\"}\nThree lanterns";
+        let shown = "Three".len();
+
+        let mut early = parts(&live, shown, SILENCE - Duration::from_secs(1));
+        assert_eq!(early.due(raw), Ok(None));
+        assert!(signals.try_recv().is_err());
+        early.posted();
+
+        let mut late = parts(&live, shown, SILENCE);
+        // Text that came in time still counts.
+        assert_eq!(late.due(&format!("{raw} are")), Ok(Some(" lanterns")));
+        assert_eq!(late.due(raw), Ok(None));
+        let (_, signal) = signals.try_recv().expect("the end");
+        assert!(matches!(signal, Signal::Gone { .. }), "{signal:?}");
+        // Nothing comes back, and the end is told once.
+        assert_eq!(late.due(&format!("{raw} are left ")), Ok(None));
+        drop(late);
+        assert!(signals.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_bot_that_wrote_nothing_yet_still_answers() {
+        let live = Live::default();
+        for raw in [
+            "",
+            "{\"kind\":\"offer\",\"draft\":\"Friday ",
+            "Let me look ",
+        ] {
+            assert_eq!(parts(&live, 0, SILENCE).due(raw), Ok(Some("")), "{raw}");
+            assert_eq!(parts(&live, 0, PACE).due(raw), Ok(None), "{raw}");
+        }
     }
 }

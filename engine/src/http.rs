@@ -297,7 +297,7 @@ impl AppState {
             changes,
             live: people::live::Live::default(),
             links: federation::link::Links::default(),
-            stream_answers: false,
+            stream_answers: true,
             nodes,
             ai,
             logins: ai::login::Logins::default(),

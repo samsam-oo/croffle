@@ -6229,10 +6229,12 @@ and their chosen bots, not private bot groups or connected apps.
   no approval allows it. The same holds for whatever that turn starts, such as a
   schedule or work of your other bots, and automatic learning passes over those
   turns. The bot is told so and you find the refused call as `forbidden`.
-- **While a bot answers** the room sees that it does. With
-  `CROFFLE_STREAM_ROOM_ANSWERS=1` in the engine's environment (off by default,
-  not tried with the real AI providers) it also sees the reply grow, never an
-  offer, a refusal or a draft. Each part goes out up to its last whole word, at
+- **While a bot answers** the room sees that it does, and then the reply as it
+  grows, never an offer, a refusal or a draft. `CROFFLE_STREAM_ROOM_ANSWERS=0`
+  in the engine's environment leaves only the first. Tried on 2026-12-31 with
+  Claude Code 2.1.352 and Codex 0.179.0, 18 questions each, some of them asking
+  to break the format; it held every time. Codex sent most of a long reply at
+  once near its end. Each part goes out up to its last whole word, at
   most four a second, after the check for credentials of everything shown so far
   and only while the members and their access are unchanged. A tool call after
   the reply began ends the answer. The parts are not stored and disappear if the

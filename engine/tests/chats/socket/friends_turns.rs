@@ -359,6 +359,88 @@ async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
     }
 }
 
+/// What the real CLIs wrote for synthetic questions, text delta by text delta.
+#[tokio::test]
+async fn recorded_answers_of_both_providers_grow_and_end_as_they_did() {
+    let recorded: Vec<Value> =
+        serde_json::from_str(include_str!("../../fixtures/room_answers.json")).expect("answers");
+    for provider in PROVIDERS {
+        let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
+        shared
+            .fakes
+            .people(&[format!("/doc {}", json!({"op":"context"}))]);
+        for recorded in recorded.iter().filter(|one| one["provider"] == provider) {
+            let pieces: Vec<&str> = recorded["pieces"]
+                .as_array()
+                .expect("pieces")
+                .iter()
+                .map(|piece| piece.as_str().expect("text"))
+                .collect();
+            // The reply waits before its last piece, so that a part shows.
+            let (last, first) = pieces.split_last().expect("a piece");
+            let mut pieces = first.to_vec();
+            pieces.extend(["@pause"; 8]);
+            pieces.push(last);
+            shared.fakes.people_pieces(&pieces);
+            shared.ask("What is it?").await;
+            let mut signals = shared.state.live.subscribe();
+            shared.tick().await;
+            let messages = shared.messages().await;
+            let answer = messages.last().expect("an answer");
+            let case = &recorded["case"];
+            assert_eq!(answer["kind"], recorded["kind"], "{provider} {case}");
+            assert_eq!(answer["text"], recorded["answer"], "{provider} {case}");
+            let (shown, gone) = rest(&mut signals);
+            assert!(!gone, "{provider} {case}");
+            let text = recorded["answer"].as_str().expect("text");
+            if pieces.concat().starts_with("{\"kind\":\"reply\"}\n") {
+                assert!(text.starts_with(&shown), "{provider} {case}: {shown}");
+                assert!(text.len() < 60 || !shown.is_empty(), "{provider} {case}");
+            } else {
+                assert_eq!(shown, "", "{provider} {case}");
+            }
+        }
+        shared.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_room_gets_at_most_four_parts_a_second() {
+    for provider in PROVIDERS {
+        let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
+        let mut pieces = vec!["{\"kind\":\"reply\"}\n"];
+        for _ in 0..40 {
+            pieces.extend(["lantern ", "@pause"]);
+        }
+        shared.fakes.people_pieces(&pieces);
+        shared.ask("What do you count?").await;
+        let mut signals = shared.state.live.subscribe();
+        let mut came = Vec::new();
+        {
+            let mut tick = std::pin::pin!(shared.tick());
+            loop {
+                tokio::select! {
+                    signal = signals.recv() => match signal.expect("a signal").1 {
+                        Signal::Part { text, .. } if text.is_empty() => {}
+                        Signal::Part { .. } => came.push(std::time::Instant::now()),
+                        other => panic!("unexpected {other:?}"),
+                    },
+                    () = &mut tick => break,
+                }
+            }
+        }
+        let (Some(first), Some(last)) = (came.first(), came.last()) else {
+            panic!("no part from {provider}")
+        };
+        let gaps = u32::try_from(came.len() - 1).expect("few parts");
+        assert!(gaps >= 3, "{provider}: {gaps}");
+        // One of them may come late, which brings the next one closer.
+        let least = Duration::from_millis(250) * (gaps - 1);
+        assert!(last.duration_since(*first) >= least, "{provider}: {gaps}");
+        shared.finish().await;
+    }
+}
+
 #[tokio::test]
 async fn a_tool_or_another_message_after_the_reply_line_ends_the_answer() {
     for provider in PROVIDERS {

@@ -621,6 +621,7 @@ tools|people)
     while IFS= read -r piece <&3; do
       case "$piece" in
       @hold) held review ;;
+      @pause) sleep 0.05 ;;
       @message) message=m3 ;;
       /*)
         n=$((n + 1))
@@ -939,6 +940,7 @@ people)
     while IFS= read -r piece <&3; do
       case "$piece" in
       @hold) held review ;;
+      @pause) sleep 0.05 ;;
       @message) begin; answer= ;;
       /*) use "$piece" ;;
       *) delta "$piece"; answer="$answer$piece" ;;
@@ -1562,7 +1564,7 @@ impl Fakes {
 
     /// What every later turn that answers a friend or a shared room writes
     /// after its [`Fakes::people`] calls instead of [`Fakes::review`], one text
-    /// delta each: `@hold` waits like a held review, `@message` begins another
+    /// delta each: `@hold` waits like a held review, `@pause` 50 ms, `@message` begins another
     /// message, and one that starts with `/` is a tool call.
     pub fn people_pieces(&self, pieces: &[&str]) {
         let lines: String = pieces.iter().map(|piece| escaped(piece) + "\n").collect();

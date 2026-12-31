@@ -4743,6 +4743,12 @@ Names are not verified. Joining does not give anyone your device key, AI
 credentials, screen, computer controls or private chats. To talk to a bot
 without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 
+When a bot is asked, the room sees that it is answering and then its reply as
+it is written. Someone can read words that the finished check would have held
+back. To show a reply only once it is finished, set
+`CROFFLE_STREAM_ROOM_ANSWERS=0` in the engine's environment
+([details](docs/security.md#who-can-do-what)).
+
 #### Friends on this engine
 
 Choose **Friends → Add friend** to open the **Add friend** dialog.
