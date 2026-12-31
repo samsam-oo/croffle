@@ -1889,6 +1889,8 @@ a group, pins, chats between folders and folders three levels deep.
 1. **Mac window.** Back and Forward stand clear of the window buttons. The strip
    above the list and the empty parts of the chat's top row drag the window and
    zoom it on a double-click. Every button in that row still takes clicks.
+   Settings keeps the same strip clear above its list and its page, and the
+   window drags by it there too.
 2. **Safari and a real iPhone.** Look at the avatars, the fades above and below
    the thread, and the cards. Messages and links next to a fade must react.
 3. **Header.** Narrow the chat to its minimum width, then try a screen that

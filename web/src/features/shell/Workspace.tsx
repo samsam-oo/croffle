@@ -2666,7 +2666,16 @@ export function Workspace({
                 pane-leaves:grid-rows-subgrid
               `,
           )}
-        />
+        >
+          {/* Settings covers the strip above the rail, so it brings its own.
+              First by order: its page arrives through a portal. */}
+          {macWindow ? (
+            <div
+              data-tauri-drag-region=""
+              className="order-first rail-strip shrink-0"
+            />
+          ) : null}
+        </div>
       </PaneColumns>
       <ChannelApprovals
         engine={engine}
