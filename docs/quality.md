@@ -2208,7 +2208,7 @@ output. Report which scenarios were actually exercised:
   and withdraw access to a non-first bot during generation. No stale
   publication or revived room.
 - From a private direct turn, propose a question on Auto. Check the
-  exact wording and both identities before approving. Deny, revoke
+  exact wording, the friend's bot and the chat before approving. Deny, revoke
   while waiting and retry separately: no unapproved or duplicate post.
   Check that a new private chat opens with the question as its title, that a
   second question can go on there, and that one in a shared chat names everyone who will see it.
@@ -2257,6 +2257,17 @@ output. Report which scenarios were actually exercised:
   later. Edit a question while a bot answers it, and delete one that waits for
   its owner: no second answer, and none at all. Check the menu, the emoji and
   the delete dialog by keyboard and by press and hold on a phone.
+- Run `croffle-engine rooms-in-log status`, then `off` and `on`, with an open and
+  an archived room, one with 192 or more messages and one with a member who left.
+  Nothing may be missing, doubled or unread again.
+- Before raising the number of people in a room, or after changing how posts are
+  stored or delivered, run the
+  [load measurement](adr/0390-friend-and-group-chats-in-the-chat-log.md#load) by
+  itself. It is ignored in ordinary runs.
+- Break the [live link](security.md#live-link) while posting on both sides, put a
+  proxy without WebSockets before one engine, and use a build of the last release
+  as the other server. Everything arrives once and in the same order, and the app
+  names whose server is older.
 - Separately exercise a **legacy invitation room** from an earlier release.
   Creating, inviting and joining must be refused by the engine and missing
   from the app. Reading, writing and closing must go on.

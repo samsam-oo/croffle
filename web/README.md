@@ -210,8 +210,9 @@ and uncheck entries without searching for them again.
 
 A private bot chat is created only when its first message is sent;
 until then the draft lives in page memory. In a chat with friends,
-choose two to eight mutual friends including yourself and up to
-eight bots in total. Pick **Friends**, **My bots** and **Shared bots** in
+choose two to 16 mutual friends including yourself and up to
+eight bots in total; with an older server among them, eight people is the
+limit. Pick **Friends**, **My bots** and **Shared bots** in
 any order. Several bots can have the same owner. Removing a person removes
 their bots, not the reverse. Adding the first friend clears any bots
 preselected by **To**. Check them again under **My bots** to include

@@ -1649,9 +1649,9 @@ like tabs, in an order you set and your devices share (proposed
   To swap places with an adjacent chat, drop on its center.
   **Shared rooms** move into and out of folders and subfolders just
   like private chats. To bring a room back to the main list, drop it
-  before or after a top-level row. You can't pin, rename or individually
-  archive a shared room. Groups with only your own bots work like other
-  private chats.
+  before or after a top-level row. You can also pin, hide and archive one,
+  only for yourself. A new name is for everyone in it. Groups with only your
+  own bots work like other private chats.
   To move a chat, room or folder, drop it on the top third of a
   folder row to place it before that folder, the middle third to move
   it inside, or the bottom third to place it after the folder and all
@@ -1754,9 +1754,10 @@ chat there.
 
 - A message must contain every word you type, in any letter case. Parts of
   words count: "회의" finds "주간회의".
-- Your messages, bots' replies and imported messages are searched. Archived
-  chats and shared rooms are not, nor are tool steps, the captions of images a
-  bot shows, and what a bot had written of a reply that was stopped or failed.
+- Your messages, bots' replies, imported messages and everyone's messages in
+  shared rooms are searched. Archived chats are not, nor are tool steps, the
+  captions of images a bot shows, and what a bot had written of a reply that was
+  stopped or failed.
 - Words with two characters can take longer in a long history. If older
   messages are left, choose **Search older messages**.
 
@@ -2208,8 +2209,9 @@ Save other documents as PDF.
   3 minutes for `/api/chat/files`. The Caddy setup of this repository already
   does.
 
-Files work in chats with your bots in the app, not in shared rooms, Discord or
-Slack. They have not been tried with a real AI CLI, a real phone, Safari or
+Files work in chats with your bots and with friends in the app, not in Discord
+or Slack. In a chat with friends every server needs a version that supports
+them. They have not been tried with a real AI CLI, a real phone, Safari or
 Firefox.
 
 #### Questions from a bot
@@ -4850,11 +4852,11 @@ address, then choose **Share** to confirm.
 
 Your friend can ask those bots right away, as themselves or
 [through their own bot](#questions-and-private-requests). **This includes
-bots you shared before upgrading.** Asking through a bot uses a shared
-conversation, never private **Ask**. Replies use your AI account and can
-reveal information from private memory. Set any limits in your own bot
-harness. **Private instructions saved for friends or rooms no longer
-apply.** Upgrading doesn't erase them.
+bots you shared before upgrading.** A question their bot sends for them goes to
+a private chat that you don't see, unless they choose a shared one. Replies use
+your AI account and can reveal information from private memory. Set any limits in
+your own bot harness. **Private instructions saved for friends or rooms no
+longer apply.** Upgrading doesn't erase them.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
@@ -5071,9 +5073,9 @@ in the room and asks no bot, even if there's just one.
 - **Format and reply.** Messages show Markdown and `mermaid` diagrams, with
   the same [formatting tools](#keyboard-shortcuts) as in a chat with bots.
   You can [reply to a message](docs/adr/0362-reply-to-a-message.md) as in a
-  chat with a bot, unless someone from another server is in the room or it is a
+  chat with a bot, unless someone's server is too old for it or it is a
   [legacy room](#legacy-invitation-rooms). New messages show when they were
-  sent, those from another server when they arrived. An unsent message stays
+  sent, or with an older server when they arrived. An unsent message stays
   with its room while the page is open.
 
 **Need something from your bot?** Mention it in the conversation.
@@ -5087,22 +5089,16 @@ approval waits under "Channel approvals". Share only a bot whose reach you would
 lend to that person, or set it to Manual
 ([risks](docs/security.md#who-can-do-what)).
 
-**From a private chat with your bot**, you can ask a friend's bot if
-you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)
-in **Friends**. There are two ways to ask:
-
-- Write something like “Ask Jisu if she's free tomorrow evening.” If
-  your bot proposes a question, check both bots, the `@username` and
-  the exact question on **Approval needed**, and which chat it goes to.
-  **Deny** sends nothing; **Approve** sends that question, even if you
-  usually use Auto. It opens a private chat with the friend's bot that only
-  you see, or goes on in one you have. Select **Open chat** to see it. Your
-  bot tells you the answer in the chat where you asked, however long it takes.
-  To ask in a shared chat instead, say so: everyone there sees the
-  question and the answer.
-- Or choose **Ask a friend's bot**, select a bot, write a **Private brief**
-  and review it. **Confirm and ask** lets your bot compose and send the
-  question without showing you the final wording first.
+**From a private chat with your bot**, you can ask a bot that a friend has
+[shared with you](#chat-and-share-bots-with-friends) in **Friends**. Write
+something like “Ask Jisu if she's free tomorrow evening.” If your bot proposes a
+question, check the friend's bot, the `@username` and the exact question on
+**Approval needed**, and which chat it goes to. **Deny** sends nothing;
+**Approve** sends that question, even if you usually use Auto. It opens a private
+chat with the friend's bot that only you see, or goes on in one you have. Select
+**Open chat** to see it. Your bot tells you the answer in the chat where you
+asked, however long it takes. To ask in a shared chat where your bot takes part,
+say so: everyone there sees the question and the answer.
 
 In a shared chat, both people and [anyone added later](#add-people-or-bots-to-a-chat)
 can see the question and reply.

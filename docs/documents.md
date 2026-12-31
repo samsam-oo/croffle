@@ -2608,9 +2608,9 @@ For example, when asked
 /friends {"op":"ask","target":"<TARGET_FROM_LIST>","chat":"new","text":"Is Jisu free tomorrow evening?"}
 ```
 
-- `list` finds eligible targets, not an account directory. The sending
-  bot and the friend's bot must each be shared with the other person in
-  Friends. Earlier shares count; room-only access doesn't. Use the
+- `list` finds eligible targets, not an account directory. The friend's bot
+  must be shared with you in Friends; the bot that asks needn't be shared
+  with them. Earlier shares count; room-only access doesn't. Use the
   returned `target`, not a display name or a bot number. Each target has
   `chats`, your private chats with that bot, and `rooms`, the shared chats it is
   in, both with their IDs and titles, latest first, at most 8 each.

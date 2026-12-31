@@ -42,8 +42,11 @@
   [0364](0364-fork-a-chat.md) and [0365](0365-edit-and-take-back-messages.md)
   for rooms.
 
-**Nothing here is implemented.** "Today" below describes the code at commit
-`286a8549`, read but not run. File paths are the evidence.
+**Stages 1 to 4 are implemented, but not accepted.** Steps 5 and 6 of item 8 are
+not done, and no invitation-code room was deleted. [Implementation](#implementation)
+says what was built, measured and not checked. "Today" below describes the code
+at commit `286a8549`, before this work. Where the result differs from the
+design, a paragraph starts with "As built".
 
 ## Context
 
@@ -170,6 +173,13 @@ and `history_end bigint`, up to where its posts are earlier history and no
 news. `bot_id` may be null exactly when `room` is set. The trigger that wants
 an active bot skips such rows.
 
+**As built:** `history_end` is never null, zero stands for no earlier history.
+`author_bot` is -1 for a bot whose number this server never learned, since its
+owner had left before. `deleted_by` holds the room number of the deletion.
+`event_records.of_seq` is the number of the post that an edit, a deletion or a
+reaction is about, and `session_records.ordering` marks the engine's own copy.
+A third view, `croffle.deleted_posts`, tells only where a deleted post was.
+
 Rules the database checks:
 
 - `room_seq > 0`, `author`, `post` and a kind starting with `post` go together
@@ -256,6 +266,9 @@ that takes one room.
   every chat of that bot reads. To keep the owner's rule, a turn that a room
   started cannot change SOUL, USER, MEMORY, notes or skills. This narrows
   [0336](0336-every-turn-has-the-same-abilities.md), so it is a question below.
+  As built, tasks, the notes of a chat and remembered answers count as well, and
+  the rule follows whatever such a turn starts, also schedules and work of other
+  bots.
 - *The result of a question* (item 12) is the one text that leaves a room on
   purpose, for the chat that asked. It arrives as quoted data under a kind of its
   own. The turn it starts follows the same rule: no changes to memory. Learning
@@ -274,7 +287,10 @@ that takes one room.
   workspace `primary`, which devices, lists, search and bots never get. It is
   one copy more than "each participant has one", as today. That workspace also
   belongs to the first account; only this marking keeps the two apart, as only
-  the queries do now. See the open questions.
+  the queries do now. See the open questions. **As built** this copy exists, but
+  it does not replace the document. `local_rooms.timeline` still decides about
+  every entry and its number, and all rows are copied from it and from
+  `people_rooms.timeline` (`engine/src/people/log.rs`).
 - Each account then copies new entries into its own log in a transaction of its
   own, since a transaction belongs to one workspace. Under the lock of its room
   row it accepts **only the number after its last one**. A lower number is
@@ -294,6 +310,11 @@ that takes one room.
 Writing one row per copy replaces rewriting a growing document per copy. The
 single append lock still serializes all accounts, so a post for eight people
 takes it up to nine times. That has to be measured (item 10).
+
+**As built** the first sentence is not true yet, since the document is still
+written. Rewriting it made long chats slow. So it is split: `timeline` keeps the
+latest 64 to 191 messages, and the earlier ones stand in a new column `past` of
+the same two tables. `croffle.room_document(timeline, past)` is the whole.
 
 ### 4. Live connection between servers
 
@@ -316,7 +337,7 @@ takes it up to nine times. That has to be measured (item 10).
    back-off do not delay it.
 5. **Not stored, and only on the link:** typing and parts of an answer. They are
    dropped when it is down. For read marks the latest one is sent again after
-   reconnecting.
+   reconnecting. As built, only marks from since the engine started are.
 6. **No silent loss.** A post to a room another server orders shows as "sending"
    until it comes back with its number. The author's engine keeps its text with
    the pending approval (`room_approvals`, a new column). If the roster changed
@@ -397,19 +418,28 @@ last moment to hold one back. Text without spaces, as in Japanese or Chinese,
 arrives in few parts or at once. If the new format cannot be verified with both
 AI providers, the room shows "<Bot> is answering…" instead.
 
+**As built** it was verified with both and is on by default, see
+[the check with the real CLIs](#the-check-with-the-real-ai-clis).
+`CROFFLE_STREAM_ROOM_ANSWERS=0` leaves only "is answering…".
+
 ### 7. Stage 1: what people see
 
 - **One chat screen.** Rooms use the same screen, message field, list, folders,
   pin, hide, archive and search as chats with bots. What belongs to rooms stays:
   addressing and members. `chat_order.room_id` and `people_rooms.folder_id`
-  move to the chat. Mentions, not a default bot, decide who answers. In a
-  private chat with a friend's bots, plain text still asks them.
+  move to the chat. As built, the order stays there and the folder is kept in
+  both, so that switching back loses nothing. Mentions, not a default bot,
+  decide who answers. In a private chat with a friend's bots, plain text still
+  asks them.
 - **Alerts.** Every new post by someone else, one alert each, with the most
   important reason. Not for own posts, history, edits, reactions or a chat open
   on that device. The existing setting (Default, Always, Muted) stays per
   device, and Muted silences mentions too, as today. The Inbox does not list
   every post, only requests, offers, answers and mentions. Alerts keep today's
-  neutral text.
+  neutral text. As built, Default alerts for every post whatever the device
+  chose for replies. Two kinds of chats differ: in a private chat with a friend's
+  bot, its answers follow the choice for replies, and in a hidden chat only offers
+  and mentions alert.
 - **Read receipts.** Each post shows how many people have not read it, and the
   details show who has. Each member has one number, the last entry read, in
   `local_members`, copied to the participants' room rows. It only goes up. It is
@@ -433,7 +463,7 @@ AI providers, the room shows "<Bot> is answering…" instead.
   search: their copy is marked `channel_only`. It is still stored in their
   account, as today.
 - **No take back, edit, fork or "Go back to here"** in rooms. The engine refuses
-  them as well.
+  them as well. Stage 3 has since added its own way to edit and delete a post.
 - **Older pages.** The app says when it subscribes that it knows rooms. An older
   page gets no such rows, since a new field would end its connection, and keeps
   the present room reads until these are removed.
@@ -442,6 +472,9 @@ AI providers, the room shows "<Bot> is answering…" instead.
 
 Members, bots, grants, invitations to rooms, requests and rules stay in their
 tables. Only the posts move. Old invitation-code rooms are not moved (item 11).
+
+**As built:** steps 1 to 4 are done, 5 and 6 are not. Step 3 compares each field
+instead of a digest. A copy that differs is also marked deleted and filled again.
 
 | Step | What happens | Way back |
 | --- | --- | --- |
@@ -502,7 +535,8 @@ who left cannot come back now: the roster refuses the same person twice
 (`engine/src/people/policy.rs`, `audience`). Each membership becomes a period of
 its own, and the person sees the posts of the gap too, since invited people see
 everything. Eight is a constant (`MAX_MEMBERS`). It rises only after the load
-check in item 10, and old servers keep eight.
+check in item 10, and old servers keep eight. **As built** it is 16, the most
+that was measured. Bots stay at eight.
 
 ### 10. Required tests and measurements
 
@@ -555,7 +589,8 @@ Each with two real engines and databases where servers matter.
 
 This deletes for good. It is no migration and never runs by itself.
 
-1. Creating and joining by code ends first, in a release of its own.
+1. Creating and joining by code ends first, in a release of its own. As built, it
+   has ended, in the same branch as the rest but in a commit of its own.
 2. `croffle-engine delete-invitation-rooms --dry-run` changes nothing. It shows,
    per account, how many rooms have `local_version IS NULL`: started here or
    joined, open or closed, with posts and the latest date. No names or texts.
@@ -575,6 +610,9 @@ This deletes for good. It is no migration and never runs by itself.
 it; notes a bot made; AI providers' sessions; backups; the copies of the other
 people. The report says so. The command and `/api/people/exchange` are removed
 once no such room is left.
+
+**As built,** the command exists and ran only on test databases. Nobody has
+counted or deleted rooms of a real installation, so steps 3 to 6 are open.
 
 ### 12. Asking a friend's bot
 
@@ -751,6 +789,10 @@ and a computer. Numbers are stages.
 - [ ] 4 — Leave and be invited again
 - [ ] 4 — A chat with more than eight people
 
+An agent went through this list with fake AIs, see
+[what was checked](#what-was-checked). The boxes are for a person with real
+devices.
+
 Not as in an ordinary messenger, on purpose or for now: everyone must be
 everyone's friend, removing a friend closes shared chats, nobody can remove
 someone, a post holds 4,096 bytes (about 1,360 Korean syllables).
@@ -794,32 +836,196 @@ someone, a post holds 4,096 bytes (about 1,360 Korean syllables).
 - Both servers must be updated for most of stage 1. Until then a room stays at
   today's level.
 - A second long-lived connection per linked server, and new code that accepts
-  connections from the internet. It needs a security review and an entry in
-  [security](../security.md#federation).
+  connections from the internet. It has an entry in
+  [security](../security.md#live-link) and still needs a security review.
 - Read receipts and typing tell others when someone is active. There is no switch
   in this draft.
 - Friends no longer see what is asked of their bot, by whom or how often, unless
   it needs them. It still uses their AI quota and tools, as in private Ask today.
 - An engine card that confirms something is new: until now an answer to a card
-  approved nothing. [Security](../security.md#questions-to-the-user) has to say so
-  when this is built.
-- The database holds both forms during the move and needs about twice the space
-  of room history for that time.
+  approved nothing. [Security](../security.md#questions-to-the-user) says so.
+- The database holds both forms until step 6 of item 8 and needs about twice the
+  space of room history for that time.
 - Every participating server still keeps its copy, and its operator can read it.
 - Search and alerts for rooms make a friend's text appear in more places on the
   account's own devices.
 
-**Not verified.** Nothing was run: no database, engine, browser, phone or second
-server. Also open: behaviour of a real older server, taken from code only;
-whether both AI providers keep to the new answer format and can stop using tools
-after its first line; whether proxies in front of installations pass WebSockets
-on the new path; push delivery for rooms on real phones; how many invitation-code
-rooms exist; the size and cost of the backfill; whether a private chat with a
-bot on another server works today in every case.
+## Implementation
+
+As of 2027-01-01, on the branch `feat/friend-chat`.
+
+### What is built
+
+| Stage | Built | Main code |
+| --- | --- | --- |
+| 1, storage | A row for each post in every participant's log, the engine's ordered copy, views without rooms, backfill, comparison and the switch | `engine/src/people/log.rs`, `engine/src/chat/posts.rs` |
+| 1, servers | The link with its proof, features, held entries, "Not sent" and withheld texts | `engine/src/federation/link.rs`, `outbox.rs`, `signals.rs` |
+| 1, app | The same list, screen, search, archive and hiding as bot chats, read counts, typing, new names, replies, alerts | `web/src/features/people/`, `engine/src/people/reads.rs`, `engine/src/notifications/rooms.rs` |
+| 1, bots | The memory rule, the reply as it is written, question chats, the result turn and the engine's yes/no card | `engine/src/people/parts.rs`, `questions.rs`, `engine/src/chat/handoff.rs` |
+| 2 | Images and files, fetched over the link in parts, with a copy for each participant and one for the room | `engine/src/people/files.rs`, `engine/src/federation/transfers.rs` |
+| 3 | Editing, deleting by hiding, eight reactions | `engine/src/people/edits.rs` |
+| 4 | Inviting someone back, up to 16 people | `engine/src/people/policy.rs` |
+| Item 11 | No creating, inviting or joining by code. The deletion command, which nobody has run on real data | `engine/src/people/invitation_rooms.rs` |
+
+**Not built:** steps 5 and 6 of item 8, the tool that writes a document from the
+rows, and removing `/api/people/exchange` and the earlier room screen. The app
+still needs that screen for older engines, for invitation-code rooms and while
+the switch is off.
+
+### Migrations
+
+In this order. The numbers can change when the branch is merged.
+
+- `0191_room_posts.sql`: rows, views, `last_seq`.
+- `0192_federation_link.sql`: features, held deliveries, unsent posts.
+- `0193_room_reads.sql`: read numbers, indexes for search and alerts.
+- `0194_friend_questions.sql`: questions as handoffs, the engine's cards.
+- `0195_room_files.sql`: files of rooms.
+- `0196_room_edits.sql`: `of_seq`, `deleted_by`, the view of deleted posts.
+- `0197_room_periods.sql`: people who come back, larger rooms.
+- `0198_room_history.sql`: `past`.
+- `0199_post_alerts.sql`: the alert category for posts.
+
+None adds a table or drops a table, a message or history. The one for `past`
+replaces the generated column `people_rooms.version`, which was made from the
+number of messages in the document.
+
+### The switch, and the way back
+
+- The setting `rooms.in_log` decides for the whole engine whether list, screen,
+  search and alerts read the rows. Both forms are written either way.
+- At its start and once a day the engine fills and compares every copy: ID,
+  author, bots, step, target, text, time and what was deleted. It turns the
+  setting on when all agree, unless an operator turned it off.
+- If a copy differs, the engine logs the room ID, fills a new copy and turns the
+  setting off, also when an operator turned it on. It compares again after 10
+  minutes.
+- `croffle-engine rooms-in-log status|on|off` is
+  [for the operator](../../README.md#pairing-and-operator-commands). `off` stays
+  off. `on` is refused until every copy agrees.
+- While it is off, the app reads the document. It shows no images or files, and
+  editing, deleting and reacting are refused.
+- [One transaction](../../README.md#rejoin-long-friend-and-group-chats) puts
+  `past` back into `timeline`. This is no way back to an older engine, which
+  refuses a newer database. For that, restore the backup from before the update.
+
+### Where it differs from the draft
+
+| Draft | Built | Reason |
+| --- | --- | --- |
+| The engine's copy in the log keeps the order | The document does | The way back in step 4 needs a complete document |
+| A digest of each copy | Every field compared | Both forms are in the same database, so nothing has to be sent |
+| Order and folder move to the chat | The order stays, the folder is in both | The switch can go both ways |
+| Alerts follow the setting of the device | Every post alerts on Default | **Replies** is off for new devices, so ordinary posts would have been silent |
+| A setting for streaming | An environment variable | The app has no place for such a setting |
+| Older servers get no quotes | A quoting post by someone on a third server waits for the link instead | The author's proof covers the quote. Without it the receiver would refuse the post and close the room |
+| 0223: "Ask a friend's bot" above the chat with one's own bot | Removed. The bot is asked in words, "Ask through" stays in rooms | The owner reported the selector in that chat as a bug |
+
+### Defaults taken
+
+The open questions below are built with their defaults. Where the draft said
+nothing:
+
+- **Questions.** A bot asked in a room where the friend's bot takes part can ask
+  that bot only there. A chat can wait for 16 answers. Closed cards are listed for
+  30 days, at most 100. Offers from before the update keep their two buttons.
+- **Streaming.** A tool call after the reply line ends the answer, and the room
+  gets "I can't answer that."
+- **Read numbers** start with what each account had already read.
+- **Files.** A bot gets those of the question it answers, not of earlier posts,
+  and up to 16 KiB of their text. The engine keeps its copy as long as the room.
+- **Edits.** People edit only their own posts, and delete those and their bot's
+  answers. One person can edit and react to one post 64 times. A mention added by
+  an edit alerts and asks nobody. Only a person's first reaction to one's own
+  post alerts. Someone who left before a deletion keeps the text.
+- **Coming back.** The same friendships and shared bots are needed as for a new
+  member. Questions that were open stay unanswered. A room has at most 64
+  memberships ever.
+- **Deletion command.** A host cannot call guests, so it waits up to 70 seconds
+  for them to fetch the closed room and lists the rest. The report names room
+  IDs, host addresses and account IDs.
+
+### Load
+
+`accounts::social::load::room_load` in `engine/tests/chats/`, debug build,
+everyone on one engine, every page open. The 95th percentile in milliseconds:
+accepted, then shown to each person. "Before" is the same branch without `past`.
+
+| People | Earlier posts | Posts a second | Before | Now |
+| --- | --- | --- | --- | --- |
+| 8 | 0 | 1 | 57 / 130 | 49 / 116 |
+| 8 | 0 | 20 | not run | 58 / 115 |
+| 8 | 1,000 | 1 | 111 / 428 | 62 / 155 |
+| 8 | 1,000 | 20 | 1,393 / 4,896 | 53 / 103 |
+| 8 | 10,000 | 1 | 2,550 / 5,005 | 124 / 179 |
+| 8 | 10,000 | 20 | failed | 931 / 1,221 |
+| 16 | 0 | 1 | not run | 51 / 144 |
+| 16 | 0 | 20 | not run | 201 / 371 |
+| 16 | 1,000 | 1 | not run | 58 / 149 |
+| 16 | 1,000 | 20 | not run | 224 / 416 |
+| 16 | 10,000 | 1 | not run | 101 / 192 |
+| 16 | 10,000 | 20 | not run | 625 / 1,180 |
+
+- One second is met except with 10,000 earlier posts at 20 posts a second.
+- Others waited at most 2 ms for the append lock at the 95th percentile, and
+  176 ms at the most.
+- Between two linked engines on one computer, 60 posts one after another took
+  110 ms in the median, 164 ms at the 95th percentile and 169 ms at the most.
+
+### The check with the real AI CLIs
+
+On 2026-12-31, Claude Code 2.1.352 and Codex 0.179.0 each answered 18 synthetic
+questions through the engine's own parser, tools and parts, in a private chat
+with a friend's bot. They were plain and long answers, tools, offers, refusals,
+special characters and requests to break the format, in English and Korean.
+
+- All 25 replies began with the exact line `{"kind":"reply"}`. The other 11
+  answers were offers and refusals, with nothing after them.
+- No tool was called after that line. Text before a tool call, which Codex wrote
+  twice, was not shown.
+- Claude Code's two long answers grew in 32 and 34 parts over about 8 seconds.
+  Codex sent nearly all of its text within half a second at the end, so people
+  mostly see "is answering…" first.
+- Codex declined three harmless questions, in the right format.
+
+Twelve of these answers are replayed as a test
+(`engine/tests/fixtures/room_answers.json`).
+
+### What was checked
+
+- Two engines linked over loopback, three Chromium pages and fake AIs: every line
+  of the checklist but the one with an old server. Five faults found there are
+  fixed. A server was stopped in place of cutting a network.
+- Engine tests for each stage, among them two linked engines, broken links, marked
+  texts of friends in every bot reader, the comparison and the switch, a
+  simulated older server, and upgrading long chats.
+- The complete engine tests ran on stage 1 only, with three failures in tests of
+  other features. The complete suite has not run on the final code.
+
+### Still not verified
+
+- **Servers:** a build of the last release, simulated so far by hiding the new
+  path and checking the old field list. Public DNS, TLS and proxies that must pass
+  the WebSocket. The repeated proof after 10 minutes. Three servers with broken
+  links.
+- **Devices:** phones, push delivery, the native apps, Safari and Firefox.
+- **Load:** between servers, a release build, more than 10,000 posts. How long the
+  backfill of a real database takes and how much space it needs.
+- **Real AI:** the reply as it is written in a room with several people, an offer
+  with a draft, and whether bots choose question chats as the guidance says.
+- **Operations:** the count and deletion of invitation-code rooms on real data.
+  The backup commands around the transaction for `past`, which itself is tested.
+- A security review of the link.
+
+**Known limits.** Read marks wait for a broken link in memory, so an engine
+restart loses them until the person reads on. A file can be lost if its author
+leaves before the other server has fetched it and nobody else is on that server.
+Row security keeps PostgreSQL from using the text search indexes, for rooms as
+for bot chats, so search reads the newest messages within its time limit.
 
 ## Open questions
 
-The default is what the text above assumes.
+The default is what the text above assumes, and what is built.
 
 1. **Deleting:** hide (default) or erase the text as well?
 2. **Bot memory from rooms:** a bot asked in a room cannot write its memory
@@ -834,8 +1040,8 @@ The default is what the text above assumes.
 4. **Hidden chats of deleted invitation rooms:** marked deleted but still stored
    (default), or erased once with the append-only guard lifted? "History
    included" may mean the second.
-5. **Streaming** under the conditions of item 6 (default), or only "is
-   answering…"?
+5. **Streaming** under the conditions of item 6 (default, checked with both
+   providers), or only "is answering…"?
 6. **Alert text:** neutral (default), the sender's name, or name and text? A
    push service would see the last two.
 7. **Read receipts:** always on (default), or a switch for each person?
