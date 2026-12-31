@@ -40,6 +40,8 @@ export default {
     "Only on this device. New keys are saved as soon as you press them.",
   "shortcuts.keyboardHint":
     "Available on devices with a keyboard. Shortcuts do not act while composing text.",
+  "shortcuts.zoomHint":
+    "{larger} and {smaller} make the app larger and smaller, and {reset} brings back 100%. These keys can’t be changed.",
   "shortcuts.empty": "No matching shortcuts",
   "shortcuts.empty.hint": "Try another search or turn off the filter.",
   "shortcuts.clearFilters": "Clear search and filter",

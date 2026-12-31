@@ -1891,6 +1891,12 @@ a group, pins, chats between folders and folders three levels deep.
    zoom it on a double-click. Every button in that row still takes clicks.
    Settings keeps the same strip clear above its list and its page, and the
    window drags by it there too.
+   Zoom the app to 50, 75, 150 and 200 % with ⌘ and `-` or `+`, also on the
+   number pad ([ADR 0392](adr/0392-zoom-the-desktop-app.md), proposed): the
+   buttons stay clear and the strip still drags, also in a narrow window. The
+   size is there after a restart, a reload and another server. In a bot's
+   browser under your control the keys zoom only its page. Quick chat stays at
+   100 %; check that on Windows too.
 2. **Safari and a real iPhone.** Look at the avatars, the fades above and below
    the thread, and the cards. Messages and links next to a fade must react.
 3. **Header.** Narrow the chat to its minimum width, then try a screen that

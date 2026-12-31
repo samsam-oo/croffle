@@ -932,7 +932,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     owner-directed; not tried on a real device),
     plus dragging and
     zooming the window on macOS, where the page fills the window under the
-    system's window buttons (directed by the owner on 2026-12-22).
+    system's window buttons (directed by the owner on 2026-12-22), and on
+    computers one that makes the page a step larger or smaller
+    ([0392](docs/adr/0392-zoom-the-desktop-app.md), proposed).
     For notifications the shell offers `macos_notifications` and
     `macos_notify` on Mac, `ios_notifications` on iPhone,
     `android_notifications` on Android, and `notification_key`,
@@ -1236,6 +1238,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   on this device, with a visible reset beside changed bindings
   ([0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md),
   [0384](docs/adr/0384-settings-as-a-wide-screen.md), proposed).
+  In the desktop apps ⌘ or Ctrl with `+`, `-` or `0` zooms the app between
+  50 and 200 %, unless a bot's browser under the user's control takes the key
+  ([0392](docs/adr/0392-zoom-the-desktop-app.md), proposed); in a browser the
+  browser zooms.
   Escape stops a running reply (next item).
   Backspace outside a field focuses the open chat's message field, asked
   for by the user on 2026-12-29, and never goes back a page.
@@ -4034,7 +4040,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Linux since the proposed [0297](docs/adr/0297-light-dark-and-system-on-every-device.md),
   the theme, Compact Mode, the chat list's width, the language and changed
   shortcuts survive a restart, per
-  server, in the app's own `preferences.json`; the webview stays private and
+  server, in the app's own `preferences.json`; on computers the page's zoom
+  does too, once for all servers
+  ([0392](docs/adr/0392-zoom-the-desktop-app.md), proposed);
+  the webview stays private and
   nothing else of the page is stored. Being built; not verified on real macOS
   or Windows.
 - In browsers and native apps, three dots appear on mobile during startup,

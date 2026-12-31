@@ -1,4 +1,5 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   act,
   cleanup,
@@ -8,7 +9,15 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   EnvelopeSchema,
@@ -16,6 +25,7 @@ import {
 } from "../../generated/croffle/v1/envelope_pb";
 import { RpcMediaOpenSchema } from "../../generated/croffle/v1/rpc_pb";
 import { Input } from "../../ui";
+import { zoomByKeys, zoomKey, type ZoomStep } from "../../zoom";
 import { mediaUrl } from "../screen/media";
 import { offerDock } from "../screen/dock";
 import type { Place } from "../screen/useCorner";
@@ -32,8 +42,6 @@ import {
   pictureZoom,
   typedParts,
   webAddress,
-  zoomKey,
-  type ZoomStep,
 } from "./input";
 import {
   CONNECT_TIMEOUT_MS,
@@ -1134,6 +1142,41 @@ describe("input", () => {
     expect(actions()).toEqual([]);
     fireEvent.click(button("Return control to Ada"));
     expect(zoomKeyDown("-", button("Take control"))).toBe(true);
+  });
+
+  it("zooms only the page while its keys go there in an app that zooms itself", async () => {
+    pictures(1280);
+    const calls: unknown[] = [];
+    mockIPC((command, args) => {
+      calls.push([command, args]);
+    });
+    document.documentElement.dataset["croffleZoom"] = "true";
+    onTestFinished(() => {
+      delete document.documentElement.dataset["croffleZoom"];
+      clearMocks();
+    });
+    zoomByKeys();
+    const { actions } = await control();
+    const press = async (key: string, on: Element) => {
+      fireEvent.keyDown(on, { key, ctrlKey: true });
+      await wait(0);
+    };
+    await press("-", field());
+    expect(actions()).toEqual([{ type: "zoom", percent: 90 }]);
+    // Also at the end of its sizes, where nothing is left to do.
+    for (let step = 0; step < 8; step += 1) await press("-", field());
+    expect(screen.getByText("50%")).toBeInTheDocument();
+    expect(calls).toEqual([]);
+
+    await press("-", screen.getByLabelText("Address"));
+    expect(calls).toEqual([["zoom_page", { step: -1 }]]);
+    fireEvent.click(button("Return control to Ada"));
+    await press("+", button("Take control"));
+    expect(calls).toEqual([
+      ["zoom_page", { step: -1 }],
+      ["zoom_page", { step: 1 }],
+    ]);
+    expect(actions().filter(({ type }) => type === "zoom")).toHaveLength(1);
   });
 
   it("refuses an address with a login and opens a plain one in a new tab", async () => {

@@ -29,7 +29,8 @@
 //! which the user confirms in a separate, local-only window. Everywhere the
 //! shell keeps how the page looks and its changed keyboard shortcuts, and
 //! shows what is around it in the same theme; see `preferences` and
-//! `surroundings`. On both platforms and Linux, the page can discover standard
+//! `surroundings`. On a computer the page can ask for one step of zoom; see
+//! `zoom`. On both platforms and Linux, the page can discover standard
 //! bot installations and request their files with a separate confirmation for
 //! each load; see `desktop`.
 //!
@@ -78,6 +79,8 @@ mod surroundings;
 mod windows_alerts;
 #[cfg(windows)]
 mod windows_window;
+#[cfg(desktop)]
+mod zoom;
 
 use std::sync::Arc;
 
@@ -268,6 +271,7 @@ const dark = matchMedia('(prefers-color-scheme: dark)').matches;",
         desktop::import::MARKER,
         preferences::MARKER,
         quick_chat::MARKER,
+        zoom::MARKER,
     ])
 }
 
@@ -1073,6 +1077,8 @@ fn engine_capability(origin: &EngineOrigin) -> CapabilityBuilder {
     let capability = SERVER_PERMISSIONS
         .into_iter()
         .fold(capability, CapabilityBuilder::permission);
+    #[cfg(desktop)]
+    let capability = capability.permission(zoom::PERMISSION);
     #[cfg(any(target_os = "macos", windows, test))]
     let capability = capability.permission("allow-set-quick-chat-shortcut");
     #[cfg(target_os = "macos")]
@@ -1276,6 +1282,8 @@ fn start() -> Result<(), String> {
             desktop::prompt::node_answer,
             preferences::load_preferences,
             preferences::save_preferences,
+            #[cfg(desktop)]
+            zoom::zoom_page,
             #[cfg(any(target_os = "macos", windows, test))]
             crate::quick_shortcut::set_quick_chat_shortcut,
             #[cfg(any(target_os = "macos", windows, test))]
@@ -1328,6 +1336,8 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", windows, test))]
             app.add_capability(desktop::prompt::capability())?;
             app.manage(preferences::Turns::default());
+            #[cfg(desktop)]
+            app.manage(zoom::Zoom::load(app.handle()));
             // Without an engine the launcher follows the system.
             let origin = initial
                 .as_ref()
@@ -1389,6 +1399,7 @@ fn start() -> Result<(), String> {
             let window = window.initialization_script(desktop::import::MARKER);
             #[cfg(all(target_os = "linux", not(test)))]
             let window = window.on_page_load(|window, page| {
+                zoom::loaded(window.as_ref(), &page);
                 if page.event() == tauri::webview::PageLoadEvent::Started {
                     desktop::revoke(window.app_handle());
                 }
@@ -1420,6 +1431,8 @@ fn start() -> Result<(), String> {
             };
             #[cfg(not(any(windows, target_os = "android")))]
             let window = window.initialization_script(preferences::MARKER);
+            #[cfg(all(desktop, not(windows)))]
+            let window = window.initialization_script(zoom::MARKER);
             // The page fills the whole window; the system still draws the
             // window buttons and handles resizing and full screen.
             #[cfg(target_os = "macos")]
@@ -1437,7 +1450,10 @@ fn start() -> Result<(), String> {
             let window = {
                 #[cfg(not(windows))]
                 let window = window.initialization_script(desktop::MARKER);
-                window.on_page_load(|window, page| desktop::loaded(window.as_ref(), &page))
+                window.on_page_load(|window, page| {
+                    zoom::loaded(window.as_ref(), &page);
+                    desktop::loaded(window.as_ref(), &page);
+                })
             };
             // No bar with arrows and a check mark above the keyboard.
             #[cfg(target_os = "ios")]

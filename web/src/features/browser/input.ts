@@ -3,6 +3,8 @@
  * actions of the browser socket in `session.ts` (ADR 0079).
  */
 
+import type { KeyPress, ZoomStep } from "../../zoom";
+
 /** One change the user makes in the browser while in control. */
 export type BrowserAction =
   | {
@@ -60,12 +62,6 @@ export function byteLength(text: string): number {
   return encoder.encode(text).length;
 }
 
-/** The held keys of a key event that `pageKey` reads. */
-export type KeyPress = Pick<
-  KeyboardEvent,
-  "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"
->;
-
 /**
  * The `press` key of a key event, or null for one whose text arrives as
  * input instead. Command stands for Control, which the browser on the node
@@ -89,52 +85,6 @@ export function pageKey(event: KeyPress): string | null {
   return letter === undefined || letter === "v"
     ? null
     : prefix(event.shiftKey) + letter;
-}
-
-/** One zoom further out or in, or back to 100 %. */
-export type ZoomStep = -1 | 0 | 1;
-
-/**
- * The zoom step of a key event, or null for any other key: Command or Control
- * with plus (also unshifted, as `=`), minus, or zero, on the number pad too.
- */
-export function zoomKey(event: KeyPress): ZoomStep | null {
-  // With both held, AltGr is writing a character.
-  if (!(event.ctrlKey || event.metaKey) || event.altKey) {
-    return null;
-  }
-  switch (event.key) {
-    case "+":
-    case "=":
-      return 1;
-    case "-":
-    case "_":
-      return -1;
-    case "0":
-      return 0;
-  }
-  // Some layouts write a zero only with Shift.
-  if (event.code === "Digit0" && !event.shiftKey) {
-    return 0;
-  }
-  // Another script's layout, or an input method that keeps the key to itself,
-  // still means the sign on the key. An accented letter there does not.
-  if (
-    event.key === "Process" ||
-    /^(?!\p{Script=Latin})[\p{L}\p{M}]$/u.test(event.key)
-  ) {
-    switch (event.code) {
-      case "Equal":
-      case "NumpadAdd":
-        return 1;
-      case "Minus":
-      case "NumpadSubtract":
-        return -1;
-      case "Numpad0":
-        return 0;
-    }
-  }
-  return null;
 }
 
 /** The zoom of a page whose picture is `width` pixels wide, or the nearest. */

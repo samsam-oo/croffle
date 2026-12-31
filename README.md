@@ -3007,6 +3007,7 @@ The usual keys are:
 | Open Settings | ⌘, | Ctrl+, |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
 | Show the shortcuts | ⌘/ | Ctrl+/ |
+| Make the desktop app larger, smaller, or 100% again | ⌘+, ⌘-, or ⌘0 | Ctrl++, Ctrl+-, or Ctrl+0 |
 | Previous or next chat in the list | ⌥↑ or ⌥↓ | Alt+↑ or Alt+↓ |
 | Next unread chat | ⌥⇧↓ | Alt+Shift+↓ |
 | First to ninth chat in the list | ⌃1 to ⌃9 | Alt+1 to Alt+9 |
@@ -3025,7 +3026,8 @@ The usual keys are:
 
 These always stay the same: Esc stops the reply, Tab or Shift+Tab chooses the
 next or previous bot in the message of a new chat, and Backspace (Delete, ⌫)
-goes to the message field.
+goes to the message field. The keys that zoom the desktop app do not change
+either.
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
@@ -3063,6 +3065,14 @@ app's global Quick chat shortcut.
   no shortcut acts; finish the text first.
 - While you control a bot's computer or browser, the keys go there. Press
   Shift+Esc to end control first.
+- The zoom keys work everywhere in the Mac, Windows and Linux apps, also in
+  Settings, dialogs and fields, between 50 and 200%. The app keeps the size
+  after a restart and for every server; its server setup screen and quick chat
+  stay at 100%. In the [live view](#browser-for-bots) of a
+  browser you control they zoom that page instead. In a web browser, the
+  browser zooms. Needs a current app and engine (proposed
+  [ADR 0392](docs/adr/0392-zoom-the-desktop-app.md)); not tried on a real Mac
+  or Windows.
 - In a browser, ⌘N or Ctrl+N may open a new browser window instead; use
   ⇧⌘O or Ctrl+Shift+O there.
 - Your browser or system may keep other combinations for itself too; choose
@@ -3973,6 +3983,8 @@ older iPhone or Linux app starts in the system's theme each time, and after its
 update you choose once more. An app from before the language setting starts in
 the system's language each time, and one from before the shortcuts with the
 usual ones, except on Android. "Disconnect" keeps them.
+On a computer the app also keeps how far you [zoomed](#keyboard-shortcuts) it,
+once for all servers.
 Nothing else of the page is stored, and no chat.
 
 ### Inbox

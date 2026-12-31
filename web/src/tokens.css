@@ -536,7 +536,7 @@
 
   /* On a wide Mac window also the strip above the rail's row. */
   [data-slot="window-workspace"] > & {
-    --side: 6rem;
+    --side: max(6rem, 6rem / var(--app-zoom, 1));
     min-height: 4.5rem;
 
     /* Tauri checks the hit element, not its ancestors. Let the whole banner
@@ -2132,12 +2132,13 @@
   }
 
   /* Above the rail's first row: a gap, or on a wide Mac window a strip beside
-   * the window buttons and what remains of the gap. */
+   * the window buttons and what remains of the gap. Zoomed out (`--app-zoom`)
+   * it still clears the buttons, which keep their size. */
   --rail-strip: 0px;
   --rail-gap: 1rem;
 
   [data-slot="window-workspace"] > & {
-    --rail-strip: 2rem;
+    --rail-strip: max(2rem, 2rem / var(--app-zoom, 1));
     --rail-gap: 0.25rem;
   }
 
@@ -2161,7 +2162,7 @@
 
 @utility rail-strip {
   height: var(--rail-strip);
-  padding-left: 5rem;
+  padding-left: calc(5rem / var(--app-zoom, 1));
 }
 
 @utility rail-gap {
@@ -3196,7 +3197,8 @@
    * in the macOS app (marked by native/) the 28px title bar, which shows
    * only its window buttons, over the page. `--titlebar-height` is that
    * title bar alone, 0 everywhere else. `--edge-top` is what `edge-top`
-   * keeps clear: `--safe-top`, or 0 below something else at the top.
+   * keeps clear: `--safe-top`, or 0 below something else at the top. The
+   * buttons keep their size when the app zooms the page, by `--app-zoom`.
    */
   :root {
     --titlebar-height: 0px;
@@ -3205,7 +3207,7 @@
   }
 
   html[data-croffle-mac="true"] {
-    --titlebar-height: 1.75rem;
+    --titlebar-height: calc(1.75rem / var(--app-zoom, 1));
     --safe-top: var(--titlebar-height);
   }
 
