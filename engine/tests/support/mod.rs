@@ -35,9 +35,11 @@ pub mod accounts;
 pub mod approvals;
 pub mod domain;
 pub mod engine;
+pub mod invitations;
 pub mod log;
 pub mod mcp;
 pub mod node;
+pub mod rooms;
 #[path = "../../crates/core/src/test_database.rs"]
 mod test_database;
 
@@ -320,6 +322,33 @@ impl RawResponse {
 
 /// Sends `request` verbatim and reads the response until the server closes
 /// the connection.
+/// Waits until something in the database of `pool` waits for a lock of `held`.
+pub async fn blocks(pool: &PgPool, held: &mut sqlx::Transaction<'_, sqlx::Postgres>) {
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut **held)
+        .await
+        .expect("backend");
+    let waiting = async {
+        loop {
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity \
+                 WHERE datname = current_database() AND $1 = ANY (pg_blocking_pids(pid)))",
+            )
+            .bind(holder)
+            .fetch_one(pool)
+            .await
+            .expect("waiting backends");
+            if found {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(RESPONSE_TIMEOUT, waiting)
+        .await
+        .expect("nothing waits for the lock");
+}
+
 pub async fn send_raw(addr: SocketAddr, request: &[u8]) -> RawResponse {
     let mut stream = TcpStream::connect(addr).await.expect("connect to server");
     stream.write_all(request).await.expect("send request");

@@ -16,6 +16,7 @@
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `chats.hidden` | `bool`: whether chats that apps and bots start are hidden by default (`chat/hidden.rs`); absent means `false` | any active device |
 //! | `chats.auto_organize` | `bool`: first-message titles and filing (`chat/auto_organize.rs`); absent means `true` | any active device |
+//! | `rooms.in_log` | `bool`, engine-wide in the workspace of the original account: whether friend and group chats are read from the log (`people/log.rs`); absent until every copy was verified | the engine; any active device |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
 //! | `mcp`          | [`McpServers`]: the registered MCP servers and their bots     | any active device³     |
 //!
@@ -116,6 +117,8 @@ pub const HIDDEN_CHATS: &str = "chats.hidden";
 pub const AUTO_ORGANIZE: &str = "chats.auto_organize";
 /// Settings key of the alerts about security changes.
 pub const SECURITY_ALERTS: &str = "notifications.security";
+/// Settings key of whether friend and group chats are read from the log.
+pub const ROOMS_IN_LOG: &str = "rooms.in_log";
 
 /// SQL condition that the session aliased `$session` may hold turns to learn
 /// from: a direct chat of the app, or the chat of a Discord conversation.
@@ -862,6 +865,7 @@ impl Key {
             SECURITY_ALERTS => Ok(Self::Switch),
             HIDDEN_CHATS => Ok(Self::Switch),
             AUTO_ORGANIZE => Ok(Self::Switch),
+            ROOMS_IN_LOG => Ok(Self::Switch),
             "ai.default" => Ok(Self::AiDefault),
             HELPER => Ok(Self::AiHelper),
             FIRST_SIGN_IN => Ok(Self::FirstSignIn),

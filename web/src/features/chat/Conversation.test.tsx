@@ -4964,6 +4964,8 @@ describe("Conversation with a guest", () => {
           submit: vi.fn(),
           reload: vi.fn(),
           missed: new Set(),
+          cards: [],
+          settled: true,
         }}
       />,
     );

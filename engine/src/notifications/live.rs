@@ -66,7 +66,7 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
                     return Err(Fault::Invalid);
                 }
                 let cursor = cursor.parse().map_err(|_| Fault::Invalid)?;
-                let source = content::source(&state.pool, cursor, true, device)
+                let source = content::subject(&state, cursor, true, device)
                     .await?
                     .ok_or(Fault::Invalid)?;
                 source.alert(&state.pool, binding, language).await

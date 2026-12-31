@@ -18,7 +18,13 @@ export function usePoll<T>(
   const [failed, setFailed] = useState(false);
   const snapshot = useRef<Snapshot<T> | null>(null);
   const active = useRef<(() => Promise<T | undefined>) | null>(null);
+  const reader = useRef(read);
   useLayoutEffect(() => {
+    if (reader.current !== read) {
+      // A validator says nothing about what another reader asks for.
+      reader.current = read;
+      snapshot.current = null;
+    }
     if (!enabled) return;
     let version = 0;
     let reading = false;

@@ -23,6 +23,7 @@ export function ImageGallery({
   count,
   previews,
   linked = false,
+  onRetry,
   onQuickActions,
 }: {
   readonly engine: Pick<Engine, "key" | "log">;
@@ -34,6 +35,8 @@ export function ImageGallery({
   readonly previews?: readonly SentImage[] | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
+  /** Told before one that could not be loaded is asked for again. */
+  readonly onRetry?: (() => void) | undefined;
   /** For a message of images alone, whose menu each of them opens. */
   readonly onQuickActions?: ((event: MessageMenuEvent) => void) | undefined;
 }) {
@@ -53,7 +56,10 @@ export function ImageGallery({
     count,
     own === undefined && (near === true || open),
   );
-  const { retry } = loaded;
+  const retry = (index: number) => {
+    onRetry?.();
+    loaded.retry(index);
+  };
   const urlOf = (index: number) =>
     own === undefined ? loaded.urls.get(index) : own[index]?.url;
   const alone = count === 1;

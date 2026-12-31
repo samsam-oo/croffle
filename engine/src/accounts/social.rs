@@ -154,9 +154,21 @@ struct Suggestion {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Receipt {
-    Room { room: String },
-    Suggestion { room: Option<Suggestion> },
-    Roster { members: Vec<Seat> },
+    Room {
+        room: String,
+    },
+    Suggestion {
+        room: Option<Suggestion>,
+    },
+    Roster {
+        members: Vec<Seat>,
+    },
+    /// Nothing was done: the servers of these people cannot store what the
+    /// room holds, or would.
+    Outdated {
+        error: &'static str,
+        people: Vec<String>,
+    },
     Done {},
 }
 
@@ -177,6 +189,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     match apply(&state, device, change).await {
+        Ok(refusal @ Receipt::Outdated { .. }) => api::respond(StatusCode::CONFLICT, &refusal),
         Ok(receipt) => api::respond(StatusCode::OK, &receipt),
         Err(fault) => http::fault(fault),
     }
@@ -258,6 +271,14 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             let bots = selected_bots(bot_id, bot_ids)?;
             let members = audience(&me, members, bots.len())?;
             changed.extend(members.iter().map(|(user, _)| user.clone()));
+            let count = members.iter().map(|(_, ids)| ids.len()).sum::<usize>() + bots.len();
+            let people = people::outdated_crowd(writer.control(), &members, count).await?;
+            if !people.is_empty() {
+                return Ok(Receipt::Outdated {
+                    error: "old_server",
+                    people,
+                });
+            }
             let owned = if fresh {
                 owned_bots(&mut writer, &me, &members, &bots).await?
             } else {
@@ -319,12 +340,23 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
                 .iter()
                 .find(|(user, _)| user == &me)
                 .ok_or(Fault::Invalid)?;
+            if let Some(people) =
+                people::outdated_guests(writer.control(), &room, &me, &members).await?
+            {
+                return Ok(Receipt::Outdated {
+                    error: "old_server",
+                    people,
+                });
+            }
             let owned = owned_bots(&mut writer, &me, &members, bots).await?;
             people::expand(state, writer.control(), &room, known, members, owned).await?;
             receipt = Receipt::Room { room };
         }
     }
     writer.commit().await?;
+    if let Receipt::Room { room } = &receipt {
+        people::log::deliver(&state.accounts, room);
+    }
     changed.sort_unstable();
     changed.dedup();
     for participant in changed {
@@ -380,7 +412,7 @@ fn audience(
     members: Vec<Object<Member>>,
     mut bot_count: usize,
 ) -> Result<Vec<(String, Vec<i64>)>, Fault> {
-    if !(1..=7).contains(&members.len()) {
+    if !(1..people::MAX_MEMBERS).contains(&members.len()) {
         return Err(Fault::Invalid);
     }
     let mut others = Vec::with_capacity(members.len() + 1);

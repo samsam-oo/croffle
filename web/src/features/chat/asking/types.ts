@@ -123,6 +123,26 @@ export interface AskRequest {
   readonly prompt: Prompt;
 }
 
+/**
+ * A friend's bot that offers to pass a question on to the friend: a card of
+ * the engine, which no bot of the user waits for.
+ */
+export interface FriendAsk {
+  readonly request_id: string;
+  /** The chat that shows it. */
+  readonly session_id: string;
+  /** The chat with the bot, by its room, and the offer in it. */
+  readonly room: string;
+  readonly offer: string;
+  /** The friend's name, and that of the bot. */
+  readonly name: string;
+  readonly bot: string;
+  /** Others in that chat read the answer too. */
+  readonly shared: boolean;
+  readonly question: string;
+  readonly state: "open" | "waiting" | "answered" | "not_asked" | "closed";
+}
+
 export type Submission =
   | {
       readonly request_id: string;

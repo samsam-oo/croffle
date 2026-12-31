@@ -31,6 +31,7 @@ use super::ledger::{Kind, Origin, Record};
 use super::lookup::{Lookup, Requests};
 use super::{Ai, AttemptRun, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer};
 use crate::Fault;
+use crate::images::Picture;
 
 /// Longest review, when shorter than the attempt limit.
 const MAX: Duration = Duration::from_secs(600);
@@ -58,6 +59,14 @@ pub struct PeopleTurn<'a> {
     /// Cursor of its `ai_started` event.
     pub turn: i64,
     pub approval_mode: ApprovalMode,
+}
+
+/// What a [`PeopleTurn`] gets of the files of its question besides the prompt.
+#[derive(Clone, Default)]
+pub struct Attached {
+    pub pictures: Arc<[Picture]>,
+    /// The block before the prompt; empty without any file.
+    pub told: Arc<str>,
 }
 
 impl Ai {
@@ -100,12 +109,16 @@ impl Ai {
     /// Runs the `turn` that answers a friend or a shared room, with the
     /// bot's model choices and every tool, in a provider session that is
     /// never resumed or stored. A `private` question must not advance
-    /// `last_check` in the owner's app.
+    /// `last_check` in the owner's app. With `live` the text comes as it is
+    /// written, and an account that wrote any is the last one tried. The
+    /// question came with what is `attached`.
     pub async fn run_people(
         &self,
         turn: &PeopleTurn<'_>,
         prompt: &str,
+        attached: Attached,
         private: bool,
+        live: bool,
         tx: mpsc::Sender<Piece>,
     ) -> Result<(), Fault> {
         if prompt.len() > MAX_PROMPT {
@@ -114,7 +127,11 @@ impl Ai {
         let run = AttemptRun {
             bot: turn.bot,
             session: turn.session,
-            prompt: prompt.into(),
+            prompt: if attached.told.is_empty() {
+                prompt.into()
+            } else {
+                format!("{}{prompt}", attached.told).into()
+            },
             query: "".into(),
             attempts: data::choices(turn.pool, turn.bot).await?,
             overridden: None,
@@ -123,11 +140,12 @@ impl Ai {
             } else {
                 Source::Channel
             },
+            live,
             kind: Kind::People,
             stream: steer::Stream {
                 tx,
                 inbox: None,
-                images: Arc::default(),
+                images: attached.pictures,
                 reply: Arc::default(),
                 files: Arc::default(),
                 approvals: turn.approval_mode,

@@ -10,9 +10,17 @@ use crate::support::accounts::repeat_ids;
 
 mod answers;
 mod direct;
+mod edits;
 mod expand;
 mod federation;
 mod group;
+mod load;
+mod long;
+mod questions;
+mod rejoin;
+mod room_chats;
+mod room_files;
+mod room_log;
 
 fn contact<'a>(snapshot: &'a Value, peer: &Device) -> &'a Value {
     snapshot["contacts"]

@@ -299,11 +299,13 @@ pub(super) async fn run_child(
             Some("user") => notified(&mut background, &message["origin"]),
             Some("stream_event") if message["parent_tool_use_id"].is_null() => {
                 let event = &message["event"];
-                if event["type"] == "content_block_delta"
+                if event["type"] == "message_start" && turn.live {
+                    turn.another().await?;
+                } else if event["type"] == "content_block_delta"
                     && event["delta"]["type"] == "text_delta"
                     && let Some(text) = event["delta"]["text"].as_str()
                 {
-                    if !turn.channel {
+                    if !turn.held() {
                         turn.text(text).await?;
                     }
                 } else if event["type"] == "content_block_start"
@@ -350,7 +352,7 @@ pub(super) async fn run_child(
                     }
                     return Err(result_fault(&message));
                 }
-                if turn.channel
+                if turn.held()
                     && let Some(text) = message["result"].as_str()
                 {
                     turn.text(text).await?;
@@ -1102,7 +1104,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                     }
                     Piece::Text(text) => seen.push(text),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
-                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
+                    Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Web { label, .. } => seen.push(label),
                     Piece::Steered(steered) => {
@@ -1458,7 +1460,7 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"termi
                         }
                     }
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
-                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
+                    Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Web { label, .. } => seen.push(label),
                 }

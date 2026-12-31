@@ -3,12 +3,15 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { changed } from "../features/connection/changes";
 import { decodeValue, encodeValue } from "../features/connection/domainRpc";
 import {
+  RpcFilesSchema,
   RpcFrameSchema,
   RpcMethod,
   type RpcFrame,
   type RpcInvoke,
 } from "../generated/croffle/v1/rpc_pb";
 import { domainFixture } from "./domainFixtures";
+import { filesOf } from "./media";
+import { messageAt } from "./rooms";
 
 const CHUNK = 49_152;
 const MUTATIONS = new Set<RpcMethod>(
@@ -153,6 +156,21 @@ class FixtureSocket extends EventTarget {
             },
           });
         }
+        break;
+      }
+      case "listFiles": {
+        const event = messageAt(payload.value.cursor);
+        if (event === undefined) throw new Error("No such fixture message");
+        const files = filesOf(event);
+        this.#reply(
+          id,
+          files.length < event.fileCount
+            ? {
+                case: "error",
+                value: { $typeName: "croffle.v1.Error", code: "conflict" },
+              }
+            : { case: "files", value: create(RpcFilesSchema, { files }) },
+        );
         break;
       }
       default:

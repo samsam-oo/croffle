@@ -279,6 +279,8 @@ const HANDOFF: Readonly<Record<string, RegExp>> = {
   assignment:
     /^((?:Resumed after a restart\.\n\n)?Assigned by bot )(.+) \(#([1-9]\d*)\)(?=; )/u,
   // One line per bot; what each answered is quoted below it, after `> `.
+  // It names a bot of someone else, whose number means nothing here.
+  friend_result: /(?!)/u,
   report: /^(\d+\. )(.+) \(#([1-9]\d*)\)(?=: )/gmu,
 };
 
@@ -300,6 +302,32 @@ export function handoffText(
         (_written, lead: string, name: string, id: string) =>
           `${lead}${labels.get(Number(id)) ?? name}`,
       );
+}
+
+/** Which bot of a friend a question went to, and the chat it is in. */
+export interface FriendQuestion {
+  readonly room: string;
+  /** The friend's name, and that of the bot. */
+  readonly name: string;
+  readonly bot: string;
+}
+
+/** Reads a `friend_question` event; null for one this page cannot. */
+export function parseFriendQuestion(text: string): FriendQuestion | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  const { room, name, bot } = value as Readonly<Record<string, unknown>>;
+  return typeof room === "string" &&
+    /^[a-f0-9]{32}$/u.test(room) &&
+    typeof name === "string" &&
+    typeof bot === "string"
+    ? { room, name, bot }
+    : null;
 }
 
 /** What a notice between two chats says, and which chat is at its other end. */

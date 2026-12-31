@@ -23,6 +23,12 @@
 //! - `cancelled` when the user stops the turn, and `interrupted` when the
 //!   turn ends any other way, an engine restart included ([`end`]).
 //!
+//! The engine itself asks one thing this way, whether to ask a friend whose
+//! bot offered to (`people/questions.rs`). Such a card has a room and an
+//! offer instead of a turn, a bot and a deadline. No call returns its answer,
+//! and neither [`dismiss`] nor [`end`] closes it. Its events hold only its ID
+//! and status.
+//!
 //! The answers stay in the row until the turn ends: they may hold a file.
 //! Events carry only the summary. The same turn may then use
 //! `/ask {"op":"remember","request_id":…,"questions":[…]}` to
@@ -31,7 +37,8 @@
 //! - `GET /api/asking` answers `{"requests":[{"request_id","session_id",
 //!   "bot_id","turn","expires_at_ms","prompt"}]}`, the open cards of
 //!   running turns, oldest first, IDs as strings; `expires_at_ms` is no
-//!   later than the turn has to end.
+//!   later than the turn has to end. The engine's own cards are beside them
+//!   in `cards`, those that closed lately included.
 //! - `POST /api/asking` takes `{"request_id","status":"answered",
 //!   "answers":{…}}` or
 //!   `{"request_id","status":"cancelled"}` and answers `{"ok":true}`. An
@@ -41,7 +48,6 @@
 //! Both need `Authorization: Bearer <key>` of any active device.
 
 use crate::chat::turn_runs;
-use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -57,7 +63,7 @@ use crate::Fault;
 use crate::ai;
 use crate::api::{device, read_json_bytes, respond};
 use crate::auth::{Auth, Kind, lock_devices};
-use crate::documents::Unique;
+use crate::documents::{self, Unique};
 use crate::events;
 use crate::guard;
 use crate::http;
@@ -76,11 +82,11 @@ const MAX_PROMPT: usize = 256 * 1024;
 /// Random bytes of a request ID.
 const ID_BYTES: usize = 16;
 
-const ANSWERED: &str = "answered";
+pub const ANSWERED: &str = "answered";
 /// The user dismissed the card, wrote a message instead or stopped the turn.
 pub const CANCELLED: &str = "cancelled";
 const EXPIRED: &str = "expired";
-/// The turn ended before anyone answered.
+/// The turn, or the chat with a friend's bot, ended before anyone answered.
 pub const INTERRUPTED: &str = "interrupted";
 
 /// What the AI is told while another card of its turn is open.
@@ -116,6 +122,9 @@ pub async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault>
         let questions = schema::selection(fields.remove("questions").ok_or(Fault::Invalid)?)?;
         if !fields.is_empty() {
             return Err(Fault::Invalid);
+        }
+        if documents::forbids_memory(context.pool, context.turn).await? {
+            return Ok(super::NO_MEMORY.to_owned());
         }
         remember(context, &request, &questions).await?;
         return Ok(r#"{"ok":true}"#.to_owned());
@@ -283,7 +292,8 @@ pub async fn dismiss(
     // One past its deadline is left to expire.
     let closed: Vec<(String, i64, String)> = sqlx::query_as(
         "UPDATE croffle.asking SET status = $2, closed_at = now() \
-         WHERE session_id = $1 AND status = 'pending' AND expires_at > now() \
+         WHERE session_id = $1 AND turn IS NOT NULL AND status = 'pending' \
+             AND expires_at > now() \
          RETURNING request_id, bot_id, title",
     )
     .bind(session)
@@ -367,9 +377,54 @@ fn resolution(request: &str, status: &str, title: &str, summary: &str) -> String
         .unwrap_or_else(|| text("", ""))
 }
 
+/// The text of the event that closes a card of the engine.
+pub fn closed(request: &str, status: &str) -> String {
+    resolution(request, status, "", "")
+}
+
+/// ID of the one question of a card of the engine.
+const YES_OR_NO: &str = "yes";
+
+/// Title and stored prompt of a card of the engine: `title`, of at most a
+/// line, and what comes of a yes. Nothing else can answer it: no other choice,
+/// no words, and neither side is recommended.
+pub fn yes_or_no(title: String, note: &str) -> (String, String) {
+    let prompt = json!({
+        "title": title,
+        "presentation": "quick_reply",
+        "questions": [{
+            "id": YES_OR_NO,
+            "type": "boolean",
+            "title": format!("{title} {note}"),
+            "required": true,
+        }],
+    });
+    (title, prompt.to_string())
+}
+
 #[derive(Serialize)]
 struct Overview {
     requests: Vec<View>,
+    cards: Vec<Card>,
+}
+
+/// A card of the engine itself as a page gets it.
+#[derive(Serialize)]
+pub struct Card {
+    pub request_id: String,
+    /// The chat that shows it.
+    pub session_id: String,
+    pub room: String,
+    pub offer: String,
+    /// The person to ask, and their bot that offers it.
+    pub name: String,
+    pub bot: String,
+    /// Whether everyone in the room will see the answer.
+    pub shared: bool,
+    pub question: String,
+    /// `open`, `waiting` for that person, `answered`, `not_asked`, or `closed`
+    /// when the chat ended first.
+    pub state: &'static str,
 }
 
 /// One open card as `GET` answers it.
@@ -387,7 +442,7 @@ struct View {
 pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         device(&state, &headers).await?;
-        overview(&state.pool).await
+        overview(&state).await
     };
     match read.await {
         Ok(overview) => respond(StatusCode::OK, &overview),
@@ -397,7 +452,7 @@ pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response 
 
 /// The open cards of every running turn. One of a hidden session does not
 /// name it.
-async fn overview(pool: &PgPool) -> Result<Overview, Fault> {
+async fn overview(state: &Services) -> Result<Overview, Fault> {
     let rows: Vec<(String, i64, i64, i64, i64, String)> = sqlx::query_as(
         "SELECT a.request_id, CASE WHEN s.channel_only THEN 0 ELSE a.session_id END, \
              a.bot_id, a.turn, \
@@ -408,7 +463,7 @@ async fn overview(pool: &PgPool) -> Result<Overview, Fault> {
            AND NOT s.cancel_requested AND s.lease_expires > now() \
          ORDER BY a.created_at, a.request_id",
     )
-    .fetch_all(pool)
+    .fetch_all(&state.pool)
     .await?;
     let mut requests = Vec::with_capacity(rows.len());
     for (request_id, session, bot, turn, expires_at_ms, prompt) in rows {
@@ -421,7 +476,8 @@ async fn overview(pool: &PgPool) -> Result<Overview, Fault> {
             prompt: serde_json::from_str(&prompt).map_err(|_| Fault::Unavailable)?,
         });
     }
-    Ok(Overview { requests })
+    let cards = super::engine()?.cards(&state.pool).await?;
+    Ok(Overview { requests, cards })
 }
 
 /// A device's response to a card.
@@ -508,7 +564,7 @@ pub async fn post(State(state): State<Services>, request: Request) -> Response {
     };
     let settled = async {
         let submission = Submission::parse(&body)?;
-        settle(&state.pool, device, submission).await
+        settle(&state, device, submission).await
     };
     match settled.await {
         Ok(()) => {
@@ -520,15 +576,24 @@ pub async fn post(State(state): State<Services>, request: Request) -> Response {
 }
 
 /// Closes the card of `submission` for `device` while the turn that asked
-/// runs; the first valid response wins.
-async fn settle(pool: &PgPool, device: i64, submission: Submission) -> Result<(), Fault> {
+/// runs, or the chat of the engine's own card is open; the first valid response
+/// wins.
+async fn settle(state: &Services, device: i64, submission: Submission) -> Result<(), Fault> {
     let Submission { request, answers } = submission;
-    let (session, bot, turn): (i64, i64, i64) =
-        sqlx::query_as("SELECT session_id, bot_id, turn FROM croffle.asking WHERE request_id = $1")
-            .bind(&request)
-            .fetch_optional(pool)
-            .await?
-            .ok_or(Fault::Invalid)?;
+    let pool = &state.pool;
+    let (session, bot, turn, prompt): (i64, Option<i64>, Option<i64>, String) = sqlx::query_as(
+        "SELECT session_id, bot_id, turn, prompt FROM croffle.asking WHERE request_id = $1",
+    )
+    .bind(&request)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Fault::Invalid)?;
+    let (Some(bot), Some(turn)) = (bot, turn) else {
+        let confirmed = confirmed(&prompt, answers)?;
+        return super::engine()?
+            .answer(state, device, &request, confirmed)
+            .await;
+    };
     let mut tx = pool.begin().await?;
     lock_devices(&mut tx, &[device]).await?;
     turn_runs(&mut *tx, session, bot, turn).await?;
@@ -561,6 +626,15 @@ async fn settle(pool: &PgPool, device: i64, submission: Submission) -> Result<()
     events::append_in(&mut tx, device, event).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// The yes or no of `answers` to a card of the engine, which only those two
+/// close.
+fn confirmed(prompt: &str, answers: Option<Answers>) -> Result<bool, Fault> {
+    let Answers { given, .. } = answers.ok_or(Fault::Invalid)?;
+    let prompt: Value = serde_json::from_str(prompt).map_err(|_| Fault::Unavailable)?;
+    schema::validate(&prompt, &given)?;
+    given[YES_OR_NO]["value"].as_bool().ok_or(Fault::Invalid)
 }
 
 #[cfg(test)]
@@ -630,6 +704,35 @@ mod tests {
             assert!(guard::check(&bare).is_ok() && bare.len() <= MAX_CHAT_TEXT_BYTES);
             assert_eq!(read(&bare)["request_id"], REQUEST);
         }
+    }
+
+    #[test]
+    fn the_card_of_the_engine_takes_a_yes_or_a_no_and_nothing_else() {
+        let (title, prompt) = yes_or_no("Ask Joon?".to_owned(), "This shares your name.");
+        assert_eq!(title, "Ask Joon?");
+        let answers = |answer: &Value| {
+            let body = json!({
+                "request_id": REQUEST, "status": "answered", "answers": { "yes": answer },
+            });
+            parse(&body).expect("submission").answers
+        };
+        for value in [true, false] {
+            let given = answers(&json!({ "state": "answered", "value": value }));
+            assert_eq!(confirmed(&prompt, given), Ok(value));
+        }
+        for bad in [
+            json!({ "state": "answered", "value": "yes" }),
+            json!({ "state": "answered", "other": "Later" }),
+            json!({ "state": "delegated" }),
+            json!({ "state": "skipped" }),
+        ] {
+            assert_eq!(
+                confirmed(&prompt, answers(&bad)),
+                Err(Fault::Invalid),
+                "{bad}"
+            );
+        }
+        assert_eq!(confirmed(&prompt, None), Err(Fault::Invalid));
     }
 
     #[test]

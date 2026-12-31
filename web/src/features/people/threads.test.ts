@@ -2,8 +2,8 @@ import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useThreads } from "./threads";
-import type { Contact, Local, Message, People } from "./types";
+import { postPreview, useThreads } from "./threads";
+import type { Contact, Local, Member, Message, People } from "./types";
 
 afterEach(() => {
   cleanup();
@@ -11,6 +11,22 @@ afterEach(() => {
 });
 
 const ROOM = "legacy:room:7";
+
+it("says what a post without words came with", () => {
+  const post = {
+    cursor: 1n,
+    kind: "post",
+    botId: 0n,
+    actorId: 0n,
+    createdAtMs: 0n,
+    text: "",
+    author: "kai",
+    imageCount: 1,
+    fileCount: 2,
+  } as const;
+  expect(postPreview(undefined, post)).toBe("1 image, 2 files");
+  expect(postPreview(undefined, { ...post, text: "Look" })).toBe("Look");
+});
 
 /** A snapshot whose room `ROOM` has `count` messages of a friend. */
 function snapshot(count: number): People {
@@ -300,4 +316,89 @@ it("keeps invitations live but stops counting messages and requests on closure",
     pending: false,
     unread: 0,
   });
+});
+
+it("counts nothing that came while I was not in the chat", () => {
+  const profile = { id: "me", name: "Jo" };
+  const post = (n: number) => ({
+    id: `post${String(n)}`,
+    author: "kai",
+    kind: "message" as const,
+    target: null,
+    reply_to: null,
+    text: "Hello",
+    via_bot: false,
+  });
+  const people = (count: number, mine: Partial<Member>): People => ({
+    profile,
+    pending: [],
+    rooms: [
+      {
+        local: true,
+        me: "me",
+        bot_id: null,
+        revision: 1,
+        room: {
+          id: "weekend",
+          title: "Weekend",
+          host: "kai",
+          status: mine.left_after === undefined ? "active" : "closed",
+          members: [
+            { id: "kai", name: "Kai", bot: null, allow_bots: false },
+            { id: "ida", name: "Ida", bot: null, allow_bots: false },
+            { ...profile, bot: null, allow_bots: false, ...mine },
+          ],
+          messages: Array.from({ length: count }, (_, n) => post(n)),
+        },
+      },
+    ],
+  });
+  const { result, rerender } = renderHook(
+    ({ people }) => useThreads(people, null, null),
+    { initialProps: { people: people(2, { left_after: 2 }) } },
+  );
+  const earlier = [{ joined_after: 0, left_after: 2, bots: [] }];
+  rerender({ people: people(6, { joined_after: 5, earlier }) });
+  expect(result.current[0]).toMatchObject({ closed: false, unread: 1 });
+});
+
+it("calls each question chat with a friend's bot by its question", () => {
+  const direct = (id: string): Local => {
+    const local = friendsRoom(id, "Scout", [["Kai"]]);
+    const [me, kai] = local.room.members;
+    if (me === undefined || kai === undefined) throw new Error("No members");
+    return {
+      ...local,
+      room: {
+        ...local.room,
+        direct: true,
+        members: [me, { ...kai, bot: "Scout" }],
+      },
+    };
+  };
+  const people = {
+    profile: { id: "me", name: "Jo" },
+    rooms: [direct("one"), direct("two")],
+    pending: [],
+  };
+  const chat = (id: number, room: string, title: string) => ({
+    id,
+    room,
+    title,
+    botId: 0,
+    members: [],
+    folderId: null,
+    pinned: false,
+    archived: false,
+    activity: 0,
+  });
+  const tree = {
+    chats: [chat(1, "one", "When does it open?"), chat(2, "two", "Scout")],
+    folders: [],
+  };
+  const { result } = renderHook(() => useThreads(people, null, null, { tree }));
+  expect(result.current.map(({ title, aside }) => [title, aside])).toEqual([
+    ["When does it open?", "Scout"],
+    ["Scout", undefined],
+  ]);
 });

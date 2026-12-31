@@ -3,8 +3,10 @@
 //! adding users on a domain that already has a copy.
 
 use super::{
-    Fault, Json, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json, send, settings,
+    Fault, Json, Message, PAGE, PgConnection, Proposal, Selection, Timeline, Value, id, json,
+    outdated, pending, send, settings,
 };
+use crate::people::edits;
 
 #[derive(sqlx::FromRow)]
 struct Peer {
@@ -49,13 +51,23 @@ pub(in super::super) async fn audience(
     let token = id()?;
     let Json(mut header): Json<Timeline> = sqlx::query_scalar(
         "UPDATE croffle.local_rooms SET federation_epoch = $2 WHERE id = $1 AND origin IS NULL \
-         AND status = 'active' RETURNING timeline",
+         AND status = 'active' RETURNING croffle.room_document(timeline, past)",
     )
     .bind(room)
     .bind(&token)
     .fetch_optional(&mut *db)
     .await?
     .ok_or(Fault::Forbidden)?;
+    let guests: Vec<String> = sqlx::query_scalar(
+        "SELECT user_id FROM croffle.local_members WHERE room = $1 AND NOT departed",
+    )
+    .bind(room)
+    .fetch_all(&mut *db)
+    .await?;
+    let guests: Vec<&str> = guests.iter().map(String::as_str).collect();
+    if !outdated(db, &header, &guests).await?.is_empty() {
+        return Err(Fault::Forbidden);
+    }
     let prior = header.messages.len();
     header.messages = Vec::new();
     let seats: Selection = sqlx::query_as(
@@ -110,7 +122,7 @@ async fn page(
 ) -> Result<(), Fault> {
     let at = peer.queued as usize;
     let end = (at + PAGE).min(peer.history as usize);
-    let messages = timeline.messages.get(at..end).ok_or(Fault::Conflict)?;
+    let messages = edits::withheld(&timeline.messages, at, end).ok_or(Fault::Conflict)?;
     send(
         db,
         &peer.domain,
@@ -180,12 +192,22 @@ pub(in super::super) async fn broadcast(db: &mut PgConnection, room: &str) -> Re
     if all.iter().any(|p| !p.ready) {
         return Ok(());
     }
-    let (token, Json(timeline)): (String, Json<Timeline>) = sqlx::query_as(
-        "SELECT federation_epoch, timeline FROM croffle.local_rooms WHERE id = $1 AND origin IS NULL AND status = 'active'",
-    ).bind(room).fetch_optional(&mut *db).await?.ok_or(Fault::Conflict)?;
-    for peer in all.iter().filter(|p| p.queued >= p.history) {
-        let mut at = peer.queued as usize;
-        let log = &timeline.messages;
+    let waiting = || all.iter().filter(|p| p.queued >= p.history);
+    let Some(from) = waiting().map(|p| p.queued).min() else {
+        return Ok(());
+    };
+    let (token, Json(log)): (String, Json<Vec<Message>>) = sqlx::query_as(
+        "SELECT federation_epoch, (SELECT coalesce(jsonb_agg(msg ORDER BY n), '[]') \
+             FROM croffle.room_messages(timeline, past, past_count, $2)) \
+         FROM croffle.local_rooms WHERE id = $1 AND origin IS NULL AND status = 'active'",
+    )
+    .bind(room)
+    .bind(i64::from(from))
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Fault::Conflict)?;
+    for peer in waiting() {
+        let mut at = (peer.queued - from) as usize;
         if at >= log.len() {
             continue;
         }
@@ -203,12 +225,12 @@ pub(in super::super) async fn broadcast(db: &mut PgConnection, room: &str) -> Re
                 &peer.domain,
                 room,
                 &token,
-                json!({"op":"append", "at":at, "messages":&log[at..end]}),
+                json!({"op":"append", "at":from as usize + at, "messages":&log[at..end]}),
             )
             .await?;
             at = end;
         }
-        cursor(db, room, &peer.domain, at).await?;
+        cursor(db, room, &peer.domain, from as usize + at).await?;
     }
     Ok(())
 }
@@ -262,10 +284,7 @@ pub(in super::super) async fn departure(
 }
 
 async fn clear(db: &mut PgConnection, room: &str) -> Result<(), Fault> {
-    sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1")
-        .bind(room)
-        .execute(&mut *db)
-        .await?;
+    pending::strand(db, Some(room), None).await?;
     sqlx::query("DELETE FROM croffle.room_offers WHERE room = $1")
         .bind(room)
         .execute(&mut *db)
@@ -312,13 +331,12 @@ pub(crate) async fn sever(db: &mut PgConnection) -> Result<(), Fault> {
     for sql in [
         "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{status}', '\"closed\"') \
          WHERE origin IS NOT NULL AND status = 'active'",
-        "DELETE FROM croffle.room_approvals",
         "DELETE FROM croffle.room_offers",
         "DELETE FROM croffle.room_closures",
     ] {
         sqlx::query(sql).execute(&mut *db).await?;
     }
-    Ok(())
+    pending::strand(db, None, None).await
 }
 
 pub(super) async fn end(db: &mut PgConnection, room: &str, domain: &str) -> Result<(), Fault> {
@@ -346,33 +364,40 @@ pub(super) async fn end(db: &mut PgConnection, room: &str, domain: &str) -> Resu
     }
 }
 
+/// The other server refused a delivery. Returns the room it was about.
 pub(crate) async fn rejected(
     db: &mut PgConnection,
     domain: &str,
-    body: Value,
-) -> Result<(), Fault> {
+    body: &Value,
+) -> Result<String, Fault> {
     let room = body["room"].as_str().ok_or(Fault::Invalid)?;
     match body["action"]["op"].as_str() {
-        Some("end" | "proof") => Ok(()),
+        Some("end" | "proof") => {}
         // A concurrent roster change may have won the host lock. Reject
         // the stale action, not the new audience or the earlier history.
-        Some(op @ ("expand" | "submit" | "leave")) => {
-            let action = &body["action"];
-            let (author, item) = if op == "submit" {
-                (
-                    &action["messages"][0]["author"],
-                    action["messages"][0]["id"].as_str().ok_or(Fault::Invalid)?,
-                )
-            } else {
-                (&action["actor"], op)
-            };
+        Some("submit") => pending::refuse(db, room, body).await?,
+        Some(op @ ("expand" | "leave")) => {
             sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1 AND epoch = $2 AND author = $3 AND item = $4")
                 .bind(room).bind(body["epoch"].as_str().ok_or(Fault::Invalid)?)
-                .bind(author.as_str().ok_or(Fault::Invalid)?).bind(item).execute(db).await?;
-            Ok(())
+                .bind(body["action"]["actor"].as_str().ok_or(Fault::Invalid)?).bind(op).execute(db).await?;
         }
-        _ => end(db, room, domain).await,
+        _ => end(db, room, domain).await?,
     }
+    Ok(room.to_owned())
+}
+
+/// A delivery no longer applied before it was sent. A post in it stays with
+/// its author; then the room is returned.
+pub(crate) async fn withdrawn(
+    db: &mut PgConnection,
+    body: &Value,
+) -> Result<Option<String>, Fault> {
+    if body["action"]["op"] != "submit" {
+        return Ok(None);
+    }
+    let room = body["room"].as_str().ok_or(Fault::Invalid)?;
+    pending::refuse(db, room, body).await?;
+    Ok(Some(room.to_owned()))
 }
 
 pub(crate) async fn deliverable(
@@ -401,7 +426,9 @@ pub(crate) async fn deliverable(
         .bind(&body["action"]["owned"]).bind(domain).fetch_one(db).await?),
         Some("ready" | "more") => Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM croffle.room_offers o WHERE o.room = $1 AND o.origin = $2 AND o.epoch = $3 \
-             AND NOT EXISTS (SELECT FROM croffle.local_rooms WHERE id = o.room AND status = 'closed'))",
+             AND NOT EXISTS (SELECT FROM croffle.local_rooms r WHERE r.id = o.room AND r.status = 'closed' \
+                 AND EXISTS (SELECT FROM croffle.local_members m JOIN croffle.users u ON u.id = m.user_id \
+                     WHERE m.room = r.id AND NOT m.departed)))",
         ).bind(room).bind(domain).bind(token).fetch_one(db).await?),
         _ => Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM croffle.local_rooms WHERE id = $1 AND status = 'active' \

@@ -1881,7 +1881,7 @@ Every turn writes events to `croffle.events`, which every device receives:
 | Kind | Text | When |
 | --- | --- | --- |
 | `user` | your message; empty for images or files without text (`image_count` and `file_count` are their numbers) | you send |
-| `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, `notice`, or `job_done`) | the turn starts; its cursor identifies the turn |
+| `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, `friend_result`, `notice`, or `job_done`) | the turn starts; its cursor identifies the turn |
 | `job_done` | `Background command <id> succeeded`, `… failed`, `… was stopped`, or `… was lost` | a background command ended, its bot had not read that yet, and the user had not stopped it in the app; an automatic turn follows |
 | `job_state` | JSON `{"id","state","started","ended"?,"name"?}`, times in Unix milliseconds; `state` is `running`, `stopping`, `succeeded`, `failed`, `stopped`, or `lost` | a background command runs, is being stopped, or ended (below) |
 | `ai_fallback` | `codex:<id>` or `claude:<id>` | the engine starts the next step's account (a step skipped as signed out writes none) |
@@ -1966,6 +1966,16 @@ none. The command, its node and its output are never in the event; the app
 reads them with [`GET /api/jobs/{id}`](documents.md#get-apijobsid). The actor is
 the device the command runs for, or the one that stopped it in the app; once the
 first is revoked, the device of the turn that started the command.
+A question to a friend's bot with
+[`/friends`](documents.md#agent-tool-friends) writes `friend_question` in the
+chat that asked, JSON `{"room","name","bot","shared"}` with the friend's and the
+bot's name and whether others read along; the question itself is a post in the
+chat with that bot. Once a private one is answered or its chat closes, `friend_result`
+(who answered and the answer, quoted, after `> `) starts a turn in the chat that asked, with
+the device that approved the question as actor. That text comes from another
+person or their bot: the turn, and work it hands on, may read but not write
+memory and documents.
+
 A `job_state` is no message: it doesn't move the chat up, count as unread or
 notify, and `/history`, compaction and learning leave it out.
 
@@ -1996,6 +2006,7 @@ croffle tool calls interleave with these:
 | `approval_requested` | the exact command | a risky command in manual mode; waits for a device |
 | `approval_approved`, `approval_denied` | | the decision; `approval_denied` with `expired` when the turn ended first |
 | `ask_requested` | the request's ID, 32 lowercase hex characters | the bot asks the user with `/ask` and waits ([0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed); the question itself is read with `GET /api/asking` |
+| `ask_requested` with bot 0 | the same | the engine asks whether to pass a question on to a friend; it moves to another chat with another such event. What it asks and what became of it is in `cards` of `GET /api/asking` |
 | `ask_resolved` | JSON `{"request_id","status","title","summary"}`; `status` is `answered`, `cancelled`, `expired`, or `interrupted`, `summary` is empty unless answered and never holds a file's content | the question closed, once for each `ask_requested`; `/ask` writes no `ai_tool`, `result`, or `error` |
 | `result` | the node's output; for a `/run` logged as `/shell <op>` only `Command succeeded`, `Command failed`, or `Command finished` (no recognized exit status); for a `/computer` input to a window only `Window input done` or `error: action failed` ([0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed); for JSON tools a fixed text such as `ok`, or `MCP tool failed` when an MCP tool reports a failure of its own | the command ran |
 | `ai_screen` | `<ai_started cursor>:<node id>`, both decimal; for the default browser `<ai_started cursor>:browser`, for one on a node `<ai_started cursor>:<node id>:browser` | right after the task of a `/computer` input or screen observation, or of a `/browser` action, was written to that node's link or to the browser service, before its `result` or `error` ([0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) and, for the browser, [0082](adr/0082-one-screen-for-computer-and-browser.md), both proposed) |

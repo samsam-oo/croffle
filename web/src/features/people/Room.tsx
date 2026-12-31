@@ -1,14 +1,8 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  LockKeyhole,
-  LogOut,
-} from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, LockKeyhole, LogOut } from "lucide-react";
+import { useId, useRef, type ReactNode } from "react";
 
-import { t, tx, type PlainKey } from "../../i18n";
-import { Button, cn, Input, useParked } from "../../ui";
+import { t, tx } from "../../i18n";
+import { Button, cn, useParked } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
 import {
@@ -17,9 +11,11 @@ import {
   DetailMember,
   useChatDetails,
 } from "../chat/ChatDetails";
+import { ListingDetails, useChatListing } from "../chat/ChatListing";
 import { PlainText } from "../chat/PlainText";
 import { ChatHeader, HeadingPill } from "../chat/ChatHeader";
-import type { Bot } from "../connection";
+import { useChatMenu } from "../chat/useChatMenu";
+import type { Bot, ChatRoom, Engine } from "../connection";
 import { useWide } from "../shell/useWide";
 import { handle } from "./address";
 import { Conversation } from "./Conversation";
@@ -27,6 +23,7 @@ import type { RoomDrafts } from "./drafts";
 import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
 import { ProfileAvatar } from "./ProfileAvatar";
+import { olderNames, renameBlocked } from "./roomLog";
 import { chatParticipants, type RoomParticipant } from "./roomMentions";
 import { ThreadAvatar } from "./ThreadAvatar";
 import type { SharedThread } from "./threads";
@@ -39,6 +36,7 @@ import {
   type RoomProps,
   type Submit,
 } from "./types";
+import type { RoomStream } from "./useRoomLog";
 
 type Controls = Pick<RoomProps, "local" | "busy"> & { readonly submit: Submit };
 
@@ -184,78 +182,24 @@ function Members({
   );
 }
 
-function Invitation({ local, busy, submit }: Controls) {
-  const [code, setCode] = useState("");
-  const [notice, setNotice] = useState<PlainKey | null>(null);
-  const field = useRef<HTMLInputElement>(null);
-  return (
-    <div className="flex flex-col items-start gap-2">
-      <p>{t("people.invite.limits")}</p>
-      {code !== "" ? (
-        <>
-          <Input
-            ref={field}
-            aria-label={t("people.invite")}
-            readOnly
-            value={code}
-            autoComplete="off"
-            spellCheck={false}
-            onFocus={(event) => {
-              event.currentTarget.select();
-            }}
-          />
-          <Button
-            onClick={() => {
-              const manual = () => {
-                field.current?.select();
-                setNotice("people.invite.copyFailed");
-              };
-              if ("clipboard" in navigator) {
-                navigator.clipboard.writeText(code).then(() => {
-                  setNotice("people.invite.copied");
-                }, manual);
-              } else manual();
-            }}
-          >
-            <Copy aria-hidden="true" className="size-4" />{" "}
-            {t("people.invite.copy")}
-          </Button>
-          <p role="status" className="text-sm text-muted-foreground">
-            {notice && t(notice)}
-          </p>
-        </>
-      ) : null}
-      <Button
-        disabled={busy}
-        variant={code === "" ? "default" : "secondary"}
-        onClick={() => {
-          submit({ op: "invite", room: local.room.id }, ({ code }) => {
-            if (code !== undefined) setCode(code);
-            setNotice(null);
-          });
-        }}
-      >
-        {t(code === "" ? "people.invite.create" : "people.invite.another")}
-      </Button>
-    </div>
-  );
-}
-
+/** An old room of invitation codes that never started. Nobody can join it. */
 function Lobby(props: Controls & MemberProfiles) {
   const { local, busy, submit } = props;
   const { room } = local;
   const host = room.host === local.me;
+  const alone = room.members.length < 2;
   return (
     <>
-      {host ? null : (
-        <p className="text-muted-foreground">{t("people.room.waiting")}</p>
+      {host && !alone ? null : (
+        <p className="text-muted-foreground">
+          {t(host ? "people.room.alone" : "people.room.waiting")}
+        </p>
       )}
-      {host && room.members.length < 8 ? <Invitation {...props} /> : null}
       <Members {...props} />
-      {host ? (
+      {host && !alone ? (
         <Button
           className="w-full rounded-2xl py-4 text-lg leading-tight"
-          disabled={busy || room.members.length < 2}
+          disabled={busy}
           onClick={() => {
             submit({ op: "start", room: room.id });
           }}
@@ -299,6 +243,11 @@ function CloseRoom({ local, busy, submit }: Controls) {
 
 export function Room({
   api,
+  engine,
+  chat,
+  stream,
+  rename,
+  onListed,
   bots: available,
   thread,
   navigation,
@@ -314,6 +263,12 @@ export function Room({
   ...props
 }: RoomProps & {
   readonly api: PeopleApi | null;
+  readonly engine: Pick<Engine, "status" | "tree" | "changeTree" | "branches">;
+  /** The room among the chats, where its posts are in the log. */
+  readonly chat?: ChatRoom | undefined;
+  readonly stream?: RoomStream | undefined;
+  readonly rename?: ((title: string) => Promise<void>) | undefined;
+  readonly onListed?: ((id: number, hidden: boolean) => void) | undefined;
   readonly bots: readonly Bot[];
   readonly thread: SharedThread;
   readonly navigation?: ReactNode;
@@ -333,11 +288,28 @@ export function Room({
   const details = useChatDetails();
   const pane = useRef<HTMLDivElement>(null);
   useParked(pane, details.open);
+  // A closed room is history, and in the archive for good.
+  const listed = room.status === "active" ? chat : undefined;
+  const listing = useChatListing(engine, listed, (hidden) => {
+    if (listed !== undefined) onListed?.(listed.id, hidden);
+  });
+  const menu = useChatMenu({
+    engine,
+    room: listed,
+    name: thread.title,
+    listing: details.open ? { ...listing, problem: null } : listing,
+    onAbout: details.show,
+    onFork: () => undefined,
+    ...(rename === undefined
+      ? {}
+      : { shared: { blocked: renameBlocked(local), rename } }),
+  });
   const title = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const asideId = useId();
   const reviewId = useId();
   const controls = { local, busy, submit };
+  const older = olderNames(local);
   const members = activeMembers(room.members);
   const active = room.status === "active";
   const owner = active ? members.find(({ id }) => id === local.me) : undefined;
@@ -410,7 +382,12 @@ export function Room({
                   </span>
                 }
                 detail={detail}
-                opens={t("people.chat.details")}
+                opens={t(
+                  menu.open === undefined
+                    ? "people.chat.details"
+                    : "chat.menu.open",
+                )}
+                menu={menu.open}
                 onClick={room.status === "open" ? undefined : details.show}
               />
             ) : room.status === "open" ? (
@@ -425,12 +402,13 @@ export function Room({
               <Button
                 ref={title}
                 variant="ghost"
+                aria-haspopup={menu.open === undefined ? undefined : "menu"}
                 className="
                   -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
                   text-foreground cut-background
                   sm:gap-3
                 "
-                onClick={details.show}
+                onClick={menu.open ?? details.show}
               >
                 <ThreadAvatar thread={thread} large />
                 <span className="flex min-w-0 flex-col">
@@ -443,11 +421,18 @@ export function Room({
                   </span>{" "}
                   {subtitle}
                 </span>{" "}
-                <span className="sr-only">{t("people.chat.details")}</span>
+                <span className="sr-only">
+                  {t(
+                    menu.open === undefined
+                      ? "people.chat.details"
+                      : "chat.menu.open",
+                  )}
+                </span>
               </Button>
             )}
           </h2>
         </ChatHeader>
+        {menu.overlays}
         {/* The header floats over the log, so what stands between them, if
             anything does, has to clear it by itself. */}
         <div
@@ -513,6 +498,7 @@ export function Room({
             peers={thread.authors ?? thread.peers}
             message={message ?? null}
             drafts={drafts}
+            stream={stream}
             panelLabel={reviewing ? t("people.review") : undefined}
           >
             {reviewing ? (
@@ -547,6 +533,12 @@ export function Room({
             ) : null
           }
         />
+        {older === "" ? null : (
+          <p className="px-4 text-base wrap-anywhere text-muted-foreground">
+            <PlainText text={t("people.older", { names: older })} strict />
+          </p>
+        )}
+        {listed === undefined ? null : <ListingDetails listing={listing} />}
         {notice}
         {owner ? <CloseRoom {...controls} /> : null}
       </ChatDetails>

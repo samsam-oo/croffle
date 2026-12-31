@@ -22,6 +22,7 @@ import {
   type TreeChange,
 } from "../features/connection";
 import { RequestError } from "../features/connection/http";
+import { isPostChange } from "../features/connection/postChanges";
 import {
   MAX_TITLE_CHARS,
   checkChange,
@@ -43,6 +44,14 @@ import {
   type JobsDemo,
 } from "./jobs";
 import { MANAGED, MANAGER, connectManaged, type ManagedChats } from "./manage";
+import {
+  ROOM_CHATS,
+  ROOM_POSTS,
+  connectRooms,
+  roomSignals,
+  type RoomsDemo,
+} from "./rooms";
+import { keep, uploads } from "./media";
 
 /**
  * Design preview only: static, made-up bots, nodes, devices, chat tree, and
@@ -247,6 +256,9 @@ type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
       | "botId"
       | "createdAtMs"
       | "replyTo"
+      | "post"
+      | "imageCount"
+      | "fileCount"
     >
   >;
 
@@ -320,6 +332,7 @@ function answers(
  */
 function readTree(demo: Demo): ChatTree {
   const latest = new Map<number, number>();
+  const posts = new Map<number, ChatEvent>();
   const firsts = new Map<number, string>();
   for (const event of demo.events) {
     const id = Number(event.sessionId);
@@ -327,6 +340,7 @@ function readTree(demo: Demo): ChatTree {
       continue;
     }
     latest.set(id, Number(event.cursor));
+    if (event.kind === "post") posts.set(id, event);
     if (event.kind === "user" && !firsts.has(id)) {
       const words = event.text.replace(/\s+/gu, " ").trim();
       firsts.set(id, Array.from(words).slice(0, MAX_TITLE_CHARS).join(""));
@@ -335,8 +349,25 @@ function readTree(demo: Demo): ChatTree {
   return {
     chats: demo.chats.map((chat) => {
       const first = firsts.get(chat.id);
+      const last = posts.get(chat.id);
       return {
         ...chat,
+        ...(last?.post === undefined
+          ? {}
+          : {
+              lastMessage: {
+                cursor: last.cursor,
+                kind: "post" as const,
+                botId: 0n,
+                actorId: 0n,
+                text: last.text,
+                createdAtMs: last.createdAtMs,
+                author: last.post.author,
+                authorBot: Number(last.post.authorBot),
+                imageCount: last.imageCount,
+                fileCount: last.fileCount,
+              },
+            }),
         title:
           chat.title === NEW_CHAT_TITLE && first !== undefined && first !== ""
             ? first
@@ -1415,7 +1446,21 @@ function withFork(demo: Demo): Demo {
   };
 }
 
-const DEMO = withFork(UNFORKED);
+/** Adds the chats with friends (see rooms.ts) at the end of the list. */
+function withRooms(demo: Demo): Demo {
+  const chats = [...demo.chats, ...ROOM_CHATS];
+  return {
+    ...demo,
+    chats,
+    order: [
+      ...ROOM_CHATS.map(({ id }) => ({ kind: "chat" as const, id })),
+      ...demo.order,
+    ],
+    events: append(demo.events, ROOM_POSTS, chats),
+  };
+}
+
+const DEMO = withRooms(withFork(UNFORKED));
 
 /** The newest event of a chat as the preview starts, for links to it. */
 export function lastCursor(chat: number): number {
@@ -1468,7 +1513,7 @@ function createDemo() {
     sessionId,
     text,
     _override,
-    _attached,
+    attached,
     replyTo = 0n,
   ) => {
     const chat = state.chats.find((known) => known.id === Number(sessionId));
@@ -1487,8 +1532,17 @@ function createDemo() {
     }
     // Like the engine, a follow-up to an open turn waits for it to end.
     const cursor = (state.events.at(-1)?.cursor ?? 0n) + 1n;
+    if (attached !== undefined) keep(cursor, attached);
     add([
-      { kind: "user", sessionId, text, botId, replyTo },
+      {
+        kind: "user",
+        sessionId,
+        text,
+        botId,
+        replyTo,
+        imageCount: attached?.images.length ?? 0,
+        fileCount: attached?.files.length ?? 0,
+      },
       ...(openTurn(state.events, sessionId) === -1
         ? answers(sessionId, cursor, to)
         : []),
@@ -1539,10 +1593,24 @@ function createDemo() {
     events: () => state.events,
     add,
   };
+  const rooms: RoomsDemo = {
+    chats: () => state.chats,
+    events: () => state.events,
+    add,
+    rename: (chat, title) => {
+      update({
+        ...state,
+        chats: state.chats.map((each) =>
+          each.id === chat ? { ...each, title } : each,
+        ),
+      });
+    },
+  };
   return {
     managed,
     inbox,
     jobs,
+    rooms,
     get: () => state,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -1551,12 +1619,15 @@ function createDemo() {
       };
     },
     actions: {
+      chatRooms: true,
+      roomSignals,
       pair: reset,
       disconnect: reset,
       refresh: () => {
         // Fixture data has nothing newer to load.
       },
       send,
+      ...uploads,
       branches: branchesOf(
         () => state,
         (log) => {
@@ -1742,6 +1813,16 @@ function createDemo() {
   };
 }
 
+/** What was done to posts of friend and group chats, by post. */
+function changesOf(events: readonly ChatEvent[]) {
+  const changes = new Map<string, ChatEvent[]>();
+  for (const event of events.filter(isPostChange)) {
+    const { of = "" } = event.post ?? {};
+    changes.set(of, [...(changes.get(of) ?? []), event]);
+  }
+  return changes;
+}
+
 /** The preview's engine: fixture data plus memory-only actions. */
 export function useFixtureEngine(): Engine {
   const [demo] = useState(createDemo);
@@ -1751,6 +1832,7 @@ export function useFixtureEngine(): Engine {
   useLayoutEffect(() => connectManaged(demo.managed), [demo]);
   useLayoutEffect(() => connectInbox(demo.inbox), [demo]);
   useLayoutEffect(() => connectJobs(demo.jobs), [demo]);
+  useLayoutEffect(() => connectRooms(demo.rooms), [demo]);
   useLayoutEffect(
     () =>
       connectArchived(
@@ -1770,6 +1852,7 @@ export function useFixtureEngine(): Engine {
       defaultBrowser: false,
       devices: state.devices,
       events: state.events,
+      postChanges: changesOf(state.events),
       pending: state.pending,
       tree: readTree(state),
       status: "online",

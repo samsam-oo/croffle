@@ -25,6 +25,12 @@
 //!   "image_count":n,"file_count":n}]}` in the order asked. `text` is the
 //!   start of the message, at most [`SHOWN_CHARS`] characters as written. A
 //!   cursor that names no message showing in that chat is left out.
+//! - With `"posts":["…",…]`, as many IDs of posts in place of `cursors`, it
+//!   answers `{"posts":[{"cursor":n,"created_at_ms":n,"text":"…","post":{…}}]}`
+//!   for a chat with friends, whose posts name each other by ID. `post` is as in
+//!   `POST /api/chat/history`, and so is what an edited or deleted one says.
+//!   One that is not in that chat is left out. Only
+//!   devices read these: no bot is told of them here.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,12 +39,16 @@ use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use croffle_proto::v1;
 use serde::{Deserialize, Serialize};
 
+use crate::api::HistoryPost;
 use crate::http;
 use crate::services::Services;
 use crate::text::json_line;
-use crate::{Fault, api, guard};
+use crate::{Fault, accounts, api, events, guard};
+
+use crate::events::posts;
 
 /// Most messages one request asks for.
 const MAX_CURSORS: usize = 40;
@@ -544,13 +554,52 @@ async fn asked(pool: &PgPool, turn: i64) -> Result<i64, Fault> {
 #[serde(deny_unknown_fields)]
 struct Asked {
     session_id: i64,
-    cursors: Vec<i64>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    cursors: Option<Vec<i64>>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    posts: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
-struct Quotes {
-    quotes: Vec<Shown>,
+#[serde(untagged)]
+enum Answer {
+    Quotes { quotes: Vec<Shown> },
+    Posts { posts: Vec<ShownPost> },
 }
+
+/// A post as devices get it.
+#[derive(Serialize)]
+struct ShownPost {
+    cursor: i64,
+    created_at_ms: i64,
+    text: String,
+    post: HistoryPost,
+}
+
+#[derive(sqlx::FromRow)]
+struct PostRow {
+    cursor: i64,
+    session_id: i64,
+    created_at_ms: i64,
+    text: String,
+    room_seq: i64,
+    author: String,
+    author_bot: i64,
+    #[sqlx(json)]
+    post: events::Post,
+}
+
+/// The posts `$2` of chat `$1`, by `events_room_post`, and the places of those
+/// that were deleted.
+const POSTS: &str = "\
+    SELECT e.* FROM ( \
+        SELECT cursor, session_id, created_at_ms, text, room_seq, author, author_bot, post \
+        FROM croffle.chat_events WHERE session_id = $1 AND kind = 'post' AND post->>'id' = ANY ($2) \
+        UNION ALL \
+        SELECT cursor, session_id, created_at_ms, text, room_seq, author, author_bot, post \
+        FROM croffle.deleted_posts WHERE session_id = $1 AND post->>'id' = ANY ($2) \
+    ) e JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
+    ORDER BY e.cursor";
 
 /// A [`Quote`] as devices get it.
 #[derive(Serialize)]
@@ -588,7 +637,7 @@ pub async fn post(State(state): State<Services>, request: Request) -> Response {
         Err(response) => return response,
     };
     match shown(&state.pool, &asked).await {
-        Ok(quotes) => api::respond(StatusCode::OK, &quotes),
+        Ok(answer) => api::respond(StatusCode::OK, &answer),
         Err(fault) => http::fault(fault),
     }
 }
@@ -598,19 +647,73 @@ async fn shown(
     Asked {
         session_id,
         cursors,
+        posts: wanted,
     }: &Asked,
-) -> Result<Quotes, Fault> {
-    let distinct = |(at, cursor): (usize, &i64)| *cursor > 0 && !cursors[..at].contains(cursor);
-    if *session_id <= 0
-        || !(1..=MAX_CURSORS).contains(&cursors.len())
-        || !cursors.iter().enumerate().all(distinct)
-    {
+) -> Result<Answer, Fault> {
+    if *session_id <= 0 {
         return Err(Fault::Invalid);
     }
-    let quotes = load(pool, *session_id, cursors, SHOWN_CHARS).await?;
-    Ok(Quotes {
-        quotes: quotes.into_iter().map(Shown::from).collect(),
-    })
+    match (cursors, wanted) {
+        (Some(cursors), None) if distinct(cursors) && cursors.iter().all(|cursor| *cursor > 0) => {
+            let quotes = load(pool, *session_id, cursors, SHOWN_CHARS).await?;
+            Ok(Answer::Quotes {
+                quotes: quotes.into_iter().map(Shown::from).collect(),
+            })
+        }
+        (None, Some(ids)) if distinct(ids) && ids.iter().all(|id| accounts::valid_id(id)) => {
+            let rows: Vec<PostRow> = sqlx::query_as(POSTS)
+                .bind(session_id)
+                .bind(ids)
+                .fetch_all(pool)
+                .await?;
+            let mut events: Vec<v1::Event> = rows.into_iter().map(v1::Event::from).collect();
+            posts::revise(pool, &mut events).await?;
+            Ok(Answer::Posts {
+                posts: events.into_iter().filter_map(ShownPost::new).collect(),
+            })
+        }
+        _ => Err(Fault::Invalid),
+    }
+}
+
+/// Whether there are as many as one request may ask for, each once.
+fn distinct<T: PartialEq>(items: &[T]) -> bool {
+    (1..=MAX_CURSORS).contains(&items.len())
+        && items
+            .iter()
+            .enumerate()
+            .all(|(at, item)| !items[..at].contains(item))
+}
+
+impl From<PostRow> for v1::Event {
+    fn from(row: PostRow) -> Self {
+        let post = row.post.wire(row.room_seq, row.author, row.author_bot);
+        Self {
+            cursor: row.cursor,
+            session_id: row.session_id,
+            kind: croffle_proto::POST.to_owned(),
+            created_at_ms: row.created_at_ms,
+            text: row.text,
+            post: Some(post.into()),
+            ..Self::default()
+        }
+    }
+}
+
+impl ShownPost {
+    /// The first [`SHOWN_CHARS`] characters of `event`, a post.
+    fn new(event: v1::Event) -> Option<Self> {
+        let mut text = event.text;
+        if let Some((end, _)) = text.char_indices().nth(SHOWN_CHARS) {
+            text.truncate(end);
+        }
+        Some(Self {
+            cursor: event.cursor,
+            created_at_ms: event.created_at_ms,
+            text,
+            post: (*event.post?).into(),
+        })
+    }
 }
 
 #[cfg(test)]

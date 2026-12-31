@@ -1,7 +1,7 @@
 import { t } from "../../i18n";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
-import type { Contact, SharedBot } from "../people/types";
+import { MAX_ROOM_PEOPLE, type Contact, type SharedBot } from "../people/types";
 
 /** The bots a new chat is to, by ID, the lead first. */
 export type Recipients = readonly number[];
@@ -130,5 +130,5 @@ export function friendRecipients(
   return choices;
 }
 
-/** Eight people including the creator. Bots have a separate room limit. */
-export const MAX_FRIENDS = 7;
+/** Without the creator. Bots have a separate room limit. */
+export const MAX_FRIENDS = MAX_ROOM_PEOPLE - 1;

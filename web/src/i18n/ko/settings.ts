@@ -87,6 +87,7 @@ export default {
   "settings.archived.restored": "복원했어요: {title}",
   "settings.archived.failed": "복원하지 못했어요: {title}. {problem}",
   "settings.archived.historyOf": "기록 보기: {title}",
+  "settings.chats.friends": "친구와의 채팅",
   "settings.chats.chat": "채팅 · {bots}",
   "settings.chats.folder": "폴더",
   "settings.chats.folderOf": "폴더 · 채팅 {count}개",

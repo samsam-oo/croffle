@@ -6,7 +6,7 @@ import { useLocale } from "../../i18n";
 import { EngineClient, MESSAGES, type Snapshot } from "./client";
 import { RequestError } from "./http";
 
-type Actions = Omit<Required<Engine>, keyof Snapshot | "live">;
+type Actions = Omit<Required<Engine>, keyof Snapshot | "live" | "roomSignals">;
 
 /**
  * An async handler (upload, approval, notification reply, etc.) can outlive
@@ -61,6 +61,7 @@ function forPairing(client: EngineClient, key: string): Actions {
     uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),
     uploadFile: (file) => (current() ? client.uploadFile(file) : stale()),
     quotes: (...args) => (current() ? client.quotes(...args) : stale()),
+    posts: (...args) => (current() ? client.posts(...args) : stale()),
     branches: {
       fork: (...args) => (current() ? client.fork(...args) : stale()),
       rewind: (...args) => (current() ? client.rewind(...args) : stale()),
@@ -100,7 +101,11 @@ export function useEngine(): Engine {
       events: () => client.getSnapshot().events,
     };
     return {
-      base: { ...base, live },
+      base: {
+        ...base,
+        live,
+        roomSignals: { subscribe: client.subscribeRooms },
+      },
       uploadImage,
       uploadFile,
       quotes,

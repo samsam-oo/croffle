@@ -57,6 +57,26 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     Ok(())
 }
 
+/// Marks chats deleted that no device ever saw, in which bots answered shared
+/// rooms that are gone. The bots stay. `Conflict` while one still answers.
+pub(crate) async fn retire_hidden(
+    tx: &mut Transaction<'_, Postgres>,
+    sessions: &[i64],
+) -> Result<(), Fault> {
+    let busy: Vec<bool> = sqlx::query_scalar(
+        "SELECT lease IS NOT NULL AND lease_expires >= now() FROM croffle.session_records \
+         WHERE id = ANY ($1) ORDER BY id FOR UPDATE",
+    )
+    .bind(sessions)
+    .fetch_all(&mut **tx)
+    .await?;
+    if busy.contains(&true) {
+        return Err(Fault::Conflict);
+    }
+    lifecycle::retire_chats(tx, sessions).await?;
+    remove_chats(tx, sessions).await
+}
+
 /// Longest wait for a stopped turn to end.
 const STOP_WAIT: Duration = Duration::from_secs(15);
 

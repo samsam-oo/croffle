@@ -9,7 +9,7 @@ import type { Engine } from "../connection";
 import { AccountForm } from "./AccountForms";
 import { accounts, contacts, load, roster } from "./api";
 import { ExpandPicker } from "./ExpandPicker";
-import { PeoplePane, usePeople } from "./People";
+import { PeoplePane, PrivateRequests, usePeople } from "./People";
 import type { Contact, Local, PeopleApi, User } from "./types";
 
 const me: User = {
@@ -33,7 +33,9 @@ const friend: Contact = {
 };
 const link = `https://chat.example.com/chats/people#friend=${friend.username}`;
 
-function Friends() {
+const bot = { id: 1, name: "Echo", sessionId: 1n };
+
+function Friends({ chat = false }: { readonly chat?: boolean }) {
   const engine: Engine = {
     status: "online",
     error: null,
@@ -54,8 +56,14 @@ function Friends() {
     createBot: vi.fn(),
     refresh: vi.fn(),
   };
-  const people = usePeople(engine, "people", null, true);
-  return <PeoplePane engine={engine} people={people} navigation={null} />;
+  const people = usePeople(engine, chat ? "1" : "people", null, true);
+  return chat ? (
+    <section aria-label="Bot chat">
+      <PrivateRequests people={people} bot={bot} />
+    </section>
+  ) : (
+    <PeoplePane engine={engine} people={people} navigation={null} />
+  );
 }
 
 function openFriends({
@@ -104,8 +112,11 @@ function openFriends({
     }
   });
   window.history.replaceState(null, "", `/chats/people${hash}`);
-  render(<Friends />);
-  return { user, writes };
+  const { rerender } = render(<Friends />);
+  const openBotChat = () => {
+    rerender(<Friends chat />);
+  };
+  return { user, writes, openBotChat };
 }
 
 describe("Friend addresses", () => {
@@ -200,13 +211,12 @@ describe("Friend addresses", () => {
     ).toBeNull();
   });
 
-  it("keeps room invitations out of the directory and dismisses the dialog without sending", async () => {
+  it("offers no room of invitation codes and dismisses the dialog without sending", async () => {
     const { user, writes } = openFriends();
     const add = await screen.findByRole("button", { name: "Add friend" });
-    expect(screen.queryByRole("button", { name: "Join room" })).toBeNull();
     await user.click(add);
     const dialog = within(screen.getByRole("dialog", { name: "Add friend" }));
-    expect(dialog.getByRole("button", { name: "Join room" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /room/iu })).toBeNull();
     await user.type(dialog.getByRole("textbox", { name: "Username" }), "river");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -228,6 +238,17 @@ describe("Friend addresses", () => {
     expect(writes).toEqual([
       ["/api/social", { op: "accept", user: friend.id }],
     ]);
+  });
+
+  it("adds nothing to a bot’s own chat for a friend who shares bots both ways", async () => {
+    const { openBotChat } = openFriends({
+      directory: [{ ...friend, sharing: [{ bot_id: bot.id }] }],
+    });
+    await screen.findByRole("button", { name: /^River/u });
+    openBotChat();
+    const chat = screen.getByRole("region", { name: "Bot chat" });
+    expect(within(chat).queryByRole("button")).toBeNull();
+    expect(chat).toHaveTextContent(/^$/u);
   });
 
   it("answers a request from the menu of its row", async () => {
@@ -603,6 +624,26 @@ describe("Friends snapshots", () => {
     expect(result.room.messages.at(-1)?.text).toBe("Post 257");
     expect(result.room.members.at(-1)?.left_after).toBe(0);
     expect(await roster("device", result)).toEqual(seats);
+    const back = {
+      ...member,
+      id: departed,
+      name: "Sky",
+      joined_after: 3,
+      earlier: [
+        {
+          joined_after: 0,
+          left_after: 2,
+          bots: [{ id: 7, name: "Scout", allow_bots: false }],
+        },
+      ],
+    };
+    chat.room.members[2] = back;
+    expect(
+      (await load("device", null))?.data.rooms[0]?.room.members[2],
+    ).toEqual(back);
+    // They cannot come back before they left.
+    chat.room.members[2] = { ...back, joined_after: 1 };
+    await expect(load("device", null)).rejects.toThrow("invalid");
     chat.local = false;
     chat.room.members.pop();
     await expect(load("device", null)).rejects.toThrow("invalid");

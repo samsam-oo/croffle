@@ -13,27 +13,33 @@ import {
   text,
   type Json,
 } from "../connection/http";
-import { MAX_TIME_MS } from "../connection/protocol";
+import { MAX_IMAGES, MAX_TIME_MS } from "../connection/protocol";
+import { attachedOf } from "./roomLog";
 import type {
   AccountAction,
   Accounts,
   Action,
+  Attached,
   Contact,
   Local,
   Member,
   Message,
   Pending,
   People,
+  PendingPost,
   Profile,
-  Result,
+  RoomAbility,
+  RoomHead,
   Seat,
   SharedBot,
   SocialAction,
+  Stay,
   User,
 } from "./types";
 import {
   MAX_ROOM_BOTS,
   activeMembers,
+  formerBot,
   isDirectReview,
   roomBot,
   roomBots,
@@ -91,7 +97,31 @@ function member(value: Json): Member {
     }
     result.bots = bots;
   }
+  if (fields["earlier"] !== undefined)
+    result.earlier = stays(fields["earlier"]);
   return result;
+}
+
+/** Most memberships a room ever has, with those that ended. */
+const MAX_STAYS = 64;
+
+function stays(value: Json): Stay[] {
+  let end = 0;
+  return list(value, MAX_STAYS).map((item) => {
+    const fields = record(item);
+    const joined = count(fields["joined_after"] ?? null);
+    const left = count(fields["left_after"] ?? null);
+    if (joined < end || left < joined) throw invalid();
+    end = left;
+    return {
+      joined_after: joined,
+      left_after: left,
+      bots: list(fields["bots"] ?? null, MAX_ROOM_BOTS).map((value) => {
+        const bot = record(value);
+        return { ...sharedBot(bot), allow_bots: flag(bot["allow_bots"]) };
+      }),
+    };
+  });
 }
 
 /** An omitted bot ID is unambiguous only for a single-bot owner. */
@@ -111,7 +141,8 @@ function address(
     return undefined;
   }
   const botId = id(value);
-  if (roomBot(person, botId) === undefined) throw invalid();
+  if ((roomBot(person, botId) ?? formerBot(person, botId)) === undefined)
+    throw invalid();
   return botId;
 }
 
@@ -128,13 +159,15 @@ function message(
     kind !== "offer" &&
     kind !== "confirm" &&
     kind !== "cancel" &&
-    kind !== "decision"
+    kind !== "decision" &&
+    kind !== "note" &&
+    fields["of"] === undefined
   )
     throw invalid();
   const result: Message = {
     id: identifier(fields["id"]),
     author: identifier(fields["author"]),
-    kind,
+    kind: fields["of"] === undefined ? (kind as Message["kind"]) : "change",
     target: fields["target"] === null ? null : identifier(fields["target"]),
     reply_to:
       fields["reply_to"] === null ? null : identifier(fields["reply_to"]),
@@ -160,6 +193,51 @@ function message(
     result.batch = identifier(fields["batch"]);
   }
   return result;
+}
+
+/**
+ * Gives each of `messages` what the entries of `values` that change it say. The
+ * engine put the latest text in already.
+ */
+function applyChanges(
+  messages: readonly Message[],
+  values: readonly Json[],
+): void {
+  for (const value of values) {
+    const fields = record(value);
+    if (fields["of"] === undefined) continue;
+    const of = identifier(fields["of"]);
+    const post = messages.find(({ id }) => id === of);
+    if (post === undefined) throw invalid();
+    for (const entry of post.batch === undefined
+      ? [post]
+      : messages.filter(({ batch }) => batch === post.batch)) {
+      if (fields["kind"] === "edit") entry.edited = true;
+      else if (fields["kind"] === "delete") {
+        entry.deleted = true;
+        delete entry.edited;
+        delete entry.reactions;
+      } else if (fields["kind"] === "react") {
+        const emoji = text(fields["emoji"]);
+        const user = identifier(fields["author"]);
+        const others = (entry.reactions ?? []).map((reaction) => ({
+          emoji: reaction.emoji,
+          by:
+            reaction.emoji === emoji
+              ? reaction.by.filter((id) => id !== user)
+              : reaction.by,
+        }));
+        if (flag(fields["on"])) {
+          const known = others.find((reaction) => reaction.emoji === emoji);
+          if (known === undefined) others.push({ emoji, by: [user] });
+          else known.by = [...known.by, user];
+        }
+        const left = others.filter(({ by }) => by.length > 0);
+        if (left.length === 0) delete entry.reactions;
+        else entry.reactions = left;
+      }
+    }
+  }
 }
 
 function validateDirect({ local, me, bot_id, room }: Local) {
@@ -193,6 +271,7 @@ function validateDirect({ local, me, bot_id, room }: Local) {
   }
   if (me !== requester.id) throw invalid();
   for (const post of messages) {
+    if (post.kind === "note" || post.kind === "change") continue;
     if (post.kind === "message") {
       if (
         post.author !== me ||
@@ -222,6 +301,71 @@ function sentAt(value: Json): number {
   return time;
 }
 
+const ABILITIES: Readonly<Record<string, RoomAbility>> = {
+  room_log: "room_log",
+  live: "live",
+  files: "files",
+  edits: "edits",
+};
+/** Posts that wait for another server at once, far more than one person has. */
+const MAX_PENDING_POSTS = 1024;
+
+/** What comes with a room in the log; undefined for any other. */
+function head(fields: Record<string, Json>): RoomHead | undefined {
+  if (fields["session"] === undefined) return undefined;
+  return {
+    session: id(fields["session"]),
+    last: count(fields["last_seq"]),
+    reads: new Map(
+      Object.entries(record(fields["reads"] ?? {})).map(([user, seq]) => [
+        identifier(user),
+        count(seq),
+      ]),
+    ),
+    // An engine may know more than this page.
+    can: new Set(
+      list(fields["can"] ?? []).flatMap((name) => ABILITIES[text(name)] ?? []),
+    ),
+    behind: list(fields["behind"] ?? []).map(identifier),
+    pending: list(fields["pending"] ?? [], MAX_PENDING_POSTS).map(pendingPost),
+  };
+}
+
+function pendingPost(value: Json): PendingPost {
+  const fields = record(value);
+  const state = fields["state"];
+  const kind = fields["kind"] ?? "message";
+  if (
+    (state !== "sending" && state !== "not_sent") ||
+    (kind !== "message" && kind !== "edit" && kind !== "delete")
+  )
+    throw invalid();
+  return {
+    id: identifier(fields["id"]),
+    kind,
+    ...(kind === "message" ? {} : { of: identifier(fields["of"]) }),
+    text: text(fields["text"]),
+    ...attached(fields["files"]),
+    state,
+  };
+}
+
+/** What a post came with, as the engine names it; nothing without any. */
+function attached(value: Json | undefined): { attached?: Attached } {
+  if (value === undefined) return {};
+  return attachedOf(
+    list(value, MAX_IMAGES).map((entry) => {
+      const file = record(entry);
+      return {
+        name: text(file["name"] ?? ""),
+        type: text(file["type"]),
+        size: count(file["size"]),
+        image: file["image"] === true,
+      };
+    }),
+  );
+}
+
 function local(value: Json): Local {
   const fields = record(value);
   const room = record(fields["room"] ?? null);
@@ -231,26 +375,29 @@ function local(value: Json): Local {
   const friends = flag(fields["local"] ?? false);
   const direct = room["direct"] !== undefined && flag(room["direct"]);
   const botId = fields["bot_id"] === null ? null : id(fields["bot_id"]);
+  const log = head(fields);
   // Friends chats keep their full history. Bound the response bytes instead.
-  const messages = room["messages"];
+  // Those in the log come without.
+  const messages = room["messages"] ?? (log === undefined ? null : []);
   if (
     !Array.isArray(messages) ||
     (!friends && messages.length > MAX_INVITE_MESSAGES)
   )
     throw invalid();
-  const members = list(room["members"] ?? null, 8).map(member);
+  const members = list(room["members"] ?? null, MAX_STAYS).map(member);
+  const last = log?.last ?? messages.length;
   let seats = 0;
   for (const person of members) {
     if (
       person.joined_after !== undefined &&
-      (!friends || direct || person.joined_after > messages.length)
+      (!friends || direct || person.joined_after > last)
     )
       throw invalid();
     if (
       person.left_after !== undefined &&
       (!friends ||
         direct ||
-        person.left_after > messages.length ||
+        person.left_after > last ||
         person.left_after < (person.joined_after ?? 0))
     )
       throw invalid();
@@ -261,7 +408,15 @@ function local(value: Json): Local {
       (!friends || (person.bots.length === 1 && !(direct && botId !== null)))
     )
       throw invalid();
-    seats += person.bots?.length ?? (person.bot === null ? 0 : 1);
+    if (
+      person.earlier !== undefined &&
+      (!friends ||
+        direct ||
+        (person.earlier.at(-1)?.left_after ?? 0) > (person.joined_after ?? 0))
+    )
+      throw invalid();
+    if (person.left_after === undefined)
+      seats += person.bots?.length ?? (person.bot === null ? 0 : 1);
   }
   if (seats > MAX_ROOM_BOTS) throw invalid();
   const result: Local = {
@@ -278,6 +433,7 @@ function local(value: Json): Local {
       messages: messages.map((item) => message(item, members, friends)),
     },
   };
+  applyChanges(result.room.messages, messages);
   if (direct) {
     result.room.direct = true;
     validateDirect(result);
@@ -297,6 +453,10 @@ function local(value: Json): Local {
     );
   }
   if (fields["replies"] !== undefined) result.replies = flag(fields["replies"]);
+  if (log !== undefined) {
+    result.log = log;
+    result.replies = log.can.has("room_log");
+  }
   return result;
 }
 
@@ -309,6 +469,7 @@ function pending(value: Json, rooms: readonly Local[]): Pending {
     requester: identifier(fields["requester"]),
     via_bot: flag(fields["via_bot"]),
     draft: text(fields["draft"]),
+    ...attached(fields["files"]),
   };
   const local = rooms.find((item) => item.room.id === result.room);
   if (local === undefined) throw invalid();
@@ -337,9 +498,16 @@ export interface Snapshot<T> {
   etag: string | null;
 }
 
-export async function load(
+export const load = (key: string, etag: string | null) => read(key, etag);
+
+/** Leaves out the posts of the rooms that have them in the log. */
+export const loadHeads = (key: string, etag: string | null) =>
+  read(key, etag, { log: true });
+
+async function read(
   key: string,
   etag: string | null,
+  body?: { readonly log: true },
 ): Promise<Snapshot<People> | null> {
   const reply = await requestIfChanged(
     RpcMethod.PEOPLE_GET,
@@ -347,6 +515,7 @@ export async function load(
     etag,
     MAX_BYTES,
     READ_MS,
+    body,
   );
   if (reply === null) return null;
   const fields = record(reply.value);
@@ -591,6 +760,16 @@ export async function changeContacts(
   return room;
 }
 
+/** The people whose older server is why the directory refused, if it is. */
+export function olderServers(error: unknown): string | null {
+  if (!(error instanceof RequestError) || error.code !== "old_server")
+    return null;
+  const { people } = error.details;
+  return Array.isArray(people)
+    ? people.filter((name) => typeof name === "string").join(", ")
+    : "";
+}
+
 /** Why the directory refused `action`, as the key of the text. */
 export function directoryProblem(
   error: unknown,
@@ -626,6 +805,7 @@ export function directoryProblem(
       ? "people.problem.directUnverified"
       : "people.problem.privateUnverified";
   }
+  if (olderServers(error) !== null) return "people.problem.oldServer";
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
       if (action.op === "update") return "people.problem.usernameTaken";
@@ -649,55 +829,33 @@ export function directoryProblem(
   }
 }
 
-/** The engine contacts the host. Never follow an invite or send it a device key. */
-export function inviteOrigin(code: string): string | null {
-  if (code.length > 2048 || !URL.canParse(code)) return null;
-  const { origin, protocol, hostname, hash } = new URL(code);
-  const local =
-    hostname === "127.0.0.1" ||
-    hostname === "[::1]" ||
-    hostname === "localhost";
-  if (protocol !== "https:" && !(local && protocol === "http:")) return null;
-  return code === `${origin}/${hash}` &&
-    /^#room=[a-f0-9]{32}&key=[a-f0-9]{64}$/.test(hash)
-    ? origin
-    : null;
-}
-
-export async function post(key: string, action: Action): Promise<Result> {
-  const data = record(
+export async function post(key: string, action: Action): Promise<void> {
+  record(
     await request(RpcMethod.PEOPLE_CHANGE, key, action, undefined, 125_000),
   );
-  switch (action.op) {
-    case "join":
-      return { room: identifier(data["room"]) };
-    case "invite": {
-      const code = text(data["code"]);
-      if (inviteOrigin(code) === null) throw invalid();
-      return { code };
-    }
-    default:
-      return {};
-  }
 }
 
 /**
  * The key of the text for a refusal. Keep refusals local and never display a
- * response body or an invite code.
+ * response body.
  */
 export function problem(error: unknown, action: Action): PlainKey {
   switch (error instanceof RequestError ? error.code : "unavailable") {
+    case "old_server":
+      return action.op === "send"
+        ? "people.problem.filesOldServer"
+        : "people.problem.oldServer";
     case "conflict":
       return "people.problem.roomChanged";
     case "limited":
       return action.op === "send"
         ? "people.problem.roomFull"
-        : "people.problem.roomLimited";
+        : action.op === "edit" || action.op === "react"
+          ? "people.problem.changedOften"
+          : "people.problem.roomLimited";
     case "forbidden":
     case "invalid":
     case "not_found":
-      if (action.op === "join") return "people.problem.roomJoin";
-      if (action.op === "invite") return "people.problem.roomInvite";
       return "people.problem.roomRefused";
     default:
       return "people.problem.roomUnconfirmed";

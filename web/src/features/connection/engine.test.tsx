@@ -21,6 +21,7 @@ import {
 import {
   ErrorSchema,
   EventSchema,
+  PostSchema,
   ReadySchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import type {
@@ -57,6 +58,7 @@ import {
 import {
   RpcOkSchema,
   RpcReadySchema,
+  RoomSignalSchema,
   RpcSubscribedSchema,
   RpcChangedSchema,
   RpcMethod,
@@ -3070,6 +3072,35 @@ describe("live notifications", () => {
     expect(notify.mock.calls).toEqual([[3n], [6n]]);
   });
 
+  it("announces a new post in a room, but neither a note nor what only servers need", async () => {
+    const { notify } = listen();
+    const { socket } = await online();
+    for (const [cursor, kind, step] of [
+      [1n, "post", "message"],
+      [2n, "post", "reply"],
+      [3n, "post", "cancel"],
+      [4n, "post_note", "note"],
+    ] as const) {
+      socket.receive({
+        case: "event",
+        value: create(EventSchema, {
+          cursor,
+          kind,
+          sessionId: 1n,
+          text: "words",
+          post: create(PostSchema, {
+            id: "ab".repeat(16),
+            author: "cd".repeat(16),
+            roomSeq: cursor,
+            step,
+          }),
+        }),
+      });
+    }
+    published();
+    expect(notify.mock.calls).toEqual([[1n], [2n]]);
+  });
+
   it("ignores partial, failed, stopped and blank replies, including an earlier turn's images", async () => {
     const { socket } = await online();
     const { notify } = listen();
@@ -4549,6 +4580,94 @@ describe("chat tree", () => {
     ]);
   });
 
+  it("follows a room by its posts, not by what only the servers need", async () => {
+    const id = "ab".repeat(16);
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply([
+        chatRow(1, {
+          bot_id: 0,
+          room: id,
+          last_message: {
+            cursor: 1,
+            author: id,
+            author_bot: 0,
+            text: "",
+            image_count: 2,
+            at: PAIRED_AT,
+          },
+        }),
+      ]),
+    );
+    const { state, socket } = await online();
+    expect(state().tree?.chats[0]?.room).toBe(id);
+    expect(lastOf(state())).toMatchObject({
+      kind: "post",
+      author: id,
+      imageCount: 2,
+    });
+
+    const post = (cursor: bigint, step: string, text: string) => {
+      socket.receive({
+        case: "event",
+        value: create(EventSchema, {
+          cursor,
+          kind: "post",
+          sessionId: 1n,
+          text,
+          post: create(PostSchema, {
+            id: cursor.toString(16).padStart(32, "0"),
+            author: id,
+            authorBot: 3n,
+            roomSeq: cursor,
+            step,
+          }),
+        }),
+      });
+      published();
+    };
+    post(2n, "reply", "At noon");
+    expect(lastOf(state())).toMatchObject({
+      cursor: 2n,
+      kind: "post",
+      author: id,
+      authorBot: 3,
+      text: "At noon",
+    });
+    post(3n, "confirm", "Yes");
+    expect(lastOf(state())).toMatchObject({ cursor: 2n, text: "At noon" });
+  });
+
+  it("hands on what happens in the rooms, and says when it may have missed some", async () => {
+    const { engine, socket } = await online();
+    expect(
+      socket.frames.find(({ payload }) => payload.case === "subscribe")?.payload
+        .value,
+    ).toMatchObject({ rooms: true });
+    const heard = vi.fn();
+    onTestFinished(engine.subscribeRooms(heard));
+    const signal = {
+      kind: "typing",
+      room: "ab".repeat(16),
+      author: "cd".repeat(16),
+    };
+    const send = (json: string) => {
+      socket.receive({
+        case: "roomSignal",
+        value: create(RoomSignalSchema, { json }),
+      });
+    };
+    send(JSON.stringify(signal));
+    // One that a later engine knows is left alone.
+    send(JSON.stringify({ ...signal, kind: "waving" }));
+    send("{");
+    expect(heard.mock.calls).toEqual([[signal]]);
+    socket.end();
+    expect(heard).toHaveBeenLastCalledWith(null);
+  });
+
   it("keeps the newer of the tree's and the stream's last message", async () => {
     const answer = (cursor: number) => {
       route(
@@ -5957,6 +6076,51 @@ describe("chat history", () => {
       case: "subscribe",
       value: { after: 6n },
     });
+  });
+
+  it("reads an entry of a room only with all of its post", async () => {
+    const { engine } = await online();
+    const post = {
+      room_seq: 3,
+      author: "a".repeat(32),
+      author_bot: 0,
+      id: "b".repeat(32),
+      step: "message",
+    };
+    const entry = { kind: "post", actor_id: 0, bot_id: 0, post };
+    route("POST", HISTORY, 200, reply([row(1, entry)]));
+    const { events } = await engine.history(1n, { after: 0n });
+    expect(events[0]?.post).toMatchObject({ roomSeq: 3n, to: "", toBot: 0n });
+    const image = {
+      id: "c".repeat(32),
+      type: "image/png",
+      size: 9,
+      image: true,
+    };
+    const pictured = { ...entry, post: { ...post, files: [image] } };
+    route(
+      "POST",
+      HISTORY,
+      200,
+      reply([row(1, { ...pictured, image_count: 1 })]),
+    );
+    const read = await engine.history(1n, { after: 0n });
+    expect(read.events[0]?.post?.files).toMatchObject([image]);
+    for (const bad of [
+      row(1, pictured),
+      row(1, { ...pictured, file_count: 1 }),
+      row(1, { ...entry, image_count: 1 }),
+      row(1, { ...entry, kind: "user" }),
+      row(1, { ...entry, post: undefined }),
+      row(1, { ...entry, actor_id: 1 }),
+      row(1, { ...entry, post: { ...post, author: "me" } }),
+      row(1, { ...entry, post: { ...post, to_bot: 7 } }),
+    ]) {
+      route("POST", HISTORY, 200, reply([bad]));
+      await expect(engine.history(1n, { after: 0n })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
   });
 
   it("reads how many files an event has, six with its images at most", async () => {

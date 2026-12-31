@@ -101,6 +101,8 @@ function show(
   const asking: AskingView = {
     requests,
     missed: new Set(),
+    cards: [],
+    settled: true,
     reload: vi.fn(),
     submit: vi.fn().mockResolvedValue(undefined),
   };

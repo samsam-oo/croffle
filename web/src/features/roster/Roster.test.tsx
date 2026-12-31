@@ -689,6 +689,115 @@ describe("Roster", () => {
     expect(row(/^Weekend,/u)).toHaveAccessibleDescription("No messages yet");
   });
 
+  describe("a room among the chats", () => {
+    const local = (behind: readonly string[]): Local => ({
+      local: true,
+      me: "lea",
+      bot_id: null,
+      revision: 1,
+      room: {
+        id: weekendId,
+        title: "Weekend",
+        host: "kai",
+        status: "active",
+        members: [
+          { id: "lea", name: "Lea", bot: null, allow_bots: false },
+          { id: "kai", name: "Kai", bot: null, allow_bots: false },
+        ],
+        messages: [],
+      },
+      log: {
+        session: 60,
+        last: 1,
+        reads: new Map(),
+        can: new Set(behind.length === 0 ? (["room_log"] as const) : []),
+        behind,
+        pending: [],
+      },
+    });
+    const list = (behind: readonly string[] = []) => {
+      const rename = vi.fn(() => Promise.resolve());
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(60));
+      const shown = show(
+        changeTree,
+        {
+          chats: [chat(60, "Weekend", { botId: 0, room: weekendId })],
+          folders: [],
+          // Older placements may still be there.
+          rooms: [{ id: 5, roomId: weekendId }],
+        },
+        bots,
+        [],
+        new Map(),
+        {
+          shared: {
+            ...sharedRooms([
+              {
+                ...thread(weekendId, "Weekend"),
+                aside: "Kai",
+                search: "weekend\nkai",
+                log: local(behind),
+              },
+            ]),
+            rename,
+          },
+        },
+      );
+      return { ...shown, rename, changeTree };
+    };
+
+    it("has one row, with the actions of any chat but for its bots", async () => {
+      const user = userEvent.setup();
+      const { onSelect, changeTree } = list();
+      await user.click(row(/^Weekend,\s*Kai/u));
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith(60, true);
+      const menu = await menuOf(user, "Weekend");
+      expect(
+        menu.getAllByRole("menuitem").map((item) => item.textContent),
+      ).toEqual(["Open chat", "Rename", "Pin", "Hide", "Archive"]);
+      await user.click(menu.getByRole("menuitem", { name: "Pin" }));
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+        op: "pin",
+        id: 60,
+        pinned: true,
+      });
+    });
+
+    it("is found by who is in it", async () => {
+      const user = userEvent.setup();
+      list();
+      await user.type(
+        screen.getByRole("searchbox", { name: "Search chats" }),
+        "kai",
+      );
+      expect(row(/^Weekend/u)).toBeVisible();
+    });
+
+    it("gets its name for everyone, not in the tree", async () => {
+      const user = userEvent.setup();
+      const { rename, changeTree } = list();
+      const menu = await menuOf(user, "Weekend");
+      await user.click(menu.getByRole("menuitem", { name: "Rename" }));
+      const field = screen.getByRole("textbox");
+      await user.clear(field);
+      await user.type(field, "Trip{Enter}");
+      expect(rename).toHaveBeenCalledExactlyOnceWith(weekendId, "Trip");
+      expect(changeTree).not.toHaveBeenCalled();
+    });
+
+    it("says who must update before it can be renamed", async () => {
+      const user = userEvent.setup();
+      const { rename } = list(["kai"]);
+      const menu = await menuOf(user, "Weekend");
+      await user.click(menu.getByRole("menuitem", { name: "Rename" }));
+      expect(
+        screen.getByText(/The Croffle server of Kai needs an update first/u),
+      ).toBeVisible();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(rename).not.toHaveBeenCalled();
+    });
+  });
+
   it("pins from the row's actions, which offer no move", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(30));

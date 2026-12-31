@@ -25,6 +25,8 @@ function asked(...requests: readonly AskRequest[]): AskingView {
   return {
     requests,
     missed: new Set(),
+    cards: [],
+    settled: true,
     reload: vi.fn(() => Promise.resolve()),
     submit: vi.fn(() => Promise.resolve()),
   };

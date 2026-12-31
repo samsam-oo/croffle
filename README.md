@@ -1326,11 +1326,93 @@ profiles and engine keys together. An invitation cannot recover an existing
 account; correct database permissions and retry an unexpired invitation if
 setup failed. Never grant `CREATEDB` to fix member signup.
 
+### Delete legacy invitation rooms
+
+This deletes the [legacy invitation rooms](#legacy-invitation-rooms) of
+**every account** with their history, **for good**. Nothing does it by itself.
+Chats with friends aren't touched.
+
+1. While the engine is running, count the rooms:
+
+   ```sh
+   dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+   dc exec engine croffle-engine delete-invitation-rooms --dry-run
+   ```
+
+   This changes nothing. After an update, start the new engine once first, or
+   the command refuses. It shows for each account ID how many rooms were
+   started here or joined, are open or closed and have posts, with the latest
+   date, and the total, but no names or messages.
+2. **Back up the database** and check that you can restore the backup. There is
+   no other way back.
+3. Delete with exactly that total. If the number of rooms has changed, the
+   command stops; count again.
+
+   ```sh
+   dc exec engine croffle-engine delete-invitation-rooms --confirm <TOTAL>
+   ```
+
+It first closes the open rooms and tells the other servers. Those that joined a
+room here have to ask for it themselves, so it waits for them for up to 70
+seconds. It lists every server that didn't confirm; the room may look open
+there for longer. Then it deletes account by account. If it is interrupted,
+each account has either all of its rooms or none: count again and repeat.
+
+It can't delete everything. The log keeps the events of the hidden chats in
+which bots answered these rooms; those chats are marked deleted. Notes a bot
+made, sessions at AI providers, backups and the other people's copies stay too.
+
+### Rejoin long friend and group chats
+
+A friend or group chat with 192 or more messages keeps its older ones apart: in
+the column `past` instead of `timeline`, in both `croffle.local_rooms` and
+`croffle.people_rooms`. A chat that was that long before the update that brought
+`past` is split at its next message. You only need this section to have every chat whole in `timeline`
+again, for example for your own tool that reads it.
+
+1. Stop every engine that uses the database, then back it up:
+
+   ```sh
+   dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+   dc stop engine
+   dc exec -T postgres sh -eu -c 'pg_dump -Fc -U "$POSTGRES_USER" -d croffle' > croffle.dump
+   ```
+
+2. Join the messages as the database superuser. It is one transaction: either
+   every chat is whole or nothing changed. With the triggers off, nothing is
+   sent, announced or counted as new.
+
+```sh
+dc exec -T postgres sh -eu -c \
+  'PGPASSWORD=$POSTGRES_PASSWORD exec psql -Xw -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d croffle' <<'SQL'
+BEGIN;
+-- Fail instead of missing the rooms of other accounts.
+SET LOCAL row_security = off;
+ALTER TABLE croffle.local_rooms DISABLE TRIGGER USER;
+ALTER TABLE croffle.people_rooms DISABLE TRIGGER USER;
+UPDATE croffle.local_rooms
+SET timeline = croffle.room_document(timeline, past), past = '[]', past_count = 0
+WHERE past_count > 0;
+UPDATE croffle.people_rooms
+SET timeline = croffle.room_document(timeline, past), past = '[]', past_count = 0
+WHERE past_count > 0;
+ALTER TABLE croffle.local_rooms ENABLE TRIGGER USER;
+ALTER TABLE croffle.people_rooms ENABLE TRIGGER USER;
+COMMIT;
+SQL
+```
+
+If you start this or a later engine again, it splits each long chat at its next
+message. This is no downgrade: an older engine refuses a newer database. To go
+back to one, restore the backup from before the update.
+
 ### Pairing and operator commands
 
 Operator commands talk to the database directly and need the migration-owner
-`DATABASE_URL`. Ordinary commands apply pending migrations first;
-`migrate-workspaces [--dry-run]` owns the offline transactional upgrade above.
+`DATABASE_URL`. Ordinary commands apply pending migrations first.
+`delete-invitation-rooms --dry-run` and `rooms-in-log status` don't: they change
+nothing, and after an update they refuse to run until the new engine has started
+once. `migrate-workspaces [--dry-run]` owns the offline transactional upgrade above.
 With the installation's `DATABASE_URL`, ordinary commands operate on the
 **original account**, even after an ownership transfer.
 Device and node numbers may repeat in other workspaces. Use the app to
@@ -1345,7 +1427,14 @@ dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
 dc exec engine croffle-engine pair device      # one-time link for http://localhost:8080
 dc exec engine croffle-engine devices          # active ones only: id, kind, active
 dc exec engine croffle-engine revoke <ID>      # deletes it; repeating is fine
+dc exec engine croffle-engine rooms-in-log status   # friend and group chats; also on, off
 ```
+
+`rooms-in-log off` makes the app read friend and group chats from their
+original store again if they look wrong in the chat log. No message is lost,
+and the engine doesn't turn it back on by itself. While it is off, images and
+files in these chats aren't shown and can't be sent. `on` is refused until every
+room in the log equals its original. Reload open pages after either.
 
 `pair` prints only the link on standard output and a hint on standard
 error; without an origin it uses `http://localhost:8080`. Common errors
@@ -1560,9 +1649,9 @@ like tabs, in an order you set and your devices share (proposed
   To swap places with an adjacent chat, drop on its center.
   **Shared rooms** move into and out of folders and subfolders just
   like private chats. To bring a room back to the main list, drop it
-  before or after a top-level row. You can't pin, rename or individually
-  archive a shared room. Groups with only your own bots work like other
-  private chats.
+  before or after a top-level row. You can also pin, hide and archive one,
+  only for yourself. A new name is for everyone in it. Groups with only your
+  own bots work like other private chats.
   To move a chat, room or folder, drop it on the top third of a
   folder row to place it before that folder, the middle third to move
   it inside, or the bottom third to place it after the folder and all
@@ -1665,9 +1754,10 @@ chat there.
 
 - A message must contain every word you type, in any letter case. Parts of
   words count: "회의" finds "주간회의".
-- Your messages, bots' replies and imported messages are searched. Archived
-  chats and shared rooms are not, nor are tool steps, the captions of images a
-  bot shows, and what a bot had written of a reply that was stopped or failed.
+- Your messages, bots' replies, imported messages and everyone's messages in
+  shared rooms are searched. Archived chats are not, nor are tool steps, the
+  captions of images a bot shows, and what a bot had written of a reply that was
+  stopped or failed.
 - Words with two characters can take longer in a long history. If older
   messages are left, choose **Search older messages**.
 
@@ -2119,8 +2209,9 @@ Save other documents as PDF.
   3 minutes for `/api/chat/files`. The Caddy setup of this repository already
   does.
 
-Files work in chats with your bots in the app, not in shared rooms, Discord or
-Slack. They have not been tried with a real AI CLI, a real phone, Safari or
+Files work in chats with your bots and with friends in the app, not in Discord
+or Slack. In a chat with friends every server needs a version that supports
+them. They have not been tried with a real AI CLI, a real phone, Safari or
 Firefox.
 
 #### Questions from a bot
@@ -4050,10 +4141,13 @@ the AI cannot turn them on for you.
   sent from [Vault or a secure form](#vault-and-secure-forms) never alerts.
   With workspace security notices on, its notice appears only in Inbox;
   actual reads can alert under Important activity.
-- Turn on **Replies** for ordinary replies and direct messages, or
-  **Scheduled replies** for scheduled results. Devices already opted in
-  keep getting both on upgrade.
-- For one chat, **Default** follows those choices, **Always** includes
+- **Every new message from someone else in a friend or group chat** alerts,
+  whatever you choose here, unless you mute that chat. Muting also silences
+  mentions there.
+- Turn on **Replies** for ordinary replies of bots, also in a private chat
+  with a friend's bot, or **Scheduled replies** for scheduled results.
+  Devices already opted in keep getting both on upgrade.
+- For one chat, **Default** follows these rules, **Always** includes
   all eligible activity and **Muted** silences it. Neither turns on
   notifications or removes anything from Inbox.
 
@@ -4698,6 +4792,12 @@ Names are not verified. Joining does not give anyone your device key, AI
 credentials, screen, computer controls or private chats. To talk to a bot
 without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 
+When a bot is asked, the room sees that it is answering and then its reply as
+it is written. Someone can read words that the finished check would have held
+back. To show a reply only once it is finished, set
+`CROFFLE_STREAM_ROOM_ANSWERS=0` in the engine's environment
+([details](docs/security.md#who-can-do-what)).
+
 #### Friends on this engine
 
 Choose **Friends → Add friend** to open the **Add friend** dialog.
@@ -4708,8 +4808,7 @@ acknowledges it. They can **Accept** or **Decline** under **Friend
 requests**.
 Neither person needs a bot or a public server. If they need a new account
 here, an owner or admin can [invite them from Settings](#local-accounts).
-Joining the engine doesn't make you friends. To join an older invitation
-room, choose **Join room** in this dialog.
+Joining the engine doesn't make you friends.
 
 #### Friends on other engines
 
@@ -4718,7 +4817,7 @@ dialog. Enter the address `mina@chat.example.com` **without a leading
 `@`**, or paste their friend link. Check the domain as well as the name,
 then choose **Send request**.
 The other person accepts in **Friend requests** just as a local friend
-would. Don't change servers or exchange pairing links or room invites.
+would. Don't change servers or exchange pairing links.
 
 Both operators must [enable federation](#hosting-a-shared-room) and
 allow each other's domains. It's off by default. A request can be queued
@@ -4753,16 +4852,16 @@ address, then choose **Share** to confirm.
 
 Your friend can ask those bots right away, as themselves or
 [through their own bot](#questions-and-private-requests). **This includes
-bots you shared before upgrading.** Asking through a bot uses a shared
-conversation, never private **Ask**. Replies use your AI account and can
-reveal information from private memory. Set any limits in your own bot
-harness. **Private instructions saved for friends or rooms no longer
-apply.** Upgrading doesn't erase them.
+bots you shared before upgrading.** A question their bot sends for them goes to
+a private chat that you don't see, unless they choose a shared one. Replies use
+your AI account and can reveal information from private memory. Set any limits in
+your own bot harness. **Private instructions saved for friends or rooms no
+longer apply.** Upgrading doesn't erase them.
 
 **To start a chat together**, choose the people and bots in **New chat**.
 
-A group can have **two to eight people including you**, plus **up to
-eight bots**. You can bring several of your own, include bots from
+A group can have **two to 16 people including you**, plus **up to
+eight bots**. If someone's server isn't updated yet, eight people is the limit. You can bring several of your own, include bots from
 different friends or chat without any bots. Everyone must be friends
 with everyone else. To include a friend's bot, its owner must already
 have shared it with everyone else in the group.
@@ -4803,11 +4902,26 @@ bot access closes affected chats. Earlier posts remain. Unblocking
 doesn't restore the friendship or bot choices. Changes can take time to
 reach other engines.
 
+**To change a message in a chat with friends**, open its menu: right-click it,
+or press and hold it on a phone.
+
+- **React** adds one of eight emoji, and pressing it again takes yours back.
+  Everyone sees who reacted.
+- **Edit** gives your own message another text, marked as edited. A bot that
+  already began to answer isn't asked again.
+- **Delete** removes your own message, or an answer of your bot, for everyone
+  in the chat. **Deleted message** stays in its place, and you can't undo it.
+  A question that is still open is withdrawn. Copies on other servers and in
+  backups may remain.
+
+If someone's server is too old for this, the app says whose.
+
 **Leave chat** in **Chat details** takes effect with one tap, without
 confirmation. **With just two people, this ends the chat for both.**
-With three or more people, only you and your bots leave. You can't be
-added back to the same chat; earlier members and bots still count toward
-the limits. Once you leave, you return to **Chats**. You keep the history
+With three or more people, only you and your bots leave. Anyone still in
+it can add you back with **Add people or bots**: the chat returns to **Chats**
+with everything you missed, and none of that alerts you. If a server in the
+chat is too old for it, the app says whose. Once you leave, you return to **Chats**. You keep the history
 up to that point, not later messages. Leaving doesn't revoke sharing in
 Friends.
 
@@ -4829,7 +4943,7 @@ If you don't want to share that history, use
 1. Select the chat name to open **Chat details**, then choose **Add
    people or bots**. Pick one or more friends or bots. Choosing a friend's
    bot includes that friend too.
-   The same limits apply: eight people including you and eight bots total.
+   The same limits apply: 16 people including you and eight bots total.
    Everyone must already be friends with everyone else. You can include
    your bots for this chat only. For someone else's bot, anyone who
    can't already ask it here needs access from its owner in
@@ -4879,9 +4993,9 @@ your friend can read.
 
 **Your friend doesn't join.** Their app doesn't show the chat, its
 messages or alerts about your conversation. If the bot offers to ask
-its owner, **Yes, ask** shares that question and identifies you to your
+its owner, **Yes** shares that question and identifies you to your
 friend, not the rest of the chat. Decide separately for each bot's
-offer. **No, cancel** doesn't contact them.
+offer. **No** doesn't contact them.
 See [how the owner can respond](#questions-and-private-requests).
 
 This is privacy between accounts in croffle, **not end-to-end encryption**.
@@ -4915,18 +5029,18 @@ copied, and the original chat stays private.
 
 Upgrading keeps your **Other engines** rooms and history in **Chats**.
 It doesn't make anyone friends or change who can read those rooms.
+You can go on reading, writing and closing them, but **nobody can create or
+join one any more**, and invitations that were never used no longer work.
 For new conversations [add the person](#friends-on-other-engines) instead.
 
-If you still have an unused invitation, verify the host with the sender
-and choose **Join room** in the **Add friend** dialog. Paste the invitation
-there and keep it secret:
-it works once for ten minutes. Don't put it in a browser address bar.
-The host starts the room with two to eight people and at most one bot
-each. If you join with a bot, others can ask it through their bots too.
-Existing bots keep the choices made when they joined. The audience stays
-fixed once the room starts. Leaving closes it for everyone.
+A room that never started can still be started by its host if somebody had
+joined. Existing bots keep the choices made when they joined. The audience
+stays fixed. Leaving closes the room for everyone.
 Only these rooms have the old 256-post or 448 KiB text limit, including
 space reserved to finish outstanding questions.
+
+The operator can [delete all of these rooms](#delete-legacy-invitation-rooms)
+with their history.
 
 #### Questions and private requests
 
@@ -4959,9 +5073,9 @@ in the room and asks no bot, even if there's just one.
 - **Format and reply.** Messages show Markdown and `mermaid` diagrams, with
   the same [formatting tools](#keyboard-shortcuts) as in a chat with bots.
   You can [reply to a message](docs/adr/0362-reply-to-a-message.md) as in a
-  chat with a bot, unless someone from another server is in the room or it is a
+  chat with a bot, unless someone's server is too old for it or it is a
   [legacy room](#legacy-invitation-rooms). New messages show when they were
-  sent, those from another server when they arrived. An unsent message stays
+  sent, or with an older server when they arrived. An unsent message stays
   with its room while the page is open.
 
 **Need something from your bot?** Mention it in the conversation.
@@ -4975,28 +5089,26 @@ approval waits under "Channel approvals". Share only a bot whose reach you would
 lend to that person, or set it to Manual
 ([risks](docs/security.md#who-can-do-what)).
 
-**From a private chat with your bot**, you can ask a friend's bot if
-you've each [shared the selected bot with the other person](#chat-and-share-bots-with-friends)
-in **Friends**. There are two ways to ask:
+**From a private chat with your bot**, you can ask a bot that a friend has
+[shared with you](#chat-and-share-bots-with-friends) in **Friends**. Write
+something like “Ask Jisu if she's free tomorrow evening.” If your bot proposes a
+question, check the friend's bot, the `@username` and the exact question on
+**Approval needed**, and which chat it goes to. **Deny** sends nothing;
+**Approve** sends that question, even if you usually use Auto. It opens a private
+chat with the friend's bot that only you see, or goes on in one you have. Select
+**Open chat** to see it. Your bot tells you the answer in the chat where you
+asked, however long it takes. To ask in a shared chat where your bot takes part,
+say so: everyone there sees the question and the answer.
 
-- Write something like “Ask Jisu if she's free tomorrow evening.” If
-  your bot proposes a question, check both bots, the `@username` and
-  the exact question on **Approval needed**. **Deny** sends nothing;
-  **Approve** posts that question as your bot, even if you usually use
-  Auto. Your bot can report the reply in this same chat. For a slow
-  reply or a follow-up offer, open the shared conversation.
-- Or choose **Ask a friend's bot**, select a bot, write a **Private brief**
-  and review it. **Confirm and ask** lets your bot compose and send the
-  question without showing you the final wording first.
-
-Both people and [anyone added later](#add-people-or-bots-to-a-chat)
-can see the question and reply in the shared conversation.
-Your private chat isn't posted there. Check for private details in the
+In a shared chat, both people and [anyone added later](#add-people-or-bots-to-a-chat)
+can see the question and reply.
+The chat with your own bot isn't posted anywhere. Check for private details in the
 question itself. Approving a question doesn't approve a follow-up.
 
 **When the bot needs its owner.** For something private, unknown or requiring
 a decision, the bot can offer “Shall I ask?” Only the requester, including
-the person who asked through a bot, can choose **Yes, ask** or **No, cancel**.
+the person who asked through a bot, can answer. The question comes to the chat
+where you asked, with **Yes** and **No**.
 Only yes opens a private request. As the bot's owner, check **Inbox →
 Requests** or your private chat with the bot. In a room you belong to,
 you can also open **Private requests**. For a private Ask question, you
@@ -5032,7 +5144,8 @@ the app. To expose nothing but the exchange, set up your own proxy instead:
 1. Choose a domain you control, for example `chat.example.com`. Point it
    at your HTTPS reverse proxy and install a publicly trusted certificate.
    Keep the engine port private. Allow outbound DNS and HTTPS to peers.
-2. At that domain forward **only `POST /api/federation/exchange`** from
+2. At that domain forward **only `POST /api/federation/exchange` and the
+   WebSocket `GET /api/federation/link`** from
    the public internet. Deny other methods and paths, including
    paired app access, the app, pairing, `/rpc`, `/rpc/media` and `/node`.
    Don't redirect the exchange. Preserve `Host` and the exact request body.

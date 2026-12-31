@@ -7,10 +7,55 @@ import { useEffect, useRef, useState } from "react";
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { picture } from "../browser/session";
 import { invoke } from "../connection/domainRpc";
+import { RequestError } from "../connection/http";
 import { MAX_IMAGE_BYTES, type Engine } from "../connection";
 import { dataUrl } from "../connection/dataUrl";
 
 const NONE: ReadonlyMap<number, string | null> = new Map();
+
+/** The waits before asking again for what another server has yet to bring. */
+const WAITS_MS = [1000, 1000, 2000, 3000, 5000, 8000, 13_000, 21_000];
+/** After those it counts as missing, and shows if it comes after all. */
+const LATE_MS = 30_000;
+
+/**
+ * Why something of a message could not be read is that the engine still gets
+ * it from another server.
+ */
+function isOnItsWay(error: unknown): boolean {
+  return error instanceof RequestError && error.status === 409;
+}
+
+/**
+ * Calls `ask` again as long as what it asks for is on its way from another
+ * server, until `signal` ends it. `late` is told once that takes long.
+ */
+export async function whenThere<T>(
+  ask: () => Promise<T>,
+  signal: AbortSignal,
+  late: () => void,
+): Promise<T> {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await ask();
+    } catch (error) {
+      if (!isOnItsWay(error) || signal.aborted) throw error;
+    }
+    if (tries === WAITS_MS.length) late();
+    await new Promise<void>((resolve) => {
+      const timer = window.setTimeout(resolve, WAITS_MS[tries] ?? LATE_MS);
+      signal.addEventListener(
+        "abort",
+        () => {
+          window.clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+    signal.throwIfAborted();
+  }
+}
 
 /** Loads image `index` of the event at `cursor`; rejects when it is none. */
 export async function chatImage(
@@ -25,6 +70,7 @@ export async function chatImage(
     maxBytes: MAX_IMAGE_BYTES,
     ...(signal === null ? {} : { signal }),
   });
+  if (response.status === 409) throw new RequestError(409, "conflict");
   if (
     response.status < 200 ||
     response.status >= 300 ||
@@ -74,9 +120,14 @@ export function useMessageImages(
       return;
     }
     const abort = new AbortController();
+    const asked = new Map<number, AbortController>();
     const start = (index: number) => {
+      asked.get(index)?.abort();
+      const own = new AbortController();
+      asked.set(index, own);
+      const signal = AbortSignal.any([abort.signal, own.signal]);
       const settle = (url: string | null) => {
-        if (!abort.signal.aborted) {
+        if (!signal.aborted) {
           setHeld((current) =>
             current.scope === scope
               ? { scope, urls: new Map(current.urls).set(index, url) }
@@ -84,7 +135,13 @@ export function useMessageImages(
           );
         }
       };
-      chatImage(key, cursor, index, abort.signal)
+      whenThere(
+        () => chatImage(key, cursor, index, signal),
+        signal,
+        () => {
+          settle(null);
+        },
+      )
         .then(dataUrl)
         .then(settle, () => {
           settle(null);

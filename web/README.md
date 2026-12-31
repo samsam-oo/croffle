@@ -98,8 +98,7 @@ On wide screens the friends icon beside Settings opens **Friends**
 locally and `mina@chat.example.com` without a leading `@` for a
 [friend on another engine](../README.md#friends-on-other-engines).
 A request to a remote friend can be queued; the dialog returns to Friends
-with a short queued status. **Join room** is a secondary action in this
-dialog for legacy invitation rooms.
+with a short queued status.
 Choose **My QR code** beside your profile to open the sharing dialog:
 copy your address or friend link, share it through the OS, or scan the QR.
 Opening a friend link only prefills the address. A link such as
@@ -137,12 +136,21 @@ only to its own engine.
 `/chats/shared/<room ID>` and use `PeopleGet`/`PeopleChange` for messages
 and private decisions. `local: true` identifies chats with friends, including
 federated ones; it doesn't mean the audience is on one server.
-**Join room** in the **Add friend** dialog (`/chats/people/join`) is for
-legacy invitations.
 An existing invitation room keeps its audience and history, not a new
-friendship. A room ID is not an invitation. The owner's private requests
+friendship. Nobody can create or join one any more. The owner's private requests
 and delegated questions also appear in the direct chat with their bot
 ([ADR 0163](../docs/adr/0163-local-accounts-and-friends.md), proposed).
+
+Where the engine keeps a room's posts in the chat log, the room is listed,
+pinned, filed, hidden, archived and searched like any chat, and its history
+loads in pages. `PeopleGet` with `log: true` then leaves the posts out. The
+screen also shows who is typing, a bot's answer as it is written, and how many
+have not read a post. Rename it from its title. Images and files work as in a
+chat with a bot; one that is still on its way from another server says so, and
+can be asked for again when it takes long. The menu of a post reacts to it,
+edits it in the message field, or deletes it for everyone. What an older server in the
+room can't do is off, with a note that names whose server needs an update.
+With an older engine, or the setting off, rooms work as before.
 
 Nodes are managed in Settings → Connections → Nodes, and one live screen
 floats over the open chat, showing a node's desktop or a bot's browser
@@ -202,8 +210,9 @@ and uncheck entries without searching for them again.
 
 A private bot chat is created only when its first message is sent;
 until then the draft lives in page memory. In a chat with friends,
-choose two to eight mutual friends including yourself and up to
-eight bots in total. Pick **Friends**, **My bots** and **Shared bots** in
+choose two to 16 mutual friends including yourself and up to
+eight bots in total; with an older server among them, eight people is the
+limit. Pick **Friends**, **My bots** and **Shared bots** in
 any order. Several bots can have the same owner. Removing a person removes
 their bots, not the reverse. Adding the first friend clears any bots
 preselected by **To**. Check them again under **My bots** to include

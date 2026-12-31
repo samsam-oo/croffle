@@ -19,7 +19,8 @@
 //! The model gets [`block`] before the user's text, and reads what is not in
 //! it with the `croffle` action `/files`. Names and text are data of
 //! unknown origin: they are never checked for secrets, never count as the
-//! user's words, and are in no event or log.
+//! user's words, and are in no event or log. In a chat with friends the name is
+//! part of the post and checked as such (`people/files.rs`).
 
 use std::sync::Arc;
 
@@ -38,7 +39,7 @@ const MAX_TEXT: usize = 1024 * 1024;
 /// Largest original of an .xlsx or PDF, in bytes.
 const MAX_ORIGINAL: usize = 10 * 1024 * 1024;
 /// Longest name, in characters.
-const MAX_NAME: usize = 128;
+const MAX_NAME: usize = croffle_proto::MAX_FILE_NAME_CHARS;
 /// Unsent, unexpired uploads one device may have: four full messages.
 const MAX_STAGED: i64 = 4 * croffle_proto::MAX_CHAT_ATTACHMENTS as i64;
 /// How long an upload can be attached to a message.
@@ -57,6 +58,12 @@ enum Kind {
 }
 
 impl Kind {
+    fn parse(kind: &str) -> Option<Self> {
+        [Self::Text, Self::Csv, Self::Xlsx, Self::Pdf]
+            .into_iter()
+            .find(|known| known.as_str() == kind)
+    }
+
     fn is_text(self) -> bool {
         matches!(self, Self::Text | Self::Csv)
     }
@@ -123,6 +130,32 @@ impl File {
             truncated,
         })
     }
+}
+
+/// Whether an upload can be what another server says of a file, `text` being
+/// the bytes of its extracted text, zero for none.
+pub fn announced(name: &str, kind: &str, size: usize, text: usize, truncated: bool) -> bool {
+    Kind::parse(kind).is_some_and(|kind| {
+        valid_name(name)
+            && (1..=kind.limit()).contains(&size)
+            && text <= MAX_TEXT
+            && kind.is_text() == (text == 0)
+            && !(kind.is_text() && truncated)
+    })
+}
+
+/// The original and the text of a file from another server, once checked as an
+/// upload is.
+pub fn checked(
+    name: String,
+    kind: &str,
+    data: Vec<u8>,
+    text: Option<String>,
+    truncated: bool,
+) -> Result<(Vec<u8>, Option<String>), Fault> {
+    let kind = Kind::parse(kind).ok_or(Fault::Invalid)?;
+    let file = File::new(name, kind, data, text, truncated)?;
+    Ok((file.data, file.extracted))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -283,15 +316,33 @@ struct Listed {
     truncated: bool,
 }
 
-/// The files of an event visible to devices in this workspace.
-async fn visible_files(pool: &PgPool, cursor: i64) -> Result<Vec<Listed>, Fault> {
+/// The files of an event visible to devices in this workspace. `Conflict` says
+/// that those of a post have yet to come from another server: when there are
+/// none, `bring` copies what its room has by now, or refuses.
+async fn visible_files(
+    pool: &PgPool,
+    cursor: i64,
+    bring: impl Future<Output = Result<(), Fault>>,
+) -> Result<Vec<Listed>, Fault> {
+    let listed = listed(pool, cursor).await?;
+    if !listed.is_empty() {
+        return Ok(listed);
+    }
+    bring.await?;
+    match self::listed(pool, cursor).await? {
+        listed if listed.is_empty() => Err(Fault::Conflict),
+        listed => Ok(listed),
+    }
+}
+
+async fn listed(pool: &PgPool, cursor: i64) -> Result<Vec<Listed>, Fault> {
     if cursor <= 0 {
         return Err(Fault::Invalid);
     }
     let files: Vec<Listed> = sqlx::query_as(concat!(
         "SELECT f.name, f.type, octet_length(f.data) AS bytes, f.truncated \
-         FROM croffle.events e \
-         JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+         FROM croffle.chat_events e \
+         JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
          JOIN croffle.chat_files f ON f.event_cursor = ",
         original!("e"),
         " WHERE e.cursor = $1 ORDER BY f.position",
@@ -299,20 +350,18 @@ async fn visible_files(pool: &PgPool, cursor: i64) -> Result<Vec<Listed>, Fault>
     .bind(cursor)
     .fetch_all(pool)
     .await?;
-    if files.is_empty() {
-        return Err(Fault::Invalid);
-    }
     Ok(files)
 }
 
 /// One range of an original visible to devices. PostgreSQL slices the
 /// externally stored bytes, so RPC never loads a whole file for one chunk.
+/// `bring` as for [`visible_files`].
 async fn visible_data(
     pool: &PgPool,
-    cursor: i64,
-    index: i16,
+    (cursor, index): (i64, i16),
     offset: i32,
     limit: i32,
+    bring: impl Future<Output = Result<(), Fault>>,
 ) -> Result<(i32, Vec<u8>), Fault> {
     if cursor <= 0
         || !(0..croffle_proto::MAX_CHAT_ATTACHMENTS as i16).contains(&index)
@@ -321,10 +370,26 @@ async fn visible_data(
     {
         return Err(Fault::Invalid);
     }
-    sqlx::query_as(concat!(
+    let place = (cursor, index);
+    if let Some(found) = data(pool, place, offset, limit).await? {
+        return Ok(found);
+    }
+    bring.await?;
+    data(pool, place, offset, limit)
+        .await?
+        .ok_or(Fault::Conflict)
+}
+
+async fn data(
+    pool: &PgPool,
+    (cursor, index): (i64, i16),
+    offset: i32,
+    limit: i32,
+) -> Result<Option<(i32, Vec<u8>)>, Fault> {
+    Ok(sqlx::query_as(concat!(
         "SELECT octet_length(f.data), substring(f.data FROM $3 + 1 FOR $4) \
-         FROM croffle.events e \
-         JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+         FROM croffle.chat_events e \
+         JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
          JOIN croffle.chat_files f ON f.event_cursor = ",
         original!("e"),
         " WHERE e.cursor = $1 AND f.position = $2 AND $3 < octet_length(f.data)",
@@ -334,8 +399,7 @@ async fn visible_data(
     .bind(offset)
     .bind(limit)
     .fetch_optional(pool)
-    .await?
-    .ok_or(Fault::Invalid)
+    .await?)
 }
 
 /// A file as [`block`] tells the model of it.

@@ -79,6 +79,7 @@ use super::latest::one_line;
 use super::{Change, Changed, MAX_TITLE_CHARS, NEW_CHAT};
 use crate::ai::MAX_PROMPT;
 use crate::chat::{MAX_NAME_CHARS, room};
+use crate::events::posts;
 use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
 use crate::{Fault, api, events, guard};
@@ -385,6 +386,10 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
+    let friends = match posts::listed(&state, request.extensions()).await {
+        Ok(friends) => friends,
+        Err(fault) => return http::fault(fault),
+    };
     let change: Change = match api::read_json_within(request, MAX_TREE_BYTES).await {
         Ok(change) => change,
         Err(response) => return response,
@@ -394,7 +399,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         // the AI answers.
         Change::Organize {} => run(&state, device).await,
         Change::UndoOrganize { id } => undo(&state, device, id).await,
-        change => super::apply(&state, device, change).await,
+        change => super::apply(&state, device, change, friends).await,
     };
     match changed {
         Ok(id) => api::respond(StatusCode::OK, &Changed { id }),

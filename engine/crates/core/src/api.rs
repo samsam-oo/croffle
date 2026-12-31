@@ -6,6 +6,7 @@ use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
+use croffle_proto::v1;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -132,5 +133,110 @@ pub fn respond(status: StatusCode, body: &impl Serialize) -> Response {
     match serde_json::to_vec(body) {
         Ok(bytes) => http::json(status, bytes),
         Err(_) => http::fault(Fault::Unavailable),
+    }
+}
+
+/// [`v1::Post`]; what is absent has no field.
+#[derive(Serialize)]
+pub struct HistoryPost {
+    room_seq: i64,
+    author: String,
+    author_bot: i64,
+    id: String,
+    step: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    to: String,
+    #[serde(skip_serializing_if = "zero")]
+    to_bot: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    answers: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    quote: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    batch: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<HistoryFile>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    of: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    emoji: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    on: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    edited: bool,
+    #[serde(skip_serializing_if = "zero")]
+    changed: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reactions: Vec<HistoryReaction>,
+}
+
+/// [`v1::PostReaction`].
+#[derive(Serialize)]
+struct HistoryReaction {
+    emoji: String,
+    by: Vec<String>,
+}
+
+/// [`v1::PostFile`].
+#[derive(Serialize)]
+struct HistoryFile {
+    id: String,
+    name: String,
+    r#type: String,
+    size: u32,
+    image: bool,
+}
+
+impl From<v1::PostFile> for HistoryFile {
+    fn from(file: v1::PostFile) -> Self {
+        Self {
+            id: file.id,
+            name: file.name,
+            r#type: file.r#type,
+            size: file.size,
+            image: file.image,
+        }
+    }
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn zero(number: &i64) -> bool {
+    *number == 0
+}
+
+impl From<v1::Post> for HistoryPost {
+    fn from(post: v1::Post) -> Self {
+        Self {
+            room_seq: post.room_seq,
+            author: post.author,
+            author_bot: post.author_bot,
+            id: post.id,
+            step: post.step,
+            to: post.to,
+            to_bot: post.to_bot,
+            answers: post.answers,
+            quote: post.quote,
+            batch: post.batch,
+            files: post.files.into_iter().map(HistoryFile::from).collect(),
+            of: post.of,
+            emoji: post.emoji,
+            on: post.on,
+            deleted: post.deleted,
+            edited: post.edited,
+            changed: post.changed,
+            reactions: post
+                .reactions
+                .into_iter()
+                .map(|reaction| HistoryReaction {
+                    emoji: reaction.emoji,
+                    by: reaction.by,
+                })
+                .collect(),
+        }
     }
 }

@@ -14,6 +14,7 @@ import {
   type ChatModelSchema,
   type Envelope,
   EnvelopeSchema,
+  type PostSchema,
 } from "./generated/croffle/v1/envelope_pb";
 import { isModelOverride } from "./features/connection/protocol";
 import { decodeRpc, encodeRpc } from "./features/connection/rpcWire";
@@ -108,6 +109,21 @@ function imagesEvent(
         actorId: 9n,
         imageCount,
       },
+    },
+  });
+}
+
+// An entry of a room shown in session 2.
+function postEvent(
+  cursor: bigint,
+  kind: string,
+  text: string,
+  post: MessageInitShape<typeof PostSchema>,
+): Envelope {
+  return create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: { cursor, kind, sessionId: 2n, text, post },
     },
   });
 }
@@ -335,6 +351,70 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "event-post": postEvent(315n, "post", "hi", {
+    roomSeq: 3n,
+    author: "a".repeat(32),
+    id: "b".repeat(32),
+    step: "message",
+    to: "c".repeat(32),
+    toBot: 7n,
+    quote: "d".repeat(32),
+    batch: "e".repeat(32),
+  }),
+  "event-post-files": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 318n,
+        kind: "post",
+        sessionId: 2n,
+        imageCount: 1,
+        fileCount: 1,
+        post: {
+          roomSeq: 6n,
+          author: "a".repeat(32),
+          id: "f".repeat(32),
+          step: "message",
+          files: [
+            { id: "1".repeat(32), type: "image/png", size: 70, image: true },
+            { id: "2".repeat(32), name: "a.csv", type: "csv", size: 12 },
+          ],
+        },
+      },
+    },
+  }),
+  "event-post-react": postEvent(319n, "post_react", "", {
+    roomSeq: 7n,
+    author: "a".repeat(32),
+    id: "1".repeat(32),
+    step: "react",
+    of: "b".repeat(32),
+    emoji: "👍",
+    on: true,
+  }),
+  "event-post-changed": postEvent(320n, "post", "hey", {
+    roomSeq: 3n,
+    author: "a".repeat(32),
+    id: "b".repeat(32),
+    step: "message",
+    edited: true,
+    changed: 8n,
+    reactions: [{ emoji: "👍", by: ["a".repeat(32), "c".repeat(32)] }],
+  }),
+  "event-post-bot": postEvent(316n, "post", "hi", {
+    roomSeq: 4n,
+    author: "c".repeat(32),
+    authorBot: -1n,
+    id: "d".repeat(32),
+    step: "reply",
+    answers: "b".repeat(32),
+  }),
+  "event-post-note": postEvent(317n, "post_note", '{"from":"A","to":"B"}', {
+    roomSeq: 5n,
+    author: "a".repeat(32),
+    id: "e".repeat(32),
+    step: "note",
+  }),
   error: create(EnvelopeSchema, {
     payload: { case: "error", value: { code: "unauthorized" } },
   }),
@@ -400,6 +480,21 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "ready-rooms": create(EnvelopeSchema, {
+    payload: {
+      case: "ready",
+      value: {
+        deviceId: 5n,
+        cursor: 300n,
+        chatAccountOverride: true,
+        chatImages: true,
+        chatFiles: true,
+        chatReplies: true,
+        chatBranches: true,
+        rooms: true,
+      },
+    },
+  }),
 };
 
 function expectedFor(name: string): Envelope {
@@ -424,7 +519,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(20);
+    expect(invalid).toHaveLength(30);
     expect(
       valid.length +
         malformed.length +
@@ -437,6 +532,15 @@ describe("croffle.v1.Envelope wire interop", () => {
   it.each(valid)("encodes $name to the shared bytes", ({ name, bytes }) => {
     expect(toBinary(EnvelopeSchema, expectedFor(name))).toEqual(bytes);
   });
+
+  it.each(valid.filter(({ name }) => name.startsWith("event")))(
+    "accepts $name inside a subscription",
+    ({ name }) => {
+      const { payload } = expectedFor(name);
+      if (payload.case !== "event") throw new Error(`no event: ${name}`);
+      expect(decodeRpc(encodeRpc(1, 0, payload))).not.toBeNull();
+    },
+  );
 
   it.each(valid)("decodes the shared bytes of $name", ({ name, bytes }) => {
     const decoded = fromBinary(EnvelopeSchema, bytes);

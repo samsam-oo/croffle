@@ -180,6 +180,32 @@ describe("archived chat client", () => {
     ).toEqual(message_match);
   });
 
+  it("takes a chat with friends, which has no bot", async () => {
+    const message_match = {
+      cursor: 1,
+      bot_id: 0,
+      role: "post",
+      author: "a".repeat(32),
+      author_bot: 0,
+      created_at_ms: AT,
+      snippet: "여행 준비",
+    };
+    for (const bot_id of [0, null, undefined]) {
+      response = {
+        chats: [{ ...stored(), bot_id, bots: [], message_match }],
+        next: null,
+      };
+      const { chats } = await archivedChats(KEY, {
+        q: "여행",
+        search_messages: true,
+      });
+      expect(chats[0]).toMatchObject({
+        bot_id: 0,
+        message_match: { role: "post", snippet: "여행 준비" },
+      });
+    }
+  });
+
   it("keeps an empty archive empty without manufacturing product data", async () => {
     response = { chats: [], next: null };
     expect(await archivedChats(KEY)).toEqual({ chats: [], next: null });

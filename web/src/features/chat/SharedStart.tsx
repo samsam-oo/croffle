@@ -4,7 +4,7 @@ import { t, type PlainKey } from "../../i18n";
 import { Button, cn, Input } from "../../ui";
 import type { ChatTree } from "../connection";
 import { openThread, roomInArchive } from "../people/People";
-import { suggestChat, type ChatSuggestion } from "../people/api";
+import { olderServers, suggestChat, type ChatSuggestion } from "../people/api";
 import { freshChat, type PeopleApi, type Seat } from "../people/types";
 import { ExistingChat } from "./ExistingChat";
 import type { FriendPick, Recipients } from "./recipients";
@@ -105,8 +105,13 @@ export function SharedStart({
       .social(freshChat(others, bots, title), (message, key) => {
         setError({ audience, message, key });
       })
-      .catch(() => {
-        setError((current) => current ?? { audience, message: null });
+      .catch((reason: unknown) => {
+        const names = olderServers(reason);
+        setError((current) =>
+          names
+            ? { audience, message: t("people.expand.older", { names }) }
+            : (current ?? { audience, message: null }),
+        );
       });
   }
 

@@ -120,16 +120,27 @@ impl Room {
         let guest = Engine::start("Bob").await;
         guest.remember().await;
         assert_ne!(host.owner.id, guest.owner.id);
-        let room = host
-            .owner
-            .change(json!({
-                "op":"create", "title":"Outing", "bot_id":host.bot, "allow_bots":false
-            }))
-            .await;
-        let id = room["room"].as_str().expect("room ID").to_owned();
-        let code = host.owner.invite(&room["room"]).await;
-        let join = json!({"op":"join", "code":code, "bot_id":guest.bot, "allow_bots":true});
-        assert_eq!(guest.owner.change(join).await, room);
+        let room = invitations::lobby(
+            "Outing",
+            &[
+                invitations::member(&host.owner.id, "Alice", Some("Planner"), false),
+                invitations::member(&guest.owner.id, "Bob", Some("Planner"), true),
+            ],
+        );
+        let id = invitations::text(&room["id"]).to_owned();
+        let origin = format!("http://{}", host.owner.harness.addr());
+        let key = invitations::credential(&origin, &room, &guest.owner.id);
+        let pool = &host.owner.harness.pool;
+        invitations::hosted(pool, pool, &room, Some(host.bot)).await;
+        invitations::admitted(pool, &room, &guest.owner.id, &key).await;
+        invitations::joined(
+            &guest.owner.harness.pool,
+            &room,
+            &guest.owner.id,
+            Some(guest.bot),
+            &origin,
+        )
+        .await;
         let foreign = format!("Authorization: {}", host.owner.auth);
         refused(support::request(guest.owner.harness.addr(), "GET", PEOPLE, &[&foreign]).await);
         guest.owner.deny(json!({"op":"start", "room":id})).await;
@@ -177,9 +188,8 @@ impl Room {
             assert!(listing["rooms"][0].get("bot_rules").is_none());
             assert!(!listing.to_string().contains(LEGACY_RULE));
         }
-        let (_, key) = code.split_once("&key=").expect("invite key");
-        assert!(!alice.to_string().contains(key));
-        assert!(!bob.to_string().contains(key));
+        assert!(!alice.to_string().contains(&key));
+        assert!(!bob.to_string().contains(&key));
         Self { host, guest, id }
     }
 
@@ -380,24 +390,9 @@ impl Room {
         assert_eq!(closed["rooms"][0]["room"]["status"], "closed");
         assert_eq!(bob.get(PEOPLE).await["pending"], json!([]));
         assert_eq!(messages(&closed).last().expect("last")["kind"], "confirm");
-        // Rejoining with the same bots starts a distinct room without old requests.
-        let new = alice
-            .change(json!({
-                "op":"create", "title":"New plans", "bot_id":self.host.bot, "allow_bots":false
-            }))
-            .await;
-        let code = alice.invite(&new["room"]).await;
-        bob.change(json!({"op":"join", "code":code, "bot_id":self.guest.bot, "allow_bots":true}))
-            .await;
-        let listing = bob.get(PEOPLE).await;
-        let local = listing["rooms"]
-            .as_array()
-            .expect("rooms")
-            .iter()
-            .find(|r| r["room"]["id"] == new["room"])
-            .expect("new room");
-        assert_eq!(local["revision"], 0);
-        assert_eq!(listing["pending"], json!([]));
+        for owner in [&alice, &bob] {
+            owner.deny_admission(&json!(self.id)).await;
+        }
         let saved: String =
             sqlx::query_scalar("SELECT rules FROM croffle.people_rooms WHERE id = $1")
                 .bind(&self.id)

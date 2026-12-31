@@ -25,6 +25,10 @@ pub struct Client {
     socket: Ws,
     upgrade: Vec<(String, String)>,
     next_id: u32,
+    /// The subscription of [`Client::with_rooms`], and what it brought.
+    subscription: Option<u32>,
+    events: Vec<v1::Event>,
+    signals: Vec<String>,
 }
 
 impl Client {
@@ -111,6 +115,9 @@ impl Client {
             socket,
             upgrade,
             next_id: 1,
+            subscription: None,
+            events: Vec::new(),
+            signals: Vec::new(),
         };
         client
             .send(
@@ -162,6 +169,15 @@ impl Client {
                         self.send(0, 0, Payload::Ping(*ping)).await;
                         continue;
                     }
+                    if Some(frame.id) == self.subscription {
+                        match frame.payload.expect("subscription payload") {
+                            Payload::Event(event) => self.events.push(event),
+                            Payload::RoomSignal(signal) => self.signals.push(signal.json),
+                            Payload::Changed(_) => {}
+                            other => panic!("unexpected subscription message: {other:?}"),
+                        }
+                        continue;
+                    }
                     return frame;
                 }
                 Message::Ping(bytes) => self.socket.send(Message::Pong(bytes)).await.expect("pong"),
@@ -196,6 +212,104 @@ impl Client {
 
     pub async fn finish(mut self) {
         let _ = self.socket.close(None).await;
+    }
+}
+
+/// A page: calls beside a live subscription on one connection.
+impl Client {
+    /// Subscribes from the newest events on, with friend and group chats, as
+    /// the app does before it reads anything.
+    pub async fn with_rooms(mut self) -> Self {
+        let id = self.next_id;
+        self.next_id += 1;
+        let subscribe = v1::RpcSubscribe {
+            recent: true,
+            rooms: true,
+            ..Default::default()
+        };
+        self.send(id, CALL_MS, Payload::Subscribe(subscribe)).await;
+        loop {
+            match self.next().await.payload.expect("replay") {
+                Payload::Event(_) => {}
+                Payload::Subscribed(subscribed) => {
+                    assert!(subscribed.ready.expect("ready").rooms);
+                    self.subscription = Some(id);
+                    return self;
+                }
+                other => panic!("unexpected replay message: {other:?}"),
+            }
+        }
+    }
+
+    /// One call under its fixture path; without a body for `null`.
+    pub async fn request(
+        &mut self,
+        verb: &str,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> RawResponse {
+        let meta = method(verb, path).expect("fixture path");
+        self.asked(meta, body).await
+    }
+
+    /// As [`Client::request`] with the validator `etag`.
+    pub async fn unless(
+        &mut self,
+        path: &str,
+        body: &serde_json::Value,
+        etag: &str,
+    ) -> RawResponse {
+        let mut meta = method("GET", path).expect("fixture path");
+        etag.clone_into(&mut meta.etag);
+        self.asked(meta, body).await
+    }
+
+    async fn asked(&mut self, meta: RpcInvoke, body: &serde_json::Value) -> RawResponse {
+        let input = if body.is_null() {
+            Vec::new()
+        } else {
+            encode_value(body.to_string().as_bytes()).expect("body")
+        };
+        self.invoke(meta, &input).await
+    }
+
+    /// Reports that chat `chat` was read up to `cursor`; the code of a refusal.
+    pub async fn read(&mut self, chat: i64, cursor: i64) -> Result<(), String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mark = v1::RpcMarkRead {
+            chat,
+            cursor,
+            ..Default::default()
+        };
+        self.send(id, CALL_MS, Payload::MarkRead(mark)).await;
+        match self.next().await.payload.expect("read reply") {
+            Payload::Ok(_) => Ok(()),
+            Payload::Error(error) => Err(error.code),
+            other => panic!("unexpected read reply: {other:?}"),
+        }
+    }
+
+    /// The room signals so far and for `wait` from now on.
+    pub async fn heard(&mut self, wait: std::time::Duration) -> Vec<serde_json::Value> {
+        self.listen(wait).await;
+        let heard = std::mem::take(&mut self.signals);
+        heard
+            .iter()
+            .map(|json| serde_json::from_str(json).expect("signal"))
+            .collect()
+    }
+
+    /// The events so far and for `wait` from now on.
+    pub async fn news(&mut self, wait: std::time::Duration) -> Vec<v1::Event> {
+        self.listen(wait).await;
+        std::mem::take(&mut self.events)
+    }
+
+    async fn listen(&mut self, wait: std::time::Duration) {
+        if let Ok(frame) = tokio::time::timeout(wait, self.next()).await {
+            panic!("nothing was asked: {frame:?}");
+        }
     }
 }
 

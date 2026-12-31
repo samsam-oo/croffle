@@ -11,6 +11,7 @@ import {
   isFileCount,
   isImageCount,
   isKey,
+  isPost,
   isReplyTo,
 } from "./protocol";
 
@@ -33,7 +34,7 @@ function validEvent(event: Event): boolean {
     event.sessionId >= 0n &&
     event.approvalId >= 0n &&
     event.callId >= 0n &&
-    event.actorId > 0n &&
+    isPost(event) &&
     event.createdAtMs >= 0n &&
     event.createdAtMs <= MAX_TIME_MS &&
     isImageCount(event.kind, event.imageCount) &&
@@ -124,6 +125,8 @@ function validFrame(frame: RpcFrame): boolean {
         PRINTABLE.test(value.mime)
       );
     }
+    case "roomSignal":
+      return payload.value.json !== "";
     case "changed":
       return (
         payload.value.methods.every((method) => METHODS.has(method)) &&

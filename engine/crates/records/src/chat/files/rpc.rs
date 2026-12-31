@@ -23,13 +23,7 @@ pub struct Upload {
 
 impl Upload {
     pub fn new(meta: v1::RpcUpload) -> Result<Self, Fault> {
-        let kind = match meta.kind.as_str() {
-            "text" => Kind::Text,
-            "csv" => Kind::Csv,
-            "xlsx" => Kind::Xlsx,
-            "pdf" => Kind::Pdf,
-            _ => return Err(Fault::Invalid),
-        };
+        let kind = Kind::parse(&meta.kind).ok_or(Fault::Invalid)?;
         if meta.token.len() != 16
             || !valid_name(&meta.name)
             || meta.size == 0
@@ -161,8 +155,13 @@ fn fingerprint(file: &File) -> [u8; 32] {
 
 /// The gateway authenticates and selects this device's workspace before
 /// calling either read operation; both enforce visible-event ownership.
-pub async fn list(state: &Services, request: v1::RpcListFiles) -> Result<v1::RpcFiles, Fault> {
-    let files = visible_files(&state.pool, request.cursor)
+/// `bring` as for [`visible_files`].
+pub async fn list(
+    state: &Services,
+    request: v1::RpcListFiles,
+    bring: impl Future<Output = Result<(), Fault>>,
+) -> Result<v1::RpcFiles, Fault> {
+    let files = visible_files(&state.pool, request.cursor, bring)
         .await?
         .into_iter()
         .map(|file| v1::RpcFile {
@@ -175,15 +174,20 @@ pub async fn list(state: &Services, request: v1::RpcListFiles) -> Result<v1::Rpc
     Ok(v1::RpcFiles { files })
 }
 
-pub async fn download(state: &Services, request: v1::RpcDownload) -> Result<v1::RpcData, Fault> {
+/// `bring` as for [`visible_files`].
+pub async fn download(
+    state: &Services,
+    request: v1::RpcDownload,
+    bring: impl Future<Output = Result<(), Fault>>,
+) -> Result<v1::RpcData, Fault> {
     let index = i16::try_from(request.index).map_err(|_| Fault::Invalid)?;
     let offset = i32::try_from(request.offset).map_err(|_| Fault::Invalid)?;
     let (size, data) = visible_data(
         &state.pool,
-        request.cursor,
-        index,
+        (request.cursor, index),
         offset,
         RPC_CHUNK_BYTES as i32,
+        bring,
     )
     .await?;
     Ok(v1::RpcData {

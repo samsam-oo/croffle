@@ -15,6 +15,8 @@ export interface MessageAction {
   readonly icon: LucideIcon;
   /** Has a button of its own in the bar; the others are under More. */
   readonly bar?: boolean;
+  /** Why it cannot be done now, which is told instead of doing it. */
+  readonly blocked?: string | undefined;
   readonly run: () => void;
 }
 

@@ -17,7 +17,7 @@ import {
 } from "../../connection/http";
 import { parseResolved } from "./resolved";
 import { SubmitError } from "./SubmitError";
-import type { AskRequest, QuestionType, Submission } from "./types";
+import type { AskRequest, FriendAsk, QuestionType, Submission } from "./types";
 
 /**
  * Largest list read: prompts are the only long part, and each comes from one
@@ -51,7 +51,16 @@ const TYPES: Readonly<Record<QuestionType, true>> = {
   entity_select: true,
 };
 
+const STATES: Readonly<Record<FriendAsk["state"], true>> = {
+  open: true,
+  waiting: true,
+  answered: true,
+  not_asked: true,
+  closed: true,
+};
+
 const NONE: readonly AskRequest[] = [];
+const NO_CARDS: readonly FriendAsk[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_SESSIONS: ReadonlySet<bigint> = new Set();
 
@@ -119,13 +128,40 @@ function askRequest(value: unknown): AskRequest {
   return value as AskRequest;
 }
 
-/** `QuestionsGet`: every question still open, of all chats. */
-export async function getAsking(key: string): Promise<readonly AskRequest[]> {
+function friendAsk(value: unknown): FriendAsk {
+  const entry = fields(value);
+  for (const id of ["request_id", "room", "offer"]) {
+    matching(entry[id], REQUEST_ID);
+  }
+  matching(entry["session_id"], DECIMAL);
+  strings(entry["name"], entry["bot"], entry["question"]);
+  const { shared, state } = entry;
+  if (
+    typeof shared !== "boolean" ||
+    typeof state !== "string" ||
+    !Object.hasOwn(STATES, state)
+  ) {
+    throw invalid();
+  }
+  return value as FriendAsk;
+}
+
+/**
+ * `QuestionsGet`: every question still open, of all chats, and the cards about
+ * friends' bots, of which an engine from before them has none.
+ */
+export async function getAsking(key: string): Promise<{
+  readonly requests: readonly AskRequest[];
+  readonly cards: readonly FriendAsk[];
+}> {
   // Limits and defaults may be fractions, which exact numbers refuse.
   const reply = fields(
     await requestPlain(RpcMethod.QUESTIONS_GET, key, MAX_LIST_BYTES),
   );
-  return items(reply["requests"]).map(askRequest);
+  return {
+    requests: items(reply["requests"]).map(askRequest),
+    cards: items(reply["cards"] ?? []).map(friendAsk),
+  };
 }
 
 /** `QuestionAnswer`: answers or cancels a request; the first one counts. */
@@ -192,6 +228,10 @@ function openSessions(events: readonly ChatEvent[]): ReadonlySet<bigint> {
 export interface AskingView {
   /** The questions still open, of all chats, in the engine's order. */
   readonly requests: readonly AskRequest[];
+  /** What became of the latest offers of friends' bots, open ones included. */
+  readonly cards: readonly FriendAsk[];
+  /** Whether `cards` tell of all that the log does. */
+  readonly settled: boolean;
   /** Chats the log shows a question in that could not be loaded. */
   readonly missed: ReadonlySet<bigint>;
   readonly reload: () => Promise<void>;
@@ -216,28 +256,15 @@ export function useAsking({
   const [loaded, setLoaded] = useState<{
     readonly key: string;
     readonly requests: readonly AskRequest[];
+    readonly cards: readonly FriendAsk[];
     readonly failed: boolean;
+    readonly revision: bigint;
   } | null>(null);
   // Kept for good: a list asked for before an answer may arrive after it.
   const [closed, setClosed] = useState(NO_IDS);
   const started = useRef(0);
   /** The newest load that ended; the end of an older one is dropped. */
   const applied = useRef(0);
-
-  const reload = useCallback(async () => {
-    started.current += 1;
-    const mine = started.current;
-    const fresh = await getAsking(key).catch(() => null);
-    if (mine < applied.current) {
-      return;
-    }
-    applied.current = mine;
-    setLoaded((before) => ({
-      key,
-      requests: fresh ?? (before?.key === key ? before.requests : NONE),
-      failed: fresh === null,
-    }));
-  }, [key]);
 
   const watching = key !== "" && status === "online";
   // The newest event about a question, or 0; each changes the list.
@@ -248,11 +275,29 @@ export function useAsking({
       )?.cursor ?? 0n,
     [events],
   );
+  const reload = useCallback(async () => {
+    started.current += 1;
+    const mine = started.current;
+    const fresh = await getAsking(key).catch(() => null);
+    if (mine < applied.current) {
+      return;
+    }
+    applied.current = mine;
+    setLoaded((before) => ({
+      key,
+      requests:
+        fresh?.requests ?? (before?.key === key ? before.requests : NONE),
+      cards: fresh?.cards ?? (before?.key === key ? before.cards : NO_CARDS),
+      failed: fresh === null,
+      revision,
+    }));
+  }, [key, revision]);
+
   useEffect(() => {
     if (watching) {
       void reload();
     }
-  }, [watching, revision, reload]);
+  }, [watching, reload]);
 
   const submit = useCallback(
     async (submission: Submission) => {
@@ -287,12 +332,14 @@ export function useAsking({
     return open.length === held.length ? held : open;
   }, [held, closed, events]);
   const failed = current?.failed === true;
+  const cards = current?.cards ?? NO_CARDS;
+  const settled = current?.revision === revision && !failed;
   const missed = useMemo(
     () => (failed ? openSessions(events) : NO_SESSIONS),
     [failed, events],
   );
   return useMemo(
-    () => ({ requests, missed, reload, submit }),
-    [requests, missed, reload, submit],
+    () => ({ requests, cards, settled, missed, reload, submit }),
+    [requests, cards, settled, missed, reload, submit],
   );
 }

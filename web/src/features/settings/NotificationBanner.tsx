@@ -45,6 +45,7 @@ interface Kind {
 }
 
 const INBOX: Kind = { label: "notifications.kind.inbox", tags: [] };
+const NEW_MESSAGE: Kind = { label: "notifications.kind.message", tags: [] };
 const NEW_REPLY: Kind = { label: "notifications.kind.reply", tags: [] };
 const ANSWER_NEEDED: Kind = {
   label: "notifications.kind.answer",
@@ -71,6 +72,8 @@ interface BannerProps {
   /** The chat's bots, the lead first; empty while they are not known. */
   readonly names: readonly string[];
   readonly botIds: readonly number[];
+  /** It is about a post in a friend or group chat, not a bot's question. */
+  readonly friends?: boolean;
   readonly engine: Pick<Engine, "key" | "send" | "status">;
   /** Whether `key` is still this browser's pairing, also after unmounting. */
   readonly isCurrent: (key: string) => boolean;
@@ -89,16 +92,13 @@ type Panel =
  * title with the first, for notifications that have no line for it, and
  * repeats it where it has no text to show.
  */
-function headingOf({
-  kind,
-  approval,
-  scheduled,
-  title,
-  body,
-  session_id,
-}: NotificationAlert) {
-  const { label, tags } =
-    session_id === "inbox"
+function headingOf(
+  { kind, approval, scheduled, title, body, session_id }: NotificationAlert,
+  friends: boolean,
+) {
+  const { label, tags } = friends
+    ? NEW_MESSAGE
+    : session_id === "inbox"
       ? INBOX
       : kind === "answer_needed"
         ? approval === true
@@ -180,6 +180,7 @@ function AlertCard({
   hold,
   names,
   botIds,
+  friends = false,
   engine,
   isCurrent,
 }: BannerProps) {
@@ -187,12 +188,13 @@ function AlertCard({
   const id = useId();
   const summaryId = `${id}-summary`;
   const problemId = `${id}-problem`;
-  const { label, name, body } = headingOf(alert);
+  const { label, name, body } = headingOf(alert, friends);
   const { question } = alert;
   const inbox = alert.session_id === "inbox";
+  const asks = !inbox && !friends && alert.kind === "answer_needed";
   const Icon = inbox
     ? Inbox
-    : alert.kind === "answer_needed"
+    : asks
       ? alert.approval === true
         ? ShieldAlert
         : CircleQuestionMark
@@ -415,9 +417,7 @@ function AlertCard({
           <span
             className={cn(
               "flex items-center gap-1 pr-10 text-xs font-medium",
-              !inbox && alert.kind === "answer_needed"
-                ? "text-warning"
-                : "text-muted-foreground",
+              asks ? "text-warning" : "text-muted-foreground",
             )}
           >
             <Icon aria-hidden="true" className="size-4 shrink-0" />

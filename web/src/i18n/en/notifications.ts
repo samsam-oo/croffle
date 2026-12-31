@@ -6,7 +6,7 @@ export default {
   "notifications.device": "This device",
   "notifications.categories": "Notifications to receive",
   "notifications.categories.hint":
-    "Change alerts for one chat from its bell menu.",
+    "New messages in chats with friends alert you too. Change alerts for one chat from its bell menu.",
   "notifications.phone": "Notify your phone",
   "notifications.security": "Security · key-read alerts",
   "notifications.security.hint":
@@ -71,6 +71,7 @@ export default {
   "notifications.kind.approval": "Approval needed",
   "notifications.kind.scheduled": "Scheduled",
   "notifications.kind.reply": "New reply",
+  "notifications.kind.message": "New message",
   "notifications.kind.inbox": "Inbox",
   "notifications.openChat": "Open chat",
   "notifications.openInbox": "Open Inbox",

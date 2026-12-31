@@ -15,14 +15,16 @@ import {
   DialogTrigger,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import { MAX_FRIENDS } from "../chat/recipients";
+import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
 import type { Bot } from "../connection";
 import { displayLabels } from "../labels";
 import { handle } from "./address";
+import { olderServers } from "./api";
 import { ProfileAvatar } from "./ProfileAvatar";
 import {
   MAX_ROOM_BOTS,
+  MAX_ROOM_PEOPLE,
   activeMembers,
   freshChat,
   roomBot,
@@ -90,13 +92,7 @@ function options(
     labels: labels(me, bots),
   });
   for (const friend of contacts) {
-    if (
-      friend.relation !== "friend" ||
-      room.members.some(
-        (member) => member.id === friend.id && member.left_after !== undefined,
-      )
-    )
-      continue;
+    if (friend.relation !== "friend") continue;
     people.set(friend.id, {
       id: friend.id,
       handle: handle(friend.username),
@@ -131,6 +127,8 @@ function Picker({
   const [members, setMembers] = useState(known);
   const [inviteOwner, setInviteOwner] = useState(false);
   const [error, setError] = useState<PlainKey | null>(null);
+  /** Whose servers are too old for these choices. */
+  const [older, setOlder] = useState("");
   const [saving, setSaving] = useState(false);
   // A post leaves the roster browsable, but both kinds of writes must wait.
   const blocked = locked || saving;
@@ -144,13 +142,6 @@ function Picker({
   const separate = room.direct === true && (inviteOwner || required);
   const count = members.reduce((total, seat) => total + seat.bot_ids.length, 0);
   const audience = activeMembers(room.members);
-  // Historical seats still occupy space in the immutable room roster.
-  const peopleLimit = MAX_FRIENDS + 1 - (room.members.length - audience.length);
-  const botLimit = room.members.reduce(
-    (limit, member) =>
-      member.left_after === undefined ? limit : limit - roomBots(member).length,
-    MAX_ROOM_BOTS,
-  );
   const changed =
     separate ||
     members.length !== known.length ||
@@ -198,6 +189,7 @@ function Picker({
   async function send() {
     setSaving(true);
     setError(null);
+    setOlder("");
     try {
       await api.social(
         separate
@@ -208,7 +200,8 @@ function Picker({
         },
       );
       complete(separate);
-    } catch {
+    } catch (reason) {
+      setOlder(olderServers(reason) ?? "");
       setSaving(false);
     }
   }
@@ -219,7 +212,7 @@ function Picker({
     const name = person.name ?? handle;
     const initial = known.find((seat) => seat.user === user);
     const selected = members.find((seat) => seat.user === user);
-    const full = !selected && members.length >= peopleLimit;
+    const full = !selected && members.length >= MAX_ROOM_PEOPLE;
     const owner = user === directOwner;
     if (!initial || owner) {
       choices.push(
@@ -237,7 +230,9 @@ function Picker({
               ? t("people.expand.separate", {
                   bots: initial.bot_ids.map((id) => labels.get(id)).join(", "),
                 })
-              : undefined
+              : room.members.some(({ id }) => id === user)
+                ? t("people.expand.left")
+                : undefined
           }
           checked={owner ? separate : selected !== undefined}
           disabled={blocked || full || (owner && required)}
@@ -268,7 +263,7 @@ function Picker({
           }
           label={`${label} · ${handle}`}
           checked={checked}
-          disabled={blocked || full || (!checked && count >= botLimit)}
+          disabled={blocked || full || (!checked && count >= MAX_ROOM_BOTS)}
           onCheckedChange={(add) => {
             if (!selected) setMembers([...members, { user, bot_ids: [id] }]);
             else
@@ -308,16 +303,23 @@ function Picker({
           ? t("people.expand.private")
           : t("people.roster.seats", {
               count: members.length,
-              limit: peopleLimit,
+              limit: MAX_ROOM_PEOPLE,
             })}{" "}
-        · {t("people.expand.bots", { count, limit: botLimit })}
+        · {t("people.expand.bots", { count, limit: MAX_ROOM_BOTS })}
         {!separate && !room.direct && changed ? (
           <span className="block">{t("people.expand.history")}</span>
         ) : null}
       </DialogDescription>
       {error ? (
         <p role="alert" className="text-sm text-destructive">
-          {t(error)}
+          {older === "" ? (
+            t(error)
+          ) : (
+            <PlainText
+              text={t("people.expand.older", { names: older })}
+              strict
+            />
+          )}
         </p>
       ) : null}
       <DialogFooter>

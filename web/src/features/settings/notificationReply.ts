@@ -89,7 +89,7 @@ async function openQuestion(
   requestId: string,
   failure: PlainKey,
 ): Promise<Question> {
-  const [requests] = await Promise.all([
+  const [{ requests }] = await Promise.all([
     getAsking(key).catch(() => {
       throw new NotificationProblem(failure);
     }),

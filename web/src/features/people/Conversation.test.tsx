@@ -3,10 +3,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { openOptions, pickOption } from "../../test/select";
-import { navigate } from "../shell/navigation";
+import { engineWith } from "../../test/engine";
+import { currentRoute, navigate } from "../shell/navigation";
+import { AskingContext } from "../chat/asking/cards";
+import type { FriendAsk } from "../chat/asking/types";
+import type { AskingView } from "../chat/asking/useAsking";
 import { Conversation } from "./Conversation";
-import { Delegation } from "./Delegation";
 import { RoomDrafts } from "./drafts";
 import { Inbox } from "./Inbox";
 import { Room } from "./Room";
@@ -14,9 +16,9 @@ import { useThreads } from "./threads";
 import type {
   Contact,
   Local,
+  Member,
   Message,
   Pending,
-  Result,
   RoomProps,
   User,
 } from "./types";
@@ -99,7 +101,7 @@ const offer: Message = {
 };
 
 function setup() {
-  const run = vi.fn<RoomProps["run"]>().mockResolvedValue({});
+  const run = vi.fn<RoomProps["run"]>().mockResolvedValue();
   return {
     user: userEvent.setup(),
     props: { run, local, busy: false, pending: [pending] },
@@ -107,9 +109,9 @@ function setup() {
 }
 
 function delayedResult() {
-  let complete!: (value: Result) => void;
+  let complete!: () => void;
   let fail!: (reason: Error) => void;
-  const promise = new Promise<Result>((resolve, reject) => {
+  const promise = new Promise<void>((resolve, reject) => {
     complete = resolve;
     fail = reject;
   });
@@ -1219,7 +1221,7 @@ describe("Shared conversation", () => {
       "motion-safe:animate-send-in",
     );
     await act(async () => {
-      complete({});
+      complete();
       await promise;
     });
     expect(log.getByRole("article", { name: "You" })).toBe(sent);
@@ -1410,6 +1412,7 @@ describe("Shared conversation", () => {
       if (!thread) throw new Error("Missing room");
       return (
         <Room
+          engine={engineWith()}
           {...props}
           local={chat}
           api={{
@@ -1474,6 +1477,7 @@ describe("Shared conversation", () => {
     };
     render(
       <Room
+        engine={engineWith()}
         {...props}
         api={null}
         bots={[]}
@@ -1500,11 +1504,67 @@ describe("Shared conversation", () => {
     ).toBeVisible();
   });
 
+  it("starts or closes an old room that is still open, but invites nobody", async () => {
+    const { props, user } = setup();
+    const submit = vi.fn();
+    const lobby = (members: Member[]) => {
+      const room = {
+        ...local.room,
+        host: "lea",
+        status: "open" as const,
+        members,
+        messages: [],
+      };
+      return (
+        <Room
+          engine={engineWith()}
+          {...props}
+          api={null}
+          bots={[]}
+          local={{ ...local, room }}
+          thread={{
+            id: room.id,
+            title: room.title,
+            avatar: "",
+            search: "",
+            summary: "",
+            pending: false,
+            unread: 0,
+          }}
+          inbox={false}
+          pending={[]}
+          onReview={vi.fn()}
+          submit={submit}
+        />
+      );
+    };
+    const lea = { id: "lea", name: "Lea", bot: null, allow_bots: false };
+    const kai = { ...lea, id: "kai", name: "Kai" };
+    const { rerender } = render(lobby([lea]));
+    expect(
+      screen.getByText(/^Nobody can join this room any more/u),
+    ).toBeVisible();
+    // Only closing is left.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    rerender(lobby([lea, kai]));
+    expect(screen.queryByText(/^Nobody can join/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: /invite/iu })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start room" }));
+    await user.click(
+      screen.getByRole("button", { name: "Close for everyone" }),
+    );
+    expect(submit.mock.calls).toEqual([
+      [{ op: "start", room: "room" }],
+      [{ op: "close", room: "room" }],
+    ]);
+  });
+
   it("keeps the draft when viewing members and leaves only on an explicit tap", async () => {
     const { props, user } = setup();
     const submit = vi.fn();
     render(
       <Room
+        engine={engineWith()}
         {...props}
         api={null}
         bots={[]}
@@ -1571,6 +1631,7 @@ describe("Shared conversation", () => {
       const [review, setReview] = useState(false);
       return (
         <Room
+          engine={engineWith()}
           {...props}
           api={null}
           bots={[]}
@@ -1727,180 +1788,46 @@ describe("Shared conversation", () => {
   });
 });
 
-describe("Delegation in a private bot chat", () => {
-  const friend: Contact = {
-    id: "kai",
-    username: "kai",
+describe("An offer that has a card", () => {
+  const messages: Message[] = [{ ...question, via_bot: false }, offer];
+  const head = { ...local, room: { ...local.room, messages } };
+  const card: FriendAsk = {
+    request_id: "a".repeat(32),
+    session_id: "12",
+    room: "room",
+    offer: offer.id,
     name: "Kai",
-    status: "",
-    avatar: "",
-    relation: "friend",
-    bots: [
-      { id: 1, name: "Scout" },
-      { id: 2, name: "Owl" },
-    ],
-    sharing: [{ bot_id: 1 }],
+    bot: "Scout",
+    shared: true,
+    question: question.text,
+    state: "open",
   };
+  const view = (cards: readonly FriendAsk[], settled = true) => ({
+    requests: [],
+    cards,
+    settled,
+    missed: new Set<bigint>(),
+    reload: () => Promise.resolve(),
+    submit: () => Promise.resolve(),
+  });
 
-  function direct() {
+  it("leads to the chat whose question it is, and has no buttons of its own", async () => {
     const { props, user } = setup();
-    return {
-      user,
-      props: {
-        botId: 1,
-        botName: "Echo",
-        contacts: [friend, { ...friend, id: "ben", username: "ben" }],
-        rooms: [],
-        busy: false,
-        chat: vi
-          .fn<(user: string, bot: number, via: number) => Promise<string>>()
-          .mockResolvedValue("room"),
-        run: props.run,
-      },
-    };
-  }
-
-  it("sends nothing until confirmed, then shows only this bot’s delegated chains and follows the exact offer", async () => {
-    const { user, props } = direct();
-    const { rerender } = render(<Delegation {...props} />);
-    await user.click(
-      screen.getByRole("button", { name: "Ask a friend’s bot" }),
+    const chat = (asking: AskingView) => (
+      <AskingContext value={asking}>
+        <Conversation {...props} local={head} />
+      </AskingContext>
     );
-    const select = screen.getByRole("combobox");
-    const options = await openOptions(user, select);
-    expect(options.map((o) => o.textContent)).toContain("Owl (@kai)");
-    await pickOption(user, select, "Scout (@kai)");
-    await user.type(screen.getByRole("textbox"), "Avoid Tuesday{Enter}");
-    expect(props.chat).not.toHaveBeenCalled();
+    // Its card may be about to come: an older offer alone has two buttons.
+    const { rerender } = render(chat(view([], false)));
+    expect(screen.queryByRole("button", { name: "Yes, ask" })).toBeNull();
+    rerender(chat(view([])));
+    expect(screen.getByRole("button", { name: "Yes, ask" })).toBeVisible();
+    rerender(chat(view([card])));
+    expect(screen.queryByRole("button", { name: "Yes, ask" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open chat" }));
+    expect(currentRoute().chat).toBe("12");
     expect(props.run).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Confirm and ask" }));
-    expect(props.chat).toHaveBeenCalledExactlyOnceWith("kai", 1, 1);
-    expect(props.run).toHaveBeenCalledExactlyOnceWith({
-      op: "send",
-      room: "room",
-      text: "Avoid Tuesday",
-      target: "kai",
-      via_bot: true,
-    });
-    expect(screen.getByRole("textbox")).toHaveValue("");
-    const unrelated = {
-      ...question,
-      id: "another",
-      via_bot: false,
-      text: "Other question",
-    };
-    const dm = {
-      ...local,
-      local: true,
-      room: {
-        ...local.room,
-        members: local.room.members.slice(0, 2),
-        messages: [question, unrelated, offer],
-      },
-    };
-    const other = {
-      ...dm,
-      bot_id: 2,
-      room: {
-        ...dm.room,
-        id: "other",
-        messages: [{ ...question, text: "Another bot" }],
-      },
-    };
-    rerender(<Delegation {...props} rooms={[dm, other]} />);
-    expect(screen.getByText(question.text)).toBeInTheDocument();
-    expect(screen.queryByText(unrelated.text)).not.toBeInTheDocument();
-    expect(screen.queryByText("Another bot")).not.toBeInTheDocument();
-    expect(screen.queryByText("Avoid Tuesday")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Yes, ask" }));
-    expect(props.run).toHaveBeenLastCalledWith({
-      op: "confirm",
-      room: "room",
-      offer: "offer",
-    });
-    const confirm: Message = {
-      ...question,
-      id: "yes",
-      kind: "confirm",
-      reply_to: offer.id,
-      target: null,
-      via_bot: false,
-      text: "Please ask.",
-    };
-    const answer: Message = {
-      ...offer,
-      id: "answer",
-      kind: "decision",
-      reply_to: confirm.id,
-      text: "Wednesday works.",
-    };
-    const room = {
-      ...dm.room,
-      messages: [...dm.room.messages, confirm, answer],
-    };
-    rerender(<Delegation {...props} rooms={[{ ...dm, room }]} />);
-    expect(screen.getByText(answer.text)).toBeInTheDocument();
-    expect(screen.queryByText(offer.text)).not.toBeInTheDocument();
-  });
-
-  it("shows only the delegated chains authored by the current bot in a multi-bot room", async () => {
-    const { props, user } = direct();
-    const messages: Message[] = [
-      { ...question, author_bot: 1, target_bot: 2, text: "Echo’s question" },
-      {
-        ...question,
-        id: "second",
-        author_bot: 2,
-        target_bot: 2,
-        text: "Note’s question",
-      },
-      { ...offer, author_bot: 2, reply_to: "second" },
-    ];
-    render(
-      <Delegation
-        {...props}
-        botId={2}
-        botName="Note"
-        rooms={[{ ...group, room: { ...group.room, messages } }]}
-      />,
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Questions for friends’ bots" }),
-    );
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(screen.getByText("Note’s question")).toBeInTheDocument();
-    expect(screen.queryByText("Echo’s question")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "No, cancel" }));
-    expect(props.run).toHaveBeenCalledExactlyOnceWith({
-      op: "cancel",
-      room: "room",
-      offer: "offer",
-    });
-  });
-
-  it("discards the brief if access is revoked even when another friend has the same bot number", async () => {
-    const { user, props } = direct();
-    const { rerender } = render(<Delegation {...props} />);
-    await user.click(
-      screen.getByRole("button", { name: "Ask a friend’s bot" }),
-    );
-    const select = screen.getByRole("combobox");
-    await pickOption(user, select, "Scout (@kai)");
-    await user.type(screen.getByRole("textbox"), "For Kai only{Enter}");
-    rerender(
-      <Delegation
-        {...props}
-        contacts={[
-          { ...friend, sharing: [] },
-          { ...friend, id: "ben", username: "ben" },
-        ]}
-      />,
-    );
-    expect(screen.queryByText("Confirm and ask")).not.toBeInTheDocument();
-    await pickOption(user, select, "Scout (@ben)");
-    expect(screen.getByRole("textbox")).toHaveValue("");
-    expect(props.run).not.toHaveBeenCalled();
-    expect(props.chat).not.toHaveBeenCalled();
   });
 });
 
@@ -2008,7 +1935,7 @@ describe("Private inbox", () => {
     };
     rerender(<Inbox {...props} pending={[next]} />);
     await act(async () => {
-      complete({});
+      complete();
       await promise;
     });
     expect(screen.getByRole("textbox")).toHaveValue(next.draft);

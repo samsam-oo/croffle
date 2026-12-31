@@ -3,6 +3,7 @@
 use croffle_engine::people;
 
 use super::*;
+use crate::support::invitations;
 
 const INBOX: &str = "/api/inbox";
 const NOTICES: &str = "/api/people/pending";
@@ -114,8 +115,11 @@ async fn deleting_a_members_bot_ends_only_its_shares_and_rooms_and_keeps_history
     let shared = &bob.post(SOCIAL, &fresh).await["room"];
     let post = send(shared, None, "Keep this post", false);
     carol.post(PEOPLE, &post).await;
-    let lobby = json!({"op":"create","title":"Visitors","bot_id":guide,"allow_bots":true});
-    let invitation = &bob.post(PEOPLE, &lobby).await["room"];
+    let host = invitations::member(&bob.user, "Bob", Some("Guide"), true);
+    let lobby = invitations::lobby("Visitors", &[host]);
+    let workspace = harness.pool.workspace(&bob.user);
+    invitations::hosted(&harness.pool, &workspace, &lobby, guide.as_i64()).await;
+    let invitation = &lobby["id"];
 
     // A refused deletion must not close chats or withdraw access.
     let mut busy = harness.pool.begin().await.expect("hold Scout");

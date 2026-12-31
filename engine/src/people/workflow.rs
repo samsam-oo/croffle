@@ -8,6 +8,8 @@ use sqlx::PgConnection;
 use sqlx::types::Json;
 use tokio::time::{self, MissedTickBehavior};
 
+use super::edits::Latest;
+use super::parts::Parts;
 use super::{
     Local, MAX_TEXT, Message, Notice, Pending, ai, check_text, id, locked, transport, turn,
 };
@@ -29,11 +31,7 @@ fn child<'a>(local: &'a Local, parent: &str) -> Option<&'a Message> {
 fn addressed(local: &Local, question: &Message) -> bool {
     question.kind == "message"
         && question.target.as_ref() == Some(&local.me)
-        && !local
-            .room
-            .members
-            .iter()
-            .any(|m| m.id == question.author && m.left_after.is_some())
+        && local.room.stayed(question, &[&question.author, &local.me])
 }
 
 fn active_question(local: &Local, question: &Message) -> bool {
@@ -41,6 +39,7 @@ fn active_question(local: &Local, question: &Message) -> bool {
         && addressed(local, question)
         && local.acting(question.target_bot).is_ok()
         && local.room.messages.contains(question)
+        && !Latest::of(&local.room.messages).deleted(question)
 }
 
 fn unanswered(local: &Local, question: &Message) -> bool {
@@ -70,6 +69,12 @@ fn message(
         reply_to: Some(parent.to_owned()),
         text,
         via_bot,
+        quote: None,
+        sent_at: None,
+        files: None,
+        of: None,
+        emoji: None,
+        on: None,
     })
 }
 
@@ -80,9 +85,11 @@ pub(super) async fn advance(state: &AppState, local: Local) -> Result<Vec<Messag
         transport::post(state, &local.room.id, decision).await?;
         return Ok(Vec::new());
     }
+    let latest = Latest::of(&local.room.messages);
     let mut questions: Vec<Message> = Vec::new();
     for message in &local.room.messages {
         if addressed(&local, message)
+            && !latest.deleted(message)
             && child(&local, &message.id).is_none()
             && !questions.iter().any(|q| q.target_bot == message.target_bot)
         {
@@ -115,7 +122,8 @@ async fn busy(db: &mut PgConnection, room: &str, question: &Message) -> Result<b
 }
 
 /// Renews the claim of `question` and returns why it ended: the room closed,
-/// its audience changed, or the requester left. That ends the turn.
+/// its audience changed, or the requester left or deleted the question. That
+/// ends the turn.
 async fn lapsed(state: &AppState, local: &Local, question: &Message) -> Fault {
     let mut tick = time::interval(RENEW);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -167,6 +175,8 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
     .bind(&question.id)
     .fetch_optional(&mut *tx)
     .await?;
+    // Dropped before the answer is posted, they take back what is shown.
+    let mut parts = None;
     let answer = if let Some(claim) = claim {
         if let Some(Json(response)) = claim.response {
             if !response.via_bot || response.author_bot != question.target_bot {
@@ -174,8 +184,7 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
             }
             if claim.revision == local.revision {
                 tx.commit().await?;
-                return transport::post_at_revision(state, room, response, Some(local.revision))
-                    .await;
+                return deliver(state, &local, question, response).await;
             }
         } else if !claim.expired
             && (local.local_policy.is_none() || claim.revision == local.revision)
@@ -203,9 +212,11 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
         .await?;
         let admitted = turn::admit(&mut tx, room).await?;
         tx.commit().await?;
+        let bot = local.acting(question.target_bot)?;
+        let shown = parts.insert(Parts::new(state, &local, question, bot));
         let result = if admitted {
             tokio::select! {
-                result = ai::answer(state, &local, question) => result,
+                result = ai::answer(state, &local, question, bot, shown) => result,
                 fault = lapsed(state, &local, question) => Err(fault),
             }
         } else {
@@ -213,6 +224,7 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
         };
         if let Err(fault) = &result {
             tracing::warn!(people.fault = fault.code(), "shared room answer failed");
+            shown.gone();
         }
         if local.local_policy.is_some() {
             transport::refresh(state).await?;
@@ -225,6 +237,9 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
         }
         result.ok().filter(|_| local.revision == revision)
     };
+    if answer.is_none() {
+        parts = None;
+    }
     let ai::Answer { text, offer } = answer.unwrap_or_else(|| ai::Answer {
         text: ai::DECLINE.to_owned(),
         offer: None,
@@ -247,9 +262,34 @@ pub(super) async fn answer(state: &AppState, room: &str, question: &Message) -> 
     .await?;
     tx.commit().await?;
     if saved.rows_affected() == 1 {
-        transport::post_at_revision(state, room, response, Some(local.revision)).await?;
+        deliver(state, &local, question, response).await?;
+        if let Some(parts) = parts {
+            parts.posted();
+        }
     }
     Ok(())
+}
+
+/// Posts the `response` to `question` that was made for `local`. Meanwhile the
+/// owner of the bot can have left, the room closed or the question been deleted.
+/// Then nobody waits for it, which is no failure.
+async fn deliver(
+    state: &AppState,
+    local: &Local,
+    question: &Message,
+    response: Message,
+) -> Result<(), Fault> {
+    let room = &local.room.id;
+    let posted = transport::post_at_revision(state, room, response, Some(local.revision)).await;
+    if posted != Err(Fault::Conflict) || local.local_policy.is_none() {
+        return posted;
+    }
+    transport::refresh(state).await?;
+    if unanswered(&super::local(state, room).await?, question) {
+        posted
+    } else {
+        Ok(())
+    }
 }
 
 /// A room message alone cannot create a private request. Both ends of the
@@ -267,7 +307,7 @@ impl Sent {
             && self.response.author == local.me
             && self.response.via_bot
             && self.response.author_bot == self.question.target_bot
-            && child(local, &self.question.id) == Some(&self.response.0)
+            && child(local, &self.question.id).is_some_and(|m| m.numbered(&self.response))
     }
 
     fn consent<'a>(&self, local: &'a Local) -> Option<&'a Message> {
@@ -344,7 +384,7 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
                         outgoing.get_or_insert(decision);
                         continue;
                     };
-                    if delivered != &decision {
+                    if !delivered.numbered(&decision) {
                         return Err(Fault::Conflict);
                     }
                 } else {
@@ -361,7 +401,7 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
                     if updated.rows_affected() != 0 {
                         state
                             .changes
-                            .publish(croffle_proto::v1::RpcMethod::PeoplePending);
+                            .publish(croffle_proto::v1::RpcMethod::PeopleChange);
                     }
                     continue;
                 }
@@ -430,9 +470,10 @@ pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pen
         let current = row.revision == local.revision;
         let Json(question) = row.sent.question;
         requests.push(Pending {
+            files: super::files::of_question(&local.room.messages, &question).to_vec(),
             room: row.room,
             request: row.confirmation,
-            question: question.text,
+            question: Latest::of(&local.room.messages).text(&question).to_owned(),
             requester: question.author,
             via_bot: question.via_bot,
             author_bot: question.author_bot,

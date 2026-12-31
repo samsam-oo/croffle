@@ -617,6 +617,7 @@ export default {
   "chatTools.automation.assignment": "맡은 작업",
   "chatTools.automation.botMessage": "다른 봇의 메시지",
   "chatTools.automation.report": "작업 결과",
+  "chatTools.automation.friendResult": "친구 봇 소식",
   "chatTools.automation.resumed": "재시작 뒤 이어서 진행",
   "chatTools.shot": "{title} 스크린샷",
   "chatTools.shot.open": "{title} 스크린샷 열기",

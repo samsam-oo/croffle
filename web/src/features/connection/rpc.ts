@@ -44,9 +44,12 @@ export type RpcRequest =
 
 export interface RpcSubscribeOptions {
   recent?: boolean;
+  /** Also friend and group chats, with `onRoomSignal` for what is not stored. */
+  rooms?: boolean;
   onReady?: (ready: Ready) => void;
   onLost?: () => void;
   onChanged?: (methods: RpcMethod[]) => void;
+  onRoomSignal?: (json: string) => void;
 }
 
 export class RpcError extends Error {
@@ -418,6 +421,7 @@ export class RpcClient {
             value: create(RpcSubscribeSchema, {
               after: entry.cursor,
               recent: entry.options.recent ?? false,
+              rooms: entry.options.rooms ?? false,
             }),
           }
         : ({
@@ -600,6 +604,12 @@ export class RpcClient {
           if (entry.resumed && this.#entries.has(entry)) {
             entry.options.onChanged?.([]);
           }
+        } catch {
+          this.#fail(entry, "internal", true);
+        }
+      } else if (payload.case === "roomSignal" && entry.subscribed) {
+        try {
+          entry.options.onRoomSignal?.(payload.value.json);
         } catch {
           this.#fail(entry, "internal", true);
         }

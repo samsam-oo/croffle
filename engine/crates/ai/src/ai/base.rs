@@ -327,6 +327,10 @@ const TMP: &str = "tmp";
 pub enum Piece {
     /// Reply text as the CLI produced it, not yet checked by the guard.
     Text(String),
+    /// Another message of the model begins, after any text before it. Only in
+    /// a channel turn whose text comes as it is written ([`Turn::live`]),
+    /// where the last message alone is the answer.
+    Another,
     /// A `croffle` action the CLI asks for; its result or failure goes
     /// back through `reply`.
     Tool {
@@ -536,6 +540,8 @@ pub(super) struct AttemptRun<'a> {
     /// One-message tuning only applies to this provider in step zero.
     pub overridden: Option<Provider>,
     pub source: Source,
+    /// Whether the text of a channel turn comes as it is written.
+    pub live: bool,
     /// What started the run, for the usage records.
     pub kind: Kind,
     pub stream: steer::Stream,
@@ -709,6 +715,7 @@ impl Ai {
                 attempts: data::choices(pool, bot).await?,
                 overridden: None,
                 source: Source::Channel,
+                live: false,
                 kind: Kind::Channel,
                 stream,
             },
@@ -804,6 +811,7 @@ impl Ai {
                 attempts,
                 overridden: model.map(|chosen| chosen.provider),
                 source,
+                live: false,
                 kind,
                 stream,
             },
@@ -825,6 +833,7 @@ impl Ai {
             attempts,
             overridden,
             source,
+            live,
             kind,
             stream,
         } = run;
@@ -953,6 +962,7 @@ impl Ai {
                 turn.fast = attempt.fast;
                 turn.group = matches!(source, Source::Group(_));
                 turn.channel = matches!(source, Source::Channel | Source::Private);
+                turn.live = live;
                 turn.web = web::enabled(pool, bot, approvals).await?;
                 turn.painter = painting.native(profile.id).then_some(profile.id);
                 turn.spent = Some(&self.spent);
@@ -1476,6 +1486,9 @@ pub struct Turn<'a> {
     pub group: bool,
     /// A channel turn: fresh provider session, no app context, full tools.
     pub channel: bool,
+    /// A channel turn whose text comes as it is written, each message after a
+    /// [`Piece::Another`]. Any other gets its last message once it is whole.
+    pub live: bool,
     pub tx: &'a mpsc::Sender<Piece>,
     /// User messages that may steer the running turn; `None` never steers.
     pub inbox: Option<&'a steer::Inbox>,
@@ -1536,6 +1549,7 @@ impl<'a> Turn<'a> {
             lookup: None,
             group: false,
             channel: false,
+            live: false,
             tx,
             inbox: None,
             idle,
@@ -1559,6 +1573,11 @@ impl<'a> Turn<'a> {
     /// Whether the CLI must not keep the provider session of this turn.
     pub fn unsaved(&self) -> bool {
         self.isolated || self.group || self.channel
+    }
+
+    /// Whether only the last message counts, and only once it is whole.
+    pub fn held(&self) -> bool {
+        self.channel && !self.live
     }
 
     /// Whether app memory and channel/group guidance should be injected.
@@ -1624,6 +1643,15 @@ impl<'a> Turn<'a> {
         self.acted.store(true, Ordering::Relaxed);
         self.tx
             .send(Piece::Text(text.to_owned()))
+            .await
+            .map_err(|_| Fault::Unavailable)
+    }
+
+    /// Tells that another message of the model begins. Fails only when nobody
+    /// receives the turn any more.
+    pub async fn another(&self) -> Result<(), Fault> {
+        self.tx
+            .send(Piece::Another)
             .await
             .map_err(|_| Fault::Unavailable)
     }

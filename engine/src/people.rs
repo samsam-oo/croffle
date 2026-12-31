@@ -4,23 +4,32 @@
 //! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
+pub(crate) mod edits;
+pub(crate) mod files;
+mod heads;
+pub mod invitation_rooms;
+pub mod live;
+pub mod log;
+mod parts;
 mod policy;
+pub(crate) mod questions;
+pub(crate) mod reads;
 mod transport;
 mod turn;
 mod workflow;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::iter::repeat_n;
 use std::time::Duration;
 
-use axum::Extension;
+use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
@@ -31,11 +40,16 @@ use crate::ingress::ClientAddr;
 use crate::settings::present;
 use crate::{Fault, api, guard};
 
-pub(crate) use policy::{label, valid_id};
+use crate::events::posts::RoomFile;
+use files::Uploads;
+use heads::Head;
+pub use parts::stream_from_env;
+pub(crate) use policy::{LARGE, MAX_MEMBERS, REJOIN, label, valid_id};
 use transport::Publication;
 pub(crate) use transport::{
-    ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
-    post_question, receive, rejected, roster, sever,
+    Ask, ChatMode, Place, Spot, ask, chat_bots, closures, deliverable, exchange, expand,
+    normalize_roster, outdated_crowd, outdated_guests, private_chats, receive, rejected, review,
+    roster, sever, shared_rooms, simplify, withdrawn,
 };
 pub(crate) use transport::{close_invitations, refresh};
 
@@ -71,6 +85,14 @@ struct Member {
         skip_serializing_if = "Option::is_none"
     )]
     left_after: Option<usize>,
+    /// Memberships before the present one, of someone who came back. Only
+    /// rooms whose servers all support [`policy::REJOIN`] have any.
+    #[serde(
+        default,
+        deserialize_with = "periods",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    earlier: Vec<Period>,
     #[serde(deserialize_with = "Option::deserialize")]
     bot: Option<String>,
     allow_bots: bool,
@@ -92,9 +114,49 @@ fn joined_after<'de, D: serde::Deserializer<'de>>(de: D) -> Result<usize, D::Err
     Ok(std::num::NonZeroUsize::deserialize(de)?.get())
 }
 
+// Absent for whoever never came back, as an older server knows it.
+fn periods<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Period>, D::Error> {
+    let periods = Vec::deserialize(de)?;
+    if !(1..policy::MAX_PERIODS).contains(&periods.len()) {
+        return Err(serde::de::Error::custom("invalid membership count"));
+    }
+    Ok(periods)
+}
+
+/// A membership that ended before its owner was invited again. The messages of
+/// that time always name the exact bot, also when there was only one.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Period {
+    joined_after: usize,
+    left_after: usize,
+    bots: Vec<RoomBot>,
+}
+
 impl Member {
     fn has_bots(&self) -> bool {
         self.bot.is_some() || !self.bots.is_empty()
+    }
+
+    /// Whether they were there from the place `from` in the timeline to `at`,
+    /// without a break.
+    fn stayed(&self, from: usize, at: usize) -> bool {
+        (self.joined_after <= from && self.left_after.is_none_or(|end| at < end))
+            || self
+                .earlier
+                .iter()
+                .any(|period| period.joined_after <= from && at < period.left_after)
+    }
+
+    /// The name of the bot a post calls `id`, whenever it took part.
+    fn bot_name(&self, id: Option<i64>) -> Option<&str> {
+        let former = self.earlier.iter().flat_map(|period| &period.bots);
+        self.bots
+            .iter()
+            .chain(former)
+            .find(|bot| Some(bot.id) == id)
+            .map(|bot| bot.name.as_str())
+            .or(self.bot.as_deref())
     }
 }
 
@@ -146,9 +208,72 @@ struct Message {
         skip_serializing_if = "Option::is_none"
     )]
     batch: Option<String>,
+    /// The post a person's own post replies to. Like `sent_at` and the kind
+    /// `note` it goes into a room only as [`policy::equip`] allows; without
+    /// them the engine keeps both beside the timeline.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    quote: Option<String>,
+    /// When the ordering engine accepted it, in Unix milliseconds.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    sent_at: Option<i64>,
+    /// Pictures and files of a person's own post, on the first entry of a
+    /// batch. Never empty.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    files: Option<Vec<RoomFile>>,
+    /// The post that an entry of [`edits`] is about, and what a reaction adds
+    /// (`on`) or takes back.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    of: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    emoji: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    on: Option<bool>,
+}
+
+/// The text of a `note`, as JSON: the room has a new name.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Renamed {
+    from: String,
+    to: String,
 }
 
 impl Message {
+    /// Whether this entry of a room is `sent`, which its author stored before
+    /// the ordering engine gave it a time.
+    fn numbered(&self, sent: &Self) -> bool {
+        let sent_at = self.sent_at;
+        *self
+            == Self {
+                sent_at,
+                ..sent.clone()
+            }
+    }
+
     fn question(
         author: String,
         target: Option<String>,
@@ -166,6 +291,12 @@ impl Message {
             target_bot: None,
             author_bot: None,
             batch: None,
+            quote: None,
+            sent_at: None,
+            files: None,
+            of: None,
+            emoji: None,
+            on: None,
         })
     }
 }
@@ -181,6 +312,36 @@ struct Timeline {
     status: String,
     members: Vec<Member>,
     messages: Vec<Message>,
+    /// How many messages of the room come before `messages`. Not zero only in
+    /// what [`head`] and the directory's `recent` load.
+    #[serde(skip)]
+    past: usize,
+}
+
+impl Timeline {
+    /// Messages in the whole room, and so the place of the next one.
+    fn count(&self) -> usize {
+        self.past + self.messages.len()
+    }
+
+    /// Whether everyone in `people` has been there ever since `message`.
+    /// Leaving ends what is open, and coming back does not open it again.
+    fn stayed(&self, message: &Message, people: &[&str]) -> bool {
+        // Most rooms can tell without looking for the message.
+        let mut place = None;
+        self.members
+            .iter()
+            .filter(|member| people.contains(&member.id.as_str()))
+            .all(|member| {
+                member.left_after.is_none()
+                    && (member.joined_after == 0
+                        || (*place.get_or_insert_with(|| {
+                            let place = self.messages.iter().position(|m| m.id == message.id);
+                            place.map(|at| self.past + at)
+                        }))
+                        .is_some_and(|at| member.joined_after <= at))
+            })
+    }
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -255,6 +416,8 @@ struct Pending {
     target_bot: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     author_bot: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<RoomFile>,
     draft: String,
 }
 
@@ -264,10 +427,18 @@ struct Notice {
     bot_id: i64,
 }
 
-fn id() -> Result<String, Fault> {
+pub(crate) fn id() -> Result<String, Fault> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(hex::encode(bytes))
+}
+
+/// What a private chat that begins with the question `text` is called in the
+/// list of its asker, as `croffle.asked_title` has it.
+pub(crate) fn asked_title(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = line.char_indices().nth(80).map_or(line.len(), |(at, _)| at);
+    line[..end].trim_end().to_owned()
 }
 
 pub(crate) fn check_text(text: &str, max: usize) -> Result<(), Fault> {
@@ -304,8 +475,32 @@ async fn device(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), F
     Ok(())
 }
 
+/// The room with its latest messages, for what needs no others.
+async fn head(db: impl PgExecutor<'_>, room: &str) -> Result<Local, Fault> {
+    #[derive(sqlx::FromRow)]
+    struct Recent {
+        #[sqlx(flatten)]
+        local: Local,
+        past_count: i32,
+    }
+    let Recent {
+        mut local,
+        past_count,
+    } = sqlx::query_as(
+        "SELECT me, bot_id, revision, local_policy, timeline AS room, '{}'::bigint[] AS sent_at, \
+             '{}'::jsonb AS quotes, replies, past_count FROM croffle.people_rooms WHERE id = $1",
+    )
+    .bind(room)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Fault::Invalid)?;
+    local.room.past = past_count as usize;
+    local.clear_viewer_flags();
+    Ok(local)
+}
+
 async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, croffle.room_document(timeline, past) AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1")
         .bind(room)
         .fetch_optional(&state.pool)
         .await?
@@ -315,7 +510,7 @@ async fn local(state: &AppState, room: &str) -> Result<Local, Fault> {
 }
 
 async fn locked(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<Local, Fault> {
-    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+    let mut local: Local = sqlx::query_as("SELECT me, bot_id, revision, local_policy, croffle.room_document(timeline, past) AS room, sent_at, quotes, replies FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
         .bind(room)
         .fetch_optional(&mut **tx)
         .await?
@@ -359,12 +554,39 @@ fn review_stub(local: &mut Local, pending: &[Pending]) -> bool {
 #[derive(Serialize)]
 struct Overview {
     profile: Profile,
-    rooms: Vec<Local>,
+    rooms: Vec<Listed>,
     pending: Vec<Pending>,
 }
 
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    match overview(&state, &headers).await {
+/// What a page asks for with an optional body.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct View {
+    /// Rooms whose posts are in the log come without them, but with a [`Head`].
+    #[serde(default)]
+    log: bool,
+}
+
+/// A room as a page gets it.
+#[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    local: Local,
+    #[serde(flatten)]
+    head: Option<Head>,
+}
+
+pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let view = match to_bytes(body, http::MAX_JSON_BYTES).await {
+        Ok(body) if body.is_empty() => View::default(),
+        Ok(body) => match serde_json::from_slice(&body) {
+            Ok(view) => view,
+            Err(_) => return http::fault(Fault::Invalid),
+        },
+        Err(_) => return http::fault(Fault::Invalid),
+    };
+    match overview(&state, &parts.headers, view.log).await {
         Ok(response) => response,
         Err(fault) => http::fault(fault),
     }
@@ -373,11 +595,14 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// A weak validator for the owner's view. The room version covers people,
 /// messages and status; revision also covers bot-only additions. Times and
 /// quotes only change with a message. Opening or deciding a private request
-/// may precede its visible effect in the room. Read the validator *first* so
+/// may precede its visible effect in the room, and its question can have a new
+/// text. Read the validator *first* so
 /// a concurrent change cannot be missed by the next poll. Unchanged polls
-/// never fetch a transcript or draft.
-async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fault> {
+/// never fetch a transcript or draft. With `log`, what a [`Head`] has counts
+/// too, and a transcript is only read to check a pending request.
+async fn overview(state: &AppState, headers: &HeaderMap, log: bool) -> Result<Response, Fault> {
     api::device(state, headers).await?;
+    let log = log && log::in_log(state.accounts.control()).await?;
     let profile = transport::profile(state).await?;
     transport::refresh(state).await?;
     let mut hash = Sha256::new();
@@ -392,7 +617,12 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     let visible: Vec<(String, i32, i64, bool, Option<String>)> = sqlx::query_as(
         "SELECT r.id, CASE WHEN r.direct_owner THEN (p.question ? 'target_bot')::int ELSE r.version END, \
                 CASE WHEN r.direct_owner THEN 0 ELSE r.revision END, \
-                r.replies AND NOT r.direct_owner, p.confirmation \
+                r.replies AND NOT r.direct_owner, \
+                CASE WHEN p.confirmation IS NOT NULL THEN p.confirmation || ':' || (SELECT count(*) \
+                    FROM jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') q \
+                    JOIN jsonb_array_elements(croffle.room_document(r.timeline, r.past)->'messages') e \
+                        ON e->>'kind' = 'edit' AND e->>'of' = q->>'id' \
+                    WHERE q->>'id' = p.question_id OR q->>'batch' = p.question->>'batch') END \
          FROM croffle.people_rooms r LEFT JOIN croffle.people_requests p \
            ON r.status = 'active' AND p.room = r.id AND p.confirmation IS NOT NULL AND p.decision IS NULL \
          WHERE p.confirmation IS NOT NULL OR (NOT r.direct_owner AND (r.status <> 'closed' OR r.id IN ( \
@@ -403,6 +633,7 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     .fetch_all(&state.pool)
     .await?;
     let mut ids = Vec::with_capacity(visible.len());
+    let mut requested = Vec::new();
     for (room, version, revision, replies, request) in visible {
         if ids.last() != Some(&room) {
             hash.update([0]);
@@ -414,6 +645,15 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
         }
         if let Some(request) = request {
             hash.update(request);
+            requested.extend(ids.last().cloned());
+        }
+    }
+    let mut heads = Vec::new();
+    if log {
+        heads = heads::load(state, &ids).await?;
+        hash.update(b"\0log");
+        for head in &heads {
+            hash.update(head.stamp()?);
         }
     }
     let tag = HeaderValue::from_str(&format!("W/\"{}\"", hex::encode(hash.finalize())))
@@ -421,11 +661,19 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     let mut response = if headers.get(header::IF_NONE_MATCH) == Some(&tag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let mut rooms = sqlx::query_as(
-            "SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies \
+        let logged: Vec<&str> = heads.iter().map(|head| head.room.as_str()).collect();
+        let without: Vec<&str> = logged
+            .into_iter()
+            .filter(|room| !requested.iter().any(|other| other == room))
+            .collect();
+        let mut rooms: Vec<Local> = sqlx::query_as(
+            "SELECT me, bot_id, revision, local_policy, sent_at, quotes, replies, \
+                 CASE WHEN id = ANY($2) THEN jsonb_set(timeline, '{messages}', '[]') \
+                      ELSE croffle.room_document(timeline, past) END AS room \
              FROM croffle.people_rooms WHERE id = ANY($1) ORDER BY CASE WHEN NOT direct_owner THEN created_at END DESC NULLS LAST, id DESC",
         )
         .bind(&ids)
+        .bind(&without)
         .fetch_all(&state.pool)
         .await?;
         // Validate the exact consent chain against the full log first. A
@@ -435,6 +683,24 @@ async fn overview(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
             local.clear_viewer_flags();
             review_stub(local, &pending)
         });
+        let mut heads: HashMap<String, Head> = heads
+            .into_iter()
+            .map(|head| (head.room.clone(), head))
+            .collect();
+        let rooms = rooms
+            .into_iter()
+            .map(|mut local| {
+                let mut head = heads.remove(&local.room.id);
+                if let Some(head) = &mut head {
+                    head.complete(&local);
+                    local.room.messages.clear();
+                    local.sent_at.clear();
+                    local.quotes.clear();
+                }
+                edits::redact(&mut local.room.messages);
+                Listed { local, head }
+            })
+            .collect();
         api::respond(
             StatusCode::OK,
             &Overview {
@@ -487,6 +753,12 @@ struct SendRequest {
     /// The post of the same room that this one answers.
     #[serde(default, deserialize_with = "present")]
     quote: Option<String>,
+    /// Uploads of this device, as `SendChat` names them.
+    #[serde(default)]
+    image_ids: Vec<String>,
+    #[serde(default)]
+    file_ids: Vec<String>,
+    /// Empty only beside uploads.
     text: String,
     via_bot: bool,
 }
@@ -496,21 +768,6 @@ struct SendRequest {
 enum Change {
     Profile {
         name: String,
-    },
-    Create {
-        title: String,
-        #[serde(deserialize_with = "Option::deserialize")]
-        bot_id: Option<i64>,
-        allow_bots: bool,
-    },
-    Invite {
-        room: String,
-    },
-    Join {
-        code: String,
-        #[serde(deserialize_with = "Option::deserialize")]
-        bot_id: Option<i64>,
-        allow_bots: bool,
     },
     Start {
         room: String,
@@ -533,20 +790,71 @@ enum Change {
         action: String,
         text: String,
     },
+    /// Names the room for everyone in it.
+    Rename {
+        room: String,
+        title: String,
+    },
+    /// The user writes in the room now. Nothing is stored.
+    Typing {
+        room: String,
+    },
+    /// One's own posts that have no number in the room yet.
+    Unsent {
+        room: String,
+    },
+    Resend {
+        room: String,
+        id: String,
+    },
+    Discard {
+        room: String,
+        id: String,
+    },
+    /// Asks the other server again for the files the room lacks.
+    Fetch {
+        room: String,
+    },
+    /// Gives one's own post another text.
+    Edit {
+        room: String,
+        post: String,
+        text: String,
+    },
+    /// Takes one's own post, or that of one's bot, away for everyone.
+    Delete {
+        room: String,
+        post: String,
+    },
+    React {
+        room: String,
+        post: String,
+        emoji: String,
+        on: bool,
+    },
 }
 
 impl Change {
     fn validate_ids(&self) -> Result<(), Fault> {
         let (room, references) = match self {
-            Self::Profile { .. } | Self::Create { .. } | Self::Join { .. } => return Ok(()),
-            Self::Invite { room } | Self::Start { room } | Self::Close { room } => {
-                (room, [None, None])
+            Self::Profile { .. } => return Ok(()),
+            Self::Start { room }
+            | Self::Close { room }
+            | Self::Rename { room, .. }
+            | Self::Typing { room }
+            | Self::Fetch { room }
+            | Self::Unsent { room } => (room, [None, None]),
+            Self::Resend { room, id } | Self::Discard { room, id } => {
+                (room, [Some(id.as_str()), None])
             }
             Self::Send(send) => (&send.room, [send.target.as_deref(), send.quote.as_deref()]),
             Self::Confirm { room, offer } | Self::Cancel { room, offer } => {
                 (room, [Some(offer.as_str()), None])
             }
             Self::Resolve { room, request, .. } => (room, [Some(request.as_str()), None]),
+            Self::Edit { room, post, .. }
+            | Self::Delete { room, post }
+            | Self::React { room, post, .. } => (room, [Some(post.as_str()), None]),
         };
         if !policy::valid_id(room) || !references.into_iter().flatten().all(policy::valid_id) {
             return Err(Fault::Invalid);
@@ -559,78 +867,85 @@ impl Change {
 #[serde(untagged)]
 enum Receipt {
     Profile(Profile),
-    Room { room: String },
-    Invite { code: String },
+    Unsent {
+        posts: Vec<transport::PendingPost>,
+    },
+    /// Nothing was done: the servers of these people are too old for it.
+    Outdated {
+        error: &'static str,
+        people: Vec<String>,
+    },
     Done {},
 }
 
-pub(crate) async fn post(
-    State(state): State<AppState>,
-    Extension(client): Extension<ClientAddr>,
-    request: Request,
-) -> Response {
+pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let origin = http::own_origin(request.headers(), &client);
     let change = match api::read_json_within(request, http::MAX_PEOPLE_BYTES).await {
         Ok(change) => change,
         Err(response) => return response,
     };
-    let local_client =
-        client.ip().is_loopback() && origin.as_ref().is_some_and(http::loopback_origin);
-    match apply(&state, device, change, origin, local_client).await {
+    match apply(&state, device, change).await {
+        Ok(refusal @ Receipt::Outdated { .. }) => api::respond(StatusCode::CONFLICT, &refusal),
         Ok(receipt) => api::respond(StatusCode::OK, &receipt),
         Err(fault) => http::fault(fault),
     }
 }
 
-async fn apply(
-    state: &AppState,
-    device: i64,
-    change: Change,
-    origin: Option<url::Url>,
-    local_client: bool,
-) -> Result<Receipt, Fault> {
+async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt, Fault> {
     change.validate_ids()?;
     let _pass = state.drain().interactive()?;
     state.auth.check(device, Kind::Device).await?;
+    if let Change::Typing { room } = change {
+        typing(state, room).await?;
+        return Ok(Receipt::Done {});
+    }
     transport::refresh(state).await?;
     match change {
         Change::Profile { name } => {
             let profile = transport::rename(state, device, name).await?;
             return Ok(Receipt::Profile(profile));
         }
-        Change::Create {
-            title,
-            bot_id,
-            allow_bots,
-        } => {
-            let room = transport::create(state, title, bot_id, allow_bots).await?;
-            return Ok(Receipt::Room { room });
-        }
-        Change::Invite { room } => {
-            let origin = origin
-                .filter(|url| url.scheme() == "https" || local_client)
-                .ok_or(Fault::Forbidden)?;
-            let code =
-                transport::invite(state, &room, &origin.origin().ascii_serialization()).await?;
-            return Ok(Receipt::Invite { code });
-        }
-        Change::Join {
-            code,
-            bot_id,
-            allow_bots,
-        } => {
-            let room = transport::join(state, &code, bot_id, allow_bots, local_client).await?;
-            return Ok(Receipt::Room { room });
-        }
         Change::Start { room } => transport::start(state, &room).await?,
         Change::Close { room } => transport::close(state, &room).await?,
-        Change::Send(request) => send(state, device, request).await?,
-        Change::Confirm { room, offer } => respond_to_offer(state, &room, offer, true).await?,
-        Change::Cancel { room, offer } => respond_to_offer(state, &room, offer, false).await?,
+        Change::Unsent { room } => {
+            let posts = transport::unsent(state, &room).await?;
+            return Ok(Receipt::Unsent { posts });
+        }
+        Change::Rename { room, title } => return rename(state, device, &room, &title).await,
+        Change::Resend { room, id } => transport::resend(state, device, &room, &id).await?,
+        Change::Discard { room, id } => transport::discard(state, &room, &id).await?,
+        Change::Send(request) => return send(state, device, request).await,
+        Change::Edit { room, post, text } => {
+            let change = edits::Change::Edit(text);
+            return edits::change(state, device, &room, &post, change).await;
+        }
+        Change::Delete { room, post } => {
+            return edits::change(state, device, &room, &post, edits::Change::Delete).await;
+        }
+        Change::React {
+            room,
+            post,
+            emoji,
+            on,
+        } => {
+            let change = edits::Change::React { emoji, on };
+            return edits::change(state, device, &room, &post, change).await;
+        }
+        Change::Fetch { room } => {
+            if local(state, &room).await?.local_policy.is_none() {
+                return Err(Fault::Forbidden);
+            }
+            files::retry(state.accounts.control(), &room).await?;
+        }
+        Change::Confirm { room, offer } => {
+            respond_to_offer(state, device, &room, offer, true).await?;
+        }
+        Change::Cancel { room, offer } => {
+            respond_to_offer(state, device, &room, offer, false).await?;
+        }
         Change::Resolve {
             room,
             request,
@@ -639,7 +954,67 @@ async fn apply(
         } => {
             workflow::resolve(state, &room, &request, &action, &text, device).await?;
         }
+        // Told above, before anything else is looked at.
+        Change::Typing { .. } => return Err(Fault::Invalid),
     }
+    Ok(Receipt::Done {})
+}
+
+/// Only people a room shows as writing: nobody sees that in a private chat
+/// with a friend's bot. The directory knows at once who has left, the copy in
+/// the workspace a little later.
+async fn typing(state: &AppState, room: String) -> Result<(), Fault> {
+    let control = state.accounts.control();
+    if !log::in_log(control).await? {
+        return Err(Fault::Invalid);
+    }
+    let me = state.accounts.id().await?;
+    let private: bool = sqlx::query_scalar(
+        "SELECT r.timeline->>'direct' IS NOT NULL FROM croffle.local_members m \
+         JOIN croffle.local_rooms r ON r.id = m.room \
+         WHERE m.room = $1 AND m.user_id = $2 AND NOT m.departed AND r.status = 'active'",
+    )
+    .bind(&room)
+    .bind(&me)
+    .fetch_optional(control)
+    .await?
+    .ok_or(Fault::Invalid)?;
+    if private {
+        return Err(Fault::Forbidden);
+    }
+    state.live.typing(room, me);
+    Ok(())
+}
+
+/// The new name is an entry of the room, which only servers that know such
+/// entries can take. `post` checks the old one under the room lock.
+async fn rename(state: &AppState, device: i64, room: &str, title: &str) -> Result<Receipt, Fault> {
+    if !log::in_log(state.accounts.control()).await? {
+        return Err(Fault::Invalid);
+    }
+    let title = title.trim();
+    policy::label(title, 120)?;
+    let owner = head(&state.pool, room).await?;
+    if owner.local_policy.is_none() {
+        return Err(Fault::Forbidden);
+    }
+    if owner.room.title == title {
+        return Ok(Receipt::Done {});
+    }
+    if let Some(people) = heads::without(state.accounts.control(), &owner, "room_log").await? {
+        return Ok(Receipt::Outdated {
+            error: "old_server",
+            people,
+        });
+    }
+    let text = serde_json::to_string(&Renamed {
+        from: owner.room.title,
+        to: title.to_owned(),
+    })
+    .map_err(|_| Fault::Invalid)?;
+    let mut note = Message::question(owner.me, None, text, false)?;
+    policy::NOTE.clone_into(&mut note.kind);
+    transport::post_by(state, room, note, device).await?;
     Ok(Receipt::Done {})
 }
 
@@ -680,10 +1055,47 @@ fn batch(owner: Local, targets: Vec<Object<Address>>, text: String) -> Result<Ve
         .collect()
 }
 
-async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(), Fault> {
-    check_text(&request.text, MAX_TEXT)?;
+/// The uploads of `request`. Only what is read from the log can show them.
+async fn uploads(
+    state: &AppState,
+    device: i64,
+    request: &SendRequest,
+) -> Result<Option<Uploads>, Fault> {
+    let count = request.image_ids.len() + request.file_ids.len();
+    if count == 0 {
+        return Ok(None);
+    }
+    if request.via_bot
+        || count > croffle_proto::MAX_CHAT_ATTACHMENTS
+        || !log::in_log(state.accounts.control()).await?
+    {
+        return Err(Fault::Invalid);
+    }
+    let files = files::describe(&state.pool, device, &request.image_ids, &request.file_ids).await?;
+    Ok(Some(Uploads { device, files }))
+}
+
+async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<Receipt, Fault> {
+    let uploads = uploads(state, device, &request).await?;
+    if uploads.is_none() || !request.text.is_empty() {
+        check_text(&request.text, MAX_TEXT)?;
+    }
     let room = &request.room;
-    let owner = local(state, room).await?;
+    // Only a bot reads what was said before.
+    let owner = if request.via_bot {
+        local(state, room).await?
+    } else {
+        head(&state.pool, room).await?
+    };
+    if uploads.is_some()
+        && let Some(people) =
+            heads::without(state.accounts.control(), &owner, files::FEATURE).await?
+    {
+        return Ok(Receipt::Outdated {
+            error: "old_server",
+            people,
+        });
+    }
     if owner.room.direct && owner.bot_id.is_some() {
         return Err(Fault::Forbidden);
     }
@@ -700,8 +1112,11 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
         {
             return Err(Fault::Invalid);
         }
-        let messages = batch(owner, targets, request.text)?;
-        return transport::post_quoting(state, room, Publication::Batch(messages), quote).await;
+        let mut messages = batch(owner, targets, request.text)?;
+        messages[0].files = uploads.as_ref().map(|uploads| uploads.files.clone());
+        let publication = Publication::Batch(messages);
+        transport::post_quoting(state, room, publication, quote, uploads).await?;
+        return Ok(Receipt::Done {});
     }
     let authorize = |local: &Local| {
         policy::can_address(
@@ -753,18 +1168,27 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     message.author_bot = request.author_bot;
     message.target_bot = request.target_bot;
     if request.via_bot {
-        transport::post_delegated(state, room, message, owner.revision, device).await
+        transport::post_delegated(state, room, message, owner.revision, device).await?;
     } else {
-        transport::post_quoting(state, room, Publication::Single(message), quote).await
+        message.files = uploads.as_ref().map(|uploads| uploads.files.clone());
+        let publication = Publication::Single(message.into());
+        transport::post_quoting(state, room, publication, quote, uploads).await?;
     }
+    Ok(Receipt::Done {})
 }
 
+/// Two buttons under the offer, of a page or an offer from before the engine
+/// asked with a card.
 async fn respond_to_offer(
     state: &AppState,
+    device: i64,
     room: &str,
     offer: String,
     confirm: bool,
 ) -> Result<(), Fault> {
+    if questions::respond(state, device, room, &offer, confirm).await? {
+        return Ok(());
+    }
     let author = state.accounts.id().await?;
     let (kind, text) = if confirm {
         ("confirm", CONFIRM)
@@ -787,6 +1211,12 @@ async fn respond_to_offer(
             target_bot: None,
             author_bot: None,
             batch: None,
+            quote: None,
+            sent_at: None,
+            files: None,
+            of: None,
+            emoji: None,
+            on: None,
         },
     )
     .await
@@ -806,6 +1236,8 @@ async fn due(state: &AppState) -> Result<Vec<String>, Fault> {
         Err(Fault::Forbidden) => return Ok(Vec::new()),
         Err(fault) => return Err(fault),
     }
+    log::catch_up(state).await?;
+    questions::catch_up(state).await?;
     Ok(sqlx::query_scalar(
         "SELECT id FROM croffle.people_rooms \
          WHERE (worker_until IS NULL OR worker_until <= now()) AND (close_pending \
@@ -939,7 +1371,8 @@ async fn poll_room(state: &AppState, room: String) -> Result<Vec<Asked>, Fault> 
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
-            "SELECT me, bot_id, revision, local_policy, timeline AS room, sent_at, quotes, replies \
+            "SELECT me, bot_id, revision, local_policy, \
+                 croffle.room_document(timeline, past) AS room, sent_at, quotes, replies \
              FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )

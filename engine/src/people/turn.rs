@@ -5,9 +5,13 @@
 //! It runs on a leased turn ([`Turn`]) of a hidden chat, one per room and bot
 //! (`croffle.people_sessions`), for the owner's device that connected last.
 //! Of its events devices see only what a channel conversation shows: its
-//! approvals and questions, among the channel approvals. The room gets
-//! nothing but the final answer that [`super::ai`] checks. It has no place for a
-//! picture: one the model makes itself is only told of.
+//! approvals and questions, among the channel approvals. The room gets the
+//! final answer that [`super::ai`] checks, and before it only what
+//! [`super::parts`] shows. It has no place for a picture: one the model makes
+//! itself is only told of.
+//!
+//! Once the model began a reply ([`ai::replying`]), its text is for the room:
+//! a tool call or another message after that ends the answer.
 //!
 //! Somebody else, or another bot, started it, and nobody watches it. So it is
 //! the root of a chain ([`chain`]), a command that keeps failing alike ends
@@ -18,13 +22,14 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 
-use crate::ai::review::PeopleTurn;
+use crate::ai::review::{Attached, PeopleTurn};
 use crate::db::PgPool;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
-use super::Timeline;
+use super::parts::{PACE, Parts};
+use super::{Local, Timeline, ai};
 use crate::Fault;
 use crate::ai::tools::Loss;
 use crate::ai::{Piece, tools};
@@ -68,22 +73,25 @@ pub(super) async fn admit(tx: &mut Transaction<'_, Postgres>, room: &str) -> Res
 /// why a picture its model made, or tried to make, itself is not there.
 pub(super) type Said = (String, Option<Loss>);
 
-/// Runs `prompt` as a turn of `bot` in its hidden chat for `room`.
+/// Runs `prompt` with what is `attached` as a turn of `bot` in its hidden chat
+/// for the room `local`, which sees `parts` of it meanwhile.
 pub(super) async fn run(
     state: &AppState,
-    room: &Timeline,
+    local: &Local,
     bot: i64,
-    prompt: &str,
+    (prompt, attached): (&str, Attached),
+    parts: &mut Parts,
 ) -> Result<Said, Fault> {
     let device = device(&state.pool).await?;
-    let session = session(&state.pool, room, bot).await?;
+    let session = session(&state.pool, &local.room, bot).await?;
     let turn = begin(state, device, bot, session).await?;
     let result = async {
         let mut tx = state.pool.begin().await?;
         let id = turn.context(&tools::Call::default()).turn;
         chain::started(&mut tx, id, None, chain::Step::Next).await?;
         tx.commit().await?;
-        time::timeout(MAX_TURN, drive(state, &turn, prompt, room.direct))
+        let asked = (prompt, attached);
+        time::timeout(MAX_TURN, drive(state, &turn, asked, local, parts))
             .await
             .map_err(|_| Fault::Unavailable)?
     }
@@ -95,12 +103,12 @@ pub(super) async fn run(
 
 /// The owner's device the turn acts for. Sharing a bot or joining a room is
 /// stored without one, and it might be gone by now.
-async fn device(pool: &PgPool) -> Result<i64, Fault> {
+pub(super) async fn device<'e>(db: impl PgExecutor<'e>) -> Result<i64, Fault> {
     sqlx::query_scalar(
         "SELECT id FROM croffle.devices WHERE kind = 'device' \
          ORDER BY last_connected_at DESC NULLS LAST, id DESC LIMIT 1",
     )
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await?
     .ok_or(Fault::Unauthorized)
 }
@@ -168,7 +176,13 @@ async fn begin(state: &AppState, device: i64, bot: i64, session: i64) -> Result<
     }
 }
 
-async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Result<Said, Fault> {
+async fn drive(
+    state: &AppState,
+    turn: &Turn,
+    (prompt, attached): (&str, Attached),
+    local: &Local,
+    parts: &mut Parts,
+) -> Result<Said, Fault> {
     let call = tools::Call::default();
     let context = turn.context(&call);
     let (pieces, mut rx) = mpsc::channel(1);
@@ -179,7 +193,10 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
         turn: context.turn,
         approval_mode: context.approval_mode,
     };
-    let mut run = pin!(state.ai.run_people(&people, prompt, private, pieces));
+    let live = parts.streams();
+    let ai = &state.ai;
+    let private = local.room.direct;
+    let mut run = pin!(ai.run_people(&people, prompt, attached, private, live, pieces));
     let focus = tools::Focus::guarding(tools::repeat_stop());
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();
@@ -190,6 +207,8 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
     let mut finished = None;
     let mut poll = time::interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut pace = time::interval(PACE);
+    pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             result = &mut run, if finished.is_none() => finished = Some(result),
@@ -200,6 +219,14 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
                     }
                     text.push_str(&part);
                 }
+                Some(
+                    Piece::Another
+                    | Piece::Tool { .. }
+                    | Piece::Web { .. }
+                    | Piece::Drawing { .. }
+                    | Piece::Drawn { .. },
+                ) if ai::replying(&text) => return Err(Fault::Forbidden),
+                Some(Piece::Another) => text.clear(),
                 Some(Piece::Tool { action, reply }) => {
                     // What came before are working notes, no answer.
                     text.clear();
@@ -211,7 +238,13 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
                         }
                         Verdict::End => return Err(turn.overrun(&limits)),
                     }
-                    let result = execute(turn, &focus, &action).await;
+                    let mut call = pin!(execute(turn, &focus, &action));
+                    let result = loop {
+                        tokio::select! {
+                            result = &mut call => break result,
+                            _ = pace.tick() => parts.show(state, local, &text).await?,
+                        }
+                    };
                     if limits.finished(&result) || limits.repeated(focus.repeated()) {
                         return Err(turn.overrun(&limits));
                     }
@@ -253,6 +286,7 @@ async fn drive(state: &AppState, turn: &Turn, prompt: &str, private: bool) -> Re
                     return Ok((text.trim().to_owned(), lost));
                 }
             },
+            _ = pace.tick() => parts.show(state, local, &text).await?,
             _ = poll.tick() => turn.check().await?,
         }
     }

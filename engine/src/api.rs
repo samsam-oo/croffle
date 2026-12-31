@@ -215,6 +215,9 @@ struct HistoryEvent {
     call_id: i64,
     file_count: u32,
     reply_to: i64,
+    /// Only for an entry of a room.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    post: Option<HistoryPost>,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -232,6 +235,7 @@ impl From<v1::Event> for HistoryEvent {
             call_id: event.call_id,
             file_count: event.file_count,
             reply_to: event.reply_to,
+            post: event.post.map(|post| HistoryPost::from(*post)),
         }
     }
 }

@@ -99,7 +99,6 @@ export default {
   "roster.page.forward": "Go forward",
   "roster.page.friends": "Friends",
   "roster.page.inbox": "Inbox",
-  "roster.page.joinRoom": "Join room",
   "roster.page.message": "{chat} · Message",
   "roster.page.profile": "Bot profile",
   "roster.page.profileOf": "Profile · {name}",

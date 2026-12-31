@@ -222,6 +222,9 @@ and source numbers. Never move headings, links to documents, or notes about a pe
 ///
 /// A copy of a reply (`origin`), as in a forked chat, is no turn again.
 ///
+/// A turn that somebody else's words started (`forbids_memory!`) has no
+/// `request` here, so it is passed over like a scheduled one.
+///
 /// On Discord both messages are `channel` events, whose text follows the
 /// first line.
 macro_rules! turns {
@@ -229,7 +232,9 @@ macro_rules! turns {
         concat!(
             "((SELECT w.* FROM (SELECT a.cursor AS source, a.session_id AS session, \
                  a.created_at_ms, COALESCE(q.created_at_ms, u.created_at_ms) AS requested_at_ms, \
-                 COALESCE(q.text, u.text) AS request, COALESCE(p.text, a.text) AS reply, \
+                 CASE WHEN NOT ",
+            crate::documents::forbids_memory!("t.cursor"),
+            " THEN COALESCE(q.text, u.text) END AS request, COALESCE(p.text, a.text) AS reply, \
                  p.text IS NOT NULL AS split, NULL::text AS sender \
              FROM croffle.events a \
              LEFT JOIN LATERAL (SELECT e.cursor, e.actor_id, e.text FROM croffle.events e \

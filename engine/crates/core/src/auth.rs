@@ -699,7 +699,7 @@ impl Auth {
         let (known, scheduled): (bool, bool) = sqlx::query_as(
             "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING id) \
              SELECT EXISTS (SELECT 1 FROM gone) \
-                 OR EXISTS (SELECT 1 FROM croffle.actors WHERE id = $1), \
+                 OR EXISTS (SELECT 1 FROM croffle.actors WHERE id = $1 AND id > 0), \
                  EXISTS (SELECT 1 FROM croffle.schedules WHERE device_id = $1)",
         )
         .bind(device_id)

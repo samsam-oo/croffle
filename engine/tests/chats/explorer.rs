@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::fakes::{self, CLAUDE_ALPHA, CLAUDE_BRAVO, Fakes, TOKEN_A, TOKEN_B};
-use crate::support::{self, RawResponse, TestDb, TestServer};
+use crate::support::{self, RawResponse, TestDb, TestServer, invitations};
 
 mod bot_delete;
 mod last_message;
@@ -218,10 +218,8 @@ impl Env {
 
     /// An open shared room, identified by its public timeline ID.
     async fn room(&self, title: &str) -> Value {
-        let body = json!({"op":"create", "title":title, "bot_id":null, "allow_bots":false});
-        let response = self.post("/api/people", &body).await;
-        assert_eq!(response.status, 200, "{response:?}");
-        serde_json::from_str::<Value>(&response.body).expect("room")["room"].take()
+        let mut room = invitations::own(&self.pool, title).await;
+        room["id"].take()
     }
 
     /// Read the persisted tree as a second device on a fresh API instance.

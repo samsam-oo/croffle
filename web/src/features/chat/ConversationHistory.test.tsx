@@ -1858,7 +1858,14 @@ describe("Conversation opened by a link to a message", () => {
         engine={engine}
         bot={bot}
         destination={destination}
-        asking={{ requests, submit, reload: vi.fn(), missed: new Set() }}
+        asking={{
+          requests,
+          submit,
+          reload: vi.fn(),
+          missed: new Set(),
+          cards: [],
+          settled: true,
+        }}
       />,
     );
     expect(screen.getByRole("article", { name: "Plan a trip" })).toHaveFocus();

@@ -173,26 +173,31 @@ export function ArchiveDetails({
               text-xs leading-normal
             "
           >
-            <dt className="text-muted-foreground">
-              {t("roster.archiveUi.bots")}
-            </dt>
-            <dd
-              className="
-                col-span-2 flex flex-wrap items-center gap-2 wrap-anywhere
-              "
-            >
-              {item.bots.length === 0
-                ? t("roster.archiveUi.unknown")
-                : item.bots.map(({ id, name }, at) => (
-                    <span
-                      key={`${String(id)}:${String(at)}`}
-                      className="inline-flex items-center gap-1"
-                    >
-                      <ChatAvatar names={[name]} botIds={[id]} />
-                      {name}
-                    </span>
-                  ))}
-            </dd>
+            {/* A chat with friends has no bots of its own here. */}
+            {item.roomId !== undefined && item.bots.length === 0 ? null : (
+              <>
+                <dt className="text-muted-foreground">
+                  {t("roster.archiveUi.bots")}
+                </dt>
+                <dd
+                  className="
+                    col-span-2 flex flex-wrap items-center gap-2 wrap-anywhere
+                  "
+                >
+                  {item.bots.length === 0
+                    ? t("roster.archiveUi.unknown")
+                    : item.bots.map(({ id, name }, at) => (
+                        <span
+                          key={`${String(id)}:${String(at)}`}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <ChatAvatar names={[name]} botIds={[id]} />
+                          {name}
+                        </span>
+                      ))}
+                </dd>
+              </>
+            )}
             {item.people.length > 0 ? (
               <>
                 <dt className="text-muted-foreground">

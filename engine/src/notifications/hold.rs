@@ -17,6 +17,7 @@ use super::extras::Occurrence;
 use super::policy::{Category, Topic, wants};
 use super::{Cause, Due, content};
 use crate::Fault;
+use crate::http::AppState;
 
 /// Oldest input a report can tell of.
 const MAX_INPUT_AGE_MS: u32 = 60_000;
@@ -117,9 +118,11 @@ pub(super) async fn withheld(
 }
 
 /// Queues a phone alert that found no free delivery slot, as if withheld.
-pub(super) async fn queue(pool: &PgPool, due: &Due, cause: &Cause) -> Result<(), Fault> {
+pub(super) async fn queue(state: &AppState, due: &Due, cause: &Cause) -> Result<(), Fault> {
+    let pool = &state.pool;
     match cause {
-        Cause::Event(cursor) => match content::source(pool, *cursor, false, due.device_id).await? {
+        Cause::Event(cursor) => match content::subject(state, *cursor, false, due.device_id).await?
+        {
             Some(source) => keep(pool, due, cause, &source.topic()).await,
             None => Ok(()),
         },
@@ -133,7 +136,7 @@ async fn keep(pool: &PgPool, due: &Due, cause: &Cause, topic: &Topic) -> Result<
         Cause::Inbox(item) => (None, Some(item.id.as_str())),
     };
     let slot = match (&topic.chat, topic.category, cause) {
-        (Some(chat), Category::Replies | Category::Scheduled, _) => chat.clone(),
+        (Some(chat), Category::Replies | Category::Scheduled | Category::Posts, _) => chat.clone(),
         (_, _, Cause::Event(cursor)) => format!("event:{cursor}"),
         (_, _, Cause::Inbox(item)) => format!("item:{}", item.id),
     };

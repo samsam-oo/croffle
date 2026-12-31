@@ -13,9 +13,14 @@
 //! turn and however it ended, and imported messages, in every chat the app
 //! lists, hidden ones too, wherever they are: not the chats that only a channel
 //! uses, those of deleted bots, or others archived themselves or by a folder
-//! around them. Shared rooms,
-//! captions of images, tool calls and the streamed pieces of a reply that was
-//! never stored are left out.
+//! around them. Captions of images, tool calls and the streamed pieces of a
+//! reply that was never stored are left out.
+//!
+//! A page that knows chats with friends (module [`crate::events::posts`]) also gets
+//! what was said there: such a result has the role `post`, `bot_id` 0, and
+//! `author` and `author_bot`, the account that wrote it and its bot or 0. One
+//! post to several bots is one result. An edited one is found by what it says
+//! now, at the place of its last edit, and a deleted one never.
 //!
 //! `cursor` names the message in its chat: the event with the words, or for
 //! an imported message its last event, by which the app shows it. A page has
@@ -39,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::AssertSqlSafe;
 use tokio::sync::Semaphore;
 
+use crate::events::posts;
 use crate::http;
 use crate::services::Services;
 use crate::{Fault, api, db};
@@ -93,14 +99,15 @@ macro_rules! imported {
 }
 
 /// The start of every statement: `words` in lower case from `$1`, and the
-/// chats that are searched.
+/// chats that are searched. `$5` is whether those with friends are.
 macro_rules! scope {
     () => {
         "WITH words AS MATERIALIZED ( \
              SELECT lower(w) AS word FROM unnest($1::text[]) w \
          ), shown AS MATERIALIZED ( \
-             SELECT s.id FROM croffle.sessions s \
-             WHERE NOT s.channel_only AND NOT s.archived AND (s.hidden OR NOT EXISTS ( \
+             SELECT s.id FROM croffle.chat_sessions s \
+             WHERE ($5 OR s.room IS NULL) \
+                 AND NOT s.channel_only AND NOT s.archived AND (s.hidden OR NOT EXISTS ( \
                  SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)) \
          ) "
     };
@@ -120,20 +127,34 @@ macro_rules! holds {
     };
 }
 
-/// The newest `$4` messages before `$3`, by `events_messages`: how many there
-/// were, the oldest of them, and those with every word. Messages of other
-/// chats count too, but their text is not read.
+/// The newest `$4` messages before `$3`, by `events_messages`, `events_posts`
+/// and `events_edits`: how many there were, the oldest of them, and those with
+/// every word. Messages of other chats count too, but their text is not read.
 const READ: &str = concat!(
     scope!(),
     "SELECT count(*), min(m.cursor), coalesce(array_agg(m.cursor) FILTER (WHERE m.hit), '{}') \
      FROM ( \
          SELECT e.cursor, CASE WHEN s.id IS NULL THEN false ELSE ",
     holds!("e.text"),
+    " AND NOT ",
+    posts::repeated!("e"),
+    " AND NOT ",
+    posts::superseded!("e"),
     " END AS hit \
          FROM ( \
-             SELECT cursor, session_id, text FROM croffle.events \
+             (SELECT cursor, session_id, text, room_seq, of_seq, post FROM croffle.chat_events \
              WHERE cursor < $3 AND kind IN ('user', 'assistant', 'assistant_part', \
                  'import_user', 'import_assistant', 'import_user_part', 'import_assistant_part') \
+             ORDER BY cursor DESC LIMIT $4) \
+             UNION ALL \
+             (SELECT p.cursor, p.session_id, p.text, p.room_seq, p.of_seq, p.post \
+             FROM croffle.chat_events p WHERE $5 AND p.cursor < $3 AND ",
+    posts::shown!("p"),
+    " ORDER BY p.cursor DESC LIMIT $4) \
+             UNION ALL \
+             (SELECT p.cursor, p.session_id, p.text, p.room_seq, p.of_seq, p.post \
+             FROM croffle.chat_events p WHERE $5 AND p.cursor < $3 AND p.kind = 'post_edit' \
+             ORDER BY p.cursor DESC LIMIT $4) \
              ORDER BY cursor DESC LIMIT $4 \
          ) e LEFT JOIN shown s ON s.id = e.session_id \
      ) m",
@@ -157,34 +178,44 @@ fn lookup(patterns: usize) -> String {
         concat!(
             scope!(),
             "SELECT coalesce(array_agg(e.cursor), '{{}}') \
-             FROM croffle.events e JOIN shown s ON s.id = e.session_id \
+             FROM croffle.chat_events e JOIN shown s ON s.id = e.session_id \
              WHERE e.cursor < $3 AND (e.kind IN ",
             live!(),
             "{like} OR e.kind IN ",
             imported!(),
-            "{like}) AND ",
+            "{like} OR $5 AND ",
+            posts::shown!("e"),
+            "{like} OR $5 AND e.kind = 'post_edit'{like}) AND NOT ",
+            posts::repeated!("e"),
+            " AND NOT ",
+            posts::superseded!("e"),
+            " AND ",
             holds!("e.text"),
         ),
         like = like
     )
 }
 
-/// The events `$3` as results, newest first, with `$5` characters of text
-/// from `$4` before the first match. An imported message is named by its last
-/// event and shown once, for its newest event with every word, wherever a
+/// The events `$3` as results, newest first, with `$6` characters of text
+/// from `$4` before the first match. An edit is named by its post. An imported
+/// message is named by its last event and shown once, for its newest event with every word, wherever a
 /// page ends.
 const SHOW: &str = concat!(
     scope!(),
-    "SELECT e.cursor AS event, m.cursor, e.session_id, m.bot_id, \
+    "SELECT e.cursor AS event, m.cursor, e.session_id, m.bot_id, e.author, e.author_bot, \
          e.kind IN ('user', 'import_user', 'import_user_part') AS by_user, m.created_at_ms, \
-         x.start > 1 AS cut, substr(e.text, x.start, $5) AS text, \
-         char_length(e.text) >= x.start + $5 AS more \
-     FROM croffle.events e \
+         x.start > 1 AS cut, substr(e.text, x.start, $6) AS text, \
+         char_length(e.text) >= x.start + $6 AS more \
+     FROM croffle.chat_events e JOIN shown s ON s.id = e.session_id \
      CROSS JOIN LATERAL ( \
-         SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.events n \
-         WHERE n.session_id = e.session_id AND n.cursor >= e.cursor \
+         (SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
+         WHERE e.of_seq = 0 AND n.session_id = e.session_id AND n.cursor >= e.cursor \
              AND n.kind NOT IN ('import_user_part', 'import_assistant_part') \
-         ORDER BY n.cursor LIMIT 1 \
+         ORDER BY n.cursor LIMIT 1) \
+         UNION ALL \
+         SELECT n.cursor, n.bot_id, n.created_at_ms FROM croffle.chat_events n \
+         WHERE e.of_seq > 0 AND n.session_id = e.session_id AND n.room_seq > 0 \
+             AND n.room_seq = e.of_seq \
      ) m \
      CROSS JOIN LATERAL ( \
          SELECT greatest(min(strpos(lower(e.text), w.word)) - $4, 1) AS start FROM words w \
@@ -213,6 +244,8 @@ struct Query {
     caseless: bool,
     /// LIKE patterns of the words the trigram indexes can find.
     patterns: Vec<String>,
+    /// Whether chats with friends are searched too.
+    friends: bool,
 }
 
 /// The shared literal-word query contract, without computing index patterns
@@ -232,7 +265,7 @@ pub fn words(q: &str) -> Result<Vec<String>, Fault> {
 }
 
 impl Query {
-    fn new(q: &str) -> Result<Self, Fault> {
+    fn new(q: &str, friends: bool) -> Result<Self, Fault> {
         let words = words(q)?;
         let trimmed = q.trim();
         Ok(Self {
@@ -241,6 +274,7 @@ impl Query {
                 .all(|c| c.to_lowercase().eq([c]) && c.to_uppercase().eq([c])),
             patterns: words.iter().filter_map(|word| pattern(word)).collect(),
             words,
+            friends,
         })
     }
 }
@@ -262,6 +296,8 @@ struct Found {
     cursor: i64,
     session_id: i64,
     bot_id: i64,
+    author: Option<String>,
+    author_bot: i64,
     by_user: bool,
     created_at_ms: i64,
     cut: bool,
@@ -275,6 +311,10 @@ struct Hit {
     session_id: i64,
     bot_id: i64,
     role: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author_bot: Option<i64>,
     created_at_ms: i64,
     snippet: String,
 }
@@ -285,7 +325,13 @@ impl From<Found> for Hit {
             cursor: found.cursor,
             session_id: found.session_id,
             bot_id: found.bot_id,
-            role: if found.by_user { "user" } else { "assistant" },
+            role: match (&found.author, found.by_user) {
+                (Some(_), _) => "post",
+                (None, true) => "user",
+                (None, false) => "assistant",
+            },
+            author_bot: found.author.is_some().then_some(found.author_bot),
+            author: found.author,
             created_at_ms: found.created_at_ms,
             snippet: snippet(&found.text, found.cut, found.more),
         }
@@ -349,12 +395,16 @@ pub async fn post(State(state): State<Services>, request: Request) -> Response {
     if let Err(fault) = api::device(&state, request.headers()).await {
         return http::fault(fault);
     }
+    let friends = match posts::listed(&state, request.extensions()).await {
+        Ok(friends) => friends,
+        Err(fault) => return http::fault(fault),
+    };
     let Search { q, before } = match api::read_json(request).await {
         Ok(search) => search,
         Err(response) => return response,
     };
     let page = async {
-        let query = Query::new(&q)?;
+        let query = Query::new(&q, friends)?;
         let before = before.unwrap_or(i64::MAX);
         if before < 1 {
             return Err(Fault::Invalid);
@@ -428,6 +478,7 @@ async fn read(
         .bind(query.caseless)
         .bind(before)
         .bind(messages)
+        .bind(query.friends)
         .persistent(false)
         .fetch_one(&mut *tx)
         .await?;
@@ -451,6 +502,7 @@ async fn indexed(
         .bind(query.caseless)
         .bind(before)
         .bind(patterns)
+        .bind(query.friends)
         .persistent(false)
         .fetch_one(&mut *tx)
         .await?;
@@ -479,6 +531,7 @@ async fn show(
             .bind(query.caseless)
             .bind(newest)
             .bind(SNIPPET_LEAD as i32)
+            .bind(query.friends)
             .bind(SNIPPET_WINDOW)
             .persistent(false)
             .fetch_all(&mut **tx)

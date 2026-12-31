@@ -48,6 +48,12 @@ impl Registry {
             .insert(member, changes);
     }
 
+    /// Whether `id` is the original account; `false` also until its ID was
+    /// first read.
+    pub fn is_primary(&self, id: &str) -> bool {
+        self.primary_id.get().is_some_and(|primary| primary == id)
+    }
+
     fn changes(&self, member: Option<&String>) -> Option<Changes> {
         self.changes
             .lock()
@@ -130,11 +136,7 @@ impl Accounts {
         let Ok(registry) = self.registry() else {
             return;
         };
-        let primary = registry
-            .primary_id
-            .get()
-            .is_some_and(|primary| primary == id);
-        let member = (!primary).then(|| id.to_owned());
+        let member = (!registry.is_primary(id)).then(|| id.to_owned());
         if let Some(changes) = registry.changes(member.as_ref()) {
             changes.publish(method);
         }

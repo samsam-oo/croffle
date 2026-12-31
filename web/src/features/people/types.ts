@@ -1,4 +1,5 @@
 import type { PlainKey } from "../../i18n";
+import type { ChatFile } from "../connection";
 import { displayLabels } from "../labels";
 
 export { byteLength as bytes } from "../chat/text";
@@ -141,6 +142,8 @@ export interface PeopleApi {
 }
 
 export const MAX_ROOM_BOTS = 8;
+/** Most people in a friends chat, if all their servers take so many. */
+export const MAX_ROOM_PEOPLE = 16;
 
 interface MemberBot extends SharedBot {
   allow_bots: boolean;
@@ -154,6 +157,15 @@ export interface Member extends Profile {
   joined_after?: number;
   /** A departed seat stays available for attributing earlier messages. */
   left_after?: number;
+  /** When they were here before, if they left and came back. */
+  earlier?: readonly Stay[];
+}
+
+/** A time in a chat that ended. Its posts always number the bots. */
+export interface Stay {
+  joined_after: number;
+  left_after: number;
+  bots: readonly MemberBot[];
 }
 
 export function activeMembers(members: readonly Member[]): readonly Member[] {
@@ -177,6 +189,19 @@ export function roomBot(
     return member.bots.find((bot) => bot.id === id);
   if (id !== undefined || member.bot === null) return undefined;
   return { id, name: member.bot, allow_bots: member.allow_bots };
+}
+
+/** A bot that took part only while its owner was in the chat before. */
+export function formerBot(
+  member: Member,
+  id: number | undefined,
+): RoomBot | undefined {
+  if (id === undefined) return undefined;
+  for (const { bots } of member.earlier ?? []) {
+    const bot = bots.find((item) => item.id === id);
+    if (bot !== undefined) return bot;
+  }
+  return undefined;
 }
 
 const NO_BOTS: readonly RoomBot[] = [];
@@ -204,15 +229,52 @@ export function memberLabel(
 
 export interface Message {
   id: string;
+  /** Its number in the room and its event, where the room is in the log. */
+  seq?: number;
+  cursor?: bigint;
   author: string;
   author_bot?: number;
-  kind: "message" | "reply" | "offer" | "confirm" | "cancel" | "decision";
+  /**
+   * A `note` tells of a new name of the room. A `change` only keeps the place
+   * of an edit, deletion or reaction, which the post it is about has.
+   */
+  kind:
+    | "message"
+    | "reply"
+    | "offer"
+    | "confirm"
+    | "cancel"
+    | "decision"
+    | "note"
+    | "change";
   target: string | null;
   target_bot?: number;
   batch?: string;
   reply_to: string | null;
+  /** Empty only beside what is attached. */
   text: string;
   via_bot: boolean;
+  /** Absent without any. */
+  attached?: Attached;
+  /** The text is not the first one. */
+  edited?: true;
+  /** Only its place is left: it has no text and nothing attached. */
+  deleted?: true;
+  /** Absent without any. */
+  reactions?: readonly Reaction[];
+}
+
+/** An emoji that people added to a post, first those who did first. */
+export interface Reaction {
+  readonly emoji: string;
+  /** Their accounts. */
+  readonly by: readonly string[];
+}
+
+/** The images and files of a post. */
+export interface Attached {
+  readonly images: number;
+  readonly files: readonly ChatFile[];
 }
 
 export interface Timeline {
@@ -223,6 +285,37 @@ export interface Timeline {
   status: "open" | "active" | "closed";
   members: Member[];
   messages: Message[];
+}
+
+/** What every server in a room supports, as far as the app shows it. */
+export type RoomAbility = "room_log" | "live" | "files" | "edits";
+
+/**
+ * A post of mine, or an edit or deletion of one, that another server has yet to
+ * put in the room.
+ */
+export interface PendingPost {
+  readonly id: string;
+  readonly kind: "message" | "edit" | "delete";
+  /** The post that an edit or deletion is about. */
+  readonly of?: string;
+  readonly text: string;
+  readonly attached?: Attached;
+  readonly state: "sending" | "not_sent";
+}
+
+/** What a room whose posts are in the log comes with instead of them. */
+export interface RoomHead {
+  /** The chat that has them. */
+  readonly session: number;
+  /** Number of its latest entry. */
+  readonly last: number;
+  /** By account ID, the number of the last entry each person has read. */
+  readonly reads: ReadonlyMap<string, number>;
+  readonly can: ReadonlySet<RoomAbility>;
+  /** Account IDs of the people whose server is older. */
+  readonly behind: readonly string[];
+  readonly pending: readonly PendingPost[];
 }
 
 export interface Local {
@@ -238,6 +331,10 @@ export interface Local {
   quotes?: ReadonlyMap<string, string>;
   /** Whether a post may name another one now. */
   replies?: boolean;
+  /** Absent for a room whose posts are here, in `room.messages`. */
+  log?: RoomHead;
+  /** For a row of the log, which has none of the above: the chat it is in. */
+  chat?: number;
 }
 
 /** The bot owner gets a pending review, never the requester's chat. */
@@ -261,6 +358,8 @@ export interface Pending {
   via_bot: boolean;
   author_bot?: number;
   target_bot?: number;
+  /** What the question came with, which only its bot gets. */
+  attached?: Attached;
   draft: string;
 }
 
@@ -271,8 +370,7 @@ export interface People {
 }
 
 export type Action =
-  | { op: "join"; code: string; bot_id: number | null; allow_bots: boolean }
-  | { op: "invite" | "start" | "close"; room: string }
+  | { op: "start" | "close"; room: string }
   | {
       op: "send";
       room: string;
@@ -282,10 +380,19 @@ export type Action =
       targets?: readonly { user: string; bot_id?: number }[];
       /** The ID of the post it answers, never with `via_bot`. */
       quote?: string;
+      /** Uploads of this device, never with `via_bot`. */
+      image_ids?: readonly string[];
+      file_ids?: readonly string[];
       text: string;
       via_bot: boolean;
     }
   | { op: "confirm" | "cancel"; room: string; offer: string }
+  | { op: "rename"; room: string; title: string }
+  | { op: "edit"; room: string; post: string; text: string }
+  | { op: "delete"; room: string; post: string }
+  | { op: "react"; room: string; post: string; emoji: string; on: boolean }
+  | { op: "typing" | "fetch"; room: string }
+  | { op: "resend" | "discard"; room: string; id: string }
   | {
       op: "resolve";
       room: string;
@@ -294,17 +401,12 @@ export type Action =
       text: string;
     };
 
-export interface Result {
-  room?: string;
-  code?: string;
-}
-
-/** Simple forms stay in place when the shell reports a refusal. */
-export type Submit = (action: Action, done?: (result: Result) => void) => void;
+/** The shell reports a refusal. */
+export type Submit = (action: Action) => void;
 
 export interface RoomProps {
   readonly local: Local;
   readonly pending: Pending[];
-  readonly run: (action: Action) => Promise<Result>;
+  readonly run: (action: Action) => Promise<void>;
   readonly busy: boolean;
 }

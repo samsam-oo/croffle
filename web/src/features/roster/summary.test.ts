@@ -8,6 +8,7 @@ import {
 } from "../../generated/croffle/v1/envelope_pb";
 import { actionLabels } from "../chat/text";
 import { activityOf } from "../chat/timeline";
+import type { SharedThread } from "../people/threads";
 import { summarize, Summaries } from "./summary";
 
 vi.mock(import("../chat/timeline"), async (importOriginal) => {
@@ -99,6 +100,70 @@ describe("summarize again as the log grows", () => {
     );
     expect(renamed.made).toBe(2);
     expect(renamed.summaries.get(20)?.preview).toBe("Bea: Hello to you");
+  });
+});
+
+describe("summarize a chat with friends", () => {
+  it("leads its latest post with who wrote it, also once that is known later", () => {
+    const chat: ChatRoom = {
+      ...room,
+      botId: 0,
+      members: [],
+      room: "trip",
+      lastMessage: {
+        cursor: 5n,
+        kind: "post",
+        botId: 0n,
+        actorId: 0n,
+        author: "kai",
+        authorBot: 0,
+        text: "See you\nthere",
+        createdAtMs: 5000n,
+      },
+    };
+    const thread = {
+      id: "trip",
+      title: "Trip",
+      avatar: "",
+      summary: "",
+      search: "",
+      pending: false,
+      unread: 0,
+      log: {
+        me: "lea",
+        bot_id: null,
+        revision: 1,
+        room: {
+          id: "trip",
+          title: "Trip",
+          host: "kai",
+          status: "active",
+          members: [
+            { id: "lea", name: "Lea", bot: null, allow_bots: false },
+            { id: "kai", name: "Kai", bot: null, allow_bots: false },
+          ],
+          messages: [],
+        },
+      },
+    } satisfies SharedThread;
+    const last = new Summaries();
+    const read = (threads: readonly SharedThread[]) =>
+      summarize(
+        [],
+        [chat],
+        bots,
+        { deviceId: DEVICE },
+        last,
+        undefined,
+        threads,
+      ).get(chat.id);
+    expect(read([])?.preview).toBe("See you there");
+    expect(read([thread])).toMatchObject({
+      state: "idle",
+      preview: "Kai: See you there",
+      createdAtMs: 5000,
+    });
+    expect(read([{ ...thread, pending: true }])?.state).toBe("asking");
   });
 });
 

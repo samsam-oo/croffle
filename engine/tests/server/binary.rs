@@ -109,6 +109,45 @@ async fn pairing_links_are_never_built_on_untrusted_urls() {
     }
 }
 
+/// The commands that promise to change nothing do not even migrate, neither
+/// an empty database nor one from before an update.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_only_commands_refuse_a_database_with_pending_migrations() {
+    let versions: Vec<i64> = db::migrator().iter().map(|m| m.version).collect();
+    let before = versions[versions.len() - 2];
+    for through in [None, Some(before)] {
+        let test_db = TestDb::create().await;
+        let pool = test_db.pool().await;
+        if let Some(version) = through {
+            db::migrator()
+                .run_to(version, pool.raw())
+                .await
+                .expect("migrations before the update");
+        }
+        let objects = support::catalog_objects(&pool).await;
+        let (url, _) = test_db.url_with_password();
+        for args in [
+            ["delete-invitation-rooms", "--dry-run"],
+            ["rooms-in-log", "status"],
+        ] {
+            let output = run(&args, &[("DATABASE_URL", &url)]).await;
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains("next: start the updated engine once"),
+                "{stderr}"
+            );
+            assert_eq!(support::catalog_objects(&pool).await, objects, "{args:?}");
+            if let Some(version) = through {
+                support::assert_migrated_through(&pool, version).await;
+            }
+        }
+        pool.close().await;
+        test_db.drop_database().await;
+    }
+}
+
 /// The operator commands migrate a fresh database themselves, print a
 /// pairing link only on stdout (on `http://localhost:8080` unless another
 /// origin is given) with the next step on stderr, and manage devices

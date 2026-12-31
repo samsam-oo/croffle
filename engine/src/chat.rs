@@ -344,7 +344,7 @@ pub mod tree {
 use calls::Calls;
 use connected::Connection;
 pub(crate) use connected::connected;
-pub(crate) use delete::{delete_bot, delete_own};
+pub(crate) use delete::{delete_bot, delete_own, retire_hidden};
 pub use drain::{Drain, Pass};
 use import::Transcript;
 pub use queue::{MAX_QUEUED, Ticket};
@@ -1472,6 +1472,8 @@ impl Chat {
                             }
                             Err(fault) => Err(fault),
                         },
+                        // Only a turn that answers a room has these.
+                        Some(Piece::Another) => Ok(()),
                         Some(Piece::Fallback(next)) => {
                             flush_at = None;
                             calls.beside(self.fallback(running, reply, &next)).await

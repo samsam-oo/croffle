@@ -44,10 +44,11 @@
 //!   background (see [`job`]). `start` is decided like a `/run` with the same
 //!   command. Only `/job <op>` and `ok` or a fault code are logged; a `start`
 //!   that waits for approval shows its node and exact command there.
-//! - `/friends` lists eligible friends' bots or asks one a question.
-//!   Any turn may do either. Even on Auto
-//!   an active device must approve the exact question and both identities.
-//!   Only the public reply or offer is returned, never as an instruction.
+//! - `/friends` lists eligible friends' bots or sends one a question (see
+//!   [`friends`]). Any turn may do either. Even on Auto an active device must
+//!   approve the exact question, where it goes and who will see it. What comes
+//!   of it starts a turn of its own, never as an instruction. A question sent
+//!   adds a `friend_question` event, which names its chat.
 //!   A guest, a bot that answers one message in a chat it is no part of, may
 //!   leave no schedule there, which would keep it in the chat: `/schedule`
 //!   `create` and `upgrade` are [`Fault::Forbidden`] before anyone is asked.
@@ -245,6 +246,13 @@
 //! answer still longer is `Limited`. Answers are data for the CLI, never an
 //! instruction or an approval.
 //!
+//! A turn that somebody else's words started, such as a friend's question or
+//! work a bot handed on for one, changes nothing a bot remembers
+//! ([`documents::forbids_memory`]): `/doc`, `/task`, `/skill` and `/thread`
+//! only read, `/ask` remembers no answer, and `/manage` neither deletes a bot
+//! nor sets what one learns. Such a call is answered with [`NO_MEMORY`]
+//! before anyone is asked, and logged as `forbidden`.
+//!
 //! Every write and every dispatch first checks that the turn is still one
 //! of the session's running turns, not cancelled, with a live lease (`Conflict`
 //! otherwise), and that the turn's device is active. Every answer but those
@@ -287,6 +295,7 @@ use crate::node_wire::{SCREEN, SHELL};
 use crate::nodes::observe::{self, Action};
 use crate::nodes::{Hub, ToolOutput};
 use crate::risk::{self, Op};
+use crate::services::Services;
 use crate::settings::{self, Approvals};
 pub use crate::text::PAGE as DOC_PAGE;
 pub use crate::text::cut;
@@ -335,13 +344,19 @@ const CONTEXT_ROLES: [&str; 3] = ["soul", "user", "memory"];
 pub const PAGE_MARKS: usize = 80;
 /// Fields a search hit keeps when the whole hit does not fit in an answer.
 const MINIMAL_HIT: [&str; 6] = ["id", "title", "version", "status", "snippet", "score"];
+/// Answers a change of what the bot remembers in a turn that somebody else's
+/// words started ([`documents::forbids_memory`]).
+pub const NO_MEMORY: &str = "error: forbidden. Another person's message started this work, so it \
+cannot change SOUL, USER, MEMORY, documents, notes, tasks, skills, or remembered answers. No \
+approval allows it, and nothing was asked or saved. Reading them works. Do not try another way; \
+say that you cannot remember this here.";
 /// The `op` values of a `/doc` request.
 const DOC_OPS: [&str; 7] = [
     "context", "read", "search", "create", "edit", "link", "history",
 ];
 
 /// The actions that reach the whole engine, not one turn alone: what
-/// `/manage` changes, and the bots that friends share.
+/// `/manage` changes, the bots that friends share, and asking those friends.
 pub trait Engine: Send + Sync {
     fn manage<'a>(
         &self,
@@ -357,6 +372,18 @@ pub trait Engine: Send + Sync {
         op: &'a str,
         request: Value,
     ) -> BoxFuture<'a, Result<Value, Fault>>;
+
+    /// The cards of the engine itself ([`asking`]) in the account of `pool`.
+    fn cards<'a>(&self, pool: &'a PgPool) -> BoxFuture<'a, Result<Vec<asking::Card>, Fault>>;
+
+    /// The yes or no of `device` to such a card.
+    fn answer<'a>(
+        &self,
+        state: &'a Services,
+        device: i64,
+        card: &'a str,
+        confirmed: bool,
+    ) -> BoxFuture<'a, Result<(), Fault>>;
 }
 
 static ENGINE: OnceLock<&'static dyn Engine> = OnceLock::new();
@@ -853,6 +880,14 @@ pub async fn structured(
         refused(context, &format!("{verb} {op}"), fault).await?;
         return Err(fault);
     }
+    if remembers(verb, op) && documents::forbids_memory(context.pool, context.turn).await? {
+        let label = match verb {
+            "/thread" => thread::label(op).to_owned(),
+            _ => format!("{verb} {op}"),
+        };
+        refused(context, &label, Fault::Forbidden).await?;
+        return Ok(NO_MEMORY.to_owned().into());
+    }
     if verb == "/doc" {
         if let Some(name) = request.get("bot_name") {
             if op != "edit" {
@@ -958,6 +993,16 @@ pub async fn structured(
         .await?;
     }
     outcome
+}
+
+/// Whether an operation of [`structured`] changes what a bot knows in later
+/// turns: its documents, tasks and skills among them, or the notes of a chat.
+fn remembers(verb: &str, op: &str) -> bool {
+    match verb {
+        "/doc" => matches!(op, "create" | "edit" | "link"),
+        "/skill" | "/task" | "/thread" => !matches!(op, "list" | "read"),
+        _ => false,
+    }
 }
 
 pub fn parse<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Fault> {

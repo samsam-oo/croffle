@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clockTime, dayName } from "../chat/messageTime";
 import { Conversation } from "./Conversation";
 import { RoomDrafts } from "./drafts";
-import type { Local, Message, Result, RoomProps } from "./types";
+import type { Local, Message, RoomProps } from "./types";
 
 /** What a room has besides its posts. */
 type Beside = Pick<Local, "sent_at" | "quotes" | "replies">;
@@ -62,7 +62,7 @@ function open(
   drafts?: RoomDrafts,
   beside?: Beside,
 ) {
-  const run = vi.fn<RoomProps["run"]>().mockResolvedValue({});
+  const run = vi.fn<RoomProps["run"]>().mockResolvedValue();
   const props = { run, busy: false, pending: [], drafts };
   const view = render(
     <Conversation {...props} local={people(messages, undefined, beside)} />,
@@ -393,7 +393,7 @@ describe("writing in a chat between people", () => {
     const { user, field, run, leave, reopen, log } = open([], new RoomDrafts());
     let fail!: (reason: Error) => void;
     run.mockReturnValueOnce(
-      new Promise<Result>((_, reject) => {
+      new Promise<void>((_, reject) => {
         fail = reject;
       }),
     );
@@ -414,7 +414,7 @@ describe("writing in a chat between people", () => {
     vi.useFakeTimers();
     try {
       const { run, log, field } = open([]);
-      run.mockReturnValueOnce(new Promise<Result>(() => undefined));
+      run.mockReturnValueOnce(new Promise<void>(() => undefined));
       fireEvent.change(field(), { target: { value: "Hi" } });
       fireEvent.click(screen.getByRole("button", { name: "Send message" }));
       expect(within(log).getByText("Sending")).toHaveClass("sr-only");

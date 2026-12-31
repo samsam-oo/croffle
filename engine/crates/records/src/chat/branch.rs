@@ -35,7 +35,7 @@ pub struct Entry {
 
 /// What a turn leaves in the log between its start and its ending. Anything
 /// else that is stored meanwhile is not part of it.
-const TURN: [&str; 19] = [
+const TURN: [&str; 20] = [
     "ai_delta",
     "ai_boundary",
     "ai_steered",
@@ -52,6 +52,7 @@ const TURN: [&str; 19] = [
     "ask_resolved",
     "assistant_images",
     "notice_sent",
+    "friend_question",
     "assistant_part",
     "assistant",
     "ai_failed",

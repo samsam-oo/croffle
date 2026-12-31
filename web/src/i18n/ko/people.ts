@@ -151,16 +151,6 @@ export default {
   "people.ask.start": "채팅 시작",
   "people.ask.startWith": "봇 {count}개와 채팅 시작",
 
-  "people.delegate": "친구 봇에게 질문하기",
-  "people.delegate.asked": "{to}에게 보낸 {from}의 질문",
-  "people.delegate.bot": "친구 봇",
-  "people.delegate.choose": "봇 선택",
-  "people.delegate.closed": "닫힘",
-  "people.delegate.confirm":
-    "{bot} 봇이 {target}에게 질문해요. 질문과 답은 나와 {address} 님이 볼 수 있어요.",
-  "people.delegate.history": "친구 봇에게 한 질문",
-  "people.delegate.sent": "공유 채팅에 질문을 보냈어요.",
-
   "people.brief": "비공개 지시",
   "people.brief.asking": "질문을 보내는 중…",
   "people.brief.cancel": "비공개 지시 취소",
@@ -208,6 +198,72 @@ export default {
   "people.field.toAllBots": "봇 {count}개 모두에게 메시지 보내기",
   "people.field.toEveryone": "모두에게 메시지 보내기",
   "people.field.toOne": "{name}에게 메시지 보내기",
+
+  "people.field.friendsBot": "친구 봇이 작업하면 친구가 내용을 알 수 있어요",
+
+  "people.answering": "{bot} 답장 중…",
+  "people.typing": "{names} 님이 입력하고 있어요…",
+  "people.typing.several": "여러 명이 입력하고 있어요…",
+  "people.withheld": "비밀번호나 키가 들어 있는 것 같아 숨겼어요.",
+
+  "people.line.joined": "{names} 님이 들어왔어요",
+  "people.line.joined.you": "채팅에 들어왔어요",
+  "people.line.left": "{names} 님이 나갔어요",
+  "people.line.left.you": "채팅에서 나갔어요",
+  "people.line.renamed": "{who} 님이 채팅 이름을 바꿨어요: {name}",
+  "people.line.renamed.you": "채팅 이름을 바꿨어요: {name}",
+
+  "people.read.open": "읽은 사람",
+  "people.read.read": "읽음",
+  "people.read.title": "읽은 사람",
+  "people.read.unread": "아직 안 읽음",
+  "people.read.untold":
+    "{names} 님은 알 수 없어요. 서버의 Croffle 버전이 오래됐어요.",
+  "people.read.waiting": "{count}명이 아직 안 읽었어요",
+
+  "people.notSent.why":
+    "보내는 동안 누가 들어오거나 나갔어요. 지금 있는 사람들에게 다시 보내 주세요.",
+
+  "people.older":
+    "아직 쓸 수 없는 기능이 있어요. {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.rename.older":
+    "아직 이 채팅의 이름을 바꿀 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.rename.unavailable": "지금은 이 채팅의 이름을 바꿀 수 없어요.",
+  "people.files.older":
+    "아직 여기에 이미지와 파일을 보낼 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.edit": "수정",
+  "people.edit.hint": "Enter로 저장, Shift+Enter로 줄바꿈, Esc로 취소해요.",
+  "people.edit.older":
+    "아직 여기서는 메시지를 수정하거나 삭제하거나 반응을 남길 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.edit.save": "저장",
+  "people.edit.unavailable":
+    "지금은 이 채팅에서 메시지를 수정하거나 삭제하거나 반응을 남길 수 없어요.",
+  "people.edited": "수정됨",
+  "people.delete": "삭제",
+  "people.delete.confirm": "삭제",
+  "people.delete.copies": "다른 서버와 백업에는 사본이 남아 있을 수 있어요.",
+  "people.delete.everyone": "이 채팅의 모두에게서 삭제돼요.",
+  "people.delete.title": "이 메시지를 삭제할까요?",
+  "people.react": "반응 남기기",
+  "people.react.chip": "{emoji} {count}명: {names}",
+  "people.react.group": "반응",
+  "people.react.heart": "하트",
+  "people.react.laugh": "웃겨요",
+  "people.react.party": "축하해요",
+  "people.react.sad": "슬퍼요",
+  "people.react.surprise": "놀라워요",
+  "people.react.thanks": "고마워요",
+  "people.react.thumbsDown": "별로예요",
+  "people.react.thumbsUp": "좋아요",
+  "people.react.who": "반응한 사람",
+  "people.change.deleting": "삭제하고 있어요…",
+  "people.change.discard": "그대로 두기",
+  "people.change.notDeleted": "누가 들어오거나 나가서 아직 삭제하지 못했어요.",
+  "people.change.notEdited":
+    "누가 들어오거나 나가서 수정한 내용을 보내지 못했어요.",
+  "people.change.saving": "수정한 내용을 보내고 있어요…",
+  "people.files.unavailable":
+    "지금은 이 채팅에 이미지와 파일을 보낼 수 없어요.",
 
   "people.review": "비공개 요청",
   "people.review.allow": "한 번 허용",
@@ -262,38 +318,26 @@ export default {
   "people.expand.failed": "멤버와 봇을 불러오지 못했어요.",
   "people.expand.history": "새 멤버도 지난 채팅 기록을 모두 볼 수 있어요.",
   "people.expand.loading": "멤버와 봇을 불러오는 중…",
+  "people.expand.left": "이 채팅에서 나간 적 있음",
   "people.expand.none": "추가할 수 있는 친구나 봇이 없어요.",
+  "people.expand.older":
+    "아직 추가할 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.expand.private": "비공개 채팅",
   "people.expand.reload": "목록 다시 불러오기",
   "people.expand.separate": "{bots} 봇과 함께하는 새 그룹 채팅",
   "people.expand.start": "새 채팅 시작",
 
-  "people.room.agree":
-    "이 호스트를 신뢰하고, 이 채팅방에 정보를 공유하는 데 동의해요",
-  "people.room.bot": "함께할 봇",
-  "people.room.bot.none": "봇 없음",
+  "people.room.alone":
+    "이 채팅방에는 이제 아무도 참여할 수 없어요. 닫고 친구와 새 채팅을 시작해 주세요.",
   "people.room.closeAll": "모두 내보내고 닫기",
   "people.room.closed": "닫힌 채팅방이에요.",
-  "people.room.host": "채팅방 호스트",
-  "people.room.join": "채팅방 참여",
   "people.room.leave": "채팅방 나가기",
   "people.room.log": "채팅방 메시지",
   "people.room.start": "채팅방 시작",
-  "people.room.visible":
-    "모든 참여자가 내 이름({name}), 계정 ID, 메시지를 볼 수 있어요.",
-  "people.room.visibleBot":
-    "모든 참여자가 내 이름({name}), 계정 ID, 봇, 메시지를 볼 수 있어요.",
   "people.room.waiting": "호스트가 시작하기를 기다리고 있어요.",
-  "people.invite": "일회용 초대 링크",
-  "people.invite.another": "초대 링크 하나 더 만들기",
-  "people.invite.copied": "초대 링크를 복사했어요.",
-  "people.invite.copy": "초대 링크 복사",
-  "people.invite.copyFailed": "선택된 초대 링크를 직접 복사해 주세요.",
-  "people.invite.create": "초대 링크 만들기",
-  "people.invite.invalid":
-    "기기 연결 링크가 아니라 채팅방 초대 링크 전체를 붙여넣어 주세요.",
-  "people.invite.limits": "한 번만 사용 · 10분 동안 유효",
 
+  "people.problem.changedOften":
+    "이 메시지를 너무 여러 번 바꿨어요. 새 메시지로 써 주세요.",
   "people.problem.addressUnreachable":
     "요청을 보내지 못했어요. 주소나 내 서버의 페더레이션 설정을 확인해 주세요.",
   "people.problem.alreadyConnected":
@@ -315,6 +359,10 @@ export default {
     "멤버의 작업 공간을 만들 수 없어요. 서버 운영자에게 데이터베이스 권한을 확인해 달라고 요청해 주세요.",
   "people.problem.notShared":
     "모두가 서로 친구이고, 각 봇이 모두에게 공유되어 있어야 해요.",
+  "people.problem.filesOldServer":
+    "보내지 못했어요. 상대방의 Croffle 서버를 업데이트해야 이미지와 파일을 받을 수 있어요.",
+  "people.problem.oldServer":
+    "상대방의 Croffle 서버를 업데이트해야 쓸 수 있어요.",
   "people.problem.privateDenied":
     "이 비공개 채팅에 접근할 수 없어요. 새로고침하고 다시 시도해 주세요.",
   "people.problem.privateUnsupported":
@@ -327,10 +375,6 @@ export default {
     "다른 기기에서 바뀌었어요. 최신 내용을 확인하고 다시 시도해 주세요.",
   "people.problem.roomFull":
     "채팅 한도에 도달했어요. 새 채팅을 시작해 이어 가 주세요.",
-  "people.problem.roomInvite":
-    "사람을 초대하려면 밖에서 접속할 수 있는 HTTPS 엔진 주소를 써야 해요.",
-  "people.problem.roomJoin":
-    "참여하지 못했어요. 호스트를 확인하고 새 초대 링크를 받아 주세요.",
   "people.problem.roomLimited":
     "한도에 도달했어요. 채팅방을 확인하고 다시 시도해 주세요.",
   "people.problem.roomRefused":

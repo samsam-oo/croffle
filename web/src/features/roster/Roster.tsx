@@ -40,7 +40,8 @@ import type {
   TreeChange,
 } from "../connection";
 import { ThreadAvatar } from "../people/ThreadAvatar";
-import type { SharedThread } from "../people/threads";
+import { renameBlocked } from "../people/roomLog";
+import { postSpeaker, type SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
 import type { Unsent } from "../shell/unsent";
 import { t, useLocale, useT } from "../../i18n";
@@ -105,7 +106,12 @@ import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
 import { UpdateNotice } from "./UpdateNotice";
 import { useTreeDrag, type Mark, type TreeDragProps } from "./useTreeDrag";
-import { useUnread, useUnreadBadge } from "./useUnread";
+import {
+  roomSeats,
+  useUnread,
+  useUnreadBadge,
+  type RoomSeats,
+} from "./useUnread";
 import { WorkspaceHistory } from "./WorkspaceHistory";
 import type { SearchPlace } from "./WorkspaceSearch";
 
@@ -286,6 +292,8 @@ interface RosterRooms {
   readonly hasFriends: boolean;
   readonly admin: boolean;
   readonly open: (id: string, focusComposer?: boolean) => void;
+  /** Names a room for everyone in it. */
+  readonly rename?: ((id: string, title: string) => Promise<void>) | undefined;
 }
 
 interface RosterProps {
@@ -432,17 +440,32 @@ export function Roster({
   const { status, bots, events, deviceId, changeTree, refresh } = engine;
   const { searchMessages, branches = null } = engine;
   const hasTree = engine.tree !== undefined;
-  const unread = useUnread(engine, readingId);
+  const known = shared !== undefined;
+  const threads = shared?.threads ?? NO_THREADS;
   const [last] = useState(() => ({
+    seats: new Kept<RoomSeats>(),
     summaries: new Summaries(),
     states: new Kept<ReadonlyMap<number, ChatState>>(),
     asking: new Kept<Asking>(),
   }));
+  const seats = useMemo(
+    () => last.seats.of(roomSeats(threads)),
+    [threads, last],
+  );
+  const unread = useUnread(engine, readingId, seats);
   const asking = useMemo(() => last.asking.of(asks), [asks, last]);
   const summaries = useMemo(
     () =>
-      summarize(events, tree.chats, bots, { deviceId }, last.summaries, say),
-    [events, tree.chats, bots, deviceId, last, say],
+      summarize(
+        events,
+        tree.chats,
+        bots,
+        { deviceId },
+        last.summaries,
+        say,
+        threads,
+      ),
+    [events, tree.chats, bots, deviceId, last, say, threads],
   );
   const states = useMemo(() => {
     const shown = new Map<number, ChatState>();
@@ -457,6 +480,7 @@ export function Roster({
   const latest = useRef({
     drafts,
     open: shared?.open,
+    rename: shared?.rename,
     onSelect,
     onSelectMessage,
     onNewChat,
@@ -467,6 +491,7 @@ export function Roster({
     latest.current = {
       drafts,
       open: shared?.open,
+      rename: shared?.rename,
       onSelect,
       onSelectMessage,
       onNewChat,
@@ -482,6 +507,9 @@ export function Roster({
     // As many arguments as were given: the second is not merely optional.
     open: (...to: Parameters<RosterRooms["open"]>) =>
       latest.current.open?.(...to),
+    rename: async (id: string, title: string) => {
+      await latest.current.rename?.(id, title);
+    },
     onSelect: (...to: Parameters<RosterProps["onSelect"]>) => {
       latest.current.onSelect(...to);
     },
@@ -496,15 +524,16 @@ export function Roster({
     },
     onReveal: () => latest.current.onReveal?.(),
   }));
-  const { open, ...actions } = handlers;
-  const known = shared !== undefined;
-  const threads = shared?.threads ?? NO_THREADS;
+  const { open, rename, ...actions } = handlers;
   const selected = shared?.selected ?? null;
   const hasFriends = shared?.hasFriends === true;
   const admin = shared?.admin === true;
   const rooms = useMemo(
-    () => (known ? { threads, selected, hasFriends, admin, open } : undefined),
-    [known, threads, selected, hasFriends, admin, open],
+    () =>
+      known
+        ? { threads, selected, hasFriends, admin, open, rename }
+        : undefined,
+    [known, threads, selected, hasFriends, admin, open, rename],
   );
   const source = useMemo<ListEngine>(
     () => ({
@@ -574,6 +603,7 @@ interface RowActs {
  */
 const ChatRow = memo(function ChatRow({
   chat,
+  thread,
   section,
   under,
   folder,
@@ -594,6 +624,8 @@ const ChatRow = memo(function ChatRow({
   acts,
 }: {
   readonly chat: ChatRoom;
+  /** Who is in a chat with friends, once that is known. */
+  readonly thread: SharedThread | undefined;
   readonly section: Section | null;
   /** Whether it is a fork that stands under its source. */
   readonly under: boolean;
@@ -619,7 +651,10 @@ const ChatRow = memo(function ChatRow({
   useLocale();
   const item: ChatRoot = { kind: "chat", id: chat.id };
   const key: RowKey = section === null ? `r:${String(chat.id)}` : itemKey(item);
-  const label = chatLabel(chat, names);
+  const label =
+    thread === undefined
+      ? chatLabel(chat, names)
+      : { heading: thread.title, aside: thread.aside };
   const log = summary?.moods ?? NO_MOODS;
   const settled = useSettled({ chat: chat.id, log, offline });
   return (
@@ -636,12 +671,16 @@ const ChatRow = memo(function ChatRow({
       unread={unread}
       jobs={jobs}
       icon={
-        <ChatAvatar
-          {...recipients(chat, names)}
-          large={!compact && !under}
-          {...rowFaces(log, asking, settled, offline)}
-          running={jobs !== undefined}
-        />
+        thread === undefined ? (
+          <ChatAvatar
+            {...recipients(chat, names)}
+            large={!compact && !under}
+            {...rowFaces(log, asking, settled, offline)}
+            running={jobs !== undefined}
+          />
+        ) : (
+          <ThreadAvatar thread={thread} large={!compact} />
+        )
       }
       current={current}
       selectedRef={selectedRef}
@@ -801,16 +840,18 @@ const RosterList = memo(function RosterList({
     () => explore(tree, bots, states, shared?.threads),
     [tree, bots, states, shared?.threads],
   );
+  // A room whose posts are in the log is among the chats, or soon will be.
+  const heldApart = useMemo(() => {
+    const logged = new Set(tree.chats.map(({ room }) => room));
+    return (shared?.threads ?? NO_THREADS).filter(
+      (thread) => !logged.has(thread.id),
+    );
+  }, [tree.chats, shared?.threads]);
   const {
     byThread,
     visible: threads,
     missing: unmapped,
-  } = useRosterRooms(
-    engine,
-    shared?.threads ?? NO_THREADS,
-    tree.rooms,
-    explorer.rooms,
-  );
+  } = useRosterRooms(engine, heldApart, tree.rooms, explorer.rooms);
   useUnreadBadge(appBadge, explorer.chats, unread, threads);
   const jobs = useJobCounts();
   /** What each folder holds at any depth, of the chats listed in it. */
@@ -1094,6 +1135,20 @@ const RosterList = memo(function RosterList({
     setDialog({ op: "rename", kind, id });
   };
 
+  /** How the chat `dialog` renames gets its name, where that has friends. */
+  const sharedRename = (dialog: TreeDialog) => {
+    if (dialog.op !== "rename" || dialog.kind !== "chat") return undefined;
+    const chat = tree.chats.find(({ id }) => id === dialog.id);
+    const room = chat?.room;
+    if (chat === undefined || room === undefined) return undefined;
+    return {
+      blocked: renameBlocked(explorer.threadOf(chat)?.log),
+      rename: async (title: string) => {
+        await shared?.rename?.(room, title);
+      },
+    };
+  };
+
   const togglePin = ({ id, pinned }: ChatRoom) => {
     run([{ op: "pin", id, pinned: !pinned }]);
   };
@@ -1283,6 +1338,7 @@ const RosterList = memo(function RosterList({
       <ChatRow
         key={key}
         chat={chat}
+        thread={explorer.threadOf(chat)}
         section={section}
         under={listed && itemKey(explorer.headOf(item)) !== key}
         folder={
@@ -1387,12 +1443,22 @@ const RosterList = memo(function RosterList({
     }
     const chat = explorer.chats.get(item.id);
     if (chat === undefined) return null;
-    const { heading, aside } = chatLabel(chat, names);
+    const thread = explorer.threadOf(chat);
+    const { heading, aside } =
+      thread === undefined
+        ? chatLabel(chat, names)
+        : { heading: thread.title, aside: thread.aside };
     const details = compact ? undefined : summaries.get(chat.id);
     return (
       <LiftedRow
         ref={drag.cardRef}
-        icon={<ChatAvatar {...recipients(chat, names)} large={!compact} />}
+        icon={
+          thread === undefined ? (
+            <ChatAvatar {...recipients(chat, names)} large={!compact} />
+          ) : (
+            <ThreadAvatar thread={thread} large={!compact} />
+          )
+        }
         title={heading}
         detail={
           details === undefined
@@ -1549,15 +1615,22 @@ const RosterList = memo(function RosterList({
       names,
       text.trim() === "" ? null : text,
     )) {
-      const { heading, aside } = chatLabel(chat, names);
+      const thread = explorer.threadOf(chat);
+      const { heading, aside } =
+        thread === undefined
+          ? chatLabel(chat, names)
+          : { heading: thread.title, aside: thread.aside };
       const folder =
         chat.folderId === null
           ? undefined
           : explorer.folders.get(chat.folderId);
       const detail = [aside, folder?.title].filter(Boolean).join(" · ");
       places.push({
-        key: `chat:${String(chat.id)}`,
-        kind: chat.members.length === 0 ? "chat" : "group",
+        // As the address has it, which the recent pages go by.
+        key: `chat:${chat.room === undefined ? String(chat.id) : `shared/${chat.room}`}`,
+        ...(thread === undefined
+          ? { kind: chat.members.length === 0 ? "chat" : "group" }
+          : { kind: "shared", thread }),
         title: heading,
         ...(detail === "" ? {} : { detail }),
         unread: chat.hidden ? 0 : (unread.get(chat.id) ?? 0),
@@ -1578,13 +1651,16 @@ const RosterList = memo(function RosterList({
     const chat =
       explorer.chats.get(hit.sessionId) ?? explorer.hidden.get(hit.sessionId);
     if (chat === undefined) return null;
+    const thread = explorer.threadOf(chat);
     return {
       key: `message:${String(hit.cursor)}`,
-      title: chatTitle(chat, names),
+      title: thread?.title ?? chatTitle(chat, names),
       speaker:
-        hit.role === "user"
-          ? t("roster.you")
-          : (names.get(hit.botId) ?? t("roster.unknownBot")),
+        hit.role === "post"
+          ? postSpeaker(thread?.log, hit)
+          : hit.role === "user"
+            ? t("roster.you")
+            : (names.get(hit.botId) ?? t("roster.unknownBot")),
       hidden: chat.hidden === true,
       createdAtMs: hit.createdAtMs,
       snippet: hit.snippet,
@@ -1862,7 +1938,7 @@ const RosterList = memo(function RosterList({
             admin={shared?.admin === true}
             bar={navigationBar}
             chats={explorer.chats}
-            threads={threads}
+            threads={shared?.threads}
             names={names}
             searchRef={searchRef}
             find={find}
@@ -2280,6 +2356,7 @@ const RosterList = memo(function RosterList({
             dialog={dialog}
             engine={engine}
             tree={tree}
+            shared={sharedRename(dialog)}
             onClose={() => {
               setDialog(null);
             }}

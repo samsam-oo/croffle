@@ -86,7 +86,8 @@ macro_rules! turn {
 macro_rules! personal {
     () => {
         " (t.text = '' OR (c.session_id = e.session_id \
-            AND c.kind IN ('user', 'scheduled', 'check_back', 'report', 'job_done') \
+            AND c.kind IN ('user', 'scheduled', 'check_back', 'report', 'job_done', \
+                'friend_result') \
             AND NOT (c.kind = 'report' AND croffle.nested_report(t.cursor)))) "
     };
 }
@@ -400,6 +401,7 @@ fn item(
         chat,
         unread: 1,
         action: None,
+        logged: false,
     })
 }
 

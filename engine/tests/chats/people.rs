@@ -15,23 +15,23 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::fakes::{self, Fakes, TOKEN_A};
+use crate::support::invitations;
 use crate::support::mcp::pair;
 use crate::support::{self, Harness, RawResponse, TestDb, TestServer};
 
 mod conversation;
+mod removal;
 
 const PEOPLE: &str = "/api/people";
 const EXCHANGE: &str = "/api/people/exchange";
 const NOTICES: &str = "/api/people/pending";
 
-/// Unlike the ordinary `localhost` test requests, the invitation must name
-/// the real port for another engine to call back.
 async fn post(addr: SocketAddr, path: &str, auth: &str, body: &Value) -> RawResponse {
     let body = body.to_string();
     let authorization = format!("Authorization: {auth}");
     if path == EXCHANGE {
         // Peer exchange remains HTTP. Its loopback check needs exactly one
-        // Host; unlike invitation creation, it never advertises a callback.
+        // Host.
         return support::raw_request_with_body(
             addr,
             "POST",
@@ -98,11 +98,18 @@ impl Owner {
         refused(post(self.harness.addr(), PEOPLE, &self.auth, &body).await);
     }
 
-    async fn invite(&self, room: &Value) -> String {
-        self.change(json!({"op":"invite", "room":room})).await["code"]
-            .as_str()
-            .expect("invitation")
-            .to_owned()
+    /// Nothing makes a new room of invitation codes or a new member of one.
+    async fn deny_admission(&self, room: &Value) {
+        let addr = self.harness.addr();
+        let key = "ef".repeat(32);
+        for body in [
+            json!({"op":"create", "title":"New", "bot_id":null, "allow_bots":false}),
+            json!({"op":"invite", "room":room}),
+            json!({"op":"join", "code":format!("http://{addr}/#room={}&key={key}",
+                "ef".repeat(16)), "bot_id":null, "allow_bots":false}),
+        ] {
+            self.deny(body).await;
+        }
     }
 }
 
@@ -112,37 +119,36 @@ async fn a_room_key_is_not_a_device_and_cannot_speak_for_another_member() {
     let addr = host.harness.addr();
     let profile = host.change(json!({"op":"profile", "name":"Ali"})).await;
     assert_eq!(profile["id"], host.id);
-    let room = &host
-        .change(json!({
-            "op":"create", "title":"Visitors", "bot_id":null, "allow_bots":false
-        }))
-        .await["room"];
-    host.deny(json!({"op":"start", "room":room})).await;
+    let pool = &host.harness.pool;
+    let me = invitations::member(&host.id, "Ali", None, false);
+    let alone = invitations::lobby("Nobody came", std::slice::from_ref(&me));
+    invitations::hosted(pool, pool, &alone, None).await;
+    host.deny(json!({"op":"start", "room":alone["id"]})).await;
     let token = "ab".repeat(32);
     let member = "cd".repeat(16);
-    let join = json!({
-        "op":"join", "room":room, "key_hash":hex::encode(Sha256::digest(token.as_bytes())),
-        "member":{"id":member, "name":"Bo", "bot":null, "allow_bots":false}
-    });
-    let invitation = async || {
-        let code = host.invite(room).await;
-        let (_, key) = code.split_once("&key=").expect("invitation key");
-        format!("Croffle-Invite {key}")
-    };
-    let expired = invitation().await;
-    sqlx::query("UPDATE croffle.people_invites SET expires_at = now() - interval '1 second'")
-        .execute(&host.harness.pool)
+    let lobby = invitations::lobby(
+        "Visitors",
+        &[me, invitations::member(&member, "Bo", None, false)],
+    );
+    invitations::hosted(pool, pool, &lobby, None).await;
+    invitations::admitted(pool, &lobby, &member, &token).await;
+    let room = &lobby["id"];
+    host.deny_admission(room).await;
+    // An invitation that an earlier release gave out lets nobody in.
+    let unused = "ba".repeat(32);
+    sqlx::query("INSERT INTO croffle.people_invites (room, token_hash) VALUES ($1, $2)")
+        .bind(invitations::text(room))
+        .bind(Sha256::digest(unused.as_bytes()).as_slice())
+        .execute(pool)
         .await
-        .expect("expire invitation");
-    refused(post(addr, EXCHANGE, &expired, &join).await);
-    let invite = invitation().await;
-    let joined = parsed(post(addr, EXCHANGE, &invite, &join).await, 200);
-    assert_eq!(joined["members"][0]["name"], "Ali");
-    assert_eq!(joined["members"][1]["id"], member);
-    let mut replay = join.clone();
-    replay["member"]["id"] = json!("ef".repeat(16));
-    replay["key_hash"] = json!(hex::encode(Sha256::digest("ef".repeat(32).as_bytes())));
-    refused(post(addr, EXCHANGE, &invite, &replay).await);
+        .expect("unused invitation");
+    let invite = format!("Croffle-Invite {unused}");
+    let join = json!({
+        "op":"join", "room":room, "key_hash":hex::encode(Sha256::digest("ef".repeat(32))),
+        "member":{"id":"ef".repeat(16), "name":"Cy", "bot":null, "allow_bots":false}
+    });
+    refused(post(addr, EXCHANGE, &invite, &join).await);
+    refused(post(addr, EXCHANGE, &format!("Croffle-Room {token}"), &join).await);
 
     let room_auth = format!("Croffle-Room {token}");
     let (_, node) = pair(&host.harness, Kind::Node).await;
@@ -188,10 +194,7 @@ async fn a_room_key_is_not_a_device_and_cannot_speak_for_another_member() {
         "via_bot":false, "target":null, "reply_to":null
     }});
     refused(post(addr, EXCHANGE, &room_auth, &send).await);
-    let unused = invitation().await;
     host.change(start).await;
-    refused(post(addr, EXCHANGE, &unused, &replay).await);
-    host.deny(json!({"op":"invite", "room":room})).await;
     host.deny(
         json!({"op":"send", "room":room, "target":member, "text":"Any bot?", "via_bot":false}),
     )
@@ -246,7 +249,7 @@ async fn two_engines_share_only_room_messages_and_reviewed_answers() {
         .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
         .env(ai::HOME, place.path().join("ai"))
-        .env_remove(secrets::KEY_VAR)
+        .env(secrets::KEY_VAR, invitations::ROOT)
         .kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(120), command.output())
         .await

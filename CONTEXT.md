@@ -220,9 +220,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0363](docs/adr/0363-when-messages-were-sent.md)): Reply, also by swiping left,
   replaces "Quote reply". The quote leads to the original and is read from it
   each time; the bot gets it as untrusted data. Messages show when the engine
-  stored them. In friends' rooms Reply needs a room without members from another
-  server, as the exchange is unchanged. Needs only a new engine. Not tried with a
-  real AI model or phone.
+  stored them. In friends' rooms Reply needs a new version on every server
+  ([0403](docs/adr/0403-friend-and-group-chats-in-the-chat-log.md), proposed).
+  Needs only a new engine. Not tried with a real AI model or phone.
 
 - A new browser view (proposed, [ADR 0367](docs/adr/0367-a-new-browser-view.md)):
   the bot's live screen is one window with tabs, address and buttons. On a
@@ -723,8 +723,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   takes `mina` or `@mina` locally or a full address. Joining the engine
   doesn't make anyone friends.
   In New chat, choose friends and bots in any order. Across all engines,
-  two to eight mutual friends (including you) can chat with zero to eight
-  bots total. Several or all can belong to one person
+  two to 16 mutual friends (including you) can chat with zero to eight
+  bots total; more than eight need a new version on every server. Several or all can belong to one person
   ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md), proposed).
   New chat starts a separate conversation even with the same recipients.
   "Open existing chat" separately offers an exact match for the selected
@@ -751,7 +751,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   New and existing shares include questions through a
   friend's own bot. Room-only access includes the same choice within
   that room ([0223](docs/adr/0223-asking-through-your-bot.md), proposed).
-  In rooms with other people everyone sees every post. Select the title
+  In rooms with other people everyone sees every post. You can edit your own,
+  delete them and what your bots answered for everyone, and react to any.
+  Select the title
   to see members and bot owners or add people and bots on the
   **Chat details** page. Any member of an active
   shared room can [add people and bots](README.md#add-people-or-bots-to-a-chat)
@@ -781,7 +783,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   to [legacy invitation rooms](README.md#legacy-invitation-rooms).
   Those keep their history, fixed audience, at most one bot per person
   and one other person's bot per question. There `@all` is literal text.
-  Joining with a bot lets others ask it through their bots. Earlier
+  Nobody can create or join one any more, and the operator can
+  [delete them all](README.md#delete-legacy-invitation-rooms). Earlier
   choices stay fixed. No friendship follows from membership.
   Private chats with one's own bots are distinct from both kinds of room.
   **Ask** as **Myself** in Friends opens a separate one-to-one chat
@@ -804,17 +807,41 @@ tied to a single bot: one node holds separate sessions for several bots.
   New bots don't get earlier exchanges with other bots. Inviting people
   or bringing in a different owner's bots uses "Start new chat" for a
   separate room. No private Ask history goes with it.
-  In a private chat with one bot, a person can ask it to question a
-  friend's bot if each has shared their bot with the other in Friends.
-  It needs approval of the exact public question
-  even on Auto. Both people see the exchange; the sending bot can relay
-  the answer in private. A shared bot reasons from private context.
-  Separately, only the requester's yes
+  In a private chat with one bot, a person can ask it to question a bot that a
+  friend shared with them.
+  It needs approval of the exact question and its chat even on Auto. The
+  question goes into a private chat with that bot, new or continued, or into
+  a shared chat if asked to. The answer comes back to the chat that asked
+  as an automatic turn, which may not write memory. A shared bot reasons from
+  private context. Separately, only the requester's yes, on a card of the engine,
   sends a follow-up to its owner, who can approve the exact reply
   once, decline or answer in person.
   Trust the operator and host. A model can disclose too much; see the
   [security limits](docs/security.md#local-accounts). Public deployment
   and behavior with real AI providers are unverified.
+
+- **Friend and group chats in the chat log** (owner-directed 2026-12-31; details
+  drafted in proposed
+  [0403](docs/adr/0403-friend-and-group-chats-in-the-chat-log.md)): these chats
+  use the same list, screen, search, folders, pins, hiding and archive as chats
+  with bots. They show how many have not read a post, who is typing and a bot's
+  reply as it is written. People can name the chat, reply, send images and files,
+  edit, delete and react. Every new post alerts unless the chat is muted; in a
+  private chat with a friend's bot, its answers follow the choice for replies.
+  Up to 16 people can take part, eight with an older server. Whoever left
+  can be invited again. Servers push posts over a live link and tell each other
+  what they support; with an older server in the chat the app names whose it is.
+  No bot recalls or learns from these chats, and a turn that a friend or a room
+  started changes nothing a bot remembers.
+  The earlier documents stay the truth. The engine copies them into the log and
+  reads that only while all copies agree;
+  [`rooms-in-log off`](README.md#pairing-and-operator-commands) goes back. Rooms
+  by invitation code can no longer be made or joined. The command that deletes
+  them has never run on real data.
+  Two linked engines on one computer were tried with fake AIs, and the format of
+  replies shown as they are written with both real CLIs. Not verified: a real
+  older server, public proxies, phones and push. Update the engine and web client
+  together.
 
 - **Pre-alpha.** As of 2026-12-20 the code consists of the milestone M1
   skeleton, the M2 engine core, the M3 self-hosted node, the M4 app, the
@@ -2485,10 +2512,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   shared rooms before or after other rooms, private chats or folders at
   any level (long press on touch). Drop on the middle of a folder to
   move inside, or beside a top-level item to move back out. This changes
-  no other account's list and posts nothing in the room. Shared rooms
-  can't be pinned, renamed or archived individually from Chats
+  no other account's list and posts nothing in the room
   ([0222](docs/adr/0222-private-order-for-shared-rooms.md) and
-  [0224](docs/adr/0224-private-folders-for-shared-rooms.md), proposed).
+  [0224](docs/adr/0224-private-folders-for-shared-rooms.md), proposed). Shared
+  rooms can be pinned, hidden and archived like other chats, and a new name is
+  for everyone in them (proposed 0403).
   Move private chats and folders by dragging or Ctrl+X/⌘X and Ctrl+V/⌘V, and
   Alt+Up and Alt+Down reorder; there is still no Move button, menu
   item, or dialog. The line that divides "Pinned" from the other chats is
@@ -2656,9 +2684,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   the list. Narrow screens keep search in the chat list and filter it
   in place (proposed [0185](docs/adr/0185-chat-search-panel.md)).
   Both also find what messages say, through `POST /api/chat/search`: the
-  user's messages, stored replies and imports of every chat in the list, not
-  of archived chats, shared rooms or chats only a channel uses. Words match
-  literally, also inside other words (proposed
+  user's messages, stored replies and imports of every chat in the list, and what
+  anyone wrote in shared rooms (proposed 0403), not of archived chats or chats
+  only a channel uses. Words match literally, also inside other words (proposed
   [0317](docs/adr/0317-search-message-contents.md)).
 - Below 64rem, a bottom bar switches between Friends, Chats, Inbox and
   Settings (proposed [0200](docs/adr/0200-mobile-messenger-navigation.md)
@@ -3731,8 +3759,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   in proposed [0287](docs/adr/0287-chats-read-on-one-device-are-read-on-all.md)):
   reading a chat or shared room on one device clears its unread count in the
   chat lists, folders and running app icons of the account's other devices.
-  Other members of a shared room aren't told. A new page still starts at
-  zero, and a closed app keeps its icon count and alerts until it is opened.
+  Other members of a shared room see up to which post someone has read (proposed
+  0403). A new page still starts at zero, and a closed app keeps its icon count
+  and alerts until it is opened.
   Update the engine first; an older web page just doesn't share. Not tried on
   a real iPhone and Mac.
 - Notifications (owner direction, 2026-12-23; proposed
@@ -3746,7 +3775,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   permission; a denial points to system or site settings and a retry.
   Under 0172, a new opt-in starts with important activity only. Ordinary
   and scheduled replies are separate choices, both on for upgrades of
-  opted-in devices. A chat can follow the default, always alert or be
+  opted-in devices. New posts in friend and group chats alert whatever the
+  categories are. A chat can follow the default, always alert or be
   muted. Suppress alerts for the focused chat and all alerts while Inbox
   has focus on that device. Important activity includes mentions, friend
   requests, shared bot requests and offers, failures needing attention,
@@ -4466,7 +4496,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Add people and bots to a chat | proposed | Owner chose additions with full shared history and no unanimous approval on 2026-12-27. [0198](docs/adr/0198-add-people-and-bots-to-a-chat.md) drafts access checks and the separate invitation flow for private Ask. Supersedes fixed local membership in 0163, 0187 and 0190. |
 | Add in one step | proposed | [0217](docs/adr/0217-add-in-one-step.md): no second confirmation in shared chats or private Ask. Supersedes the confirmation step in 0198 and 0208. |
 | Share bots when starting a chat | proposed | [0192](docs/adr/0192-share-bots-when-starting-a-chat.md): manage shared bots individually in Friends. Where to grant access superseded by 0195 and 0208. |
-| Several people and bots in one chat | proposed | Owner-directed 2026-12-27 ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md)): several people and bots in one group conversation. Draft: up to eight people and independently eight bots on one engine, public questions to one's own bots too, leading mentions and `@all`. Supersedes the local one-bot-per-person limit in 0163 and 0187. |
+| Several people and bots in one chat | proposed | Owner-directed 2026-12-27 ([0190](docs/adr/0190-several-people-and-bots-in-one-chat.md)): several people and bots in one group conversation. Draft: up to eight people (16 in 0403) and independently eight bots on one engine, public questions to one's own bots too, leading mentions and `@all`. Supersedes the local one-bot-per-person limit in 0163 and 0187. |
 | Mention bots in shared chats | proposed | Owner-directed 2026-12-27: [0209](docs/adr/0209-mention-bots-in-shared-chats.md) replaces the room's bot selector with leading mentions for one message. Reply avatars insert mentions. Only pressing an eligible mention offers delegation. |
 | Choose who answers in a room | proposed | [0188](docs/adr/0188-choose-who-answers-in-a-room.md): default to no bot reply and require a separate choice to ask through a bot. Respondent selection superseded by 0209. |
 | Bring your bot to New chat with friends | proposed | [0187](docs/adr/0187-bring-your-bot-to-new-chat.md): start a chat with your bot and local friends. Grants at creation superseded by 0208. |
@@ -4474,6 +4504,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | First owner setup | proposed | Owner-directed 2026-12-26 ([0183](docs/adr/0183-first-owner-setup.md)): the first owner signs up and pairs in the same form as invited members. Draft: only the latest operator setup link works; pairing a node leaves setup open, revoking devices never reopens it. Supersedes 0180 in part. |
 | Friends across engines | proposed | Owner direction, 2026-12-27 ([0210](docs/adr/0210-friends-across-engines.md)): add `username@domain` in Friends and use the same chat and sharing controls. Draft: direct HTTPS delivery. The permanent home domain is superseded by 0301 (next row). |
 | Change the federation domain | proposed | Owner direction, 2026-12-29: the Public domain must be changeable. [0301](docs/adr/0301-change-the-federation-domain.md) drafts a change that asks with counts, ends friendships and shared chats with other servers, keeps messages and local relations, and lets people add each other again. Peers aren't told. Checked on loopback only. Supersedes 0210 items 1 and 2 in part. Open: telling peers while the old name still works. |
+| Friend and group chats in the chat log | proposed | Owner direction, 2026-12-31: friend and group chats work like an ordinary group chat, in the same screen, list and search as bot chats, in real time and without a new table. [0403](docs/adr/0403-friend-and-group-chats-in-the-chat-log.md) drafts the storage, the connection between servers, stages, migration and tests. Stages 1 to 4 are implemented with its defaults. Open: acceptance, hiding or erasing deleted posts, bot memory in rooms, the points listed there, and when the earlier documents go. Deleting invitation-code rooms needs a separate confirmation and has not happened. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory and ask the requester before asking the owner. One account per engine superseded by 0163; invitation and polling flow retained for legacy rooms only under 0210; private instructions superseded by 0226. Open: stronger identity and delivery assurances, and limits on AI cost. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). The Windows desktop app includes it per the proposed [0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md), also unverified. |
@@ -4529,8 +4560,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Bounded MCP results that can be queried | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0315](docs/adr/0315-bounded-mcp-results-with-queries.md): one `/mcp call` answer has at most 8,000 characters, cut at whole records. Drafted: the engine holds the whole result in memory for an hour, for that bot and chat alone, and `/mcp query` reads the rest without calling the server again. Open: acceptance, and real MCP servers and AI CLIs. |
 | Compact Claude turns at a set size | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0316](docs/adr/0316-compact-claude-turns-at-a-set-size.md): Claude Code compacts during a turn at a window of 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks. Drafted: the environment variable instead of the flag, `CROFFLE_CLAUDE_AUTOCOMPACT`, and idle delays counted from the smaller window. Codex is left to its CLI. Amends 0191 in part. Open: acceptance, a real CLI, and `[1m]` names, which cannot be chosen yet. |
 | Send and React on, and no limits, in new channel connections | proposed | Owner direction, 2026-12-30: Send, React and the like on by default, limits at "No limit" first and set as n messages in n minutes. [0332](docs/adr/0332-channel-send-and-limit-defaults.md) drafts the bounds (1000 messages, 1440 minutes), the grants for the answering bot alone, the same default for incoming webhooks, stored connections left as they are, and 5 answers a minute for other bots as before. With Everyone on, nothing bounds the cost until a limit is set. Open: acceptance. Amends 0076, 0097 and 0122 in part. |
-| Search message contents | proposed | Owner direction, 2026-12-29: "Search chats" also finds message contents; archived chats are left out, and shared rooms for now. [0317](docs/adr/0317-search-message-contents.md) drafts `POST /api/chat/search`, literal matching also inside words, pages of 20 from the newest message on with about 2 seconds each, the index `events_messages` (migration `0140`), and results below the chats found by title. Open: acceptance, shared rooms, archived chats, captions of a bot's images, and a real log and phone. Amends 0185 in part. |
-| Files in chat | proposed | Owner direction, 2026-12-29: drop or paste files anywhere in a chat, more image formats, and text, code, CSV, `.xlsx` and PDF files in messages; the owner chose these four kinds. [0318](docs/adr/0318-files-in-chat.md) drafts at most 6 images and files per message, the size limits, reading `.xlsx` and PDF on the device, storage with names only in one table, a marked block of untrusted data for the model, and `/files` for longer text. Shared rooms are left out. Open: acceptance, deleting files, files from bots, a real AI CLI and a real phone. Amends 0039, 0103 and 0113 in part. |
+| Search message contents | proposed | Owner direction, 2026-12-29: "Search chats" also finds message contents; archived chats are left out. Shared rooms were too, until 0403. [0317](docs/adr/0317-search-message-contents.md) drafts `POST /api/chat/search`, literal matching also inside words, pages of 20 from the newest message on with about 2 seconds each, the index `events_messages` (migration `0140`), and results below the chats found by title. Open: acceptance, archived chats, captions of a bot's images, and a real log and phone. Amends 0185 in part. |
+| Files in chat | proposed | Owner direction, 2026-12-29: drop or paste files anywhere in a chat, more image formats, and text, code, CSV, `.xlsx` and PDF files in messages; the owner chose these four kinds. [0318](docs/adr/0318-files-in-chat.md) drafts at most 6 images and files per message, the size limits, reading `.xlsx` and PDF on the device, storage with names only in one table, a marked block of untrusted data for the model, and `/files` for longer text. Shared rooms are left out here and added by 0403. Open: acceptance, deleting files, files from bots, a real AI CLI and a real phone. Amends 0039, 0103 and 0113 in part. |
 | Suggest a reload after an update | proposed | Owner direction, 2026-12-29: after an engine update brings a new web client, a notice suggests a reload where "Organized chats" shows. [0319](docs/adr/0319-suggest-a-reload-after-an-update.md) drafts one look at `/` after each reconnect, comparing the names of the built files, a notice that stays until dismissed and leaves "Undo" usable, and "Reloading clears unsent messages." while there are any. It never reloads by itself. Open: acceptance, other unfinished input, a real update and the apps. |
 | 1Password names kept up to date | proposed | Owner direction, 2026-12-29: cache 1Password names so that later lookups are fast, and end the error when they load. [0320](docs/adr/0320-one-list-of-1password-names-kept-up-to-date.md) drafts one list per connection for all sites and searches, a lookup that goes on without its form, use for up to 24 hours, a list ahead and pauses after failures. Amends 0243, 0244, 0265 and 0270 in part. Open: acceptance, the limits, and which cause the owner's account hits. |
 | View items of large and odd vaults | proposed | Owner direction, 2026-12-30: end "Could not load all 1Password items." in Settings. [0333](docs/adr/0333-view-items-of-large-and-odd-vaults.md) drafts waiting for a reader's place, larger limits for the items of a vault, 85 seconds instead of 10 for `POST /api/vault`, a warning for each request cut off, and that one bad item or vault doesn't hide the rest. Amends 0320 in part. Open: acceptance, and confirming on the owner's account that the 10 seconds were the cause, which its logs suggest. |
@@ -4710,7 +4741,7 @@ These items are not decided. Do not treat any of them as a requirement.
 - **Backups.** Backing up engine data and VMs is the OLLO platform's concern,
   not croffle's.
 - **Hosting mutually untrusted tenants.** Local accounts share a trusted
-  installation. A friend request or room invite does not grant a local
+  installation. A friend request does not grant a local
   account. No global account directory or search across installations.
 - **Relay tunnels.** The engine is reached directly through its exposed port.
 
@@ -4769,7 +4800,8 @@ These items are not decided. Do not treat any of them as a requirement.
   start there but can reach anything that user can.
 - **bot**: An agent configured in the engine, with its own chats,
   memory, routines, and its own ordered AI steps (accounts and models).
-- **shared room**: A direct or group chat for two to eight people.
+- **shared room**: A direct or group chat for two to 16 people
+  (eight with an older server in it).
   Friends can include up to eight bots total, even from one owner.
   Bringing your bots gives people access here, not in other chats.
   Any current member can add people or bots with access to past posts.

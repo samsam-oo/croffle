@@ -416,6 +416,7 @@ async fn malformed_frames_end_the_connection() {
                 chat_files: true,
                 chat_replies: true,
                 chat_branches: true,
+                rooms: false,
             }))
             .into(),
         ),
@@ -1143,6 +1144,7 @@ async fn fresh_connections_load_only_the_recent_tail() {
                     call_id: 0,
                     file_count: 0,
                     reply_to: 0,
+                    post: None,
                 },
             )
             .await

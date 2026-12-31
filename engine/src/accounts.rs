@@ -98,6 +98,9 @@ impl Live {
 pub(crate) trait Workspaces {
     fn live(&self) -> Result<Arc<Live>, Fault>;
     fn state(&self) -> Result<AppState, Fault>;
+    /// The services of participant `id` if its workspace is already open.
+    /// Never opens one and is no source of authority.
+    fn opened(&self, id: &str) -> Option<AppState>;
     async fn entry(&self, id: &str) -> Result<Entry, Fault>;
     async fn workspace(&self, id: &str) -> Result<AppState, Fault>;
     async fn workspace_for_auth(&self, id: &str) -> Result<AppState, Fault>;
@@ -123,6 +126,21 @@ impl Workspaces for Accounts {
                 open.ok_or(Fault::Unavailable)
             }
         }
+    }
+
+    fn opened(&self, id: &str) -> Option<AppState> {
+        let registry = self.registry().ok()?;
+        let live = self.live().ok()?;
+        if registry.is_primary(id) {
+            return live.primary().ok();
+        }
+        live.workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)?
+            .state
+            .get()
+            .cloned()
     }
 
     async fn entry(&self, id: &str) -> Result<Entry, Fault> {
@@ -200,6 +218,8 @@ impl Workspaces for Accounts {
                 // default browser socket or notification acknowledgements.
                 state.notifications = Notifications::for_member(outbound::client()?, &state.pool)?;
                 state.telemetry = root.telemetry;
+                state.live = root.live;
+                state.stream_answers = root.stream_answers;
                 registry.opened(Some(id.to_owned()), state.changes.clone());
                 Ok::<_, Fault>(state)
             })

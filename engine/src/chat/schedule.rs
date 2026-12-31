@@ -149,6 +149,7 @@ use crate::channels::Channels;
 use crate::events;
 use crate::http::AppState;
 use crate::inbox;
+use crate::people::questions;
 
 /// Interval between passes of [`worker`].
 pub const POLL: Duration = Duration::from_secs(5);
@@ -991,7 +992,7 @@ async fn claim_work(
     if !lock_sponsored(tx, pending.device, pending.session, token).await? {
         return Ok(None);
     }
-    let launch = handoff::claim(tx, pending).await?;
+    let launch = handoff::claim(tx, pending, questions::outcome).await?;
     Ok(launch.map(|launch| Start::of(pending.device, Step::Next, launch)))
 }
 

@@ -19,6 +19,7 @@ use crate::ai::ModelOverride;
 use crate::auth::Kind;
 use crate::chat;
 use crate::http::AppState;
+use crate::people::live::{Origin, Signal};
 use crate::socket::{MAX_CHATS, MAX_DISPATCHES, release};
 
 /// Work per invalidation batch, even if publishers keep filling the channel.
@@ -247,6 +248,7 @@ pub(super) async fn subscribe(
     // during catch-up remain observable after Subscribed.
     let mut wakes = state.events.subscribe();
     let mut changes = state.changes.subscribe();
+    let mut signals = subscribe.rooms.then(|| state.live.subscribe());
     let mut cursor = subscribe.after;
     let mut browser = false;
     time::timeout_at(deadline, async {
@@ -262,7 +264,11 @@ pub(super) async fn subscribe(
             return Err(Fault::Conflict.code());
         }
         if cursor == 0 && subscribe.recent {
-            let (recent, through) = state.events.recent().await.map_err(Fault::code)?;
+            let (recent, through) = state
+                .events
+                .recent(subscribe.rooms)
+                .await
+                .map_err(Fault::code)?;
             check(state, device).await?;
             for event in recent {
                 replies.send(Payload::Event(event)).await?;
@@ -270,7 +276,15 @@ pub(super) async fn subscribe(
             cursor = through;
         }
         while cursor < target {
-            page(state, device, &mut cursor, replies, &delivery).await?;
+            page(
+                state,
+                device,
+                &mut cursor,
+                subscribe.rooms,
+                replies,
+                &delivery,
+            )
+            .await?;
         }
         // Every event's writer acknowledgement has completed before this
         // checkpoint. Hidden events may move through without being exposed.
@@ -285,6 +299,8 @@ pub(super) async fn subscribe(
                     chat_files: true,
                     chat_replies: true,
                     chat_branches: true,
+                    // A page that did not ask would refuse the unknown field.
+                    rooms: subscribe.rooms,
                 }),
             }))
             .await
@@ -301,7 +317,15 @@ pub(super) async fn subscribe(
     let mut change_open = true;
     loop {
         let before = cursor;
-        page(state, device, &mut cursor, replies, &delivery).await?;
+        page(
+            state,
+            device,
+            &mut cursor,
+            subscribe.rooms,
+            replies,
+            &delivery,
+        )
+        .await?;
         // Check changes between pages too: a busy chat must not starve
         // resource invalidations indefinitely.
         if change_open {
@@ -334,6 +358,14 @@ pub(super) async fn subscribe(
                     changed(state, device, change, &mut changes, replies).await?;
                 }
             }
+            heard = heard(&mut signals) => {
+                match heard {
+                    Ok((_, signal)) => told(state, device, signal, replies).await?,
+                    // They are for the moment: what was missed is no use now.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => signals = None,
+                }
+            }
             _ = poll.tick() => {
                 let available = state.nodes.default_browser().await;
                 if available != browser {
@@ -355,6 +387,54 @@ pub(super) async fn subscribe(
     }
 }
 
+type Signals = broadcast::Receiver<(Origin, Signal)>;
+
+/// The next signal of any room, or never on a subscription without rooms.
+async fn heard(
+    signals: &mut Option<Signals>,
+) -> Result<(Origin, Signal), broadcast::error::RecvError> {
+    match signals {
+        Some(signals) => signals.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Passes `signal` on if the account sees its room, but not that its own user
+/// types, which the page there knows.
+async fn told(
+    state: &AppState,
+    device: i64,
+    signal: Signal,
+    replies: &Replies,
+) -> Result<(), &'static str> {
+    if !shows(state, &signal).await.map_err(Fault::code)? {
+        return Ok(());
+    }
+    check(state, device).await?;
+    let json = serde_json::to_string(&signal).map_err(|_| Fault::Unavailable.code())?;
+    replies
+        .send(Payload::RoomSignal(v1::RoomSignal { json }))
+        .await
+}
+
+async fn shows(state: &AppState, signal: &Signal) -> Result<bool, Fault> {
+    let (Signal::Typing { room, author }
+    | Signal::Read { room, author, .. }
+    | Signal::Part { room, author, .. }
+    | Signal::Gone { room, author, .. }) = signal;
+    let own = matches!(signal, Signal::Typing { .. });
+    // The copy that a bot answers from is no chat of its owner.
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.people_rooms \
+         WHERE id = $1 AND status = 'active' AND NOT direct_owner AND NOT ($2 AND me = $3))",
+    )
+    .bind(room)
+    .bind(own)
+    .bind(author)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 async fn check(state: &AppState, device: i64) -> Result<(), &'static str> {
     state
         .auth
@@ -367,15 +447,20 @@ async fn page(
     state: &AppState,
     device: i64,
     cursor: &mut i64,
+    rooms: bool,
     replies: &Replies,
     delivery: &Subscription,
 ) -> Result<(), &'static str> {
-    let (events, through) = state.events.visible(*cursor).await.map_err(Fault::code)?;
+    let (events, through) = state
+        .events
+        .visible(*cursor, rooms)
+        .await
+        .map_err(Fault::code)?;
     check(state, device).await?;
     let notifies = events.iter().any(|event| {
         matches!(
             event.kind.as_str(),
-            "assistant" | "ask_requested" | "approval_requested"
+            "assistant" | "ask_requested" | "approval_requested" | "post"
         )
     });
     for event in events {

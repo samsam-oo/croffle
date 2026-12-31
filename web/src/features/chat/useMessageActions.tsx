@@ -27,9 +27,16 @@ export interface MessageTarget {
   readonly text: string;
   /** When it was sent, in milliseconds; undefined when not known. */
   readonly at?: number | undefined;
-  /** It was not sent: the ways out, in place of answering it. */
+  /**
+   * It was not sent: the ways out, in place of answering it. Without `edit`
+   * where this page lacks what it came with.
+   */
   readonly unsent?:
-    { readonly edit: () => void; readonly discard: () => void } | undefined;
+    | {
+        readonly edit: (() => void) | undefined;
+        readonly discard: () => void;
+      }
+    | undefined;
 }
 
 /**
@@ -70,6 +77,7 @@ export function useMessageActions<T extends MessageTarget>({
   answers,
   onReply,
   branching,
+  others,
 }: {
   /** The link to the message with that key; null, or left out, for none. */
   readonly urlOf?: (key: string) => string | null;
@@ -79,6 +87,8 @@ export function useMessageActions<T extends MessageTarget>({
   readonly onReply?: ((target: T) => void) | undefined;
   /** Left out where the chat can neither be forked nor go back. */
   readonly branching?: Branching | undefined;
+  /** What else a kind of chat offers for a message, stable. */
+  readonly others?: ((target: T) => readonly MessageAction[]) | undefined;
 }): {
   readonly open: (event: MessageMenuEvent, target: T) => void;
   readonly barOf: (target: T) => MessageBar;
@@ -123,7 +133,7 @@ export function useMessageActions<T extends MessageTarget>({
               },
             ]
           : []),
-        ...(unsent === undefined
+        ...(unsent?.edit === undefined
           ? []
           : [
               {
@@ -176,6 +186,19 @@ export function useMessageActions<T extends MessageTarget>({
                 },
               },
             ]),
+        ...(unsent === undefined ? (others?.(target) ?? []) : []).map(
+          (action) => {
+            const { blocked } = action;
+            return blocked === undefined
+              ? action
+              : {
+                  ...action,
+                  run: () => {
+                    tell(() => blocked);
+                  },
+                };
+          },
+        ),
         ...(branching === undefined ||
         key === undefined ||
         !branching.forks(key)
@@ -231,7 +254,7 @@ export function useMessageActions<T extends MessageTarget>({
             ]),
       ];
     },
-    [t, urlOf, answers, onReply, branching, copy, copyLink, tell],
+    [t, urlOf, answers, onReply, branching, others, copy, copyLink, tell],
   );
   const open = useCallback(
     (event: MessageMenuEvent, target: T) => {

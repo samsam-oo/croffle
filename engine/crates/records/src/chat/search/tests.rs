@@ -6,7 +6,7 @@ use crate::testing::Database;
 
 #[test]
 fn patterns_leave_no_wildcard_of_the_user() {
-    let patterns = |q: &str| Query::new(q).expect("a query").patterns;
+    let patterns = |q: &str| Query::new(q, false).expect("a query").patterns;
     assert_eq!(patterns("회의 a.b 50%"), [""; 0]);
     assert_eq!(patterns("회의록 100%_x"), ["%회의록%", "%100__x%"]);
     assert_eq!(patterns(r"C:\Temp"), ["%C__Temp%"]);
@@ -24,7 +24,7 @@ fn snippets_are_one_short_line() {
 /// Every page of `q`, each of which reads `messages` first and then stops,
 /// and how many of them ended early.
 async fn pages(pool: &PgPool, q: &str, messages: i64) -> (Vec<Hit>, usize) {
-    let query = Query::new(q).expect("a query");
+    let query = Query::new(q, false).expect("a query");
     let budget = Budget {
         messages,
         time: Duration::ZERO,
@@ -105,5 +105,43 @@ async fn pages_that_end_early_miss_and_repeat_nothing() {
             assert_eq!(partial > 0, !looked_up && messages < 1000);
         }
     }
+    db.drop().await;
+}
+
+/// However many posts there are, a page reads some of the newest, and a word
+/// the index has only those with it.
+#[tokio::test]
+async fn posts_are_found_by_indexes_however_many_there_are() {
+    let db = Database::create().await;
+    posts::testing::fill(&db.pool, 30_000).await;
+    let query = Query::new("marzipan", true).expect("a query");
+    let mut tx = posts::testing::guarded(&db.pool).await;
+    let read: Vec<String> = sqlx::query_scalar(posts::testing::explain(READ))
+        .bind(&query.words)
+        .bind(query.caseless)
+        .bind(i64::MAX)
+        .bind(BUDGET.messages)
+        .bind(true)
+        .fetch_all(&mut *tx)
+        .await
+        .expect("plan");
+    posts::testing::assert_quick(&read, &["events_posts"], 0);
+    drop(tx);
+    // Row security keeps conditions on the text from any trigram index, so
+    // this is what the owner of the table gets.
+    let found: Vec<String> = sqlx::query_scalar(posts::testing::explain(&lookup(1)))
+        .bind(&query.words)
+        .bind(query.caseless)
+        .bind(i64::MAX)
+        .bind(&query.patterns)
+        .bind(true)
+        .fetch_all(&db.pool)
+        .await
+        .expect("plan");
+    posts::testing::assert_quick(&found, &["events_post_trgm"], 100);
+    let page = find(&db.pool, &query, i64::MAX, BUDGET)
+        .await
+        .expect("search");
+    assert_eq!(page.results.len(), LIMIT);
     db.drop().await;
 }

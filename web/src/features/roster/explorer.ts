@@ -46,7 +46,9 @@ export function recipients(
   names: ReadonlyMap<number, string>,
   say = t,
 ) {
-  const botIds = leadFirst(chat.botId, chat.members);
+  // Whoever is in a chat with friends is told with its room.
+  const botIds =
+    chat.room === undefined ? leadFirst(chat.botId, chat.members) : [];
   return {
     botIds,
     names: botIds.map((id) => names.get(id) ?? say("roster.unknownBot")),
@@ -62,6 +64,7 @@ export function chatLabel(
   names: ReadonlyMap<number, string>,
   say = t,
 ): ChatLabel {
+  if (chat.room !== undefined) return { heading: chat.title };
   const bots = recipients(chat, names, say).names.join(", ");
   return chat.members.length > 0
     ? { heading: shownTitle(chat.title, say), aside: bots }
@@ -190,6 +193,8 @@ export interface Explorer {
   readonly hidden: ReadonlyMap<number, ChatRoom>;
   /** Visible shared threads by their private IDs in the tree. */
   readonly rooms: ReadonlyMap<number, SharedThread>;
+  /** The people and bots of a chat with friends, once they are known. */
+  readonly threadOf: (chat: ChatRoom) => SharedThread | undefined;
   /** What an item shown here is called, else null. */
   readonly titleOf: (item: ChatRoot) => string | null;
   /**
@@ -245,6 +250,9 @@ export function explore(
     folders.set(folder.id, folder);
     add({ kind: "folder", id: folder.id });
   }
+  const byThread = new Map(threads?.map((thread) => [thread.id, thread]));
+  const threadOf = ({ room }: ChatRoom) =>
+    room === undefined ? undefined : byThread.get(room);
   for (const chat of tree.chats) {
     if (isUnusedPrimary(chat, bots)) continue;
     if (hiddenChat(chat)) {
@@ -267,9 +275,11 @@ export function explore(
       }
       byRoom.set(roomId, id);
     }
+    // One whose posts are in the log is among the chats.
+    const logged = new Set(tree.chats.map(({ room }) => room));
     for (const thread of threads) {
       const id = byRoom.get(thread.id);
-      if (id === undefined || thread.closed) continue;
+      if (id === undefined || thread.closed || logged.has(thread.id)) continue;
       rooms.set(id, thread);
       add({ kind: "room", id });
     }
@@ -358,11 +368,13 @@ export function explore(
     chats,
     hidden,
     rooms,
+    threadOf,
     titleOf: ({ kind, id }) => {
       if (kind !== "chat")
         return (kind === "room" ? rooms : folders).get(id)?.title ?? null;
       const chat = chats.get(id);
-      return chat === undefined ? null : chatTitle(chat, names);
+      if (chat === undefined) return null;
+      return threadOf(chat)?.title ?? chatTitle(chat, names);
     },
     items: (section) => (grouped ?? sections).get(section) ?? NONE,
     places: (section) => sections.get(section) ?? NONE,
@@ -402,15 +414,17 @@ function* facesIn(
       yield* facesIn(explorer, names, item.id, say);
       continue;
     }
-    if (item.kind === "chat") {
-      const chat = explorer.chats.get(item.id);
-      if (chat === undefined) continue;
+    const chat = item.kind === "chat" ? explorer.chats.get(item.id) : undefined;
+    if (chat !== undefined && chat.room === undefined) {
       const to = recipients(chat, names, say);
       for (const [at, name] of to.names.entries())
         yield bot(name, to.botIds[at]);
       continue;
     }
-    const thread = explorer.rooms.get(item.id);
+    const thread =
+      chat === undefined
+        ? explorer.rooms.get(item.id)
+        : explorer.threadOf(chat);
     const bots = thread?.bots ?? [];
     for (const [at, name] of bots.entries())
       yield bot(name, thread?.botIds?.[at]);
@@ -620,7 +634,11 @@ export function search(
       : [...explorer.chats.values(), ...explorer.hidden.values()];
   for (const chat of candidates) {
     if (words !== null) {
-      const fields = [chat.title, ...recipients(chat, names).names];
+      const fields = [
+        chat.title,
+        ...recipients(chat, names).names,
+        explorer.threadOf(chat)?.search ?? "",
+      ];
       if (chat.folderId !== null) {
         for (const folder of folderChain(explorer.folders, chat.folderId)) {
           fields.push(folder.title);

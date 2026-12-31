@@ -101,7 +101,6 @@ export default {
   "roster.page.forward": "앞으로 가기",
   "roster.page.friends": "친구",
   "roster.page.inbox": "받은 알림",
-  "roster.page.joinRoom": "채팅방 참여",
   "roster.page.message": "{chat} · 메시지",
   "roster.page.profile": "봇 프로필",
   "roster.page.profileOf": "프로필 · {name}",

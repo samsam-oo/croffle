@@ -374,7 +374,8 @@ need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
 # A question of a friend or a shared room, whatever the account's plan: a
 # turn with the croffle tool, never an isolated run.
 case "$line" in
-*'"text":"Croffle People: answer'*) [ -z "$review" ] || exit 3; plan=people ;;
+*'"text":"Croffle People: answer'*|*'</croffle-files>\n\nCroffle People: answer'*)
+  [ -z "$review" ] || exit 3; plan=people ;;
 esac
 if [ -n "$review" ]; then
   if naming "$line"; then
@@ -623,7 +624,21 @@ tools|people)
     take
     printf '%s\n' "$line" >> "$REC/$record-codex-$tag"
   done 3< "$REC/$calls"
-  if [ "$plan" = people ]; then
+  if [ "$plan" = people ] && [ -f "$REC/people-pieces" ]; then
+    while IFS= read -r piece <&3; do
+      case "$piece" in
+      @hold) held review ;;
+      @pause) sleep 0.05 ;;
+      @message) message=m3 ;;
+      /*)
+        n=$((n + 1))
+        say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$piece\"}}}"
+        take
+        printf '%s\n' "$line" >> "$REC/people-codex-$tag" ;;
+      *) delta "${message:-m2}" "$piece" ;;
+      esac
+    done 3< "$REC/people-pieces"
+  elif [ "$plan" = people ]; then
     held review
     answer=$(cat "$REC/review" 2>/dev/null || printf NO_CHANGE)
     # A message of its own, as after every real tool call.
@@ -872,12 +887,17 @@ if [ -n "$review" ]; then
     printf '%s review %s %s\n' "$tag" "$session" "${model:--}" >> "$REC/threads-claude"
   fi
 fi
+# A question of a friend or a shared room, as in the fake Codex.
+case "$line" in
+*'"content":"Croffle People: answer'*|*'</croffle-files>\n\nCroffle People: answer'*)
+  [ -z "$review" ] || exit 3; plan=people ;;
+esac
 # Every run that reaches its turn, naming a chat aside, is a line of
 # `$REC/tuning-claude`: account, model, effort, Fast mode.
 [ "$plan" = title ] || printf '%s %s %s %s\n' "$tag" "${model:--}" "$effort" "$fast" >> "$REC/tuning-claude"
 if [ "$plan" = title ]; then
   :
-elif [ -n "$review" ]; then
+elif [ -n "$review" ] || [ "$plan" = people ]; then
   printf '%s\n' "$line" >> "$REC/review-claude-$tag"
 else
   # The last turn of the account, and this run's alone, which runs of
@@ -906,6 +926,39 @@ reply)
   printf '%s\n' "$line" > "$REC/permission-claude-$tag"
   say '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}'
   finish "Hello from $tag" ;;
+people)
+  # The calls of `$REC/people-actions`, then the answer of a review or the
+  # pieces of `$REC/people-pieces`, each message with a start of its own.
+  begin() { event null '{"type":"message_start","message":{"role":"assistant","content":[]}}'; }
+  n=0
+  use() {
+    n=$((n + 1))
+    mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d9$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$1\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
+    printf '%s\n' "$line" >> "$REC/people-claude-$tag"
+  }
+  begin
+  if [ -s "$REC/people-actions" ]; then
+    delta 'Working on it.'
+    while IFS= read -r action <&3; do use "$action"; done 3< "$REC/people-actions"
+    begin
+  fi
+  if [ -f "$REC/people-pieces" ]; then
+    answer=
+    while IFS= read -r piece <&3; do
+      case "$piece" in
+      @hold) held review ;;
+      @pause) sleep 0.05 ;;
+      @message) begin; answer= ;;
+      /*) use "$piece" ;;
+      *) delta "$piece"; answer="$answer$piece" ;;
+      esac
+    done 3< "$REC/people-pieces"
+  else
+    held review
+    answer=$(cat "$REC/review" 2>/dev/null || printf NO_CHANGE)
+    delta "$answer"
+  fi
+  finish "$answer" ;;
 limit)
   say '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}'
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"limit reached for $token\"}]},\"error\":\"rate_limit\",\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
@@ -1521,6 +1574,15 @@ impl Fakes {
             .map(|action| escaped(action) + "\n")
             .collect();
         fs::write(self.rec().join("people-actions"), lines).expect("write people actions");
+    }
+
+    /// What every later turn that answers a friend or a shared room writes
+    /// after its [`Fakes::people`] calls instead of [`Fakes::review`], one text
+    /// delta each: `@hold` waits like a held review, `@pause` 50 ms, `@message` begins another
+    /// message, and one that starts with `/` is a tool call.
+    pub fn people_pieces(&self, pieces: &[&str]) {
+        let lines: String = pieces.iter().map(|piece| escaped(piece) + "\n").collect();
+        fs::write(self.rec().join("people-pieces"), lines).expect("write people pieces");
     }
 
     /// How many native web searches a `searches` plan reports, all at once;

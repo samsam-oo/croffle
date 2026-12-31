@@ -3,11 +3,50 @@
 //! the author sends the other guests a commitment directly: the ordering
 //! host alone cannot speak for another engine's participants.
 
-use super::super::{Publication, append_remote, current};
+use super::super::{Publication, append_remote, current, extend, header, recent, repeats};
 use super::{
-    Fault, Json, Message, PAGE, PgConnection, epoch, json, policy, remote, send, settings,
+    Fault, Json, Message, PAGE, PgConnection, epoch, files, json, pending, policy, remote, send,
+    settings,
 };
+use crate::events::posts::RoomFile;
+use crate::guard;
+use crate::people::Renamed;
 use serde::Serialize;
+
+/// Stands for a text only this server takes for a credential. The others have
+/// the original under the same number, so the room can go on.
+const WITHHELD: &str = "[withheld: credential-shaped text]";
+
+pub(super) fn withhold(message: &mut Message) {
+    for file in message.files.iter_mut().flatten() {
+        file.withhold();
+    }
+    if guard::check(&message.text).is_ok() {
+        return;
+    }
+    if message.kind == policy::NOTE
+        && let Ok(Renamed { from, .. }) = serde_json::from_str(&message.text)
+        && guard::check(&from).is_ok()
+        && let Ok(text) = serde_json::to_string(&Renamed {
+            from,
+            to: WITHHELD.to_owned(),
+        })
+    {
+        message.text = text;
+        return;
+    }
+    WITHHELD.clone_into(&mut message.text);
+}
+
+/// What the author's engine sent and vouches for: the ordering engine adds
+/// the time.
+fn as_sent(messages: &[Message]) -> Vec<Message> {
+    let undated = |message: &Message| Message {
+        sent_at: None,
+        ..message.clone()
+    };
+    messages.iter().map(undated).collect()
+}
 
 pub(super) fn digest<T: Serialize + ?Sized>(value: &T) -> Result<String, Fault> {
     let bytes = serde_json::to_vec(value).map_err(|_| Fault::Invalid)?;
@@ -66,12 +105,13 @@ pub(in super::super) async fn submit(
     let token = guest(db, host, room).await?;
     let messages = &timeline.messages[before..];
     let first = messages.first().ok_or(Fault::Invalid)?;
+    let action = json!({"op":"submit","messages":messages});
     let hash = digest(messages)?;
     // Worker retries of the same response must not keep extending the queue
     // while the ordering engine is offline.
     let result = sqlx::query(
-        "INSERT INTO croffle.room_approvals (room, epoch, author, item, digest, policy) \
-         SELECT room, $2, user_id, $4, $5, CASE WHEN $6 THEN policy END FROM croffle.local_members \
+        "INSERT INTO croffle.room_approvals (room, epoch, author, item, digest, policy, post) \
+         SELECT room, $2, user_id, $4, $5, CASE WHEN $6 THEN policy END, $7 FROM croffle.local_members \
          WHERE room = $1 AND user_id = $3 AND NOT departed ON CONFLICT DO NOTHING",
     )
     .bind(room)
@@ -80,20 +120,14 @@ pub(in super::super) async fn submit(
     .bind(&first.id)
     .bind(&hash)
     .bind(first.via_bot)
+    .bind(pending::kept(db, room, messages).await?.map(Json))
     .execute(&mut *db)
     .await?;
     if result.rows_affected() == 0 {
         return Ok(());
     }
     witness(db, host, room, &token, &first.author, &first.id, &hash).await?;
-    send(
-        db,
-        host,
-        room,
-        &token,
-        json!({"op":"submit","messages":messages}),
-    )
-    .await
+    send(db, host, room, &token, action).await
 }
 
 pub(super) async fn proof(
@@ -136,7 +170,7 @@ pub(super) async fn post(
     let author = messages.first().ok_or(Fault::Invalid)?.author.clone();
     remote(db, domain, &author).await?;
     let publication = if messages.len() == 1 {
-        Publication::Single(messages.pop().ok_or(Fault::Invalid)?)
+        Publication::Single(messages.pop().ok_or(Fault::Invalid)?.into())
     } else {
         Publication::Batch(messages)
     };
@@ -181,13 +215,47 @@ pub(super) async fn append(
     at: usize,
     messages: Vec<Message>,
 ) -> Result<(), Fault> {
-    let (Json(mut timeline), _) = current(db, room).await?;
-    if at != timeline.messages.len() || !(1..=PAGE).contains(&messages.len()) {
+    let (mut timeline, _) = recent(db, room).await?;
+    if at != timeline.count() || !(1..=PAGE).contains(&messages.len()) {
         return Err(Fault::Conflict);
     }
-    timeline.messages.extend(messages);
-    policy::validate_local(&timeline)?;
-    for group in timeline.messages[at..].chunk_by(|a, b| a.batch.is_some() && a.batch == b.batch) {
+    // A name of the room can be withheld here, and the next one tells of it.
+    let latest = timeline.past > 0
+        && messages
+            .iter()
+            .all(|m| m.kind == "message" && m.batch.is_none())
+        && policy::recent(&timeline, &messages, None)
+        && !repeats(db, room, &messages).await?;
+    if !latest {
+        (Json(timeline), _) = current(db, room).await?;
+    }
+    let (from, sent_count) = (timeline.messages.len(), messages.len());
+    // The author's proof is about the original, whatever is stored here.
+    let original = messages
+        .iter()
+        .any(|m| {
+            m.sent_at.is_some()
+                || guard::check(&m.text).is_err()
+                || m.files.iter().flatten().any(RoomFile::exposed)
+        })
+        .then(|| as_sent(&messages));
+    if latest {
+        for mut message in messages {
+            withhold(&mut message);
+            policy::append_local(&mut timeline, message)?;
+        }
+        // One that repeats another of these is not a new one.
+        if timeline.messages.len() != from + sent_count {
+            return Err(Fault::Conflict);
+        }
+    } else {
+        timeline.messages.extend(messages);
+        timeline.messages[from..].iter_mut().for_each(withhold);
+        policy::retitle(&mut timeline, from);
+        policy::validate_local(&timeline)?;
+    }
+    let sent = original.as_deref().unwrap_or(&timeline.messages[from..]);
+    for group in sent.chunk_by(|a, b| a.batch.is_some() && a.batch == b.batch) {
         let first = &group[0];
         verify(db, room, token, &first.author, &first.id, group).await?;
         // Check access at the target's home, even when neither the author
@@ -203,13 +271,8 @@ pub(super) async fn append(
             }
         }
     }
-    sqlx::query("UPDATE croffle.local_rooms SET timeline = $2 WHERE id = $1 AND origin = $3")
-        .bind(room)
-        .bind(Json(&timeline))
-        .bind(domain)
-        .execute(db)
-        .await?;
-    Ok(())
+    extend(db, &timeline, from, Some(domain), None).await?;
+    files::expect(db, room, &timeline.messages, from).await
 }
 
 pub(super) fn check_owned(
@@ -300,7 +363,7 @@ pub(super) async fn left(
     next: &str,
 ) -> Result<(), Fault> {
     verify(db, room, token, actor, "leave", actor).await?;
-    let (Json(mut timeline), _) = current(db, room).await?;
+    let (mut timeline, _) = recent(db, room).await?;
     if timeline.direct
         || timeline
             .members
@@ -311,12 +374,13 @@ pub(super) async fn left(
     {
         return Err(Fault::Conflict);
     }
+    let count = timeline.count();
     let member = timeline
         .members
         .iter_mut()
         .find(|m| m.id == actor)
         .ok_or(Fault::Forbidden)?;
-    member.left_after = Some(timeline.messages.len());
+    member.left_after = Some(count);
     let remaining: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM croffle.local_members m JOIN croffle.users u ON u.id = m.user_id \
          WHERE m.room = $1 AND NOT m.departed AND m.user_id <> $2)",
@@ -325,18 +389,15 @@ pub(super) async fn left(
         timeline.status = "closed".into();
     }
     sqlx::query(
-        "UPDATE croffle.local_rooms SET timeline = $2, federation_epoch = $3 WHERE id = $1",
+        "UPDATE croffle.local_rooms SET federation_epoch = $3, \
+             timeline = jsonb_set($2, '{messages}', timeline->'messages') WHERE id = $1",
     )
     .bind(room)
-    .bind(Json(&timeline))
+    .bind(Json(header(timeline)))
     .bind(next)
     .execute(&mut *db)
     .await?;
-    sqlx::query("DELETE FROM croffle.room_approvals WHERE room = $1 AND epoch = $2")
-        .bind(room)
-        .bind(token)
-        .execute(&mut *db)
-        .await?;
+    pending::strand(db, Some(room), Some(next)).await?;
     if !remaining {
         // A final local departure is not an all-room revocation.
         sqlx::query("DELETE FROM croffle.room_closures WHERE room = $1")

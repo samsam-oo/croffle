@@ -74,18 +74,24 @@ export class Kept<T> {
  * A list of keyed items, each the same object for as long as it reads the
  * same, wherever it moves; and the same list while all of them are.
  */
-export class KeptList<T extends { readonly key: string }> {
+export class KeptList<T> {
   #last: readonly T[] = [];
+  readonly #keyOf: (item: T) => string;
+
+  constructor(keyOf: (item: T) => string) {
+    this.#keyOf = keyOf;
+  }
 
   of(next: readonly T[]): readonly T[] {
     const last = this.#last;
     // Only what moved has to be looked for.
     let known: Map<string, T> | null = null;
     const list = next.map((item, at) => {
+      const key = this.#keyOf(item);
       let before = last[at];
-      if (before?.key !== item.key) {
-        known ??= new Map(last.map((entry) => [entry.key, entry]));
-        before = known.get(item.key);
+      if (before === undefined || this.#keyOf(before) !== key) {
+        known ??= new Map(last.map((entry) => [this.#keyOf(entry), entry]));
+        before = known.get(key);
       }
       return before !== undefined && same(before, item) ? before : item;
     });

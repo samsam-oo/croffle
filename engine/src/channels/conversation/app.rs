@@ -596,8 +596,9 @@ async fn run_leased(
                         pictured |= loss.is_none();
                         lost = loss;
                     }
-                    // Nothing steers a turn without an inbox.
-                    Some(Piece::Steered(_)) => return Err(Fault::Forbidden),
+                    // Nothing steers a turn without an inbox, and only the
+                    // last message of this one comes.
+                    Some(Piece::Steered(_) | Piece::Another) => return Err(Fault::Forbidden),
                     None => {
                         let result = match finished {
                             Some(result) => result,

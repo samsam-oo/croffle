@@ -4,7 +4,7 @@ use croffle_engine::people;
 
 use super::*;
 
-fn seat(person: &Device, bots: &[&Value]) -> Value {
+pub(super) fn seat(person: &Device, bots: &[&Value]) -> Value {
     json!({"user":person.user, "bot_ids":bots})
 }
 
@@ -12,7 +12,7 @@ fn roster(id: &Value) -> Value {
     json!({"op":"roster", "room":id})
 }
 
-async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
+pub(super) async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
     let response = viewer.post(SOCIAL, &roster(id)).await;
     let members = response["members"].as_array().expect("local roster");
     assert_eq!(members.len(), expected.len());
@@ -22,7 +22,7 @@ async fn expect_roster(viewer: &Device, id: &Value, expected: &[Value]) {
     assert_eq!(response, json!({"members":members}));
 }
 
-fn expand(id: &Value, known: &[Value], members: &[Value]) -> Value {
+pub(super) fn expand(id: &Value, known: &[Value], members: &[Value]) -> Value {
     json!({"op":"expand", "room":id, "known":known, "members":members, "history":true})
 }
 

@@ -25,6 +25,8 @@ import { archived } from "./archived";
 import { inbox } from "./inbox";
 import { jobs } from "./jobs";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
+import { imageOf } from "./media";
+import { messageAt } from "./rooms";
 import { installFixtureRpc } from "./rpc";
 import { schedules } from "./schedules";
 import { botProfile, skills } from "./skills";
@@ -1505,6 +1507,10 @@ export function installFixtureApi(): void {
             : Response.json(result),
       );
     }
+    const image = /^\/api\/chat\/images\/(\d+)\/(\d+)$/u.exec(url.pathname);
+    const pictured =
+      image === null ? undefined : messageAt(BigInt(image[1] ?? 0));
+    if (pictured !== undefined) return imageOf(pictured, Number(image?.[2]));
     // The list asks for it while the preview is still mounting.
     if (url.origin === window.location.origin && url.pathname === "/api/inbox")
       return Promise.resolve().then(() =>

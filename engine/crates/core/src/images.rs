@@ -11,7 +11,8 @@
 //!   picture `index`, from 0, of the event at `cursor`, which says how many
 //!   it has (`Event.image_count`). Like the event, every paired device may
 //!   read it; one that does not exist, or whose chat only a channel uses,
-//!   is `invalid`.
+//!   is `invalid`. One of a chat with friends that has yet to come from
+//!   another server is `conflict`.
 //!
 //! Both need `Authorization: Bearer <key>` of an active device; node keys
 //! are refused. Responses carry the headers of [`crate::http`], so nothing
@@ -186,7 +187,7 @@ impl fmt::Debug for Picture {
     }
 }
 
-fn known(mime: &str) -> Option<&'static str> {
+pub fn known(mime: &str) -> Option<&'static str> {
     [PNG, JPEG].into_iter().find(|known| *known == mime)
 }
 
@@ -289,18 +290,27 @@ fn media_type(headers: &HeaderMap) -> Option<&'static str> {
     known(value.to_str().ok()?)
 }
 
-/// `GET /api/chat/images/{cursor}/{index}`.
+/// `GET /api/chat/images/{cursor}/{index}`. When there is none, `bring` copies
+/// what the room of the event has by now, or refuses.
 pub async fn read(
     State(state): State<Base>,
     place: Result<Path<(i64, i16)>, PathRejection>,
     headers: HeaderMap,
+    bring: impl Future<Output = Result<(), Fault>>,
 ) -> Response {
     let found = async {
         api::device(&state, &headers).await?;
         let Ok(Path((cursor, index))) = place else {
             return Err(Fault::Invalid);
         };
-        visible(&state.pool, cursor, index).await
+        if let Some(picture) = visible(&state.pool, cursor, index).await? {
+            return Ok(picture);
+        }
+        // One of a post may have yet to come from another server.
+        bring.await?;
+        visible(&state.pool, cursor, index)
+            .await?
+            .ok_or(Fault::Conflict)
     };
     match found.await {
         Ok(picture) => ([(header::CONTENT_TYPE, picture.mime)], picture.data).into_response(),
@@ -309,10 +319,10 @@ pub async fn read(
 }
 
 /// Picture `index` of the event at `cursor`, if devices may see that event.
-async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Fault> {
+async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Option<Picture>, Fault> {
     let row = sqlx::query_as(concat!(
-        "SELECT i.mime, i.data FROM croffle.events e \
-         JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+        "SELECT i.mime, i.data FROM croffle.chat_events e \
+         JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
          JOIN croffle.chat_images i ON i.event_cursor = ",
         original!("e"),
         " WHERE e.cursor = $1 AND i.position = $2",
@@ -321,7 +331,7 @@ async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Faul
     .bind(index)
     .fetch_optional(pool)
     .await?;
-    Picture::stored(row.ok_or(Fault::Invalid)?)
+    row.map(Picture::stored).transpose()
 }
 
 /// Picture `index` of the event at `cursor`, if that is a message of chat

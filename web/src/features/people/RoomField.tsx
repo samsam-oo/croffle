@@ -11,7 +11,9 @@ import {
 } from "react";
 
 import { t } from "../../i18n";
-import { Button } from "../../ui";
+import { Button, cn } from "../../ui";
+import { AttachButton } from "../chat/AttachButton";
+import { AttachmentStrip } from "../chat/AttachmentStrip";
 import {
   carryMentions,
   completeMention,
@@ -29,8 +31,13 @@ import {
   FormattingButton,
   SendButton,
 } from "../chat/MessageField";
+import { PlainText } from "../chat/PlainText";
 import { ReplyQuote, type Quoted } from "../chat/ReplyQuote";
 import { useMessageField } from "../chat/useMessageField";
+import { pastedFiles, usePastedFiles } from "../chat/usePastedFiles";
+import type { Attachments, Engine } from "../connection";
+import { useRouteParam } from "../shell/navigation";
+import { useWide } from "../shell/useWide";
 import type { RoomDrafts } from "./drafts";
 import { roomQuestion, type RoomParticipant } from "./roomMentions";
 import { bytes, MAX_POST_BYTES } from "./types";
@@ -61,7 +68,21 @@ export interface RoomFieldHandle {
   /** Addresses the draft to that bot too. */
   readonly mention: (participant: RoomParticipant) => void;
   readonly focus: () => void;
+  /** Whether the draft takes images or files now, or says why it does not. */
+  readonly canAttach: () => boolean;
+  readonly attach: (files: readonly File[]) => void;
 }
+
+/** What the images and files of a room's messages need. */
+export interface RoomAttaching {
+  readonly engine: Pick<Engine, "uploadImage" | "uploadFile">;
+  /** The chat that shows the room. */
+  readonly chat: bigint;
+  /** Why none can be sent now, as shown; null when they can. */
+  readonly blocked: string | null;
+}
+
+const NO_CHAT = 0n;
 
 /** The bots a post can ask, and how. */
 export interface RoomMentions {
@@ -84,7 +105,8 @@ export interface RoomMentions {
  * The message field of a room (see useMessageField), with whom a post asks:
  * a plain one no bot, one with leading mentions those bots. Pressing a single
  * mention offers to ask through a bot of one's own instead. The post that the
- * draft answers shows above its text.
+ * draft answers shows above its text. Images and files are chosen, pasted,
+ * dropped and sent as in a chat with bots (see Composer).
  */
 export function RoomField({
   ref,
@@ -94,6 +116,8 @@ export function RoomField({
   label,
   mentions,
   quotedOf,
+  onTyping,
+  attaching,
   send,
 }: {
   readonly ref?: Ref<RoomFieldHandle>;
@@ -104,13 +128,21 @@ export function RoomField({
   readonly mentions?: RoomMentions | undefined;
   /** The post with that ID, stable; left out while none can be answered. */
   readonly quotedOf?: ((id: string) => Quoted) | undefined;
+  /** Told as the user writes, however often. */
+  readonly onTyping?: (() => void) | undefined;
+  /** Left out where a chat has no images or files. */
+  readonly attaching?: RoomAttaching | undefined;
   readonly send: (
+    /** Empty only beside images or files. */
     text: string,
     targets: readonly RoomParticipant[],
     /** The ID of the post it answers. */
     quote: string | undefined,
+    uploaded: Attachments | undefined,
   ) => Promise<unknown>;
 }) {
+  const wide = useWide();
+  const form = useRef<HTMLFormElement>(null);
   const hintId = useId();
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(room));
   const bots = mentions?.bots;
@@ -125,7 +157,20 @@ export function RoomField({
     drafts.set(room, { text: next, bots, quote });
   };
   const [sending, setSending] = useState(false);
-  const locked = busy || sending;
+  const { attachments } = drafts;
+  const { chat = NO_CHAT, blocked = null, engine: uploads } = attaching ?? {};
+  const attached = useSyncExternalStore(attachments.subscribe, () =>
+    attachments.get(chat),
+  );
+  const { images, files } = attached;
+  const hasAttachments = images.length + files.length > 0;
+  const takesFiles = uploads?.uploadFile !== undefined;
+  const attaches = takesFiles || uploads?.uploadImage !== undefined;
+  // Somebody tried to attach what cannot be sent.
+  const [refused, setRefused] = useState(false);
+  const refusal =
+    blocked !== null && (refused || hasAttachments) ? blocked : null;
+  const locked = busy || sending || attached.sending;
 
   const long = bytes(text) > MAX_POST_BYTES;
   const question = bots ? roomQuestion(text, bots, mentions.single) : undefined;
@@ -137,8 +182,15 @@ export function RoomField({
   const invalid =
     unknown || multiple || (mentions?.direct === true && bots?.length === 0);
   const body = question?.text ?? text;
+  const blank = body.trim() === "";
   const disabled =
-    locked || long || invalid || question?.empty === true || body.trim() === "";
+    locked ||
+    long ||
+    invalid ||
+    attached.reading > 0 ||
+    (hasAttachments
+      ? blocked !== null || !attaches
+      : question?.empty === true || blank);
 
   const chooser = useRef<HTMLDivElement>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -154,23 +206,36 @@ export function RoomField({
   const open = choosing !== null && choosing === delegate?.recipient.key;
   if (choosing !== null && !open) setChoosing(null);
 
-  async function submit() {
-    if (disabled) return;
+  async function deliver(uploaded: Attachments | undefined) {
     setSending(true);
     // The room shows the message at once; its draft comes back if it fails.
     drafts.set(room, { text: "", bots });
     try {
       await send(
-        body,
+        blank ? "" : body,
         question?.targets ?? (mentions?.direct ? mentions.bots : []),
         quoted?.state === "shown" ? quote : undefined,
+        uploaded,
       );
     } catch {
       // The shell reports failures. Keep the draft for editing or retry.
       write(text);
+      if (uploaded !== undefined) attachments.restore(chat, uploaded);
     } finally {
       setSending(false);
     }
+  }
+
+  async function submit() {
+    if (disabled) return;
+    if (!hasAttachments || uploads === undefined) {
+      await deliver(undefined);
+      return;
+    }
+    await attachments.send(chat, uploads, (uploaded) => {
+      void deliver(uploaded);
+      return true;
+    });
   }
 
   const field = useMessageField<MentionTarget>({
@@ -178,7 +243,10 @@ export function RoomField({
     text,
     onText: (next) => {
       setChoosing(null);
+      setRefused(false);
+      attachments.dismiss(chat);
       write(next);
+      if (next.trim() !== "") onTyping?.();
     },
     busy: locked,
     suggest: (caret) => {
@@ -198,8 +266,25 @@ export function RoomField({
   });
   const { options } = field;
 
+  const attach = (chosen: readonly File[]) => {
+    if (chosen.length === 0 || !attaches || locked) return;
+    if (blocked !== null) {
+      setRefused(true);
+      return;
+    }
+    void attachments.add(chat, chosen, takesFiles);
+    // Ready for a caption, or Enter.
+    field.input.current?.focus();
+  };
+  // Behind the chat list or the settings it stays, but is not in sight.
+  const listed = useRouteParam("chat") === "list" && !wide;
+  const covered = useRouteParam("settings") !== null || listed;
+  usePastedFiles(attaches && !locked && !covered, form, attach);
+
   useImperativeHandle(ref, () => ({
     focus: field.focus,
+    canAttach: () => attaches && !locked,
+    attach,
     mention({ key }) {
       if (!bots || locked || field.composing) return;
       const bot = bots.find((item) => item.key === key);
@@ -247,20 +332,38 @@ export function RoomField({
     setChoosing(delegate.recipient.key);
   }
 
+  const attachButton = attaches ? (
+    <AttachButton
+      takesFiles={takesFiles}
+      disabled={locked}
+      onFiles={attach}
+      className="
+        max-lg:mb-1
+        max-lg:pointer-coarse:mb-0
+      "
+    />
+  ) : null;
+  const problem = attached.problem === null ? refusal : t(attached.problem);
+
   return (
     <form
+      ref={form}
       aria-label={label}
       onSubmit={(event) => {
         event.preventDefault();
         field.settle();
         void submit();
       }}
-      className="
-        relative mx-auto w-full thread-width
-        composer-narrow:composer-stacked
-      "
+      className={cn(
+        `
+          relative mx-auto w-full thread-width
+          composer-narrow:composer-stacked
+        `,
+        hasAttachments && "composer-images",
+      )}
     >
       <FieldBox
+        bare={!attaches}
         quote={
           quoted === undefined ? undefined : (
             <ReplyQuote
@@ -276,14 +379,43 @@ export function RoomField({
           )
         }
       >
-        <div className="flex flex-wrap items-end gap-x-1">
+        <div
+          data-slot="composer-content"
+          className="flex flex-wrap items-end gap-x-1"
+        >
+          {hasAttachments ? (
+            <>
+              <AttachmentStrip
+                images={images}
+                files={files}
+                sending={locked}
+                className="composer-strip"
+                onRemove={(id, keyboard) => {
+                  attachments.remove(chat, id);
+                  if (keyboard) field.input.current?.focus();
+                }}
+              />
+              <p role="status" className="sr-only">
+                {attached.sending
+                  ? t("composer.attach.sending")
+                  : attached.reading > 0
+                    ? t("composer.attach.reading")
+                    : null}
+              </p>
+            </>
+          ) : null}
+          {wide ? attachButton : null}
           <FieldInput
             field={field}
             text={text}
             mentions={question === undefined ? "" : text}
             participants={bots}
             allMentions={!single}
-            className="composer-narrow:basis-full"
+            className={cn(
+              hasAttachments
+                ? "composer-narrow:composer-strip-field"
+                : "composer-narrow:basis-full",
+            )}
             aria-label={label}
             aria-describedby={hintId}
             aria-invalid={long}
@@ -291,6 +423,13 @@ export function RoomField({
             autoComplete="off"
             // A truncated paste must still exceed the byte limit, not send a prefix.
             maxLength={MAX_POST_BYTES + 1}
+            onPaste={(event) => {
+              const pasted = pastedFiles(event.clipboardData);
+              if (attaches && pasted.length > 0) {
+                event.preventDefault();
+                attach(pasted);
+              }
+            }}
             onClick={(event) => {
               if (
                 delegate &&
@@ -328,8 +467,9 @@ export function RoomField({
             "
           >
             <FormattingButton field={field} />
+            {wide ? null : attachButton}
             <SendButton
-              shows={sending ? "sending" : "send"}
+              shows={sending || attached.sending ? "sending" : "send"}
               disabled={disabled}
             />
           </div>
@@ -339,32 +479,32 @@ export function RoomField({
         <FieldHint
           id={hintId}
           tone={
-            long
+            long || problem !== null
               ? "problem"
               : multiple || (unknown && options === null)
                 ? "note"
                 : "quiet"
           }
-          alert={long}
+          alert={long || problem !== null}
         >
-          {long
-            ? t("people.tooLong")
-            : multiple
-              ? t("people.field.oneBot")
-              : unknown
-                ? t(
-                    single
-                      ? "people.field.chooseBot"
-                      : "people.field.chooseBotOrAll",
-                  )
-                : question && mentions
-                  ? t(
-                      mentions.direct
-                        ? "people.field.asking"
-                        : "people.field.askingVisible",
-                      { bots: question.targets.map(mentions.title).join(", ") },
-                    )
-                  : t("people.field.hint")}
+          {long ? (
+            t("people.tooLong")
+          ) : problem !== null ? (
+            <PlainText text={problem} strict />
+          ) : multiple ? (
+            t("people.field.oneBot")
+          ) : unknown ? (
+            t(single ? "people.field.chooseBot" : "people.field.chooseBotOrAll")
+          ) : question && mentions ? (
+            t(
+              mentions.direct
+                ? "people.field.asking"
+                : "people.field.askingVisible",
+              { bots: question.targets.map(mentions.title).join(", ") },
+            )
+          ) : (
+            t("people.field.hint")
+          )}
         </FieldHint>
         {open ? (
           <div

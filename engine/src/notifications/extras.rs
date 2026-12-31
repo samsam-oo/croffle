@@ -12,6 +12,7 @@ use super::{Due, MAX_PENDING, Service};
 use crate::Fault;
 use crate::http::AppState;
 use crate::inbox::{self, Item};
+use crate::people::log;
 
 #[derive(Default)]
 pub(super) struct Watch {
@@ -21,6 +22,14 @@ pub(super) struct Watch {
     /// after it or its own are taken back or restored, is no news.
     failed: i64,
     initialized: bool,
+    /// Whether rooms were read from the log.
+    in_log: bool,
+}
+
+/// Whether an item alerts from here at all: a post in the log has an alert of
+/// its own.
+fn alerts(item: &Item) -> bool {
+    !item.logged
 }
 
 /// The position in the log of a failure, `None` for any other item.
@@ -71,16 +80,22 @@ impl Watch {
             self.initialized = true;
             return Ok(Vec::new());
         }
+        // Read once for the stamp and the items: when it changes in between, the
+        // next poll sees that. The Inbox then has other posts, which are not new.
+        let in_log = log::in_log(state.accounts.control()).await?;
+        let switched = self.in_log != in_log;
         // Sample before the projection, so a concurrent change causes
         // another poll. Never advance past an unsuccessful snapshot.
-        let stamp = inbox::extra_stamp(state).await?;
+        let stamp = inbox::extra_stamp(state, in_log).await?;
         if self.stamp == Some(stamp) {
             return Ok(Vec::new());
         }
-        let items = inbox::extra(state).await?;
+        let items = inbox::extra(state, in_log).await?;
         let mut deliveries = Vec::new();
         let is_news = |item: &Item| {
-            !self.known.contains(&item.id)
+            alerts(item)
+                && !(switched && item.room.is_some() && item.kind != "request")
+                && !self.known.contains(&item.id)
                 && failure(item).is_none_or(|cursor| cursor > self.failed)
         };
         if self.initialized && items.iter().any(is_news) {
@@ -120,6 +135,7 @@ impl Watch {
         self.known.clear();
         self.known.extend(items.into_iter().map(|item| item.id));
         self.stamp = Some(stamp);
+        self.in_log = in_log;
         self.initialized = true;
         Ok(deliveries)
     }
@@ -158,8 +174,9 @@ impl Occurrence {
     pub(super) async fn eligible(&self, state: &AppState, device: i64) -> Result<bool, Fault> {
         // A request can be decided, or a newer occurrence can supersede
         // this one, during the grace period or between retries.
+        let in_log = log::in_log(state.accounts.control()).await?;
         if let Some(stamp) = self.stamp
-            && inbox::extra_stamp(state).await? == stamp
+            && inbox::extra_stamp(state, in_log).await? == stamp
         {
             return policy::allows(&state.pool, device, &self.topic).await;
         }
@@ -168,10 +185,11 @@ impl Occurrence {
 }
 
 pub(super) async fn current(state: &AppState, device: i64, id: &str) -> Result<bool, Fault> {
-    let Some(item) = inbox::extra(state)
+    let in_log = log::in_log(state.accounts.control()).await?;
+    let Some(item) = inbox::extra(state, in_log)
         .await?
         .into_iter()
-        .find(|item| item.id == id)
+        .find(|item| item.id == id && alerts(item))
     else {
         return Ok(false);
     };

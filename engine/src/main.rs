@@ -20,7 +20,9 @@
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
 //! - operator commands, which work on the database named by `DATABASE_URL`
-//!   (applying pending migrations first) and never go through HTTP:
+//!   (applying pending migrations first, except for those that only read:
+//!   `delete-invitation-rooms --dry-run` and `rooms-in-log status` refuse a
+//!   database with any) and never go through HTTP:
 //!   - `pair <device|node> [ORIGIN]`: issue a single-use pairing token and
 //!     print the pairing link `<origin>/#pair=<token>` on stdout. The first
 //!     device link also sets up the owner's profile. The token
@@ -30,6 +32,14 @@
 //!   - `migrate-workspaces [--dry-run]`: verify and import the former member
 //!     databases into the shared RLS database before starting the engine;
 //!     a dry run rolls all database changes back;
+//!   - `delete-invitation-rooms --dry-run`: count the shared rooms of
+//!     invitation codes in every account and change nothing;
+//!   - `delete-invitation-rooms --confirm <TOTAL>`: close these rooms and
+//!     delete them with their history for good, only if there are exactly
+//!     `TOTAL`. Needs a backup first; nothing brings them back;
+//!   - `rooms-in-log status|on|off`: show or set whether friend and group
+//!     chats are read from the chat log. `off` lasts until `on`, which is
+//!     refused unless every copy in the log equals its original;
 //!   - `devices`: list active devices and nodes as `<id> <kind> active`,
 //!     without key material;
 //!   - `revoke <id>`: revoke a device or node, deleting it;
@@ -57,10 +67,11 @@ use croffle_engine::db::PgPool;
 use croffle_engine::documents::idle::learning;
 use croffle_engine::nodes::{Hub, browser};
 use croffle_engine::notifications::Notifications;
+use croffle_engine::people::invitation_rooms::{self, Stopped};
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
     accounts, ai, chat, db, federation, healthcheck, http, logging, node_wire, nodes, outbound,
-    script, secrets, server, web,
+    people, script, secrets, server, web,
 };
 use tokio::net::TcpListener;
 use url::{Host, Url};
@@ -72,11 +83,20 @@ usage: croffle-engine [COMMAND]
   migrate-workspaces [--dry-run]        import existing member workspaces before startup
   pair <device|node> [ORIGIN]           print a one-time pairing link on the origin
                                         the app opens at (default http://localhost:8080)
+  delete-invitation-rooms --dry-run     count the shared rooms of invitation codes
+  delete-invitation-rooms --confirm <TOTAL>
+                                        delete these rooms and their history for good,
+                                        if there are exactly TOTAL; back up the
+                                        database first
+  rooms-in-log <status|on|off>          show or set whether friend and group chats are
+                                        read from the chat log; off lasts until on
   devices                               list paired devices and nodes
   revoke <ID>                           revoke a device or node
   grant <ID> <SCOPES>                   set the scopes of a paired node: none, or a
                                         comma-separated set of shell, files, screen,
                                         browser, and mcp
+delete-invitation-rooms --dry-run and rooms-in-log status change nothing. After
+an update they need the new engine to have started once.
 Operator commands use the database in DATABASE_URL. With Docker Compose, run
 them in the engine container, where it is set:
   docker compose exec engine croffle-engine pair device";
@@ -90,12 +110,40 @@ const ID_HINT: &str = "IDs are positive whole numbers; list them with `croffle-e
 const KIND_HINT: &str = "pair needs a kind: `device` for a browser or the app, \
                          `node` for a computer running croffle-node";
 
+/// Hint for `delete-invitation-rooms` without a valid choice.
+const ROOMS_HINT: &str = "delete-invitation-rooms deletes for good and needs one of two choices: \
+                          `--dry-run` to count the rooms, or, after a backup of the database, \
+                          `--confirm <TOTAL>` with exactly the total it showed";
+
+/// Hint for `rooms-in-log` without a valid choice.
+const LOG_HINT: &str = "rooms-in-log needs one of `status`, `on` or `off`";
+
 /// An operator command run against the database.
 enum Operation {
-    Pair { kind: Kind, origin: String },
+    /// Without a choice only show.
+    RoomsInLog(Option<bool>),
+    /// Without a confirmed total only count.
+    DeleteInvitationRooms(Option<i64>),
+    Pair {
+        kind: Kind,
+        origin: String,
+    },
     Devices,
     Revoke(i64),
-    Grant { node: i64, scopes: u32 },
+    Grant {
+        node: i64,
+        scopes: u32,
+    },
+}
+
+impl Operation {
+    /// Those that promise to change nothing leave even pending migrations.
+    fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Self::RoomsInLog(None) | Self::DeleteInvitationRooms(None)
+        )
+    }
 }
 
 enum Command {
@@ -162,6 +210,15 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
             ))?,
         },
         ["pair"] => return Err(Some(KIND_HINT)),
+        ["delete-invitation-rooms", "--dry-run"] => Operation::DeleteInvitationRooms(None),
+        ["delete-invitation-rooms", "--confirm", total] => {
+            Operation::DeleteInvitationRooms(Some(parse_total(total).ok_or(Some(ROOMS_HINT))?))
+        }
+        ["delete-invitation-rooms", ..] => return Err(Some(ROOMS_HINT)),
+        ["rooms-in-log", "status"] => Operation::RoomsInLog(None),
+        ["rooms-in-log", "on"] => Operation::RoomsInLog(Some(true)),
+        ["rooms-in-log", "off"] => Operation::RoomsInLog(Some(false)),
+        ["rooms-in-log", ..] => return Err(Some(LOG_HINT)),
         ["devices"] => Operation::Devices,
         ["revoke", id] => Operation::Revoke(parse_id(id).ok_or(Some(ID_HINT))?),
         ["revoke"] => return Err(Some(ID_HINT)),
@@ -185,10 +242,14 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
 
 /// A positive decimal ID without sign or other characters.
 fn parse_id(id: &str) -> Option<i64> {
-    Some(id)
-        .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|id| id.parse().ok())
-        .filter(|id| *id > 0)
+    parse_total(id).filter(|id| *id > 0)
+}
+
+/// A decimal number without sign or other characters.
+fn parse_total(total: &str) -> Option<i64> {
+    Some(total)
+        .filter(|total| total.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|total| total.parse().ok())
 }
 
 /// `none`, or a comma-separated set of distinct scope names.
@@ -321,7 +382,25 @@ async fn operate(operation: Operation) -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
-    if let Err(failure) = db::migrate(&pool).await {
+    if operation.only_reads() {
+        let problem = match db::is_current(&pool).await {
+            Ok(true) => None,
+            Ok(false) => Some((
+                "the database is not on the version of this engine; nothing was changed".to_owned(),
+                "start the updated engine once, which updates the database, then retry",
+            )),
+            Err(failure) => Some((
+                format!("cannot read the version of the database: {failure}"),
+                "DATABASE_URL must use the engine's own database role; retry with it",
+            )),
+        };
+        if let Some((problem, next)) = problem {
+            eprintln!("croffle-engine: {problem}");
+            eprintln!("  next: {next}");
+            pool.close().await;
+            return ExitCode::FAILURE;
+        }
+    } else if let Err(failure) = db::migrate(&pool).await {
         eprintln!("croffle-engine: database migration failed: {failure}");
         eprintln!(
             "  next: DATABASE_URL must use the engine's own database role, which owns the \
@@ -370,6 +449,14 @@ fn failure_hint(operation: &Operation, fault: Fault) -> Option<&'static str> {
             "too many unused pairing links are waiting; use one, or wait up to 5 minutes for \
              them to expire",
         ),
+        (Operation::DeleteInvitationRooms(_), Fault::Conflict) => Some(
+            "a bot is still answering in one of these rooms; wait until it has ended, count \
+             again with --dry-run, then retry",
+        ),
+        (Operation::DeleteInvitationRooms(_), Fault::Invalid) => Some(
+            "the engine's secret key could not be used; run the command in the engine \
+             container, with the same key and AI home as the engine, then retry",
+        ),
         (Operation::Revoke(_), Fault::Invalid) => {
             Some("no device or node has that ID; list them with `croffle-engine devices`")
         }
@@ -414,6 +501,40 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
             // Only the link goes to stdout, so scripts can capture it.
             println!("{origin}/#pair={token}");
         }
+        Operation::DeleteInvitationRooms(None) => count_rooms(pool).await?,
+        Operation::DeleteInvitationRooms(Some(total)) => {
+            delete_rooms(pool, *total)
+                .await
+                .map_err(|stopped| match stopped {
+                    Stopped::Failed(fault) => Some(fault),
+                    Stopped::Total(found) => {
+                        eprintln!(
+                            "croffle-engine: stopped: there are {found} such rooms now, not {total}"
+                        );
+                        eprintln!("  next: count again with --dry-run and confirm that total");
+                        None
+                    }
+                })?;
+        }
+        Operation::RoomsInLog(None) => show_rooms(&people::log::survey(pool).await?),
+        Operation::RoomsInLog(Some(false)) => {
+            people::log::set_in_log(pool, false).await?;
+            println!("in log: off (set by the operator)");
+        }
+        Operation::RoomsInLog(Some(true)) => {
+            let survey = people::log::survey(pool).await?;
+            if survey.verified != survey.rooms {
+                show_rooms(&survey);
+                eprintln!("croffle-engine: refused: not every room in the log equals its original");
+                eprintln!(
+                    "  next: keep the engine running, which copies what is missing and replaces \
+                     what differs when it starts and once a day, then retry"
+                );
+                return Err(None);
+            }
+            people::log::set_in_log(pool, true).await?;
+            println!("in log: on (set by the operator)");
+        }
         Operation::Devices => {
             let devices = auth.devices().await?;
             if devices.is_empty() {
@@ -430,6 +551,95 @@ async fn execute(pool: &PgPool, operation: &Operation) -> Result<(), Option<Faul
         }
         Operation::Grant { node, scopes } => nodes::grant(pool, *node, *scopes).await?,
     }
+    Ok(())
+}
+
+/// Counts and room IDs, never a name or a text.
+fn show_rooms(survey: &people::log::Survey) {
+    println!(
+        "in log: {} (set by the {})",
+        if survey.in_log { "on" } else { "off" },
+        if survey.by_operator {
+            "operator"
+        } else {
+            "engine"
+        },
+    );
+    println!(
+        "rooms {}: copied {}, verified {}, differing {}",
+        survey.rooms,
+        survey.copied,
+        survey.verified,
+        survey.differing.len(),
+    );
+    for room in &survey.differing {
+        println!("differing {room}");
+    }
+}
+
+/// The counts go to stdout, one line per account and the total last.
+async fn count_rooms(pool: &PgPool) -> Result<(), Fault> {
+    let accounts = invitation_rooms::survey(pool).await?;
+    for account in &accounts {
+        let rooms = &account.rooms;
+        println!(
+            "account {}: started here {} open, {} closed; joined {} open, {} closed; \
+             with posts {}; latest {}",
+            account.id,
+            rooms.started_open,
+            rooms.started_closed,
+            rooms.joined_open,
+            rooms.joined_closed,
+            rooms.with_posts,
+            rooms.latest.as_deref().unwrap_or("none"),
+        );
+    }
+    let total = invitation_rooms::total(&accounts);
+    println!("total {total}");
+    eprintln!("Nothing was changed.");
+    if total > 0 {
+        eprintln!(
+            "Deleting cannot be undone. Back up the database and check that the backup can be \
+             restored. Then, while the engine is running, run\n  \
+             croffle-engine delete-invitation-rooms --confirm {total}"
+        );
+    }
+    Ok(())
+}
+
+async fn delete_rooms(pool: &PgPool, total: i64) -> Result<(), Stopped> {
+    eprintln!(
+        "Closing the open rooms and telling other servers. This can take a few minutes; nothing \
+         is deleted yet."
+    );
+    let untold = invitation_rooms::close(pool, total, invitation_rooms::GUEST_WAIT).await?;
+    if !untold.is_empty() {
+        println!("These servers did not confirm that a room is closed; it may look open there:");
+        for peer in untold {
+            println!("  {peer}");
+        }
+    }
+    let erased = match invitation_rooms::erase(pool, total).await {
+        Ok(erased) => erased,
+        Err(stopped) => {
+            eprintln!(
+                "Stopped while deleting. Accounts that were done stay done, the others still \
+                 have all their rooms, now closed. Count again with --dry-run before retrying."
+            );
+            return Err(stopped);
+        }
+    };
+    println!("Deleted {} rooms with their history.", erased.rooms);
+    println!(
+        "Not deleted, because this command cannot:\n  \
+         - the events of {} hidden chats in which bots answered these rooms: the chats are \
+         marked deleted, but the log keeps what was said in them\n  \
+         - notes that a bot made from these rooms\n  \
+         - sessions at the AI providers\n  \
+         - backups\n  \
+         - the copies of the other people in these rooms",
+        erased.hidden_chats
+    );
     Ok(())
 }
 
@@ -536,6 +746,7 @@ async fn run() -> ExitCode {
     let web_assets = web.as_ref().map(web::WebAssets::asset_count);
     let nodes = Hub::with_browser_socket(browser::SOCKET.into());
     let mut state = http::AppState::with_nodes(pool.clone(), ai, nodes);
+    state.stream_answers = croffle_engine::people::stream_from_env();
     if let Some(web) = web {
         state = state.with_web(web);
     }
@@ -592,6 +803,7 @@ async fn run() -> ExitCode {
     let result = tokio::select! {
         result = server::serve(listener, app, ingress.clone(), shutdown) => result,
         never = federation::worker(&state) => match never {},
+        never = people::log::worker(&state) => match never {},
     };
     drop(state);
     pool.close().await;
@@ -777,6 +989,18 @@ mod tests {
             (&["revoke"][..], ID_HINT),
             (&["revoke", "x"][..], ID_HINT),
             (&["grant", "0", "shell"][..], ID_HINT),
+            (&["rooms-in-log"][..], LOG_HINT),
+            (&["rooms-in-log", "auto"][..], LOG_HINT),
+            (&["delete-invitation-rooms"][..], ROOMS_HINT),
+            (&["delete-invitation-rooms", "--confirm"][..], ROOMS_HINT),
+            (
+                &["delete-invitation-rooms", "--confirm", "-1"][..],
+                ROOMS_HINT,
+            ),
+            (
+                &["delete-invitation-rooms", "--confirm", "2", "--dry-run"][..],
+                ROOMS_HINT,
+            ),
         ] {
             assert!(
                 matches!(parse(args), Err(Some(text)) if text == hint),

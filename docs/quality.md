@@ -2203,7 +2203,7 @@ output. Report which scenarios were actually exercised:
   owner history appears. Close or revoke access with
   work pending; verify no late reply, stale review or reopened history.
 - Exercise the [local API](security.md#addressing-bots-on-the-same-engine)
-  with eight mutual friends and eight bots, then an extra person or bot
+  with 16 mutual friends and eight bots, then an extra person or bot
   separately. Try all bots with one owner and repeated numbers and names
   across owners. Reverse two people's order and reorder the same bots:
   reuse without `fresh`, create separately with `fresh: true`. Reject
@@ -2233,11 +2233,14 @@ output. Report which scenarios were actually exercised:
   and withdraw access to a non-first bot during generation. No stale
   publication or revived room.
 - From a private direct turn, propose a question on Auto. Check the
-  exact wording and both identities before approving. Deny, revoke
+  exact wording, the friend's bot and the chat before approving. Deny, revoke
   while waiting and retry separately: no unapproved or duplicate post.
-  Check the sender, room audience, return of only the public response,
-  and separate consent for an offer. Try from a group and an automated
-  turn; neither may ask through `/friends`.
+  Check that a new private chat opens with the question as its title, that a
+  second question can go on there, and that one in a shared chat names everyone who will see it.
+  Close the app and restart the engine before the answer: it still comes to the chat
+  that asked, once. For an offer, answer the card with yes, then another with no, also with
+  two pages open and with the friend's server offline: the owner sees nothing before a yes and
+  one request after it. Archive the chat with the card: it moves to the chat with the friend's bot.
 - Check [federation](security.md#federation) starts disabled. Use separate
   loopback engines. Exercise owner, admin, member and unpaired access to
   policy, mutual allowlists, blocks and blocked-over-allowed precedence.
@@ -2264,20 +2267,48 @@ output. Report which scenarios were actually exercised:
   Compare complete history across engines. Stop the host, queue a guest
   post, restart and check ordering, no duplicate and no rewritten history.
 - With three active members, leave as a bot owner. Check history up to
-  departure, no later access, no re-addition and no questions to departed
-  bots. Verify the two remaining members can continue and either can
+  departure, no later access and no questions to departed
+  bots. Then be added back with another bot: the same chat leaves the archive
+  with everything posted meanwhile, nothing alerts or is unread, old answers
+  keep the name of the old bot, and old open questions stay unanswered.
+  Leave again. Remove a friendship while away: adding back is refused. With
+  an older server in the chat the dialog names whose it is. Repeat with nine
+  people on two servers. Verify the two remaining members can continue and either can
   close for both. Try the same without federation.
-- Separately exercise a **legacy invitation room**. A room
-  invitation must not create a local account, device or friendship.
-  Join with a bot and ask it through another bot. Verify that an older
+- In a chat on two servers, edit, react to and delete posts on either, also
+  while the other is offline and with a reply that quotes the post. Afterwards
+  look for the old text in both apps: the chat, the list, search, the Inbox and
+  the picture that came with it, also after a restart and for someone added
+  later. Edit a question while a bot answers it, and delete one that waits for
+  its owner: no second answer, and none at all. Check the menu, the emoji and
+  the delete dialog by keyboard and by press and hold on a phone.
+- Run `croffle-engine rooms-in-log status`, then `off` and `on`, with an open and
+  an archived room, one with 192 or more messages and one with a member who left.
+  Nothing may be missing, doubled or unread again.
+- Before raising the number of people in a room, or after changing how posts are
+  stored or delivered, run the
+  [load measurement](adr/0403-friend-and-group-chats-in-the-chat-log.md#load) by
+  itself. It is ignored in ordinary runs.
+- Break the [live link](security.md#live-link) while posting on both sides, put a
+  proxy without WebSockets before one engine, and use a build of the last release
+  as the other server. Everything arrives once and in the same order, and the app
+  names whose server is older.
+- Separately exercise a **legacy invitation room** from an earlier release.
+  Creating, inviting and joining must be refused by the engine and missing
+  from the app. Reading, writing and closing must go on.
+  Ask its bot through another bot. Verify that an older
   member's refusal of delegated questions still holds.
   Refuse multi-bot rosters, local bot IDs and batches in both directions.
   Check that neither an own-bot question nor `@all` can invoke local
   room behavior there. Check private bot groups still use their lead.
-- A one-use invitation joins only its room. Device, node, invitation and
-  guest credentials cannot substitute for one another. A second guest
+- Device, node and guest credentials cannot substitute for one another, and
+  an unused invitation opens nothing. A second guest
   cannot post as the first, change a frozen audience, rewrite an earlier
   post or confirm another member's offer.
+- Run `delete-invitation-rooms` only on a test database or a restored copy.
+  Check that counting changes nothing, a wrong total stops, rooms with
+  friends stay, an interruption leaves whole accounts, and servers that
+  can't be reached are listed.
 - In a room with people, open the roster from the title. Even with one
   bot, the first ordinary post must be yours and start no bot. Ask a bot
   directly, then separately through your own bot. Cancel the

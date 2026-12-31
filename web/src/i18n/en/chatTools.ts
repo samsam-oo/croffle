@@ -621,6 +621,7 @@ export default {
   "chatTools.automation.assignment": "Delegated task",
   "chatTools.automation.botMessage": "Message from another bot",
   "chatTools.automation.report": "Task results",
+  "chatTools.automation.friendResult": "Update from a friend’s bot",
   "chatTools.automation.resumed": "resumed after a restart",
   "chatTools.shot": "{title} screenshot",
   "chatTools.shot.open": "Open {title} screenshot",

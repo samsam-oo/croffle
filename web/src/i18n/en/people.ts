@@ -144,16 +144,6 @@ export default {
   "people.ask.start": "Start chat",
   "people.ask.startWith": "Start chat with {count} bots",
 
-  "people.delegate": "Ask a friend’s bot",
-  "people.delegate.asked": "{from} asked {to}",
-  "people.delegate.bot": "Friend’s bot",
-  "people.delegate.choose": "Choose a bot",
-  "people.delegate.closed": "Closed",
-  "people.delegate.confirm":
-    "{bot} will ask {target}. You and {address} see the question and reply.",
-  "people.delegate.history": "Questions for friends’ bots",
-  "people.delegate.sent": "Question sent to the shared chat.",
-
   "people.brief": "Private brief",
   "people.brief.asking": "Asking…",
   "people.brief.cancel": "Cancel private brief",
@@ -199,6 +189,83 @@ export default {
   "people.field.toAllBots": "Message all {count} bots",
   "people.field.toEveryone": "Message everyone",
   "people.field.toOne": "Message {name}",
+
+  "people.field.friendsBot":
+    "Your friend may learn what this is about when their bot works on it.",
+
+  "people.answering": "{bot} is answering…",
+  "people.typing": {
+    one: "{names} is typing…",
+    other: "{names} are typing…",
+  },
+  "people.typing.several": "Several people are typing…",
+  "people.withheld": "Hidden, because it looks like it has a password or key.",
+
+  "people.line.joined": "{names} joined",
+  "people.line.joined.you": "You joined",
+  "people.line.left": "{names} left",
+  "people.line.left.you": "You left",
+  "people.line.renamed": "{who} named the chat {name}",
+  "people.line.renamed.you": "You named the chat {name}",
+
+  "people.read.open": "Read by",
+  "people.read.read": "Read",
+  "people.read.title": "Who has read this",
+  "people.read.unread": "Not read yet",
+  "people.read.untold":
+    "Not known for {names}. Their server has an older version of Croffle.",
+  "people.read.waiting": {
+    one: "{count} person hasn’t read this",
+    other: "{count} people haven’t read this",
+  },
+
+  "people.notSent.why":
+    "Someone joined or left while this was on its way. Send it again to the people who are here now.",
+
+  "people.older":
+    "Some features aren’t available here yet. The Croffle server of {names} needs an update.",
+  "people.rename.older":
+    "This chat can’t be renamed yet. The Croffle server of {names} needs an update first.",
+  "people.rename.unavailable": "This chat can’t be renamed right now.",
+  "people.files.older":
+    "Images and files can’t be sent here yet. The Croffle server of {names} needs an update first.",
+  "people.edit": "Edit",
+  "people.edit.hint":
+    "Enter to save, Shift+Enter for a new line, Escape to cancel.",
+  "people.edit.older":
+    "Messages can’t be edited, deleted or reacted to here yet. The Croffle server of {names} needs an update first.",
+  "people.edit.save": "Save",
+  "people.edit.unavailable":
+    "Messages can’t be edited, deleted or reacted to in this chat right now.",
+  "people.edited": "edited",
+  "people.delete": "Delete",
+  "people.delete.confirm": "Delete",
+  "people.delete.copies": "Copies on other servers and in backups may remain.",
+  "people.delete.everyone": "Deleted for everyone in this chat.",
+  "people.delete.title": "Delete this message?",
+  "people.react": "React",
+  "people.react.chip": {
+    one: "{emoji}, {count} person: {names}",
+    other: "{emoji}, {count} people: {names}",
+  },
+  "people.react.group": "Reactions",
+  "people.react.heart": "Heart",
+  "people.react.laugh": "Laugh",
+  "people.react.party": "Celebrate",
+  "people.react.sad": "Sad",
+  "people.react.surprise": "Surprised",
+  "people.react.thanks": "Thanks",
+  "people.react.thumbsDown": "Thumbs down",
+  "people.react.thumbsUp": "Thumbs up",
+  "people.react.who": "Who reacted",
+  "people.change.deleting": "Deleting…",
+  "people.change.discard": "Leave it as it is",
+  "people.change.notDeleted":
+    "Not deleted yet, because someone joined or left.",
+  "people.change.notEdited": "Edit not sent, because someone joined or left.",
+  "people.change.saving": "Sending your edit…",
+  "people.files.unavailable":
+    "Images and files can’t be sent in this chat right now.",
 
   "people.review": "Private requests",
   "people.review.allow": "Allow once",
@@ -252,37 +319,26 @@ export default {
   "people.expand.failed": "Couldn’t load members and bots.",
   "people.expand.history": "New members can see the full chat history.",
   "people.expand.loading": "Loading members and bots…",
+  "people.expand.left": "Left this chat before",
   "people.expand.none": "No other friends or bots are available.",
+  "people.expand.older":
+    "These people can’t be added yet. The Croffle server of {names} needs an update first.",
   "people.expand.private": "Private chat",
   "people.expand.reload": "Reload choices",
   "people.expand.separate": "Separate group with {bots}",
   "people.expand.start": "Start new chat",
 
-  "people.room.agree": "I trust this host and agree to share with this room",
-  "people.room.bot": "Bring a bot",
-  "people.room.bot.none": "No bot",
+  "people.room.alone":
+    "Nobody can join this room any more. Close it and start a chat with friends instead.",
   "people.room.closeAll": "Close for everyone",
   "people.room.closed": "Room closed.",
-  "people.room.host": "Room host",
-  "people.room.join": "Join room",
   "people.room.leave": "Leave room",
   "people.room.log": "Room messages",
   "people.room.start": "Start room",
-  "people.room.visible":
-    "Everyone sees your name ({name}), account ID, and messages.",
-  "people.room.visibleBot":
-    "Everyone sees your name ({name}), account ID, bot and messages.",
   "people.room.waiting": "Waiting for the host to start.",
-  "people.invite": "One-use invite",
-  "people.invite.another": "Create another invite",
-  "people.invite.copied": "Invite copied.",
-  "people.invite.copy": "Copy invite",
-  "people.invite.copyFailed": "Copy the selected invite manually.",
-  "people.invite.create": "Create invite",
-  "people.invite.invalid":
-    "Paste a complete room invite, not a device pairing link.",
-  "people.invite.limits": "One use · 10 minutes",
 
+  "people.problem.changedOften":
+    "You changed this message too often. Write a new one instead.",
   "people.problem.addressUnreachable":
     "Could not send the request. Check the address or your server’s federation.",
   "people.problem.alreadyConnected":
@@ -304,6 +360,10 @@ export default {
     "Can’t create member workspaces. Ask the server operator to check database permissions.",
   "people.problem.notShared":
     "Everyone must be friends, with each bot shared with everyone.",
+  "people.problem.filesOldServer":
+    "Not sent. Someone’s Croffle server needs an update before it takes images and files.",
+  "people.problem.oldServer":
+    "Someone’s Croffle server needs an update before this works.",
   "people.problem.privateDenied":
     "No access to this private chat. Refresh and try again.",
   "people.problem.privateUnsupported":
@@ -316,10 +376,6 @@ export default {
     "This changed on another device. Review the latest version and try again.",
   "people.problem.roomFull":
     "Chat limit reached. Start a new chat to keep talking.",
-  "people.problem.roomInvite":
-    "Use a reachable HTTPS engine address to invite people.",
-  "people.problem.roomJoin":
-    "Could not join. Check the host and ask for a fresh invite.",
   "people.problem.roomLimited": "Limit reached. Check the room and try again.",
   "people.problem.roomRefused":
     "The engine refused this. Remove any keys or secrets from your text.",

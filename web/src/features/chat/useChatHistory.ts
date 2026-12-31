@@ -582,7 +582,9 @@ function build(
   tail: bigint | null,
   paged: boolean,
 ): View {
-  const last = live.at(-1)?.cursor ?? 0n;
+  const newest = live.at(-1)?.cursor ?? 0n;
+  // Nothing may have come since what the history alone has.
+  const last = tail !== null && tail > newest ? tail - 1n : newest;
   if (!paged) {
     const own = live.filter((event) => event.sessionId === state.sessionId);
     return {
@@ -739,6 +741,8 @@ function locate(
   target: ChatEvent,
   apart: boolean,
 ): bigint | null {
+  // An entry of a friend or group chat stands for itself.
+  if (target.post !== undefined) return target.cursor;
   const items = buildTimeline(events, target.sessionId);
   const passed = (events[0]?.cursor ?? 0n) > target.cursor;
   const message = passed

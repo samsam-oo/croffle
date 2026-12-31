@@ -6,6 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { cloneElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "../../i18n";
@@ -196,6 +197,15 @@ describe("what an alert says", () => {
     expect(location.pathname).toBe("/chats/inbox");
     expect(dismiss).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("tells of a friend's post as a message, not as a question", () => {
+    const alert = { ...QUESTION, title: "Weekend trip" };
+    render(cloneElement(banner(alert), { friends: true }));
+    expect(screen.getByText("New message")).toBeVisible();
+    expect(screen.queryByText("Answer needed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    expect(button("Open in chat")).toBeVisible();
   });
 
   it("does not repeat the type where the question cannot be shown", () => {

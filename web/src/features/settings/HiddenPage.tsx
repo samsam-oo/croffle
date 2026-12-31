@@ -1,4 +1,4 @@
-import { Eye, Search } from "lucide-react";
+import { Eye, Search, Users } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useT, type t as Translate } from "../../i18n";
@@ -58,9 +58,15 @@ function hiddenIn(
       return {
         key: String(chat.id),
         title: chatTitle(chat, names),
-        lead: (
-          <BotAvatar name={names.get(chat.botId) ?? ""} botId={chat.botId} />
-        ),
+        lead:
+          chat.room === undefined ? (
+            <BotAvatar name={names.get(chat.botId) ?? ""} botId={chat.botId} />
+          ) : (
+            <Users
+              aria-hidden="true"
+              className="size-5 shrink-0 text-muted-foreground"
+            />
+          ),
         // No row of the chat list tells what runs here.
         detail:
           running === undefined

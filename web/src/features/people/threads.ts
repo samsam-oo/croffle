@@ -1,11 +1,14 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { t, useLocale } from "../../i18n";
-import type { Engine } from "../connection";
+import { attachmentsLabel } from "../chat/text";
+import type { Engine, LastMessage } from "../connection";
+import { Kept } from "../chat/kept";
 import { directLabel, displayLabels, type ChatLabel } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
 import { handle } from "./address";
+import { rosterBot, shownText } from "./roomLog";
 import { chatParticipants, roomBotLabel } from "./roomMentions";
 import {
   isDirectReview,
@@ -13,6 +16,7 @@ import {
   repeatedNames,
   type Contact,
   type Local,
+  type Message,
   type People,
   type Timeline,
 } from "./types";
@@ -38,6 +42,8 @@ export interface SharedThread {
   closed?: boolean;
   /** Closed-room history only; kept by reference for explicit archive search. */
   readonly history?: Pick<Local, "room" | "sent_at"> | undefined;
+  /** The room, where its posts are in the log. */
+  readonly log?: Local | undefined;
   pending: boolean;
   unread: number;
 }
@@ -61,11 +67,75 @@ function givenTitle(
     : oneLine(title);
 }
 
+/** Who wrote a post, as the chat list says it. */
+function speakerOf(
+  { me, room: { members } }: Pick<Local, "me" | "room">,
+  {
+    author,
+    author_bot: bot,
+    via_bot: viaBot,
+  }: Pick<Message, "author" | "author_bot" | "via_bot">,
+  say = t,
+): string {
+  if (viaBot)
+    return say("people.chat.previewBot", {
+      name: roomBotLabel(members, author, bot, say),
+    });
+  if (author === me) return say("people.you");
+  const member = members.find(({ id }) => id === author);
+  return member === undefined ? "" : memberLabel(member, members);
+}
+
+/** Who wrote a post of the log; empty while the room is not known. */
+export function postSpeaker(
+  local: Local | undefined,
+  { author = "", authorBot = 0 }: Pick<LastMessage, "author" | "authorBot">,
+  say = t,
+): string {
+  if (local === undefined) return "";
+  const bot =
+    authorBot === 0
+      ? undefined
+      : rosterBot(local.room.members, author, authorBot, null);
+  return speakerOf(
+    local,
+    {
+      author,
+      via_bot: authorBot !== 0,
+      ...(bot === undefined ? {} : { author_bot: bot }),
+    },
+    say,
+  );
+}
+
+/**
+ * The latest post of a chat on one line, led by who wrote it, but for the
+ * other person where there is nobody else.
+ */
+export function postPreview(
+  thread: SharedThread | undefined,
+  post: LastMessage,
+  say = t,
+): string {
+  const local = thread?.log;
+  const text =
+    shownText(post.text, say) ||
+    attachmentsLabel(post.imageCount ?? 0, post.fileCount ?? 0, say);
+  const alone =
+    thread?.oneToOne === true &&
+    thread.bots?.length === 0 &&
+    post.author !== local?.me;
+  const speaker = alone ? "" : postSpeaker(local, post, say);
+  return oneLine(speaker === "" ? text : `${speaker}: ${text}`);
+}
+
 /** A legacy invitation host can name any ID. Only Friends chats claim contacts. */
 function thread(
   local: Local,
   friends: Map<string, Contact>,
   repeated: ReadonlySet<string>,
+  /** What the chat tree calls it. */
+  asked: string | undefined,
 ) {
   const { room, me } = local;
   const others = room.members.filter(
@@ -105,8 +175,11 @@ function thread(
   const direct = room.direct === true;
   const oneToOne = direct || (others.length === 1 && !group);
   let label: ChatLabel;
-  if (direct) label = { heading: botNames };
-  else if (oneToOne) {
+  if (direct) {
+    // The engine names one by its first question, once there is one.
+    const own = oneLine(asked ?? "");
+    label = directLabel(botNames, own === room.title ? null : own || null);
+  } else if (oneToOne) {
     const name = peerLabel ?? oneLine(names.join(", "));
     label = directLabel(
       bots.length === 0 ? name : `${name} · ${botNames}`,
@@ -122,23 +195,25 @@ function thread(
     };
   }
   const directOwner = direct ? (peerLabel ?? names[0]) : undefined;
-  const message = room.messages.at(-1);
-  const author = room.members.find(({ id }) => id === message?.author);
-  const speaker = message?.via_bot
-    ? t("people.chat.previewBot", {
-        name: roomBotLabel(room.members, message.author, message.author_bot),
-      })
-    : author?.id === me
-      ? t("people.you")
-      : author && (peer === undefined || bots.length > 0)
-        ? memberLabel(author, room.members)
-        : undefined;
+  const message = room.messages.findLast(
+    ({ kind, deleted }) =>
+      kind !== "change" && kind !== "note" && deleted !== true,
+  );
+  const speaker =
+    message === undefined ||
+    // The other person, where there is nobody else.
+    (!message.via_bot &&
+      message.author !== me &&
+      peer !== undefined &&
+      bots.length === 0)
+      ? ""
+      : speakerOf(local, message);
   const preview =
     message === undefined
       ? room.status === "open"
         ? t("people.chat.inviting")
         : t("people.chat.empty")
-      : oneLine(speaker ? `${speaker}: ${message.text}` : message.text);
+      : oneLine(speaker === "" ? message.text : `${speaker}: ${message.text}`);
   return {
     id: room.id,
     title: label.heading,
@@ -185,7 +260,8 @@ export function useThreads(
   {
     roomReads: reads = NO_READS,
     markRead,
-  }: Pick<Engine, "roomReads" | "markRead"> = {},
+    tree,
+  }: Pick<Engine, "roomReads" | "markRead" | "tree"> = {},
 ): SharedThread[] {
   // The summaries have texts of the app in them.
   const locale = useLocale();
@@ -206,8 +282,21 @@ export function useThreads(
     if (reading !== null && seen > 0)
       markRead?.({ room: reading, count: seen });
   }, [markRead, reading, seen]);
+  const [kept] = useState(() => new Kept<ReadonlyMap<string, string>>());
+  const titles = useMemo(
+    () =>
+      kept.of(
+        new Map(
+          tree?.chats.flatMap(({ room, title }) =>
+            room === undefined ? [] : [[room, title]],
+          ),
+        ),
+      ),
+    [kept, tree?.chats],
+  );
   const [last, setLast] = useState({
     people: null as People | null,
+    titles,
     contacts,
     reading,
     reads,
@@ -218,6 +307,7 @@ export function useThreads(
   if (people === null) return NONE;
   if (
     people === last.people &&
+    titles === last.titles &&
     contacts === last.contacts &&
     reading === last.reading &&
     reads === last.reads &&
@@ -236,16 +326,15 @@ export function useThreads(
     if (isDirectReview(local)) continue;
     const { id, messages, status } = local.room;
     const closed = status === "closed";
-    // A mark can be ahead of the messages polled here so far.
+    // A mark can be ahead of the messages polled here so far. What came before
+    // I did, also when I came back, is history.
     const before = Math.max(
       reads.get(id) ?? 0,
+      local.room.members.find((member) => member.id === local.me)
+        ?.joined_after ?? 0,
       closed || last.people === null || reading === id
         ? messages.length
-        : (last.counts.get(id) ??
-            // A first delivery can contain both history and new posts.
-            local.room.members.find((member) => member.id === local.me)
-              ?.joined_after ??
-            0),
+        : (last.counts.get(id) ?? 0),
     );
     counts.set(id, before);
     // A poll can include a post I sent before leaving the chat. As in the
@@ -253,7 +342,13 @@ export function useThreads(
     let unread = 0;
     for (let index = before; index < messages.length; index += 1) {
       const message = messages[index];
-      if (!message || (message.author === local.me && !message.via_bot))
+      if (
+        !message ||
+        message.kind === "change" ||
+        message.kind === "note" ||
+        message.deleted === true ||
+        (message.author === local.me && !message.via_bot)
+      )
         continue;
       // A multi-address question is appended atomically in adjacent rows.
       if (
@@ -263,9 +358,10 @@ export function useThreads(
         unread++;
     }
     threads.push({
-      ...thread(local, friends, repeated),
+      ...thread(local, friends, repeated, titles.get(id)),
       closed,
-      history: closed ? local : undefined,
+      history: closed && local.log === undefined ? local : undefined,
+      log: local.log === undefined ? undefined : local,
       pending: !closed && pending.has(id),
       unread,
     });
@@ -273,6 +369,15 @@ export function useThreads(
   const labels = displayLabels(threads, ({ title }) => title);
   for (const entry of threads)
     entry.title = labels.get(entry.id) ?? entry.title;
-  setLast({ people, contacts, reading, reads, locale, counts, threads });
+  setLast({
+    people,
+    titles,
+    contacts,
+    reading,
+    reads,
+    locale,
+    counts,
+    threads,
+  });
   return threads;
 }

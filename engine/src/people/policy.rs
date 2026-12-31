@@ -4,13 +4,29 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{CANCEL, CONFIRM, Member, Message, Timeline, check_text};
+use croffle_proto::MAX_CREATED_AT_MS;
+
+use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text, edits, files};
 use crate::Fault;
 
-pub(super) const MAX_MEMBERS: usize = 8;
+/// Most people in a room at once. With all of them on one engine,
+/// 1,000 earlier posts and 20 new ones a second, everyone has 95 of 100 posts
+/// within half a second (tests/chats/accounts/social/load.rs).
+pub(crate) const MAX_MEMBERS: usize = 16;
+/// The same where a server does not support [`LARGE`], and in a room of an
+/// invitation code. There whoever left still counts, and so do their bots.
+pub(super) const OLD_MEMBERS: usize = 8;
 pub(super) const MAX_BOTS: usize = 8;
+/// Most memberships a room ever has, counting those of whoever came back.
+pub(super) const MAX_PERIODS: usize = 64;
+/// What a server supports that knows several memberships of one person.
+pub(crate) const REJOIN: &str = "rejoin";
+/// The same for more than [`OLD_MEMBERS`] people.
+pub(crate) const LARGE: &str = "large_rooms";
 pub(super) const MAX_MESSAGES: usize = 256;
 const MAX_TEXT: usize = 4096;
+/// The kind of a room event, which nobody can answer.
+pub(super) const NOTE: &str = "note";
 // check_text excludes controls other than tab, CR and LF. JSON can therefore
 // at most double the text, leaving 128 KiB for the roster, IDs and framing.
 const MAX_TOTAL_TEXT: usize = 448 * 1024;
@@ -59,8 +75,21 @@ fn direct_audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
 
 fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     direct_audience(room, scope)?;
+    let active = room.members.iter().filter(|m| m.left_after.is_none());
+    let (people, seats) = if scope == Scope::Exchange {
+        (OLD_MEMBERS, OLD_MEMBERS)
+    } else {
+        (MAX_MEMBERS, MAX_PERIODS)
+    };
     if !valid_id(&room.id)
-        || !(1..=MAX_MEMBERS).contains(&room.members.len())
+        || active.count() > people
+        || !(1..=seats).contains(
+            &room
+                .members
+                .iter()
+                .map(|m| 1 + m.earlier.len())
+                .sum::<usize>(),
+        )
         || room.members[0].id != room.host
     {
         return Err(Fault::Invalid);
@@ -69,22 +98,27 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     let mut bots = 0;
     for (index, member) in room.members.iter().enumerate() {
         if !valid_id(&member.id)
-            || member.joined_after > room.messages.len()
+            || member.joined_after > room.count()
             || (member.joined_after != 0 && (room.direct || scope == Scope::Exchange))
             || member.left_after.is_some_and(|end| {
                 scope == Scope::Exchange
                     || room.direct
                     || end < member.joined_after
-                    || end > room.messages.len()
+                    || end > room.count()
             })
+            || (!member.earlier.is_empty() && (room.direct || scope == Scope::Exchange))
             || room.members[..index].iter().any(|m| m.id == member.id)
             || (member.allow_bots && (room.direct || member.bot.is_none()))
         {
             return Err(Fault::Invalid);
         }
         label(&member.name, 80)?;
-        bots += usize::from(member.bot.is_some()) + member.bots.len();
-        if bots > MAX_BOTS {
+        former(member)?;
+        let own = usize::from(member.bot.is_some()) + member.bots.len();
+        if member.left_after.is_none() {
+            bots += own;
+        }
+        if own.max(bots) > MAX_BOTS {
             return Err(Fault::Invalid);
         }
         if !member.bots.is_empty() {
@@ -106,8 +140,60 @@ fn audience(room: &Timeline, scope: Scope) -> Result<(), Fault> {
     Ok(())
 }
 
+/// The earlier memberships of one person come one after the other, before the
+/// present one.
+pub(super) fn former(member: &Member) -> Result<(), Fault> {
+    let mut end = 0;
+    for period in &member.earlier {
+        if period.joined_after < end
+            || period.left_after < period.joined_after
+            || period.bots.len() > MAX_BOTS
+        {
+            return Err(Fault::Invalid);
+        }
+        end = period.left_after;
+        let mut previous = 0;
+        for bot in &period.bots {
+            if bot.id <= previous || bot.allow_bots {
+                return Err(Fault::Invalid);
+            }
+            bot_name(&bot.name)?;
+            previous = bot.id;
+        }
+    }
+    if end > member.joined_after {
+        return Err(Fault::Invalid);
+    }
+    Ok(())
+}
+
+/// What every server must support that keeps a room with `members`.
+pub(super) fn needed(members: &[Member]) -> impl Iterator<Item = &'static str> {
+    let bots = members
+        .iter()
+        .map(|m| usize::from(m.bot.is_some()) + m.bots.len())
+        .sum();
+    let returned = members.iter().any(|m| !m.earlier.is_empty());
+    (returned.then_some(REJOIN).into_iter()).chain(large(members.len(), bots))
+}
+
+/// The same for the number of people who are or were there, and their bots.
+pub(super) fn large(people: usize, bots: usize) -> Option<&'static str> {
+    (people > OLD_MEMBERS || bots > MAX_BOTS).then_some(LARGE)
+}
+
 // Never interpret an omitted selector as the first bot of a multi-bot owner.
-fn check_bot(member: &Member, id: Option<i64>) -> Result<(), Fault> {
+fn check_bot(member: &Member, id: Option<i64>, at: usize) -> Result<(), Fault> {
+    let then = member
+        .earlier
+        .iter()
+        .find(|period| (period.joined_after..period.left_after).contains(&at));
+    if let Some(period) = then {
+        return match id {
+            Some(id) if period.bots.iter().any(|bot| bot.id == id) => Ok(()),
+            _ => Err(Fault::Invalid),
+        };
+    }
     match id {
         Some(id) if member.bots.iter().any(|bot| bot.id == id) => Ok(()),
         Some(_) => Err(Fault::Invalid),
@@ -124,7 +210,7 @@ fn sender(
     via_bot: bool,
     author_bot: Option<i64>,
     target_bot: Option<i64>,
-    scope: Scope,
+    (scope, at): (Scope, usize),
 ) -> Result<(), Fault> {
     if (!via_bot && author_bot.is_some())
         || (scope == Scope::Exchange && (author_bot.is_some() || target_bot.is_some()))
@@ -159,9 +245,9 @@ fn sender(
     if author == target && (scope == Scope::Exchange || via_bot) {
         return Err(Fault::Forbidden);
     }
-    check_bot(to, target_bot)?;
+    check_bot(to, target_bot, at)?;
     if via_bot {
-        check_bot(from, author_bot)?;
+        check_bot(from, author_bot, at)?;
         if scope == Scope::Exchange && !to.allow_bots {
             return Err(Fault::Forbidden);
         }
@@ -231,25 +317,136 @@ pub(super) fn can_address(
         Scope::Exchange
     };
     direct_audience(room, scope)?;
-    sender(room, author, target, via_bot, author_bot, target_bot, scope)?;
+    let at = room.count();
+    sender(
+        room,
+        author,
+        target,
+        via_bot,
+        author_bot,
+        target_bot,
+        (scope, at),
+    )?;
     if !local {
         usage(room)?.start(target.is_some(), if via_bot { MAX_TEXT } else { 1 })?;
     }
     Ok(())
 }
 
+/// The one place that decides whether the additions to the first format enter
+/// a room. `capable` says that every server in it takes them; an older one
+/// would refuse the post and close the room. `files` says so for pictures and
+/// files. `quote` is what the author's engine adds, `now` the time only the
+/// ordering engine gives.
+pub(super) fn equip(
+    messages: &mut [Message],
+    capable: bool,
+    files: bool,
+    quote: Option<&str>,
+    now: Option<i64>,
+) -> Result<(), Fault> {
+    for msg in messages {
+        if msg.files.is_some() && !(capable && files) {
+            return Err(Fault::Forbidden);
+        }
+        if capable {
+            if let Some(quote) = quote {
+                msg.quote = Some(quote.to_owned());
+            }
+            msg.sent_at = now;
+        } else if msg.kind == NOTE || msg.quote.is_some() || msg.sent_at.is_some() {
+            return Err(Fault::Forbidden);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the time of `msg`, if any, is one a page can show.
+pub(super) fn dated(msg: &Message) -> bool {
+    msg.sent_at
+        .is_none_or(|at| (0..=MAX_CREATED_AT_MS).contains(&at))
+}
+
+/// Anyone who can write in a room can rename it, never a bot.
+fn note(room: &Timeline, msg: &Message, scope: Scope) -> Result<(), Fault> {
+    if msg.reply_to.is_some()
+        || msg.target.is_some()
+        || msg.target_bot.is_some()
+        || msg.author_bot.is_some()
+        || msg.via_bot
+        || msg.batch.is_some()
+        || msg.quote.is_some()
+        || msg.files.is_some()
+    {
+        return Err(Fault::Invalid);
+    }
+    let author = room
+        .members
+        .iter()
+        .find(|m| m.id == msg.author)
+        .ok_or(Fault::Forbidden)?;
+    if (scope == Scope::LocalPost && author.left_after.is_some())
+        || (room.direct && author.has_bots())
+    {
+        return Err(Fault::Forbidden);
+    }
+    let Renamed { from, to } = serde_json::from_str(&msg.text).map_err(|_| Fault::Invalid)?;
+    label(&from, 120)?;
+    label(&to, 120)?;
+    if from == to {
+        return Err(Fault::Invalid);
+    }
+    if scope == Scope::LocalPost && from != room.title {
+        return Err(Fault::Conflict);
+    }
+    Ok(())
+}
+
 /// Only an original message can address a bot. For subsequent steps the
 /// exact parent determines both the next allowed kind and who can send it.
+///
+/// `at` is the place of `msg`, and `prior` finds an earlier one with its own.
 fn transition<'a>(
     room: &Timeline,
     msg: &Message,
     scope: Scope,
-    prior: impl Fn(&str) -> Option<&'a Message>,
+    at: usize,
+    prior: impl Fn(&str) -> Option<(usize, &'a Message)>,
 ) -> Result<(), Fault> {
-    if !valid_id(&msg.id) || (scope == Scope::Exchange && msg.batch.is_some()) {
+    if !valid_id(&msg.id)
+        || (scope == Scope::Exchange
+            && (msg.batch.is_some()
+                || msg.quote.is_some()
+                || msg.sent_at.is_some()
+                || msg.files.is_some()))
+        || msg.of.is_some()
+        || msg.emoji.is_some()
+        || msg.on.is_some()
+        || !dated(msg)
+    {
         return Err(Fault::Invalid);
     }
-    check_text(&msg.text, MAX_TEXT)?;
+    // The rest of a batch repeats a text that may be empty beside files.
+    if !msg.text.is_empty() || (msg.files.is_none() && msg.batch.is_none()) {
+        check_text(&msg.text, MAX_TEXT)?;
+    }
+    if msg.kind == NOTE && scope != Scope::Exchange {
+        return note(room, msg, scope);
+    }
+    if let Some(files) = &msg.files {
+        if msg.kind != "message" || msg.via_bot {
+            return Err(Fault::Invalid);
+        }
+        files::check(&msg.text, files)?;
+    }
+    // Only a person answers a post by naming it.
+    if let Some(quote) = &msg.quote
+        && (msg.kind != "message"
+            || msg.via_bot
+            || prior(quote).is_none_or(|(_, post)| post.kind == NOTE || edits::is_change(post)))
+    {
+        return Err(Fault::Invalid);
+    }
     let Some(parent_id) = &msg.reply_to else {
         if msg.kind != "message" {
             return Err(Fault::Invalid);
@@ -261,7 +458,7 @@ fn transition<'a>(
             msg.via_bot,
             msg.author_bot,
             msg.target_bot,
-            scope,
+            (scope, at),
         );
     };
     if msg.target.is_some()
@@ -271,16 +468,20 @@ fn transition<'a>(
     {
         return Err(Fault::Invalid);
     }
-    let parent = prior(parent_id).ok_or(Fault::Invalid)?;
-    if scope == Scope::LocalPost
+    let (asked, parent) = prior(parent_id).ok_or(Fault::Invalid)?;
+    // Leaving ends what is open, also for whoever comes back.
+    if scope != Scope::Exchange
         && room
             .members
             .iter()
-            .any(|m| m.left_after.is_some() && (m.id == msg.author || m.id == parent.author))
+            .any(|m| (m.id == msg.author || m.id == parent.author) && !m.stayed(asked, at))
     {
         return Err(Fault::Forbidden);
     }
-    let previous = || parent.reply_to.as_deref().and_then(prior);
+    let previous = || {
+        let (_, message) = prior(parent.reply_to.as_deref()?)?;
+        Some(message)
+    };
     let allowed = match (parent.kind.as_str(), msg.kind.as_str()) {
         ("message", "offer" | "reply") => {
             msg.via_bot
@@ -308,10 +509,37 @@ fn transition<'a>(
     Ok(())
 }
 
+/// The place of the question that `msg` answers or follows.
+fn asked<'a>(
+    msg: &'a Message,
+    prior: impl Fn(&str) -> Option<(usize, &'a Message)>,
+) -> Option<usize> {
+    let (mut at, mut found) = prior(msg.reply_to.as_deref()?)?;
+    while let Some(parent) = &found.reply_to {
+        (at, found) = prior(parent)?;
+    }
+    Some(at)
+}
+
 /// Append to a known valid timeline. An identical retransmission acknowledges
 /// the original post even after closure; it never adds another copy.
 pub(super) fn append(room: &mut Timeline, msg: Message) -> Result<(), Fault> {
     append_one(room, msg, Scope::Exchange)
+}
+
+/// Whether the rules for `messages` need nothing before the latest messages
+/// of the room, unless an ID repeats.
+pub(super) fn recent(room: &Timeline, messages: &[Message], quote: Option<&str>) -> bool {
+    messages.iter().all(|msg| {
+        matches!(msg.kind.as_str(), "message" | NOTE)
+            && msg.reply_to.is_none()
+            && msg.files.is_none()
+            && msg.of.is_none()
+            && quote.or(msg.quote.as_deref()).is_none_or(|quoted| {
+                let mut latest = room.messages.iter();
+                latest.any(|m| m.id == quoted && m.reply_to.is_none() && m.batch.is_none())
+            })
+    })
 }
 
 pub(super) fn append_local(room: &mut Timeline, msg: Message) -> Result<(), Fault> {
@@ -323,9 +551,17 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     if msg.batch.is_some() {
         return Err(Fault::Invalid);
     }
-    let prior = |id: &str| room.messages.iter().find(|m| m.id == id);
-    if let Some(first) = prior(&msg.id) {
-        return if first == &msg {
+    let prior = |id: &str| {
+        let place = room.messages.iter().position(|m| m.id == id)?;
+        Some((room.past + place, &room.messages[place]))
+    };
+    if let Some((_, first)) = prior(&msg.id) {
+        // The author never sends the time the room got.
+        let again = Message {
+            sent_at: first.sent_at,
+            ..msg
+        };
+        return if *first == again {
             Ok(())
         } else {
             Err(Fault::Conflict)
@@ -336,12 +572,56 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     {
         return Err(Fault::Conflict);
     }
-    transition(room, &msg, scope, prior)?;
+    let changes = |of: &str| {
+        let of = of.to_owned();
+        room.messages
+            .iter()
+            .filter(move |m| m.of.as_ref() == Some(&of))
+    };
+    if edits::is_change(&msg) && scope != Scope::Exchange {
+        let earlier = changes(msg.of.as_deref().unwrap_or_default());
+        edits::check(room, &msg, true, prior, earlier)?;
+    } else {
+        transition(room, &msg, scope, room.count(), prior)?;
+        // Nobody hears more of a question that its author deleted.
+        if let Some(at) = asked(&msg, prior) {
+            let first = &room.messages[edits::first(&room.messages, at - room.past)];
+            if changes(&first.id).any(|change| change.kind == edits::DELETE) {
+                return Err(Fault::Conflict);
+            }
+        }
+    }
+    unshared(room.messages.iter().chain([&msg]))?;
     if scope == Scope::Exchange && msg.kind == "message" {
         usage(room)?.record(&msg)?;
     }
     room.messages.push(msg);
+    retitle(room, room.messages.len() - 1);
     Ok(())
+}
+
+/// The ID of a file is all that names it in a room, so it has one content.
+fn unshared<'a>(messages: impl Iterator<Item = &'a Message>) -> Result<(), Fault> {
+    let mut seen = HashSet::new();
+    let mut files = messages.flat_map(|msg| msg.files.iter().flatten());
+    if files.all(|file| seen.insert(file.id.as_str())) {
+        Ok(())
+    } else {
+        Err(Fault::Conflict)
+    }
+}
+
+/// Whether anyone gave the room a name. It keeps that one whoever joins.
+pub(super) fn noted(room: &Timeline) -> bool {
+    room.messages.iter().any(|msg| msg.kind == NOTE)
+}
+
+/// Gives the room the name that the last note from message `at` on tells of.
+pub(super) fn retitle(room: &mut Timeline, at: usize) {
+    let named = room.messages[at..].iter().rfind(|msg| msg.kind == NOTE);
+    if let Some(Renamed { to, .. }) = named.and_then(|msg| serde_json::from_str(&msg.text).ok()) {
+        room.title = to;
+    }
 }
 
 /// The UI collapses a batch to one public post. Never let that hide a
@@ -360,6 +640,10 @@ fn batch_id(messages: &[Message]) -> Result<&str, Fault> {
         if msg.batch != first.batch
             || msg.author != first.author
             || msg.text != first.text
+            || msg.quote != first.quote
+            || msg.sent_at != first.sent_at
+            || (index > 0 && msg.files.is_some())
+            || (msg.text.is_empty() && first.files.is_none())
             || msg.via_bot
             || msg.target.is_none()
             || msg.reply_to.is_some()
@@ -395,8 +679,11 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
         {
             return Err(Fault::Conflict);
         }
-        transition(room, msg, Scope::LocalPost, |_| None)?;
+        transition(room, msg, Scope::LocalPost, room.count(), |id| {
+            room.messages.iter().enumerate().find(|(_, m)| m.id == id)
+        })?;
     }
+    unshared(room.messages.iter().chain(&messages))?;
     room.messages.extend(messages);
     Ok(())
 }
@@ -409,6 +696,7 @@ pub(super) fn validate(room: &Timeline) -> Result<(), Fault> {
 
 pub(super) fn validate_local(room: &Timeline) -> Result<(), Fault> {
     validate_in(room, Scope::LocalHistory)?;
+    unshared(room.messages.iter())?;
     let mut batches = HashSet::new();
     for group in room.messages.chunk_by(|a, b| a.batch == b.batch) {
         if group[0].batch.is_some() && !batches.insert(batch_id(group)?) {
@@ -435,31 +723,45 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
         return Err(Fault::Limited);
     }
     let mut usage = Usage::default();
-    let mut seen: HashMap<&str, (&Message, bool)> = HashMap::with_capacity(room.messages.len());
+    let mut seen: HashMap<&str, (usize, &Message, bool)> =
+        HashMap::with_capacity(room.messages.len());
+    let mut changes: HashMap<&str, Vec<&Message>> = HashMap::new();
     for (position, msg) in room.messages.iter().enumerate() {
         let absent = |id: &str| {
             scope == Scope::LocalHistory
-                && room.members.iter().any(|m| {
-                    m.id == id
-                        && (position < m.joined_after
-                            || m.left_after.is_some_and(|end| position >= end))
-                })
+                && room
+                    .members
+                    .iter()
+                    .any(|m| m.id == id && !m.stayed(position, position))
         };
         if absent(&msg.author) || msg.target.as_deref().is_some_and(absent) {
             return Err(Fault::Forbidden);
         }
         if let Some(parent) = msg.reply_to.as_deref() {
-            let (prior, answered) = seen.get_mut(parent).ok_or(Fault::Invalid)?;
-            if absent(&prior.author) {
-                return Err(Fault::Forbidden);
-            }
+            let (_, _, answered) = seen.get_mut(parent).ok_or(Fault::Invalid)?;
             if *answered {
                 return Err(Fault::Conflict);
             }
             *answered = true;
         }
-        transition(room, msg, scope, |id| seen.get(id).map(|&(m, _)| m))?;
-        if seen.insert(&msg.id, (msg, false)).is_some() {
+        let prior = |id: &str| seen.get(id).map(|&(at, m, _)| (at, m));
+        if edits::is_change(msg) && scope != Scope::Exchange {
+            let earlier = changes.entry(msg.of.as_deref().unwrap_or_default());
+            let earlier = earlier.or_default();
+            edits::check(room, msg, false, prior, earlier.iter().copied())?;
+            earlier.push(msg);
+        } else {
+            transition(room, msg, scope, position, prior)?;
+            if !changes.is_empty()
+                && let Some(at) = asked(msg, prior)
+                && let first = &room.messages[edits::first(&room.messages, at)]
+                && let Some(changes) = changes.get(first.id.as_str())
+                && changes.iter().any(|change| change.kind == edits::DELETE)
+            {
+                return Err(Fault::Conflict);
+            }
+        }
+        if seen.insert(&msg.id, (position, msg, false)).is_some() {
             return Err(Fault::Conflict);
         }
         if scope == Scope::Exchange {
@@ -472,7 +774,7 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::people::RoomBot;
+    use crate::people::{Period, RoomBot};
 
     const HOST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const GUEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -492,12 +794,14 @@ mod tests {
                     name: "Robin".into(),
                     joined_after: 0,
                     left_after: None,
+                    earlier: Vec::new(),
                     bot: (id != OTHER).then(|| "봇".repeat(64)),
                     allow_bots: id == GUEST,
                     bots: Vec::new(),
                 })
                 .collect(),
             messages: Vec::new(),
+            past: 0,
         }
     }
 
@@ -522,6 +826,19 @@ mod tests {
             target_bot: None,
             author_bot: None,
             batch: None,
+            quote: None,
+            sent_at: None,
+            files: None,
+            of: None,
+            emoji: None,
+            on: None,
+        }
+    }
+
+    fn renamed(n: usize, author: &str, from: &str, to: &str) -> Message {
+        Message {
+            text: serde_json::json!({"from":from, "to":to}).to_string(),
+            ..post(n, author, NOTE, None)
         }
     }
 
@@ -1037,6 +1354,104 @@ mod tests {
         assert!(serde_json::from_value::<Member>(member).is_err());
     }
 
+    /// GUEST left after two posts with bot 5 and is back since the third.
+    fn returned() -> Timeline {
+        let mut room = room();
+        room.members[1].allow_bots = false;
+        room.members[1].joined_after = 3;
+        room.members[1].earlier = vec![Period {
+            joined_after: 0,
+            left_after: 2,
+            bots: vec![bot(5)],
+        }];
+        room.messages = vec![
+            ask(1, GUEST, 5),
+            post(2, GUEST, "message", None),
+            post(3, OTHER, "message", None),
+        ];
+        room
+    }
+
+    #[test]
+    fn each_membership_has_its_own_bots_and_what_was_open_ends_with_it() {
+        let mut room = returned();
+        validate_local(&room).expect("history of both");
+        assert!(validate(&room).is_err());
+        reject_local(&mut room, answer(4, "reply", 1, 5));
+        reject_local(&mut room, post(4, GUEST, "reply", Some(1)));
+        reject_local(&mut room, ask(4, GUEST, 5));
+        let now = Message {
+            target: Some(GUEST.into()),
+            ..post(4, HOST, "message", None)
+        };
+        append_local(&mut room, now).expect("the bot of now");
+        append_local(&mut room, post(5, GUEST, "reply", Some(4))).expect("its answer");
+        validate_local(&room).expect("history");
+        for change in [
+            |room: &mut Timeline| room.messages[0].target_bot = None,
+            |room: &mut Timeline| room.messages[2].author = GUEST.into(),
+            |room: &mut Timeline| room.members[1].joined_after = 1,
+            |room: &mut Timeline| room.members[1].earlier[0].left_after = 1,
+            |room: &mut Timeline| room.members[1].earlier[0].bots[0].id = 6,
+            |room: &mut Timeline| {
+                let period = room.members[1].earlier[0].clone();
+                room.members[1].earlier.push(period);
+            },
+        ] {
+            let mut wrong = room.clone();
+            change(&mut wrong);
+            assert!(validate_local(&wrong).is_err());
+        }
+        let old = serde_json::to_value(&room.members[0]).expect("member");
+        assert!(
+            old.get("earlier").is_none(),
+            "an old server knows no such field"
+        );
+    }
+
+    #[test]
+    fn whoever_left_takes_no_place_but_an_old_server_counts_them() {
+        let mut room = returned();
+        assert!(needed(&room.members).eq([REJOIN]));
+        room.members[1].earlier.clear();
+        let other = room.members[2].clone();
+        let person = |n: usize| Member {
+            id: message_id(n),
+            ..other.clone()
+        };
+        let mut members: Vec<Member> = (0..MAX_MEMBERS).map(person).collect();
+        let more = person(MAX_MEMBERS);
+        assert_eq!(needed(&members[..OLD_MEMBERS]).next(), None);
+        assert!(needed(&members[..=OLD_MEMBERS]).eq([LARGE]));
+        room.host.clone_from(&members[0].id);
+        room.messages.clear();
+        std::mem::swap(&mut room.members, &mut members);
+        validate_local(&room).expect("as many as there can be");
+        room.members.push(more);
+        assert!(validate_local(&room).is_err());
+        room.members[3].left_after = Some(0);
+        validate_local(&room).expect("one of them left");
+        let mut former = room.members[3].clone();
+        for n in room.members.len()..MAX_PERIODS {
+            former.id = message_id(n);
+            room.members.push(former.clone());
+        }
+        validate_local(&room).expect("as many as there ever can be");
+        former.id = message_id(MAX_PERIODS);
+        room.members.push(former);
+        assert!(validate_local(&room).is_err());
+        let mut exchange = super::tests::room();
+        let other = exchange.members[2].clone();
+        exchange.members.extend((3..=OLD_MEMBERS).map(|n| Member {
+            id: message_id(n),
+            ..other.clone()
+        }));
+        assert!(
+            validate(&exchange).is_err(),
+            "no large room of an invitation code"
+        );
+    }
+
     #[test]
     fn network_snapshots_and_posts_never_accept_local_extensions() {
         let mut incoming = group();
@@ -1079,6 +1494,350 @@ mod tests {
             msg[field] = serde_json::Value::Null;
             assert!(serde_json::from_value::<Message>(msg).is_err());
         }
+    }
+
+    #[test]
+    fn additions_enter_a_room_only_when_every_server_takes_them() {
+        let mut plain = [post(1, OTHER, "message", None)];
+        equip(&mut plain, false, false, Some(&message_id(9)), Some(5)).expect("today's format");
+        assert!(plain[0].quote.is_none() && plain[0].sent_at.is_none());
+        let quoting = Message {
+            quote: Some(message_id(9)),
+            ..plain[0].clone()
+        };
+        let timed = Message {
+            sent_at: Some(5),
+            ..plain[0].clone()
+        };
+        for addition in [quoting, timed, renamed(1, OTHER, "Trip", "Camping")] {
+            assert_eq!(
+                equip(&mut [addition.clone()], false, false, None, None),
+                Err(Fault::Forbidden)
+            );
+            let mut accepted = [addition.clone()];
+            equip(&mut accepted, true, false, None, Some(7)).expect("a capable room");
+            // Whatever an author claims, only the ordering engine dates it.
+            assert_eq!(accepted[0].sent_at, Some(7));
+            assert_eq!(accepted[0].quote, addition.quote);
+            // Rooms of invitation codes never get any.
+            reject(&mut room(), addition);
+        }
+        let mut pictured = [with_files(post(1, OTHER, "message", None), &[file(1)])];
+        for (capable, files) in [(false, true), (true, false)] {
+            assert_eq!(
+                equip(&mut pictured, capable, files, None, None),
+                Err(Fault::Forbidden)
+            );
+        }
+        equip(&mut pictured, true, true, None, None).expect("every server takes files");
+        reject(&mut room(), pictured[0].clone());
+        let old = serde_json::to_value(&plain[0]).expect("message");
+        for field in ["quote", "sent_at", "files"] {
+            assert!(old.get(field).is_none(), "an old server knows no {field}");
+        }
+    }
+
+    fn file(n: usize) -> serde_json::Value {
+        serde_json::json!({"id":message_id(100 + n), "name":format!("{n}.csv"), "type":"csv",
+            "size":12, "sha256":"ab".repeat(32)})
+    }
+
+    fn picture(n: usize) -> serde_json::Value {
+        serde_json::json!({"id":message_id(200 + n), "type":"image/png", "size":70,
+            "sha256":"ab".repeat(32), "image":true})
+    }
+
+    fn with_files(msg: Message, files: &[serde_json::Value]) -> Message {
+        Message {
+            files: Some(serde_json::from_value(files.into()).expect("files")),
+            ..msg
+        }
+    }
+
+    #[test]
+    fn only_a_persons_message_brings_files_and_each_once() {
+        let mut room = room();
+        let wordless = |n| Message {
+            text: String::new(),
+            ..post(n, OTHER, "message", None)
+        };
+        append_local(
+            &mut room,
+            with_files(wordless(1), &[picture(1), file(1), file(2)]),
+        )
+        .expect("a post of files alone");
+        validate_local(&room).expect("history with files");
+
+        let changed = |field: &str, value: serde_json::Value| {
+            let mut file = file(3);
+            file[field] = value;
+            file
+        };
+        let seven: Vec<_> = (10..17).map(file).collect();
+        let large = serde_json::json!(4 * 1024 * 1024);
+        let pictures: Vec<_> = (1..4)
+            .map(|n| {
+                let mut picture = picture(10 + n);
+                picture["size"] = large.clone();
+                picture
+            })
+            .collect();
+        for files in [
+            vec![],
+            seven,
+            // Eight mebibytes of pictures are the most.
+            pictures,
+            // Taken by the post before, and twice in one.
+            vec![file(1)],
+            vec![file(3), file(3)],
+            vec![changed("id", "short".into())],
+            vec![changed("name", "".into())],
+            vec![changed("name", "a/b".into())],
+            vec![changed("name", "Bearer fake123456789012".into())],
+            vec![changed("type", "image/svg+xml".into())],
+            vec![changed("type", "image/png".into())],
+            vec![changed("image", true.into())],
+            vec![changed("size", 0.into())],
+            vec![changed("size", (1024 * 1024 + 1).into())],
+            vec![changed("text", 5.into())],
+            vec![changed("truncated", true.into())],
+            vec![changed("sha256", "AB".repeat(32).into())],
+        ] {
+            reject_local(&mut room, with_files(wordless(2), &files));
+        }
+        reject_local(&mut room, wordless(2));
+        reject_local(&mut room, with_files(question(2), &[file(3)]));
+        append_local(&mut room, question(3)).expect("a question");
+        let reply = post(4, GUEST, "reply", Some(3));
+        reject_local(&mut room, with_files(reply, &[file(3)]));
+
+        // One message to several bots has its files once.
+        let mut room = group();
+        let mut wordless = batch();
+        for message in &mut wordless {
+            message.text.clear();
+        }
+        assert!(append_batch_local(&mut room, wordless.clone()).is_err());
+        let last = wordless.len() - 1;
+        let mut late = wordless.clone();
+        late[last] = with_files(late[last].clone(), &[file(3)]);
+        assert!(append_batch_local(&mut room, late).is_err());
+        wordless[0] = with_files(wordless[0].clone(), &[file(3)]);
+        append_batch_local(&mut room, wordless).expect("files for several bots");
+        validate_local(&room).expect("history with a batch of files");
+        for question in &room.messages {
+            assert_eq!(files::of_question(&room.messages, question).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_person_quotes_only_an_earlier_post_of_the_room() {
+        let mut room = room();
+        let quoting = |msg: Message, quoted: usize| Message {
+            quote: Some(message_id(quoted)),
+            ..msg
+        };
+        append_local(&mut room, post(1, OTHER, "message", None)).expect("a post");
+        append_local(&mut room, renamed(2, OTHER, "Trip", "Camping")).expect("a note");
+        for quoted in [2, 3, 4] {
+            reject_local(&mut room, quoting(post(3, HOST, "message", None), quoted));
+        }
+        reject_local(&mut room, quoting(question(3), 1));
+        let answer = Message {
+            sent_at: Some(5),
+            ..quoting(post(3, HOST, "message", None), 1)
+        };
+        reject_local(
+            &mut room,
+            Message {
+                sent_at: Some(-1),
+                ..answer.clone()
+            },
+        );
+        append_local(&mut room, answer.clone()).expect("a dated reply");
+        // Sent again after a lost receipt, without the time it got.
+        append_local(
+            &mut room,
+            Message {
+                sent_at: None,
+                ..answer
+            },
+        )
+        .expect("the same post");
+        validate_local(&room).expect("history");
+        assert_eq!(room.messages.len(), 3);
+
+        let mut room = group();
+        room.messages.push(post(8, OTHER, "message", None));
+        let mut both = batch();
+        for msg in &mut both {
+            msg.quote = Some(message_id(8));
+        }
+        let mut uneven = both.clone();
+        uneven[1].quote = None;
+        assert!(append_batch_local(&mut room, uneven).is_err());
+        append_batch_local(&mut room, both).expect("one reply to several bots");
+        validate_local(&room).expect("history");
+    }
+
+    fn change(n: usize, author: &str, kind: &str, of: usize) -> Message {
+        Message {
+            of: Some(message_id(of)),
+            text: if kind == "edit" { "Later" } else { "" }.into(),
+            ..post(n, author, kind, None)
+        }
+    }
+
+    fn reaction(n: usize, author: &str, of: usize, on: bool) -> Message {
+        Message {
+            emoji: Some("🎉".into()),
+            on: Some(on),
+            ..change(n, author, "react", of)
+        }
+    }
+
+    #[test]
+    fn only_its_author_changes_a_post_and_only_until_it_is_deleted() {
+        let mut room = group();
+        append_local(&mut room, post(1, OTHER, "message", None)).expect("a post");
+        append_local(&mut room, ask(2, GUEST, 3)).expect("a question");
+        append_local(&mut room, answer(3, "reply", 2, 3)).expect("an answer");
+        for refused in [
+            change(4, HOST, "edit", 1),
+            change(4, HOST, "delete", 1),
+            // A bot's words are not its owner's to rewrite.
+            change(4, GUEST, "edit", 3),
+            change(4, OTHER, "edit", 9),
+            change(4, OTHER, "edit", 4),
+            reaction(4, HOST, 1, false),
+            Message {
+                emoji: Some("🍩".into()),
+                ..reaction(4, HOST, 1, true)
+            },
+            Message {
+                text: String::new(),
+                ..change(4, OTHER, "edit", 1)
+            },
+            Message {
+                text: "why".into(),
+                ..change(4, OTHER, "delete", 1)
+            },
+            Message {
+                via_bot: true,
+                ..change(4, OTHER, "delete", 1)
+            },
+            Message {
+                on: Some(true),
+                ..change(4, OTHER, "delete", 1)
+            },
+            Message {
+                quote: Some(message_id(1)),
+                ..change(4, OTHER, "edit", 1)
+            },
+            Message {
+                of: Some(message_id(1)),
+                ..post(4, OTHER, "message", None)
+            },
+        ] {
+            reject_local(&mut room, refused);
+        }
+        append_local(&mut room, reaction(4, HOST, 1, true)).expect("a reaction");
+        reject_local(&mut room, reaction(5, HOST, 1, true));
+        append_local(&mut room, change(5, OTHER, "edit", 1)).expect("an edit");
+        reject_local(&mut room, change(6, OTHER, "edit", 5));
+        append_local(&mut room, change(6, GUEST, "delete", 3)).expect("their bot's answer");
+        append_local(&mut room, change(7, OTHER, "delete", 1)).expect("their own");
+        for refused in [
+            change(8, OTHER, "delete", 1),
+            change(8, OTHER, "edit", 1),
+            reaction(8, HOST, 1, false),
+        ] {
+            reject_local(&mut room, refused);
+        }
+        validate_local(&room).expect("history");
+    }
+
+    #[test]
+    fn nobody_answers_a_deleted_question() {
+        let mut room = group();
+        append_batch_local(&mut room, batch()).expect("one question to several bots");
+        let (first, second) = (room.messages[0].clone(), room.messages[1].clone());
+        let to = |msg: &Message| (msg.target.clone(), msg.target_bot);
+        let delete = |of: &Message| Message {
+            of: Some(of.id.clone()),
+            ..change(20, HOST, "delete", 1)
+        };
+        // The first entry stands for the message.
+        reject_local(&mut room, delete(&second));
+        append_local(&mut room, delete(&first)).expect("deleted");
+        for question in [&first, &second] {
+            let (Some(owner), bot) = to(question) else {
+                panic!("a question")
+            };
+            let reply = Message {
+                author_bot: bot,
+                reply_to: Some(question.id.clone()),
+                ..post(21, &owner, "reply", None)
+            };
+            reject_local(&mut room, reply);
+        }
+    }
+
+    #[test]
+    fn a_note_names_the_old_and_new_title_and_nobody_answers_it() {
+        let mut room = room();
+        let note = renamed(1, GUEST, "Trip", "Camping");
+        for text in [
+            "Camping".to_owned(),
+            r#"{"from":"Trip","to":"Camping","by":"me"}"#.to_owned(),
+            renamed(1, GUEST, "Trip", "Trip").text,
+            renamed(1, GUEST, "Trip", " ").text,
+            renamed(1, GUEST, "Trip", "a\nb").text,
+            renamed(1, GUEST, "Trip", &"a".repeat(121)).text,
+        ] {
+            reject_local(
+                &mut room,
+                Message {
+                    text,
+                    ..note.clone()
+                },
+            );
+        }
+        reject_local(
+            &mut room,
+            Message {
+                via_bot: true,
+                ..note.clone()
+            },
+        );
+        reject_local(
+            &mut room,
+            Message {
+                target: Some(HOST.into()),
+                ..note.clone()
+            },
+        );
+        assert_eq!(
+            append_local(&mut room, renamed(1, GUEST, "Plans", "Camping")),
+            Err(Fault::Conflict)
+        );
+        append_local(&mut room, note).expect("renamed");
+        assert_eq!(room.title, "Camping");
+        reject_local(&mut room, post(2, HOST, "reply", Some(1)));
+        room.members[1].left_after = Some(1);
+        validate_local(&room).expect("history of someone who left");
+        assert!(append_local(&mut room, renamed(2, GUEST, "Camping", "Mine")).is_err());
+
+        // The owner of an asked bot does not see that chat.
+        room.members.truncate(2);
+        room.members[1].left_after = None;
+        room.members[1].allow_bots = false;
+        room.members[0].bot = None;
+        room.direct = true;
+        room.messages.clear();
+        room.title = "Trip".into();
+        reject_local(&mut room, renamed(1, GUEST, "Trip", "Lakes"));
+        append_local(&mut room, renamed(1, HOST, "Trip", "Lakes")).expect("the asker");
     }
 
     #[test]
