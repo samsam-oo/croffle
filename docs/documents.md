@@ -204,11 +204,19 @@ bot (proposed [ADR 0359](adr/0359-shared-skills.md)):
 
 - **In a bot's profile, under Skills:** the skills of this bot and those of all
   bots, marked **All bots**.
-- **Under Settings → Skills:** only the [shared](#shared-skills) ones, whichever
-  bot they came from.
+- **Under Settings → Skill management:** every skill of all your bots, in one
+  table (proposed [ADR-batch25-skills](adr/ADR-batch25-skills.md)).
 
-**New skill** asks for a title, when to use the skill, and the steps. In a profile
-you choose **This bot only** or **All bots**. Open a skill to turn it on or off,
+**In the table** you can search, show only skills that are on or off, that one bot
+can use or that have a certain scope, and sort by last change or title. Turn a
+skill on or off right in its row. To change several, select them, also on more
+than one page, and turn them on or off, choose their bots or delete them
+together. Another search, filter or order clears the selection. A skill that
+cannot be changed, such as one that is too long or was changed meanwhile, stays
+as it is and stays selected; the others are changed.
+
+**New skill** asks for a title, when to use the skill, and the steps. You choose
+which bots use it. Open a skill to turn it on or off,
 edit or delete it, or to change
 [whether all bots have it](#promote-or-demote-a-skill).
 
@@ -1179,7 +1187,7 @@ Unknown fields are refused.
 
 | `op` | Other fields | Answer |
 |---|---|---|
-| `list` | `offset` (0–10000), `limit` (1–50), optional `include_private` (false), optional `q` | `{"total":n,"items":[Skill]}`: matching non-archived shared skills, or with `include_private:true` all manageable skills, by title then ID |
+| `list` | `offset` (0–10000), `limit` (1–50), optional `include_private` (false), `q`, `enabled`, `visibility`, `bot_id` and `sort` (`title`, or `updated` for the last change first) | `{"total":n,"enabled":n,"disabled":n,"items":[Skill]}`: matching non-archived shared skills, or with `include_private:true` all manageable skills, by title then ID unless `sort` says otherwise |
 | `read` | `id`, optional `version` | the Skill with `content` and `current_version` |
 | `history` | `id`, `offset`, `limit` | `{"total":n,"items":[{"version","updated_at"}]}`, newest first **including** the current version |
 | `create` | `title`, `summary`, `content`, `enabled`, `bot_id`; either legacy `shared` or new `visibility` and selected-only `bot_ids` | the Skill |
@@ -1188,6 +1196,7 @@ Unknown fields are refused.
 | `demote` | `id`, `version`, optional `bot_id` | the Skill |
 | `delete` | `id`, `version` | `{}` after archiving |
 | `visibility` | `id`, `version`, `visibility` (`owner`, `selected`, `all`), required `bot_ids` only for `selected` | the Skill, with text, version and enabled state preserved |
+| `batch` | `action` (`enable`, `disable`, `delete`, `visibility`), `skills` (1–100 different `{"id","version"}`); for `visibility` also `visibility` and `bot_ids` as above | `{"items":[Skill],"failed":[{"id","error"}]}` |
 
 A Skill looks like this. `bot_id` is its owning or original bot, `null` once that
 bot is deleted:
@@ -1207,6 +1216,15 @@ bot is deleted:
   name, including Korean; `%` and `_` are ordinary characters. It matches
   enabled and disabled skills before `total` and pagination. Omit `q` for
   an empty search; empty or whitespace-only strings are invalid.
+- **Filters.** `enabled` is whether the skill is on, `visibility` its scope, and
+  `bot_id` a bot that can use it, whether its own, a chosen or an all-bots skill;
+  an unknown bot gives an empty list. They combine with each other and with `q`.
+  `total` counts every match. `enabled` and `disabled` in the answer count the
+  matches of the other filters that are on and off.
+- **`batch`.** Each skill follows the rules of the single operation, and one that
+  fails does not stop the others. `items` has those that succeeded, empty after
+  `delete`, and `failed` the unchanged ones with `invalid`, `conflict` or
+  `limited`.
 - **`create`.** `enabled` and either `visibility` or legacy `shared` are required.
   Legacy `shared:false` means owner-only and `shared:true`
   means all, including future bots. Supplying both is invalid. `bot_id` is

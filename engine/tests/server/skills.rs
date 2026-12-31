@@ -71,6 +71,15 @@ impl Env {
         (titles.collect(), listed["total"].clone())
     }
 
+    /// The first page of all skills that `filter` leaves, private ones included.
+    async fn filtered(&self, filter: Value) -> Value {
+        let mut body = json!({"op": "list", "offset": 0, "limit": 50, "include_private": true});
+        for (field, value) in filter.as_object().expect("filter") {
+            body[field] = value.clone();
+        }
+        self.ask(body).await
+    }
+
     /// The skills in the profile of `bot`.
     async fn profile(&self, bot: i64) -> Vec<Value> {
         let body = json!({"op": "list", "section": "skills", "bot_id": bot, "q": "",
@@ -122,6 +131,28 @@ async fn add(device: &Device, name: &str) -> (i64, i64) {
 /// A request `op` on `skill` at its version.
 fn on(op: &str, skill: &Value) -> Value {
     json!({"op": op, "id": skill["id"], "version": skill["version"]})
+}
+
+/// A batch of `action` on `skills`, each at its version.
+fn batch<'a>(action: &str, skills: impl IntoIterator<Item = &'a Value>) -> Value {
+    let skills: Vec<_> = skills
+        .into_iter()
+        .map(|skill| json!({"id": skill["id"], "version": skill["version"]}))
+        .collect();
+    json!({"op": "batch", "action": action, "skills": skills})
+}
+
+/// The titles of a list, in its order.
+fn titles(listed: &Value) -> Vec<&str> {
+    let items = listed["items"].as_array().expect("items").iter();
+    items
+        .map(|skill| skill["title"].as_str().expect("title"))
+        .collect()
+}
+
+/// How many skills match, are on, and are off.
+fn counts(listed: &Value) -> [i64; 3] {
+    ["total", "enabled", "disabled"].map(|field| listed[field].as_i64().expect("count"))
 }
 
 /// One save turns on exactly the saved text; the switch alone keeps the text;
@@ -506,7 +537,10 @@ async fn skill_visibility_list_searches_literal_text_and_current_eligible_bot_na
     let none = env
         .ask(json!({"op": "list", "offset": 0, "limit": 10, "q": "not present"}))
         .await;
-    assert_eq!(none, json!({"total": 0, "items": []}));
+    assert_eq!(
+        none,
+        json!({"total": 0, "enabled": 0, "disabled": 0, "items": []})
+    );
     for query in [
         "".to_owned(),
         "  ".to_owned(),
@@ -950,7 +984,7 @@ async fn another_account_reaches_no_shared_skill() {
     let list = json!({"op": "list", "offset": 0, "limit": 50});
     assert_eq!(
         member.post(PATH, &list).await,
-        json!({"total": 0, "items": []})
+        json!({"total": 0, "enabled": 0, "disabled": 0, "items": []})
     );
     for op in ["enable", "disable", "demote", "delete"] {
         assert_eq!(member.write(PATH, &on(op, &shared)).await.status, 400);
@@ -964,5 +998,298 @@ async fn another_account_reaches_no_shared_skill() {
     own["enabled"] = json!(false);
     assert_eq!(member.post(PATH, &own).await["bot_id"], bot);
     assert_eq!(env.shared().await.1, 2);
+    env.finish().await;
+}
+
+/// Every filter narrows the others, and the two counts ignore only the switch.
+#[tokio::test]
+async fn a_list_filters_counts_sorts_and_pages() {
+    let env = Env::start().await;
+    let (bot, other) = (env.bot.0, env.other.0);
+    let alpha = env.create("Alpha", bot, false).await;
+    env.create("bravo", bot, true).await;
+    env.ask(json!({
+        "op": "create", "bot_id": bot, "title": "Charlie", "summary": "s", "content": "c",
+        "enabled": false, "visibility": "selected", "bot_ids": [other],
+    }))
+    .await;
+    let delta = env.create("Delta", other, false).await;
+    env.ask(on("disable", &delta)).await;
+    // The newest change, though not the newest skill.
+    let mut save = on("update", &alpha);
+    save["content"] = json!("2. Changed");
+    save["enabled"] = json!(true);
+    env.ask(save).await;
+
+    let gone = add(&env.device, "Robin").await.0;
+    env.device
+        .post("/api/bots/delete", &json!({"bot_id": gone}))
+        .await;
+    for (filter, expected, count) in [
+        (
+            json!({}),
+            &["Alpha", "bravo", "Charlie", "Delta"][..],
+            [4, 2, 2],
+        ),
+        (
+            json!({"sort": "title", "enabled": true}),
+            &["Alpha", "bravo"],
+            [2, 2, 2],
+        ),
+        (json!({"enabled": false}), &["Charlie", "Delta"], [2, 2, 2]),
+        (
+            json!({"visibility": "owner"}),
+            &["Alpha", "Delta"],
+            [2, 1, 1],
+        ),
+        (json!({"visibility": "selected"}), &["Charlie"], [1, 0, 1]),
+        (json!({"visibility": "all"}), &["bravo"], [1, 1, 0]),
+        (
+            json!({"bot_id": other}),
+            &["bravo", "Charlie", "Delta"],
+            [3, 1, 2],
+        ),
+        (
+            json!({"bot_id": other, "include_private": false}),
+            &["bravo", "Charlie"],
+            [2, 1, 1],
+        ),
+        (
+            json!({"q": "asked", "bot_id": other, "visibility": "owner", "enabled": true}),
+            &[],
+            [0, 0, 1],
+        ),
+        (
+            json!({"q": "asked", "enabled": false}),
+            &["Delta"],
+            [1, 2, 1],
+        ),
+        (
+            json!({"sort": "updated"}),
+            &["Alpha", "Delta", "Charlie", "bravo"],
+            [4, 2, 2],
+        ),
+        (
+            json!({"sort": "updated", "bot_id": other, "offset": 1, "limit": 1}),
+            &["Charlie"],
+            [3, 1, 2],
+        ),
+        (
+            json!({"enabled": false, "offset": 1, "limit": 1}),
+            &["Delta"],
+            [2, 2, 2],
+        ),
+        (json!({"bot_id": gone}), &[], [0, 0, 0]),
+        (json!({"bot_id": 999_999}), &[], [0, 0, 0]),
+    ] {
+        let listed = env.filtered(filter.clone()).await;
+        assert_eq!(titles(&listed), expected, "{filter}");
+        assert_eq!(counts(&listed), count, "{filter}");
+    }
+    for (field, value) in [
+        ("enabled", json!("yes")),
+        ("visibility", json!("everyone")),
+        ("bot_id", json!(0)),
+        ("bot_id", json!(-1)),
+        ("sort", json!("newest")),
+    ] {
+        let mut body = json!({"op": "list", "offset": 0, "limit": 50});
+        body[field] = value;
+        env.refused(body, 400).await;
+    }
+    env.finish().await;
+}
+
+/// Each skill of a batch goes its own way: a failed one keeps its state and is
+/// not announced, and the answer follows the request.
+#[tokio::test]
+async fn a_batch_changes_what_it_can_and_names_the_rest() {
+    let env = Env::start().await;
+    let (bot, other) = (env.bot.0, env.other.0);
+    let own = env.create("Own", bot, false).await;
+    let shared = env.create("Shared", bot, true).await;
+    let off = env.create("Off", other, false).await;
+    let off = env.ask(on("disable", &off)).await;
+    let long = env.create("Long", bot, false).await;
+    let long = json!({"op": "edit", "bot_id": bot, "id": long["id"], "version": 1,
+                      "content": "x".repeat(8193)});
+    let long = env.device.post(DOCUMENTS, &long).await;
+    let stale = env.create("Stale", bot, false).await;
+    let stale = json!({"id": stale["id"], "version": 7});
+    let unknown = json!({"id": 999_999, "version": 1});
+    let id = |skill: &Value| skill["id"].to_string();
+    let failed = |skill: &Value, error: &str| json!({"id": skill["id"], "error": error});
+    let state = async |skill: &Value| env.ask(json!({"op": "read", "id": skill["id"]})).await;
+    let kept = (state(&long).await, state(&stale).await);
+
+    // `own` is on already: it is answered, but nothing is announced.
+    let before = env.latest().await;
+    let done = env
+        .ask(batch("enable", [&unknown, &off, &long, &stale, &own]))
+        .await;
+    let mut on_now = off.clone();
+    on_now["enabled"] = json!(true);
+    assert_eq!(
+        done,
+        json!({
+            "items": [on_now, own],
+            "failed": [failed(&unknown, "invalid"), failed(&long, "limited"),
+                       failed(&stale, "conflict")],
+        })
+    );
+    assert_eq!(env.announced(before).await, [(other, id(&off))]);
+
+    let before = env.latest().await;
+    let done = env
+        .ask(batch("disable", [&shared, &stale, &off, &own]))
+        .await;
+    assert_eq!(titles(&done), ["Shared", "Off", "Own"]);
+    let items = done["items"].as_array().expect("items");
+    assert!(items.iter().all(|skill| skill["enabled"] == false));
+    assert_eq!(done["failed"], json!([failed(&stale, "conflict")]));
+    let mut announced = env.announced(before).await;
+    announced.sort();
+    let mut expected = [(bot, id(&own)), (0, id(&shared)), (other, id(&off))];
+    expected.sort();
+    assert_eq!(announced, expected);
+
+    // A name that is taken fails in the database and still stops no other.
+    let twin = env.create("shared", other, false).await;
+    let before = env.latest().await;
+    let mut scope = batch("visibility", [&twin, &own, &long, &unknown]);
+    scope["visibility"] = json!("selected");
+    scope["bot_ids"] = json!([other, bot]);
+    let done = env.ask(scope.clone()).await;
+    assert_eq!(titles(&done), ["Own"]);
+    assert_eq!(
+        (
+            &done["items"][0]["visibility"],
+            &done["items"][0]["bot_ids"]
+        ),
+        (&json!("selected"), &json!([bot, other]))
+    );
+    assert_eq!(
+        done["failed"],
+        json!([
+            failed(&twin, "conflict"),
+            failed(&long, "limited"),
+            failed(&unknown, "invalid")
+        ])
+    );
+    assert_eq!(env.announced(before).await, [(0, id(&own))]);
+    assert_eq!(state(&twin).await["visibility"], "owner");
+    // A bot that does not exist is each skill's own failure.
+    scope["bot_ids"] = json!([999_999]);
+    let done = env.ask(scope).await;
+    assert_eq!(done["items"], json!([]));
+    assert_eq!(done["failed"].as_array().expect("failed").len(), 4);
+
+    let before = env.latest().await;
+    let done = env.ask(batch("delete", [&stale, &off, &shared])).await;
+    assert_eq!(
+        done,
+        json!({"items": [], "failed": [failed(&stale, "conflict")]})
+    );
+    let mut announced = env.announced(before).await;
+    announced.sort();
+    let mut expected = [(0, id(&shared)), (other, id(&off))];
+    expected.sort();
+    assert_eq!(announced, expected);
+    let left = env.filtered(json!({})).await;
+    assert_eq!(titles(&left), ["Long", "Own", "shared", "Stale"]);
+    assert_eq!((state(&long).await, state(&stale).await), kept);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_malformed_or_foreign_batch_changes_nothing() {
+    let env = Env::start().await;
+    let own = env.create("Own", env.bot.0, false).await;
+    let shared = env.create("Shared", env.bot.0, true).await;
+    let before = env.latest().await;
+    let many: Vec<_> = (0..101)
+        .map(|n| json!({"id": 1_000 + n, "version": 1}))
+        .collect();
+    let ids = json!([env.other.0]);
+    let twice = json!([env.other.0, env.other.0]);
+    let too_many: Vec<i64> = (1..=257).collect();
+    for body in [
+        batch("disable", []),
+        batch("disable", &many),
+        batch("disable", [&own, &shared, &own]),
+        batch("promote", [&own]),
+    ] {
+        env.refused(body, 400).await;
+    }
+    for (action, visibility, bot_ids) in [
+        ("visibility", None, None),
+        ("visibility", None, Some(ids.clone())),
+        ("visibility", Some("selected"), None),
+        ("visibility", Some("all"), Some(ids.clone())),
+        ("visibility", Some("selected"), Some(twice)),
+        ("visibility", Some("selected"), Some(json!([0]))),
+        ("visibility", Some("selected"), Some(json!(too_many))),
+        ("disable", Some("owner"), None),
+        ("delete", None, Some(ids)),
+    ] {
+        let mut body = batch(action, [&own, &shared]);
+        if let Some(visibility) = visibility {
+            body["visibility"] = json!(visibility);
+        }
+        if let Some(bot_ids) = bot_ids {
+            body["bot_ids"] = bot_ids;
+        }
+        env.refused(body, 400).await;
+    }
+
+    let member = env.device.invite("bob").await;
+    let mut scope = batch("visibility", [&own, &shared]);
+    scope["visibility"] = json!("owner");
+    for body in [
+        batch("disable", [&own, &shared]),
+        batch("delete", [&own, &shared]),
+        scope,
+    ] {
+        assert_eq!(
+            member.post(PATH, &body).await,
+            json!({"items": [], "failed": [
+                {"id": own["id"], "error": "invalid"},
+                {"id": shared["id"], "error": "invalid"},
+            ]})
+        );
+    }
+    assert_eq!(
+        env.filtered(json!({})).await["items"],
+        json!([own, shared]),
+        "both as they were"
+    );
+    assert_eq!(env.announced(before).await, []);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn more_than_a_hundred_skills_page_and_turn_off_in_two_batches() {
+    let env = Env::start().await;
+    for n in 0..120 {
+        env.create(&format!("Skill {n:03}"), env.bot.0, false).await;
+    }
+    let mut all = Vec::new();
+    for offset in [0, 50, 100] {
+        let page = env
+            .filtered(json!({"enabled": true, "offset": offset}))
+            .await;
+        assert_eq!(counts(&page), [120, 120, 0]);
+        all.extend(page["items"].as_array().expect("items").clone());
+    }
+    let expected: Vec<_> = (0..120).map(|n| format!("Skill {n:03}")).collect();
+    let names: Vec<_> = all.iter().map(|skill| skill["title"].clone()).collect();
+    assert_eq!(names, expected);
+    for (part, left) in [(&all[..100], [20, 20, 100]), (&all[100..], [0, 0, 120])] {
+        let done = env.ask(batch("disable", part)).await;
+        assert_eq!(done["items"].as_array().expect("items").len(), part.len());
+        assert_eq!(done["failed"], json!([]));
+        let listed = env.filtered(json!({"enabled": true})).await;
+        assert_eq!(counts(&listed), left);
+    }
     env.finish().await;
 }

@@ -29,6 +29,8 @@ const LIMIT_MS = 15_000;
 export const MAX_TITLE_CHARS = 180;
 export const MAX_SUMMARY_BYTES = 512;
 const MAX_SELECTED_BOTS = 256;
+/** The most skills one `batchSkills` takes. */
+export const MAX_BATCH = 100;
 
 export type SkillVisibility = "owner" | "selected" | "all";
 
@@ -103,36 +105,72 @@ function skill(fields: Fields): Skill {
   };
 }
 
-async function page<T>(
-  key: string,
-  body: Readonly<Record<string, Body>>,
+function count(value: Json | undefined): number {
+  return value === 0n ? 0 : id(value);
+}
+
+function pageOf<T>(
+  fields: Fields,
   offset: number,
   limit: number,
   parse: (fields: Fields) => T,
-): Promise<Page<T>> {
-  const fields = await post(key, { ...body, offset, limit });
-  const total = fields["total"] === 0n ? 0 : id(fields["total"]);
+): Page<T> {
+  const total = count(fields["total"]);
   const items = list(fields["items"] ?? null, limit);
   if (items.length > 0 && offset + items.length > total) throw invalid();
   return { total, items: items.map((item) => parse(record(item))) };
 }
 
-/** All managed skills, including each bot's own, by title. */
-export function listSkills(
+/** Which skills to list; what is absent does not narrow the list. */
+export interface SkillFilters {
+  readonly query?: string;
+  readonly enabled?: boolean | undefined;
+  readonly visibility?: SkillVisibility | undefined;
+  /** Only those that this bot can use. */
+  readonly botId?: number | undefined;
+  /** By title unless the last changed come first. */
+  readonly sort?: "title" | "updated";
+}
+
+export interface SkillPage extends Page<Skill> {
+  /** Those on and off that match everything but `enabled`. */
+  readonly enabled: number;
+  readonly disabled: number;
+}
+
+/** All managed skills that match, including each bot's own. */
+export async function listSkills(
   key: string,
   offset: number,
   limit: number,
-  query = "",
-): Promise<Page<Skill>> {
+  { query = "", enabled, visibility, botId, sort }: SkillFilters = {},
+): Promise<SkillPage> {
   const q = query.trim();
   if (!/^.{0,256}$/su.test(q) || /\p{Cc}/u.test(q)) throw invalid();
-  return page(
-    key,
-    { op: "list", include_private: true, ...(q === "" ? {} : { q }) },
+  const fields = await post(key, {
+    op: "list",
+    include_private: true,
+    ...(q === "" ? {} : { q }),
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(visibility === undefined ? {} : { visibility }),
+    ...(botId === undefined ? {} : { bot_id: botId }),
+    ...(sort === undefined ? {} : { sort }),
     offset,
     limit,
-    skill,
-  );
+  });
+  const found = {
+    ...pageOf(fields, offset, limit, skill),
+    enabled: count(fields["enabled"]),
+    disabled: count(fields["disabled"]),
+  };
+  const matching =
+    enabled === undefined
+      ? found.enabled + found.disabled
+      : enabled
+        ? found.enabled
+        : found.disabled;
+  if (found.total !== matching) throw invalid();
+  return found;
 }
 
 export async function readSkill(
@@ -155,13 +193,14 @@ export async function readSkill(
 }
 
 /** Newest first, the current one included. */
-export function listVersions(
+export async function listVersions(
   key: string,
   target: number,
   offset: number,
   limit: number,
 ): Promise<Page<Revision>> {
-  return page(key, { op: "history", id: target }, offset, limit, revision);
+  const fields = await post(key, { op: "history", id: target, offset, limit });
+  return pageOf(fields, offset, limit, revision);
 }
 
 type CreateFields = {
@@ -306,6 +345,86 @@ export async function deleteSkill(key: string, from: Skill): Promise<void> {
     version: from.version,
   });
   if (Object.keys(reply).length !== 0) throw invalid();
+}
+
+/** What `batchSkills` does with each skill, as the change of one does. */
+export type SkillBatch =
+  | { readonly action: "enable" | "disable" | "delete" }
+  | { readonly action: "visibility"; readonly visibility: "owner" | "all" }
+  | {
+      readonly action: "visibility";
+      readonly visibility: "selected";
+      readonly bot_ids: readonly number[];
+    };
+
+const REFUSALS = ["invalid", "conflict", "limited"] as const;
+export type SkillRefusal = (typeof REFUSALS)[number];
+
+export interface SkillBatchResult {
+  /** Those that are now as asked, except deleted ones. */
+  readonly items: readonly Skill[];
+  /** Those left as they were. */
+  readonly failed: readonly {
+    readonly id: number;
+    readonly error: SkillRefusal;
+  }[];
+}
+
+/** Whether `changed` is as `batch` asked. */
+function isDone(changed: Skill, batch: SkillBatch): boolean {
+  switch (batch.action) {
+    case "enable":
+      return changed.enabled;
+    case "disable":
+      return !changed.enabled;
+    case "delete":
+      return false;
+    case "visibility":
+      return (
+        changed.visibility === batch.visibility &&
+        (batch.visibility !== "selected" ||
+          sameIds(changed.bot_ids ?? [], batch.bot_ids))
+      );
+  }
+}
+
+/** Does the same to at most `MAX_BATCH` skills; one may fail alone. */
+export async function batchSkills(
+  key: string,
+  from: readonly Pick<Skill, "id" | "version">[],
+  batch: SkillBatch,
+): Promise<SkillBatchResult> {
+  const asked = new Set(from.map((entry) => entry.id));
+  if (
+    from.length === 0 ||
+    from.length > MAX_BATCH ||
+    asked.size !== from.length
+  )
+    throw invalid();
+  if (batch.action === "visibility" && batch.visibility === "selected")
+    selectedIds(batch.bot_ids);
+  const fields = await post(key, {
+    op: "batch",
+    ...batch,
+    skills: from.map(({ id, version }) => ({ id, version })),
+  });
+  const items = list(fields["items"] ?? null, from.length).map((item) =>
+    skill(record(item)),
+  );
+  const failed = list(fields["failed"] ?? null, from.length).map((item) => {
+    const entry = record(item);
+    const error = REFUSALS.find((code) => code === entry["error"]);
+    if (error === undefined) throw invalid();
+    return { id: id(entry["id"]), error };
+  });
+  const answered = [...items, ...failed];
+  if (
+    answered.some((entry) => !asked.delete(entry.id)) ||
+    items.some((item) => !isDone(item, batch)) ||
+    (batch.action !== "delete" && asked.size > 0)
+  )
+    throw invalid();
+  return { items, failed };
 }
 
 /** Why a skill can neither be turned on nor shared, or null. */

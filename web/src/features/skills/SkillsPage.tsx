@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, Plus, Search } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { t, type PlainKey } from "../../i18n";
@@ -6,13 +6,11 @@ import {
   Button,
   cn,
   DialogExit,
-  Input,
   SettingsGroup,
   SettingsPage,
   SettingsSection,
 } from "../../ui";
 import type { Bot, ChatEvent } from "../connection";
-import { botLabels } from "../labels";
 import { Pager } from "../profile/DocumentParts";
 import { useRead } from "../profile/useProfileRead";
 import { useSettingsSheet } from "../settings/detailRoute";
@@ -20,16 +18,97 @@ import { LoadingRows } from "../settings/LoadingRows";
 import { Announcer } from "../settings/McpPage";
 import { Problem } from "../settings/Problem";
 import { parseRouteId } from "../shell/navigation";
-import { listSkills, type Skill } from "./api";
+import { useWide } from "../shell/useWide";
+import {
+  batchSkills,
+  listSkills,
+  MAX_BATCH,
+  skillProblem,
+  type Skill,
+  type SkillBatch,
+  type SkillBatchResult,
+  type SkillFilters,
+} from "./api";
+import { SkillBulkBar } from "./SkillBulkBar";
 import { failureText, SkillDetail } from "./SkillDetail";
+import { NO_FILTERS, SkillFilterBar } from "./SkillFilterBar";
 import { SkillForm } from "./SkillForm";
+import { SkillTable } from "./SkillTable";
 
 export const SKILLS_ID = "skills";
 const NEW = "new";
 const PAGE = 50;
 const NO_EVENTS: readonly ChatEvent[] = [];
 
-/** All skills, with explicit reach and one selected document beside the library. */
+/** A chosen skill as last seen. */
+interface Chosen {
+  readonly skill: Skill;
+  /** The page that showed it; null while that may have changed. */
+  readonly offset: number | null;
+}
+type Selection = ReadonlyMap<number, Chosen>;
+const NOTHING: Selection = new Map();
+
+/** The chosen skills once a page was read: as they are now, without those gone. */
+function reconciled(
+  chosen: Selection,
+  items: readonly Skill[],
+  offset: number,
+): Selection {
+  if (chosen.size === 0) return chosen;
+  const seen = new Map(items.map((skill) => [skill.id, skill]));
+  const next = new Map<number, Chosen>();
+  for (const [id, entry] of chosen) {
+    const skill = seen.get(id);
+    if (skill !== undefined) next.set(id, { skill, offset });
+    else if (entry.offset !== offset) next.set(id, entry);
+  }
+  return next;
+}
+
+/** What became of a bulk change, and what kept it from going on. */
+interface Outcome {
+  readonly text: string;
+  readonly problem: PlainKey | null;
+}
+
+function summary(
+  batch: SkillBatch,
+  done: number,
+  failed: SkillBatchResult["failed"],
+): string {
+  // Only these take a skill as it is written; others miss it or its bot.
+  const fits =
+    batch.action === "enable" ||
+    (batch.action === "visibility" && batch.visibility !== "owner");
+  const count = { unfit: 0, conflict: 0, gone: 0 };
+  for (const { error } of failed) {
+    if (error === "conflict") count.conflict++;
+    else if (error === "limited" || fits) count.unfit++;
+    else count.gone++;
+  }
+  return [
+    done === 0
+      ? ""
+      : t(
+          batch.action === "delete"
+            ? "skills.bulk.deleted"
+            : "skills.bulk.changed",
+          { count: done },
+        ),
+    count.unfit === 0
+      ? ""
+      : t("skills.bulk.failed.unfit", { count: count.unfit }),
+    count.conflict === 0
+      ? ""
+      : t("skills.bulk.failed.conflict", { count: count.conflict }),
+    count.gone === 0 ? "" : t("skills.bulk.failed.gone", { count: count.gone }),
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
+/** All skills in one table, to find, open, turn on or off, and change together. */
 export function SkillsPage({
   engineKey,
   online,
@@ -43,73 +122,168 @@ export function SkillsPage({
   readonly bots: readonly Bot[];
   readonly botId: number | undefined;
 }) {
+  const wide = useWide();
   const revision = useMemo(
     () => events.findLast((event) => event.kind === "document_changed")?.cursor,
     [events],
   );
   const [offset, setOffset] = useState(0);
-  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<SkillFilters>(NO_FILTERS);
   const load = useCallback(
     async () => ({
-      ...(await listSkills(engineKey, offset, PAGE, query)),
+      ...(await listSkills(engineKey, offset, PAGE, filters)),
       offset,
+      filters,
     }),
-    [engineKey, offset, query],
+    [engineKey, offset, filters],
   );
   const { data, failure, refresh, accept } = useRead(
     online ? load : null,
     revision,
   );
+  const [chosen, setChosen] = useState(NOTHING);
+  const [read, setRead] = useState(data);
+  if (read !== data) {
+    setRead(data);
+    if (data !== undefined)
+      setChosen(reconciled(chosen, data.items, data.offset));
+  }
   if (data?.items.length === 0 && offset > 0 && data.offset === offset)
     setOffset(Math.max(0, offset - PAGE));
+
   const { id: openId, show, close } = useSettingsSheet(SKILLS_ID);
   const [note, setNote] = useState<PlainKey | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [busy, setBusy] = useState(false);
   const returnFocus = useRef<HTMLElement>(null);
   const remember = (button: HTMLButtonElement | null) => {
     if (button !== null) returnFocus.current = button;
   };
-  const wasOpen = useRef(false);
+  /** The checkbox of the page takes the focus once the bulk bar loses it. */
+  const all = useRef<HTMLButtonElement>(null);
+  const wasBusy = useRef(false);
   useEffect(() => {
-    if (openId !== null) {
-      wasOpen.current = true;
-      return;
-    }
-    if (wasOpen.current) {
-      wasOpen.current = false;
-      returnFocus.current?.focus({ preventScroll: true });
-    }
-  }, [openId]);
+    if (wasBusy.current && !busy && document.activeElement === document.body)
+      all.current?.focus({ preventScroll: true });
+    wasBusy.current = busy;
+  }, [busy]);
+
+  const change = (next: SkillFilters) => {
+    setFilters(next);
+    setOffset(0);
+    setChosen(NOTHING);
+    setProblem(null);
+    setOutcome(null);
+  };
+  if (
+    filters.botId !== undefined &&
+    bots.length > 0 &&
+    !bots.some((bot) => bot.id === filters.botId)
+  )
+    change({ ...filters, botId: undefined });
+
   const put = (skill: Skill) => {
     if (data !== undefined)
       accept({
         ...data,
         items: data.items.map((item) => (item.id === skill.id ? skill : item)),
       });
+    setChosen((before) => {
+      const entry = before.get(skill.id);
+      return entry === undefined
+        ? before
+        : new Map(before).set(skill.id, { ...entry, skill });
+    });
     refresh();
   };
+  const choose = (skills: readonly Skill[], checked: boolean) => {
+    if (data === undefined) return;
+    const next = new Map(chosen);
+    for (const skill of skills) {
+      if (checked) next.set(skill.id, { skill, offset: data.offset });
+      else next.delete(skill.id);
+    }
+    setChosen(next);
+    setOutcome(null);
+  };
+  const run = async (batch: SkillBatch) => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    setProblem(null);
+    setOutcome(null);
+    const asked = [...chosen.values()].map(({ skill }) => skill);
+    const changed = new Map<number, Skill>();
+    const failed: SkillBatchResult["failed"][number][] = [];
+    let sent = 0;
+    let stopped: PlainKey | null = null;
+    try {
+      for (; sent < asked.length; sent += MAX_BATCH) {
+        const result = await batchSkills(
+          engineKey,
+          asked.slice(sent, sent + MAX_BATCH),
+          batch,
+        );
+        for (const item of result.items) changed.set(item.id, item);
+        failed.push(...result.failed);
+      }
+    } catch (error) {
+      stopped = skillProblem(error);
+    }
+    const refused = new Set(failed.map(({ id }) => id));
+    const kept = asked.filter(({ id }, at) => at >= sent || refused.has(id));
+    // What is left may be on another page now that others changed.
+    setChosen(
+      (before) =>
+        new Map(
+          kept.map((skill) => [
+            skill.id,
+            { skill: before.get(skill.id)?.skill ?? skill, offset: null },
+          ]),
+        ),
+    );
+    setOutcome({
+      text: summary(batch, asked.length - kept.length, failed),
+      problem: stopped,
+    });
+    setBusy(false);
+    refresh();
+  };
+
   const target =
-    openId === null || openId === NEW
-      ? data?.items[0]?.id
-      : parseRouteId(openId);
-  const detailOpen = openId !== null && openId !== NEW;
-  const error = failureText(failure);
-  const names = botLabels(bots);
-  const add = (
-    <Button
-      ref={openId === NEW ? remember : undefined}
-      size="sm"
-      disabled={!online || data === undefined}
-      onClick={() => {
-        setNote(null);
-        show(NEW);
-      }}
-    >
-      <Plus aria-hidden="true" className="size-4" />
-      {t("skills.new")}
-    </Button>
-  );
+    openId === null || openId === NEW ? null : parseRouteId(openId);
+  const error = online ? failureText(failure) : null;
+  // Skills found with other filters show only until the new ones are read.
+  const shown =
+    data === undefined ||
+    (data.filters !== filters && (error !== null || !online))
+      ? undefined
+      : data;
+  const filtered =
+    (filters.query ?? "").trim() !== "" ||
+    filters.enabled !== undefined ||
+    filters.visibility !== undefined ||
+    filters.botId !== undefined;
   return (
-    <SettingsPage wide title={t("settings.page.skills")} action={add}>
+    <SettingsPage
+      wide
+      title={t("settings.page.skills")}
+      action={
+        <Button
+          ref={openId === NEW ? remember : undefined}
+          size="sm"
+          disabled={!online || data === undefined}
+          onClick={() => {
+            setNote(null);
+            show(NEW);
+          }}
+        >
+          <Plus aria-hidden="true" className="size-4" />
+          {t("skills.new")}
+        </Button>
+      }
+    >
       <Announcer note={note === null ? null : t(note)} />
       <SettingsSection
         id={SKILLS_ID}
@@ -118,202 +292,147 @@ export function SkillsPage({
           online ? undefined : <span role="status">{t("skills.offline")}</span>
         }
       >
-        <Problem onRetry={refresh}>{online ? error : null}</Problem>
         <SettingsGroup layout="list">
+          <SkillFilterBar
+            filters={filters}
+            counts={shown}
+            bots={bots}
+            wide={wide}
+            locked={busy}
+            onChange={change}
+          />
+          <Problem onRetry={refresh}>{error}</Problem>
+          <Problem>{problem === null ? null : t(problem)}</Problem>
+          {shown === undefined ? (
+            online && error === null ? (
+              <LoadingRows>{t("skills.loading")}</LoadingRows>
+            ) : null
+          ) : shown.total === 0 ? (
+            <div
+              className="
+                flex flex-col gap-3 rounded-2xl bg-surface p-5 text-sm
+                text-muted-foreground
+              "
+            >
+              <p>{t(filtered ? "skills.search.empty" : "skills.page.empty")}</p>
+              {filtered ? null : <p>{t("skills.page.empty.hint")}</p>}
+            </div>
+          ) : (
+            <>
+              <SkillTable
+                engineKey={engineKey}
+                skills={shown.items}
+                bots={bots}
+                chosen={chosen}
+                wide={wide}
+                online={online}
+                locked={busy}
+                openId={openId}
+                all={all}
+                onOpen={(id) => {
+                  setNote(null);
+                  show(String(id));
+                }}
+                onChoose={choose}
+                onChanged={put}
+                onProblem={(next) => {
+                  setProblem(next);
+                  if (next === "skills.problem.changed") refresh();
+                }}
+                remember={remember}
+              />
+              <Pager
+                offset={shown.offset}
+                count={shown.items.length}
+                total={shown.total}
+                size={PAGE}
+                onOffset={setOffset}
+              />
+            </>
+          )}
           <div
             className="
-              grid min-w-0 items-start gap-8
-              lg:grid-cols-3
+              pointer-events-none sticky bottom-0 z-sticky flex min-w-0 flex-col
+              items-center gap-2
+              md:-bottom-6
             "
           >
             <div
               className={cn(
-                "min-w-0 flex-col gap-4",
-                detailOpen
-                  ? `
-                    hidden
-                    lg:flex
+                outcome !== null &&
                   `
-                  : "flex",
-              )}
-            >
-              <div className="relative">
-                <Search
-                  aria-hidden="true"
-                  className="absolute top-3 left-3 size-4 text-muted-foreground"
-                />
-                <Input
-                  aria-label={t("skills.search")}
-                  placeholder={t("skills.search")}
-                  maxLength={256}
-                  className="w-full rounded-full pl-10"
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.currentTarget.value);
-                    setOffset(0);
-                  }}
-                />
-              </div>
-              <p className="px-1 text-xs text-muted-foreground">
-                {t("skills.list.count", { count: data?.total ?? 0 })}
-              </p>
-              {data === undefined ? (
-                online && error === null ? (
-                  <LoadingRows>{t("skills.loading")}</LoadingRows>
-                ) : null
-              ) : data.total === 0 ? (
-                <div
-                  className="
-                    flex flex-col gap-3 rounded-2xl bg-surface p-5 text-sm
-                    text-muted-foreground
-                  "
-                >
-                  <p>
-                    {t(
-                      query.trim() === ""
-                        ? "skills.page.empty"
-                        : "skills.search.empty",
-                    )}
-                  </p>
-                  {query.trim() === "" ? (
-                    <p>{t("skills.page.empty.hint")}</p>
-                  ) : null}
-                </div>
-              ) : (
-                <>
-                  <ul className="flex flex-col gap-1 rounded-2xl bg-surface p-1">
-                    {data.items.map((skill) => (
-                      <li key={skill.id}>
-                        <Button
-                          ref={
-                            String(skill.id) === openId ? remember : undefined
-                          }
-                          variant="ghost"
-                          aria-current={
-                            skill.id === target ? "true" : undefined
-                          }
-                          className={cn(
-                            `
-                              w-full justify-start gap-3 rounded-xl px-3 py-5
-                              text-left font-normal whitespace-normal
-                            `,
-                            skill.id === target && "bg-background shadow-sm",
-                          )}
-                          onClick={() => {
-                            setNote(null);
-                            show(String(skill.id));
-                          }}
-                        >
-                          <span className="flex min-w-0 flex-1 flex-col gap-2">
-                            <bdi className="text-sm font-medium wrap-anywhere">
-                              {skill.title}
-                            </bdi>
-                            <span
-                              className="
-                                flex items-center justify-between gap-2 text-xs
-                                text-muted-foreground
-                              "
-                            >
-                              <span>
-                                {skill.visibility === "all"
-                                  ? t("skills.allBots")
-                                  : skill.visibility === "selected"
-                                    ? t("skills.selectedBots.count", {
-                                        count: new Set([
-                                          ...(skill.bot_ids ?? []),
-                                          ...(skill.bot_id === null
-                                            ? []
-                                            : [skill.bot_id]),
-                                        ]).size,
-                                      })
-                                    : (names.get(skill.bot_id ?? 0) ??
-                                      t("skills.ownerRemoved"))}
-                              </span>
-                              <span
-                                className={cn(
-                                  skill.enabled
-                                    ? "text-success"
-                                    : "text-muted-foreground",
-                                )}
-                              >
-                                {t(
-                                  skill.enabled
-                                    ? "skills.status.enabled"
-                                    : "skills.status.disabled",
-                                )}
-                              </span>
-                            </span>
-                          </span>
-                          <ChevronRight
-                            aria-hidden="true"
-                            className="size-4 shrink-0 text-muted-foreground"
-                          />
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                  <Pager
-                    offset={data.offset}
-                    count={data.items.length}
-                    total={data.total}
-                    size={PAGE}
-                    onOffset={setOffset}
-                  />
-                </>
-              )}
-            </div>
-            <div
-              className={cn(
-                `
-                  min-w-0 flex-col gap-5
-                  lg:col-span-2
-                `,
-                detailOpen
-                  ? "flex"
-                  : `
-                    hidden
-                    lg:flex
+                    pointer-events-auto flex max-w-full items-center gap-2
+                    rounded-2xl bg-popover py-1 pr-1 pl-4 text-sm shadow-md
                   `,
               )}
             >
-              <Button
-                variant="ghost"
-                size="sm"
-                className="
-                  self-start
-                  lg:hidden
-                "
-                onClick={() => {
-                  close();
-                }}
-              >
-                <ArrowLeft aria-hidden="true" className="size-4" />
-                {t("skills.back")}
-              </Button>
-              {target === null || target === undefined ? null : (
-                <SkillDetail
-                  embedded
-                  key={target}
-                  engineKey={engineKey}
-                  online={online}
-                  id={target}
-                  bots={bots}
-                  botId={botId}
-                  revision={revision}
-                  returnFocus={returnFocus}
-                  onChanged={put}
-                  onDeleted={() => {
-                    setNote("skills.deleted");
-                    close();
-                    refresh();
+              <div className="flex min-w-0 flex-col gap-1">
+                <p role="status">{outcome?.text}</p>
+                <Problem>
+                  {outcome === null || outcome.problem === null
+                    ? null
+                    : t(outcome.problem)}
+                </Problem>
+              </div>
+              {outcome === null ? null : (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("common.close")}
+                  onClick={() => {
+                    setOutcome(null);
                   }}
-                  onClose={close}
-                />
+                >
+                  <X aria-hidden="true" className="size-4" />
+                </Button>
               )}
             </div>
+            {chosen.size === 0 ? null : (
+              <SkillBulkBar
+                count={chosen.size}
+                bots={bots}
+                wide={wide}
+                online={online}
+                busy={busy}
+                onRun={(batch) => {
+                  void run(batch);
+                }}
+                onClear={() => {
+                  setChosen(NOTHING);
+                  setOutcome(null);
+                  all.current?.focus({ preventScroll: true });
+                }}
+              />
+            )}
           </div>
         </SettingsGroup>
       </SettingsSection>
+      <DialogExit>
+        {target === null ? null : (
+          <SkillDetail
+            key={target}
+            engineKey={engineKey}
+            online={online}
+            id={target}
+            bots={bots}
+            botId={botId}
+            revision={revision}
+            returnFocus={returnFocus}
+            onChanged={put}
+            onDeleted={() => {
+              setNote("skills.deleted");
+              setChosen((before) => {
+                const next = new Map(before);
+                next.delete(target);
+                return next;
+              });
+              close();
+              refresh();
+            }}
+            onClose={close}
+          />
+        )}
+      </DialogExit>
       <DialogExit>
         {openId === NEW ? (
           <SkillForm

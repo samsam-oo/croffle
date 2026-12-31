@@ -320,6 +320,7 @@ fn refresh_queries_do_not_invalidate_themselves() {
         assert!(!changes(method, body));
     }
     assert!(changes(RpcMethod::Skills, br#"{"op":"visibility"}"#));
+    assert!(changes(RpcMethod::Skills, br#"{"op":"batch"}"#));
     assert!(changes(RpcMethod::Manage, br#"{"action":"approve"}"#));
 }
 
