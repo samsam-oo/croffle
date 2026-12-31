@@ -42,20 +42,20 @@ const MAX_USER_ID_BYTES: usize = 256;
 const LOCK: i64 = i64::from_be_bytes(*b"crofintg");
 
 /// A verified connection to add as an account.
-pub(crate) struct NewAccount<'a> {
-    pub(crate) app: &'a str,
-    pub(crate) label: &'a str,
-    pub(crate) identity: Option<&'a str>,
-    pub(crate) connection_id: &'a str,
+pub struct NewAccount<'a> {
+    pub app: &'a str,
+    pub label: &'a str,
+    pub identity: Option<&'a str>,
+    pub connection_id: &'a str,
     /// See [`Account::import_user_id`].
-    pub(crate) import_user_id: Option<&'a str>,
-    pub(crate) bot_ids: Option<Vec<i64>>,
+    pub import_user_id: Option<&'a str>,
+    pub bot_ids: Option<Vec<i64>>,
 }
 
 impl Profile {
     /// A profile to be stored by [`add_profile`], with fresh random IDs.
     /// `Invalid` for a bad name or a provider the engine does not have.
-    pub(crate) fn new(name: &str, provider: &str) -> Result<Self, Fault> {
+    pub fn new(name: &str, provider: &str) -> Result<Self, Fault> {
         if ![COMPOSIO, COMPOSIO_PERSONAL].contains(&provider) {
             return Err(Fault::Invalid);
         }
@@ -70,12 +70,12 @@ impl Profile {
 }
 
 /// A fresh generation of a profile or an account.
-pub(crate) fn new_generation() -> Result<String, Fault> {
+pub fn new_generation() -> Result<String, Fault> {
     random::<32>()
 }
 
 /// Every profile and account, each in creation order, from one snapshot.
-pub(crate) async fn overview(pool: &PgPool) -> Result<(Vec<Profile>, Vec<Account>), Fault> {
+pub async fn overview(pool: &PgPool) -> Result<(Vec<Profile>, Vec<Account>), Fault> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -93,7 +93,7 @@ pub(super) async fn overview_in(
 }
 
 /// The profile `id`; `Invalid` when there is none.
-pub(crate) async fn profile(pool: &PgPool, id: &str) -> Result<Profile, Fault> {
+pub async fn profile(pool: &PgPool, id: &str) -> Result<Profile, Fault> {
     sqlx::query_as(
         "SELECT id, name, provider, generation, user_id \
          FROM croffle.integration_profiles WHERE id = $1",
@@ -105,7 +105,7 @@ pub(crate) async fn profile(pool: &PgPool, id: &str) -> Result<Profile, Fault> {
 }
 
 /// The account `id` with its profile; `Invalid` when there is none.
-pub(crate) async fn target(pool: &PgPool, id: &str) -> Result<Target, Fault> {
+pub async fn target(pool: &PgPool, id: &str) -> Result<Target, Fault> {
     matching(pool, |account| account.id == id)
         .await?
         .pop()
@@ -114,7 +114,7 @@ pub(crate) async fn target(pool: &PgPool, id: &str) -> Result<Target, Fault> {
 
 /// The accounts assigned to `bot`, also those that need a new sign-in, in
 /// creation order.
-pub(crate) async fn targets(pool: &PgPool, bot: i64) -> Result<Vec<Target>, Fault> {
+pub async fn targets(pool: &PgPool, bot: i64) -> Result<Vec<Target>, Fault> {
     matching(pool, |account| account.assigned(bot)).await
 }
 
@@ -136,11 +136,7 @@ async fn matching(pool: &PgPool, wanted: impl Fn(&Account) -> bool) -> Result<Ve
 
 /// Stores `profile`, whose key is already in the vault. `Limited` past
 /// [`MAX_PROFILES`].
-pub(crate) async fn add_profile(
-    pool: &PgPool,
-    device: i64,
-    profile: &Profile,
-) -> Result<(), Fault> {
+pub async fn add_profile(pool: &PgPool, device: i64, profile: &Profile) -> Result<(), Fault> {
     let name = checked_name(&profile.name)?;
     let mut tx = begin(pool, device).await?;
     let stored = profiles(&mut *tx).await?;
@@ -166,7 +162,7 @@ pub(crate) async fn add_profile(
 
 /// Moves the profile `expected` to `generation`, whose key is already in
 /// the vault and proven to open the same connections.
-pub(crate) async fn replace_key(
+pub async fn replace_key(
     pool: &PgPool,
     device: i64,
     expected: &Profile,
@@ -191,7 +187,7 @@ pub(crate) async fn replace_key(
 
 /// Removes the profile `id` and its accounts; answers its generation, whose
 /// key the caller then discards.
-pub(crate) async fn remove_profile(pool: &PgPool, device: i64, id: &str) -> Result<String, Fault> {
+pub async fn remove_profile(pool: &PgPool, device: i64, id: &str) -> Result<String, Fault> {
     let mut tx = begin(pool, device).await?;
     let generation: String = sqlx::query_scalar(
         "DELETE FROM croffle.integration_profiles WHERE id = $1 RETURNING generation",
@@ -206,7 +202,7 @@ pub(crate) async fn remove_profile(pool: &PgPool, device: i64, id: &str) -> Resu
 
 /// Adds a connection made or found under the profile `expected` as a new
 /// account and answers its ID. `Limited` past [`MAX_ACCOUNTS`].
-pub(crate) async fn add_account(
+pub async fn add_account(
     pool: &PgPool,
     device: i64,
     expected: &Profile,
@@ -279,7 +275,7 @@ pub(crate) async fn add_account(
 
 /// Swaps a new sign-in into the account `expected`, keeping its ID, label,
 /// and bots. `Conflict` unless `identity` is the known one of the account.
-pub(crate) async fn reconnect(
+pub async fn reconnect(
     pool: &PgPool,
     device: i64,
     expected: &Target,
@@ -314,7 +310,7 @@ pub(crate) async fn reconnect(
 /// Replaces the bots of the account `id`. Other bots than before come with
 /// a new generation, so no approval made under the old ones holds
 /// again once a bot gets the account back; the same bots change nothing.
-pub(crate) async fn assign(
+pub async fn assign(
     pool: &PgPool,
     device: i64,
     id: &str,
@@ -338,7 +334,7 @@ pub(crate) async fn assign(
 }
 
 /// Changes the label of the account `id`.
-pub(crate) async fn rename(pool: &PgPool, device: i64, id: &str, label: &str) -> Result<(), Fault> {
+pub async fn rename(pool: &PgPool, device: i64, id: &str, label: &str) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
     rename_in(&mut tx, device, id, label).await?;
     Ok(tx.commit().await?)
@@ -373,11 +369,7 @@ pub(super) async fn rename_in(
 /// to revoke it, as [`REVOCATION_FAILED`] until [`remove_account`]: a crash
 /// or a failure in between leaves it unusable and the revocation
 /// repeatable.
-pub(crate) async fn disconnecting(
-    pool: &PgPool,
-    device: i64,
-    expected: &Target,
-) -> Result<(), Fault> {
+pub async fn disconnecting(pool: &PgPool, device: i64, expected: &Target) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
     let stored = accounts(&mut *tx).await?;
     let account = unchanged(&mut tx, &stored, expected).await?;
@@ -395,7 +387,7 @@ pub(crate) async fn disconnecting(
 }
 
 /// Forgets the account `id`.
-pub(crate) async fn remove_account(pool: &PgPool, device: i64, id: &str) -> Result<(), Fault> {
+pub async fn remove_account(pool: &PgPool, device: i64, id: &str) -> Result<(), Fault> {
     let mut tx = begin(pool, device).await?;
     let removed = sqlx::query("DELETE FROM croffle.integration_accounts WHERE id = $1")
         .bind(id)
@@ -411,11 +403,7 @@ pub(crate) async fn remove_account(pool: &PgPool, device: i64, id: &str) -> Resu
 /// Marks the account of `target` as needing a new sign-in after the
 /// provider refused it in a turn of `device`. Does nothing when the account
 /// or its profile's key changed since `target` was read.
-pub(crate) async fn mark_reconnect(
-    pool: &PgPool,
-    device: i64,
-    target: &Target,
-) -> Result<(), Fault> {
+pub async fn mark_reconnect(pool: &PgPool, device: i64, target: &Target) -> Result<(), Fault> {
     let mut tx = pool.begin().await?;
     lock(&mut tx).await?;
     let marked = sqlx::query(
@@ -447,7 +435,7 @@ async fn begin(pool: &PgPool, device: i64) -> Result<Transaction<'static, Postgr
 }
 
 /// Excludes registry writers until `tx` ends. Take before locking any rows.
-pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(LOCK)
         .execute(&mut **tx)

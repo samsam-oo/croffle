@@ -67,7 +67,7 @@ struct Catalog {
 }
 
 /// `GET /api/mcp/nodes/{id}`.
-pub(crate) async fn catalog(
+pub async fn catalog(
     State(state): State<Services>,
     node: Result<Path<i64>, PathRejection>,
     headers: HeaderMap,
@@ -134,7 +134,7 @@ impl Hub {
     /// sessions; `Unavailable` when the node is offline, disconnects,
     /// answers malformed, or not in time; and what else the node reports of
     /// the server.
-    pub(crate) async fn mcp_request(
+    pub async fn mcp_request(
         &self,
         pool: &PgPool,
         bot: i64,

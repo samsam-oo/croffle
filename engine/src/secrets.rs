@@ -51,22 +51,22 @@ const KEY_DIGITS: usize = KEY_BYTES * 2;
 /// Separates these keys from any other use of the same root key.
 const SALT: &[u8] = b"croffle.engine.secrets.v2";
 /// The domain of the secrets of channel connections.
-pub(crate) const CHANNEL_DOMAIN: &[u8] = b"croffle.channels.secrets.v1";
+pub const CHANNEL_DOMAIN: &[u8] = b"croffle.channels.secrets.v1";
 /// The domain of the push tokens of devices.
-pub(crate) const NOTIFICATION_DOMAIN: &[u8] = b"croffle.notifications.token.v1";
+pub const NOTIFICATION_DOMAIN: &[u8] = b"croffle.notifications.token.v1";
 /// The Web Push signing identity, separate from the sealing key.
-pub(crate) const VAPID_DOMAIN: &[u8] = b"croffle.notifications.vapid.v1";
+pub const VAPID_DOMAIN: &[u8] = b"croffle.notifications.vapid.v1";
 /// The domain from which guest engines derive room credentials.
-pub(crate) const PEOPLE_DOMAIN: &[u8] = b"croffle.people.guest.v1";
+pub const PEOPLE_DOMAIN: &[u8] = b"croffle.people.guest.v1";
 /// Member workspaces have their own root under the immutable account ID.
 const MEMBERS_DOMAIN: &[u8] = b"croffle.local.workspaces.v1";
 /// A purpose separate from the original Vault's file encryption key.
 pub(crate) const VAULT_ROTATION: &[u8] = b"croffle.vault.rotation.v1";
 /// Directory of the sealed secrets of channel connections inside the AI home;
 /// never a profile name of an AI account (32 hex digits).
-pub(crate) const CHANNEL_DIR: &str = "channels";
+pub const CHANNEL_DIR: &str = "channels";
 /// Directory of the push tokens inside the AI home, likewise.
-pub(crate) const NOTIFICATION_DIR: &str = "notifications";
+pub const NOTIFICATION_DIR: &str = "notifications";
 /// The domain of every purpose that has a key.
 const DOMAINS: [&[u8]; 9] = [
     mcp::oauth::store::DOMAIN,
@@ -139,18 +139,18 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
 }
 
 /// The key of the purpose `domain`; `None` until [`initialize`] succeeded.
-pub(crate) fn key(domain: &[u8]) -> Option<&'static [u8; KEY_BYTES]> {
+pub fn key(domain: &[u8]) -> Option<&'static [u8; KEY_BYTES]> {
     let index = DOMAINS.iter().position(|known| *known == domain)?;
     KEYS.get().map(|keys| &*keys.derived[index])
 }
 
-pub(crate) fn home() -> Option<&'static Path> {
+pub fn home() -> Option<&'static Path> {
     KEYS.get().map(|keys| keys.home.as_path())
 }
 
 /// Only the server-selected workspace supplies the account ID. The original
 /// workspace never changes paths or keys, including after ownership transfer.
-pub(crate) fn member_root(id: &str) -> Result<Key, Fault> {
+pub fn member_root(id: &str) -> Result<Key, Fault> {
     derive(
         key(MEMBERS_DOMAIN).ok_or(Fault::Unavailable)?,
         id.as_bytes(),
@@ -159,7 +159,7 @@ pub(crate) fn member_root(id: &str) -> Result<Key, Fault> {
 
 /// Validate each member workspace's sealed files before the workspace
 /// starts. In-process test states without engine keys cannot use vaults.
-pub(crate) async fn check_member(pool: &PgPool) -> Result<(), Fault> {
+pub async fn check_member(pool: &PgPool) -> Result<(), Fault> {
     let Some(home) = home() else {
         return Ok(());
     };
@@ -169,7 +169,7 @@ pub(crate) async fn check_member(pool: &PgPool) -> Result<(), Fault> {
 }
 
 /// The key of the purpose `domain` under `root`.
-pub(crate) fn derive(root: &[u8; KEY_BYTES], domain: &[u8]) -> Result<Key, Fault> {
+pub fn derive(root: &[u8; KEY_BYTES], domain: &[u8]) -> Result<Key, Fault> {
     let mut key = Key::default();
     Salt::new(HKDF_SHA256, SALT)
         .extract(root)

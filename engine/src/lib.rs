@@ -36,6 +36,8 @@ pub mod secrets;
 mod services;
 pub mod socket;
 pub mod telemetry;
+#[cfg(test)]
+mod tests;
 pub(crate) mod usage;
 pub(crate) mod vault;
 pub mod viewer;

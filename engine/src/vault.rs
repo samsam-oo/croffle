@@ -25,36 +25,36 @@ mod control;
 mod inventory;
 mod keys;
 mod logins;
-pub(crate) mod providers;
+pub mod providers;
 mod store;
-pub(crate) mod tool;
-pub(crate) mod trust;
+pub mod tool;
+pub mod trust;
 mod values;
 
-pub(crate) use access::{
+pub use access::{
     check_expiry, desktop_items, eligible, permitted, recheck, resolve, resolve_auto,
     resolve_desktop,
 };
-pub(crate) use catalog::{Catalog, catalog};
-pub(crate) use control::{require_unlocked, unlocked};
-pub(crate) use inventory::{Inventory, Names};
-pub(crate) use logins::{Login, Logins, Role, Search, logins, other_logins, warm_up};
-pub(crate) use store::check_files;
+pub use catalog::{Catalog, catalog};
+pub use control::{require_unlocked, unlocked};
+pub use inventory::{Inventory, Names};
+pub use logins::{Login, Logins, Role, Search, logins, other_logins, warm_up};
+pub use store::check_files;
 use store::{Entry, Writer};
-pub(crate) use values::{MAX_TOTAL, Values};
+pub use values::{MAX_TOTAL, Values};
 
-pub(crate) const DIR: &str = "vault";
-pub(crate) const DOMAIN: &[u8] = b"croffle.vault.values.v1";
+pub const DIR: &str = "vault";
+pub const DOMAIN: &[u8] = b"croffle.vault.values.v1";
 /// Stands for the origin in the activity of a value typed on a node's desktop.
-pub(crate) const DESKTOP: &str = "desktop";
-pub(crate) const MAX_BYTES: usize = 256 * 1024;
+pub const DESKTOP: &str = "desktop";
+pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_ITEMS: i64 = 256;
 const MAX_PROVIDERS: i64 = 32;
 const MAX_FIELDS: usize = 16;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Field {
+pub struct Field {
     pub id: String,
     pub label: String,
     pub kind: String,
@@ -62,7 +62,7 @@ pub(crate) struct Field {
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Item {
+pub struct Item {
     pub id: String,
     pub name: String,
     pub origin: String,
@@ -88,7 +88,7 @@ pub(crate) struct Item {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Provider {
+pub struct Provider {
     pub id: String,
     pub name: String,
     pub kind: String,
@@ -136,7 +136,7 @@ impl StoredProvider {
 }
 
 #[derive(Clone, Deserialize, Serialize, sqlx::FromRow)]
-pub(crate) struct Activity {
+pub struct Activity {
     pub at: i64,
     pub bot: i64,
     pub origin: String,
@@ -199,14 +199,14 @@ enum Op {
     },
 }
 
-pub(crate) async fn get(State(state): State<Services>, request: Request) -> Response {
+pub async fn get(State(state): State<Services>, request: Request) -> Response {
     match device(&state, request.headers()).await {
         Ok(device) => answer(&state, device).await,
         Err(fault) => http::fault(fault),
     }
 }
 
-pub(crate) async fn post(State(state): State<Services>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -542,7 +542,7 @@ fn label(text: &str) -> Result<(), Fault> {
     guard::check(text)
 }
 
-pub(crate) fn validate_origin(origin: &str) -> Result<(), Fault> {
+pub fn validate_origin(origin: &str) -> Result<(), Fault> {
     if origin.len() > 512
         || !origin.starts_with("https://")
         || !url::Url::parse(origin).is_ok_and(|url| url.origin().ascii_serialization() == origin)
@@ -552,7 +552,7 @@ pub(crate) fn validate_origin(origin: &str) -> Result<(), Fault> {
     guard::check(origin)
 }
 
-pub(crate) fn validate_fields(fields: &[Field]) -> Result<(), Fault> {
+pub fn validate_fields(fields: &[Field]) -> Result<(), Fault> {
     if !(1..=MAX_FIELDS).contains(&fields.len()) {
         return Err(Fault::Invalid);
     }
@@ -641,7 +641,7 @@ fn input_item(
     Ok(item)
 }
 
-pub(crate) async fn save_input(
+pub async fn save_input(
     pool: &PgPool,
     (device, epoch): (i64, i64),
     bot: i64,
@@ -662,12 +662,7 @@ pub(crate) async fn save_input(
 }
 
 /// No request title, item, field, value or provider response is recorded.
-pub(crate) async fn audit(
-    pool: &PgPool,
-    bot: i64,
-    origin: &str,
-    outcome: &str,
-) -> Result<(), Fault> {
+pub async fn audit(pool: &PgPool, bot: i64, origin: &str, outcome: &str) -> Result<(), Fault> {
     if !matches!(outcome, "failed" | "cancelled" | "expired" | "denied") {
         return Err(Fault::Invalid);
     }
@@ -681,7 +676,7 @@ pub(crate) async fn audit(
 
 /// The authorization transaction records dispatch before waiting on the
 /// browser. Cancellation or an ambiguous result must not erase the notice.
-pub(crate) async fn dispatch(
+pub async fn dispatch(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     origin: &str,
@@ -692,7 +687,7 @@ pub(crate) async fn dispatch(
 
 /// Records values without secrets that a bot gets to read itself. The audit
 /// stays unconditional; only an opted-in use gets an Inbox notice.
-pub(crate) async fn record_read(
+pub async fn record_read(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     origin: &str,
@@ -734,11 +729,7 @@ async fn activity(
     Ok(position)
 }
 
-pub(crate) async fn finish_dispatch(
-    pool: &PgPool,
-    position: i64,
-    outcome: &str,
-) -> Result<(), Fault> {
+pub async fn finish_dispatch(pool: &PgPool, position: i64, outcome: &str) -> Result<(), Fault> {
     if !matches!(outcome, "submitted" | "failed") {
         return Err(Fault::Invalid);
     }

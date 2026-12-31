@@ -76,8 +76,8 @@
 //! Optional OAuth sign-in per server is [`oauth`]'s, under
 //! `/api/mcp/oauth`.
 
-pub(crate) mod oauth;
-pub(crate) mod transport;
+pub mod oauth;
+pub mod transport;
 
 use crate::db::PgPool;
 use axum::extract::{Request, State};
@@ -101,15 +101,15 @@ const ID_BYTES: usize = settings::MCP_ID_DIGITS / 2;
 
 /// A server one bot may use.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Server {
-    pub(crate) id: String,
-    pub(crate) name: String,
+pub struct Server {
+    pub id: String,
+    pub name: String,
     /// Empty for a program.
-    pub(crate) url: String,
+    pub url: String,
     /// The program that `node_id`, then always set, starts.
-    pub(crate) stdio: Option<McpStdio>,
+    pub stdio: Option<McpStdio>,
     /// The paired node that calls it; `None` when the engine does.
-    pub(crate) node_id: Option<i64>,
+    pub node_id: Option<i64>,
 }
 
 /// One change of `POST /api/mcp`.
@@ -149,7 +149,7 @@ enum Change {
 
 /// A nullable field that must still be present: with `deserialize_with`,
 /// serde reports a missing field instead of defaulting to `None`.
-pub(crate) fn required<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<i64>>, D::Error> {
+pub fn required<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec<i64>>, D::Error> {
     Option::deserialize(value)
 }
 
@@ -158,7 +158,7 @@ pub(crate) fn required<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Vec
 /// whose node was revoked or lacks a scope stays; its calls fail.
 /// `Unavailable` for a stored registry that does not parse, so a damaged
 /// row never grants a server.
-pub(crate) async fn servers(pool: &PgPool, bot: i64) -> Result<Vec<Server>, Fault> {
+pub async fn servers(pool: &PgPool, bot: i64) -> Result<Vec<Server>, Fault> {
     // `bot_ids` is null for a node that every bot may use.
     let (stored, barred): (Option<Value>, Vec<i64>) = sqlx::query_as(
         "SELECT (SELECT value FROM croffle.settings WHERE key = $1), \
@@ -184,7 +184,7 @@ pub(crate) async fn servers(pool: &PgPool, bot: i64) -> Result<Vec<Server>, Faul
 
 /// The registry inside `tx`, stable until it ends under
 /// [`settings::lock_mcp`].
-pub(crate) async fn registered(tx: &mut Transaction<'_, Postgres>) -> Result<McpServers, Fault> {
+pub async fn registered(tx: &mut Transaction<'_, Postgres>) -> Result<McpServers, Fault> {
     parsed(settings::current(tx, KEY).await?.map(|(value, _)| value))
 }
 
@@ -192,7 +192,7 @@ pub(crate) async fn registered(tx: &mut Transaction<'_, Postgres>) -> Result<Mcp
 /// device in particular: `{"enabled":bool,"servers":[{"id":"…",
 /// "status":"none"|"connected"|"reconnect","pending":bool}]}`, where
 /// `pending` tells that one started from any device is not finished.
-pub(crate) async fn sign_ins(tx: &mut Transaction<'_, Postgres>) -> Result<Value, Fault> {
+pub async fn sign_ins(tx: &mut Transaction<'_, Postgres>) -> Result<Value, Fault> {
     let ids: Vec<String> = registered(tx)
         .await?
         .servers
@@ -222,7 +222,7 @@ pub(crate) async fn sign_ins(tx: &mut Transaction<'_, Postgres>) -> Result<Value
 /// nothing changed, for one that takes a device's own request: an update, a
 /// removal, and whatever concerns a server that a node calls or starts.
 /// Notify after commit. Lock order: that of [`settings::lock_mcp`].
-pub(crate) async fn set_up(
+pub async fn set_up(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     body: Value,
@@ -251,7 +251,7 @@ pub(crate) async fn set_up(
 }
 
 /// `GET /api/mcp`.
-pub(crate) async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
+pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         device(&state, &headers).await?;
         parsed(settings::get(&state.pool, KEY).await?)
@@ -263,7 +263,7 @@ pub(crate) async fn get(State(state): State<Services>, headers: HeaderMap) -> Re
 }
 
 /// `POST /api/mcp`.
-pub(crate) async fn post(State(state): State<Services>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -484,7 +484,7 @@ async fn granted(tx: &mut Transaction<'_, Postgres>, node: i64, needed: u32) -> 
 /// `bot_ids` in ascending order, when `null` or at most
 /// [`MAX_MCP_BOTS`](settings::MAX_MCP_BOTS) distinct IDs of existing bots;
 /// `Invalid` otherwise. Hold their membership until the grant commits.
-pub(crate) async fn bots(
+pub async fn bots(
     tx: &mut Transaction<'_, Postgres>,
     bot_ids: Option<Vec<i64>>,
 ) -> Result<Option<Vec<i64>>, Fault> {

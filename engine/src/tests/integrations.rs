@@ -23,8 +23,8 @@ use self::composio::{Composio, Membership, Run};
 use self::engine::{
     Database, Engine, Gmail, LAN_ORIGIN, Turn, files, finish, id, import, pair, personal,
 };
-use super::registry::{self, NewAccount};
-use super::{
+use crate::integrations::registry::{self, NewAccount};
+use crate::integrations::{
     Account, COMPOSIO, COMPOSIO_PERSONAL, CONNECTED, Profile, RECONNECT, REVOCATION_FAILED, Target,
     vault,
 };

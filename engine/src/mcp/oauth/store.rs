@@ -67,7 +67,7 @@ use crate::{Fault, home, secrets};
 
 /// Directory of the grant files inside the AI home; never a profile name
 /// (32 hex digits) or the shared working directory.
-pub(crate) const DIR: &str = "mcp-oauth";
+pub const DIR: &str = "mcp-oauth";
 /// Prefix of a sealed file being written.
 const TEMP_PREFIX: &str = ".tmp-";
 /// Format version of a sealed file, its first byte: under a derived key.
@@ -75,7 +75,7 @@ const VERSION: u8 = 2;
 /// The earlier format: directly under the secret key.
 const LEGACY_VERSION: u8 = 1;
 /// Leads the associated data of every sealed grant and names its key.
-pub(crate) const DOMAIN: &[u8] = b"croffle.mcp.oauth.grant.v1";
+pub const DOMAIN: &[u8] = b"croffle.mcp.oauth.grant.v1";
 /// Random bytes of a generation.
 const GENERATION_BYTES: usize = 32;
 /// Largest sealed file read.
@@ -91,16 +91,16 @@ const CONNECTED: &str = "connected";
 const RECONNECT: &str = "reconnect";
 
 /// A grant installed by [`save`].
-pub(crate) struct Installed {
+pub struct Installed {
     /// The new grant's generation; its file is written.
-    pub(crate) generation: String,
+    pub generation: String,
     /// The generation it replaced, if any, for [`discard`] after commit.
-    pub(crate) superseded: Option<String>,
+    pub superseded: Option<String>,
 }
 
 /// Whether OAuth sign-in can be used: the engine's keys are set up and it
 /// has a usable AI home.
-pub(crate) fn enabled() -> bool {
+pub fn enabled() -> bool {
     secrets::key(DOMAIN).is_some()
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn enabled() -> bool {
 /// generation whose file is written before this returns, waiting for any
 /// refresh in flight. The superseded generation's file stays until
 /// [`discard`]; on error no new file is left behind.
-pub(crate) async fn save(
+pub async fn save(
     pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
@@ -173,10 +173,7 @@ async fn install(
 
 /// Forgets the grant and any pending sign-in of server `id`, returning the
 /// removed generation for [`discard`] after commit.
-pub(crate) async fn remove(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &str,
-) -> Result<Option<String>, Fault> {
+pub async fn remove(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<Option<String>, Fault> {
     let removed: Option<String> = sqlx::query_scalar(
         "DELETE FROM croffle.mcp_oauth_grants WHERE server_id = $1 RETURNING generation",
     )
@@ -193,7 +190,7 @@ pub(crate) async fn remove(
 /// Deletes the file of `generation` unless a grant row names it, after the
 /// transaction that may have stopped naming it ended, however it ended.
 /// Best effort: a file it cannot decide on is kept for the sweep.
-pub(crate) async fn discard(pool: &PgPool, generation: &str) {
+pub async fn discard(pool: &PgPool, generation: &str) {
     let Ok(vault) = vault(pool) else {
         return;
     };
@@ -213,7 +210,7 @@ pub(crate) async fn discard(pool: &PgPool, generation: &str) {
 
 /// `connected` or `reconnect` per server with a grant; a server without
 /// one is absent. Also sweeps orphaned grant files.
-pub(crate) async fn statuses(pool: &PgPool) -> Result<HashMap<String, &'static str>, Fault> {
+pub async fn statuses(pool: &PgPool) -> Result<HashMap<String, &'static str>, Fault> {
     let rows: Vec<(String, String, String)> =
         sqlx::query_as("SELECT server_id, generation, status FROM croffle.mcp_oauth_grants")
             .fetch_all(pool)
@@ -232,7 +229,7 @@ pub(crate) async fn statuses(pool: &PgPool) -> Result<HashMap<String, &'static s
 
 /// The generation of server `id`'s grant, `connected` or not; stable
 /// across refreshes, new on every sign-in.
-pub(crate) async fn generation(pool: &PgPool, id: &str) -> Result<Option<String>, Fault> {
+pub async fn generation(pool: &PgPool, id: &str) -> Result<Option<String>, Fault> {
     Ok(
         sqlx::query_scalar("SELECT generation FROM croffle.mcp_oauth_grants WHERE server_id = $1")
             .bind(id)
@@ -249,7 +246,7 @@ pub(crate) async fn generation(pool: &PgPool, id: &str) -> Result<Option<String>
 /// `reconnect`); [`Fault::Unavailable`] without the grant key, on storage
 /// errors, or when a transient refresh failure leaves only an expired
 /// token.
-pub(crate) async fn access(
+pub async fn access(
     pool: &PgPool,
     id: &str,
     url: &str,
@@ -352,7 +349,7 @@ async fn renew(
 /// so the next [`access`] refreshes or asks to reconnect. Any other token is
 /// ignored: the grant was refreshed or replaced meanwhile, the latter maybe
 /// for another URL.
-pub(crate) async fn rejected(
+pub async fn rejected(
     pool: &PgPool,
     id: &str,
     url: &str,
@@ -471,7 +468,7 @@ fn vault(pool: &PgPool) -> Result<Vault, Fault> {
 }
 
 /// A sealed file read by [`Vault::read`].
-pub(crate) enum Stored<T> {
+pub enum Stored<T> {
     Found(T),
     /// Missing, or not written with this key and domain for this ID, scope,
     /// and generation.
@@ -479,7 +476,7 @@ pub(crate) enum Stored<T> {
 }
 
 /// Sealed files of one kind in their own directory under an AI home.
-pub(crate) struct Vault {
+pub struct Vault {
     cipher: Cipher,
     /// The AI home.
     home: PathBuf,
@@ -493,7 +490,7 @@ pub(crate) struct Vault {
 impl Vault {
     /// Every read, write and orphan sweep must use the workspace that
     /// owns the referencing rows, not a process-wide directory.
-    pub(crate) fn for_pool(
+    pub fn for_pool(
         pool: &PgPool,
         dir: &'static str,
         domain: &'static [u8],
@@ -513,7 +510,7 @@ impl Vault {
 
     /// The vault `dir` in `home` under the key derived from the secret key
     /// `root` for `domain`; `root` itself is not kept.
-    pub(crate) fn new(
+    pub fn new(
         root: &[u8; 32],
         home: PathBuf,
         dir: &'static str,
@@ -539,8 +536,8 @@ impl Vault {
     }
 
     /// [`Vault::new`] with the secret key in hex.
-    #[cfg(test)]
-    pub(crate) fn at(root: &str, home: PathBuf, dir: &'static str, domain: &'static [u8]) -> Self {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn at(root: &str, home: PathBuf, dir: &'static str, domain: &'static [u8]) -> Self {
         let mut key = [0_u8; 32];
         hex::decode_to_slice(root, &mut key).expect("valid key");
         Self::new(&key, home, dir, domain).expect("vault")
@@ -554,7 +551,7 @@ impl Vault {
     /// missing. Any other file fails with [`Fault::Invalid`] and stays as it
     /// is: it is damaged, or was sealed under another key or for something
     /// else.
-    pub(crate) fn migrate(
+    pub fn migrate(
         &self,
         id: &str,
         scope: &str,
@@ -578,7 +575,7 @@ impl Vault {
 
     /// Check a current-format file at startup. Unlike the older stores,
     /// user Vault entries never had a format sealed directly by the root.
-    pub(crate) fn check(&self, id: &str, scope: &str, generation: &str) -> Result<(), Fault> {
+    pub fn check(&self, id: &str, scope: &str, generation: &str) -> Result<(), Fault> {
         if !valid_generation(generation) {
             return Err(Fault::Invalid);
         }
@@ -600,7 +597,7 @@ impl Vault {
 
     /// Seals `value` as the file of `generation`, bound to `id` and `scope`,
     /// replacing it atomically.
-    pub(crate) fn write(
+    pub fn write(
         &self,
         id: &str,
         scope: &str,
@@ -618,7 +615,7 @@ impl Vault {
     }
 
     /// Opens the file of `generation` written for `id` and `scope`.
-    pub(crate) fn read<T: DeserializeOwned>(
+    pub fn read<T: DeserializeOwned>(
         &self,
         id: &str,
         scope: &str,
@@ -643,7 +640,7 @@ impl Vault {
     }
 
     /// Deletes the file of `generation`, if any.
-    pub(crate) fn delete(&self, generation: &str) {
+    pub fn delete(&self, generation: &str) {
         if !valid_generation(generation) {
             return;
         }
@@ -661,7 +658,7 @@ impl Vault {
     /// Deletes files whose generation is not in `referenced` and temporary
     /// files, once older than [`ORPHAN_AGE`] (younger ones may belong to a
     /// change in progress).
-    pub(crate) fn sweep(&self, referenced: &HashSet<String>) {
+    pub fn sweep(&self, referenced: &HashSet<String>) {
         let dir = self.home.join(self.dir);
         if home::owner_only(&self.home).is_err() || home::owner_only(&dir).is_err() {
             return;

@@ -28,20 +28,20 @@ use crate::mcp::oauth::store::{Stored, Vault};
 
 /// Directory of the key files inside the AI home; never a profile name of
 /// an AI account (32 hex digits).
-pub(crate) const DIR: &str = "integrations";
+pub const DIR: &str = "integrations";
 /// Leads the associated data of every sealed key and names the sealing key.
-pub(crate) const DOMAIN: &[u8] = b"croffle.integrations.key.v1";
+pub const DOMAIN: &[u8] = b"croffle.integrations.key.v1";
 
 /// Whether keys can be stored and read: the engine's keys are set up and it
 /// has a usable AI home.
-pub(crate) fn enabled() -> bool {
+pub fn enabled() -> bool {
     crate::secrets::key(DOMAIN).is_some()
 }
 
 /// Seals `key` as the key of `profile` at its generation, which must be
 /// fresh: 64 lowercase hex digits no other key was written under.
 /// [`Fault::Unavailable`] without a sealing key or on a storage error.
-pub(crate) fn write(pool: &PgPool, profile: &Profile, key: &str) -> Result<(), Fault> {
+pub fn write(pool: &PgPool, profile: &Profile, key: &str) -> Result<(), Fault> {
     seal(&vault(pool)?, profile, key)
 }
 
@@ -49,14 +49,14 @@ pub(crate) fn write(pool: &PgPool, profile: &Profile, key: &str) -> Result<(), F
 /// it cannot be read, also when its file is missing or does not open: that
 /// says nothing about the profile's accounts, so none may be marked for
 /// reconnecting because of it.
-pub(crate) fn read(pool: &PgPool, profile: &Profile) -> Result<Zeroizing<String>, Fault> {
+pub fn read(pool: &PgPool, profile: &Profile) -> Result<Zeroizing<String>, Fault> {
     open(&vault(pool)?, profile)
 }
 
 /// Deletes the key file of `generation` unless a profile names it, after the
 /// transaction that added, replaced, or removed it ended, however it ended.
 /// Best effort: a file it cannot decide on is kept for [`sweep`].
-pub(crate) async fn discard(pool: &PgPool, generation: &str) {
+pub async fn discard(pool: &PgPool, generation: &str) {
     let Ok(vault) = vault(pool) else {
         return;
     };
@@ -74,7 +74,7 @@ pub(crate) async fn discard(pool: &PgPool, generation: &str) {
 /// Deletes key files no profile names once they are too old to belong to a
 /// change in progress. Best effort: nothing is deleted when the profiles
 /// cannot be read.
-pub(crate) async fn sweep(pool: &PgPool) {
+pub async fn sweep(pool: &PgPool) {
     let Ok(vault) = vault(pool) else {
         return;
     };

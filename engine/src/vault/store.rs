@@ -51,7 +51,7 @@ pub(super) fn identity(account: &str, kind: &str, id: &str) -> String {
 
 /// Startup precedes the account registry. The member ID comes from the
 /// selected database, never the copy of the directory in a member database.
-pub(crate) async fn check_files(
+pub async fn check_files(
     pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     root: &[u8; 32],

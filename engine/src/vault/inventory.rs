@@ -52,20 +52,20 @@ const MAX_CONNECTIONS: usize = 64;
 
 /// Which names a search takes.
 #[derive(Clone, Copy)]
-pub(crate) enum Names {
+pub enum Names {
     /// A complete answer of the reader itself, asked for now.
     Fresh,
     Kept(Need),
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Need {
+pub struct Need {
     /// The oldest list that may show a match, and that may say there is none.
-    found: Instant,
-    nothing: Instant,
+    pub found: Instant,
+    pub nothing: Instant,
     /// Wait for every username that may matter, not just for one match.
-    complete: bool,
-    wait: Duration,
+    pub complete: bool,
+    pub wait: Duration,
 }
 
 fn ago(time: Duration) -> Instant {
@@ -76,7 +76,7 @@ fn ago(time: Duration) -> Instant {
 impl Names {
     /// For a search that began at `since`: whatever matches, but only a list
     /// that came later may say that nothing does.
-    pub(crate) fn known(since: Instant) -> Self {
+    pub fn known(since: Instant) -> Self {
         Self::Kept(Need {
             found: ago(OLDEST),
             nothing: since,
@@ -86,7 +86,7 @@ impl Names {
     }
 
     /// What an earlier answer to the same search still lacked.
-    pub(crate) fn rest(since: Instant) -> Self {
+    pub fn rest(since: Instant) -> Self {
         Self::Kept(Need {
             found: ago(OLDEST),
             nothing: since,
@@ -105,16 +105,16 @@ impl Names {
     }
 
     /// The same search again: from a list that comes from now on.
-    pub(crate) fn again() -> Self {
+    pub fn again() -> Self {
         Self::within(Duration::ZERO)
     }
 
-    pub(crate) fn recent() -> Self {
+    pub fn recent() -> Self {
         Self::within(FRESH)
     }
 
     /// What there is, without waiting.
-    pub(crate) fn at_once() -> Self {
+    pub fn at_once() -> Self {
         Self::Kept(Need {
             found: ago(OLDEST),
             nothing: ago(OLDEST),
@@ -531,7 +531,7 @@ impl Drop for Entry {
 }
 
 /// Oldest first.
-pub(crate) struct Inventory {
+pub struct Inventory {
     entries: Mutex<Vec<Entry>>,
     asking: Arc<Semaphore>,
 }

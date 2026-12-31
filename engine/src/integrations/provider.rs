@@ -72,7 +72,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 use zeroize::Zeroizing;
 
-pub(crate) use self::personal::Enrollment;
+pub use self::personal::Enrollment;
 use self::personal::Scope;
 use self::wire::Wire;
 use crate::integrations::{
@@ -128,7 +128,7 @@ const PRIVATE: &str = "[withheld]";
 const LINK_HOSTS: [&str; 2] = ["connect.composio.dev", "app.composio.dev"];
 
 /// One profile's access to Composio. The key is never logged or answered.
-pub(crate) struct Client {
+pub struct Client {
     /// The user at Composio whose connections these are: the profile's, or
     /// the one of `scope`.
     user: String,
@@ -143,26 +143,26 @@ pub(crate) struct Client {
 
 /// One page of apps the user can connect.
 #[derive(Serialize)]
-pub(crate) struct Apps {
+pub struct Apps {
     pub apps: Vec<App>,
     pub next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
-pub(crate) struct App {
+pub struct App {
     pub slug: String,
     pub name: String,
 }
 
 /// A started sign-in. Whoever opens `url` decides which app account is
 /// connected: show it only to the device that asked, never store or log it.
-pub(crate) struct Link {
+pub struct Link {
     pub url: String,
     pub connection_id: String,
 }
 
 /// What Composio says about one connection of this profile.
-pub(crate) struct Connection {
+pub struct Connection {
     /// `pending`, `connected`, `failed`, or `reconnect`.
     pub status: String,
     /// The app account's name at the app, once connected.
@@ -175,7 +175,7 @@ pub(crate) struct Connection {
 
 /// One page of the connections a profile may pick from.
 #[derive(Serialize)]
-pub(crate) struct Existing {
+pub struct Existing {
     /// May be empty although there is a next page.
     pub accounts: Vec<Candidate>,
     pub next_cursor: Option<String>,
@@ -183,7 +183,7 @@ pub(crate) struct Existing {
 
 /// A connection made elsewhere. Serializes to what a device may see of it.
 #[derive(Serialize)]
-pub(crate) struct Candidate {
+pub struct Candidate {
     /// Composio's ID of the connection.
     pub id: String,
     pub app: String,
@@ -202,7 +202,7 @@ pub(crate) struct Candidate {
 
 /// One tool of one account, ready to run once. Nothing has run yet; dropped
 /// unused, its session is deleted.
-pub(crate) struct Prepared {
+pub struct Prepared {
     session: Session,
     name: String,
 }
@@ -435,7 +435,7 @@ impl Client {
     /// `stored` is the vault's plaintext: a project key, or what
     /// [`Self::enroll`] or [`Self::rotate`] made of a User API key.
     /// `Invalid` when the profile is of another kind. Nothing is contacted.
-    pub(crate) fn new(profile: &Profile, stored: Zeroizing<String>) -> Result<Self, Fault> {
+    pub fn new(profile: &Profile, stored: Zeroizing<String>) -> Result<Self, Fault> {
         let (key, scope) = match profile.provider.as_str() {
             COMPOSIO if !stored.starts_with(personal::PREFIX) => {
                 checked_key(&stored)?;
@@ -483,7 +483,7 @@ impl Client {
     /// What to store for the User API key `key`, as entered, in place of
     /// this client's. `Conflict` unless it is for the same user in the same
     /// organization and project; `Invalid` for a key of another kind.
-    pub(crate) async fn rotate(&self, key: Zeroizing<String>) -> Result<Zeroizing<String>, Fault> {
+    pub async fn rotate(&self, key: Zeroizing<String>) -> Result<Zeroizing<String>, Fault> {
         let current = self.scope.as_ref().ok_or(Fault::Invalid)?;
         let key = personal::raw(&key)?;
         personal::rotate(base(key), key, current).await
@@ -494,7 +494,7 @@ impl Client {
     }
 
     /// `Ok` when Composio accepts the key for reading connections.
-    pub(crate) async fn check(&self) -> Result<(), Fault> {
+    pub async fn check(&self) -> Result<(), Fault> {
         let query = [("user_ids", self.user.as_str()), ("limit", "1")];
         self.wire()
             .await?
@@ -506,7 +506,7 @@ impl Client {
 
     /// Apps matching `search` that the user can sign in to without setting
     /// up an OAuth app first, most used first.
-    pub(crate) async fn apps(&self, search: &str, cursor: Option<&str>) -> Result<Apps, Fault> {
+    pub async fn apps(&self, search: &str, cursor: Option<&str>) -> Result<Apps, Fault> {
         let search = search.trim();
         if search.len() > MAX_SEARCH || search.chars().any(char::is_control) {
             return Err(Fault::Invalid);
@@ -543,7 +543,7 @@ impl Client {
 
     /// Starts one more sign-in to `app`; existing connections stay as they
     /// are.
-    pub(crate) async fn start(&self, app: &str) -> Result<Link, Fault> {
+    pub async fn start(&self, app: &str) -> Result<Link, Fault> {
         #[derive(Deserialize)]
         struct Started {
             redirect_url: String,
@@ -585,11 +585,7 @@ impl Client {
 
     /// The connection `connection_id` to `app`. `Invalid` when this key and
     /// `user_id` do not have it, so `Ok` also proves the project.
-    pub(crate) async fn inspect(
-        &self,
-        app: &str,
-        connection_id: &str,
-    ) -> Result<Connection, Fault> {
+    pub async fn inspect(&self, app: &str, connection_id: &str) -> Result<Connection, Fault> {
         self.connection(&self.wire().await?, app, connection_id)
             .await
     }
@@ -662,7 +658,7 @@ impl Client {
     /// or for a User API key all of its own user's; whether shared or not,
     /// and whatever their status. Of these, only those whose ID or app slug
     /// is malformed are left out.
-    pub(crate) async fn existing(&self, cursor: Option<&str>) -> Result<Existing, Fault> {
+    pub async fn existing(&self, cursor: Option<&str>) -> Result<Existing, Fault> {
         let mut query = vec![("account_type", "ALL"), ("limit", CONNECTIONS_PAGE)];
         if self.scope.is_some() {
             query.push(("user_ids", &self.user));
@@ -772,7 +768,7 @@ impl Client {
     /// private connection, never accepted with a User API key. `Invalid`
     /// when the project has no such connection or its owner is another or
     /// unknown.
-    pub(crate) async fn import(
+    pub async fn import(
         &self,
         app: &str,
         id: &str,
@@ -829,7 +825,7 @@ impl Client {
     ///
     /// Composio documents revoking for project keys only. Where it refuses a
     /// User API key, no retry would help, so the connection is deleted.
-    pub(crate) async fn disconnect(&self, connection_id: &str) -> Result<(bool, bool), Fault> {
+    pub async fn disconnect(&self, connection_id: &str) -> Result<(bool, bool), Fault> {
         #[derive(Deserialize)]
         struct Revoked {
             connected_account: Status,
@@ -866,17 +862,13 @@ impl Client {
     /// Deletes the connection of an abandoned sign-in at Composio without
     /// revoking anything at the app, where another connection may share the
     /// grant. `Ok` when it is already gone.
-    pub(crate) async fn discard(&self, connection_id: &str) -> Result<(), Fault> {
+    pub async fn discard(&self, connection_id: &str) -> Result<(), Fault> {
         let path = format!("/connected_accounts/{}", checked(connection_id)?);
         delete(&self.wire().await?, &path).await
     }
 
     /// One page of the account's tools as an MCP `tools/list` result.
-    pub(crate) async fn tools(
-        &self,
-        target: &Target,
-        cursor: Option<&str>,
-    ) -> Result<Value, Fault> {
+    pub async fn tools(&self, target: &Target, cursor: Option<&str>) -> Result<Value, Fault> {
         let cursor = cursor.map(checked_cursor).transpose()?;
         let session = self.session(target, None).await?;
         let page = session.tools(cursor).await?;
@@ -896,7 +888,7 @@ impl Client {
     /// sent; `Invalid`, with nothing sent, when it has none or carries a
     /// credential or an ID of the scope. `Unavailable` also when Composio
     /// refuses the search, which says nothing about the account.
-    pub(crate) async fn search(&self, target: &Target, query: &str) -> Result<Value, Fault> {
+    pub async fn search(&self, target: &Target, query: &str) -> Result<Value, Fault> {
         guard::check(query)?;
         if self.reveals(query) {
             return Err(Fault::Invalid);
@@ -967,7 +959,7 @@ impl Client {
 
     /// Opens a session for one call of the tool `name` with the account.
     /// `Invalid` when the app has no such tool. Nothing runs yet.
-    pub(crate) async fn prepare(&self, target: &Target, name: &str) -> Result<Prepared, Fault> {
+    pub async fn prepare(&self, target: &Target, name: &str) -> Result<Prepared, Fault> {
         let name = checked(name)?.to_owned();
         if meta(&name) {
             return Err(Fault::Invalid);
@@ -987,11 +979,7 @@ impl Client {
     /// Runs `prepared` once with `arguments` (an object) and answers an MCP
     /// `tools/call` result. After `Unavailable` it may have run. A request
     /// for further input is a failed call, never answered for the user.
-    pub(crate) async fn execute(
-        &self,
-        prepared: Prepared,
-        arguments: Value,
-    ) -> Result<Value, Fault> {
+    pub async fn execute(&self, prepared: Prepared, arguments: Value) -> Result<Value, Fault> {
         if !arguments.is_object() {
             return Err(Fault::Invalid);
         }
@@ -1392,27 +1380,28 @@ fn outcome(answer: &Value) -> Result<Value, Fault> {
     Ok(json!({ "isError": failed, "content": [{ "type": "text", "text": text }] }))
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testing")))]
 fn base(_key: &str) -> Cow<'static, str> {
     Cow::Borrowed(wire::BASE)
 }
 
 /// Mock hosts by the fake key that uses them, so parallel tests stay apart.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 static ENDPOINTS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Sends every later [`Client`] made with `key` to the loopback mock `base`
 /// (`http://127.0.0.1:PORT`). A key without one reaches nothing.
-#[cfg(test)]
-pub(crate) fn test_endpoint(key: &str, base: &str) {
+#[cfg(any(test, feature = "testing"))]
+pub fn test_endpoint(key: &str, base: &str) {
+    croffle_engine_core::testing::go_offline();
     ENDPOINTS
         .lock()
         .expect("mock endpoints")
         .insert(key.to_owned(), base.to_owned());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn base(key: &str) -> Cow<'static, str> {
     let endpoints = ENDPOINTS.lock().expect("mock endpoints");
     endpoints

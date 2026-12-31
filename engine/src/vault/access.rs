@@ -23,7 +23,7 @@ pub(super) fn now() -> Result<i64, Fault> {
     i64::try_from(elapsed.as_secs()).map_err(|_| Fault::Unavailable)
 }
 
-pub(crate) fn check_expiry(expires_at: Option<i64>) -> Result<(), Fault> {
+pub fn check_expiry(expires_at: Option<i64>) -> Result<(), Fault> {
     if let Some(expires) = expires_at
         && now()? >= expires
     {
@@ -35,7 +35,7 @@ pub(crate) fn check_expiry(expires_at: Option<i64>) -> Result<(), Fault> {
 /// Pin the exact item and provider revisions through the caller's final
 /// dispatch checks. It checks the returned expiry again after waiting on
 /// any other locks: a row lock cannot stop the clock.
-pub(crate) async fn recheck(
+pub async fn recheck(
     tx: &mut Transaction<'_, Postgres>,
     item_id: &str,
 ) -> Result<Option<i64>, Fault> {
@@ -127,7 +127,7 @@ impl Candidate {
     }
 }
 
-pub(crate) async fn eligible(
+pub async fn eligible(
     pool: &PgPool,
     bot: i64,
     origin: &str,
@@ -163,7 +163,7 @@ pub(super) async fn eligible_in(
 }
 
 /// What `bot` may type into a node's desktop now, with or without an origin.
-pub(crate) async fn desktop_items(pool: &PgPool, bot: i64, epoch: i64) -> Result<Vec<Item>, Fault> {
+pub async fn desktop_items(pool: &PgPool, bot: i64, epoch: i64) -> Result<Vec<Item>, Fault> {
     let mut tx = pool.begin().await?;
     super::require_unlocked(&mut tx, epoch).await?;
     store::active_bot(&mut tx, bot).await?;
@@ -278,7 +278,7 @@ pub(super) async fn other_items(
 }
 
 /// For a specific revision approved by the paired user.
-pub(crate) async fn resolve(
+pub async fn resolve(
     pool: &PgPool,
     nodes: &Hub,
     (device, epoch): (i64, i64),
@@ -302,7 +302,7 @@ pub(crate) async fn resolve(
 }
 
 /// Autonomous use additionally requires an effective automatic grant.
-pub(crate) async fn resolve_auto(
+pub async fn resolve_auto(
     pool: &PgPool,
     nodes: &Hub,
     (device, epoch): (i64, i64),
@@ -327,7 +327,7 @@ pub(crate) async fn resolve_auto(
 
 /// [`resolve_auto`] for typing into a node's desktop: the item must allow
 /// that, whatever its origin.
-pub(crate) async fn resolve_desktop(
+pub async fn resolve_desktop(
     pool: &PgPool,
     nodes: &Hub,
     (device, epoch): (i64, i64),
@@ -390,7 +390,7 @@ struct Access<'a> {
     fields: &'a [Field],
 }
 
-pub(crate) fn permitted(item: &Item, fields: &[Field], automatic: bool) -> bool {
+pub fn permitted(item: &Item, fields: &[Field], automatic: bool) -> bool {
     (item.approval == "auto" || (!automatic && item.approval == "ask"))
         && fields.iter().all(|requested| {
             item.fields

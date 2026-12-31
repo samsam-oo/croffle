@@ -50,12 +50,12 @@ fn matches_schema(provider: &Provider, schema: &Schema) -> bool {
 }
 
 /// What a node may take beyond the reader's own limit.
-pub(crate) const LINK: Duration = Duration::from_secs(15);
+pub const LINK: Duration = Duration::from_secs(15);
 
 impl Request<'_> {
     /// How long to wait for a node's answer. Only a list of a whole account
     /// may take longer than any other task.
-    pub(crate) fn limit(&self) -> Duration {
+    pub fn limit(&self) -> Duration {
         match &self.operation {
             Operation::Live(Live::Browse { browse, .. }) => browse.limit() + LINK,
             _ => TASK_TIMEOUT,
@@ -167,10 +167,10 @@ pub(super) fn validate_reference(provider: &Provider, reference: &str) -> Result
 /// Only this module can construct a private provider request. Ordinary tool
 /// callers cannot hand arbitrary bytes to the node's secret reader.
 #[derive(Serialize)]
-pub(crate) struct Request<'a> {
+pub struct Request<'a> {
     // Recheck at dequeue, never send a workspace revision to the reader.
     #[serde(skip)]
-    pub(crate) revision: &'a str,
+    pub revision: &'a str,
     kind: &'a str,
     config: &'a Config,
     #[serde(flatten)]
@@ -456,7 +456,7 @@ async fn live(
 
 /// Before releasing a queued request or accepting a reply, pin the same
 /// revision (including its grants) and the same selected node grant.
-pub(crate) async fn recheck(
+pub async fn recheck(
     pool: &PgPool,
     device: i64,
     epoch: i64,

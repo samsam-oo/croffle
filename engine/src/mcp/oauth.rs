@@ -88,8 +88,8 @@
 //! changes nothing. Expiry is noticed at the next use of [`Flows`], so a
 //! caller bounds its wait by [`COMPLETION_LIFETIME`] itself.
 
-pub(crate) mod provider;
-pub(crate) mod store;
+pub mod provider;
+pub mod store;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -122,13 +122,13 @@ use crate::settings::{self, McpServers};
 use crate::{Fault, events};
 
 /// Path of the redirect target.
-pub(crate) const CALLBACK_PATH: &str = "/api/mcp/oauth/callback";
+pub const CALLBACK_PATH: &str = "/api/mcp/oauth/callback";
 /// Page a successful callback redirects to.
-pub(crate) const CONNECTED_PATH: &str = "/mcp/oauth/connected";
+pub const CONNECTED_PATH: &str = "/mcp/oauth/connected";
 /// Page every other callback redirects to.
-pub(crate) const FAILED_PATH: &str = "/mcp/oauth/failed";
+pub const FAILED_PATH: &str = "/mcp/oauth/failed";
 /// Header in which the native app names its own callback port.
-pub(crate) const PORT_HEADER: HeaderName = HeaderName::from_static("x-croffle-mcp-port");
+pub const PORT_HEADER: HeaderName = HeaderName::from_static("x-croffle-mcp-port");
 /// Header browsers add to every request and scripts cannot remove.
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 /// How long a started flow waits for its callback; also the cookie's
@@ -140,7 +140,7 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the caller of [`post_with_completion`] waits after a successful
 /// start: a callback at the very end of [`FLOW_LIFETIME`], its exchange, and
 /// a margin for the commit.
-pub(crate) const COMPLETION_LIFETIME: Duration =
+pub const COMPLETION_LIFETIME: Duration =
     Duration::from_secs(FLOW_LIFETIME.as_secs() + EXCHANGE_TIMEOUT.as_secs() + 5);
 /// How long the end of a flow stays visible to its device.
 pub(crate) const OUTCOME_LIFETIME: Duration = Duration::from_secs(600);
@@ -169,7 +169,7 @@ Settings.</p></body></html>";
 
 /// The OAuth flows of this process, shared by every request.
 #[derive(Clone, Default)]
-pub(crate) struct Flows(Arc<Mutex<HashMap<[u8; 32], Flow>>>);
+pub struct Flows(Arc<Mutex<HashMap<[u8; 32], Flow>>>);
 
 struct Flow {
     server: String,
@@ -346,7 +346,7 @@ impl Flows {
     }
 
     /// The device that started the flow for `server`, if there is one.
-    pub(crate) fn starter(&self, server: &str) -> Option<i64> {
+    pub fn starter(&self, server: &str) -> Option<i64> {
         let flows = self.lock();
         let flow = flows.values().find(|flow| flow.server == server)?;
         Some(flow.device)
@@ -359,7 +359,7 @@ impl Flows {
     }
 
     /// Forgets every flow for `server`.
-    pub(crate) fn forget(&self, server: &str) {
+    pub fn forget(&self, server: &str) {
         self.lock().retain(|_, flow| flow.server != server);
     }
 
@@ -454,7 +454,7 @@ enum Answer {
 }
 
 /// `McpOauthGet`, using only trusted upgrade context.
-pub(crate) async fn get(State(state): State<Services>, request: Request) -> Response {
+pub async fn get(State(state): State<Services>, request: Request) -> Response {
     // Only the parts: the body is not `Sync`, so no reference to the
     // request may live across an `await`.
     let (parts, _) = request.into_parts();
@@ -495,13 +495,13 @@ pub(crate) async fn get(State(state): State<Services>, request: Request) -> Resp
 }
 
 /// `McpOauthChange`, using only trusted upgrade context.
-pub(crate) async fn post(state: State<Services>, request: Request) -> Response {
+pub async fn post(state: State<Services>, request: Request) -> Response {
     post_with_completion(state, request, None).await
 }
 
 /// [`post`], where `completion` learns how the flow of a successful start
 /// ended (see the [module](self)). It is dropped with any other answer.
-pub(crate) async fn post_with_completion(
+pub async fn post_with_completion(
     State(state): State<Services>,
     request: Request,
     completion: Option<oneshot::Sender<bool>>,
@@ -579,7 +579,7 @@ pub(crate) async fn post_with_completion(
 }
 
 /// `GET /api/mcp/oauth/callback`.
-pub(crate) async fn callback<S: Route>(State(state): State<S>, request: Request) -> Response {
+pub async fn callback<S: Route>(State(state): State<S>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let headers = &parts.headers;
     let Some(client) = parts
@@ -634,7 +634,7 @@ fn callback_route(query: &str) -> Option<[u8; ROUTE_BYTES]> {
 }
 
 /// `McpOauthNativeComplete`, never exposed as an HTTP POST.
-pub(crate) async fn native_callback(State(state): State<Services>, request: Request) -> Response {
+pub async fn native_callback(State(state): State<Services>, request: Request) -> Response {
     let port = match native_port(request.headers()) {
         Ok(Some(port)) => port,
         Ok(None) => return http::fault(Fault::Invalid),
@@ -665,12 +665,12 @@ pub(crate) async fn native_callback(State(state): State<Services>, request: Requ
 }
 
 /// `GET /mcp/oauth/connected`.
-pub(crate) async fn connected(uri: Uri) -> Response {
+pub async fn connected(uri: Uri) -> Response {
     page(&uri, CONNECTED_PAGE)
 }
 
 /// `GET /mcp/oauth/failed`.
-pub(crate) async fn failed(uri: Uri) -> Response {
+pub async fn failed(uri: Uri) -> Response {
     page(&uri, FAILED_PAGE)
 }
 
@@ -686,7 +686,7 @@ fn callback_url(headers: &HeaderMap, client: &ClientAddr) -> Option<String> {
 /// cookie on this same-origin upgrade. This is not device authentication.
 /// A session cookie outlives a socket and its pending flows; individual
 /// one-time states and their database rows still expire after ten minutes.
-pub(crate) fn bind_rpc(
+pub fn bind_rpc(
     headers: &mut HeaderMap,
     client: &ClientAddr,
 ) -> Result<Option<HeaderValue>, Fault> {
@@ -758,7 +758,7 @@ fn browser_binding(headers: &HeaderMap) -> Option<(String, String)> {
 /// header. Only the app itself may send it: with an `Origin`, the engine's
 /// own included, or a `Sec-Fetch-Site`, the request comes from a web page
 /// and is `Forbidden`.
-pub(crate) fn native_port(headers: &HeaderMap) -> Result<Option<u16>, Fault> {
+pub fn native_port(headers: &HeaderMap) -> Result<Option<u16>, Fault> {
     let mut ports = headers.get_all(PORT_HEADER).iter();
     let Some(port) = ports.next() else {
         return Ok(None);
@@ -1103,7 +1103,7 @@ fn registered(registry: &McpServers, id: &str) -> Result<String, Fault> {
 
 /// Holds off `device`'s revocation until `tx` ends; `Unauthorized` unless it
 /// is an active device, `Forbidden` for a node.
-pub(crate) async fn active(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
+pub async fn active(tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
     let node: bool =
         sqlx::query_scalar("SELECT kind = 'node' FROM croffle.devices WHERE id = $1 FOR SHARE")
             .bind(device)

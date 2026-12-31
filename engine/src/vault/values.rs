@@ -15,10 +15,10 @@ use zeroize::{Zeroize, Zeroizing};
 use super::{Field, Item, MAX_BYTES, MAX_FIELDS};
 use crate::Fault;
 
-pub(crate) const MAX_TOTAL: usize = 128 * 1024;
+pub const MAX_TOTAL: usize = 128 * 1024;
 
 #[derive(Default)]
-pub(crate) struct Values(pub BTreeMap<String, String>);
+pub struct Values(pub BTreeMap<String, String>);
 
 impl Drop for Values {
     fn drop(&mut self) {
@@ -53,7 +53,7 @@ impl<'de> Deserialize<'de> for Values {
 }
 
 impl Values {
-    pub(crate) fn check(&self, fields: &[Field], limit: usize) -> Result<(), Fault> {
+    pub fn check(&self, fields: &[Field], limit: usize) -> Result<(), Fault> {
         check(fields, &self.0, limit)
     }
 

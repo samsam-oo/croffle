@@ -138,7 +138,7 @@ const DISCARD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The sign-in attempts of this process, shared by every request.
 #[derive(Clone, Default)]
-pub(crate) struct Flows(Arc<Mutex<HashMap<String, Flow>>>);
+pub struct Flows(Arc<Mutex<HashMap<String, Flow>>>);
 
 #[derive(Clone)]
 struct Flow {
@@ -217,7 +217,7 @@ impl Flows {
     }
 
     /// The device that started `attempt`, if there is one.
-    pub(crate) fn starter(&self, attempt: &str) -> Option<i64> {
+    pub fn starter(&self, attempt: &str) -> Option<i64> {
         self.lock().get(attempt).map(|flow| flow.device)
     }
 
@@ -406,14 +406,14 @@ struct Import {
 }
 
 /// The same public snapshot as [`get`], for `/manage` holding [`registry::lock`].
-pub(crate) async fn overview_in(tx: &mut Transaction<'_, Postgres>) -> Result<Value, Fault> {
+pub async fn overview_in(tx: &mut Transaction<'_, Postgres>) -> Result<Value, Fault> {
     let overview = Overview::from(registry::overview_in(tx).await?);
     serde_json::to_value(overview).map_err(|_| Fault::Unavailable)
 }
 
 /// Only the `rename` request of [`post`], with the same size and input
 /// checks. `/manage` holds [`registry::lock`] and the active device's row.
-pub(crate) async fn rename_in(
+pub async fn rename_in(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     body: &Map<String, Value>,
@@ -427,7 +427,7 @@ pub(crate) async fn rename_in(
 
 /// Only the `apps` and `existing` requests of [`post`], with the same size
 /// and input checks. They only read, here and at the provider.
-pub(crate) async fn look_up(state: &Services, body: &Map<String, Value>) -> Result<Value, Fault> {
+pub async fn look_up(state: &Services, body: &Map<String, Value>) -> Result<Value, Fault> {
     match asked(body)? {
         Op::Apps {
             profile_id,
@@ -451,7 +451,7 @@ fn asked(body: &Map<String, Value>) -> Result<Op, Fault> {
 }
 
 /// `GET /api/integrations`.
-pub(crate) async fn get(State(state): State<Services>, request: Request) -> Response {
+pub async fn get(State(state): State<Services>, request: Request) -> Response {
     // Only the parts: the body is not `Sync`, so no reference to the
     // request may live across an `await`.
     let (parts, _) = request.into_parts();
@@ -469,7 +469,7 @@ pub(crate) async fn get(State(state): State<Services>, request: Request) -> Resp
 }
 
 /// `POST /api/integrations`.
-pub(crate) async fn post(State(state): State<Services>, request: Request) -> Response {
+pub async fn post(State(state): State<Services>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let device = match device(&state, &parts.headers).await {
         Ok(device) => device,

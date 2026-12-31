@@ -58,7 +58,7 @@ impl Outcomes {
 }
 
 impl Hub {
-    pub(crate) fn member(pool: &PgPool) -> Self {
+    pub fn member(pool: &PgPool) -> Self {
         Self {
             shared: Arc::new(Shared {
                 member_pool: Some(pool.clone()),

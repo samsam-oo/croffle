@@ -40,11 +40,11 @@ const UNKNOWN: &str = "no such command";
 /// Its fixed error for one command too many.
 const LIMITED: &str = "too many background commands are running on this node";
 /// Most bytes of output one [`Hub::command`] can ask for.
-pub(crate) const MAX_TAIL: usize = 12 * 1024;
+pub const MAX_TAIL: usize = 12 * 1024;
 
 /// How far a command got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum State {
+pub enum State {
     Running,
     Exited(i32),
     /// Ended by a signal, where known.
@@ -57,26 +57,26 @@ pub(crate) enum State {
 
 /// What a node said of a command. `Debug` is not derived: the output is
 /// private.
-pub(crate) struct Report {
-    pub(crate) state: State,
+pub struct Report {
+    pub state: State,
     /// `None` when it was not asked for.
-    pub(crate) output: Option<String>,
+    pub output: Option<String>,
     /// Whether older output is left out.
-    pub(crate) cut: bool,
+    pub cut: bool,
 }
 
 /// A command to start.
-pub(crate) struct Start<'a> {
+pub struct Start<'a> {
     /// Its name, from [`new_key`].
-    pub(crate) key: &'a str,
-    pub(crate) command: &'a str,
+    pub key: &'a str,
+    pub command: &'a str,
     /// Hours after which the node kills it.
-    pub(crate) hours: u32,
+    pub hours: u32,
 }
 
 /// Why a command did not start.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum NotStarted {
+pub enum NotStarted {
     /// It never reached the node.
     Unsent(Fault),
     /// The node is too old for background commands.
@@ -125,7 +125,7 @@ impl Answer {
 }
 
 /// A fresh name for a command: 128 random bits in lowercase hex.
-pub(crate) fn new_key() -> Result<String, Fault> {
+pub fn new_key() -> Result<String, Fault> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(hex::encode(bytes))
@@ -135,7 +135,7 @@ impl Hub {
     /// A private command already authorized by its caller. Its transaction
     /// must remain locked until `written` fires. The request is withdrawn if
     /// the link cannot start writing promptly; the answer is never logged.
-    pub(crate) fn private_command(
+    pub fn private_command(
         &self,
         node: i64,
         tool: &'static str,
@@ -201,14 +201,14 @@ impl Hub {
     }
 
     /// Whether `node` is linked to this engine process now.
-    pub(crate) fn linked(&self, node: i64) -> bool {
+    pub fn linked(&self, node: i64) -> bool {
         self.table().links.contains_key(&node)
     }
 
     /// Starts a command on `node` for `bot` and the active `device`, with the
     /// checks of [`Hub::execute`]. Answers the hours it really has, which are
     /// [`OLD_HOURS`] on an older node.
-    pub(crate) async fn start_command(
+    pub async fn start_command(
         &self,
         pool: &PgPool,
         device: i64,
@@ -255,7 +255,7 @@ impl Hub {
     /// its latest output; `None` when it does not know it. `Unavailable`
     /// while it is offline or does not answer properly, `Forbidden` when its
     /// link may not use the shell.
-    pub(crate) async fn command(
+    pub async fn command(
         &self,
         node: i64,
         key: &str,
@@ -268,7 +268,7 @@ impl Hub {
     /// Kills the command `key` on `node`, if it still runs, and answers how
     /// it ended, without output; otherwise as [`Hub::command`]. Needs no
     /// grant.
-    pub(crate) async fn stop_command(&self, node: i64, key: &str) -> Result<Option<Report>, Fault> {
+    pub async fn stop_command(&self, node: i64, key: &str) -> Result<Option<Report>, Fault> {
         let report = self
             .about(node, 0, "shell_stop", json!({"id": key}))
             .await?;

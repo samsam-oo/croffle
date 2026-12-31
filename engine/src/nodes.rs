@@ -130,12 +130,12 @@ use crate::settings;
 use crate::vault::Inventory;
 
 mod import;
-pub(crate) use import::bot_import;
+pub use import::bot_import;
 
 pub mod browser;
-pub(crate) mod commands;
-pub(crate) mod mcp;
-pub(crate) mod observe;
+pub mod commands;
+pub mod mcp;
+pub mod observe;
 mod providers;
 
 use observe::{Action, Observation};
@@ -471,10 +471,7 @@ struct SetName {
 
 /// What [`list`] answers, and whether there is a default browser, to who
 /// knows [`MCP`] or not.
-pub(crate) async fn listed(
-    state: &Services,
-    knows_mcp: bool,
-) -> Result<(impl Serialize, bool), Fault> {
+pub async fn listed(state: &Services, knows_mcp: bool) -> Result<(impl Serialize, bool), Fault> {
     let (nodes, browser) = tokio::join!(
         state.nodes.nodes(&state.pool),
         state.nodes.default_browser()
@@ -705,7 +702,7 @@ struct Answer {
 /// Why a node file was not read. Only bot previews and pictures from a node
 /// ([`Hub::bot_file`]) tell these apart.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FileError {
+pub enum FileError {
     Fault(Fault),
     TooLarge,
     /// Nothing is there, or something that is no file.
@@ -727,7 +724,7 @@ impl From<Fault> for FileError {
 }
 
 impl FileError {
-    pub(crate) fn fault(self) -> Fault {
+    pub fn fault(self) -> Fault {
         match self {
             Self::Fault(fault) => fault,
             Self::TooLarge
@@ -1012,7 +1009,7 @@ impl Hub {
 
     /// [`Hub::allowed`] for what runs for `bot`: `Forbidden` also when the
     /// node is not open to it.
-    pub(crate) async fn allowed_for<'e>(
+    pub async fn allowed_for<'e>(
         &self,
         db: impl PgExecutor<'e>,
         node: i64,
@@ -1026,7 +1023,7 @@ impl Hub {
     /// bounded chunks; `TooLarge` past `limit` bytes, which are never read. The
     /// path is one that `/read` takes. The device must stay active, and the node
     /// open to the bot with [`FILES`] and connected, for the full read.
-    pub(crate) async fn bot_file(
+    pub async fn bot_file(
         &self,
         pool: &PgPool,
         (device, bot): (i64, i64),
@@ -1195,7 +1192,7 @@ impl Hub {
     /// Faults as for [`Hub::execute`], except that observations run;
     /// `Unavailable` also when an observation's reply carries a missing,
     /// unrecognized, or unsolicited image, or its link changed meanwhile.
-    pub(crate) async fn execute_for_agent<F, Fut>(
+    pub async fn execute_for_agent<F, Fut>(
         &self,
         pool: &PgPool,
         device: i64,
@@ -1253,7 +1250,7 @@ impl Hub {
     /// `written` is told that the node's link carried the call, or closes
     /// because it never will. Whatever the node says is dropped, since it
     /// can echo the text; any failure may still have typed something.
-    pub(crate) fn type_secret(
+    pub fn type_secret(
         &self,
         node: i64,
         action: Value,
@@ -1518,7 +1515,7 @@ impl Hub {
     /// `scope`; `Unavailable` for none, `Conflict` for several. The node's
     /// current scopes are not checked: that is left to
     /// [`Hub::allowed_for`].
-    pub(crate) async fn only(&self, pool: &PgPool, scope: u32, bot: i64) -> Result<i64, Fault> {
+    pub async fn only(&self, pool: &PgPool, scope: u32, bot: i64) -> Result<i64, Fault> {
         let mut nodes: Vec<i64> = self
             .table()
             .links
@@ -2003,7 +2000,7 @@ fn offered(id: u64, text: &str, scopes: u32) -> Result<Vec<&'static str>, Fault>
 
 /// Upgrades `GET /node` to a node link. Requests carrying an `Origin`
 /// come from a browser and are refused.
-pub(crate) async fn upgrade<S: Route>(
+pub async fn upgrade<S: Route>(
     State(state): State<S>,
     Extension(address): Extension<ClientAddr>,
     headers: HeaderMap,

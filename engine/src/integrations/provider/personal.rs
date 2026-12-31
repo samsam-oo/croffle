@@ -38,7 +38,7 @@ const PAGE: &str = "50";
 const MAX_PAGES: usize = 10;
 
 /// What [`Client::enroll`](super::Client::enroll) came to.
-pub(crate) enum Enrollment {
+pub enum Enrollment {
     /// The key with its scope, to be stored in the vault as it is.
     Ready(Zeroizing<String>),
     /// The key has several organizations and the user must pick one.
@@ -47,7 +47,7 @@ pub(crate) enum Enrollment {
 
 /// An organization of the key's owner.
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Organization {
+pub struct Organization {
     pub id: String,
     pub name: String,
 }

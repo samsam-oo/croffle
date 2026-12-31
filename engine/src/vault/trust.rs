@@ -20,11 +20,11 @@ const MAX_SITES: i64 = 256;
 
 /// Serialized for the paired overview only, never for a bot.
 #[derive(Serialize, sqlx::FromRow)]
-pub(crate) struct Site {
+pub struct Site {
     id: String,
-    pub(crate) bot: i64,
-    pub(crate) origin: String,
-    pub(crate) name: String,
+    pub bot: i64,
+    pub origin: String,
+    pub name: String,
     source: String,
     #[serde(skip)]
     identity: String,
@@ -91,13 +91,13 @@ impl Site {
         })
     }
 
-    pub(crate) fn saved(item: &Item, bot: i64, origin: &str) -> Result<Self, Fault> {
+    pub fn saved(item: &Item, bot: i64, origin: &str) -> Result<Self, Fault> {
         let identity = saved_identity(item, bot, origin)?;
         validate_origin(&item.origin)?;
         Self::new(bot, origin, &item.name, &item.origin, identity)
     }
 
-    pub(crate) fn live(login: &Login, bot: i64, origin: &str) -> Result<Self, Fault> {
+    pub fn live(login: &Login, bot: i64, origin: &str) -> Result<Self, Fault> {
         let identity = live_identity(login, bot, origin)?;
         let source = match login.item.id.split_once(':') {
             Some(("op", _)) => "1Password",
@@ -107,17 +107,17 @@ impl Site {
         Self::new(bot, origin, &login.item.name, source, identity)
     }
 
-    pub(crate) fn matches_saved(&self, item: &Item) -> bool {
+    pub fn matches_saved(&self, item: &Item) -> bool {
         saved_identity(item, self.bot, &self.origin).is_ok_and(|id| id == self.identity)
     }
 
-    pub(crate) fn matches_live(&self, login: &Login) -> bool {
+    pub fn matches_live(&self, login: &Login) -> bool {
         live_identity(login, self.bot, &self.origin).is_ok_and(|id| id == self.identity)
     }
 
     /// The caller holds the answering device's lock. Repeating a consent
     /// keeps the existing record, even when the list is full.
-    pub(crate) async fn remember(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+    pub async fn remember(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
         sqlx::query("LOCK TABLE croffle.vault_trusted_sites IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut **tx)
             .await?;
@@ -155,7 +155,7 @@ impl Site {
 
     /// Pin this record through dispatch, still the only one for its bot
     /// and origin. A stale second record also means the user must choose.
-    pub(crate) async fn recheck(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+    pub async fn recheck(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
         match pin(tx, self.bot, &self.origin).await?.as_slice() {
             [(id, identity)] if *id == self.id && *identity == self.identity => Ok(()),
             _ => Err(Fault::Conflict),
@@ -185,7 +185,7 @@ async fn pin(
 
 /// For an automatic exact match, which any trust for this site makes
 /// ambiguous. Pins the absence through dispatch.
-pub(crate) async fn recheck_empty(
+pub async fn recheck_empty(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     origin: &str,
@@ -199,7 +199,7 @@ pub(crate) async fn recheck_empty(
 
 /// A saved exact match may appear while a trusted login is being read. The
 /// caller holds the shared Vault lock, so none can be added after this.
-pub(crate) async fn require_no_exact(
+pub async fn require_no_exact(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     origin: &str,
@@ -216,7 +216,7 @@ pub(crate) async fn require_no_exact(
 }
 
 /// Every record for this site, including stale ones the caller must not skip.
-pub(crate) async fn for_origin(pool: &PgPool, bot: i64, origin: &str) -> Result<Vec<Site>, Fault> {
+pub async fn for_origin(pool: &PgPool, bot: i64, origin: &str) -> Result<Vec<Site>, Fault> {
     Ok(sqlx::query_as(
         "SELECT id, bot, origin, name, source, identity FROM croffle.vault_trusted_sites \
          WHERE bot = $1 AND origin = $2 ORDER BY created_at, id",

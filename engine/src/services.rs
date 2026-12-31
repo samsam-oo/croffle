@@ -14,16 +14,16 @@ use crate::state::Base;
 /// [`Base`] with the services of the workspace. Cheap to clone.
 #[derive(Clone)]
 pub struct Services {
-    pub(crate) base: Base,
-    pub(crate) nodes: Hub,
+    pub base: Base,
+    pub nodes: Hub,
     /// In-progress MCP OAuth flows, held in memory only.
-    pub(crate) oauth: Flows,
+    pub oauth: Flows,
     /// In-progress integration sign-ins, held in memory only.
-    pub(crate) integrations: Integrations,
+    pub integrations: Integrations,
 }
 
 impl Services {
-    pub(crate) fn new(base: Base, nodes: Hub) -> Self {
+    pub fn new(base: Base, nodes: Hub) -> Self {
         Self {
             base,
             nodes,
@@ -43,7 +43,7 @@ impl Deref for Services {
 
 /// The state of a request whose workspace is known only once its credential
 /// is read.
-pub(crate) trait Route: Clone + Send + Sync + 'static {
+pub trait Route: Clone + Send + Sync + 'static {
     fn services(&self) -> &Services;
 
     /// The other workspace `route` names; `None` stays in this one.
@@ -55,7 +55,7 @@ pub(crate) trait Route: Clone + Send + Sync + 'static {
 
 /// Hex credentials and public webhook IDs carry the same prefix. Do not
 /// accept an account ID or a database name in lieu of a credential.
-pub(crate) async fn member<S: Route>(state: &S, text: &str) -> Result<Option<S>, Fault> {
+pub async fn member<S: Route>(state: &S, text: &str) -> Result<Option<S>, Fault> {
     let mut route = [0; ROUTE_BYTES];
     let Some(prefix) = text.get(..2 * ROUTE_BYTES) else {
         return Ok(None);
@@ -68,11 +68,7 @@ pub(crate) async fn member<S: Route>(state: &S, text: &str) -> Result<Option<S>,
 
 /// Select and verify from the first auth frame before accessing the hub,
 /// event log, bot roster, session, node grant or any other workspace data.
-pub(crate) async fn authenticate<S: Route>(
-    state: &mut S,
-    key: &str,
-    kind: Kind,
-) -> Result<i64, Fault> {
+pub async fn authenticate<S: Route>(state: &mut S, key: &str, kind: Kind) -> Result<i64, Fault> {
     if let Some(workspace) = member(state, key).await? {
         *state = workspace;
     }

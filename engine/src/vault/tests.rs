@@ -601,7 +601,7 @@ async fn a_grant_to_every_bot_covers_later_ones_but_none_that_does_not_exist() {
     use crate::nodes::Hub;
     use std::sync::Arc;
 
-    let database = crate::channels::testing::Database::create().await;
+    let database = croffle_engine_core::testing::Database::create().await;
     let pool = &database.pool;
     let device = database.pair().await;
     let registry = Arc::new(Registry::default());
@@ -868,7 +868,7 @@ async fn rotation_recovers_after_rollback_and_restart() {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use crate::{accounts, ai, db, secrets};
+    use crate::{accounts, db, home, secrets};
 
     const CHILD: &str = "CROFFLE_TEST_ROTATION";
     if let Ok(args) = std::env::var(CHILD) {
@@ -888,7 +888,7 @@ async fn rotation_recovers_after_rollback_and_restart() {
         return;
     }
 
-    let database = crate::channels::testing::Database::create().await;
+    let database = croffle_engine_core::testing::Database::create().await;
     let device = database.pair().await;
     let options = database.pool.connect_options();
     let name = options.get_database().expect("isolated database");
@@ -904,7 +904,7 @@ async fn rotation_recovers_after_rollback_and_restart() {
                 CHILD,
                 serde_json::to_string(&(name, device, version)).expect("child parameters"),
             )
-            .env(ai::HOME, area.path().join("ai"))
+            .env(home::HOME, area.path().join("ai"))
             .env(secrets::KEY_VAR, hex::encode(TEST_ROOT))
             .kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(30), command.output())

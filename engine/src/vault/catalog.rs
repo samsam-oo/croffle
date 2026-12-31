@@ -12,7 +12,7 @@ use crate::{Fault, guard};
 
 const PAGE: usize = 20;
 
-pub(crate) struct Catalog<'a> {
+pub struct Catalog<'a> {
     pub provider_id: Option<&'a str>,
     pub vault: Option<&'a str>,
     pub item: Option<&'a str>,
@@ -95,7 +95,7 @@ pub(super) async fn connections(
     Ok(rows)
 }
 
-pub(crate) async fn catalog(
+pub async fn catalog(
     pool: &PgPool,
     nodes: &Hub,
     device: i64,

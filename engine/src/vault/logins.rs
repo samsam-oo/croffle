@@ -17,7 +17,7 @@ use super::{Field, Item, MAX_ITEMS, Values, access, catalog, covers, providers, 
 use crate::{Fault, nodes::Hub};
 
 #[derive(Default)]
-pub(crate) struct Logins {
+pub struct Logins {
     pub entries: Vec<Login>,
     pub unavailable: bool,
     /// The query dropped a login whose username the reader didn't tell.
@@ -29,7 +29,7 @@ pub(crate) struct Logins {
 }
 
 #[derive(Clone)]
-pub(crate) struct Login {
+pub struct Login {
     pub item: Item,
     // Only the request-local random ID in `item` can be sent back as a choice.
     // Pin the exact discovery operation, including the real destination
@@ -50,14 +50,14 @@ enum Selection<'a> {
 /// What a sign-in field is for.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Role {
+pub enum Role {
     Username,
     Password,
     Otp,
 }
 
 impl Role {
-    pub(crate) fn requested(field: &Field) -> Option<Self> {
+    pub fn requested(field: &Field) -> Option<Self> {
         match field.kind.as_str() {
             "email" => Some(Self::Username),
             "text"
@@ -74,7 +74,7 @@ impl Role {
     }
 
     /// The role of each field, unless one has none or two have the same.
-    pub(crate) fn all(fields: &[Field]) -> Option<Vec<Self>> {
+    pub fn all(fields: &[Field]) -> Option<Vec<Self>> {
         let mut roles = Vec::with_capacity(fields.len());
         for field in fields {
             let role = Self::requested(field)?;
@@ -119,7 +119,7 @@ fn mapped(fields: &[Field]) -> Option<Vec<Field>> {
 
 /// Who looks for logins that fit a form, and which.
 #[derive(Clone, Copy)]
-pub(crate) struct Search<'a> {
+pub struct Search<'a> {
     pub device: i64,
     pub epoch: i64,
     pub bot: i64,
@@ -131,11 +131,7 @@ pub(crate) struct Search<'a> {
 
 /// Empty fields are a metadata search, never a grant to resolve an item.
 /// The query only filters the answer: readers always list the whole site.
-pub(crate) async fn logins(
-    pool: &PgPool,
-    nodes: &Hub,
-    search: Search<'_>,
-) -> Result<Logins, Fault> {
+pub async fn logins(pool: &PgPool, nodes: &Hub, search: Search<'_>) -> Result<Logins, Fault> {
     super::validate_origin(search.origin)?;
     if !search.fields.is_empty() {
         super::validate_fields(search.fields)?;
@@ -195,7 +191,7 @@ pub(super) async fn tool_login(
 /// Readers narrow by the query before they look up any username. Load saved
 /// revisions after the external calls, so a slow reader cannot keep a revoked
 /// saved choice alive.
-pub(crate) async fn other_logins(
+pub async fn other_logins(
     pool: &PgPool,
     nodes: &Hub,
     search: Search<'_>,
@@ -371,7 +367,7 @@ fn asking(
 /// form: titles, sites and versions, no usernames yet. In the name of the
 /// device that opened the way or, without one, of the last that connected.
 /// Nothing waits for it, and a form looks itself for what is missing.
-pub(crate) async fn warm_up(pool: PgPool, nodes: Hub, device: Option<i64>) {
+pub async fn warm_up(pool: PgPool, nodes: Hub, device: Option<i64>) {
     if let Err(fault) = warm(&pool, &nodes, device).await
         && fault != Fault::Forbidden
     {
@@ -428,12 +424,12 @@ async fn warm(pool: &PgPool, nodes: &Hub, device: Option<i64>) -> Result<(), Fau
 
 impl Logins {
     /// The list may lack logins that a later search can still find.
-    pub(crate) fn incomplete(&self) -> bool {
+    pub fn incomplete(&self) -> bool {
         self.unavailable || self.loading
     }
 
     /// Adds what is kept to an answer that wasn't complete, and still isn't.
-    pub(crate) fn fill(&mut self, kept: Self) {
+    pub fn fill(&mut self, kept: Self) {
         for login in kept.entries {
             if !self.entries.iter().any(|known| known.same(&login)) {
                 self.entries.push(login);
@@ -445,7 +441,7 @@ impl Logins {
 
     /// Gives logins that `listed` has their IDs there, so that a choice made
     /// from it stays valid.
-    pub(crate) fn keep_ids(&mut self, listed: &[Login]) {
+    pub fn keep_ids(&mut self, listed: &[Login]) {
         for login in &mut self.entries {
             if let Some(known) = listed.iter().find(|known| known.same(login)) {
                 login.item.id.clone_from(&known.item.id);
@@ -507,13 +503,13 @@ impl Login {
     }
 
     /// Whether discovery matched the request's own origin, not another site.
-    pub(crate) fn exact(&self) -> bool {
+    pub fn exact(&self) -> bool {
         matches!(*self.lookup, Browse::Logins { .. })
     }
 
     /// Whether it is this site's own login with that whole username, in any
     /// case, as 1Password told it. No other reader tells one.
-    pub(crate) fn is_account(&self, account: &str) -> bool {
+    pub fn is_account(&self, account: &str) -> bool {
         self.exact()
             && self
                 .username
@@ -522,7 +518,7 @@ impl Login {
     }
 
     /// The same login for the fields of another step at its destination.
-    pub(crate) fn for_fields(&self, fields: &[Field]) -> Option<Self> {
+    pub fn for_fields(&self, fields: &[Field]) -> Option<Self> {
         let fields = mapped(fields)?;
         let mut login = self.clone();
         login.item.fields = fields;
@@ -538,11 +534,7 @@ impl Login {
 
     /// Polls and dispatch pin device and epoch in the caller's transaction.
     /// Recheck grants only, without polling the external account.
-    pub(crate) async fn recheck(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        bot: i64,
-    ) -> Result<(), Fault> {
+    pub async fn recheck(&self, tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
         let revision = self.revision(bot)?;
         store::shared(tx).await?;
         providers::connection(tx, revision, Some(bot)).await?;
@@ -605,7 +597,7 @@ impl Login {
         }
     }
 
-    pub(crate) async fn resolve(
+    pub async fn resolve(
         &self,
         pool: &PgPool,
         nodes: &Hub,
@@ -625,7 +617,7 @@ impl Login {
 
     /// The caller checks uniqueness across exact and trusted choices and
     /// pins the trust record alongside the provider at dispatch.
-    pub(crate) async fn resolve_trusted(
+    pub async fn resolve_trusted(
         &self,
         pool: &PgPool,
         nodes: &Hub,

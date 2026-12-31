@@ -40,7 +40,7 @@ pub(super) const MAX_COORDINATE: u64 = 16_383;
 
 /// A parsed `/computer` action object.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Action {
+pub enum Action {
     /// An input for the `computer` tool.
     Input {
         /// The action object as written.
@@ -54,14 +54,14 @@ pub(crate) enum Action {
 
 /// One window of a node's desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Window {
-    pub(crate) pid: u32,
-    pub(crate) id: u32,
+pub struct Window {
+    pub pid: u32,
+    pub id: u32,
 }
 
 /// One validated observation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum Observation {
+pub enum Observation {
     Screenshot,
     ListWindows {
         app: Option<String>,
@@ -82,7 +82,7 @@ pub(crate) enum Observation {
 
 impl Observation {
     /// Whether a successful result must carry exactly one image.
-    pub(crate) fn imaged(&self) -> bool {
+    pub fn imaged(&self) -> bool {
         match self {
             Self::Screenshot | Self::Zoom { .. } => true,
             Self::ListWindows { .. } => false,
@@ -125,7 +125,7 @@ impl Observation {
 
 /// Classifies the `/computer` action text. Faults: `Invalid` as described
 /// in the module documentation.
-pub(crate) fn classify(action: &str) -> Result<Action, Fault> {
+pub fn classify(action: &str) -> Result<Action, Fault> {
     let Object(object) = serde_json::from_str(action).map_err(|_| Fault::Invalid)?;
     if let Some(action) = object.get("action") {
         return match (object.len(), action.as_str()) {

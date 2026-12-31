@@ -136,7 +136,7 @@ impl FileError {
 
 /// `POST /api/nodes/{id}/bot-import`. Discover candidate folders, list
 /// recognized files in a chosen folder or read one file for local review.
-pub(crate) async fn bot_import(
+pub async fn bot_import(
     State(state): State<Services>,
     node: Result<Path<i64>, PathRejection>,
     request: Request,

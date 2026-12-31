@@ -42,6 +42,7 @@ pub(super) struct Database {
 
 impl Database {
     pub(super) async fn create() -> Self {
+        croffle_engine_core::testing::go_offline();
         let url = std::env::var("DATABASE_URL").expect(
             "DATABASE_URL must point at an isolated, disposable PostgreSQL cluster whose role \
              can create databases",

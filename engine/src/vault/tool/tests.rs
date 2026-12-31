@@ -199,7 +199,7 @@ async fn prepare(pool: &PgPool, nodes: &Hub, device: i64, bot: i64) -> Result<Pl
 
 #[tokio::test]
 async fn plans_recheck_consent_device_epoch_expiry_and_revisions_without_opening_values() {
-    let database = crate::channels::testing::Database::create().await;
+    let database = croffle_engine_core::testing::Database::create().await;
     let pool = &database.pool;
     let device = database.pair().await;
     let bot: i64 = sqlx::query_scalar(

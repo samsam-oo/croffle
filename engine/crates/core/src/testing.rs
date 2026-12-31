@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::postgres::PgConnectOptions;
@@ -13,6 +13,19 @@ use crate::auth::{Auth, Kind};
 use crate::db::PgPool;
 use crate::{db, test_database};
 
+static OFFLINE: AtomicBool = AtomicBool::new(false);
+
+/// From now on this process reaches no chat platform or integration provider
+/// but the loopback mocks its tests name. Unit tests only: an engine that
+/// merely was built with the `testing` feature behaves like any other.
+pub fn go_offline() {
+    OFFLINE.store(true, Ordering::Relaxed);
+}
+
+pub fn offline() -> bool {
+    OFFLINE.load(Ordering::Relaxed)
+}
+
 pub struct Database {
     cluster: PgConnectOptions,
     name: String,
@@ -21,6 +34,7 @@ pub struct Database {
 
 impl Database {
     pub async fn create() -> Self {
+        go_offline();
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let url = std::env::var("DATABASE_URL").expect(
             "DATABASE_URL must point at an isolated, disposable PostgreSQL cluster whose role \

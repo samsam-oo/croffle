@@ -16,12 +16,12 @@ const MAX_MASKS: usize = 2048;
 const MAX_MASK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Destination<'a> {
+pub enum Destination<'a> {
     Node,
     Site(&'a str),
 }
 
-pub(crate) fn marked(input: &str) -> bool {
+pub fn marked(input: &str) -> bool {
     input.contains("<vault:") || input.contains("<login:")
 }
 
@@ -66,7 +66,7 @@ struct Selection {
     approval: bool,
 }
 
-pub(crate) struct Plan {
+pub struct Plan {
     inputs: Vec<Input>,
     references: Vec<Reference>,
     selections: Vec<Selection>,
@@ -77,7 +77,7 @@ pub(crate) struct Plan {
 }
 
 // No Debug or serialization: values can leave only on the private transport.
-pub(crate) struct Resolved {
+pub struct Resolved {
     pub inputs: Vec<String>,
     pub masks: Vec<String>,
 }
@@ -89,7 +89,7 @@ impl Drop for Resolved {
     }
 }
 
-pub(crate) async fn command_items(
+pub async fn command_items(
     pool: &PgPool,
     device: i64,
     bot: i64,
@@ -232,7 +232,7 @@ async fn saved(
 
 impl Plan {
     /// Metadata-only preflight: no value file is opened and no reader is called.
-    pub(crate) async fn prepare(
+    pub async fn prepare(
         pool: &PgPool,
         nodes: &Hub,
         device: i64,
@@ -349,12 +349,12 @@ impl Plan {
         })
     }
 
-    pub(crate) fn requires_approval(&self) -> bool {
+    pub fn requires_approval(&self) -> bool {
         self.selections.iter().any(|selection| selection.approval)
     }
 
     /// The caller invokes this only after its one target-bound paired approval.
-    pub(crate) fn approved(&mut self) {
+    pub fn approved(&mut self) {
         self.approved = true;
     }
 
@@ -366,7 +366,7 @@ impl Plan {
         }
     }
 
-    pub(crate) async fn resolve(
+    pub async fn resolve(
         &self,
         pool: &PgPool,
         nodes: &Hub,
@@ -525,7 +525,7 @@ impl Plan {
 
     /// Call after target, running-turn and device checks, immediately before
     /// private dispatch. The notice reports dispatch, never remote success.
-    pub(crate) async fn authorize(
+    pub async fn authorize(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         device: i64,

@@ -14,7 +14,7 @@ pub(super) enum Action {
 }
 
 /// Capture at the start of work. A snapshot alone never authorizes dispatch.
-pub(crate) async fn unlocked(pool: &PgPool) -> Result<i64, Fault> {
+pub async fn unlocked(pool: &PgPool) -> Result<i64, Fault> {
     sqlx::query_scalar("SELECT epoch FROM croffle.vault_control WHERE singleton AND NOT locked")
         .fetch_optional(pool)
         .await?
@@ -22,10 +22,7 @@ pub(crate) async fn unlocked(pool: &PgPool) -> Result<i64, Fault> {
 }
 
 /// Pin the original authorization through the caller's short critical section.
-pub(crate) async fn require_unlocked(
-    tx: &mut Transaction<'_, Postgres>,
-    epoch: i64,
-) -> Result<(), Fault> {
+pub async fn require_unlocked(tx: &mut Transaction<'_, Postgres>, epoch: i64) -> Result<(), Fault> {
     sqlx::query_scalar::<_, i32>(
         "SELECT 1 FROM croffle.vault_control WHERE singleton AND NOT locked AND epoch = $1 FOR SHARE",
     )

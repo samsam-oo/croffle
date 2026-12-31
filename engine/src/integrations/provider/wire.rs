@@ -125,18 +125,16 @@ impl Wire {
     }
 }
 
-#[cfg(not(test))]
 async fn http(base: &str) -> Result<reqwest::Client, Fault> {
-    crate::mcp::transport::oauth_client(base, &Default::default()).await
-}
-
-/// Unit tests reach only a loopback mock, never [`BASE`].
-#[cfg(test)]
-async fn http(base: &str) -> Result<reqwest::Client, Fault> {
-    if !base.starts_with("http://127.0.0.1:") {
-        return Err(Fault::Unavailable);
+    // Unit tests reach only a loopback mock, never [`BASE`].
+    #[cfg(any(test, feature = "testing"))]
+    if cfg!(test) || croffle_engine_core::testing::offline() {
+        if !base.starts_with("http://127.0.0.1:") {
+            return Err(Fault::Unavailable);
+        }
+        return crate::outbound::client();
     }
-    crate::outbound::client()
+    crate::mcp::transport::oauth_client(base, &Default::default()).await
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Result<Reply, Fault> {

@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::channels::testing::Database;
+use croffle_engine_core::testing::Database;
 
 const DESTINATION: &str = "https://login.example.net";
 const SOURCE: &str = "https://example.com";

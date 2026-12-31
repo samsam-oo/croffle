@@ -59,7 +59,7 @@ use tokio::time::{Instant, timeout_at};
 use url::Url;
 use zeroize::Zeroizing;
 
-pub(crate) use self::address::Listed;
+pub use self::address::Listed;
 use crate::Fault;
 use crate::outbound::MAX_BODY_BYTES;
 
@@ -98,7 +98,7 @@ const EVENT_STREAM: &str = "text/event-stream";
 /// public host, or exactly a URL the operator listed in
 /// `CROFFLE_MCP_ENDPOINTS` (which may be `http` and private). Otherwise
 /// [`Fault::Invalid`]. Nothing is resolved or contacted.
-pub(crate) fn validate(url: &str, listed: &Listed) -> Result<(), Fault> {
+pub fn validate(url: &str, listed: &Listed) -> Result<(), Fault> {
     address::check(url, listed).map(drop)
 }
 
@@ -129,7 +129,7 @@ pub(crate) async fn oauth_client(url: &str, listed: &Listed) -> Result<reqwest::
 /// to a public host, whatever the operator listed. It may carry a
 /// credential, so it must never be logged or shown. Otherwise
 /// [`Fault::Invalid`]. Nothing is resolved or contacted.
-pub(crate) fn webhook_endpoint(url: &str) -> Result<Url, Fault> {
+pub fn webhook_endpoint(url: &str) -> Result<Url, Fault> {
     address::webhook(url)
 }
 
@@ -137,13 +137,13 @@ pub(crate) fn webhook_endpoint(url: &str) -> Result<Url, Fault> {
 /// public addresses as MCP endpoints are: never redirected, proxied, or
 /// retried. `Forbidden` for a nonpublic address, `Unavailable` when its
 /// name does not resolve; nothing is contacted.
-pub(crate) async fn webhook_client(url: &Url) -> Result<reqwest::Client, Fault> {
+pub async fn webhook_client(url: &Url) -> Result<reqwest::Client, Fault> {
     address::client(url, address::Reach::Public).await
 }
 
 /// An OAuth access token sent as `Authorization: Bearer` with every request
 /// of one session. Its header is sensitive; it is never logged or shown.
-pub(crate) struct Bearer {
+pub struct Bearer {
     header: HeaderValue,
     rejected: AtomicBool,
 }
@@ -152,7 +152,7 @@ impl Bearer {
     /// The bearer of `token`: visible ASCII without spaces, else
     /// [`Fault::Unavailable`] (the authorization server issued nothing
     /// usable).
-    pub(crate) fn new(token: &str) -> Result<Self, Fault> {
+    pub fn new(token: &str) -> Result<Self, Fault> {
         if token.is_empty() || !token.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
             return Err(Fault::Unavailable);
         }
@@ -168,7 +168,7 @@ impl Bearer {
     }
 
     /// Whether the server answered a request carrying it with HTTP 401.
-    pub(crate) fn rejected(&self) -> bool {
+    pub fn rejected(&self) -> bool {
         self.rejected.load(Ordering::Relaxed)
     }
 }
@@ -179,7 +179,7 @@ impl Bearer {
 /// the handshake and right before the request is sent; its error is
 /// returned and the request is not sent. Nothing is ever retried, also
 /// after a 401.
-pub(crate) async fn exchange(
+pub async fn exchange(
     url: &str,
     method: &str,
     params: Value,

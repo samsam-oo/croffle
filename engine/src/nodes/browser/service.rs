@@ -35,7 +35,7 @@ const DISPATCH_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What one secure submission sends, for the page `binding` stands for.
 #[derive(Clone, Copy, Serialize)]
-pub(crate) struct Secrets<'a> {
+pub struct Secrets<'a> {
     pub origin: &'a str,
     pub binding: &'a str,
     pub inputs: &'a [(String, String)],
@@ -90,7 +90,7 @@ fn request(params: impl Serialize, limit: usize) -> Result<Vec<u8>, Fault> {
 }
 
 /// The default browser of a [`Hub`](crate::nodes::Hub).
-pub(in crate::nodes) struct Service {
+pub struct Service {
     /// `None` without a default browser.
     socket: Option<PathBuf>,
     /// Calls in flight but [`Service::look`], as many as one node takes.

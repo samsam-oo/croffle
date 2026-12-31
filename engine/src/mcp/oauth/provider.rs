@@ -85,7 +85,7 @@ const JSON: &str = "application/json";
 /// One authorization in progress, from [`start`] until [`exchange`].
 /// Holds the PKCE code verifier: store it only sealed.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Pending {
+pub struct Pending {
     /// The authorization server's issuer identifier, exactly as its
     /// metadata states it.
     pub issuer: String,
@@ -121,7 +121,7 @@ impl Drop for Pending {
 /// Tokens for one MCP server, with what refreshing them needs. Store it
 /// only sealed.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Grant {
+pub struct Grant {
     pub access_token: String,
     pub refresh_token: Option<String>,
     /// When the access token expires, in Unix seconds; `None` when the
@@ -149,7 +149,7 @@ impl Drop for Grant {
 /// `localhost` or a loopback IP), `state` the flow's one-time value (16 to
 /// 256 URL-safe characters). Without `client_id` the client registers
 /// itself; `scope` (space-separated) replaces the discovered one.
-pub(crate) async fn start(
+pub async fn start(
     resource: &str,
     redirect_uri: &str,
     state: &str,
@@ -212,11 +212,7 @@ pub(crate) async fn start(
 }
 
 /// Exchanges the authorization `code` of `pending` for a grant.
-pub(crate) async fn exchange(
-    pending: &Pending,
-    code: &str,
-    listed: &Listed,
-) -> Result<Grant, Fault> {
+pub async fn exchange(pending: &Pending, code: &str, listed: &Listed) -> Result<Grant, Fault> {
     if !opaque(code) {
         return Err(Fault::Invalid);
     }
@@ -243,7 +239,7 @@ pub(crate) async fn exchange(
 /// rotates refresh tokens answers a new one; one that does not, none, and
 /// the old one stays. `Unauthorized` when there is no refresh token or the
 /// server refuses it.
-pub(crate) async fn refresh(grant: &Grant, listed: &Listed) -> Result<Grant, Fault> {
+pub async fn refresh(grant: &Grant, listed: &Listed) -> Result<Grant, Fault> {
     let Some(refresh_token) = grant.refresh_token.as_deref() else {
         return Err(Fault::Unauthorized);
     };

@@ -75,7 +75,7 @@ use crate::auth::{Auth, Kind};
 use crate::node_wire::{BROWSER, MAX_TEXT};
 use crate::vault;
 
-pub(crate) use service::Secrets;
+pub use service::Secrets;
 pub(super) use service::Service;
 
 /// Socket of the `croffle-browser` service in the engine's container; the
@@ -140,7 +140,7 @@ const MAX_WAIT_MS: u32 = 15_000;
 /// it may hold what a person typed.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Action {
+pub enum Action {
     Open {
         url: String,
     },
@@ -269,14 +269,14 @@ pub(crate) enum Action {
 /// A mouse button other than the left one.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Button {
+pub enum Button {
     Right,
 }
 
 /// What a `wait` waits for, exactly one of `text`, `ref`, `ms`, and `load`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Wait {
+pub struct Wait {
     /// Text the page shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
@@ -304,7 +304,7 @@ enum Load {
 }
 
 impl Wait {
-    pub(crate) fn is_valid(&self) -> bool {
+    pub fn is_valid(&self) -> bool {
         let reasons = [
             self.text.is_some(),
             self.target.is_some(),
@@ -328,7 +328,7 @@ fn given<'de, D: serde::Deserializer<'de>>(field: D) -> Result<Option<String>, D
 }
 
 /// Whether `id` can be the [`Tab::id`] of a tab.
-pub(crate) fn is_tab(id: &str) -> bool {
+pub fn is_tab(id: &str) -> bool {
     (1..=MAX_TAB).contains(&id.len())
         && id
             .bytes()
@@ -336,22 +336,22 @@ pub(crate) fn is_tab(id: &str) -> bool {
 }
 
 /// Whether an `offset` is that of the first page.
-pub(crate) fn is_start(offset: &u64) -> bool {
+pub fn is_start(offset: &u64) -> bool {
     *offset == 0
 }
 
 /// Whether `text` has 1 to [`MAX_WORDS`] characters and no control one.
-pub(crate) fn is_typed(text: &str) -> bool {
+pub fn is_typed(text: &str) -> bool {
     !text.is_empty() && is_line(text)
 }
 
 /// Whether `text` has at most [`MAX_WORDS`] characters and no control one.
-pub(crate) fn is_line(text: &str) -> bool {
+pub fn is_line(text: &str) -> bool {
     text.chars().count() <= MAX_WORDS && !text.chars().any(char::is_control)
 }
 
 /// Whether a viewport may have the pixel `x`, `y`.
-pub(crate) fn is_pixel(x: u32, y: u32) -> bool {
+pub fn is_pixel(x: u32, y: u32) -> bool {
     x <= MAX_PIXEL && y <= MAX_PIXEL
 }
 
@@ -373,7 +373,7 @@ impl Action {
     }
 
     /// An action a viewer may take; `Invalid` for anything else.
-    pub(crate) fn viewer(action: Value) -> Result<Self, Fault> {
+    pub fn viewer(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
             Self::Snapshot { .. }
@@ -436,7 +436,7 @@ impl Action {
 
     /// Whether after this action of a viewer the page is another one or has
     /// another size, so that a picture from before says nothing about it.
-    pub(crate) fn replaces(&self) -> bool {
+    pub fn replaces(&self) -> bool {
         matches!(
             self,
             Self::Open { .. }
@@ -478,7 +478,7 @@ fn is_url(url: &str) -> bool {
 }
 
 /// Whether `target` is an element reference of a snapshot, such as `@e1`.
-pub(crate) fn is_ref(target: &str) -> bool {
+pub fn is_ref(target: &str) -> bool {
     target.strip_prefix("@e").is_some_and(|digits| {
         (1..=MAX_REF_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
     })
@@ -490,15 +490,15 @@ pub(crate) fn is_ref(target: &str) -> bool {
 pub struct Access {
     target: Target,
     bot: i64,
-    pub(crate) epoch: i64,
-    pub(crate) protected: bool,
+    pub epoch: i64,
+    pub protected: bool,
     revision: u64,
 }
 
 /// In both approval modes the tool must hold the live turn's device and
 /// Vault locks through dispatch.
 pub struct Private {
-    pub(crate) tx: Transaction<'static, Postgres>,
+    pub tx: Transaction<'static, Postgres>,
 }
 
 async fn profile(pool: &PgPool, bot: i64) -> Result<(i64, bool), Fault> {
@@ -517,19 +517,19 @@ async fn profile(pool: &PgPool, bot: i64) -> Result<(i64, bool), Fault> {
 
 impl Access {
     /// Ref numbers belong to a particular snapshot of one turn.
-    pub(crate) fn version(self) -> Option<(i64, u64)> {
+    pub fn version(self) -> Option<(i64, u64)> {
         self.protected.then_some((self.epoch, self.revision))
     }
 
     /// Every action and snapshot of any turn, submission, and takeover adds
     /// one to it, protected or not.
-    pub(crate) fn revision(self) -> u64 {
+    pub fn revision(self) -> u64 {
         self.revision
     }
 
     /// Whether since `first` exactly `sent` dispatches, those of the caller,
     /// came to this profile, and nobody else's.
-    pub(crate) fn follows(self, first: Self, sent: u64) -> bool {
+    pub fn follows(self, first: Self, sent: u64) -> bool {
         (self.protected, self.epoch, self.revision)
             == (
                 first.protected,
@@ -539,7 +539,7 @@ impl Access {
     }
 
     /// Whether the profile is still as protected as `first` found it.
-    pub(crate) fn alike(self, first: Self) -> bool {
+    pub fn alike(self, first: Self) -> bool {
         self.protected == first.protected && (!self.protected || self.epoch == first.epoch)
     }
 
@@ -560,7 +560,7 @@ impl Access {
 
     /// A viewer may keep watching as the profile becomes protected. It
     /// cannot outlive a lock, even if unlocked before the next frame.
-    pub(crate) async fn viewer_granted(&self, hub: &Hub, pool: &PgPool) -> Result<(), Fault> {
+    pub async fn viewer_granted(&self, hub: &Hub, pool: &PgPool) -> Result<(), Fault> {
         match self.target {
             Target::Node(node) => hub.allowed_for(pool, node, BROWSER, self.bot).await,
             Target::Default => {
@@ -574,7 +574,7 @@ impl Access {
     }
 
     /// Never hold the Vault row while waiting for control or for a picture.
-    pub(crate) async fn viewer_claim(
+    pub async fn viewer_claim(
         &self,
         pool: &PgPool,
     ) -> Result<Option<Transaction<'static, Postgres>>, Fault> {
@@ -598,7 +598,7 @@ async fn require_viewer(tx: &mut Transaction<'_, Postgres>, epoch: i64) -> Resul
 }
 
 /// Held from before the protection commit until the submission settles.
-pub(crate) struct Submission {
+pub struct Submission {
     bot: i64,
     _acting: OwnedRwLockWriteGuard<()>,
     _busy: Busy,
@@ -653,7 +653,7 @@ impl Default for Usage {
 
 /// The browser of its session is in use until this is dropped.
 #[must_use]
-pub(crate) struct Busy(Arc<Session>);
+pub struct Busy(Arc<Session>);
 
 impl Busy {
     fn new(session: &Arc<Session>) -> Self {
@@ -718,7 +718,7 @@ impl Session {
 
 /// A viewer's exclusive control of one bot's browser on one target; dropping
 /// it, and every call sent with it, lets the agent act again.
-pub(crate) struct Control {
+pub struct Control {
     target: Target,
     bot: i64,
     // Declared before `_held`, so that it is free once the session shows as
@@ -729,7 +729,7 @@ pub(crate) struct Control {
 
 impl Control {
     /// Called only once the viewer has acquired the exclusive side.
-    pub(crate) async fn protect(&self, pool: &PgPool, epoch: i64) -> Result<(), Fault> {
+    pub async fn protect(&self, pool: &PgPool, epoch: i64) -> Result<(), Fault> {
         if self.target == Target::Default {
             protect(pool, self.bot, epoch).await?;
         }
@@ -769,13 +769,13 @@ impl Default for Looks {
 
 /// A viewer's turn to look once at a browser of `target`, kept until the call
 /// has settled.
-pub(crate) struct Turn {
+pub struct Turn {
     target: Target,
     _place: OwnedSemaphorePermit,
 }
 
 /// The picture a viewer has, so that it gets only a newer one.
-pub(crate) enum Sight {
+pub enum Sight {
     /// The browser's token of it, empty for none.
     Watch(String),
     /// The picture itself, empty for none: the browser is from before `watch`.
@@ -790,7 +790,7 @@ impl Default for Sight {
 
 impl Sight {
     /// The next look brings a picture, even one like the last.
-    pub(crate) fn forget(&mut self) {
+    pub fn forget(&mut self) {
         match self {
             Self::Watch(seen) => seen.clear(),
             Self::Frame(image) => *image = Bytes::new(),
@@ -798,7 +798,7 @@ impl Sight {
     }
 
     /// Whether the viewer has no picture that still counts.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         match self {
             Self::Watch(seen) => seen.is_empty(),
             Self::Frame(image) => image.is_empty(),
@@ -817,18 +817,18 @@ struct Answer {
 }
 
 /// What one look of a viewer brought.
-pub(crate) struct View {
-    pub(crate) page: Page,
+pub struct View {
+    pub page: Page,
     /// The viewport as PNG or JPEG; none when the viewer has the latest.
-    pub(crate) image: Option<Bytes>,
+    pub image: Option<Bytes>,
     /// What the viewer has once it was sent this.
-    pub(crate) sight: Sight,
+    pub sight: Sight,
 }
 
 /// The URL of the tab in the picture, and every tab. What an older browser
 /// leaves out is left out for the viewer too.
 #[derive(Deserialize, PartialEq, Serialize)]
-pub(crate) struct Page {
+pub struct Page {
     url: String,
     tabs: Vec<Tab>,
     /// The [`Tab::id`] of the tab in the picture, unless that is the active
@@ -844,7 +844,7 @@ pub(crate) struct Page {
 
 impl Page {
     /// Whether the tab `id` is still open.
-    pub(crate) fn lists(&self, id: &str) -> bool {
+    pub fn lists(&self, id: &str) -> bool {
         self.tabs.iter().any(|tab| tab.id.as_deref() == Some(id))
     }
 }
@@ -858,7 +858,7 @@ struct Watched {
 }
 
 #[derive(Deserialize, PartialEq, Serialize)]
-pub(crate) struct Tab {
+pub struct Tab {
     index: u32,
     title: String,
     active: bool,
@@ -943,13 +943,13 @@ impl Hub {
 
     /// Counts the browser of `bot` on `target` as used, until this is
     /// dropped.
-    pub(crate) fn use_browser(&self, target: Target, bot: i64) -> Busy {
+    pub fn use_browser(&self, target: Target, bot: i64) -> Busy {
         Busy::new(&self.session(target, bot))
     }
 
     /// Answers once the browser of `bot` on `target` has not been used for
     /// [`INACTIVE_AFTER`].
-    pub(crate) async fn browser_inactive(&self, target: Target, bot: i64) {
+    pub async fn browser_inactive(&self, target: Target, bot: i64) {
         let session = self.session(target, bot);
         loop {
             let end = session.inactive_at();
@@ -1044,7 +1044,7 @@ impl Hub {
         })
     }
 
-    pub(crate) async fn protect_browser(
+    pub async fn protect_browser(
         &self,
         pool: &PgPool,
         bot: i64,
@@ -1062,7 +1062,7 @@ impl Hub {
     /// returned future waits for the browser. It borrows no inputs or locks,
     /// and answers whether the service submitted the values it was also
     /// asked to submit.
-    pub(crate) fn dispatch_secrets(
+    pub fn dispatch_secrets(
         &self,
         permit: Submission,
         device: i64,
@@ -1111,7 +1111,7 @@ impl Hub {
     /// Takes control of the browser of `bot` on `target` for a viewer, once
     /// the agent's sent calls have settled. `Conflict` while another viewer
     /// has it, or when they do not settle within [`TAKE_TIMEOUT`].
-    pub(crate) async fn take_browser(&self, target: Target, bot: i64) -> Result<Control, Fault> {
+    pub async fn take_browser(&self, target: Target, bot: i64) -> Result<Control, Fault> {
         let session = self.session(target, bot);
         if session.held.swap(true, Ordering::AcqRel) {
             return Err(Fault::Conflict);
@@ -1134,7 +1134,7 @@ impl Hub {
 
     /// Runs a viewer's `action` in the browser under `control`. Faults as
     /// for [`Hub::browser`], and `Unavailable` when the tool failed.
-    pub(crate) async fn control_browser(
+    pub async fn control_browser(
         &self,
         control: &Arc<Control>,
         action: &Action,
@@ -1155,7 +1155,7 @@ impl Hub {
     /// The turn for one look of a viewer that has `sight`; `Limited` when it
     /// does not come within [`LOOK_TIMEOUT`]. Ask before taking a claim, which
     /// must not be held while waiting.
-    pub(crate) async fn look_turn(&self, target: Target, sight: &Sight) -> Result<Turn, Fault> {
+    pub async fn look_turn(&self, target: Target, sight: &Sight) -> Result<Turn, Fault> {
         let places = {
             let mut table = self.table();
             let looks = table.looks.entry(target).or_default();
@@ -1179,7 +1179,7 @@ impl Hub {
     /// or its `tab`; without `tab` a [`Sight::Frame`] is right for it. Faults
     /// as for [`Hub::control_browser`]. Dropping this gives up the picture,
     /// while the sent call keeps `turn` until it has settled.
-    pub(crate) async fn watch_browser(
+    pub async fn watch_browser(
         &self,
         turn: Turn,
         bot: i64,
@@ -1236,7 +1236,7 @@ impl Hub {
     /// A picture of the tab `tab` of the browser of `bot`, as PNG or JPEG.
     /// Faults as for [`Hub::control_browser`], also when the tab is gone or
     /// the browser from before [`Action::Thumbnail`].
-    pub(crate) async fn thumbnail_browser(
+    pub async fn thumbnail_browser(
         &self,
         turn: Turn,
         bot: i64,
