@@ -26,10 +26,11 @@ use tokio::time::{self, Instant};
 use zeroize::Zeroize;
 
 use super::focus::{DirectTarget, FormBinding};
-use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION, schedule, turn_runs};
-use crate::auth::Auth;
+use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION, turn_runs};
+use crate::auth::{Auth, lock_devices};
 use crate::config::ApprovalMode;
 use crate::documents::Unique;
+use crate::events::{Companion, Events};
 use crate::http::{self, AppState};
 use crate::nodes::Hub;
 use crate::nodes::browser::Secrets;
@@ -88,7 +89,7 @@ impl Caller {
     }
 
     async fn lock(&self, tx: &mut Transaction<'_, Postgres>, device: i64) -> Result<(), Fault> {
-        schedule::lock_devices(tx, &[self.device, device]).await?;
+        lock_devices(tx, &[self.device, device]).await?;
         vault::require_unlocked(tx, self.epoch).await
     }
 
@@ -130,7 +131,7 @@ impl Caller {
     ) -> Result<Vec<&'a Item>, Fault> {
         Auth::new(pool.clone()).active().await?;
         let mut tx = pool.begin().await?;
-        schedule::lock_devices(&mut tx, &[self.device, device]).await?;
+        lock_devices(&mut tx, &[self.device, device]).await?;
         let mut allowed = HashMap::new();
         let mut items = Vec::new();
         for login in &logins.entries {
@@ -419,7 +420,7 @@ impl Form {
         if !can_auto(context).await? {
             return Ok(None);
         }
-        let pending = context.events.secret_input();
+        let pending = &Pending::of(context.events);
         Ok(pending.approvals().take(self, &roles))
     }
 
@@ -755,7 +756,7 @@ struct Waiting {
 struct Registry {
     waiting: Mutex<Vec<Waiting>>,
     approvals: Approvals,
-    changes: crate::rpc::changes::Changes,
+    changes: crate::changes::Changes,
 }
 
 #[derive(Clone, Default)]
@@ -782,8 +783,19 @@ impl Drop for Registration<'_> {
     }
 }
 
+impl Companion for Pending {
+    fn vault_closed(&self) {
+        self.cancel_all();
+    }
+}
+
 impl Pending {
-    pub(crate) fn with_changes(changes: crate::rpc::changes::Changes) -> Self {
+    /// The private forms of the workspace of `events`, separate from its log.
+    pub(crate) fn of(events: &Events) -> Self {
+        events.companion(|changes| Self::with_changes(changes.clone()))
+    }
+
+    pub(crate) fn with_changes(changes: crate::changes::Changes) -> Self {
         Self(Arc::new(Registry {
             waiting: Mutex::default(),
             approvals: Approvals::default(),
@@ -966,7 +978,7 @@ struct Listing<'a> {
 }
 
 async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
-    let pending = state.events.secret_input();
+    let pending = &Pending::of(&state.events);
     let cards: Vec<_> = pending
         .lock()
         .iter()
@@ -1106,7 +1118,7 @@ async fn other_logins(
     let form = &card.form;
     let caller = form.caller;
     caller.live(&state.pool, device).await?;
-    let pending = state.events.secret_input();
+    let pending = &Pending::of(&state.events);
     pending.find(&card.id)?;
     // Asking for the same again means that what was found is not enough,
     // unless the answer said that more is on its way.
@@ -1171,7 +1183,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     let result = async {
-        let pending = state.events.secret_input();
+        let pending = &Pending::of(&state.events);
         let card = pending.find(match &body {
             Answer::Cancel { id } | Answer::OtherLogins { id, .. } | Answer::Submit { id, .. } => {
                 id
@@ -1257,7 +1269,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         };
         let mut tx = state.pool.begin().await?;
         let caller = card.form.caller;
-        schedule::lock_devices(&mut tx, &[caller.device, device]).await?;
+        lock_devices(&mut tx, &[caller.device, device]).await?;
         if let Reply::Submit(Submission {
             decision: Decision::Use(selection),
             ..
@@ -1515,7 +1527,7 @@ async fn submit(
             return Err(Fault::Forbidden);
         }
     }
-    schedule::lock_devices(&mut tx, &[form.caller.device, device]).await?;
+    lock_devices(&mut tx, &[form.caller.device, device]).await?;
     let expires_at = match item {
         Some(Selection::Saved(id) | Selection::OtherSaved { id, .. }) => {
             vault::recheck(&mut tx, &id).await?
@@ -1597,7 +1609,7 @@ async fn submit(
         .await?;
     }
     if let Some(approval) = next_steps {
-        let pending = context.events.secret_input();
+        let pending = &Pending::of(context.events);
         pending.approvals().keep(*approval, form);
     }
     Ok(submitted)
@@ -1625,7 +1637,7 @@ async fn request(
     if source == Source::Channel && pick != Pick::IfNeeded {
         return Err(Fault::Forbidden);
     }
-    let pending = context.events.secret_input();
+    let pending = &Pending::of(context.events);
     if pick == Pick::Now {
         pending.approvals().end(form.caller.session);
     }

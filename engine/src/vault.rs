@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, guard, mcp};
 
 mod access;
@@ -198,14 +199,14 @@ enum Op {
     },
 }
 
-pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn get(State(state): State<Services>, request: Request) -> Response {
     match device(&state, request.headers()).await {
         Ok(device) => answer(&state, device).await,
         Err(fault) => http::fault(fault),
     }
 }
 
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -227,7 +228,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     }
 }
 
-async fn answer(state: &AppState, device: i64) -> Response {
+async fn answer(state: &Services, device: i64) -> Response {
     match overview(state, device).await {
         Ok(overview) => respond(StatusCode::OK, &overview),
         Err(fault) => http::fault(fault),
@@ -282,7 +283,7 @@ impl Item {
     }
 }
 
-async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
+async fn overview(state: &Services, device: i64) -> Result<Overview, Fault> {
     let mut items = Vec::new();
     let mut providers = Vec::new();
     let mut provider_states = BTreeMap::new();
@@ -365,7 +366,7 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
 }
 
 /// After what `device` did opened the way to more login names.
-fn warm_up_soon(state: &AppState, device: i64) {
+fn warm_up_soon(state: &Services, device: i64) {
     let (pool, nodes) = (state.pool.clone(), state.nodes.clone());
     tokio::spawn(warm_up(pool, nodes, Some(device)));
 }
@@ -376,7 +377,7 @@ async fn writable(pool: &PgPool, device: i64, epoch: i64) -> Result<Writer, Faul
     Ok(writer)
 }
 
-async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>, Fault> {
+async fn apply(state: &Services, device: i64, op: Op) -> Result<Option<Listing>, Fault> {
     match op {
         Op::BrowseProvider { epoch, id, browse } => {
             // A live Login locator belongs to the engine, not the browse API.
@@ -673,8 +674,8 @@ pub(crate) async fn audit(
     let mut tx = pool.begin().await?;
     activity(&mut tx, bot, origin, outcome, false).await?;
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::VaultGet);
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::InboxGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::VaultGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::InboxGet);
     Ok(())
 }
 
@@ -749,8 +750,8 @@ pub(crate) async fn finish_dispatch(
     .bind(outcome)
     .execute(pool)
     .await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::VaultGet);
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::InboxGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::VaultGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::InboxGet);
     Ok(())
 }
 

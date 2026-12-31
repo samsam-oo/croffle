@@ -16,7 +16,7 @@ use std::path::Path;
 use crate::db::PgPool;
 
 use crate::mcp::oauth::store::{self, Vault};
-use crate::{Fault, channels, integrations, notifications, settings, vault};
+use crate::{Fault, integrations, settings, vault};
 
 /// One kind of sealed file.
 struct Kind {
@@ -52,14 +52,14 @@ const KINDS: [Kind; 4] = [
                 ORDER BY id FOR NO KEY UPDATE",
     },
     Kind {
-        dir: channels::registry::DIR,
+        dir: super::CHANNEL_DIR,
         domain: super::CHANNEL_DOMAIN,
         files: "SELECT id, provider, generation FROM croffle.channel_connections \
                 ORDER BY id FOR NO KEY UPDATE",
     },
     Kind {
-        dir: notifications::DIR,
-        domain: notifications::DOMAIN,
+        dir: super::NOTIFICATION_DIR,
+        domain: super::NOTIFICATION_DOMAIN,
         files: "SELECT device_id::text, scope, generation FROM croffle.notifications \
                 ORDER BY device_id, web_push FOR NO KEY UPDATE",
     },

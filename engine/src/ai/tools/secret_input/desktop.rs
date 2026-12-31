@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-use super::super::{Context, Focus, answer, schedule, screen_used};
+use super::super::{Context, Focus, answer, screen_used};
 use super::{Caller, can_auto};
 use crate::Fault;
-use crate::auth::Auth;
+use crate::auth::{Auth, lock_devices};
 use crate::config::ApprovalMode;
 use crate::node_wire::SCREEN;
 use crate::nodes::ToolOutput;
@@ -208,7 +208,7 @@ impl<'a> Target<'a> {
         {
             return Err(Fault::Forbidden);
         }
-        schedule::lock_devices(&mut tx, &[caller.device]).await?;
+        lock_devices(&mut tx, &[caller.device]).await?;
         let expires_at = vault::recheck(&mut tx, item).await?;
         vault::require_unlocked(&mut tx, caller.epoch).await?;
         context

@@ -43,7 +43,8 @@ use tokio::sync::Semaphore;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::{JpegDecoder, SampleRatios};
 
-use crate::http::{self, AppState};
+use crate::http;
+use crate::state::Base;
 use crate::{Fault, api};
 
 pub(crate) mod fit;
@@ -255,7 +256,7 @@ struct Uploaded {
 }
 
 /// `POST /api/chat/images`.
-pub(crate) async fn upload(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn upload(State(state): State<Base>, request: Request) -> Response {
     let device = match api::device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
@@ -293,7 +294,7 @@ fn media_type(headers: &HeaderMap) -> Option<&'static str> {
 
 /// `GET /api/chat/images/{cursor}/{index}`.
 pub(crate) async fn read(
-    State(state): State<AppState>,
+    State(state): State<Base>,
     place: Result<Path<(i64, i16)>, PathRejection>,
     headers: HeaderMap,
 ) -> Response {

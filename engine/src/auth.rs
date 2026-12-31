@@ -38,11 +38,10 @@ use std::str::FromStr;
 use crate::db::PgPool;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
-use crate::accounts::Accounts;
-use crate::accounts::routing::ROUTE_BYTES;
-use crate::chat::schedule;
+use crate::accounts::{Accounts, ROUTE_BYTES};
 use crate::events;
 use crate::user_agent::Client;
 
@@ -196,6 +195,25 @@ impl From<ListedRow> for DeviceInfo {
             hostname,
             linked_device_id,
         }
+    }
+}
+
+/// Share-locks `devices` until commit; `Unauthorized` unless every one is
+/// an active device.
+pub(crate) async fn lock_devices(
+    tx: &mut Transaction<'_, Postgres>,
+    devices: &[i64],
+) -> Result<(), Fault> {
+    let active: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM croffle.devices WHERE id = ANY($1) AND kind = 'device' FOR SHARE",
+    )
+    .bind(devices)
+    .fetch_all(&mut **tx)
+    .await?;
+    if devices.iter().all(|device| active.contains(device)) {
+        Ok(())
+    } else {
+        Err(Fault::Unauthorized)
     }
 }
 
@@ -498,10 +516,10 @@ impl Auth {
             (None, Kind::Node) => self.redeem_linked(hash, &digest(&key), ip).await?,
             (None, Kind::Device) => return Err(Fault::Unauthorized),
         };
-        crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
+        crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
         if kind == Kind::Node {
-            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::NodesList);
-            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::LinkedNodeGet);
+            crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::NodesList);
+            crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::LinkedNodeGet);
         }
         Ok(Credentials {
             id,
@@ -651,7 +669,7 @@ impl Auth {
             return Err(Fault::Unauthorized);
         }
         if updated {
-            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
+            crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
         }
         Ok(updated)
     }
@@ -688,11 +706,11 @@ impl Auth {
         .fetch_one(&mut *tx)
         .await?;
         if scheduled {
-            events::append_in(&mut tx, device_id, schedule::changed()).await?;
+            events::append_in(&mut tx, device_id, events::schedules_changed()).await?;
         }
         tx.commit().await?;
         if known {
-            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DeviceRevoke);
+            crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DeviceRevoke);
             Ok(())
         } else {
             Err(Fault::Invalid)

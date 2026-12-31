@@ -307,11 +307,11 @@ use crate::ai::draw::Drawn;
 use crate::ai::tools::{self, Access, Context, Drawing, asking};
 use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, steer};
 use crate::api;
-use crate::auth::{Auth, Kind};
+use crate::auth::{Auth, Kind, lock_devices};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
 use crate::documents::import::BotImport;
-use crate::events::{self, Events, import::Transcript};
+use crate::events::{self, Events};
 use crate::files;
 use crate::guard;
 use crate::http::{self, AppState};
@@ -332,6 +332,7 @@ mod drain;
 pub(crate) mod fork;
 pub(crate) mod handoff;
 pub(crate) mod hidden;
+pub(crate) mod import;
 pub mod job;
 mod lifecycle;
 pub(crate) mod notice;
@@ -352,6 +353,7 @@ use connected::Connection;
 pub(crate) use connected::connected;
 pub(crate) use delete::{delete_bot, delete_own};
 pub use drain::{Drain, Pass};
+use import::Transcript;
 pub use queue::{MAX_QUEUED, Ticket};
 use queue::{Mark, Open, Queue, Slot, Target, Want};
 use room::Responder;
@@ -639,7 +641,7 @@ impl Chat {
             documents.write(&mut tx, bot, session, device).await?;
             events::imported_notes(&mut tx, device, bot, &notes).await?;
             if !chats.is_empty() {
-                events::import::append(&mut tx, device, bot, &ids, &chats).await?;
+                import::append(&mut tx, device, bot, &ids, &chats).await?;
                 events::append_in(&mut tx, device, tree::notice()).await?;
             }
         }
@@ -1677,7 +1679,7 @@ impl Chat {
     ) -> Result<(), Fault> {
         self.auth.active().await?;
         let mut tx = self.pool.begin().await?;
-        tools::schedule::lock_devices(&mut tx, &[running.device]).await?;
+        lock_devices(&mut tx, &[running.device]).await?;
         tools::turn_runs(&mut *tx, running.session, running.bot, running.turn).await?;
         reply.mark(&mut tx, running, at).await?;
         let call = v1::Event {

@@ -104,14 +104,65 @@ use sqlx::{PgExecutor, Postgres, Transaction};
 use url::Url;
 
 use crate::Fault;
-use crate::ai::catalog::invisible;
-use crate::ai::data::Provider;
-use crate::ai::tools::manage;
-use crate::chat::hidden;
+use crate::approvals;
 use crate::config::ApprovalMode;
-use crate::documents::idle::learning::learnable;
 use crate::events;
 use crate::guard;
+use crate::text::invisible;
+
+/// Settings key of whether chats that apps and bots start are hidden.
+pub(crate) const HIDDEN_CHATS: &str = "chats.hidden";
+/// Settings key of first-message titles and filing.
+pub(crate) const AUTO_ORGANIZE: &str = "chats.auto_organize";
+/// Settings key of the alerts about security changes.
+pub(crate) const SECURITY_ALERTS: &str = "notifications.security";
+
+/// SQL condition that the session aliased `$session` may hold turns to learn
+/// from: a direct chat of the app, or the chat of a Discord conversation.
+macro_rules! learnable {
+    ($session:literal) => {
+        concat!(
+            "(",
+            $session,
+            ".members = '{}' AND (NOT ",
+            $session,
+            ".channel_only OR EXISTS (SELECT 1 FROM croffle.channel_conversations v \
+                 JOIN croffle.channel_connections c ON c.id = v.connection_id \
+                 WHERE v.session_id = ",
+            $session,
+            ".id AND c.provider = 'discord')))"
+        )
+    };
+}
+pub(crate) use learnable;
+
+/// AI provider of a bot or an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// OpenAI Codex CLI.
+    Codex,
+    /// Claude Code CLI.
+    Claude,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+
+    /// The provider of a stored account; anything else is a broken row.
+    pub(crate) fn stored(text: &str) -> Result<Self, Fault> {
+        match text {
+            "codex" => Ok(Self::Codex),
+            "claude" => Ok(Self::Claude),
+            _ => Err(Fault::Unavailable),
+        }
+    }
+}
 
 /// Event kind appended for every stored change.
 pub const EVENT_KIND: &str = "settings_changed";
@@ -807,9 +858,9 @@ impl Key {
     fn parse(name: &str) -> Result<Self, Fault> {
         match name {
             "telemetry" => Ok(Self::Telemetry),
-            crate::notifications::security::KEY => Ok(Self::Switch),
-            hidden::KEY => Ok(Self::Switch),
-            crate::chat::auto_organize::KEY => Ok(Self::Switch),
+            SECURITY_ALERTS => Ok(Self::Switch),
+            HIDDEN_CHATS => Ok(Self::Switch),
+            AUTO_ORGANIZE => Ok(Self::Switch),
             "ai.default" => Ok(Self::AiDefault),
             HELPER => Ok(Self::AiHelper),
             FIRST_SIGN_IN => Ok(Self::FirstSignIn),
@@ -1088,7 +1139,7 @@ pub async fn put(
             restart.hold(tx).await?;
         }
         if let Some(bot) = revoked {
-            manage::revoke(tx, bot).await?;
+            approvals::revoke_manage(tx, bot).await?;
         }
         let event = events::append_in(tx, device, event).await?;
         if let Some(restart) = &restart {
@@ -1663,7 +1714,7 @@ mod tests {
         assert_eq!(Key::parse("telemetry"), Ok(Key::Telemetry));
         assert_eq!(Key::parse("notifications.security"), Ok(Key::Switch));
         assert_eq!(Key::parse("chats.hidden"), Ok(Key::Switch));
-        assert_eq!(Key::parse(crate::chat::auto_organize::KEY), Ok(Key::Switch));
+        assert_eq!(Key::parse(AUTO_ORGANIZE), Ok(Key::Switch));
         assert_eq!(Key::parse("ai.default"), Ok(Key::AiDefault));
         assert_eq!(Key::parse("ai.helper"), Ok(Key::AiHelper));
         assert_eq!(Key::parse("ai.first_sign_in"), Ok(Key::FirstSignIn));

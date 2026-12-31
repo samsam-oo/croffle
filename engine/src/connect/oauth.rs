@@ -54,13 +54,13 @@ use sqlx::{FromRow, Postgres, Transaction};
 use url::{Host, Url, form_urlencoded};
 
 use super::{Grant, SCOPES};
-use crate::accounts::routing;
-use crate::ai::catalog::invisible;
+use crate::accounts::{ROUTE_BYTES, routing};
 use crate::api::{device, read_json, read_json_within, respond};
 use crate::auth::{decode, digest, secret, source};
 use crate::http::{self, AppState, MAX_OAUTH_BYTES};
 use crate::ingress::ClientAddr;
 use crate::mcp::oauth::active;
+use crate::text::invisible;
 use crate::{Fault, guard};
 
 /// Lifetime of an access token, in seconds.
@@ -759,7 +759,7 @@ async fn exchange(
     let hash = decode(params.need("code")?).ok_or_else(|| refuse("invalid_grant"))?;
     let mut family = secret()?;
     if !state.accounts.is_primary() {
-        family[..routing::ROUTE_BYTES].copy_from_slice(&access[..routing::ROUTE_BYTES]);
+        family[..ROUTE_BYTES].copy_from_slice(&access[..ROUTE_BYTES]);
     }
     let tokens = Tokens {
         access,
@@ -889,7 +889,7 @@ async fn refresh(
     }
     if current.refresh_hash != refresh_hash {
         revoke(tx, current.id).await?;
-        crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
+        crate::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
         return Err(refuse("invalid_grant"));
     }
     if !current.live {
@@ -909,7 +909,7 @@ async fn refresh(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
     Ok((tokens, current.scopes))
 }
 

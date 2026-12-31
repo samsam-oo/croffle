@@ -15,8 +15,8 @@ use std::borrow::Cow;
 
 use serde::Serialize;
 
-use crate::ai::catalog::invisible;
 use crate::risk;
+use crate::text::invisible;
 
 /// Text of the `result` event of a command that exited with status 0.
 pub const COMMAND_SUCCEEDED: &str = "Command succeeded";

@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgExecutor;
 
 use super::tree;
-use crate::ai::tools::schedule;
+use crate::auth::lock_devices;
 use crate::http::{self, AppState};
 use crate::{Fault, api, settings};
 
-pub(crate) const KEY: &str = "chats.auto_organize";
+pub(crate) const KEY: &str = settings::AUTO_ORGANIZE;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -64,7 +64,7 @@ pub(crate) async fn choose(state: &AppState, device: i64, choice: Choice) -> Res
     let mut tx = state.pool.begin().await?;
     // Serialize with a helper's final title-and-filing transaction.
     tree::lock(&mut tx).await?;
-    schedule::lock_devices(&mut tx, &[device]).await?;
+    lock_devices(&mut tx, &[device]).await?;
     let changed = enabled(&mut *tx).await? != choice.enabled;
     if changed {
         settings::put(&mut tx, device, KEY, &choice.enabled.into(), false).await?;

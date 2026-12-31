@@ -139,7 +139,7 @@ use crate::http::{self, AppState, MAX_DOCUMENT_BYTES};
 use crate::{Fault, api, guard};
 
 /// Kind of the event every committed document write appends.
-pub const EVENT_KIND: &str = "document_changed";
+pub const EVENT_KIND: &str = events::DOCUMENT_CHANGED;
 
 /// How the agent's `croffle` tool uses documents; [`search::HELP`] lists
 /// the search fields.

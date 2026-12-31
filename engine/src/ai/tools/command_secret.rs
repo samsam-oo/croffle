@@ -4,10 +4,8 @@
 use serde_json::json;
 use tokio::sync::oneshot;
 
-use super::{
-    Allowed, Context, Focus, active, ask, decided, record, running, schedule, shell, ungated,
-};
-use crate::auth::Auth;
+use super::{Allowed, Context, Focus, active, ask, decided, record, running, shell, ungated};
+use crate::auth::{Auth, lock_devices};
 use crate::config::ApprovalMode;
 use crate::node_wire::SHELL;
 use crate::nodes::ToolOutput;
@@ -82,7 +80,7 @@ pub(super) async fn authorize(
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
-    schedule::lock_devices(&mut tx, &[context.device, allowed.device]).await?;
+    lock_devices(&mut tx, &[context.device, allowed.device]).await?;
     if allowed.approval != 0 {
         decided(&mut tx, context, allowed.device, allowed.approval).await?;
     }

@@ -14,7 +14,7 @@ use sqlx::PgExecutor;
 use tokio::time;
 
 use super::{Allowed, Auth, Context, Focus, parse};
-use crate::accounts::{self, directory};
+use crate::accounts::{self, Workspaces as _, directory};
 use crate::{Fault, guard, people};
 
 pub(super) const HELP: &str = "/friends <JSON object> asks bots that friends share. \

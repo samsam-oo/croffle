@@ -9,9 +9,9 @@
 use serde::Serialize;
 use serde_json::json;
 
-use super::super::{Context, answer, schedule};
+use super::super::{Context, answer};
 use super::{Caller, can_auto};
-use crate::auth::Auth;
+use crate::auth::{Auth, lock_devices};
 use crate::config::ApprovalMode;
 use crate::vault::{self, Field, Values};
 use crate::{Fault, guard, settings};
@@ -120,15 +120,15 @@ async fn values(
     {
         return Err(Fault::Forbidden);
     }
-    schedule::lock_devices(&mut tx, &[caller.device]).await?;
+    lock_devices(&mut tx, &[caller.device]).await?;
     let expires_at = vault::recheck(&mut tx, item_id).await?;
     vault::require_unlocked(&mut tx, caller.epoch).await?;
     vault::record_read(&mut tx, caller.bot, origin).await?;
     caller.lock_turn(&mut tx).await?;
     vault::check_expiry(expires_at)?;
     tx.commit().await?;
-    crate::rpc::changes::publish(context.pool, croffle_proto::v1::RpcMethod::VaultGet);
-    crate::rpc::changes::publish(context.pool, croffle_proto::v1::RpcMethod::InboxGet);
+    crate::changes::publish(context.pool, croffle_proto::v1::RpcMethod::VaultGet);
+    crate::changes::publish(context.pool, croffle_proto::v1::RpcMethod::InboxGet);
     Ok(text)
 }
 

@@ -268,6 +268,8 @@ use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
 use crate::ai::Ai;
+pub use crate::approvals::EXPIRED;
+use crate::approvals::{Closed, expired};
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
@@ -318,9 +320,6 @@ pub(crate) use streak::stop_from_env as repeat_stop;
 /// Database poll while waiting for a decision, for decisions made on other
 /// engine instances and for cancellation of the turn.
 const DECISION_POLL: Duration = Duration::from_millis(250);
-/// Text of the `approval_denied` event that closes an approval whose turn
-/// ended before anyone decided it.
-pub const EXPIRED: &str = "expired";
 /// Text of the `result` event of a screen observation the node answered.
 pub const OBSERVED: &str = "Screen observed";
 /// Text of the `result` event of a screen observation the node's tool
@@ -1438,26 +1437,6 @@ pub(crate) async fn expire_typed(
     .fetch_all(&mut **tx)
     .await?;
     expired(tx, closed).await
-}
-
-/// An approval closed without a decision: its ID, the device that requested
-/// it, its session, and the bot that asked.
-type Closed = (i64, i64, i64, i64);
-
-/// Appends the `approval_denied` event [`EXPIRED`] of each of `closed`.
-async fn expired(tx: &mut Transaction<'_, Postgres>, closed: Vec<Closed>) -> Result<(), Fault> {
-    for (approval, device, session, bot) in closed {
-        let denied = v1::Event {
-            kind: "approval_denied".to_owned(),
-            bot_id: bot,
-            session_id: session,
-            approval_id: approval,
-            text: EXPIRED.to_owned(),
-            ..v1::Event::default()
-        };
-        events::append_in(tx, device, denied).await?;
-    }
-    Ok(())
 }
 
 impl Context<'_> {

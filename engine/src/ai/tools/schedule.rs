@@ -83,8 +83,8 @@ use sqlx::{Postgres, Transaction};
 use super::parse;
 use crate::Fault;
 use crate::api;
-use crate::auth::Auth;
-use crate::chat::{chain, schedule::changed};
+use crate::auth::{Auth, lock_devices};
+use crate::chat::chain;
 use crate::documents::Unique;
 use crate::events;
 use crate::guard;
@@ -667,7 +667,7 @@ async fn insert(
         plan,
     )
     .await?;
-    events::append_in(&mut tx, decider, changed()).await?;
+    events::append_in(&mut tx, decider, events::schedules_changed()).await?;
     tx.commit().await?;
     Ok(row)
 }
@@ -710,7 +710,7 @@ pub(in crate::ai) async fn confirmed_prompt(
     }
     let approval = super::preapproved(tx, session, device, None, &plan.approval_text()).await?;
     let row = register(tx, session, device, approval, None, bot, &plan).await?;
-    events::append_in(tx, device, changed()).await?;
+    events::append_in(tx, device, events::schedules_changed()).await?;
     Ok(row.0)
 }
 
@@ -914,7 +914,7 @@ async fn rewake(
     .fetch_optional(&mut *tx)
     .await?;
     let row = row.ok_or(Fault::Conflict)?;
-    events::append_in(&mut tx, decider, changed()).await?;
+    events::append_in(&mut tx, decider, events::schedules_changed()).await?;
     tx.commit().await?;
     Ok(row)
 }
@@ -1000,27 +1000,8 @@ async fn cancel(
     .fetch_optional(&mut **tx)
     .await?;
     let id = id.ok_or(Fault::Invalid)?;
-    events::append_in(tx, device, changed()).await?;
+    events::append_in(tx, device, events::schedules_changed()).await?;
     Ok(json!({"id": id, "cancelled": true}))
-}
-
-/// Share-locks `devices` until commit; `Unauthorized` unless every one is
-/// an active device.
-pub(crate) async fn lock_devices(
-    tx: &mut Transaction<'_, Postgres>,
-    devices: &[i64],
-) -> Result<(), Fault> {
-    let active: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM croffle.devices WHERE id = ANY($1) AND kind = 'device' FOR SHARE",
-    )
-    .bind(devices)
-    .fetch_all(&mut **tx)
-    .await?;
-    if devices.iter().all(|device| active.contains(device)) {
-        Ok(())
-    } else {
-        Err(Fault::Unauthorized)
-    }
 }
 
 /// Schedules whose home chat is `session`.

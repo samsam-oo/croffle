@@ -3,6 +3,7 @@
 
 use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
+use crate::accounts::Workspaces as _;
 use crate::auth::{self, Auth, Contact, Credentials, Kind};
 use crate::http::AppState;
 use crate::{Fault, guard};
@@ -270,8 +271,8 @@ pub(super) async fn join(
         tx.commit().await?;
         return Ok(credentials);
     }
-    let registry = accounts.registry()?;
-    let _setup = registry.provisioning.lock().await;
+    let live = accounts.live()?;
+    let _setup = live.provisioning.lock().await;
     let mut tx = accounts.control().begin().await?;
     let id = stage(&mut tx, hash, &username).await?;
     let workspace = accounts
@@ -327,7 +328,7 @@ pub(super) async fn join(
     let accounts = accounts.clone();
     tokio::spawn(async move {
         let _pass = pass;
-        let viewers = crate::rpc::changes::account_viewers(&mut tx, &id).await?;
+        let viewers = crate::changes::account_viewers(&mut tx, &id).await?;
         tx.commit().await?;
         for participant in viewers {
             accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
@@ -385,7 +386,7 @@ pub(super) async fn manage(
             // workspace with its workers still running.
             let accounts = state.accounts.clone();
             return tokio::spawn(async move {
-                let viewers = crate::rpc::changes::account_viewers(&mut tx.control, &user).await?;
+                let viewers = crate::changes::account_viewers(&mut tx.control, &user).await?;
                 tx.commit().await?;
                 for participant in viewers {
                     accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
@@ -430,7 +431,7 @@ pub(super) async fn manage(
         .bind(next)
         .execute(&mut *tx.control)
         .await?;
-    let viewers = crate::rpc::changes::account_viewers(&mut tx.control, &user).await?;
+    let viewers = crate::changes::account_viewers(&mut tx.control, &user).await?;
     tx.commit().await?;
     for participant in viewers {
         state

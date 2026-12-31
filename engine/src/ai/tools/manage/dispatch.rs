@@ -39,6 +39,11 @@
 //! to the device; the model learns which of them were shown.
 
 mod local;
+/// The part of `state` the services take.
+fn services(state: &AppState) -> State<Services> {
+    State(Services::clone(state))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +71,7 @@ use crate::http::{
     TREE_TIMEOUT,
 };
 use crate::ingress::ClientAddr;
+use crate::services::Services;
 use crate::settings::{self, McpStdio, present};
 use crate::{Fault, api, chat, connect, guard, integrations, mcp, node_wire, nodes, telemetry};
 
@@ -810,7 +816,7 @@ impl Plan {
         let (parts, body) = answered.into_parts();
         refused(parts.status)?;
         if !self.only_reads() {
-            crate::rpc::changes::publish(&pool, croffle_proto::v1::RpcMethod::Manage);
+            crate::changes::publish(&pool, croffle_proto::v1::RpcMethod::Manage);
         }
         // The engine's own answer, bounded by what it stores.
         let bytes = to_bytes(body, usize::MAX)
@@ -908,14 +914,14 @@ impl Plan {
     ) -> Response {
         let node = Ok(Path(self.id.unwrap_or_default()));
         match self.op {
-            Op::Mcp => mcp::get(state, request.into_parts().0.headers).await,
-            Op::McpOauth => mcp::oauth::get(state, request).await,
-            Op::Integrations => integrations::api::get(state, request).await,
+            Op::Mcp => mcp::get(services(&state), request.into_parts().0.headers).await,
+            Op::McpOauth => mcp::oauth::get(services(&state), request).await,
+            Op::Integrations => integrations::api::get(services(&state), request).await,
             Op::CreateBot => api::create_bot(state, request).await,
             Op::DeleteBot => api::delete_bot(state, request).await,
             Op::PairNode => api::pair_node(state, request).await,
-            Op::NodeScopes => nodes::set_scopes(state, node, request).await,
-            Op::NodeName => nodes::set_name(state, node, request).await,
+            Op::NodeScopes => nodes::set_scopes(services(&state), node, request).await,
+            Op::NodeName => nodes::set_name(services(&state), node, request).await,
             Op::RevokeDevice => api::revoke_device(state, node, request).await,
             Op::Chat => chat::tree::post(state, request).await,
             Op::CancelTurn => chat::cancel(state, request).await,
@@ -930,11 +936,11 @@ impl Plan {
             Op::SetApprovals => data::set_approvals(state, request).await,
             Op::SetLearning => data::set_learning(state, request).await,
             Op::SetTelemetry => telemetry::set(state, request).await,
-            Op::ChangeMcp => mcp::post(state, request).await,
+            Op::ChangeMcp => mcp::post(services(&state), request).await,
             Op::ChangeMcpOauth => {
-                mcp::oauth::post_with_completion(state, request, completion).await
+                mcp::oauth::post_with_completion(services(&state), request, completion).await
             }
-            Op::ChangeIntegrations => integrations::api::post(state, request).await,
+            Op::ChangeIntegrations => integrations::api::post(services(&state), request).await,
             Op::ChangeChannels => channels::api::post(state, request).await,
             Op::ConnectedApps => connect::manage::handle(state, request).await,
             // Answered before anything is called: the page's own action, and

@@ -102,7 +102,7 @@ use serde_json::{Map, Value, json};
 
 use super::{parse, size};
 use crate::Fault;
-use crate::auth::{Auth, Kind};
+use crate::auth::{Auth, Kind, lock_devices};
 use crate::guard;
 use crate::integrations::Target;
 use crate::mcp::oauth::store;
@@ -602,7 +602,7 @@ async fn authorize(
         return live(context, device, server, grant).await;
     };
     let mut tx = context.pool.begin().await?;
-    super::schedule::lock_devices(&mut tx, &[context.device, device]).await?;
+    lock_devices(&mut tx, &[context.device, device]).await?;
     super::turn_runs(&mut *tx, context.session, context.bot, context.turn).await?;
     crate::settings::lock_mcp(&mut tx).await?;
     let still = mcp::registered(&mut tx)

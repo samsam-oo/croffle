@@ -133,7 +133,6 @@
 
 use std::time::Duration;
 
-use croffle_proto::v1;
 use sqlx::{Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
@@ -511,17 +510,8 @@ async fn record_run(
     .bind(KEPT_RUNS)
     .execute(&mut **tx)
     .await?;
-    events::append_in(tx, device, changed()).await?;
+    events::append_in(tx, device, events::schedules_changed()).await?;
     Ok(())
-}
-
-/// The event that tells devices to read `GET /api/schedules` again: everything
-/// but its kind empty, so it shows in no chat and names no schedule.
-pub(crate) fn changed() -> v1::Event {
-    v1::Event {
-        kind: "schedules_changed".to_owned(),
-        ..v1::Event::default()
-    }
 }
 
 /// Moves schedule `id` to its next occurrence, or deletes it when `once`.

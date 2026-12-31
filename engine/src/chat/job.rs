@@ -60,11 +60,11 @@ use tokio::task::{Id, JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
 use super::handoff::{self, Launch};
-use crate::ai::catalog::invisible;
 use crate::events::{self, Events};
 use crate::node_wire::SHELL;
 use crate::nodes::Hub;
 use crate::nodes::commands::{self, MAX_TAIL, NotStarted, Report, State};
+use crate::text::invisible;
 use crate::{Fault, guard};
 
 pub(crate) mod api;

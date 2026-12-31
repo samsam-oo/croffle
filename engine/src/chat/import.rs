@@ -8,9 +8,9 @@ use croffle_proto::{MAX_CHAT_TEXT_BYTES, MAX_CREATED_AT_MS};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 
-use crate::chat::tree;
+use super::tree;
 use crate::images::{self, Picture};
-use crate::{Fault, api, guard};
+use crate::{Fault, api, events, guard};
 
 const MAX_CHATS: usize = 512;
 const MAX_MESSAGES: usize = 50_000;
@@ -155,7 +155,7 @@ pub(crate) async fn append(
     sessions: &[i64],
     chats: &[Transcript],
 ) -> Result<(), Fault> {
-    super::lock(tx).await?;
+    events::lock(tx).await?;
     let mut batch = Batch::default();
     for (&session, chat) in sessions.iter().zip(chats) {
         for message in &chat.messages {

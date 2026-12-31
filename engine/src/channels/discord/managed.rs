@@ -35,11 +35,11 @@ use super::{
     GATEWAY, HANDSHAKE, Handler, Link, MAX_INCOMING_CHARS, MAX_SAY_CHARS, Session, Sessions,
     TEXT_TYPES, reaction, snowflake,
 };
-use crate::ai::catalog::invisible;
 use crate::channels::commands::Operation;
 use crate::channels::registry::{Config, Connection, Secrets};
 use crate::channels::{policy, runtime};
 use crate::http::AppState;
+use crate::text::invisible;
 use crate::{Fault, guard, outbound, risk};
 
 pub(crate) use directory::directory;

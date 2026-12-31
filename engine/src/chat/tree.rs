@@ -113,9 +113,9 @@ use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::hidden;
-use crate::ai::catalog::invisible;
 use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
+use crate::text::invisible;
 use crate::{Fault, api, events, guard};
 
 pub(super) mod latest;

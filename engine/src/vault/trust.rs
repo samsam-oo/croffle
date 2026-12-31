@@ -6,6 +6,7 @@
 //! table lock serializes new and revoked consent with automatic dispatch:
 //! a second account can't appear, or the only one go, before it commits.
 
+use crate::auth::lock_devices;
 use crate::db::PgPool;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -13,7 +14,6 @@ use sqlx::{Postgres, Transaction};
 
 use super::{Field, Item, Login, access, covers, store, validate_origin};
 use crate::Fault;
-use crate::ai::tools::schedule;
 
 /// Per workspace, including records that no longer match any login.
 const MAX_SITES: i64 = 256;
@@ -243,7 +243,7 @@ pub(super) async fn revoke(pool: &PgPool, device: i64, id: &str) -> Result<(), F
         return Err(Fault::Invalid);
     }
     let mut tx = pool.begin().await?;
-    schedule::lock_devices(&mut tx, &[device]).await?;
+    lock_devices(&mut tx, &[device]).await?;
     let deleted = sqlx::query("DELETE FROM croffle.vault_trusted_sites WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)

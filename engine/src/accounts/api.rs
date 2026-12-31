@@ -188,7 +188,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             if updated.rows_affected() == 0 {
                 return Err(Fault::Forbidden.into());
             }
-            let viewers = crate::rpc::changes::account_viewers(tx.control(), &me).await?;
+            let viewers = crate::changes::account_viewers(tx.control(), &me).await?;
             let contacts: Vec<String> =
                 sqlx::query_scalar("SELECT me FROM croffle.social_contacts WHERE id = $1")
                     .bind(&me)

@@ -21,6 +21,8 @@ use tokio::time;
 use super::Origin;
 use crate::ai::{self, data, tools};
 use crate::http::{self, AppState};
+use crate::services::Services;
+use crate::state::Base;
 use crate::{
     Fault, accounts, api, channels, chat, connect, documents, federation, images, inbox,
     integrations, mcp, nodes, notifications, people, telemetry, usage, vault,
@@ -436,6 +438,11 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
     }
 }
 
+/// The part of `state` the services take.
+fn services(state: &AppState) -> State<Services> {
+    State(Services::clone(state))
+}
+
 /// Box only the selected operation. An async match would embed the largest
 /// unrelated handler future in every call, including simple reads.
 fn dispatch(
@@ -477,14 +484,14 @@ fn dispatch(
         PeopleGet => Box::pin(people::get(state, headers!())),
         PeopleChange => Box::pin(people::post(state, client, request)),
         PeoplePending => Box::pin(people::pending(state, headers!())),
-        NodesList => Box::pin(nodes::list(state, headers!())),
+        NodesList => Box::pin(nodes::list(services(&state), headers!())),
         NodeInvite => Box::pin(api::pair_node(state, request)),
         LinkedNodeGet => Box::pin(api::linked_node(state, headers!())),
         LinkedNodeInvite => Box::pin(api::invite_linked_node(state, request)),
-        NodeSetScopes => Box::pin(nodes::set_scopes(state, target, request)),
-        NodeSetName => Box::pin(nodes::set_name(state, target, request)),
-        NodeBotImport => Box::pin(nodes::bot_import(state, target, request)),
-        NodeMcpCatalog => Box::pin(nodes::mcp::catalog(state, target, headers!())),
+        NodeSetScopes => Box::pin(nodes::set_scopes(services(&state), target, request)),
+        NodeSetName => Box::pin(nodes::set_name(services(&state), target, request)),
+        NodeBotImport => Box::pin(nodes::bot_import(services(&state), target, request)),
+        NodeMcpCatalog => Box::pin(nodes::mcp::catalog(services(&state), target, headers!())),
         DevicesList => Box::pin(api::devices(state, headers!())),
         DeviceRevoke => Box::pin(api::revoke_device(state, target, request)),
         ChatHistory => Box::pin(api::chat_history(state, request)),
@@ -498,9 +505,9 @@ fn dispatch(
         ChatFork => Box::pin(chat::fork::post(state, request)),
         HiddenChatsGet => Box::pin(chat::hidden::get(state, headers!())),
         HiddenChatsChange => Box::pin(chat::hidden::post(state, request)),
-        ImageUpload => Box::pin(images::upload(state, request)),
+        ImageUpload => Box::pin(images::upload(State(Base::clone(&state)), request)),
         ImageDownload => Box::pin(images::read(
-            state,
+            State(Base::clone(&state)),
             Ok(Path((meta.target, meta.index as i16))),
             headers!(),
         )),
@@ -550,14 +557,14 @@ fn dispatch(
         Skills => Box::pin(tools::skill::device::handle(state, request)),
         Manage => Box::pin(tools::manage::handle(state, client, request)),
         Documents => Box::pin(documents::handle(state, request)),
-        McpGet => Box::pin(mcp::get(state, headers!())),
-        McpChange => Box::pin(mcp::post(state, request)),
-        McpOauthGet => Box::pin(mcp::oauth::get(state, request)),
-        McpOauthChange => Box::pin(mcp::oauth::post(state, request)),
-        IntegrationsGet => Box::pin(integrations::api::get(state, request)),
-        IntegrationsChange => Box::pin(integrations::api::post(state, request)),
-        VaultGet => Box::pin(vault::get(state, request)),
-        VaultChange => Box::pin(vault::post(state, request)),
+        McpGet => Box::pin(mcp::get(services(&state), headers!())),
+        McpChange => Box::pin(mcp::post(services(&state), request)),
+        McpOauthGet => Box::pin(mcp::oauth::get(services(&state), request)),
+        McpOauthChange => Box::pin(mcp::oauth::post(services(&state), request)),
+        IntegrationsGet => Box::pin(integrations::api::get(services(&state), request)),
+        IntegrationsChange => Box::pin(integrations::api::post(services(&state), request)),
+        VaultGet => Box::pin(vault::get(services(&state), request)),
+        VaultChange => Box::pin(vault::post(services(&state), request)),
         VaultRequestsGet => Box::pin(tools::secret_input::get(state, headers!())),
         VaultRequestsChange => Box::pin(tools::secret_input::post(state, request)),
         QuestionsGet => Box::pin(tools::asking::get(state, headers!())),
@@ -566,7 +573,7 @@ fn dispatch(
         ChannelsChange => Box::pin(channels::api::post(state, request)),
         ConnectedApps => Box::pin(connect::manage::handle(state, request)),
         ConnectedAppConsent => Box::pin(connect::oauth::consent(state, client, request)),
-        McpOauthNativeComplete => Box::pin(mcp::oauth::native_callback(state, request)),
+        McpOauthNativeComplete => Box::pin(mcp::oauth::native_callback(services(&state), request)),
         BotWaitsList => query!(chat::waits::get),
         BotWaitReply => {
             let (parts, _) = request.into_parts();

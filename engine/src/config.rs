@@ -8,12 +8,12 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use sqlx::postgres::PgConnectOptions;
 
 use crate::ingress::IngressPolicy;
-use crate::web::WebRoot;
 
 /// Name of the variable holding the PostgreSQL connection URL (required).
 pub const DATABASE_URL: &str = "DATABASE_URL";
@@ -27,8 +27,14 @@ pub const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::L
 /// app, not here.
 pub const AI: &str = "CROFFLE_AI";
 
+/// Variable naming the directory of the built web UI (optional).
+pub const WEB_ROOT: &str = "CROFFLE_WEB_ROOT";
+/// Web root used when [`WEB_ROOT`] is not set.
+pub const DEFAULT_WEB_ROOT: &str = "web/dist";
+
 const DATABASE_URL_MAX_LEN: usize = 4096;
 const BIND_ADDR_MAX_LEN: usize = 64;
+const WEB_ROOT_MAX_LEN: usize = 4096;
 const AI_MAX_LEN: usize = 16;
 const APPLICATION_NAME: &str = "croffle-engine";
 
@@ -47,6 +53,23 @@ pub enum ApprovalMode {
     Auto,
     /// Pending until an active device approves or denies it.
     Manual,
+}
+
+/// Where the web UI is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebRoot {
+    /// [`WEB_ROOT`] is unset: [`DEFAULT_WEB_ROOT`], skipped when absent.
+    Default,
+    /// [`WEB_ROOT`] names this directory, which must load.
+    Configured(PathBuf),
+}
+
+impl WebRoot {
+    /// Reads [`WEB_ROOT`] through `lookup`.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, ConfigError> {
+        Ok(read_var(lookup, WEB_ROOT, WEB_ROOT_MAX_LEN)?
+            .map_or(Self::Default, |path| Self::Configured(path.into())))
+    }
 }
 
 /// Validated engine configuration.

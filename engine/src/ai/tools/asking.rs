@@ -51,11 +51,11 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, MissedTickBehavior};
 
-use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running, schedule, turn_runs};
+use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running, turn_runs};
 use crate::Fault;
 use crate::ai;
 use crate::api::{device, read_json_bytes, respond};
-use crate::auth::{Auth, Kind};
+use crate::auth::{Auth, Kind, lock_devices};
 use crate::documents::Unique;
 use crate::events;
 use crate::guard;
@@ -170,7 +170,7 @@ pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String,
 /// submission still held for that turn. Never take answer content from the AI.
 async fn remember(context: &Context<'_>, request: &str, questions: &[String]) -> Result<(), Fault> {
     let mut tx = context.pool.begin().await?;
-    schedule::lock_devices(&mut tx, &[context.device]).await?;
+    lock_devices(&mut tx, &[context.device]).await?;
     running(&mut *tx, context).await?;
     // Serialize saves for this bot so concurrent chats respect the same cap.
     let (prompt, answers): (String, String) = sqlx::query_as(
@@ -528,7 +528,7 @@ async fn settle(pool: &PgPool, device: i64, submission: Submission) -> Result<()
             .await?
             .ok_or(Fault::Invalid)?;
     let mut tx = pool.begin().await?;
-    schedule::lock_devices(&mut tx, &[device]).await?;
+    lock_devices(&mut tx, &[device]).await?;
     turn_runs(&mut *tx, session, bot, turn).await?;
     let (title, prompt): (String, String) = sqlx::query_as(
         "SELECT title, prompt FROM croffle.asking \

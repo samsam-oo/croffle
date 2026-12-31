@@ -27,7 +27,7 @@ use serde_json::json;
 
 use super::{Chat, auto_organize, tree};
 use crate::Fault;
-use crate::ai::tools::schedule;
+use crate::auth::lock_devices;
 
 /// Most bytes of the opening message the helper model reads.
 const MAX_OPENING: usize = 4000;
@@ -120,7 +120,7 @@ impl Chat {
         if !shows {
             return Ok(());
         }
-        schedule::lock_devices(&mut tx, &[device]).await?;
+        lock_devices(&mut tx, &[device]).await?;
         // File before appending the title event, keeping the event lock last.
         // Both changes commit together and share that one tree notice.
         tree::organize::automatic::file(&mut tx, session, title).await?;

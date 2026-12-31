@@ -44,9 +44,66 @@
 //! [`MCP`]. A node offers [`MCP`] only when the engine's upgrade response has
 //! [`MCP_HEADER`]. Keepalive uses WebSocket ping and pong, not frames.
 
+use std::fmt;
+
 use prost::Message;
 
 pub use croffle_proto::v1::NodeFrame as Frame;
+
+/// What an agent tool call answered: the tool's text (prefixed with
+/// `error: ` when the tool failed) and, for a screen observation or a
+/// browser action, whether it was one and the image it captured. `Debug`
+/// shows sizes only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    pub text: String,
+    pub image: Option<Image>,
+    /// Whether this answers a screen observation or a browser action. Its
+    /// text is for the agent only. An image the agent gets is also shown to
+    /// the devices that have the chat open at that moment, never stored
+    /// (see `screenshots.rs`).
+    pub observation: bool,
+}
+
+/// An image a screen observation or the browser captured.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    /// `image/png` or `image/jpeg`, from the image bytes.
+    pub mime: &'static str,
+    /// The image bytes in standard base64.
+    pub data: String,
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            image: None,
+            observation: false,
+        }
+    }
+}
+
+impl fmt::Debug for ToolOutput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ToolOutput")
+            .field("text_len", &self.text.len())
+            .field("image", &self.image)
+            .field("observation", &self.observation)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Image {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Image")
+            .field("mime", &self.mime)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
+}
 
 /// Scope bit: run shell commands in the node root.
 pub const SHELL: u32 = 1;

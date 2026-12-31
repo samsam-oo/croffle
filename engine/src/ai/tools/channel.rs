@@ -20,7 +20,7 @@
 //! ([`show`], [`post_drawn`]).
 //! A bot without a grant sees only the Discord and Slack connections it answers.
 //!
-//! A write [`risk::operation_requires_approval`] calls risky follows the
+//! A write [`Operation::requires_approval`] calls risky follows the
 //! bot's channel approval mode. Under
 //! [`ApprovalMode::Manual`](crate::config::ApprovalMode) it shows the exact
 //! operation for approval and records its own outcome, bound to the approval
@@ -413,7 +413,7 @@ fn provider(verb: &str) -> Result<&'static str, Fault> {
 pub(super) fn gated(op: &str, request: &Value) -> bool {
     !matches!(op, "connections" | "channels" | "recent")
         && !history::supports(op)
-        && Operation::deserialize(request).is_ok_and(|op| risk::operation_requires_approval(&op))
+        && Operation::deserialize(request).is_ok_and(|op| op.requires_approval())
 }
 
 /// Whether `op` is one of the granular platform operations handled here.

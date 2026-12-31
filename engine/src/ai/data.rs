@@ -166,40 +166,14 @@ use crate::http::{self, AppState};
 use crate::settings::{self, Approvals, BotAi, Helper, Learning, Painters, Permissions, Step};
 use crate::{Fault, guard};
 
+pub use crate::settings::Provider;
+
 /// Settings key of the engine-wide default provider.
 const DEFAULT: &str = "ai.default";
 /// Longest account label, in characters.
 const MAX_LABEL: usize = 48;
 /// Longest account name or email reported by a CLI, in characters.
 const MAX_ACCOUNT_LABEL: usize = 254;
-
-/// AI provider of a bot or an account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider {
-    /// OpenAI Codex CLI.
-    Codex,
-    /// Claude Code CLI.
-    Claude,
-}
-
-impl Provider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-        }
-    }
-
-    /// The provider of a stored account; anything else is a broken row.
-    fn stored(text: &str) -> Result<Self, Fault> {
-        match text {
-            "codex" => Ok(Self::Codex),
-            "claude" => Ok(Self::Claude),
-            _ => Err(Fault::Unavailable),
-        }
-    }
-}
 
 /// An account's login profile: the CLI and its directory name (32 random
 /// lowercase hex characters, never derived from input).
@@ -457,7 +431,7 @@ pub async fn checked(
         Some(false) => {}
     }
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::AiGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::AiGet);
     Ok(())
 }
 
@@ -513,7 +487,7 @@ pub async fn login_succeeded(
         _ => false,
     };
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::AiGet);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::AiGet);
     Ok(switched)
 }
 

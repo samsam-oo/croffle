@@ -47,7 +47,7 @@ use serde_json::{Value, json};
 
 use super::parse;
 use crate::Fault;
-use crate::auth::Auth;
+use crate::auth::{Auth, lock_devices};
 use crate::chat::{chain, handoff, tree};
 use crate::guard;
 
@@ -200,7 +200,7 @@ pub(super) async fn execute(
             let Handoff { id } = parse(body)?;
             let mut tx = context.pool.begin().await?;
             super::running(&mut *tx, context).await?;
-            super::schedule::lock_devices(&mut tx, &[context.device]).await?;
+            lock_devices(&mut tx, &[context.device]).await?;
             let answer = handoff::cancel(&mut tx, context.session, id).await?;
             tx.commit().await?;
             Ok(answer)
@@ -431,7 +431,7 @@ async fn enqueue(
         .execute(&mut *tx)
         .await?;
     super::running(&mut *tx, context).await?;
-    super::schedule::lock_devices(&mut tx, &[context.device, decider]).await?;
+    lock_devices(&mut tx, &[context.device, decider]).await?;
     let approval = match decision {
         Some((_, approval)) => {
             super::decided(&mut tx, context, decider, approval).await?;

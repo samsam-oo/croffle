@@ -113,10 +113,11 @@ use zeroize::Zeroizing;
 
 use super::transport::Listed;
 use super::{KEY, parsed};
-use crate::accounts::routing;
+use crate::accounts::ROUTE_BYTES;
 use crate::api::{device, read_json_within, respond};
-use crate::http::{self, AppState, MAX_MCP_OAUTH_BYTES};
+use crate::http::{self, MAX_MCP_OAUTH_BYTES};
 use crate::ingress::ClientAddr;
+use crate::services::{Route, Services};
 use crate::settings::{self, McpServers};
 use crate::{Fault, events};
 
@@ -281,7 +282,7 @@ impl Flows {
 
     /// At most one timer per held flow. Dropping its sender on replacement,
     /// cancellation or completion also drops the timer's workspace handles.
-    fn watch(&self, hash: [u8; 32], changes: crate::rpc::changes::Changes) {
+    fn watch(&self, hash: [u8; 32], changes: crate::changes::Changes) {
         let (cancel, cancelled) = oneshot::channel();
         let mut flows = self.lock();
         let Some(flow) = flows.get_mut(&hash) else {
@@ -453,7 +454,7 @@ enum Answer {
 }
 
 /// `McpOauthGet`, using only trusted upgrade context.
-pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn get(State(state): State<Services>, request: Request) -> Response {
     // Only the parts: the body is not `Sync`, so no reference to the
     // request may live across an `await`.
     let (parts, _) = request.into_parts();
@@ -494,14 +495,14 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
 }
 
 /// `McpOauthChange`, using only trusted upgrade context.
-pub(crate) async fn post(state: State<AppState>, request: Request) -> Response {
+pub(crate) async fn post(state: State<Services>, request: Request) -> Response {
     post_with_completion(state, request, None).await
 }
 
 /// [`post`], where `completion` learns how the flow of a successful start
 /// ended (see the [module](self)). It is dropped with any other answer.
 pub(crate) async fn post_with_completion(
-    State(state): State<AppState>,
+    State(state): State<Services>,
     request: Request,
     completion: Option<oneshot::Sender<bool>>,
 ) -> Response {
@@ -578,7 +579,7 @@ pub(crate) async fn post_with_completion(
 }
 
 /// `GET /api/mcp/oauth/callback`.
-pub(crate) async fn callback(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn callback<S: Route>(State(state): State<S>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let headers = &parts.headers;
     let Some(client) = parts
@@ -594,10 +595,10 @@ pub(crate) async fn callback(State(state): State<AppState>, request: Request) ->
     let Some(route) = callback_route(query) else {
         return redirect(FAILED_PATH, None);
     };
-    let Ok(member) = routing::by_route(&state, &route).await else {
+    let Ok(member) = state.by_route(&route).await else {
         return redirect(FAILED_PATH, None);
     };
-    let state = member.unwrap_or(state);
+    let state = member.as_ref().unwrap_or(&state).services().clone();
     if state.auth.active().await.is_err() {
         return redirect(FAILED_PATH, None);
     }
@@ -619,7 +620,7 @@ pub(crate) async fn callback(State(state): State<AppState>, request: Request) ->
 /// A browser has no device bearer on the return trip. Use only the route
 /// from `state`; `accept` still requires the full one-time state, cookie,
 /// issuer and callback URL to match, and rejects duplicate parameters.
-fn callback_route(query: &str) -> Option<[u8; routing::ROUTE_BYTES]> {
+fn callback_route(query: &str) -> Option<[u8; ROUTE_BYTES]> {
     let (_, encoded) =
         url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "state")?;
     let mut bytes = Zeroizing::new([0_u8; SECRET_BYTES]);
@@ -629,11 +630,11 @@ fn callback_route(query: &str) -> Option<[u8; routing::ROUTE_BYTES]> {
     if len != SECRET_BYTES {
         return None;
     }
-    bytes[..routing::ROUTE_BYTES].try_into().ok()
+    bytes[..ROUTE_BYTES].try_into().ok()
 }
 
 /// `McpOauthNativeComplete`, never exposed as an HTTP POST.
-pub(crate) async fn native_callback(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn native_callback(State(state): State<Services>, request: Request) -> Response {
     let port = match native_port(request.headers()) {
         Ok(Some(port)) => port,
         Ok(None) => return http::fault(Fault::Invalid),
@@ -780,7 +781,7 @@ pub(crate) fn native_port(headers: &HeaderMap) -> Result<Option<u16>, Fault> {
 /// Starts a flow for server `id` and returns the authorization URL and the
 /// flow cookie's value.
 async fn start(
-    state: &AppState,
+    state: &Services,
     device: i64,
     callback: Option<Binding>,
     id: &str,
@@ -859,7 +860,7 @@ async fn start(
 }
 
 /// Ends `device`'s flow for server `id`.
-async fn cancel(state: &AppState, device: i64, id: &str) -> Result<(), Fault> {
+async fn cancel(state: &Services, device: i64, id: &str) -> Result<(), Fault> {
     let mut tx = state.pool.begin().await?;
     settings::lock_mcp(&mut tx).await?;
     registered(&current(&mut tx).await?, id)?;
@@ -874,7 +875,7 @@ async fn cancel(state: &AppState, device: i64, id: &str) -> Result<(), Fault> {
 }
 
 /// Forgets server `id`'s grant and flows.
-async fn disconnect(state: &AppState, device: i64, id: &str) -> Result<(), Fault> {
+async fn disconnect(state: &Services, device: i64, id: &str) -> Result<(), Fault> {
     let mut tx = state.pool.begin().await?;
     settings::lock_mcp(&mut tx).await?;
     registered(&current(&mut tx).await?, id)?;
@@ -938,7 +939,7 @@ fn accept(
 
 /// Finishes a claimed flow and records its outcome; whether a grant was
 /// saved.
-async fn complete(state: AppState, hash: [u8; 32], claimed: Claimed, answer: Answer) -> bool {
+async fn complete(state: Services, hash: [u8; 32], claimed: Claimed, answer: Answer) -> bool {
     let ok = finish(&state, &hash, &claimed, answer)
         .await
         .unwrap_or_else(|fault| {
@@ -957,7 +958,7 @@ async fn complete(state: AppState, hash: [u8; 32], claimed: Claimed, answer: Ans
 /// [`EXCHANGE_TIMEOUT`], and records the result before any cleanup; whether
 /// a grant was saved.
 async fn finish(
-    state: &AppState,
+    state: &Services,
     hash: &[u8; 32],
     claimed: &Claimed,
     answer: Answer,
@@ -996,7 +997,7 @@ async fn finish(
 /// was removed or given another URL or caller, or whose device was revoked
 /// meanwhile saves nothing.
 async fn save(
-    state: &AppState,
+    state: &Services,
     hash: &[u8; 32],
     claimed: &Claimed,
     answer: Answer,

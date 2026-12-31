@@ -37,7 +37,7 @@ use crate::http::{self, AppState};
 use crate::{Fault, api, events, settings};
 
 /// Settings key of [`Choice::by_default`].
-pub(crate) const KEY: &str = "chats.hidden";
+pub(crate) const KEY: &str = settings::HIDDEN_CHATS;
 
 /// What the account chose for chats that apps and bots start.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

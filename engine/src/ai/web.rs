@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use crate::db::PgPool;
 use serde::Serialize;
 
-use super::catalog::invisible;
 use super::{Piece, Turn, tools};
 use crate::config::ApprovalMode;
+use crate::text::invisible;
 use crate::{Fault, guard, risk, settings};
 
 const MAX_QUERY: usize = 200;

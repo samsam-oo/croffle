@@ -1165,7 +1165,7 @@ async fn ask(
     prompt: &str,
     requests: Option<Requests>,
 ) -> Result<String, Fault> {
-    let AppState { ai, pool, .. } = state;
+    let (ai, pool) = (&state.ai, &state.pool);
     let about = (Kind::Channel, Some(session));
     let answer = match requests {
         Some(requests) => {

@@ -60,15 +60,12 @@ use zeroize::Zeroize;
 
 use super::{discord, policy, slack, webhook};
 use crate::mcp::oauth::store::{Stored, Vault};
-use crate::secrets::CHANNEL_DOMAIN;
+use crate::secrets::{CHANNEL_DIR as DIR, CHANNEL_DOMAIN};
 use crate::settings::{self, mcp_name as checked_name, same_mcp_name as same_name};
 use crate::{Fault, events, guard, mcp};
 
 /// Text of the event every change appends.
 const KEY: &str = "channel_connections";
-/// Directory of the sealed secrets inside the AI home; never a profile name
-/// of an AI account (32 hex digits).
-pub(crate) const DIR: &str = "channels";
 /// Advisory lock key of the registry's writers.
 const LOCK: i64 = i64::from_be_bytes(*b"crofchan");
 const MAX_CONNECTIONS: usize = 32;
@@ -943,7 +940,7 @@ fn vault(pool: &PgPool) -> Result<Vault, Fault> {
         let root = crate::secrets::derive(&key, id.as_bytes())?;
         return Vault::new(
             &root,
-            crate::ai::member_home(&HOME, &id)?,
+            crate::home::member_home(&HOME, &id)?,
             DIR,
             CHANNEL_DOMAIN,
         );

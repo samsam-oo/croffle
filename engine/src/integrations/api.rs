@@ -119,7 +119,8 @@ use super::{
     vault,
 };
 use crate::api::{device, read_json_within, respond};
-use crate::http::{self, AppState, MAX_INTEGRATIONS_BYTES};
+use crate::http::{self, MAX_INTEGRATIONS_BYTES};
+use crate::services::Services;
 use crate::{Fault, guard};
 
 /// How long an attempt waits for its sign-in, and then for being finished.
@@ -426,7 +427,7 @@ pub(crate) async fn rename_in(
 
 /// Only the `apps` and `existing` requests of [`post`], with the same size
 /// and input checks. They only read, here and at the provider.
-pub(crate) async fn look_up(state: &AppState, body: &Map<String, Value>) -> Result<Value, Fault> {
+pub(crate) async fn look_up(state: &Services, body: &Map<String, Value>) -> Result<Value, Fault> {
     match asked(body)? {
         Op::Apps {
             profile_id,
@@ -450,7 +451,7 @@ fn asked(body: &Map<String, Value>) -> Result<Op, Fault> {
 }
 
 /// `GET /api/integrations`.
-pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn get(State(state): State<Services>, request: Request) -> Response {
     // Only the parts: the body is not `Sync`, so no reference to the
     // request may live across an `await`.
     let (parts, _) = request.into_parts();
@@ -468,7 +469,7 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
 }
 
 /// `POST /api/integrations`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn post(State(state): State<Services>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let device = match device(&state, &parts.headers).await {
         Ok(device) => device,
@@ -487,7 +488,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     }
 }
 
-async fn apply(state: &AppState, device: i64, op: Op) -> Result<Value, Fault> {
+async fn apply(state: &Services, device: i64, op: Op) -> Result<Value, Fault> {
     let pool = &state.pool;
     if matches!(
         op,
@@ -563,7 +564,7 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Value, Fault> {
 /// Stores a new profile whose key the provider accepts; answers as
 /// documented for `add_profile`.
 async fn add_profile(
-    state: &AppState,
+    state: &Services,
     device: i64,
     provider: &str,
     name: &str,
@@ -628,7 +629,7 @@ async fn proven<T>(check: impl Future<Output = Result<T, Fault>>) -> Result<T, F
 /// Replaces profile `id`'s key by one of the same kind proven to open the
 /// same project or, for a personal profile, the same person's connections.
 async fn replace_key(
-    state: &AppState,
+    state: &Services,
     device: i64,
     id: &str,
     key: Zeroizing<String>,
@@ -680,7 +681,7 @@ async fn same_project(client: &Client, accounts: &[Account]) -> Result<(), Fault
 }
 
 async fn apps(
-    state: &AppState,
+    state: &Services,
     profile: &str,
     search: &str,
     cursor: Option<&str>,
@@ -697,7 +698,7 @@ async fn apps(
 /// One page of the project's connections. One that an account uses is
 /// `added`, whatever its state and under any profile: two profiles may hold
 /// keys of one project.
-async fn existing(state: &AppState, profile: &str, cursor: Option<&str>) -> Result<Value, Fault> {
+async fn existing(state: &Services, profile: &str, cursor: Option<&str>) -> Result<Value, Fault> {
     let profile = registry::profile(&state.pool, profile).await?;
     let mut page = client(&state.pool, &profile)?
         .existing(cursor)
@@ -718,7 +719,7 @@ async fn existing(state: &AppState, profile: &str, cursor: Option<&str>) -> Resu
 
 /// Adds a connection made elsewhere as an account, with the owner the
 /// provider confirms for it now; returns the account's ID.
-async fn import(state: &AppState, device: i64, new: Import) -> Result<String, Fault> {
+async fn import(state: &Services, device: i64, new: Import) -> Result<String, Fault> {
     let profile = registry::profile(&state.pool, &new.profile_id).await?;
     let (connection, owner) = client(&state.pool, &profile)?
         .import(
@@ -745,7 +746,7 @@ async fn import(state: &AppState, device: i64, new: Import) -> Result<String, Fa
 
 /// Starts a sign-in to `app`, to reconnect account `reconnect` if given.
 async fn start(
-    state: &AppState,
+    state: &Services,
     device: i64,
     profile: &str,
     app: String,
@@ -789,7 +790,7 @@ async fn start(
     Ok(json!({"attempt": attempt, "url": link.url}))
 }
 
-async fn poll(state: &AppState, device: i64, attempt: &str) -> Result<Value, Fault> {
+async fn poll(state: &Services, device: i64, attempt: &str) -> Result<Value, Fault> {
     let Some(flow) = state.integrations.get(attempt, device) else {
         return Ok(progress("failed", None));
     };
@@ -831,7 +832,7 @@ fn progress(status: &str, signed: Option<Signed>) -> Value {
 /// Connects the account of a ready attempt; answers as documented for
 /// `finish`.
 async fn finish(
-    state: &AppState,
+    state: &Services,
     device: i64,
     attempt: &str,
     label: &str,
@@ -863,7 +864,7 @@ async fn finish(
 /// reports the sign-in the user confirmed and the account to reconnect, if
 /// it is the same one, was not signed in to again meanwhile.
 async fn unchanged(
-    state: &AppState,
+    state: &Services,
     flow: &Flow,
     signed: &Signed,
 ) -> Result<Option<Profile>, Fault> {
@@ -893,7 +894,7 @@ async fn unchanged(
 /// reconnect has no bots. Returns the account's ID and, for the same one,
 /// the target as it was before.
 async fn attach(
-    state: &AppState,
+    state: &Services,
     device: i64,
     profile: &Profile,
     flow: &Flow,
@@ -956,7 +957,7 @@ async fn discarded(pool: &crate::db::PgPool, replaced: &Target) -> bool {
 
 /// Forgets account `id`, with `revoke` only once the provider deleted it. An
 /// imported account's connection is not croffle's to revoke.
-async fn disconnect(state: &AppState, device: i64, id: &str, revoke: bool) -> Result<Value, Fault> {
+async fn disconnect(state: &Services, device: i64, id: &str, revoke: bool) -> Result<Value, Fault> {
     let pool = &state.pool;
     let (mut revoked, mut deleted) = (false, false);
     if revoke {

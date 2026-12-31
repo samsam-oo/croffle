@@ -22,11 +22,11 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::super::parse;
-use super::super::schedule::lock_devices;
 use super::{
     MAX_CONTENT_BYTES, MAX_SUMMARY_BYTES, Skill, bind, draft, edit, enableable, stored, unbind,
     unshare,
 };
+use crate::auth::lock_devices;
 use crate::documents::{self, Actor, Unique};
 use crate::events::Events;
 use crate::http::{self, AppState, MAX_IDEA_BYTES};

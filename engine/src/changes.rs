@@ -92,9 +92,9 @@ impl Changes {
 /// Closed workspaces have no subscribers; opening one gets a fresh snapshot.
 pub(crate) fn publish(pool: &PgPool, method: RpcMethod) {
     if let Some(accounts) = crate::accounts::for_pool(pool)
-        && let Ok(state) = accounts.state()
+        && let Some(changes) = accounts.changes()
     {
-        state.changes.publish(method);
+        changes.publish(method);
     }
 }
 

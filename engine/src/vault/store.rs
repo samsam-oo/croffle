@@ -299,7 +299,7 @@ impl Writer {
             }
         }
         self.tx.commit().await?;
-        crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::VaultChange);
+        crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::VaultChange);
         for entry in rows {
             self.files.vault.delete(&entry.generation);
         }
@@ -320,7 +320,7 @@ impl Writer {
 
     async fn commit(self, old: Option<Entry>) -> Result<(), Fault> {
         self.tx.commit().await?;
-        crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::VaultChange);
+        crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::VaultChange);
         if let Some(entry) = old {
             self.files.vault.delete(&entry.generation);
         }

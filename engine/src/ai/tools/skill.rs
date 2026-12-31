@@ -49,10 +49,10 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use super::channel::{self, Guide};
-use super::schedule::lock_devices;
 use super::{manage, parse};
 use crate::Fault;
 use crate::auth::Auth;
+use crate::auth::lock_devices;
 use crate::documents::{self, Actor};
 
 mod topics;

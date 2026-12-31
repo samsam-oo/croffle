@@ -13,7 +13,7 @@ use tokio::time::timeout;
 
 use super::registry::{self, Connection, Secrets};
 use super::{MAX_CURSOR_BYTES, discord, slack};
-use crate::ai::catalog::invisible;
+use crate::text::invisible;
 use crate::{Fault, guard};
 
 /// Most live rooms per page, apart from configured and recently seen rooms.

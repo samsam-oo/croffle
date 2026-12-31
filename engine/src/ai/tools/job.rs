@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Allowed, Context, Focus, command_secret, parse};
-use crate::auth::Auth;
+use crate::auth::{Auth, lock_devices};
 use crate::chat::chain;
 use crate::chat::job::{self, Request};
 use crate::node_wire::SHELL;
@@ -309,7 +309,7 @@ async fn run(
             .execute(&mut *tx)
             .await?;
         super::running(&mut *tx, context).await?;
-        super::schedule::lock_devices(&mut tx, &[context.device, request.device]).await?;
+        lock_devices(&mut tx, &[context.device, request.device]).await?;
         if allowed.approval != 0 {
             super::decided(&mut tx, context, allowed.device, allowed.approval).await?;
         }

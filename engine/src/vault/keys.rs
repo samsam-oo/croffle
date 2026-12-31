@@ -9,7 +9,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::{DIR, DOMAIN};
 use crate::mcp::oauth::store::Vault;
-use crate::{Fault, accounts, ai, secrets};
+use crate::{Fault, accounts, home, secrets};
 
 pub(super) struct Workspace {
     pub account: String,
@@ -34,7 +34,7 @@ impl Workspace {
         let home = secrets::home().ok_or(Fault::Unavailable)?;
         if self.member {
             let root = secrets::member_root(&self.account)?;
-            key.vault(Some(&root), ai::member_home(home, &self.account)?)
+            key.vault(Some(&root), home::member_home(home, &self.account)?)
         } else {
             key.vault(None, home.to_path_buf())
         }

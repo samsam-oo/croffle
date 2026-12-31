@@ -3,7 +3,7 @@
 //! The root key is 32 random bytes written as 64 hex digits. It is
 //! [`KEY_VAR`] when that is set and not empty, and is then never written
 //! anywhere. Otherwise it is the file `<AI home>.secrets/engine.key`: beside
-//! the AI home (`ai::root_from`), never inside it, so a copy of the sealed
+//! the AI home (`home::root_from`), never inside it, so a copy of the sealed
 //! files alone opens nothing. Links in the path of their common parent are
 //! resolved first, and neither the AI home, the directory, nor the file may
 //! be a link itself. The directory is `0700` and the file `0600` with
@@ -33,7 +33,7 @@ use rustix::fs::{Mode, OFlags};
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
-use crate::{Fault, ai, integrations, mcp, notifications, vault};
+use crate::{Fault, home, integrations, mcp, vault};
 
 mod migration;
 
@@ -52,19 +52,28 @@ const KEY_DIGITS: usize = KEY_BYTES * 2;
 const SALT: &[u8] = b"croffle.engine.secrets.v2";
 /// The domain of the secrets of channel connections.
 pub(crate) const CHANNEL_DOMAIN: &[u8] = b"croffle.channels.secrets.v1";
+/// The domain of the push tokens of devices.
+pub(crate) const NOTIFICATION_DOMAIN: &[u8] = b"croffle.notifications.token.v1";
+/// The Web Push signing identity, separate from the sealing key.
+pub(crate) const VAPID_DOMAIN: &[u8] = b"croffle.notifications.vapid.v1";
 /// The domain from which guest engines derive room credentials.
 pub(crate) const PEOPLE_DOMAIN: &[u8] = b"croffle.people.guest.v1";
 /// Member workspaces have their own root under the immutable account ID.
 const MEMBERS_DOMAIN: &[u8] = b"croffle.local.workspaces.v1";
 /// A purpose separate from the original Vault's file encryption key.
 pub(crate) const VAULT_ROTATION: &[u8] = b"croffle.vault.rotation.v1";
+/// Directory of the sealed secrets of channel connections inside the AI home;
+/// never a profile name of an AI account (32 hex digits).
+pub(crate) const CHANNEL_DIR: &str = "channels";
+/// Directory of the push tokens inside the AI home, likewise.
+pub(crate) const NOTIFICATION_DIR: &str = "notifications";
 /// The domain of every purpose that has a key.
 const DOMAINS: [&[u8]; 9] = [
     mcp::oauth::store::DOMAIN,
     integrations::vault::DOMAIN,
     CHANNEL_DOMAIN,
-    notifications::DOMAIN,
-    notifications::VAPID_DOMAIN,
+    NOTIFICATION_DOMAIN,
+    VAPID_DOMAIN,
     PEOPLE_DOMAIN,
     MEMBERS_DOMAIN,
     vault::DOMAIN,
@@ -86,7 +95,7 @@ static KEYS: OnceCell<Keys> = OnceCell::const_new();
 /// no key is available. The cause of an error is logged here.
 pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
     KEYS.get_or_try_init(|| async {
-        let home = ai::root_from(|name| std::env::var_os(name))?;
+        let home = home::root_from(|name| std::env::var_os(name))?;
         let root = load(std::env::var_os(KEY_VAR), &home, sealed(pool)).await?;
         if let Err(fault) = migration::migrate(pool, &root, &home).await {
             tracing::error!(
@@ -156,7 +165,7 @@ pub(crate) async fn check_member(pool: &PgPool) -> Result<(), Fault> {
     };
     let id = crate::accounts::member_id(pool).ok_or(Fault::Invalid)?;
     let root = member_root(&id)?;
-    migration::migrate(pool, &root, &ai::member_home(home, &id)?).await
+    migration::migrate(pool, &root, &home::member_home(home, &id)?).await
 }
 
 /// The key of the purpose `domain` under `root`.
@@ -319,7 +328,7 @@ fn read(dir: &Path) -> Result<Option<Key>, Problem> {
     if metadata(dir)?.is_none() {
         return Ok(None);
     }
-    ai::owner_only(dir).map_err(|_| Problem::Storage)?;
+    home::owner_only(dir).map_err(|_| Problem::Storage)?;
     let path = dir.join(FILE);
     let Some(named) = metadata(&path)? else {
         return Ok(None);
@@ -350,7 +359,7 @@ fn read(dir: &Path) -> Result<Option<Key>, Problem> {
 /// one that a crash could lose.
 fn create(dir: &Path) -> Result<Key, Problem> {
     let parent = dir.parent().ok_or(Problem::Storage)?;
-    ai::private_dir(dir).map_err(|_| Problem::Storage)?;
+    home::private_dir(dir).map_err(|_| Problem::Storage)?;
     let created = write(dir).map_err(|_| Problem::Storage)?;
     sync(dir).map_err(|_| Problem::Storage)?;
     match sync(parent) {
@@ -438,7 +447,7 @@ mod tests {
 
     /// Stores `text` as the key file with `mode`.
     fn put(dir: &Path, text: &[u8], mode: u32) -> PathBuf {
-        ai::private_dir(dir).expect("dir");
+        home::private_dir(dir).expect("dir");
         let path = dir.join(FILE);
         fs::write(&path, text).expect("write");
         fs::set_permissions(&path, Permissions::from_mode(mode)).expect("chmod");
@@ -596,7 +605,7 @@ mod tests {
         assert_eq!(unknown, Err(Fault::Unavailable));
         assert!(!dir.exists());
         // An empty directory, such as a fresh volume, is no key either.
-        ai::private_dir(&dir).expect("dir");
+        home::private_dir(&dir).expect("dir");
         assert_eq!(stored(&home, true), Err(Problem::Missing));
         assert_eq!(fs::read_dir(&dir).expect("list").count(), 0);
     }

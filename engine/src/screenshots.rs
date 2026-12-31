@@ -20,7 +20,7 @@
 //!
 //! Pictures are live only. They are never stored, logged, or replayed: a page
 //! gets those taken on this engine instance while it is connected, and one
-//! too slow to keep up misses the oldest of the at most [`CAPACITY`] waiting
+//! too slow to keep up misses the oldest of the at most 8 waiting
 //! ones. The device and the event's session are checked against the database
 //! before every picture, so a revoked device gets none and is disconnected.
 //! An idle connection costs no query; it is only pinged every
@@ -31,8 +31,6 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, Instant, MissedTickBehavior};
@@ -40,43 +38,12 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use crate::Fault;
 use crate::auth::Kind;
 use crate::browser::IDLE_TIMEOUT;
+use crate::events::Shot;
 use crate::http::AppState;
-use crate::nodes::Image;
 use crate::viewer::{self, READY, Stop};
 
-/// Pictures of the whole engine waiting for its slowest connection. Bounds
-/// their memory to this many times [`MAX_IMAGE`](crate::node_wire::MAX_IMAGE); older ones are dropped.
-pub(crate) const CAPACITY: usize = 8;
 /// Interval of the pings that notice a page that vanished.
 const PING_INTERVAL: Duration = Duration::from_secs(10);
-/// Bytes before the image: the cursor and the source.
-const HEADER: usize = size_of::<i64>() + 1;
-
-/// A picture on its way to the pages showing `session`.
-#[derive(Clone)]
-pub(crate) struct Shot {
-    session: i64,
-    cursor: i64,
-    /// The whole message, shared by every connection.
-    message: Bytes,
-}
-
-impl Shot {
-    /// The picture `image` of the action logged at `cursor`; `None` only for
-    /// data that is not base64, which no [`Image`] of a node or browser is.
-    pub(crate) fn new(session: i64, cursor: i64, browser: bool, image: &Image) -> Option<Self> {
-        let mut message =
-            Vec::with_capacity(HEADER + base64::decoded_len_estimate(image.data.len()));
-        message.extend_from_slice(&cursor.to_be_bytes());
-        message.push(u8::from(browser));
-        STANDARD.decode_vec(&image.data, &mut message).ok()?;
-        Some(Self {
-            session,
-            cursor,
-            message: message.into(),
-        })
-    }
-}
 
 /// Runs the live feed after the shared typed media opening.
 pub(crate) async fn stream(socket: WebSocket, state: AppState, device: i64, session: i64) {

@@ -18,6 +18,7 @@
 //! order chats, device, schedule, as everywhere, then the event log. Each
 //! change appends [`changed`].
 
+use crate::auth::lock_devices;
 use crate::db::PgPool;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -27,8 +28,8 @@ use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::super::{parse, preapproved};
-use super::{MAX_ACTIVE, check_text, count, lock_chats, lock_devices, repeat_text};
-use crate::chat::schedule::{advance, advance_cron, changed};
+use super::{MAX_ACTIVE, check_text, count, lock_chats, repeat_text};
+use crate::chat::schedule::{advance, advance_cron};
 use crate::http::{self, AppState};
 use crate::settings::present;
 use crate::{Fault, api, events};
@@ -285,7 +286,7 @@ pub(super) async fn answer(
         .fetch_one(&mut *tx)
         .await?;
     if changes {
-        events::append_in(&mut tx, device, changed()).await?;
+        events::append_in(&mut tx, device, events::schedules_changed()).await?;
     }
     tx.commit().await?;
     serde_json::to_value(schedule).map_err(|_| Fault::Unavailable)

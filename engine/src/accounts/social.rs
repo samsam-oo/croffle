@@ -18,7 +18,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::PgConnection;
 
-use super::database::valid_id;
+use super::binding::valid_id;
 use super::directory::{self, Writer};
 use crate::http::{self, AppState};
 use crate::{Fault, api, people};

@@ -4,8 +4,8 @@
 //! No token or other secret of a grant is ever stored in PostgreSQL. A
 //! grant ([`Grant`]: access and refresh token, expiry, and what refreshing
 //! needs) is one file `<AI home>/mcp-oauth/<generation>`, where the AI home
-//! is [`CROFFLE_AI_HOME`](crate::ai::HOME) or its standalone default
-//! ([`ai::root_from`]), both directories `0700` and the file `0600`,
+//! is [`CROFFLE_AI_HOME`](crate::home::HOME) or its standalone default
+//! ([`home::root_from`]), both directories `0700` and the file `0600`,
 //! replaced only by an atomic rename of a synced private temporary file.
 //! The file is AES-256-GCM with a fresh random 96-bit nonce per write
 //! (`0x02 ‖ nonce ‖ ciphertext ‖ tag`) under the key that
@@ -63,7 +63,7 @@ use zeroize::Zeroizing;
 
 use super::provider::{self, Grant};
 use crate::mcp::transport::Listed;
-use crate::{Fault, ai, secrets};
+use crate::{Fault, home, secrets};
 
 /// Directory of the grant files inside the AI home; never a profile name
 /// (32 hex digits) or the shared working directory.
@@ -501,7 +501,7 @@ impl Vault {
         let home = secrets::home().ok_or(Fault::Unavailable)?;
         if let Some(id) = crate::accounts::member_id(pool) {
             let root = secrets::member_root(&id)?;
-            return Self::new(&root, ai::member_home(home, &id)?, dir, domain);
+            return Self::new(&root, home::member_home(home, &id)?, dir, domain);
         }
         Self::from_key(
             secrets::key(domain).ok_or(Fault::Unavailable)?,
@@ -592,9 +592,9 @@ impl Vault {
     /// The vault's directory, created `0700` like the AI home if missing;
     /// both must be real directories closed to group and others.
     fn dir(&self) -> Result<PathBuf, Fault> {
-        ai::ensure_root(&self.home)?;
+        home::ensure_root(&self.home)?;
         let dir = self.home.join(self.dir);
-        ai::private_dir(&dir)?;
+        home::private_dir(&dir)?;
         Ok(dir)
     }
 
@@ -648,7 +648,7 @@ impl Vault {
             return;
         }
         let dir = self.home.join(self.dir);
-        if ai::owner_only(&self.home).is_err() || ai::owner_only(&dir).is_err() {
+        if home::owner_only(&self.home).is_err() || home::owner_only(&dir).is_err() {
             return;
         }
         match fs::remove_file(dir.join(generation)) {
@@ -663,7 +663,7 @@ impl Vault {
     /// change in progress).
     pub(crate) fn sweep(&self, referenced: &HashSet<String>) {
         let dir = self.home.join(self.dir);
-        if ai::owner_only(&self.home).is_err() || ai::owner_only(&dir).is_err() {
+        if home::owner_only(&self.home).is_err() || home::owner_only(&dir).is_err() {
             return;
         }
         let Ok(entries) = fs::read_dir(&dir) else {

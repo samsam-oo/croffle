@@ -19,7 +19,8 @@ use tokio::time;
 
 use super::{Answer, FILES, FileError, FileSource, Hub, TASK_TIMEOUT};
 use crate::auth::Kind;
-use crate::http::{self, AppState};
+use crate::http;
+use crate::services::Services;
 use crate::{Fault, api, settings};
 
 // A history manifest can require building a compact database on the node.
@@ -136,7 +137,7 @@ impl FileError {
 /// `POST /api/nodes/{id}/bot-import`. Discover candidate folders, list
 /// recognized files in a chosen folder or read one file for local review.
 pub(crate) async fn bot_import(
-    State(state): State<AppState>,
+    State(state): State<Services>,
     node: Result<Path<i64>, PathRejection>,
     request: Request,
 ) -> Response {
@@ -157,7 +158,7 @@ pub(crate) async fn bot_import(
 }
 
 impl Preview {
-    async fn preview(self, state: &AppState, device: i64, node: i64) -> Result<Response, Fault> {
+    async fn preview(self, state: &Services, device: i64, node: i64) -> Result<Response, Fault> {
         let hub = &state.nodes;
         let (conn, response) = match self {
             Self::Discover { discover: false } => return Err(Fault::Invalid),

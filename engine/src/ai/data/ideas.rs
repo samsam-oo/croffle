@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::ai::tools::schedule;
 use crate::api::{device, read_json_within, respond};
+use crate::auth::lock_devices;
 use crate::documents::{self, Unique};
 use crate::http::{self, AppState};
 use crate::{Fault, settings};
@@ -80,7 +81,7 @@ async fn apply(state: &AppState, device: i64, body: Value) -> Result<Option<i64>
     // The same lock serializes a competing action, a switch and publication
     // of a new batch. Check visibility by the database clock after waiting.
     settings::lock_learning(&mut tx, bot).await?;
-    schedule::lock_devices(&mut tx, &[device]).await?;
+    lock_devices(&mut tx, &[device]).await?;
     if !settings::learning(&mut *tx, bot).await?.dream_enabled() {
         return Err(Fault::Conflict);
     }

@@ -483,9 +483,7 @@ impl Drop for Record {
                 insert = insert.bind(column);
             }
             match insert.execute(&pool).await {
-                Ok(_) => {
-                    crate::rpc::changes::publish(&pool, croffle_proto::v1::RpcMethod::UsageGet)
-                }
+                Ok(_) => crate::changes::publish(&pool, croffle_proto::v1::RpcMethod::UsageGet),
                 Err(error) => tracing::warn!(
                     kind = kind.as_str(),
                     fault = Fault::from(error).code(),

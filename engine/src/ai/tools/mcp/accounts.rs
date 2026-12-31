@@ -125,7 +125,7 @@ async fn signed_in<T>(
     if let Err(Fault::Conflict) = outcome {
         registry::mark_reconnect(context.pool, context.device, target).await?;
         context.events.notify();
-        crate::rpc::changes::publish(context.pool, croffle_proto::v1::RpcMethod::IntegrationsGet);
+        crate::changes::publish(context.pool, croffle_proto::v1::RpcMethod::IntegrationsGet);
         return Err(Fault::Unauthorized);
     }
     outcome

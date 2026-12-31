@@ -10,6 +10,7 @@ use sqlx::types::Json;
 use tokio::sync::Semaphore;
 
 use super::{AppState, Exchange, Fault, INVITE, Member, ROOM, Timeline, auth, policy};
+use crate::accounts::Workspaces as _;
 use crate::ingress::ClientAddr;
 use crate::{api, http};
 
@@ -137,7 +138,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
         super::transition(&mut tx, &mut timeline, "closed").await?;
     }
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
     Ok(Some(timeline))
 }
 
@@ -214,6 +215,6 @@ async fn redeem(
     }
     super::save(&mut tx, &timeline).await?;
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
     Ok(timeline)
 }

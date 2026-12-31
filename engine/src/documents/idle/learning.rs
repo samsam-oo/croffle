@@ -75,7 +75,7 @@ use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FA
 use crate::ai::{self, Ai, ledger};
 use crate::channels::history;
 use crate::events::Events;
-use crate::settings::{self, Learning};
+use crate::settings::{self, Learning, learnable};
 use crate::{Fault, guard};
 
 /// Ends the title of a draft that improves another skill.
@@ -143,25 +143,6 @@ Answer with exactly NO_CHANGE, or with one JSON object and nothing else:
 {\"title\":\"…\",\"summary\":\"…\",\"content\":\"…\",\"sources\":[<source numbers of the turns it \
 comes from>],\"improves\":<id, only when improving>}
 ";
-
-/// SQL condition that the session aliased `$session` may hold turns to learn
-/// from: a direct chat of the app, or the chat of a Discord conversation.
-macro_rules! learnable {
-    ($session:literal) => {
-        concat!(
-            "(",
-            $session,
-            ".members = '{}' AND (NOT ",
-            $session,
-            ".channel_only OR EXISTS (SELECT 1 FROM croffle.channel_conversations v \
-                 JOIN croffle.channel_connections c ON c.id = v.connection_id \
-                 WHERE v.session_id = ",
-            $session,
-            ".id AND c.provider = 'discord')))"
-        )
-    };
-}
-pub(crate) use learnable;
 
 /// Stores the newest event of the log as the start of skill learning,
 /// before any turn runs. The first engine start does; later ones keep it.

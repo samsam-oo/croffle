@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::parse;
 use crate::Fault;
-use crate::auth::Auth;
+use crate::auth::{Auth, lock_devices};
 use crate::chat::chain;
 use crate::chat::notice::{self, Draft, Route};
 use crate::guard;
@@ -230,7 +230,7 @@ async fn deliver(
     // Before the share lock of `running`, which it could not raise.
     notice::lock(&mut tx, draft).await?;
     super::running(&mut *tx, context).await?;
-    super::schedule::lock_devices(&mut tx, &[context.device, sponsor]).await?;
+    lock_devices(&mut tx, &[context.device, sponsor]).await?;
     let route = notice::route(&mut tx, draft).await?;
     let approval = match decision {
         Some((decider, approval, shown)) => {

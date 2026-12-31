@@ -199,7 +199,7 @@ struct Running {
     managed: Arc<Managed>,
     revision: i64,
     task: JoinHandle<()>,
-    changes: crate::rpc::changes::Changes,
+    changes: crate::changes::Changes,
 }
 
 // Dropping a JoinHandle alone detaches the provider session. Suspension

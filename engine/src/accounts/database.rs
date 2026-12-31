@@ -2,15 +2,8 @@
 //! imported account or the single pending setup slot can open a member scope.
 
 use crate::Fault;
+use crate::accounts::binding::valid_id;
 use crate::db::PgPool;
-
-pub(super) fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-pub(crate) fn member_id(pool: &PgPool) -> Option<String> {
-    pool.member_id().map(str::to_owned)
-}
 
 /// Never boot a listener or issue operator credentials against a member scope
 /// or legacy member database. This runs before migrations, even on first boot.

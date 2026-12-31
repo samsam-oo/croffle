@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::policy::Incoming;
 use super::registry::{self, Connection};
 use super::{discord, slack, webhook};
-use crate::{Fault, documents, guard};
+use crate::{Fault, documents, guard, risk};
 
 /// Longest message ID, thread ID, room ID, or emoji, in bytes.
 const MAX_ID_BYTES: usize = 128;
@@ -107,6 +107,16 @@ impl Operation {
                     && !self.dm
                     && self.thread.as_ref() == Some(&self.message)));
         valid.then_some(()).ok_or(Fault::Invalid)
+    }
+
+    /// Whether the operation needs approval before it runs: any payload, and
+    /// text or an argument that may carry a secret.
+    pub(crate) fn requires_approval(&self) -> bool {
+        self.payload.is_some()
+            || [&self.text, &self.message, &self.emoji]
+                .into_iter()
+                .chain(&self.thread)
+                .any(|field| risk::text_sensitive(field))
     }
 }
 

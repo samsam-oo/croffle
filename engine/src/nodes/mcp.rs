@@ -41,9 +41,10 @@ use serde_json::{Value, json};
 
 use super::{Answer, Hub, Reply, TASK_TIMEOUT};
 use crate::auth::{Auth, Kind};
-use crate::http::{self, AppState};
+use crate::http;
 use crate::mcp::Server;
 use crate::node_wire::{MCP, SHELL};
+use crate::services::Services;
 use crate::{Fault, api, guard, settings};
 
 /// Time a node has to answer its aliases, which it knows without asking
@@ -67,7 +68,7 @@ struct Catalog {
 
 /// `GET /api/mcp/nodes/{id}`.
 pub(crate) async fn catalog(
-    State(state): State<AppState>,
+    State(state): State<Services>,
     node: Result<Path<i64>, PathRejection>,
     headers: HeaderMap,
 ) -> Response {

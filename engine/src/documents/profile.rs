@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::{Actor, Unique, announce, guarded, store};
-use crate::ai::tools::schedule::lock_devices;
+use crate::auth::lock_devices;
 use crate::http::{self, AppState, MAX_BOT_PROFILE_BYTES};
 use crate::images::Picture;
 use crate::{Fault, api, chat, guard};

@@ -189,7 +189,7 @@ async fn run(
     let overview = overview(&mut tx, bot, url).await?;
     tx.commit().await?;
     if changed {
-        crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
+        crate::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
     }
     Ok(overview)
 }

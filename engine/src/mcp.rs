@@ -88,8 +88,9 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
-use crate::http::{self, AppState, MAX_MCP_BYTES};
+use crate::http::{self, MAX_MCP_BYTES};
 use crate::node_wire::{MCP, SHELL};
+use crate::services::Services;
 use crate::settings::{self, McpServer, McpServers, McpStdio};
 use crate::{Fault, guard};
 
@@ -250,7 +251,7 @@ pub(crate) async fn set_up(
 }
 
 /// `GET /api/mcp`.
-pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub(crate) async fn get(State(state): State<Services>, headers: HeaderMap) -> Response {
     let read = async {
         device(&state, &headers).await?;
         parsed(settings::get(&state.pool, KEY).await?)
@@ -262,7 +263,7 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 /// `POST /api/mcp`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
+pub(crate) async fn post(State(state): State<Services>, request: Request) -> Response {
     let device = match device(&state, request.headers()).await {
         Ok(device) => device,
         Err(fault) => return http::fault(fault),

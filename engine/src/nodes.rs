@@ -93,7 +93,6 @@
 //! frame contents, commands, results, or images.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -118,13 +117,15 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::Fault;
 use crate::api;
 use crate::auth::{Auth, Kind};
-use crate::http::{self, AppState};
+use crate::http;
 use crate::ingress::ClientAddr;
 use crate::node_wire::{
     self, ALL, BROWSER, FILES, Frame, HOSTNAME_HEADER, MAX_DATA, MAX_FRAME, MAX_IMAGE,
     MAX_MCP_RESULT, MAX_TEXT, MCP, MCP_HEADER, SCREEN, SHELL,
 };
+pub use crate::node_wire::{Image, ToolOutput};
 use crate::risk::{self, Op};
+use crate::services::{Route, Services};
 use crate::settings;
 use crate::vault::Inventory;
 
@@ -289,63 +290,8 @@ async fn store(
         });
     }
     tx.commit().await?;
-    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::NodeSetScopes);
+    crate::changes::publish(pool, croffle_proto::v1::RpcMethod::NodeSetScopes);
     Ok(())
-}
-
-/// What an agent tool call answered: the tool's text (prefixed with
-/// `error: ` when the tool failed) and, for a screen observation or a
-/// browser action, whether it was one and the image it captured. `Debug`
-/// shows sizes only.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ToolOutput {
-    pub text: String,
-    pub image: Option<Image>,
-    /// Whether this answers a screen observation or a browser action. Its
-    /// text is for the agent only. An image the agent gets is also shown to
-    /// the devices that have the chat open at that moment, never stored
-    /// (see `screenshots.rs`).
-    pub observation: bool,
-}
-
-/// An image a screen observation or the browser captured.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Image {
-    /// `image/png` or `image/jpeg`, from the image bytes.
-    pub mime: &'static str,
-    /// The image bytes in standard base64.
-    pub data: String,
-}
-
-impl From<String> for ToolOutput {
-    fn from(text: String) -> Self {
-        Self {
-            text,
-            image: None,
-            observation: false,
-        }
-    }
-}
-
-impl fmt::Debug for ToolOutput {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ToolOutput")
-            .field("text_len", &self.text.len())
-            .field("image", &self.image)
-            .field("observation", &self.observation)
-            .finish()
-    }
-}
-
-impl fmt::Debug for Image {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Image")
-            .field("mime", &self.mime)
-            .field("data_len", &self.data.len())
-            .finish()
-    }
 }
 
 /// Granted scopes of an active node, or with `bot` those it may use there:
@@ -526,7 +472,7 @@ struct SetName {
 /// What [`list`] answers, and whether there is a default browser, to who
 /// knows [`MCP`] or not.
 pub(crate) async fn listed(
-    state: &AppState,
+    state: &Services,
     knows_mcp: bool,
 ) -> Result<(impl Serialize, bool), Fault> {
     let (nodes, browser) = tokio::join!(
@@ -541,7 +487,7 @@ pub(crate) async fn listed(
 }
 
 /// `GET /api/nodes`.
-pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn list(State(state): State<Services>, headers: HeaderMap) -> Response {
     if let Err(fault) = api::device(&state, &headers).await {
         return http::fault(fault);
     }
@@ -560,7 +506,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response
 
 /// `POST /api/nodes/{id}/scopes`.
 pub async fn set_scopes(
-    State(state): State<AppState>,
+    State(state): State<Services>,
     node: Result<Path<i64>, PathRejection>,
     request: Request,
 ) -> Response {
@@ -593,7 +539,7 @@ pub async fn set_scopes(
 
 /// `POST /api/nodes/{id}/name`.
 pub async fn set_name(
-    State(state): State<AppState>,
+    State(state): State<Services>,
     node: Result<Path<i64>, PathRejection>,
     request: Request,
 ) -> Response {
@@ -943,7 +889,7 @@ impl Hub {
             .execute(pool)
             .await?;
         let row = rows(pool, Some(node)).await?.pop().ok_or(Fault::Invalid)?;
-        crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::NodeSetName);
+        crate::changes::publish(pool, croffle_proto::v1::RpcMethod::NodeSetName);
         NodeInfo::of(&self.table(), row)
     }
 
@@ -1816,7 +1762,7 @@ struct Attached {
     node: i64,
     conn: u64,
     kicked: oneshot::Receiver<Kick>,
-    changes: Option<crate::rpc::changes::Changes>,
+    changes: Option<crate::changes::Changes>,
 }
 
 impl Drop for Attached {
@@ -2057,8 +2003,8 @@ fn offered(id: u64, text: &str, scopes: u32) -> Result<Vec<&'static str>, Fault>
 
 /// Upgrades `GET /node` to a node link. Requests carrying an `Origin`
 /// come from a browser and are refused.
-pub async fn upgrade(
-    State(state): State<AppState>,
+pub(crate) async fn upgrade<S: Route>(
+    State(state): State<S>,
     Extension(address): Extension<ClientAddr>,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
@@ -2134,22 +2080,22 @@ struct Connection {
 }
 
 impl Connection {
-    async fn run(&mut self, state: AppState) -> Stop {
+    async fn run(&mut self, state: impl Route) -> Stop {
         match self.serve(state).await {
             Ok(never) => match never {},
             Err(stop) => stop,
         }
     }
 
-    async fn serve(&mut self, mut state: AppState) -> Result<std::convert::Infallible, Stop> {
+    async fn serve(&mut self, mut state: impl Route) -> Result<std::convert::Infallible, Stop> {
         let auth = time::timeout(AUTH_TIMEOUT, self.receive())
             .await
             .map_err(|_| Fault::Unauthorized)??;
         if auth.kind != "auth" {
             return Err(Fault::Invalid.into());
         }
-        let node =
-            crate::accounts::routing::authenticate(&mut state, &auth.text, Kind::Node).await?;
+        let node = crate::services::authenticate(&mut state, &auth.text, Kind::Node).await?;
+        let state = state.services();
         let (hub, pool, keys) = (&state.nodes, &state.pool, &state.auth);
         let grant = granted(pool, node, None)
             .await

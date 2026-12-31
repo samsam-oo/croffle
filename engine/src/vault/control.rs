@@ -1,11 +1,12 @@
 //! Lock order: device, Vault file lock (if needed), control.
 //! Never wait for a provider or a browser response with a control lock.
 
+use crate::auth::lock_devices;
 use crate::db::PgPool;
 use sqlx::{Postgres, Transaction};
 
 use super::Writer;
-use crate::{Fault, ai::tools::schedule, http::AppState};
+use crate::{Fault, services::Services};
 
 pub(super) enum Action {
     Unlock,
@@ -35,15 +36,15 @@ pub(crate) async fn require_unlocked(
     .ok_or(Fault::Conflict)
 }
 
-async fn begin(state: &AppState, device: i64) -> Result<Transaction<'static, Postgres>, Fault> {
+async fn begin(state: &Services, device: i64) -> Result<Transaction<'static, Postgres>, Fault> {
     let mut tx = state.pool.begin().await?;
-    schedule::lock_devices(&mut tx, &[device]).await?;
+    lock_devices(&mut tx, &[device]).await?;
     Ok(tx)
 }
 
 // Locking must not depend on being able to open the key or any sealed file.
 // A second emergency lock also invalidates stale unlock requests.
-pub(super) async fn lock(state: &AppState, device: i64) -> Result<(), Fault> {
+pub(super) async fn lock(state: &Services, device: i64) -> Result<(), Fault> {
     let mut tx = begin(state, device).await?;
     sqlx::query_scalar::<_, i64>(
         "UPDATE croffle.vault_control SET locked = true, epoch = epoch + 1 WHERE singleton RETURNING epoch",
@@ -51,7 +52,7 @@ pub(super) async fn lock(state: &AppState, device: i64) -> Result<(), Fault> {
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    state.events.secret_input().cancel_all();
+    state.events.vault_closed();
     state.nodes.login_names().clear();
     state
         .changes
@@ -60,7 +61,7 @@ pub(super) async fn lock(state: &AppState, device: i64) -> Result<(), Fault> {
 }
 
 pub(super) async fn change(
-    state: &AppState,
+    state: &Services,
     device: i64,
     action: Action,
     epoch: i64,
@@ -77,7 +78,7 @@ pub(super) async fn change(
             let mut writer = Writer::begin(&state.pool, device).await?;
             advance_epoch(&mut writer.tx, action, epoch).await?;
             writer.rotate().await?;
-            state.events.secret_input().cancel_all();
+            state.events.vault_closed();
         }
     }
     state.nodes.login_names().clear();

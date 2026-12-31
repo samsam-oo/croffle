@@ -41,11 +41,14 @@
 //! The events a forked chat begins with (see `chat/fork.rs`) are no news to a
 //! device: only `Events::history` returns them.
 //!
-//! No event text may carry a credential: [`append_in`] and [`import`]
+//! No event text may carry a credential: [`append_in`] and the import of chats
 //! refuse credential-shaped text ([`crate::guard::check`]), the latter
 //! checking each whole message before splitting it into pieces.
 //! Callers that must still record untrusted text pass it through
 //! [`crate::guard::withhold`] first.
+
+use std::any::Any;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::db::PgPool;
 use croffle_proto::MAX_CREATED_AT_MS;
@@ -53,12 +56,16 @@ use croffle_proto::v1::{self, Envelope, envelope::Payload};
 use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast;
 
-use crate::ai::tools::{manage, secret_input};
-use crate::nodes::Image;
-use crate::screenshots::{self, Shot};
+use crate::changes::Changes;
+use crate::node_wire::Image;
 use crate::{Fault, guard};
 
-pub(crate) mod import;
+mod shot;
+
+pub(crate) use shot::Shot;
+
+/// Event kind of a changed document, with only its database ID as text.
+pub const DOCUMENT_CHANGED: &str = "document_changed";
 
 /// Advisory lock key shared by every writer of `croffle.events`.
 const WRITE_LOCK: i64 = i64::from_be_bytes(*b"croflevt");
@@ -250,33 +257,38 @@ pub(crate) enum Bound {
     After(i64),
 }
 
+/// What waits in this process beside the event log and is never stored, such
+/// as requests that wait for an approval. Its clones share one state.
+pub(crate) trait Companion: Any + Send + Sync {
+    /// The vault was locked or its key replaced.
+    fn vault_closed(&self) {}
+}
+
 /// Handle to the event log plus the in-process wake signal, live
-/// screenshots, and management requests that wait for an approval, all
-/// shared by every clone.
+/// screenshots, and the [`Companion`]s of its requests, all shared by every
+/// clone.
 #[derive(Clone)]
 pub struct Events {
     pool: PgPool,
     wake: broadcast::Sender<()>,
     shots: broadcast::Sender<Shot>,
-    manage: manage::Pending,
-    secret_input: secret_input::Pending,
-    changes: crate::rpc::changes::Changes,
+    companions: Arc<Mutex<Vec<Arc<dyn Companion>>>>,
+    changes: Changes,
 }
 
 impl Events {
     pub fn new(pool: PgPool) -> Self {
-        Self::with_changes(pool, crate::rpc::changes::Changes::default())
+        Self::with_changes(pool, Changes::default())
     }
 
-    pub(crate) fn with_changes(pool: PgPool, changes: crate::rpc::changes::Changes) -> Self {
+    pub(crate) fn with_changes(pool: PgPool, changes: Changes) -> Self {
         let (wake, _) = broadcast::channel(WAKE_CAPACITY);
-        let (shots, _) = broadcast::channel(screenshots::CAPACITY);
+        let (shots, _) = broadcast::channel(shot::CAPACITY);
         Self {
             pool,
             wake,
             shots,
-            manage: manage::Pending::default(),
-            secret_input: secret_input::Pending::with_changes(changes.clone()),
+            companions: Arc::default(),
             changes,
         }
     }
@@ -469,14 +481,34 @@ impl Events {
         self.shots.subscribe()
     }
 
-    /// The `/manage` requests whose approval is pending, never stored.
-    pub(crate) fn manage(&self) -> &manage::Pending {
-        &self.manage
+    /// The [`Companion`] of type `T` that every clone of this handle shares,
+    /// made from the handle's [`Changes`] the first time it is asked for.
+    pub(crate) fn companion<T: Companion + Clone>(&self, make: impl FnOnce(&Changes) -> T) -> T {
+        let mut companions = self
+            .companions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for companion in &*companions {
+            let companion: &(dyn Any + Send + Sync) = &**companion;
+            if let Some(found) = companion.downcast_ref::<T>() {
+                return found.clone();
+            }
+        }
+        let made = make(&self.changes);
+        companions.push(Arc::new(made.clone()));
+        made
     }
 
-    /// The private forms of this workspace, separate from the event log.
-    pub(crate) fn secret_input(&self) -> &secret_input::Pending {
-        &self.secret_input
+    /// Tells every [`Companion`] that what the vault had allowed ended.
+    pub(crate) fn vault_closed(&self) {
+        let companions = self
+            .companions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for companion in companions {
+            companion.vault_closed();
+        }
     }
 
     /// Receiver woken after appends on this engine instance. Events from
@@ -512,12 +544,21 @@ pub(crate) async fn imported_notes(
          ORDER BY n",
     )
     .bind(device)
-    .bind(crate::documents::EVENT_KIND)
+    .bind(DOCUMENT_CHANGED)
     .bind(bot)
     .bind(ids)
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// The event that tells devices to read `GET /api/schedules` again: everything
+/// but its kind empty, so it shows in no chat and names no schedule.
+pub(crate) fn schedules_changed() -> v1::Event {
+    v1::Event {
+        kind: "schedules_changed".to_owned(),
+        ..v1::Event::default()
+    }
 }
 
 /// Appends `event` on behalf of device `actor_id` inside `tx`, so it commits
