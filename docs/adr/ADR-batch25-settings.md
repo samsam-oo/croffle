@@ -12,7 +12,9 @@
 - Drafted, not approved individually: what a row of the list shows, its order,
   what a search opens, the way back on each width, and the pictures' colors.
 - Amends in part [0384](0384-settings-as-a-wide-screen.md) item 2 and
-  [0168](0168-settings-navigation.md) items 2, 3 and 5.
+  [0168](0168-settings-navigation.md) items 2, 3 and 5. Reverses the direction
+  of 2026-12-20 in [0056](0056-bots-in-the-settings-sidebar.md), bots in the
+  sidebar instead of a list on the right.
 - The number is given when the branches are merged.
 
 ## Context
