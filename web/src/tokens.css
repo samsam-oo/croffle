@@ -313,6 +313,80 @@
     contain: layout style;
     border-top: --spacing(1) solid transparent;
   }
+
+  /* Rows of activity in a row stand as close as their line runs through. */
+  & > [data-above] {
+    border-top-width: 0;
+  }
+}
+
+/*
+ * A box whose first line, 32px high, starts with an icon of a run of activity
+ * (ActivityRow), in a column as wide as that of the avatars. A thin line joins
+ * the icons without touching them: with `data-above` this box draws the part
+ * down to its icon, with `data-below` the one from there to its own end, also
+ * past what is opened in it. `data-dot` is for a dot in place of the icon.
+ */
+@utility activity-node {
+  --mark: 1rem;
+  --from-icon: calc(1rem - var(--mark) / 2 - 3px);
+
+  position: relative;
+
+  &[data-dot] {
+    --mark: 0.3125rem;
+  }
+
+  &[data-above]::before,
+  &[data-below]::after {
+    content: "";
+    position: absolute;
+    left: calc(1rem - 0.5px);
+    width: 1px;
+    background-color: --alpha(var(--color-muted-foreground) / 50%);
+    pointer-events: none;
+
+    @media (width >= 64rem) {
+      left: calc(0.75rem - 0.5px);
+    }
+  }
+
+  &[data-above]::before {
+    top: 0;
+    height: var(--from-icon);
+  }
+
+  &[data-below]::after {
+    top: calc(2rem - var(--from-icon));
+    bottom: 0;
+  }
+}
+
+/* The dot of a step that is done, as wide as `activity-node` has it. */
+@utility activity-dot {
+  width: 0.3125rem;
+  height: 0.3125rem;
+  border-radius: 9999px;
+  background-color: var(--color-muted-foreground);
+}
+
+/* What is opened in a row of activity stands below the words of its line. */
+@utility activity-body {
+  padding-left: 2.75rem;
+
+  @media (width >= 64rem) {
+    padding-left: 2rem;
+  }
+}
+
+/*
+ * A button that is a whole row of activity. It is as low as every other row
+ * for a finger too (owner's choice), across the full width of the log.
+ */
+@utility activity-control {
+  &[data-slot="button"] {
+    min-height: 2rem;
+  }
 }
 
 /*

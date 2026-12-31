@@ -298,13 +298,13 @@ describe("NoticeStack", () => {
     const [scouts, adas] = stacks();
     expect(stacks()).toHaveLength(2);
     // The bot of the other chat shows only where it is not the sender's.
-    expect(scouts?.stack).toHaveTextContent(/^ScoutNotice: To Backups: One/u);
+    expect(scouts?.stack).toHaveTextContent(/^Notice: To Backups: One Scout/u);
     expect(adas?.stack).toHaveTextContent(
-      /^Ada2 notices Notice: To Backups · Scout: Three/u,
+      /^2 notices Notice: To Backups · Scout: Three Ada/u,
     );
-    // The words after them go on under the same name, not said again.
-    expect(scouts?.stack.nextElementSibling).toHaveTextContent(/^Done/u);
-    expect(adas?.stack.nextElementSibling).toHaveTextContent(/^Told both/u);
+    // The words after them have the avatar, so they say the name again.
+    expect(scouts?.stack.nextElementSibling).toHaveTextContent(/^ScoutDone/u);
+    expect(adas?.stack.nextElementSibling).toHaveTextContent(/^AdaTold both/u);
   });
 
   it("does not repeat the member's name on a notice after its words", () => {
