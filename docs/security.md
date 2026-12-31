@@ -3601,6 +3601,13 @@ agreeing, everything stays as in the older versions.
 - **Names.** Anyone who can write in a room can rename it for everyone. The
   room shows who did. If a member's server is too old for that, nothing
   changes and the app tells whose.
+- **Images and files.** They have the limits and checks of any other chat, and
+  a name that looks like a credential is refused. Every member's account gets
+  its own copy, private to its workspace. The engine keeps one more per room
+  until the room is deleted, so that someone who joins later gets them too,
+  also after their author left. A friend's bot that answers a question gets its
+  images and up to 16 KiB of text of its files, as data and not as
+  instructions.
 - **Alerts.** Every new post by someone else can alert, once per device. An
   offer to you and a mention are Important, everything else follows the replies
   setting. The text is fixed: it names no person, room or excerpt. **Muted**
@@ -6097,6 +6104,16 @@ TLS checks of the exchange.
   answers at once and 4,096 bytes per answer. The receiver checks all text of
   an answer so far for credentials again and withdraws it on a match.
   A dishonest server can still claim that its own people type or have read.
+- **Images and files** are not part of a delivery. The post names each with its
+  size and SHA-256, and the servers of the other members fetch them over their
+  own link in parts of 256 KiB, one part at a time, at most 4 files at once per
+  process. A server gives them only to a server that has a member in the room
+  who may see the post, and refuses anything else without a reason. Servers
+  that share no link with the author's get them from the server that orders the
+  room. A broken transfer goes on where it stopped. Bytes with another digest
+  are thrown away; after five failures the server asks again only when a person
+  does. Other failures wait up to an hour. No image or file can be sent while a
+  member's server cannot take them.
 - **Older servers.** The answer to the first message lists what a server
   supports. Without one, nothing is sent that an older server would refuse.
   What needs more waits for a link and holds back only later posts of its room.

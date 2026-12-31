@@ -1,8 +1,9 @@
 /** What the log tells of a friend or group chat, as its screen shows it. */
 import { t } from "../../i18n";
-import type { ChatEvent } from "../connection";
-import type { Sent } from "./roomRows";
+import type { ChatEvent, FileType } from "../connection";
+import type { SendAction, Sent } from "./roomRows";
 import {
+  type Attached,
   activeMembers,
   type Local,
   type Member,
@@ -41,6 +42,37 @@ export function shownText(text: string, say = t): string {
   return text === WITHHELD ? say("people.withheld") : text;
 }
 
+const FILE_TYPES: Readonly<Record<string, FileType>> = {
+  text: "text",
+  csv: "csv",
+  xlsx: "xlsx",
+  pdf: "pdf",
+};
+
+/** What a post came with, from its images and files as they are named. */
+export function attachedOf(
+  files: readonly {
+    readonly name: string;
+    readonly type: string;
+    readonly size: number;
+    readonly image: boolean;
+  }[],
+): { attached?: Attached } {
+  if (files.length === 0) return {};
+  const documents = files.filter(({ image }) => !image);
+  return {
+    attached: {
+      images: files.length - documents.length,
+      files: documents.map(({ name, type, size }) => ({
+        name,
+        type: FILE_TYPES[type] ?? "text",
+        bytes: size,
+        truncated: false,
+      })),
+    },
+  };
+}
+
 /** The post that `event` is; null for a later kind of entry. */
 export function postOf(
   event: ChatEvent,
@@ -74,6 +106,7 @@ export function postOf(
     reply_to: post.answers === "" ? null : post.answers,
     text,
     via_bot: by !== 0,
+    ...attachedOf(post.files),
   };
 }
 
@@ -110,6 +143,21 @@ export function renameBlocked(local: Local | undefined): string | null {
     : t("people.rename.older", { names: behind.join(", ") });
 }
 
+/**
+ * Why no image or file can be sent now, null when they can; undefined where a
+ * chat has none at all, as its posts are not in the log.
+ */
+export function filesBlocked(
+  { log }: Local,
+  say = t,
+): string | null | undefined {
+  if (log === undefined) return undefined;
+  if (log.can.has("files")) return null;
+  return log.behind.length === 0
+    ? say("people.files.unavailable")
+    : say("people.files.older", { names: log.behind.join(", ") });
+}
+
 /** The new name a note tells of; null when it is not about one. */
 export function newName({ kind, text }: Message): string | null {
   if (kind !== "note") return null;
@@ -126,14 +174,30 @@ export function newName({ kind, text }: Message): string | null {
   }
 }
 
-/** Whether `message` is a post I wrote as `text`, not a reply or my bot's. */
-export function isMine(message: Message, me: string, text: string): boolean {
+/** Whether `attached` is as many images and files as went with `action`. */
+function sameCount(
+  attached: Attached | undefined,
+  { image_ids: images, file_ids: files }: SendAction,
+): boolean {
+  return (
+    (attached?.images ?? 0) === (images?.length ?? 0) &&
+    (attached?.files.length ?? 0) === (files?.length ?? 0)
+  );
+}
+
+/** Whether `message` is a post I wrote as `action`, not a reply or my bot's. */
+export function isMine(
+  message: Message,
+  me: string,
+  action: SendAction,
+): boolean {
   return (
     message.author === me &&
     !message.via_bot &&
     message.kind === "message" &&
     message.reply_to === null &&
-    message.text === text
+    message.text === action.text &&
+    sameCount(message.attached, action)
   );
 }
 
@@ -162,7 +226,7 @@ export function outgoing(
             (message) =>
               (message.seq ?? 0) > entry.after &&
               !taken.has(message.id) &&
-              isMine(message, me, entry.action.text),
+              isMine(message, me, entry.action),
           )?.id);
     if (own !== undefined) {
       taken.add(own);
@@ -170,9 +234,11 @@ export function outgoing(
       continue;
     }
     const known = entry.pending?.id;
-    const pending = waiting.find(({ id, text }) =>
+    const pending = waiting.find(({ id, text, attached }) =>
       known === undefined
-        ? text === entry.action.text && !taken.has(id)
+        ? text === entry.action.text &&
+          sameCount(attached, entry.action) &&
+          !taken.has(id)
         : id === known,
     );
     // It waited, and does no more: someone let go of it.

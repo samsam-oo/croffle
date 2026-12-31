@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use croffle_proto::MAX_CREATED_AT_MS;
 
-use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text};
+use super::{CANCEL, CONFIRM, Member, Message, Renamed, Timeline, check_text, files};
 use crate::Fault;
 
 pub(super) const MAX_MEMBERS: usize = 8;
@@ -244,15 +244,20 @@ pub(super) fn can_address(
 
 /// The one place that decides whether the additions to the first format enter
 /// a room. `capable` says that every server in it takes them; an older one
-/// would refuse the post and close the room. `quote` is what the author's
-/// engine adds, `now` the time only the ordering engine gives.
+/// would refuse the post and close the room. `files` says so for pictures and
+/// files. `quote` is what the author's engine adds, `now` the time only the
+/// ordering engine gives.
 pub(super) fn equip(
     messages: &mut [Message],
     capable: bool,
+    files: bool,
     quote: Option<&str>,
     now: Option<i64>,
 ) -> Result<(), Fault> {
     for msg in messages {
+        if msg.files.is_some() && !(capable && files) {
+            return Err(Fault::Forbidden);
+        }
         if capable {
             if let Some(quote) = quote {
                 msg.quote = Some(quote.to_owned());
@@ -274,6 +279,7 @@ fn note(room: &Timeline, msg: &Message, scope: Scope) -> Result<(), Fault> {
         || msg.via_bot
         || msg.batch.is_some()
         || msg.quote.is_some()
+        || msg.files.is_some()
     {
         return Err(Fault::Invalid);
     }
@@ -309,16 +315,28 @@ fn transition<'a>(
 ) -> Result<(), Fault> {
     if !valid_id(&msg.id)
         || (scope == Scope::Exchange
-            && (msg.batch.is_some() || msg.quote.is_some() || msg.sent_at.is_some()))
+            && (msg.batch.is_some()
+                || msg.quote.is_some()
+                || msg.sent_at.is_some()
+                || msg.files.is_some()))
         || msg
             .sent_at
             .is_some_and(|at| !(0..=MAX_CREATED_AT_MS).contains(&at))
     {
         return Err(Fault::Invalid);
     }
-    check_text(&msg.text, MAX_TEXT)?;
+    // The rest of a batch repeats a text that may be empty beside files.
+    if !msg.text.is_empty() || (msg.files.is_none() && msg.batch.is_none()) {
+        check_text(&msg.text, MAX_TEXT)?;
+    }
     if msg.kind == NOTE && scope != Scope::Exchange {
         return note(room, msg, scope);
+    }
+    if let Some(files) = &msg.files {
+        if msg.kind != "message" || msg.via_bot {
+            return Err(Fault::Invalid);
+        }
+        files::check(&msg.text, files)?;
     }
     // Only a person answers a post by naming it.
     if let Some(quote) = &msg.quote
@@ -420,12 +438,24 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
         return Err(Fault::Conflict);
     }
     transition(room, &msg, scope, prior)?;
+    unshared(room.messages.iter().chain([&msg]))?;
     if scope == Scope::Exchange && msg.kind == "message" {
         usage(room)?.record(&msg)?;
     }
     room.messages.push(msg);
     retitle(room, room.messages.len() - 1);
     Ok(())
+}
+
+/// The ID of a file is all that names it in a room, so it has one content.
+fn unshared<'a>(messages: impl Iterator<Item = &'a Message>) -> Result<(), Fault> {
+    let mut seen = HashSet::new();
+    let mut files = messages.flat_map(|msg| msg.files.iter().flatten());
+    if files.all(|file| seen.insert(file.id.as_str())) {
+        Ok(())
+    } else {
+        Err(Fault::Conflict)
+    }
 }
 
 /// Whether anyone gave the room a name. It keeps that one whoever joins.
@@ -459,6 +489,8 @@ fn batch_id(messages: &[Message]) -> Result<&str, Fault> {
             || msg.text != first.text
             || msg.quote != first.quote
             || msg.sent_at != first.sent_at
+            || (index > 0 && msg.files.is_some())
+            || (msg.text.is_empty() && first.files.is_none())
             || msg.via_bot
             || msg.target.is_none()
             || msg.reply_to.is_some()
@@ -498,6 +530,7 @@ pub(super) fn append_batch_local(room: &mut Timeline, messages: Vec<Message>) ->
             room.messages.iter().find(|m| m.id == id)
         })?;
     }
+    unshared(room.messages.iter().chain(&messages))?;
     room.messages.extend(messages);
     Ok(())
 }
@@ -510,6 +543,7 @@ pub(super) fn validate(room: &Timeline) -> Result<(), Fault> {
 
 pub(super) fn validate_local(room: &Timeline) -> Result<(), Fault> {
     validate_in(room, Scope::LocalHistory)?;
+    unshared(room.messages.iter())?;
     let mut batches = HashSet::new();
     for group in room.messages.chunk_by(|a, b| a.batch == b.batch) {
         if group[0].batch.is_some() && !batches.insert(batch_id(group)?) {
@@ -625,6 +659,7 @@ mod tests {
             batch: None,
             quote: None,
             sent_at: None,
+            files: None,
         }
     }
 
@@ -1194,7 +1229,7 @@ mod tests {
     #[test]
     fn additions_enter_a_room_only_when_every_server_takes_them() {
         let mut plain = [post(1, OTHER, "message", None)];
-        equip(&mut plain, false, Some(&message_id(9)), Some(5)).expect("today's format");
+        equip(&mut plain, false, false, Some(&message_id(9)), Some(5)).expect("today's format");
         assert!(plain[0].quote.is_none() && plain[0].sent_at.is_none());
         let quoting = Message {
             quote: Some(message_id(9)),
@@ -1206,20 +1241,122 @@ mod tests {
         };
         for addition in [quoting, timed, renamed(1, OTHER, "Trip", "Camping")] {
             assert_eq!(
-                equip(&mut [addition.clone()], false, None, None),
+                equip(&mut [addition.clone()], false, false, None, None),
                 Err(Fault::Forbidden)
             );
             let mut accepted = [addition.clone()];
-            equip(&mut accepted, true, None, Some(7)).expect("a capable room");
+            equip(&mut accepted, true, false, None, Some(7)).expect("a capable room");
             // Whatever an author claims, only the ordering engine dates it.
             assert_eq!(accepted[0].sent_at, Some(7));
             assert_eq!(accepted[0].quote, addition.quote);
             // Rooms of invitation codes never get any.
             reject(&mut room(), addition);
         }
+        let mut pictured = [with_files(post(1, OTHER, "message", None), &[file(1)])];
+        for (capable, files) in [(false, true), (true, false)] {
+            assert_eq!(
+                equip(&mut pictured, capable, files, None, None),
+                Err(Fault::Forbidden)
+            );
+        }
+        equip(&mut pictured, true, true, None, None).expect("every server takes files");
+        reject(&mut room(), pictured[0].clone());
         let old = serde_json::to_value(&plain[0]).expect("message");
-        for field in ["quote", "sent_at"] {
+        for field in ["quote", "sent_at", "files"] {
             assert!(old.get(field).is_none(), "an old server knows no {field}");
+        }
+    }
+
+    fn file(n: usize) -> serde_json::Value {
+        serde_json::json!({"id":message_id(100 + n), "name":format!("{n}.csv"), "type":"csv",
+            "size":12, "sha256":"ab".repeat(32)})
+    }
+
+    fn picture(n: usize) -> serde_json::Value {
+        serde_json::json!({"id":message_id(200 + n), "type":"image/png", "size":70,
+            "sha256":"ab".repeat(32), "image":true})
+    }
+
+    fn with_files(msg: Message, files: &[serde_json::Value]) -> Message {
+        Message {
+            files: Some(serde_json::from_value(files.into()).expect("files")),
+            ..msg
+        }
+    }
+
+    #[test]
+    fn only_a_persons_message_brings_files_and_each_once() {
+        let mut room = room();
+        let wordless = |n| Message {
+            text: String::new(),
+            ..post(n, OTHER, "message", None)
+        };
+        append_local(
+            &mut room,
+            with_files(wordless(1), &[picture(1), file(1), file(2)]),
+        )
+        .expect("a post of files alone");
+        validate_local(&room).expect("history with files");
+
+        let changed = |field: &str, value: serde_json::Value| {
+            let mut file = file(3);
+            file[field] = value;
+            file
+        };
+        let seven: Vec<_> = (10..17).map(file).collect();
+        let large = serde_json::json!(4 * 1024 * 1024);
+        let pictures: Vec<_> = (1..4)
+            .map(|n| {
+                let mut picture = picture(10 + n);
+                picture["size"] = large.clone();
+                picture
+            })
+            .collect();
+        for files in [
+            vec![],
+            seven,
+            // Eight mebibytes of pictures are the most.
+            pictures,
+            // Taken by the post before, and twice in one.
+            vec![file(1)],
+            vec![file(3), file(3)],
+            vec![changed("id", "short".into())],
+            vec![changed("name", "".into())],
+            vec![changed("name", "a/b".into())],
+            vec![changed("name", "Bearer fake123456789012".into())],
+            vec![changed("type", "image/svg+xml".into())],
+            vec![changed("type", "image/png".into())],
+            vec![changed("image", true.into())],
+            vec![changed("size", 0.into())],
+            vec![changed("size", (1024 * 1024 + 1).into())],
+            vec![changed("text", 5.into())],
+            vec![changed("truncated", true.into())],
+            vec![changed("sha256", "AB".repeat(32).into())],
+        ] {
+            reject_local(&mut room, with_files(wordless(2), &files));
+        }
+        reject_local(&mut room, wordless(2));
+        reject_local(&mut room, with_files(question(2), &[file(3)]));
+        append_local(&mut room, question(3)).expect("a question");
+        let reply = post(4, GUEST, "reply", Some(3));
+        reject_local(&mut room, with_files(reply, &[file(3)]));
+
+        // One message to several bots has its files once.
+        let mut room = group();
+        let mut wordless = batch();
+        for message in &mut wordless {
+            message.text.clear();
+        }
+        assert!(append_batch_local(&mut room, wordless.clone()).is_err());
+        let last = wordless.len() - 1;
+        let mut late = wordless.clone();
+        late[last] = with_files(late[last].clone(), &[file(3)]);
+        assert!(append_batch_local(&mut room, late).is_err());
+        wordless[0] = with_files(wordless[0].clone(), &[file(3)]);
+        append_batch_local(&mut room, wordless).expect("files for several bots");
+        validate_local(&room).expect("history with a batch of files");
+        for question in &room.messages {
+            assert_eq!(files::of_question(&room.messages, question).len(), 1);
         }
     }
 

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::hmac;
@@ -34,6 +34,7 @@ use crate::support::TestServer;
 use crate::support::domain;
 
 mod asks;
+mod files;
 
 const LINK: &str = "/api/federation/link";
 const EXCHANGE: &str = "/api/federation/exchange";
@@ -91,6 +92,10 @@ struct Relay {
     down: Arc<AtomicBool>,
     /// Requests arrive, and nothing comes back.
     mute: Arc<AtomicBool>,
+    /// At most about 800 KiB a second either way.
+    slow: Arc<AtomicBool>,
+    /// Bytes that went back.
+    back: Arc<AtomicU64>,
     task: JoinHandle<()>,
 }
 
@@ -98,9 +103,14 @@ async fn copy_until_muted(
     mut from: impl AsyncRead + Unpin,
     mut to: impl AsyncWrite + Unpin,
     mute: Option<Arc<AtomicBool>>,
+    slow: Arc<AtomicBool>,
+    count: Option<Arc<AtomicU64>>,
 ) {
     let mut buffer = vec![0; 16 * 1024];
     while let Ok(read @ 1..) = from.read(&mut buffer).await {
+        if slow.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         if mute
             .as_ref()
             .is_some_and(|mute| mute.load(Ordering::SeqCst))
@@ -109,6 +119,9 @@ async fn copy_until_muted(
         }
         if to.write_all(&buffer[..read]).await.is_err() {
             break;
+        }
+        if let Some(count) = &count {
+            count.fetch_add(read as u64, Ordering::SeqCst);
         }
     }
     let _ = to.shutdown().await;
@@ -121,7 +134,11 @@ impl Relay {
         let (cut, watch) = watch::channel(0);
         let down = Arc::new(AtomicBool::new(false));
         let mute = Arc::new(AtomicBool::new(false));
+        let slow = Arc::new(AtomicBool::new(false));
         let (offline, silent) = (Arc::clone(&down), Arc::clone(&mute));
+        let slowed = Arc::clone(&slow);
+        let back = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&back);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((client, _)) = listener.accept().await else {
@@ -133,6 +150,8 @@ impl Relay {
                 let mut watch = watch.clone();
                 watch.mark_unchanged();
                 let silent = Arc::clone(&silent);
+                let slow = Arc::clone(&slowed);
+                let back = Arc::clone(&counted);
                 tokio::spawn(async move {
                     let Ok(server) = TcpStream::connect(target).await else {
                         return;
@@ -143,8 +162,8 @@ impl Relay {
                     let (server_in, server_out) = server.into_split();
                     tokio::select! {
                         ((), ()) = async { tokio::join!(
-                            copy_until_muted(client_in, server_out, None),
-                            copy_until_muted(server_in, client_out, Some(silent)),
+                            copy_until_muted(client_in, server_out, None, Arc::clone(&slow), None),
+                            copy_until_muted(server_in, client_out, Some(silent), slow, Some(back)),
                         ) } => {}
                         _ = watch.changed() => {}
                     }
@@ -156,6 +175,8 @@ impl Relay {
             cut,
             down,
             mute,
+            slow,
+            back,
             task,
         }
     }
@@ -173,6 +194,10 @@ impl Relay {
 
     fn mute(&self, mute: bool) {
         self.mute.store(mute, Ordering::SeqCst);
+    }
+
+    fn slow(&self, slow: bool) {
+        self.slow.store(slow, Ordering::SeqCst);
     }
 }
 

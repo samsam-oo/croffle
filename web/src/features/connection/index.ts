@@ -55,7 +55,7 @@ export {
   PRIMARY_TITLE,
   primaryTree,
 } from "./tree";
-export { isPendingId } from "./outbox";
+export { isPendingId, pendingId } from "./outbox";
 export type { RoomSignal } from "./roomSignals";
 export { readMark } from "./reads";
 export { useEngine, useLive } from "./useEngine";

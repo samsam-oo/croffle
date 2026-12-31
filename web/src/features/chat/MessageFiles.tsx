@@ -53,14 +53,18 @@ export function FileLabel({
  * The files of one chat message, in order, each to download as it was sent.
  * Their room is taken before their names are read, so the log never moves. A
  * message sent from this page knows its own (`sent`), also once it has an
- * event.
+ * event. A post names its files itself (`listed`), and is read only to know
+ * whether they came from its server.
  */
 export function MessageFiles({
   engine,
   cursor,
   count,
   sent,
+  listed,
+  mine = true,
   linked = false,
+  onRetry,
   onQuickActions,
 }: {
   readonly engine: Pick<Engine, "key" | "log">;
@@ -70,6 +74,11 @@ export function MessageFiles({
   readonly count: number;
   /** This page's own copies, while it has no event. */
   readonly sent?: readonly SentFile[] | undefined;
+  readonly listed?: readonly ChatFile[] | undefined;
+  /** At the side of the user's own messages. */
+  readonly mine?: boolean;
+  /** Told before files that could not be loaded are asked for again. */
+  readonly onRetry?: (() => void) | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
   /** For a message of files alone: gets their names, one per line. */
@@ -93,7 +102,8 @@ export function MessageFiles({
     count,
     own === undefined && near === true,
   );
-  const files = own ?? loaded.files;
+  const files = own ?? listed ?? loaded.files;
+  const there = own !== undefined || loaded.files !== null;
   const note = truncatedNote(files ?? []);
   const [saving, setSaving] = useState<number | null>(null);
   const [problem, setProblem] = useState<PlainKey | null>(null);
@@ -141,12 +151,13 @@ export function MessageFiles({
       ref={group}
       role="group"
       aria-label={filesLabel(count)}
-      aria-busy={files === null && !loaded.failed}
+      aria-busy={!there && !loaded.failed}
       aria-current={linked || undefined}
       tabIndex={linked ? -1 : undefined}
       data-slot="message-files"
       className={cn(
-        "flex max-w-full flex-col items-end gap-1 rounded-xl",
+        "flex max-w-full flex-col gap-1 rounded-xl",
+        mine ? "items-end" : "items-start",
         linked &&
           `
             ring-2 ring-primary ring-offset-2 ring-offset-background
@@ -168,23 +179,26 @@ export function MessageFiles({
                 ? undefined
                 : t("chat.files.downloadOf", { name: file.name })
             }
-            disabled={file === undefined && !loaded.failed}
+            disabled={!there && !loaded.failed}
             onPointerDown={openActions}
             onTouchStart={openActions}
             onContextMenu={openActions}
             onKeyDown={openActions}
             onClick={() => {
-              if (file === undefined) loaded.retry();
-              else if (saving === null) void save(index, file.name);
+              if (!there || file === undefined) {
+                onRetry?.();
+                loaded.retry();
+              } else if (saving === null) void save(index, file.name);
             }}
             className="max-w-full rounded-xl bg-muted px-3 py-1"
           >
-            {file === undefined ? (
+            {!there || file === undefined ? (
               <FileLabel
                 name={
-                  count === 1
+                  file?.name ??
+                  (count === 1
                     ? t("chat.files.only")
-                    : t("chat.files.nth", { number: String(index + 1) })
+                    : t("chat.files.nth", { number: String(index + 1) }))
                 }
                 note={t(loaded.failed ? "chat.retry" : "common.loading")}
                 busy={!loaded.failed}
@@ -203,12 +217,17 @@ export function MessageFiles({
         );
       })}
       {note === null ? null : (
-        <p className="text-right text-xs text-muted-foreground">
+        <p
+          className={cn("text-xs text-muted-foreground", mine && "text-right")}
+        >
           <PlainText text={note} strict />
         </p>
       )}
       {problem === null ? null : (
-        <p role="alert" className="text-right text-xs text-destructive">
+        <p
+          role="alert"
+          className={cn("text-xs text-destructive", mine && "text-right")}
+        >
           {t(problem)}
         </p>
       )}

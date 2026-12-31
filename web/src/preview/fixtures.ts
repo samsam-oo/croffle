@@ -50,6 +50,7 @@ import {
   roomSignals,
   type RoomsDemo,
 } from "./rooms";
+import { keep, uploads } from "./media";
 
 /**
  * Design preview only: static, made-up bots, nodes, devices, chat tree, and
@@ -255,6 +256,8 @@ type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
       | "createdAtMs"
       | "replyTo"
       | "post"
+      | "imageCount"
+      | "fileCount"
     >
   >;
 
@@ -360,6 +363,8 @@ function readTree(demo: Demo): ChatTree {
                 createdAtMs: last.createdAtMs,
                 author: last.post.author,
                 authorBot: Number(last.post.authorBot),
+                imageCount: last.imageCount,
+                fileCount: last.fileCount,
               },
             }),
         title:
@@ -1507,7 +1512,7 @@ function createDemo() {
     sessionId,
     text,
     _override,
-    _attached,
+    attached,
     replyTo = 0n,
   ) => {
     const chat = state.chats.find((known) => known.id === Number(sessionId));
@@ -1526,8 +1531,17 @@ function createDemo() {
     }
     // Like the engine, a follow-up to an open turn waits for it to end.
     const cursor = (state.events.at(-1)?.cursor ?? 0n) + 1n;
+    if (attached !== undefined) keep(cursor, attached);
     add([
-      { kind: "user", sessionId, text, botId, replyTo },
+      {
+        kind: "user",
+        sessionId,
+        text,
+        botId,
+        replyTo,
+        imageCount: attached?.images.length ?? 0,
+        fileCount: attached?.files.length ?? 0,
+      },
       ...(openTurn(state.events, sessionId) === -1
         ? answers(sessionId, cursor, to)
         : []),
@@ -1612,6 +1626,7 @@ function createDemo() {
         // Fixture data has nothing newer to load.
       },
       send,
+      ...uploads,
       branches: branchesOf(
         () => state,
         (log) => {

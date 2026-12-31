@@ -10,7 +10,7 @@ import {
   HIDDEN_CHARACTERS,
 } from "../chat/ApprovalFrame";
 import { PlainText } from "../chat/PlainText";
-import { reveal } from "../chat/text";
+import { attachmentsLabel, reveal } from "../chat/text";
 import { Audience, Speaker } from "./Conversation";
 import { roomBotLabel, roomBotPhotoId } from "./roomMentions";
 import {
@@ -173,7 +173,16 @@ function Question({
       }
     >
       <blockquote className="text-base wrap-anywhere whitespace-pre-wrap">
-        <PlainText text={item.question} strict />
+        <PlainText
+          text={
+            item.question ||
+            attachmentsLabel(
+              item.attached?.images ?? 0,
+              item.attached?.files.length ?? 0,
+            )
+          }
+          strict
+        />
       </blockquote>
       <Button
         className="self-start"

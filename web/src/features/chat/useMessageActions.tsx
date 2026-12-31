@@ -27,9 +27,16 @@ export interface MessageTarget {
   readonly text: string;
   /** When it was sent, in milliseconds; undefined when not known. */
   readonly at?: number | undefined;
-  /** It was not sent: the ways out, in place of answering it. */
+  /**
+   * It was not sent: the ways out, in place of answering it. Without `edit`
+   * where this page lacks what it came with.
+   */
   readonly unsent?:
-    { readonly edit: () => void; readonly discard: () => void } | undefined;
+    | {
+        readonly edit: (() => void) | undefined;
+        readonly discard: () => void;
+      }
+    | undefined;
 }
 
 /**
@@ -126,7 +133,7 @@ export function useMessageActions<T extends MessageTarget>({
               },
             ]
           : []),
-        ...(unsent === undefined
+        ...(unsent?.edit === undefined
           ? []
           : [
               {

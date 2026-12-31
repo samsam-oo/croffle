@@ -16,8 +16,9 @@ use crate::accounts::social;
 use crate::db::PgPool;
 use crate::{Fault, auth, people};
 
-/// Commits that queue a delivery announce its destination here.
-pub(super) const CHANNEL: &str = "croffle_federation";
+/// Commits that queue a delivery announce its destination here, and those that
+/// want a file the server that has it.
+pub(crate) const CHANNEL: &str = "croffle_federation";
 
 /// Enqueue in the application transaction. A local revocation must work
 /// even while delivery is disabled or the destination is denied.

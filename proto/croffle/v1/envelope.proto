@@ -245,7 +245,7 @@ message Event {
   int64 created_at_ms = 8;
   // Images stored with the event, read from
   // GET /api/chat/images/{cursor}/{index} with index 0 to image_count - 1:
-  // 0 to 6 for "user", "import_user" and "import_assistant", 1 to 6 for
+  // 0 to 6 for "user", "post", "import_user" and "import_assistant", 1 to 6 for
   // "assistant_images", and 0 for every other kind (including all parts).
   uint32 image_count = 9;
   // For a "result" or "error" of a tool call that needed no approval: the
@@ -253,7 +253,7 @@ message Event {
   // run at the same time. Zero otherwise, when not known, and in older logs.
   // Must not be negative.
   int64 call_id = 10;
-  // Files stored with a "user" event, listed by
+  // Files stored with a "user" or "post" event, listed by
   // GET /api/chat/files/{cursor} and read from
   // GET /api/chat/files/{cursor}/{index} with index 0 to file_count - 1.
   // image_count and file_count are at most 6 together. 0 for every other
@@ -292,8 +292,26 @@ message Post {
   // Post that a person's message replies to.
   string quote = 9;
   // Shared by the entries of one message to several bots, which count as one
-  // post.
+  // post. Only the first of them has its files.
   string batch = 10;
+  // The pictures and files of a person's message, as many as Event.image_count
+  // and Event.file_count together. They are read as those of any other event,
+  // by its cursor and their place among the pictures or the files; the engine
+  // may still have to get one from another server.
+  repeated PostFile files = 11;
+}
+
+// A picture or file of a post.
+message PostFile {
+  // 32 lowercase hexadecimal characters, once in a room.
+  string id = 1;
+  // At most 128 characters; empty for a picture.
+  string name = 2;
+  // "image/png" or "image/jpeg" for a picture, otherwise as RpcFile.kind.
+  string type = 3;
+  // Bytes of the original; positive.
+  uint32 size = 4;
+  bool image = 5;
 }
 
 // Reports a failed request.

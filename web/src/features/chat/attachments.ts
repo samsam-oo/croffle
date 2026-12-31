@@ -74,6 +74,15 @@ export function adopt(blob: Blob, id: string): void {
   uploaded.set(blob, { id, at: Date.now() });
 }
 
+/** The uploads of these are part of a message now, and good for no other. */
+export function spend({
+  images,
+  files,
+}: Pick<Uploaded, "images" | "files">): void {
+  for (const { image } of images) uploaded.delete(image);
+  for (const { data } of files) uploaded.delete(data);
+}
+
 /** The ID of the upload of `blob`; one from just before is used again. */
 async function idOf(
   blob: Blob,

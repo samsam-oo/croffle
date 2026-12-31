@@ -385,6 +385,7 @@ mod tests {
                 batch: None,
                 quote: None,
                 sent_at: None,
+                files: None,
             }],
         };
         let mut incoming = room.clone();

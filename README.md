@@ -1385,7 +1385,8 @@ dc exec engine croffle-engine rooms-in-log status   # friend and group chats; al
 
 `rooms-in-log off` makes the app read friend and group chats from their
 original store again if they look wrong in the chat log. No message is lost,
-and the engine doesn't turn it back on by itself. `on` is refused until every
+and the engine doesn't turn it back on by itself. While it is off, images and
+files in these chats aren't shown and can't be sent. `on` is refused until every
 room in the log equals its original. Reload open pages after either.
 
 `pair` prints only the link on standard output and a hint on standard

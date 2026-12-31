@@ -27,6 +27,11 @@ import type {
  */
 const FIRST_ID = 2n ** 62n;
 
+/** The `n`th ID for what has no event, for a list of its own. */
+export function pendingId(n: number): bigint {
+  return FIRST_ID + BigInt(n);
+}
+
 /** Whether `id` is a pending message's rather than an event's cursor. */
 export function isPendingId(id: bigint): boolean {
   return id >= FIRST_ID;

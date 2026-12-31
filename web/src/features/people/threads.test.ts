@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useThreads } from "./threads";
+import { postPreview, useThreads } from "./threads";
 import type { Contact, Local, Message, People } from "./types";
 
 afterEach(() => {
@@ -11,6 +11,22 @@ afterEach(() => {
 });
 
 const ROOM = "legacy:room:7";
+
+it("says what a post without words came with", () => {
+  const post = {
+    cursor: 1n,
+    kind: "post",
+    botId: 0n,
+    actorId: 0n,
+    createdAtMs: 0n,
+    text: "",
+    author: "kai",
+    imageCount: 1,
+    fileCount: 2,
+  } as const;
+  expect(postPreview(undefined, post)).toBe("1 image, 2 files");
+  expect(postPreview(undefined, { ...post, text: "Look" })).toBe("Look");
+});
 
 /** A snapshot whose room `ROOM` has `count` messages of a friend. */
 function snapshot(count: number): People {

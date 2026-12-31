@@ -1,3 +1,4 @@
+import { attachmentsOf } from "../chat/attachments";
 import type { RoomParticipant } from "./roomMentions";
 
 /**
@@ -18,6 +19,8 @@ export interface RoomDraft {
 export class RoomDrafts {
   readonly #drafts = new Map<string, RoomDraft>();
   readonly #listeners = new Set<() => void>();
+  /** The images and files that go with them, by the chat of the room. */
+  readonly attachments = attachmentsOf(new Map());
 
   readonly subscribe = (onChange: () => void): (() => void) => {
     this.#listeners.add(onChange);
@@ -39,6 +42,6 @@ export class RoomDrafts {
 
   /** Whether any room has one. */
   holdsAny(): boolean {
-    return this.#drafts.size > 0;
+    return this.#drafts.size > 0 || this.attachments.holdsAny();
   }
 }

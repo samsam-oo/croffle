@@ -15,6 +15,7 @@ mod federation;
 mod group;
 mod questions;
 mod room_chats;
+mod room_files;
 mod room_log;
 
 fn contact<'a>(snapshot: &'a Value, peer: &Device) -> &'a Value {

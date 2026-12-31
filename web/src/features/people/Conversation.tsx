@@ -21,14 +21,18 @@ import { Badge, Button, cn, useWorkspaceShortcut } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { AskingContext } from "../chat/asking/cards";
 import { FriendCard } from "../chat/asking/FriendCard";
+import { spend } from "../chat/attachments";
 import { bubble } from "../chat/bubble";
 import { LogEdges } from "../chat/ChatHeader";
 import { DayDivider } from "../chat/DayDivider";
 import { dayKey } from "../chat/days";
+import { DropOverlay } from "../chat/DropOverlay";
+import { ImageGallery } from "../chat/ImageGallery";
 import { Kept, KeptList } from "../chat/kept";
 import { whileMarked } from "../chat/linked";
 import { LoadFailed, LogNotice } from "../chat/LogNotice";
 import { FieldBox, FieldDock } from "../chat/MessageField";
+import { MessageFiles } from "../chat/MessageFiles";
 import {
   MessageTime,
   type MessageAction,
@@ -43,12 +47,16 @@ import {
 } from "../chat/MessageLog";
 import { MessageRow, Sender } from "../chat/MessageRow";
 import { MessageSkeleton } from "../chat/MessageSkeleton";
-import { MessageText, type MessageMenuEvent } from "../chat/MessageText";
+import {
+  BubbleQuote,
+  MessageText,
+  type MessageMenuEvent,
+} from "../chat/MessageText";
 import { PlainText } from "../chat/PlainText";
 import { quoteText } from "../chat/quoteText";
 import { ReplyQuote, type Quoted } from "../chat/ReplyQuote";
 import { NotSent, Sending, SendProblem } from "../chat/SendState";
-import { reveal } from "../chat/text";
+import { attachmentsLabel, reveal } from "../chat/text";
 import type { ChatHistoryWindow } from "../chat/useChatHistory";
 import { useLatestRows } from "../chat/useLatestRows";
 import { useLogPages } from "../chat/useLogPages";
@@ -57,6 +65,8 @@ import {
   type MessageTarget,
 } from "../chat/useMessageActions";
 import { useMessageLog } from "../chat/useMessageLog";
+import { useChatDrop } from "../chat/useFileDrop";
+import { pendingId, type Attachments, type Engine } from "../connection";
 import { messageUrl, navigate, useRouteParam } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { BriefField } from "./BriefField";
@@ -65,7 +75,7 @@ import { QUIET, type RoomNow } from "./live";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { ReadBy, UnreadCount } from "./ReadBy";
 import { RoomField, type RoomFieldHandle } from "./RoomField";
-import { outgoing, readersOf, shownText } from "./roomLog";
+import { filesBlocked, outgoing, readersOf, shownText } from "./roomLog";
 import {
   chatParticipants,
   roomBotLabel,
@@ -313,6 +323,14 @@ function Waiting({
   );
 }
 
+/** The text of `post` on a line, or what it came with alone. */
+function wording({ text, attached }: Message, say = t): string {
+  return (
+    shownText(text, say) ||
+    attachmentsLabel(attached?.images ?? 0, attached?.files.length ?? 0, say)
+  );
+}
+
 /** The post that another one answers by name; null for one that is gone. */
 function quotedPost(
   { me, room: { members } }: Local,
@@ -321,7 +339,7 @@ function quotedPost(
 ): Quoted {
   if (post === null) return { state: "gone" };
   if (post === "loading") return { state: "loading" };
-  const { author, author_bot: bot, via_bot: viaBot, text } = post;
+  const { author, author_bot: bot, via_bot: viaBot } = post;
   const owner = members.find(({ id }) => id === author);
   return {
     state: "shown",
@@ -332,7 +350,7 @@ function quotedPost(
         : owner === undefined
           ? ""
           : memberLabel(owner, members),
-    text: quoteText(shownText(text, say)),
+    text: quoteText(wording(post, say)),
   };
 }
 
@@ -347,6 +365,10 @@ interface Unsent {
 /** What a room's rows get besides their own, the same for all. */
 interface PostContext extends Controls {
   readonly unsent: Unsent;
+  /** Where images and files are read; undefined where no post has any. */
+  readonly source: Pick<Engine, "key" | "log"> | undefined;
+  /** Asks for those that have not come once more. */
+  readonly onFetch: (() => void) | undefined;
   /** Tells who has read a post. */
   readonly onReaders: (post: string) => void;
   readonly peers: SharedThread["authors"];
@@ -443,6 +465,8 @@ const Post = memo(function Post({
   onMention,
   onOpen,
   unsent,
+  source,
+  onFetch,
   onReaders,
   row: {
     posts,
@@ -457,6 +481,7 @@ const Post = memo(function Post({
     live,
   },
   sending,
+  uploaded,
   unread,
   arriving,
   sought,
@@ -466,6 +491,8 @@ const Post = memo(function Post({
   readonly row: RoomRow;
   /** What the room does not have yet. */
   readonly sending: Sent | undefined;
+  /** This page's own copies of its images and files. */
+  readonly uploaded: Attachments | undefined;
   /** How many have yet to read it, where the row says so. */
   readonly unread: number;
   /** Goes to the post with that ID. */
@@ -499,6 +526,7 @@ const Post = memo(function Post({
     : members.find(({ id }) => id === message.author);
   const name = owner === undefined ? "" : memberLabel(owner, members);
   const text = shownText(message.text);
+  const { cursor, attached } = message;
   const refused = sending?.pending?.state === "not_sent" ? sending : undefined;
   const target: MessageTarget = {
     // Without an ID of the room's own, nothing can answer it yet.
@@ -506,9 +534,12 @@ const Post = memo(function Post({
     text,
     at,
     unsent: refused && {
-      edit: () => {
-        unsent.edit(refused);
-      },
+      edit:
+        attached !== undefined && uploaded === undefined
+          ? undefined
+          : () => {
+              unsent.edit(refused);
+            },
       discard: () => {
         unsent.discard(refused);
       },
@@ -527,6 +558,30 @@ const Post = memo(function Post({
       </span>
     ),
   );
+  const quote =
+    quoted === undefined ? undefined : (
+      <ReplyQuote
+        quoted={quotedPost(local, quoted)}
+        onOpen={
+          quoted === null || quoted === "loading"
+            ? undefined
+            : () => {
+                onOpen(quoted.id);
+              }
+        }
+      />
+    );
+  const wordless = text === "" && attached !== undefined;
+  // One that waits since before this page has no event to read them from.
+  const shows =
+    source === undefined || cursor === undefined || attached === undefined
+      ? undefined
+      : { source, cursor, ...attached };
+  const openActions = wordless
+    ? (event: MessageMenuEvent) => {
+        onActions(event, target);
+      }
+    : undefined;
   // A post that was there, or came in out of sight, never arrives.
   const [fresh, setFresh] = useState(
     () => arriving !== null && !document.hidden,
@@ -663,7 +718,7 @@ const Post = memo(function Post({
             ),
           })}
           <MessageText
-            text={shownText(question.text)}
+            text={wording(question)}
             onQuickActions={(event) => {
               onActions(event, {
                 key: question.id,
@@ -674,6 +729,40 @@ const Post = memo(function Post({
             className="rounded-sm wrap-break-word whitespace-pre-wrap"
           />
         </blockquote>
+      ) : null}
+      {wordless && quote !== undefined ? (
+        <div data-slot="bubble" className={cn(bubble(mine, false))}>
+          <BubbleQuote>{quote}</BubbleQuote>
+        </div>
+      ) : null}
+      {shows === undefined || shows.images === 0 ? null : (
+        <ImageGallery
+          engine={shows.source}
+          cursor={shows.cursor}
+          count={shows.images}
+          previews={uploaded?.images}
+          linked={linked && wordless}
+          onRetry={onFetch}
+          onQuickActions={openActions}
+        />
+      )}
+      {shows === undefined || shows.files.length === 0 ? null : (
+        <MessageFiles
+          engine={shows.source}
+          cursor={shows.cursor}
+          count={shows.files.length}
+          sent={uploaded?.files}
+          listed={shows.files}
+          mine={mine}
+          linked={linked && wordless && shows.images === 0}
+          onRetry={onFetch}
+          onQuickActions={openActions}
+        />
+      )}
+      {wordless && shows === undefined ? (
+        <p className={cn(bubble(mine, end), "text-muted-foreground")}>
+          {wording(message)}
+        </p>
       ) : null}
       {live?.text === null ? (
         <p className={cn(bubble(mine, end), "text-muted-foreground")}>
@@ -692,26 +781,13 @@ const Post = memo(function Post({
             ),
           })}
         </p>
-      ) : (
+      ) : wordless ? null : (
         <MessageText
           text={text}
           writing={live !== undefined}
           participants={mentionable}
           allMentions={local.local === true}
-          quote={
-            quoted === undefined ? undefined : (
-              <ReplyQuote
-                quoted={quotedPost(local, quoted)}
-                onOpen={
-                  quoted === null || quoted === "loading"
-                    ? undefined
-                    : () => {
-                        onOpen(quoted.id);
-                      }
-                }
-              />
-            )
-          }
+          quote={quote}
           linked={linked}
           onQuickActions={(event) => {
             if (live === undefined) onActions(event, target);
@@ -995,6 +1071,7 @@ function RoomLog({
                 row={row}
                 // The room's own post has an ID of its own.
                 sending={own?.key === post ? own : undefined}
+                uploaded={own?.uploaded}
                 // As with its time, the last of a run speaks for the others
                 // that as many have read.
                 unread={
@@ -1364,6 +1441,16 @@ function Messages({
       ? participants[0]
       : undefined;
   const field = useRef<RoomFieldHandle>(null);
+  const drop = useChatDrop(field);
+  const engine = stream?.engine;
+  const { key, log } = engine ?? {};
+  const source = useMemo(
+    () =>
+      key === undefined
+        ? undefined
+        : { key, ...(log === undefined ? {} : { log }) },
+    [key, log],
+  );
   const [brief, setBrief] = useState<Brief | null>(null);
   const posted = useRef(0);
   const [outbox, setOutbox] = useState<readonly Sent[]>([]);
@@ -1381,9 +1468,11 @@ function Messages({
       : next;
   });
   if (learned.some((entry, at) => entry !== outbox[at])) setOutbox(learned);
-  async function publish(action: SendAction) {
+  async function publish(action: SendAction, uploaded?: Attachments) {
     posted.current += 1;
     const entry = {
+      id: pendingId(posted.current),
+      ...(uploaded === undefined ? {} : { uploaded }),
       key: `sent:${String(posted.current)}`,
       action,
       after:
@@ -1395,6 +1484,7 @@ function Messages({
     setOutbox((current) => [...current, entry]);
     try {
       await run(action);
+      if (uploaded !== undefined) spend(uploaded);
     } catch (error) {
       setOutbox((current) =>
         current.filter((other) => other.key !== entry.key),
@@ -1402,6 +1492,7 @@ function Messages({
       throw error;
     }
   }
+  const chat = local.log?.session;
   const unsent = useMemo<Unsent>(() => {
     const act = (op: "resend" | "discard", { key, pending }: Sent) => {
       if (pending === undefined) return;
@@ -1422,6 +1513,8 @@ function Messages({
       edit: (entry) => {
         // Never over what is written meanwhile.
         if ((drafts.get(id)?.text ?? "") !== "") return;
+        if (entry.uploaded !== undefined && chat !== undefined)
+          drafts.attachments.restore(BigInt(chat), entry.uploaded);
         drafts.set(id, {
           text: entry.action.text,
           bots: undefined,
@@ -1434,7 +1527,7 @@ function Messages({
         act("discard", entry);
       },
     };
-  }, [busy, drafts, id, run]);
+  }, [busy, chat, drafts, id, run]);
   const [reading, setReading] = useState<string | null>(null);
   // Only a public message answers a post, and only while one can be written.
   const writing = status === "active" && !brief;
@@ -1474,19 +1567,18 @@ function Messages({
   useLayoutEffect(() => {
     pressed.current = local;
   });
-  const session = local.log?.session;
   const urlOf = useCallback(
     (key: string) => {
       const cursor = pressed.current.room.messages.find(
         (message) => message.id === key,
       )?.cursor;
-      return session === undefined || cursor === undefined
+      return chat === undefined || cursor === undefined
         ? null
-        : messageUrl(BigInt(session), cursor);
+        : messageUrl(BigInt(chat), cursor);
     },
-    [session],
+    [chat],
   );
-  const logged = session !== undefined && direct !== true;
+  const logged = chat !== undefined && direct !== true;
   const others = useCallback(
     ({ key }: MessageTarget): readonly MessageAction[] =>
       logged && key !== undefined
@@ -1521,6 +1613,8 @@ function Messages({
         stream={stream}
         sent={sent}
         unsent={unsent}
+        source={source}
+        onFetch={stream?.onFetch}
         onReaders={setReading}
         onCopy={copy}
         onActions={onActions}
@@ -1544,8 +1638,9 @@ function Messages({
   );
   if (status !== "active") {
     if (brief) setBrief(null);
+    // As below, or the log would start anew when the chat ends.
     return (
-      <>
+      <div className="contents">
         {timeline}
         <p
           role="status"
@@ -1553,7 +1648,7 @@ function Messages({
         >
           {t(direct ? "people.chat.closed" : "people.room.closed")}
         </p>
-      </>
+      </div>
     );
   }
 
@@ -1587,10 +1682,12 @@ function Messages({
   if (brief && !sender) setBrief(null);
   // A friend with a bot here does not see this chat, so nobody is told.
   const live = !direct && local.log?.can.has("live") === true;
+  const blocked = filesBlocked(local);
 
   return (
-    <>
+    <div className="contents" {...drop.bind}>
       {timeline}
+      {drop.over ? <DropOverlay /> : null}
       <FieldDock scrolls={brief !== null}>
         {live && stream !== undefined ? (
           <TypingLine local={local} stream={stream} />
@@ -1639,33 +1736,56 @@ function Messages({
             }
             quotedOf={answers ? quotedOf : undefined}
             onTyping={live ? stream?.onTyping : undefined}
-            send={(text, targets, quote) => {
-              const answered = quote === undefined ? {} : { quote };
+            attaching={
+              engine === undefined ||
+              chat === undefined ||
+              blocked === undefined
+                ? undefined
+                : { engine, chat: BigInt(chat), blocked }
+            }
+            send={(text, targets, quote, uploaded) => {
+              const more = {
+                ...(quote === undefined ? {} : { quote }),
+                ...(uploaded === undefined
+                  ? {}
+                  : {
+                      image_ids: uploaded.imageIds,
+                      file_ids: uploaded.fileIds,
+                    }),
+              };
               if (targets.length > 1) {
-                return publish({
+                return publish(
+                  {
+                    op: "send",
+                    room: id,
+                    text,
+                    target: null,
+                    via_bot: false,
+                    ...more,
+                    targets: targets.map(({ owner, bot }) =>
+                      bot.id === undefined
+                        ? { user: owner }
+                        : { user: owner, bot_id: bot.id },
+                    ),
+                  },
+                  uploaded,
+                );
+              }
+              const to = soleBot ?? targets[0];
+              return publish(
+                {
                   op: "send",
                   room: id,
                   text,
-                  target: null,
+                  target: to?.owner ?? null,
                   via_bot: false,
-                  ...answered,
-                  targets: targets.map(({ owner, bot }) =>
-                    bot.id === undefined
-                      ? { user: owner }
-                      : { user: owner, bot_id: bot.id },
-                  ),
-                });
-              }
-              const to = soleBot ?? targets[0];
-              return publish({
-                op: "send",
-                room: id,
-                text,
-                target: to?.owner ?? null,
-                via_bot: false,
-                ...answered,
-                ...(to?.bot.id === undefined ? {} : { target_bot: to.bot.id }),
-              });
+                  ...more,
+                  ...(to?.bot.id === undefined
+                    ? {}
+                    : { target_bot: to.bot.id }),
+                },
+                uploaded,
+              );
             }}
           />
         </Activity>
@@ -1689,7 +1809,7 @@ function Messages({
           />
         ) : null}
       </FieldDock>
-    </>
+    </div>
   );
 }
 

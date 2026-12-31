@@ -47,8 +47,8 @@ async fn rows(pool: &PgPool, room: &Value, ordering: bool) -> Vec<Row> {
 }
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
-struct Chat {
-    id: i64,
+pub(super) struct Chat {
+    pub(super) id: i64,
     title: String,
     archived: bool,
     channel_only: bool,
@@ -56,7 +56,7 @@ struct Chat {
     history_end: i64,
 }
 
-async fn chat(pool: &PgPool, room: &Value) -> Option<Chat> {
+pub(super) async fn chat(pool: &PgPool, room: &Value) -> Option<Chat> {
     sqlx::query_as(
         "SELECT id, title, archived, channel_only, folder_id, history_end \
          FROM croffle.chat_sessions WHERE room = $1",
@@ -68,7 +68,7 @@ async fn chat(pool: &PgPool, room: &Value) -> Option<Chat> {
 }
 
 /// The account's workspace; that of the owner is the primary one.
-fn workspace(harness: &Harness, owner: &Device, person: &Device) -> PgPool {
+pub(super) fn workspace(harness: &Harness, owner: &Device, person: &Device) -> PgPool {
     if person.user == owner.user {
         harness.pool.clone()
     } else {
@@ -701,9 +701,14 @@ const WIDE: &[&str] = &[
     "chat/tree/latest.rs",
     // The chat screen.
     "events.rs",
+    // The pictures and files of an event, for the app alone.
+    "files.rs",
+    "images.rs",
     // What asks for the user, and alerts, which name nobody and quote nothing.
     "inbox/social.rs",
     "notifications/rooms.rs",
+    // Copies the files of posts to those who have the posts.
+    "people/files.rs",
     // The rooms as the app lists them.
     "people/heads.rs",
     // Writes and compares the copies.
@@ -727,8 +732,6 @@ const RECORDS: &[&str] = &[
     "chat/handoff.rs",
     "chat/rewind.rs",
     "db/importer.rs",
-    "files.rs",
-    "images.rs",
     "inbox.rs",
     "integrations/tests/engine.rs",
 ];

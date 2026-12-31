@@ -23,13 +23,7 @@ pub(crate) struct Upload {
 
 impl Upload {
     pub(crate) fn new(meta: v1::RpcUpload) -> Result<Self, Fault> {
-        let kind = match meta.kind.as_str() {
-            "text" => Kind::Text,
-            "csv" => Kind::Csv,
-            "xlsx" => Kind::Xlsx,
-            "pdf" => Kind::Pdf,
-            _ => return Err(Fault::Invalid),
-        };
+        let kind = Kind::parse(&meta.kind).ok_or(Fault::Invalid)?;
         if meta.token.len() != 16
             || !valid_name(&meta.name)
             || meta.size == 0
@@ -169,7 +163,7 @@ pub(crate) async fn list(
     state: &AppState,
     request: v1::RpcListFiles,
 ) -> Result<v1::RpcFiles, Fault> {
-    let files = visible_files(&state.pool, request.cursor)
+    let files = visible_files(state, request.cursor)
         .await?
         .into_iter()
         .map(|file| v1::RpcFile {
@@ -188,14 +182,8 @@ pub(crate) async fn download(
 ) -> Result<v1::RpcData, Fault> {
     let index = i16::try_from(request.index).map_err(|_| Fault::Invalid)?;
     let offset = i32::try_from(request.offset).map_err(|_| Fault::Invalid)?;
-    let (size, data) = visible_data(
-        &state.pool,
-        request.cursor,
-        index,
-        offset,
-        RPC_CHUNK_BYTES as i32,
-    )
-    .await?;
+    let (size, data) =
+        visible_data(state, request.cursor, index, offset, RPC_CHUNK_BYTES as i32).await?;
     Ok(v1::RpcData {
         offset: request.offset,
         size: size as u32,

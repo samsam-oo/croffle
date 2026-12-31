@@ -2,6 +2,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 
 import type { ChatEvent, ChatRoom, RoomSignal } from "../features/connection";
 import { PostSchema } from "../generated/croffle/v1/envelope_pb";
+import { LAKE, named, PLAN } from "./media";
 import {
   ASKING_CHAT,
   FAR_OFFER,
@@ -74,7 +75,7 @@ export type RoomDraft = Pick<
   ChatEvent,
   "kind" | "sessionId" | "text" | "createdAtMs" | "post"
 > &
-  Partial<Pick<ChatEvent, "botId">>;
+  Partial<Pick<ChatEvent, "botId" | "imageCount" | "fileCount">>;
 
 type Fields = Omit<MessageInitShape<typeof PostSchema>, "$typeName" | "id"> & {
   readonly id?: string;
@@ -92,11 +93,15 @@ function draft(
   at: number,
   { id = newId(), step = "message", ...fields }: Fields,
 ): RoomDraft {
+  const { files = [] } = fields;
+  const images = files.filter(({ image }) => image).length;
   return {
     kind: step === "note" ? "post_note" : "post",
     sessionId: BigInt(sessionId),
     text,
     createdAtMs: BigInt(at),
+    imageCount: images,
+    fileCount: files.length - images,
     post: create(PostSchema, { id, step, ...fields }),
   };
 }
@@ -170,6 +175,12 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
         "Perfect. I'll send the invitation at 9:55.",
         { author: ME },
       ],
+      [
+        9 * MINUTE,
+        "This is the picture for the invitation, and the plan.",
+        { author: IVY, files: named([LAKE], [PLAN]) },
+      ],
+      [8 * MINUTE, "", { author: NOOR, files: named(["5d".repeat(16)], []) }],
       [
         8 * MINUTE,
         words.near,
@@ -394,7 +405,7 @@ export function roomHeads(): readonly unknown[] {
         last_seq: last(id),
         reads: {},
         named: true,
-        can: ["room_log", "live"],
+        can: ["room_log", "live", "files"],
         behind: [],
         pending: [],
         ...fields,
@@ -465,7 +476,13 @@ interface Change {
     readonly bot_id?: number;
   }[];
   readonly quote?: string;
+  readonly image_ids?: readonly string[];
+  readonly file_ids?: readonly string[];
 }
+
+/** The message at `cursor` of the preview. */
+export const messageAt = (cursor: bigint) =>
+  demo?.events().find((event) => event.cursor === cursor);
 
 /** Applies a change to one of these rooms; undefined for any other. */
 export function changeRoom(change: Change): unknown {
@@ -473,6 +490,7 @@ export function changeRoom(change: Change): unknown {
   if (!ROOM_IDS.has(room)) return undefined;
   switch (op) {
     case "typing":
+    case "fetch":
       return { ok: true };
     case "rename": {
       const from = demo?.chats().find((entry) => entry.room === room)?.title;
@@ -494,7 +512,8 @@ export function changeRoom(change: Change): unknown {
       ? [{ user: change.target, bot_id: change.target_bot }]
       : []);
   const batch = to.length > 1 ? newId() : "";
-  if (to.length === 0) post(room, text, { author: ME, quote });
+  const files = named(change.image_ids ?? [], change.file_ids ?? []);
+  if (to.length === 0) post(room, text, { author: ME, quote, files });
   for (const [index, { user, bot_id: known }] of to.entries()) {
     const id = index === 0 && batch !== "" ? batch : newId();
     const bot = known ?? FERN;
@@ -503,6 +522,7 @@ export function changeRoom(change: Change): unknown {
       author: ME,
       quote,
       batch,
+      files: index === 0 ? files : [],
       to: user,
       toBot: BigInt(bot),
     });

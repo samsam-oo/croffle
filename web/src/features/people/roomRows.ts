@@ -1,4 +1,5 @@
 import { dayStarts } from "../chat/days";
+import type { Attachments } from "../connection";
 import type { LiveAnswer } from "./live";
 import { isMine, newName, rosterBot } from "./roomLog";
 import type { Action, Local, Member, Message, PendingPost } from "./types";
@@ -63,6 +64,10 @@ export type SendAction = Extract<Action, { op: "send" }>;
 
 /** A post of mine shown before the room has it. */
 export interface Sent {
+  /** What stands in for the cursor of its event. */
+  readonly id?: bigint;
+  /** This page's own copies of its images and files. */
+  readonly uploaded?: Attachments;
   /** Names it in the list, also once it has an ID. */
   readonly key: string;
   readonly action: SendAction;
@@ -77,7 +82,22 @@ export interface Sent {
 }
 
 /** What the room will hold for `sent`: a post, or a question to each target. */
-function provisional({ key, action }: Sent, me: string): Message[] {
+function provisional(
+  { key, action, id, uploaded, pending }: Sent,
+  me: string,
+): Message[] {
+  const attached =
+    uploaded === undefined
+      ? pending?.attached
+      : {
+          images: uploaded.images.length,
+          files: uploaded.files.map(({ name, type, data }) => ({
+            name,
+            type,
+            bytes: data.size,
+            truncated: false,
+          })),
+        };
   const post = {
     id: key,
     author: me,
@@ -89,6 +109,8 @@ function provisional({ key, action }: Sent, me: string): Message[] {
     reply_to: null,
     text: action.text,
     via_bot: false,
+    ...(id === undefined ? {} : { cursor: id }),
+    ...(attached === undefined ? {} : { attached }),
   };
   return (
     action.targets?.map(({ user, bot_id: bot }, index) => ({
@@ -124,7 +146,7 @@ function withSent(
       entry.post === undefined
         ? (message.seq ?? index + 1) > entry.after &&
           !keys.has(message.id) &&
-          isMine(message, me, entry.action.text)
+          isMine(message, me, entry.action)
         : message.id === entry.post,
     );
     if (post === undefined && entry.post !== undefined) continue;

@@ -35,6 +35,7 @@ use tokio_tungstenite::tungstenite::{self, Bytes};
 use url::Url;
 
 use super::outbox::{self, Lease, Outcome};
+use super::transfers::{self, Fetch, Transfers};
 use super::{Delivery, EXCHANGE, Receipt, arrival, auth, authenticate, authorize, dial, signals};
 use crate::Fault;
 use crate::chat::Pass;
@@ -45,10 +46,15 @@ use crate::people::live::{Origin, Signal};
 
 pub(crate) const PATH: &str = "/api/federation/link";
 /// What this version supports, by the names all versions share.
-pub(crate) const FEATURES: [&str; 3] = ["room_log", signals::FEATURE, "asks"];
+pub(crate) const FEATURES: [&str; 4] = [
+    "room_log",
+    signals::FEATURE,
+    "asks",
+    crate::people::files::FEATURE,
+];
 const MAX_FEATURES: usize = 32;
 
-/// The first message, and any reply.
+/// The first message, and any reply but a part of a file.
 const MAX_REPLY: usize = 4 * 1024;
 /// Time to say who is calling.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -92,12 +98,14 @@ struct Hello {
 enum Frame {
     Deliver(Delivery),
     Signal(Value),
+    Fetch(Fetch),
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Sent<'a> {
     Signal(&'a Signal),
+    Fetch(&'a Fetch),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -109,6 +117,10 @@ enum Reply {
     Receipt(Receipt),
     /// Not decided. The same delivery may come again.
     Deferred,
+    /// The part asked for, in base64.
+    Part(String),
+    /// It is not here, or not for the caller. Which one is not told.
+    NoPart,
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<Bytes, Fault> {
@@ -433,14 +445,17 @@ async fn keep(
     while !to.ending.load(Ordering::Acquire) {
         let began = Instant::now();
         let mut waiting = None;
-        let Err(fault) = session(&state, &peer, &to, &mut queue, &mut waiting).await;
+        let mut transfers = Transfers::new();
+        let Err(fault) =
+            session(&state, &peer, &to, &mut queue, &mut waiting, &mut transfers).await;
         to.open.store(false, Ordering::Release);
         tracing::debug!(federation.fault = fault.code(), "federation link down");
+        let pool = state.accounts.control();
         if let Some(Waiting { lease, .. }) = waiting {
-            let pool = state.accounts.control();
             // A lease that is not given back ends by itself.
             let _ = outbox::settle(pool, &peer, &lease, Outcome::Deferred(BACK_OFF)).await;
         }
+        transfers.stop(pool).await;
         state.links.0.exchange.notify_one();
         while queue.try_recv().is_ok() {}
         if began.elapsed() >= STEADY {
@@ -472,6 +487,7 @@ async fn session(
     to: &Destination,
     queue: &mut mpsc::Receiver<Signal>,
     waiting: &mut Option<Waiting>,
+    transfers: &mut Transfers,
 ) -> Result<Infallible, Fault> {
     let pool = state.accounts.control();
     let mut tx = pool.begin().await?;
@@ -493,6 +509,7 @@ async fn session(
     }
     to.open.store(true, Ordering::Release);
 
+    let fetches = features.iter().any(|f| f == crate::people::files::FEATURE);
     let mut released = false;
     let mut due = Some(Instant::now());
     let mut missed = 0;
@@ -531,19 +548,34 @@ async fn session(
                 }
             }
         }
+        if fetches && let Some(fetch) = transfers.next(pool, peer).await? {
+            ask(&mut socket, pool, peer, &own, &fetch).await?;
+        }
         let until = waiting.as_ref().map(|waiting| waiting.until);
         let next = until.or(due);
+        let transfer = transfers.due().filter(|_| fetches);
         tokio::select! {
             message = socket.next() => {
                 missed = 0;
                 match message {
                     Some(Ok(tungstenite::Message::Binary(bytes))) => {
-                        let Waiting { lease, .. } = waiting.take().ok_or(Fault::Invalid)?;
                         let reply = serde_json::from_slice(&bytes).map_err(|_| Fault::Invalid);
+                        let part = match &reply {
+                            Ok(Reply::Part(part)) => Some(Some(part.as_str())),
+                            Ok(Reply::NoPart) => Some(None),
+                            _ => None,
+                        };
+                        if let Some(part) = part {
+                            if let Some(fetch) = transfers.take(state, part).await? {
+                                ask(&mut socket, pool, peer, &own, &fetch).await?;
+                            }
+                            continue;
+                        }
+                        let Waiting { lease, .. } = waiting.take().ok_or(Fault::Invalid)?;
                         let outcome = reply.and_then(|reply| match reply {
                             Reply::Receipt(receipt) => receipt.outcome(&lease.key),
                             Reply::Deferred => Ok(Outcome::Deferred(BACK_OFF)),
-                            Reply::Welcome { .. } => Err(Fault::Invalid),
+                            _ => Err(Fault::Invalid),
                         });
                         let broken = outcome.as_ref().err().copied();
                         let outcome = outcome.unwrap_or(Outcome::Deferred(BACK_OFF));
@@ -557,7 +589,15 @@ async fn session(
                     _ => return Err(Fault::Unavailable),
                 }
             }
-            () = to.wake.notified() => due = Some(Instant::now()),
+            () = to.wake.notified() => {
+                due = Some(Instant::now());
+                transfers.wake();
+            }
+            () = time::sleep_until(transfer.unwrap_or_else(Instant::now)), if transfer.is_some() => {
+                if transfers.overdue() {
+                    return Err(Fault::Unavailable);
+                }
+            }
             Some(signal) = queue.recv() => {
                 authorize(pool, peer, &own).await?;
                 let bytes = encode(&Sent::Signal(&signal))?;
@@ -578,6 +618,18 @@ async fn session(
             }
         }
     }
+}
+
+async fn ask(
+    socket: &mut Socket,
+    pool: &PgPool,
+    peer: &str,
+    own: &str,
+    fetch: &Fetch,
+) -> Result<(), Fault> {
+    authorize(pool, peer, own).await?;
+    let bytes = encode(&Sent::Fetch(fetch))?;
+    write(socket, tungstenite::Message::Binary(bytes)).await
 }
 
 /// The marks the other server may have missed while no link was open.
@@ -647,8 +699,8 @@ async fn open(
     }
     let stream = response.upgrade().await.map_err(|_| Fault::Unavailable)?;
     let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_REPLY))
-        .max_frame_size(Some(MAX_REPLY));
+        .max_message_size(Some(transfers::MAX_REPLY))
+        .max_frame_size(Some(transfers::MAX_REPLY));
     let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, Some(config)).await;
     write(&mut socket, tungstenite::Message::Binary(hello)).await?;
     loop {
@@ -701,7 +753,7 @@ pub(crate) async fn upgrade(
         .max_message_size(super::MAX_BYTES)
         .max_frame_size(super::MAX_BYTES)
         .write_buffer_size(0)
-        .max_write_buffer_size(4 * MAX_REPLY)
+        .max_write_buffer_size(2 * transfers::MAX_REPLY)
         .on_upgrade(move |mut socket| async move {
             let _place = place;
             let Err(fault) = serve(&mut socket, &state, &origin, stranger).await;
@@ -816,6 +868,11 @@ async fn frames(
             Frame::Signal(signal) => {
                 authorize(pool, peer, own).await?;
                 shown.take(pool, &state.live, peer, signal).await?;
+            }
+            Frame::Fetch(fetch) => {
+                authorize(pool, peer, own).await?;
+                let part = fetch.answer(pool, peer).await?;
+                reply(socket, &part.map_or(Reply::NoPart, Reply::Part)).await?;
             }
         }
     }

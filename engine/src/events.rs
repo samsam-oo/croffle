@@ -62,6 +62,7 @@ use tokio::sync::broadcast;
 
 use crate::ai::tools::{manage, secret_input};
 use crate::nodes::Image;
+use crate::people::files::RoomFile;
 use crate::screenshots::{self, Shot};
 use crate::{Fault, guard};
 
@@ -106,6 +107,9 @@ pub(crate) struct Post {
     pub(crate) quote: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) batch: Option<String>,
+    /// As many as its event counts pictures and files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) files: Vec<RoomFile>,
 }
 
 impl Post {
@@ -122,6 +126,7 @@ impl Post {
             answers: self.answers.unwrap_or_default(),
             quote: self.quote.unwrap_or_default(),
             batch: self.batch.unwrap_or_default(),
+            files: self.files.into_iter().map(RoomFile::wire).collect(),
         }
     }
 }

@@ -15,6 +15,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::{Fault, Message, Timeline, id, normalize_roster, policy};
 use crate::federation::{enqueue_needing, settings, supports};
+use crate::people::files;
 
 pub(super) use delivery::{audience, broadcast, departure};
 pub(crate) use pending::{PendingPost, discard, resend, unsent, waiting};
@@ -100,7 +101,8 @@ const OLD_FIELDS: [&str; 10] = [
     "batch",
 ];
 
-/// What every server must support that stores `messages`, a JSON array.
+/// What every server must support that stores `messages`, a JSON array. All that
+/// take files take the other additions.
 fn needs(messages: &Value) -> &'static [&'static str] {
     let old = |message: &Value| {
         message["kind"]
@@ -111,6 +113,9 @@ fn needs(messages: &Value) -> &'static [&'static str] {
                 .is_some_and(|fields| fields.keys().all(|key| OLD_FIELDS.contains(&key.as_str())))
     };
     match messages.as_array() {
+        Some(messages) if messages.iter().any(|message| !message["files"].is_null()) => {
+            &["room_log", files::FEATURE]
+        }
         Some(messages) if !messages.iter().all(old) => &["room_log"],
         _ => &[],
     }
@@ -388,5 +393,11 @@ mod tests {
             newer[key] = value;
             assert_eq!(needs(&json!([message(), newer])), ["room_log"], "{key}");
         }
+        let mut with_files = message();
+        with_files["files"] = json!([{"id":"a"}]);
+        assert_eq!(
+            needs(&json!([message(), with_files])),
+            ["room_log", "files"]
+        );
     }
 }

@@ -1,5 +1,12 @@
-import { create } from "@bufbuild/protobuf";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -47,6 +54,7 @@ interface PostFields {
   readonly answers?: string;
   readonly quote?: string;
   readonly batch?: string;
+  readonly files?: NonNullable<MessageInitShape<typeof PostSchema>["files"]>;
 }
 
 /** The entry numbered `seq` of the room, an hour before noon by default. */
@@ -56,7 +64,10 @@ function entry(
   { id = `p${String(seq)}`, author = "kai", ...fields }: PostFields = {},
 ): ChatEvent {
   const { authorBot = 0, toBot = 0, step = "message", ...post } = fields;
+  const images = post.files?.filter(({ image }) => image).length ?? 0;
   return create(EventSchema, {
+    imageCount: images,
+    fileCount: (post.files?.length ?? 0) - images,
     cursor: BigInt(100 + seq),
     kind: step === "note" ? "post_note" : "post",
     sessionId: BigInt(SESSION),
@@ -135,7 +146,11 @@ function open(
         ...head,
       },
     };
-    const engine = engineWith(events);
+    const engine = {
+      ...engineWith(events),
+      uploadImage: () => Promise.resolve("1".repeat(32)),
+      uploadFile: () => Promise.resolve("2".repeat(32)),
+    };
     const stream: RoomStream = {
       engine: posts === undefined ? engine : { ...engine, posts },
       histories,
@@ -143,6 +158,7 @@ function open(
       cursor: null,
       visits: 0,
       onTyping,
+      onFetch: vi.fn(),
       onLatest: vi.fn(),
     };
     return (
@@ -453,6 +469,88 @@ describe("typing", () => {
     ).toBeVisible();
     await user.type(field(), "a");
     expect(onTyping).not.toHaveBeenCalled();
+  });
+});
+
+describe("images and files", () => {
+  const FILES = { can: new Set(["room_log", "live", "files"] as const) };
+  const notes = { name: "notes.txt", type: "text", size: 5 };
+  const chosen = {
+    dataTransfer: {
+      files: [new File(["hello"], "notes.txt")],
+      types: ["Files"],
+      dropEffect: "none",
+    },
+  };
+
+  it("go with a message, also alone, and stay one post once it is there", async () => {
+    const { user, run, log, show } = open([entry(1, "Hello")], { log: FILES });
+    fireEvent.drop(screen.getByRole("log"), chosen);
+    expect(
+      await screen.findByRole("button", { name: "Remove notes.txt" }),
+    ).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => {
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+          op: "send",
+          text: "",
+          image_ids: [],
+          file_ids: ["2".repeat(32)],
+        }),
+      );
+    });
+    expect(screen.queryByRole("button", { name: /^Remove/u })).toBeNull();
+    expect(log().getByText("notes.txt")).toBeVisible();
+    show(
+      [
+        entry(1, "Hello"),
+        entry(2, "", {
+          author: "lea",
+          files: [{ id: "f".repeat(32), ...notes }],
+        }),
+      ],
+      FILES,
+    );
+    expect(log().getAllByText("notes.txt")).toHaveLength(1);
+  });
+
+  it("come back to the field when the message is refused", async () => {
+    const { user, run } = open([entry(1, "Hello")], { log: FILES });
+    run.mockRejectedValue(new Error("refused"));
+    fireEvent.drop(screen.getByRole("log"), chosen);
+    await screen.findByRole("button", { name: "Remove notes.txt" });
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(
+      await screen.findByRole("button", { name: "Remove notes.txt" }),
+    ).toBeVisible();
+  });
+
+  it("are not taken while someone's server is older, and it says whose", () => {
+    open([entry(1, "Hello")], {
+      log: { can: new Set(["room_log"]), behind: ["Ben"] },
+    });
+    fireEvent.drop(screen.getByRole("log"), chosen);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Images and files can’t be sent here yet. The Croffle server of Ben needs an update first.",
+    );
+    expect(screen.queryByText("notes.txt")).toBeNull();
+  });
+
+  it("have a name before they are there, and quote as what they are", () => {
+    const { log } = open([
+      entry(1, "", {
+        id: "sent",
+        files: [
+          { id: "1".repeat(32), type: "image/png", size: 9, image: true },
+          { id: "2".repeat(32), ...notes },
+        ],
+      }),
+      entry(2, "Nice", { author: "ben", quote: "sent" }),
+    ]);
+    expect(log().getByRole("group", { name: "1 image" })).toBeVisible();
+    expect(log().getByText("notes.txt")).toBeVisible();
+    expect(log().getByText("1 image, 1 file")).toBeVisible();
   });
 });
 

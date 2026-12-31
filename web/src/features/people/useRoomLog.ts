@@ -20,6 +20,8 @@ export interface RoomStream {
   readonly visits: number;
   /** Tells the others that the user here is typing. */
   readonly onTyping: () => void;
+  /** Has the engine ask again for images and files that have not come. */
+  readonly onFetch: () => void;
   /** The address lets go of the message it names. */
   readonly onLatest: () => void;
 }

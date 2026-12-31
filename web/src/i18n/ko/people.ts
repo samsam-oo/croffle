@@ -229,6 +229,10 @@ export default {
   "people.rename.older":
     "아직 이 채팅의 이름을 바꿀 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.rename.unavailable": "지금은 이 채팅의 이름을 바꿀 수 없어요.",
+  "people.files.older":
+    "아직 여기에 이미지와 파일을 보낼 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
+  "people.files.unavailable":
+    "지금은 이 채팅에 이미지와 파일을 보낼 수 없어요.",
 
   "people.review": "비공개 요청",
   "people.review.allow": "한 번 허용",
@@ -319,6 +323,8 @@ export default {
     "멤버의 작업 공간을 만들 수 없어요. 서버 운영자에게 데이터베이스 권한을 확인해 달라고 요청해 주세요.",
   "people.problem.notShared":
     "모두가 서로 친구이고, 각 봇이 모두에게 공유되어 있어야 해요.",
+  "people.problem.filesOldServer":
+    "보내지 못했어요. 상대방의 Croffle 서버를 업데이트해야 이미지와 파일을 받을 수 있어요.",
   "people.problem.privateDenied":
     "이 비공개 채팅에 접근할 수 없어요. 새로고침하고 다시 시도해 주세요.",
   "people.problem.privateUnsupported":

@@ -516,6 +516,7 @@ impl Said {
                 batch: None,
                 quote: None,
                 sent_at: None,
+                files: None,
             };
             transport::post(state, &self.room, message).await
         };

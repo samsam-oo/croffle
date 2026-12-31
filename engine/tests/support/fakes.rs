@@ -374,7 +374,8 @@ need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
 # A question of a friend or a shared room, whatever the account's plan: a
 # turn with the croffle tool, never an isolated run.
 case "$line" in
-*'"text":"Croffle People: answer'*) [ -z "$review" ] || exit 3; plan=people ;;
+*'"text":"Croffle People: answer'*|*'</croffle-files>\n\nCroffle People: answer'*)
+  [ -z "$review" ] || exit 3; plan=people ;;
 esac
 if [ -n "$review" ]; then
   if naming "$line"; then
@@ -880,7 +881,8 @@ if [ -n "$review" ]; then
 fi
 # A question of a friend or a shared room, as in the fake Codex.
 case "$line" in
-*'"content":"Croffle People: answer'*) [ -z "$review" ] || exit 3; plan=people ;;
+*'"content":"Croffle People: answer'*|*'</croffle-files>\n\nCroffle People: answer'*)
+  [ -z "$review" ] || exit 3; plan=people ;;
 esac
 # Every run that reaches its turn, naming a chat aside, is a line of
 # `$REC/tuning-claude`: account, model, effort, Fast mode.

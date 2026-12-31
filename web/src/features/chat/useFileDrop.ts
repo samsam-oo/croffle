@@ -45,7 +45,9 @@ export function useFileDrop(
  * message being written there. A place within it that takes files itself, such
  * as a question's file field, and a dialog keep their own.
  */
-export function useChatDrop(composer: RefObject<ComposerHandle | null>): {
+export function useChatDrop(
+  composer: RefObject<Pick<ComposerHandle, "canAttach" | "attach"> | null>,
+): {
   readonly over: boolean;
   readonly bind: FileDropProps;
 } {

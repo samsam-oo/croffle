@@ -91,6 +91,9 @@ pub const MAX_CHAT_ATTACHMENTS: usize = 6;
 /// [`v1::SendChat::file_ids`], and of the IDs in a [`v1::Post`], in bytes.
 pub const UPLOAD_ID_BYTES: usize = 32;
 
+/// Longest [`v1::PostFile::name`], in characters.
+pub const MAX_FILE_NAME_CHARS: usize = 128;
+
 /// [`v1::Event::kind`] of a gallery the AI shows.
 pub const ASSISTANT_IMAGES: &str = "assistant_images";
 
@@ -294,7 +297,7 @@ fn validate_event(event: &v1::Event) -> Result<(), WireError> {
     let images = event.image_count as usize;
     check(
         match event.kind.as_str() {
-            "user" | "import_user" | "import_assistant" => images <= MAX_CHAT_IMAGES,
+            "user" | "import_user" | "import_assistant" | POST => images <= MAX_CHAT_IMAGES,
             ASSISTANT_IMAGES => (1..=MAX_CHAT_IMAGES).contains(&images),
             _ => images == 0,
         },
@@ -303,11 +306,20 @@ fn validate_event(event: &v1::Event) -> Result<(), WireError> {
     // `images` is at most MAX_CHAT_IMAGES here.
     check(
         match event.kind.as_str() {
-            "user" => event.file_count as usize <= MAX_CHAT_ATTACHMENTS.saturating_sub(images),
+            "user" | POST => {
+                event.file_count as usize <= MAX_CHAT_ATTACHMENTS.saturating_sub(images)
+            }
             _ => event.file_count == 0,
         },
         "file_count",
     )?;
+    if let Some(post) = &event.post {
+        let shown = post.files.iter().filter(|file| file.image).count();
+        check(
+            shown == images && post.files.len() - shown == event.file_count as usize,
+            "files",
+        )?;
+    }
     check(event.call_id >= 0, "call_id")?;
     check(
         event.reply_to == 0 || (event.reply_to > 0 && event.kind == "user"),
@@ -330,7 +342,17 @@ fn validate_post(post: &v1::Post) -> Result<(), WireError> {
     )?;
     check(absent_or_id(&post.answers), "answers")?;
     check(absent_or_id(&post.quote), "quote")?;
-    check(absent_or_id(&post.batch), "batch")
+    check(absent_or_id(&post.batch), "batch")?;
+    check(
+        post.files.iter().all(|file| {
+            is_id(&file.id)
+                && file.name.chars().count() <= MAX_FILE_NAME_CHARS
+                && file.name.is_empty() == file.image
+                && (1..=MAX_NAME_BYTES).contains(&file.r#type.len())
+                && file.size > 0
+        }),
+        "files",
+    )
 }
 
 fn check(valid: bool, field: &'static str) -> Result<(), WireError> {
@@ -419,8 +441,8 @@ fn is_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use v1::{
-        Authenticate, ChatMessage, ChatModel, Decide, Error, Event, Hello, Ping, Post, Ready,
-        SendChat,
+        Authenticate, ChatMessage, ChatModel, Decide, Error, Event, Hello, Ping, Post, PostFile,
+        Ready, SendChat,
     };
 
     fn chat(text: String) -> Envelope {
@@ -585,7 +607,27 @@ mod tests {
             answers: id(),
             quote: id(),
             batch: id(),
+            files: Vec::new(),
         }
+    }
+
+    /// The largest file of a post.
+    fn post_file() -> PostFile {
+        PostFile {
+            id: "ab".repeat(UPLOAD_ID_BYTES / 2),
+            name: "\u{1F600}".repeat(MAX_FILE_NAME_CHARS),
+            r#type: "a".repeat(MAX_NAME_BYTES),
+            size: u32::MAX,
+            image: false,
+        }
+    }
+
+    fn event_with(images: u32, count: u32, files: Vec<PostFile>) -> Envelope {
+        envelope(Payload::Event(Event {
+            image_count: images,
+            file_count: count,
+            ..posted("post", Post { files, ..post() })
+        }))
     }
 
     fn event_post(kind: &str, post: Post) -> Envelope {
@@ -1000,6 +1042,35 @@ mod tests {
             (event_reply("user", -1), invalid("reply_to")),
             (event_reply("assistant", 1), invalid("reply_to")),
             (event_reply("import_user", 1), invalid("reply_to")),
+            (event_with(0, 6, vec![post_file(); 6]), Ok(())),
+            (
+                event_with(0, 7, vec![post_file(); 7]),
+                invalid("file_count"),
+            ),
+            (event_with(0, 2, vec![post_file()]), invalid("files")),
+            (event_with(1, 0, vec![post_file()]), invalid("files")),
+            (
+                event_with(
+                    0,
+                    1,
+                    vec![PostFile {
+                        size: 0,
+                        ..post_file()
+                    }],
+                ),
+                invalid("files"),
+            ),
+            (
+                event_with(
+                    0,
+                    1,
+                    vec![PostFile {
+                        name: String::new(),
+                        ..post_file()
+                    }],
+                ),
+                invalid("files"),
+            ),
             (event_post("post", post()), Ok(())),
             (event_post("post_note", post()), Ok(())),
             (
@@ -1201,7 +1272,13 @@ mod tests {
             call_id: -1,
             file_count: u32::MAX,
             reply_to: -1,
-            post: Some(post().into()),
+            post: Some(
+                Post {
+                    files: vec![post_file(); MAX_CHAT_ATTACHMENTS],
+                    ..post()
+                }
+                .into(),
+            ),
         }));
         // Negative IDs and times and these counts are invalid but encode to
         // the longest varints, so this bounds the size of every valid event.

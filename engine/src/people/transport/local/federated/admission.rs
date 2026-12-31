@@ -6,7 +6,7 @@ use super::super::{
     Audience, MAX_ROOMS, Member, admit, capacity, dm_key, expand, grant_missing, lock_users,
 };
 use super::{
-    Fault, Json, Message, PAGE, Postgres, Proposal, Selection, Timeline, Transaction, json,
+    Fault, Json, Message, PAGE, Postgres, Proposal, Selection, Timeline, Transaction, files, json,
     normalize_roster, pending, policy, posts, send,
 };
 
@@ -309,7 +309,9 @@ pub(super) async fn install(
     if !messages.is_empty() {
         for msg in &mut messages {
             posts::withhold(msg);
-            crate::people::check_text(&msg.text, crate::people::MAX_TEXT)?;
+            if !msg.text.is_empty() || (msg.files.is_none() && msg.batch.is_none()) {
+                crate::people::check_text(&msg.text, crate::people::MAX_TEXT)?;
+            }
             if !policy::valid_id(&msg.id)
                 || !policy::valid_id(&msg.author)
                 || msg.kind.len() > 8
@@ -359,6 +361,7 @@ pub(super) async fn install(
         .execute(&mut **tx)
         .await
         .map_err(conflict)?;
+        files::expect(tx, room, &timeline.messages).await?;
     } else {
         let mut timeline = proposal.header;
         if history.iter().any(|m| {
@@ -388,6 +391,7 @@ pub(super) async fn install(
             return Err(Fault::Conflict);
         }
         expand::replace_seats(tx, room, &audience, &audience.users).await?;
+        files::expect(tx, room, &timeline.messages).await?;
     }
     grant_missing(tx, room, &proposal.actor, &approved.missing).await?;
     pending::strand(tx, Some(room), Some(token)).await

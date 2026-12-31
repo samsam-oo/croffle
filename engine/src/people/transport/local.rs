@@ -13,6 +13,7 @@ use serde::Deserialize;
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
+use super::super::files::{self, Uploads};
 use super::super::{Local, RoomBot, log};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
@@ -679,27 +680,30 @@ async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fa
 
 /// Hold the workspace room and device locks through publication. When the
 /// primary user posts, both sides of the operation use the same transaction.
+/// The engine keeps the files before the room is held, and nothing when the
+/// post is refused.
 pub(super) async fn publish(
     state: &AppState,
     tx: &mut PgConnection,
     local: &Local,
     publication: Publication,
     quote: Option<&str>,
+    uploads: Option<Uploads>,
 ) -> Result<(), Fault> {
-    if state.accounts.is_primary() {
-        return append_as(
-            tx,
-            &local.room.id,
-            &local.me,
-            Authority::Workspace(local),
-            publication,
-            quote,
-        )
-        .await;
+    let mut control = if state.accounts.is_primary() {
+        None
+    } else {
+        Some(state.accounts.control().begin().await?)
+    };
+    if let Some(Uploads { device, files }) = uploads {
+        for file in &files {
+            let data = files::take(tx, device, file).await?;
+            let db = control.as_deref_mut().unwrap_or(&mut *tx);
+            files::keep(db, &local.room.id, file, &data).await?;
+        }
     }
-    let mut control = state.accounts.control().begin().await?;
     append_as(
-        &mut control,
+        control.as_deref_mut().unwrap_or(tx),
         &local.room.id,
         &local.me,
         Authority::Workspace(local),
@@ -707,7 +711,9 @@ pub(super) async fn publish(
         quote,
     )
     .await?;
-    control.commit().await?;
+    if let Some(control) = control {
+        control.commit().await?;
+    }
     Ok(())
 }
 
@@ -788,6 +794,7 @@ async fn append_as(
     // Whether every server in the room takes notes, quotes and times inside a
     // message.
     let capable = crate::federation::room_supports(db, room, "room_log").await?;
+    let files = crate::federation::room_supports(db, room, files::FEATURE).await?;
     if let Some(quote) = quote {
         let allowed = capable
             || sqlx::query_scalar::<_, bool>("SELECT croffle.room_quotable($1)")
@@ -814,14 +821,14 @@ async fn append_as(
             if msg.author != author {
                 return Err(Fault::Forbidden);
             }
-            policy::equip(std::slice::from_mut(&mut *msg), capable, quote, now)?;
+            policy::equip(std::slice::from_mut(&mut *msg), capable, files, quote, now)?;
             policy::append_local(&mut timeline, *msg)?;
         }
         Publication::Batch(mut messages) => {
             if messages.iter().any(|msg| msg.author != author) {
                 return Err(Fault::Forbidden);
             }
-            policy::equip(&mut messages, capable, quote, now)?;
+            policy::equip(&mut messages, capable, files, quote, now)?;
             policy::append_batch_local(&mut timeline, messages)?;
         }
     }
@@ -845,6 +852,7 @@ async fn append_as(
         .bind(Json(&quotes))
         .execute(&mut *db)
         .await?;
+        files::expect(db, room, &timeline.messages[before..]).await?;
         federated::broadcast(db, room).await?;
     }
     Ok(())

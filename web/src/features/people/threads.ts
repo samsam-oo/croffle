@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { t, useLocale } from "../../i18n";
+import { attachmentsLabel } from "../chat/text";
 import type { Engine, LastMessage } from "../connection";
 import { directLabel, displayLabels, type ChatLabel } from "../labels";
 import { oneLine } from "../roster/summary";
@@ -116,7 +117,9 @@ export function postPreview(
   say = t,
 ): string {
   const local = thread?.log;
-  const text = shownText(post.text, say);
+  const text =
+    shownText(post.text, say) ||
+    attachmentsLabel(post.imageCount ?? 0, post.fileCount ?? 0, say);
   const alone =
     thread?.oneToOne === true &&
     thread.bots?.length === 0 &&

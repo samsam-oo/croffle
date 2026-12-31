@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
+use super::files::Uploads;
 use super::{Member, Message, Profile, Timeline, id, locked, policy};
 use crate::accounts::directory;
 use crate::http::AppState;
@@ -190,8 +191,9 @@ pub(super) async fn post_quoting(
     room: &str,
     publication: Publication,
     quote: Option<&str>,
+    uploads: Option<Uploads>,
 ) -> Result<(), Fault> {
-    publish(state, room, publication, quote, None, None).await
+    publish(state, room, publication, quote, None, None, uploads).await
 }
 
 pub(super) async fn post(state: &AppState, room: &str, msg: Message) -> Result<(), Fault> {
@@ -206,7 +208,7 @@ pub(super) async fn post_by(
     device: i64,
 ) -> Result<(), Fault> {
     let publication = Publication::Single(msg.into());
-    publish(state, room, publication, None, None, Some(device)).await
+    publish(state, room, publication, None, None, Some(device), None).await
 }
 
 pub(super) async fn post_at_revision(
@@ -221,6 +223,7 @@ pub(super) async fn post_at_revision(
         Publication::Single(msg.into()),
         None,
         revision,
+        None,
         None,
     )
     .await
@@ -240,6 +243,7 @@ pub(super) async fn post_delegated(
         None,
         Some(revision),
         Some(device),
+        None,
     )
     .await
 }
@@ -253,6 +257,7 @@ async fn publish(
     quote: Option<&str>,
     revision: Option<i64>,
     device: Option<i64>,
+    uploads: Option<Uploads>,
 ) -> Result<(), Fault> {
     state.auth.active().await?;
     let author = state.accounts.id().await?;
@@ -268,7 +273,7 @@ async fn publish(
         if revision.is_some_and(|expected| expected != local.revision) {
             return Err(Fault::Conflict);
         }
-        local::publish(state, &mut tx, &local, publication, quote).await?;
+        local::publish(state, &mut tx, &local, publication, quote, uploads).await?;
         tx.commit().await?;
         super::log::deliver(&state.accounts, room);
         state

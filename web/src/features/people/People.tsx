@@ -263,6 +263,10 @@ export function usePeople(
     // Nobody waits for it: the next one tells the same.
     post(key, { op: "typing", room }).catch(() => undefined);
   }, [key, room]);
+  const onFetch = useCallback(() => {
+    // The next time it is asked for says how it went.
+    if (room !== null) post(key, { op: "fetch", room }).catch(() => undefined);
+  }, [key, room]);
   const onLatest = useCallback(() => {
     if (room !== null && cursor !== null)
       navigate("chat", `shared/${room}`, "replace");
@@ -271,8 +275,27 @@ export function usePeople(
     () =>
       local?.log === undefined
         ? undefined
-        : { engine, histories, live, cursor, visits, onTyping, onLatest },
-    [local, engine, histories, live, cursor, visits, onTyping, onLatest],
+        : {
+            engine,
+            histories,
+            live,
+            cursor,
+            visits,
+            onTyping,
+            onFetch,
+            onLatest,
+          },
+    [
+      local,
+      engine,
+      histories,
+      live,
+      cursor,
+      visits,
+      onTyping,
+      onFetch,
+      onLatest,
+    ],
   );
   const [pendingWrite, setPendingWrite] = useState<{
     sendingTo: string | null;

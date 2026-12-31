@@ -118,11 +118,20 @@ every server there supports, and the names of people whose server is older) and
 `pending` (own posts without a number). `PeopleChange` has these operations for
 them:
 
-| `op`                  | Fields          | Effect                                                                                                                                                              |
-| --------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rename`              | `room`, `title` | Names the room for everyone, 1 to 120 characters. `409` with `{"error":"old_server","people":[…]}` and no change while the server of those people cannot store it.   |
-| `typing`              | `room`          | Tells the others by `RoomSignal`; repeats within 2.5 seconds are dropped. Not stored, no `RpcChanged`. `forbidden` in a private chat with a friend's bot.          |
-| `resend`, `discard`   | `room`, `id`    | For one of `pending` whose `state` is `not_sent`: sends it to the people there now, or drops it.                                                                       |
+| `op`                | Fields          | Effect                                                                                                                                                             |
+| ------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rename`            | `room`, `title` | Names the room for everyone, 1 to 120 characters. `409` with `{"error":"old_server","people":[…]}` and no change while the server of those people cannot store it. |
+| `typing`            | `room`          | Tells the others by `RoomSignal`; repeats within 2.5 seconds are dropped. Not stored, no `RpcChanged`. `forbidden` in a private chat with a friend's bot.          |
+| `resend`, `discard` | `room`, `id`    | For one of `pending` whose `state` is `not_sent`: sends it to the people there now, or drops it.                                                                   |
+| `fetch`             | `room`          | Asks again for images and files of the room that did not come from another server.                                                                                 |
+
+`send` also takes `image_ids` and `file_ids` of uploads, together at most 6 as
+in `SendChat`, and with them `text` can be empty. It answers `409` with
+`{"error":"old_server","people":[…]}` while `can` has no `files`. The `post` of
+an event then names them in order under `files`, beside `image_count` and
+`file_count` of the event; one message to several bots has them at its first
+event only. `ImageDownload`, `RpcListFiles` and `RpcDownload` read them by that
+event, and answer `conflict` while they are on their way.
 
 `RpcSubscribed.through` advances over invisible events without disclosing
 them and must not skip unapplied visible events. `Ready` carries snapshot

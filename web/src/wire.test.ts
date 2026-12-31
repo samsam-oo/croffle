@@ -361,6 +361,28 @@ const expected: Record<string, Envelope> = {
     quote: "d".repeat(32),
     batch: "e".repeat(32),
   }),
+  "event-post-files": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 318n,
+        kind: "post",
+        sessionId: 2n,
+        imageCount: 1,
+        fileCount: 1,
+        post: {
+          roomSeq: 6n,
+          author: "a".repeat(32),
+          id: "f".repeat(32),
+          step: "message",
+          files: [
+            { id: "1".repeat(32), type: "image/png", size: 70, image: true },
+            { id: "2".repeat(32), name: "a.csv", type: "csv", size: 12 },
+          ],
+        },
+      },
+    },
+  }),
   "event-post-bot": postEvent(316n, "post", "hi", {
     roomSeq: 4n,
     author: "c".repeat(32),
@@ -479,7 +501,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(25);
+    expect(invalid).toHaveLength(28);
     expect(
       valid.length +
         malformed.length +

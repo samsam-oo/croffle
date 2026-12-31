@@ -3,8 +3,8 @@
 
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{
-    Authenticate, ChatMessage, ChatModel, Decide, Envelope, Error, Event, Hello, Ping, Post, Ready,
-    SendChat,
+    Authenticate, ChatMessage, ChatModel, Decide, Envelope, Error, Event, Hello, Ping, Post,
+    PostFile, Ready, SendChat,
 };
 use croffle_proto::{
     MAX_ACCOUNT_ID, MAX_CREATED_AT_MS, UNNUMBERED_BOT, WireError, decode_envelope, encode_envelope,
@@ -372,6 +372,40 @@ fn expected(name: &str) -> Envelope {
                 ..Post::default()
             },
         ),
+        "event-post-files" => Payload::Event(Event {
+            cursor: 318,
+            kind: "post".to_owned(),
+            session_id: 2,
+            image_count: 1,
+            file_count: 1,
+            post: Some(
+                Post {
+                    room_seq: 6,
+                    author: "a".repeat(32),
+                    id: "f".repeat(32),
+                    step: "message".to_owned(),
+                    files: vec![
+                        PostFile {
+                            id: "1".repeat(32),
+                            r#type: "image/png".to_owned(),
+                            size: 70,
+                            image: true,
+                            ..PostFile::default()
+                        },
+                        PostFile {
+                            id: "2".repeat(32),
+                            name: "a.csv".to_owned(),
+                            r#type: "csv".to_owned(),
+                            size: 12,
+                            image: false,
+                        },
+                    ],
+                    ..Post::default()
+                }
+                .into(),
+            ),
+            ..Event::default()
+        }),
         "error" => Payload::Error(Error {
             code: "unauthorized".to_owned(),
         }),
@@ -470,7 +504,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 51, "every expected message has a vector");
+    assert_eq!(valid.len(), 52, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -544,7 +578,7 @@ fn invalid_vectors_are_rejected_by_field() {
         .into_iter()
         .filter(|v| v.kind == "invalid")
         .collect();
-    assert_eq!(invalid.len(), 25);
+    assert_eq!(invalid.len(), 28);
     for vector in invalid {
         let field = match vector.name {
             "send-chat-model-provider" => "provider",
@@ -568,6 +602,9 @@ fn invalid_vectors_are_rejected_by_field() {
             "event-post-own-bot" => "bot_id",
             "event-post-missing" | "event-user-post" => "post",
             "event-post-unnumbered" => "room_seq",
+            "event-post-files-count"
+            | "event-post-files-unlisted"
+            | "event-post-files-picture-name" => "files",
             other => panic!("no expected field for invalid vector {other:?}"),
         };
         assert_eq!(

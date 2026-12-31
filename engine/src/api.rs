@@ -272,6 +272,30 @@ pub(crate) struct HistoryPost {
     quote: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     batch: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<HistoryFile>,
+}
+
+/// [`v1::PostFile`].
+#[derive(Serialize)]
+struct HistoryFile {
+    id: String,
+    name: String,
+    r#type: String,
+    size: u32,
+    image: bool,
+}
+
+impl From<v1::PostFile> for HistoryFile {
+    fn from(file: v1::PostFile) -> Self {
+        Self {
+            id: file.id,
+            name: file.name,
+            r#type: file.r#type,
+            size: file.size,
+            image: file.image,
+        }
+    }
 }
 
 #[allow(
@@ -295,6 +319,7 @@ impl From<v1::Post> for HistoryPost {
             answers: post.answers,
             quote: post.quote,
             batch: post.batch,
+            files: post.files.into_iter().map(HistoryFile::from).collect(),
         }
     }
 }

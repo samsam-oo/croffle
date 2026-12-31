@@ -5,10 +5,12 @@
 
 use super::super::{Publication, append_remote, current};
 use super::{
-    Fault, Json, Message, PAGE, PgConnection, epoch, json, pending, policy, remote, send, settings,
+    Fault, Json, Message, PAGE, PgConnection, epoch, files, json, pending, policy, remote, send,
+    settings,
 };
 use crate::guard;
 use crate::people::Renamed;
+use crate::people::files::RoomFile;
 use serde::Serialize;
 
 /// Stands for a text only this server takes for a credential. The others have
@@ -16,6 +18,9 @@ use serde::Serialize;
 const WITHHELD: &str = "[withheld: credential-shaped text]";
 
 pub(super) fn withhold(message: &mut Message) {
+    for file in message.files.iter_mut().flatten() {
+        file.withhold();
+    }
     if guard::check(&message.text).is_ok() {
         return;
     }
@@ -217,7 +222,11 @@ pub(super) async fn append(
     // The author's proof is about the original, whatever is stored here.
     let original = messages
         .iter()
-        .any(|m| m.sent_at.is_some() || guard::check(&m.text).is_err())
+        .any(|m| {
+            m.sent_at.is_some()
+                || guard::check(&m.text).is_err()
+                || m.files.iter().flatten().any(RoomFile::exposed)
+        })
         .then(|| as_sent(&messages));
     timeline.messages.extend(messages);
     timeline.messages[at..].iter_mut().for_each(withhold);
@@ -244,9 +253,9 @@ pub(super) async fn append(
         .bind(room)
         .bind(Json(&timeline))
         .bind(domain)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
-    Ok(())
+    files::expect(db, room, &timeline.messages[at..]).await
 }
 
 pub(super) fn check_owned(

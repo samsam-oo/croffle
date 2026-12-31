@@ -8,12 +8,14 @@
 //!
 //! Servers that share an open chat also keep a [`link`] to each other. It
 //! carries the same numbered deliveries as the exchange, as soon as they are
-//! committed, and what a room shows without storing it.
+//! committed, what a room shows without storing it, and the [`transfers`] of
+//! its files.
 
 pub(crate) mod link;
 mod outbox;
 pub(crate) mod settings;
 mod signals;
+mod transfers;
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -40,7 +42,7 @@ use crate::{Fault, api, auth, outbound, people};
 
 pub(crate) use link::FEATURES;
 use outbox::{Attempt, Outcome};
-pub(crate) use outbox::{enqueue, enqueue_needing, room_supports, supports};
+pub(crate) use outbox::{CHANNEL, enqueue, enqueue_needing, room_supports, supports};
 
 pub(crate) const EXCHANGE: &str = "/api/federation/exchange";
 const MAX_PAYLOAD: usize = 1024 * 1024;

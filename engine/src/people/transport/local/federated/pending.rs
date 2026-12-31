@@ -11,8 +11,9 @@ use sqlx::types::Json;
 use sqlx::{PgConnection, Postgres, Transaction};
 
 use super::super::super::{Publication, publish};
-use super::{Fault, Message, Value, policy};
+use super::{Fault, Message, Value, files, policy};
 use crate::http::AppState;
+use crate::people::files::RoomFile;
 
 /// One post, possibly to several bots.
 #[derive(Serialize, sqlx::FromRow)]
@@ -20,6 +21,9 @@ pub(crate) struct PendingPost {
     id: String,
     pub(crate) kind: String,
     text: String,
+    #[sqlx(json(nullable))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<RoomFile>>,
     /// `sending`, or `not_sent` once only its author can send it again.
     state: String,
 }
@@ -113,7 +117,8 @@ pub(super) async fn refuse(db: &mut PgConnection, room: &str, body: &Value) -> R
 /// The caller's own posts to `room` without a number, oldest first.
 pub(crate) async fn unsent(state: &AppState, room: &str) -> Result<Vec<PendingPost>, Fault> {
     Ok(sqlx::query_as(
-        "SELECT item AS id, post->0->>'kind' AS kind, post->0->>'text' AS text, state \
+        "SELECT item AS id, post->0->>'kind' AS kind, post->0->>'text' AS text, \
+             post->0->'files' AS files, state \
          FROM croffle.room_approvals WHERE room = $1 AND author = $2 AND post IS NOT NULL \
          ORDER BY created_at, item",
     )
@@ -163,8 +168,8 @@ pub(crate) async fn resend(
         Ok([message]) => Publication::Single(message.into()),
         Err(batch) => Publication::Batch(batch),
     };
-    publish(state, room, publication, None, None, Some(device)).await?;
-    forget(state, &me, room, post).await
+    publish(state, room, publication, None, None, Some(device), None).await?;
+    forget(state, &me, room, post).await.map(drop)
 }
 
 fn next(id: &str) -> String {
@@ -203,22 +208,30 @@ fn single(bot: &mut Option<i64>, seat: &[i64]) -> Result<(), Fault> {
 /// Drops a stranded post for good.
 pub(crate) async fn discard(state: &AppState, room: &str, post: &str) -> Result<(), Fault> {
     let me = state.accounts.id().await?;
-    forget(state, &me, room, post).await?;
+    let control = state.accounts.control();
+    if let Some(messages) = forget(state, &me, room, post).await? {
+        files::drop_unsent(control, room, &messages).await?;
+    }
     state
         .changes
         .publish(croffle_proto::v1::RpcMethod::PeopleChange);
     Ok(())
 }
 
-async fn forget(state: &AppState, me: &str, room: &str, post: &str) -> Result<(), Fault> {
-    sqlx::query(
+async fn forget(
+    state: &AppState,
+    me: &str,
+    room: &str,
+    post: &str,
+) -> Result<Option<Vec<Message>>, Fault> {
+    let dropped: Option<Json<Vec<Message>>> = sqlx::query_scalar(
         "DELETE FROM croffle.room_approvals \
-         WHERE room = $1 AND author = $2 AND item = $3 AND state = 'not_sent'",
+         WHERE room = $1 AND author = $2 AND item = $3 AND state = 'not_sent' RETURNING post",
     )
     .bind(room)
     .bind(me)
     .bind(post)
-    .execute(state.accounts.control())
+    .fetch_optional(state.accounts.control())
     .await?;
-    Ok(())
+    Ok(dropped.map(|Json(messages)| messages))
 }

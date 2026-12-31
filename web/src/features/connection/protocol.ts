@@ -98,6 +98,7 @@ export function areUploadIds(
 export function isImageCount(kind: string, count: number): boolean {
   switch (kind) {
     case "user":
+    case "post":
     case "import_user":
     case "import_assistant":
       return count >= 0 && count <= MAX_IMAGES;
@@ -114,7 +115,7 @@ export function isFileCount(
   images: number,
   count: number,
 ): boolean {
-  return kind === "user"
+  return kind === "user" || kind === "post"
     ? count >= 0 && images + count <= MAX_IMAGES
     : count === 0;
 }
@@ -126,16 +127,36 @@ export function isReplyTo(kind: string, cursor: bigint): boolean {
 
 /**
  * Whether an event has a valid `post` exactly when its kind starts with
- * "post", and is then nobody's device's and no own bot's.
+ * "post", and is then nobody's device's and no own bot's. It names as many
+ * images and files as the event counts.
  */
 export function isPost(
-  event: Pick<Event, "actorId" | "botId" | "kind" | "post" | "sessionId">,
+  event: Pick<
+    Event,
+    | "actorId"
+    | "botId"
+    | "fileCount"
+    | "imageCount"
+    | "kind"
+    | "post"
+    | "sessionId"
+  >,
 ): boolean {
   const { post } = event;
   if (event.kind.startsWith("post") !== (post !== undefined)) return false;
   if (post === undefined) return event.actorId > 0n;
   const absentOrId = (id: string) => id === "" || isUploadId(id);
+  const images = post.files.filter(({ image }) => image).length;
   return (
+    images === event.imageCount &&
+    post.files.length - images === event.fileCount &&
+    post.files.every(
+      ({ id, name, image, size }) =>
+        isUploadId(id) &&
+        (name === "") === image &&
+        Array.from(name).length <= MAX_FILE_NAME &&
+        size > 0,
+    ) &&
     event.actorId === 0n &&
     event.botId === 0n &&
     event.sessionId > 0n &&

@@ -1,4 +1,5 @@
 import type { PlainKey } from "../../i18n";
+import type { ChatFile } from "../connection";
 import { displayLabels } from "../labels";
 
 export { byteLength as bytes } from "../chat/text";
@@ -216,8 +217,17 @@ export interface Message {
   target_bot?: number;
   batch?: string;
   reply_to: string | null;
+  /** Empty only beside what is attached. */
   text: string;
   via_bot: boolean;
+  /** Absent without any. */
+  attached?: Attached;
+}
+
+/** The images and files of a post. */
+export interface Attached {
+  readonly images: number;
+  readonly files: readonly ChatFile[];
 }
 
 export interface Timeline {
@@ -231,12 +241,13 @@ export interface Timeline {
 }
 
 /** What every server in a room supports, as far as the app shows it. */
-export type RoomAbility = "room_log" | "live";
+export type RoomAbility = "room_log" | "live" | "files";
 
 /** A post of mine that another server has yet to put in the room. */
 export interface PendingPost {
   readonly id: string;
   readonly text: string;
+  readonly attached?: Attached;
   readonly state: "sending" | "not_sent";
 }
 
@@ -294,6 +305,8 @@ export interface Pending {
   via_bot: boolean;
   author_bot?: number;
   target_bot?: number;
+  /** What the question came with, which only its bot gets. */
+  attached?: Attached;
   draft: string;
 }
 
@@ -314,12 +327,15 @@ export type Action =
       targets?: readonly { user: string; bot_id?: number }[];
       /** The ID of the post it answers, never with `via_bot`. */
       quote?: string;
+      /** Uploads of this device, never with `via_bot`. */
+      image_ids?: readonly string[];
+      file_ids?: readonly string[];
       text: string;
       via_bot: boolean;
     }
   | { op: "confirm" | "cancel"; room: string; offer: string }
   | { op: "rename"; room: string; title: string }
-  | { op: "typing"; room: string }
+  | { op: "typing" | "fetch"; room: string }
   | { op: "resend" | "discard"; room: string; id: string }
   | {
       op: "resolve";

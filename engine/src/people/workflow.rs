@@ -73,6 +73,7 @@ fn message(
         via_bot,
         quote: None,
         sent_at: None,
+        files: None,
     })
 }
 
@@ -444,6 +445,7 @@ pub(super) async fn pending(state: &AppState, rooms: &[Local]) -> Result<Vec<Pen
         let current = row.revision == local.revision;
         let Json(question) = row.sent.question;
         requests.push(Pending {
+            files: super::files::of_question(&local.room.messages, &question).to_vec(),
             room: row.room,
             request: row.confirmation,
             question: question.text,

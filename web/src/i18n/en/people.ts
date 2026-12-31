@@ -227,6 +227,10 @@ export default {
   "people.rename.older":
     "This chat can’t be renamed yet. The Croffle server of {names} needs an update first.",
   "people.rename.unavailable": "This chat can’t be renamed right now.",
+  "people.files.older":
+    "Images and files can’t be sent here yet. The Croffle server of {names} needs an update first.",
+  "people.files.unavailable":
+    "Images and files can’t be sent in this chat right now.",
 
   "people.review": "Private requests",
   "people.review.allow": "Allow once",
@@ -316,6 +320,8 @@ export default {
     "Can’t create member workspaces. Ask the server operator to check database permissions.",
   "people.problem.notShared":
     "Everyone must be friends, with each bot shared with everyone.",
+  "people.problem.filesOldServer":
+    "Not sent. Someone’s Croffle server needs an update before it takes images and files.",
   "people.problem.privateDenied":
     "No access to this private chat. Refresh and try again.",
   "people.problem.privateUnsupported":

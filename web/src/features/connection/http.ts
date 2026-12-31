@@ -329,6 +329,8 @@ function lastMessage(value: Json): LastMessage {
       actorId: 0n,
       createdAtMs: at === null ? 0n : unixMs(at),
       text: messageHead(head),
+      ...(imageCount === 0 ? {} : { imageCount }),
+      ...(fileCount === 0 ? {} : { fileCount }),
     };
   }
   if (
@@ -1078,6 +1080,16 @@ function chatPost(value: Json): MessageInitShape<typeof PostSchema> {
     answers: text(fields["answers"] ?? ""),
     quote: text(fields["quote"] ?? ""),
     batch: text(fields["batch"] ?? ""),
+    files: list(fields["files"] ?? []).map((entry) => {
+      const file = record(entry);
+      return {
+        id: text(file["id"]),
+        name: text(file["name"] ?? ""),
+        type: text(file["type"]),
+        size: count(file["size"]),
+        image: file["image"] === true,
+      };
+    }),
   };
 }
 

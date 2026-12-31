@@ -4594,7 +4594,8 @@ describe("chat tree", () => {
             cursor: 1,
             author: id,
             author_bot: 0,
-            text: "Hello",
+            text: "",
+            image_count: 2,
             at: PAIRED_AT,
           },
         }),
@@ -4602,7 +4603,11 @@ describe("chat tree", () => {
     );
     const { state, socket } = await online();
     expect(state().tree?.chats[0]?.room).toBe(id);
-    expect(lastOf(state())).toMatchObject({ kind: "post", author: id });
+    expect(lastOf(state())).toMatchObject({
+      kind: "post",
+      author: id,
+      imageCount: 2,
+    });
 
     const post = (cursor: bigint, step: string, text: string) => {
       socket.receive({
@@ -6086,7 +6091,25 @@ describe("chat history", () => {
     route("POST", HISTORY, 200, reply([row(1, entry)]));
     const { events } = await engine.history(1n, { after: 0n });
     expect(events[0]?.post).toMatchObject({ roomSeq: 3n, to: "", toBot: 0n });
+    const image = {
+      id: "c".repeat(32),
+      type: "image/png",
+      size: 9,
+      image: true,
+    };
+    const pictured = { ...entry, post: { ...post, files: [image] } };
+    route(
+      "POST",
+      HISTORY,
+      200,
+      reply([row(1, { ...pictured, image_count: 1 })]),
+    );
+    const read = await engine.history(1n, { after: 0n });
+    expect(read.events[0]?.post?.files).toMatchObject([image]);
     for (const bad of [
+      row(1, pictured),
+      row(1, { ...pictured, file_count: 1 }),
+      row(1, { ...entry, image_count: 1 }),
       row(1, { ...entry, kind: "user" }),
       row(1, { ...entry, post: undefined }),
       row(1, { ...entry, actor_id: 1 }),

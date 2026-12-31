@@ -13,11 +13,13 @@ import {
   text,
   type Json,
 } from "../connection/http";
-import { MAX_TIME_MS } from "../connection/protocol";
+import { MAX_IMAGES, MAX_TIME_MS } from "../connection/protocol";
+import { attachedOf } from "./roomLog";
 import type {
   AccountAction,
   Accounts,
   Action,
+  Attached,
   Contact,
   Local,
   Member,
@@ -227,6 +229,7 @@ function sentAt(value: Json): number {
 const ABILITIES: Readonly<Record<string, RoomAbility>> = {
   room_log: "room_log",
   live: "live",
+  files: "files",
 };
 /** Posts that wait for another server at once, far more than one person has. */
 const MAX_PENDING_POSTS = 1024;
@@ -256,7 +259,28 @@ function pendingPost(value: Json): PendingPost {
   const fields = record(value);
   const state = fields["state"];
   if (state !== "sending" && state !== "not_sent") throw invalid();
-  return { id: identifier(fields["id"]), text: text(fields["text"]), state };
+  return {
+    id: identifier(fields["id"]),
+    text: text(fields["text"]),
+    ...attached(fields["files"]),
+    state,
+  };
+}
+
+/** What a post came with, as the engine names it; nothing without any. */
+function attached(value: Json | undefined): { attached?: Attached } {
+  if (value === undefined) return {};
+  return attachedOf(
+    list(value, MAX_IMAGES).map((entry) => {
+      const file = record(entry);
+      return {
+        name: text(file["name"] ?? ""),
+        type: text(file["type"]),
+        size: count(file["size"]),
+        image: file["image"] === true,
+      };
+    }),
+  );
 }
 
 function local(value: Json): Local {
@@ -353,6 +377,7 @@ function pending(value: Json, rooms: readonly Local[]): Pending {
     requester: identifier(fields["requester"]),
     via_bot: flag(fields["via_bot"]),
     draft: text(fields["draft"]),
+    ...attached(fields["files"]),
   };
   const local = rooms.find((item) => item.room.id === result.room);
   if (local === undefined) throw invalid();
@@ -713,6 +738,10 @@ export async function post(key: string, action: Action): Promise<void> {
  */
 export function problem(error: unknown, action: Action): PlainKey {
   switch (error instanceof RequestError ? error.code : "unavailable") {
+    case "old_server":
+      return action.op === "send"
+        ? "people.problem.filesOldServer"
+        : "people.problem.roomUnconfirmed";
     case "conflict":
       return "people.problem.roomChanged";
     case "limited":

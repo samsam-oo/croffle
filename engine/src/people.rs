@@ -4,6 +4,7 @@
 //! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
+pub(crate) mod files;
 mod heads;
 pub mod invitation_rooms;
 pub mod live;
@@ -38,6 +39,7 @@ use crate::ingress::ClientAddr;
 use crate::settings::present;
 use crate::{Fault, api, guard};
 
+use files::{RoomFile, Uploads};
 use heads::Head;
 pub use parts::stream_from_env;
 pub(crate) use policy::{label, valid_id};
@@ -172,6 +174,14 @@ struct Message {
         skip_serializing_if = "Option::is_none"
     )]
     sent_at: Option<i64>,
+    /// Pictures and files of a person's own post, on the first entry of a
+    /// batch. Never empty.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    files: Option<Vec<RoomFile>>,
 }
 
 /// The text of a `note`, as JSON: the room has a new name.
@@ -213,6 +223,7 @@ impl Message {
             batch: None,
             quote: None,
             sent_at: None,
+            files: None,
         })
     }
 }
@@ -302,6 +313,8 @@ struct Pending {
     target_bot: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     author_bot: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files: Vec<files::RoomFile>,
     draft: String,
 }
 
@@ -606,6 +619,12 @@ struct SendRequest {
     /// The post of the same room that this one answers.
     #[serde(default, deserialize_with = "present")]
     quote: Option<String>,
+    /// Uploads of this device, as `SendChat` names them.
+    #[serde(default)]
+    image_ids: Vec<String>,
+    #[serde(default)]
+    file_ids: Vec<String>,
+    /// Empty only beside uploads.
     text: String,
     via_bot: bool,
 }
@@ -658,6 +677,10 @@ enum Change {
         room: String,
         id: String,
     },
+    /// Asks the other server again for the files the room lacks.
+    Fetch {
+        room: String,
+    },
 }
 
 impl Change {
@@ -668,6 +691,7 @@ impl Change {
             | Self::Close { room }
             | Self::Rename { room, .. }
             | Self::Typing { room }
+            | Self::Fetch { room }
             | Self::Unsent { room } => (room, [None, None]),
             Self::Resend { room, id } | Self::Discard { room, id } => {
                 (room, [Some(id.as_str()), None])
@@ -739,7 +763,13 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         Change::Rename { room, title } => return rename(state, device, &room, &title).await,
         Change::Resend { room, id } => transport::resend(state, device, &room, &id).await?,
         Change::Discard { room, id } => transport::discard(state, &room, &id).await?,
-        Change::Send(request) => send(state, device, request).await?,
+        Change::Send(request) => return send(state, device, request).await,
+        Change::Fetch { room } => {
+            if local(state, &room).await?.local_policy.is_none() {
+                return Err(Fault::Forbidden);
+            }
+            files::retry(state.accounts.control(), &room).await?;
+        }
         Change::Confirm { room, offer } => {
             respond_to_offer(state, device, &room, offer, true).await?;
         }
@@ -850,10 +880,42 @@ fn batch(owner: Local, targets: Vec<Object<Address>>, text: String) -> Result<Ve
         .collect()
 }
 
-async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(), Fault> {
-    check_text(&request.text, MAX_TEXT)?;
+/// The uploads of `request`. Only what is read from the log can show them.
+async fn uploads(
+    state: &AppState,
+    device: i64,
+    request: &SendRequest,
+) -> Result<Option<Uploads>, Fault> {
+    let count = request.image_ids.len() + request.file_ids.len();
+    if count == 0 {
+        return Ok(None);
+    }
+    if request.via_bot
+        || count > croffle_proto::MAX_CHAT_ATTACHMENTS
+        || !log::in_log(state.accounts.control()).await?
+    {
+        return Err(Fault::Invalid);
+    }
+    let files = files::describe(&state.pool, device, &request.image_ids, &request.file_ids).await?;
+    Ok(Some(Uploads { device, files }))
+}
+
+async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<Receipt, Fault> {
+    let uploads = uploads(state, device, &request).await?;
+    if uploads.is_none() || !request.text.is_empty() {
+        check_text(&request.text, MAX_TEXT)?;
+    }
     let room = &request.room;
     let owner = local(state, room).await?;
+    if uploads.is_some()
+        && let Some(people) =
+            heads::without(state.accounts.control(), &owner, files::FEATURE).await?
+    {
+        return Ok(Receipt::Outdated {
+            error: "old_server",
+            people,
+        });
+    }
     if owner.room.direct && owner.bot_id.is_some() {
         return Err(Fault::Forbidden);
     }
@@ -870,8 +932,11 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
         {
             return Err(Fault::Invalid);
         }
-        let messages = batch(owner, targets, request.text)?;
-        return transport::post_quoting(state, room, Publication::Batch(messages), quote).await;
+        let mut messages = batch(owner, targets, request.text)?;
+        messages[0].files = uploads.as_ref().map(|uploads| uploads.files.clone());
+        let publication = Publication::Batch(messages);
+        transport::post_quoting(state, room, publication, quote, uploads).await?;
+        return Ok(Receipt::Done {});
     }
     let authorize = |local: &Local| {
         policy::can_address(
@@ -923,10 +988,13 @@ async fn send(state: &AppState, device: i64, request: SendRequest) -> Result<(),
     message.author_bot = request.author_bot;
     message.target_bot = request.target_bot;
     if request.via_bot {
-        transport::post_delegated(state, room, message, owner.revision, device).await
+        transport::post_delegated(state, room, message, owner.revision, device).await?;
     } else {
-        transport::post_quoting(state, room, Publication::Single(message.into()), quote).await
+        message.files = uploads.as_ref().map(|uploads| uploads.files.clone());
+        let publication = Publication::Single(message.into());
+        transport::post_quoting(state, room, publication, quote, uploads).await?;
     }
+    Ok(Receipt::Done {})
 }
 
 /// Two buttons under the offer, of a page or an offer from before the engine
@@ -965,6 +1033,7 @@ async fn respond_to_offer(
             batch: None,
             quote: None,
             sent_at: None,
+            files: None,
         },
     )
     .await

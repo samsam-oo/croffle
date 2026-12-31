@@ -30,6 +30,7 @@ use super::ledger::{Kind, Origin, Record};
 use super::lookup::{Lookup, Requests};
 use super::{Ai, AttemptRun, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer, tools};
 use crate::Fault;
+use crate::people::files::Attached;
 
 /// Longest review, when shorter than the attempt limit.
 const MAX: Duration = Duration::from_secs(600);
@@ -90,11 +91,13 @@ impl Ai {
     /// bot's model choices and every tool, in a provider session that is
     /// never resumed or stored. A `private` question must not advance
     /// `last_check` in the owner's app. With `live` the text comes as it is
-    /// written, and an account that wrote any is the last one tried.
+    /// written, and an account that wrote any is the last one tried. The
+    /// question came with what is `attached`.
     pub(crate) async fn run_people(
         &self,
         turn: &tools::Context<'_>,
         prompt: &str,
+        attached: Attached,
         private: bool,
         live: bool,
         tx: mpsc::Sender<Piece>,
@@ -105,7 +108,11 @@ impl Ai {
         let run = AttemptRun {
             bot: turn.bot,
             session: turn.session,
-            prompt: prompt.into(),
+            prompt: if attached.told.is_empty() {
+                prompt.into()
+            } else {
+                format!("{}{prompt}", attached.told).into()
+            },
             query: "".into(),
             attempts: data::choices(turn.pool, turn.bot).await?,
             overridden: None,
@@ -119,7 +126,7 @@ impl Ai {
             stream: steer::Stream {
                 tx,
                 inbox: None,
-                images: Arc::default(),
+                images: attached.pictures,
                 reply: Arc::default(),
                 files: Arc::default(),
                 approvals: turn.approval_mode,

@@ -38,7 +38,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::Semaphore;
 use tokio::time;
 
-use super::{Message, policy, reads, transport};
+use super::{Message, files, policy, reads, transport};
 use crate::accounts::Accounts;
 use crate::db::PgPool;
 use crate::events::{self, Post};
@@ -213,6 +213,8 @@ struct Record {
     author_bot: i64,
     text: String,
     created_at_ms: i64,
+    image_count: i32,
+    file_count: i32,
     #[sqlx(json)]
     post: Post,
 }
@@ -312,6 +314,8 @@ impl Entry {
         } else {
             "post"
         };
+        let files = message.files.unwrap_or_default();
+        let images = files.iter().filter(|file| file.image).count() as i32;
         Ok(Record {
             room_seq: seq,
             kind: kind.to_owned(),
@@ -319,6 +323,8 @@ impl Entry {
             author_bot,
             text: message.text,
             created_at_ms: message.sent_at.unwrap_or(arrived),
+            image_count: images,
+            file_count: files.len() as i32 - images,
             post: Post {
                 id: message.id,
                 step: message.kind,
@@ -327,6 +333,7 @@ impl Entry {
                 answers: message.reply_to,
                 quote: message.quote.or(quote),
                 batch: message.batch,
+                files,
             },
         })
     }
@@ -346,11 +353,12 @@ async fn append(
     events::lock(tx).await?;
     sqlx::query(
         "INSERT INTO croffle.chat_events (actor_id, bot_id, session_id, approval_id, \
-             room_seq, kind, author, author_bot, text, created_at_ms, post) \
-         SELECT 0, 0, $1, 0, seq, kind, author, author_bot, body, time_ms, post \
+             room_seq, kind, author, author_bot, text, created_at_ms, post, \
+             image_count, file_count) \
+         SELECT 0, 0, $1, 0, seq, kind, author, author_bot, body, time_ms, post, images, files \
          FROM unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::text[], \
-                     $7::bigint[], $8::jsonb[]) \
-             AS m (seq, kind, author, author_bot, body, time_ms, post) \
+                     $7::bigint[], $8::jsonb[], $9::integer[], $10::integer[]) \
+             AS m (seq, kind, author, author_bot, body, time_ms, post, images, files) \
          ORDER BY seq",
     )
     .bind(session)
@@ -361,6 +369,8 @@ async fn append(
     .bind(texts(|r| &r.text))
     .bind(column(|r| r.created_at_ms))
     .bind(records.iter().map(|r| Json(&r.post)).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.image_count).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.file_count).collect::<Vec<_>>())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -486,8 +496,18 @@ async fn project(
 /// wakes its pages. A failure is no failure of the document: it is logged, and
 /// [`catch_up`] repeats it.
 pub(super) async fn follow(state: &AppState, room: &str) {
-    match project(&state.pool, state.accounts.control(), Replica::Member, room).await {
-        Ok(true) => state.events.wake(),
+    let control = state.accounts.control();
+    match project(&state.pool, control, Replica::Member, room).await {
+        Ok(true) => {
+            state.events.wake();
+            // What is missing then is copied when it comes or is opened.
+            if let Err(fault) = files::share(&state.pool, control, room).await {
+                tracing::warn!(
+                    people.fault = fault.code(),
+                    "files of a room were not copied"
+                );
+            }
+        }
         Ok(false) => {}
         Err(fault) => tracing::warn!(
             people.fault = fault.code(),
@@ -729,7 +749,8 @@ async fn matches(
             .fetch_all(&mut **tx)
             .await?;
         let stored: Vec<Record> = sqlx::query_as(
-            "SELECT room_seq, kind, author, author_bot, text, created_at_ms, post \
+            "SELECT room_seq, kind, author, author_bot, text, created_at_ms, post, \
+                 image_count, file_count \
              FROM croffle.chat_events WHERE session_id = $1 AND room_seq > $2 \
              ORDER BY room_seq LIMIT $3",
         )
@@ -777,6 +798,9 @@ async fn verify(pool: &PgPool, control: &PgPool, copy: Replica, room: &str) -> R
     };
     if matches(&mut tx, copy, room, session, &seats).await? == Compared::Same {
         tx.commit().await?;
+        if copy == Replica::Member {
+            files::share(pool, control, room).await?;
+        }
         return Ok(true);
     }
     sqlx::query(

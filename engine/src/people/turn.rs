@@ -27,6 +27,7 @@ use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
+use super::files::Attached;
 use super::parts::{PACE, Parts};
 use super::{Local, Timeline, ai};
 use crate::Fault;
@@ -72,13 +73,13 @@ pub(super) async fn admit(tx: &mut Transaction<'_, Postgres>, room: &str) -> Res
 /// why a picture its model made, or tried to make, itself is not there.
 pub(super) type Said = (String, Option<Loss>);
 
-/// Runs `prompt` as a turn of `bot` in its hidden chat for the room `local`,
-/// which sees `parts` of it meanwhile.
+/// Runs `prompt` with what is `attached` as a turn of `bot` in its hidden chat
+/// for the room `local`, which sees `parts` of it meanwhile.
 pub(super) async fn run(
     state: &AppState,
     local: &Local,
     bot: i64,
-    prompt: &str,
+    (prompt, attached): (&str, Attached),
     parts: &mut Parts,
 ) -> Result<Said, Fault> {
     let device = device(&state.pool).await?;
@@ -89,7 +90,8 @@ pub(super) async fn run(
         let id = turn.context(&tools::Call::default()).turn;
         chain::started(&mut tx, id, None, chain::Step::Next).await?;
         tx.commit().await?;
-        time::timeout(MAX_TURN, drive(state, &turn, prompt, local, parts))
+        let asked = (prompt, attached);
+        time::timeout(MAX_TURN, drive(state, &turn, asked, local, parts))
             .await
             .map_err(|_| Fault::Unavailable)?
     }
@@ -177,7 +179,7 @@ async fn begin(state: &AppState, device: i64, bot: i64, session: i64) -> Result<
 async fn drive(
     state: &AppState,
     turn: &Turn,
-    prompt: &str,
+    (prompt, attached): (&str, Attached),
     local: &Local,
     parts: &mut Parts,
 ) -> Result<Said, Fault> {
@@ -186,7 +188,8 @@ async fn drive(
     let (pieces, mut rx) = mpsc::channel(1);
     let live = parts.streams();
     let ai = &state.ai;
-    let mut run = pin!(ai.run_people(&context, prompt, local.room.direct, live, pieces));
+    let private = local.room.direct;
+    let mut run = pin!(ai.run_people(&context, prompt, attached, private, live, pieces));
     let focus = tools::Focus::guarding(tools::repeat_stop());
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();

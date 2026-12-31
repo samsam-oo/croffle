@@ -2276,6 +2276,14 @@ export class EngineClient {
   #remember(room: number, event: Event): void {
     const { kind, imageCount, fileCount, post } = event;
     if (post !== undefined && isShownPost(event)) {
+      // One message to several bots has its images and files at its first.
+      const first =
+        post.batch === ""
+          ? event
+          : (this.#events.find(
+              ({ sessionId, post: other }) =>
+                sessionId === event.sessionId && other?.batch === post.batch,
+            ) ?? event);
       this.#messages.set(room, {
         cursor: event.cursor,
         kind: "post",
@@ -2285,6 +2293,8 @@ export class EngineClient {
         actorId: 0n,
         createdAtMs: event.createdAtMs,
         text: api.messageHead(event.text.trimStart()),
+        ...(first.imageCount === 0 ? {} : { imageCount: first.imageCount }),
+        ...(first.fileCount === 0 ? {} : { fileCount: first.fileCount }),
       });
       return;
     }

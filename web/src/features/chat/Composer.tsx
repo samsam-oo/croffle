@@ -1,4 +1,4 @@
-import { AtSign, Paperclip, Users } from "lucide-react";
+import { AtSign, Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -22,11 +22,11 @@ import { useWide } from "../shell/useWide";
 import {
   Button,
   cn,
-  Input,
   modalOpen,
   useQuickActions,
   useWorkspaceShortcut,
 } from "../../ui";
+import { AttachButton } from "./AttachButton";
 import { attachmentsOf } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ChatContext, type ContextHandle } from "./ChatContext";
@@ -69,21 +69,10 @@ import {
 } from "./text";
 import { ReplyQuote, type Quoted } from "./ReplyQuote";
 import { useMessageField } from "./useMessageField";
+import { pastedFiles, usePastedFiles } from "./usePastedFiles";
 
 /** Controls among the messages, which keep their own Escape. */
 const CONTROL = "a, button, input, select, textarea, [contenteditable]";
-
-/** Fields that take a paste themselves. */
-const EDITABLE = "input, select, textarea, [contenteditable]";
-
-/** The files of a paste, none when it is of text. */
-function pastedFiles(data: DataTransfer | null): readonly File[] {
-  // Text copied from a document brings a picture of itself.
-  return data === null ||
-    (data.types.includes("text/plain") && data.types.includes("text/html"))
-    ? []
-    : Array.from(data.files);
-}
 
 /**
  * Why sending is not possible right now, or null when it is. An open reply
@@ -339,7 +328,6 @@ export function Composer({
   const hintId = useId();
   const context = useRef<ContextHandle>(null);
   const form = useRef<HTMLFormElement>(null);
-  const chooser = useRef<HTMLInputElement>(null);
   /** Send, or Stop in its place. */
   const mainButton = useRef<HTMLButtonElement>(null);
   // A group's participants to mention, in a menu under its button.
@@ -578,37 +566,7 @@ export function Composer({
     // Ready for a caption, or Enter.
     field.input.current?.focus();
   };
-  // Outside of any field, a paste is for the chat in sight.
-  const onPagePaste = useEffectEvent((event: ClipboardEvent) => {
-    const { target } = event;
-    if (
-      event.defaultPrevented ||
-      !(target instanceof Element) ||
-      target.closest(EDITABLE) !== null ||
-      (target !== document.body &&
-        form.current?.closest("section")?.contains(target) !== true) ||
-      modalOpen()
-    ) {
-      return;
-    }
-    const pasted = pastedFiles(event.clipboardData);
-    if (attaches && pasted.length > 0) {
-      event.preventDefault();
-      attach(pasted);
-    }
-  });
-  useEffect(() => {
-    if (!visible) {
-      return;
-    }
-    const listener = (event: ClipboardEvent) => {
-      onPagePaste(event);
-    };
-    window.addEventListener("paste", listener);
-    return () => {
-      window.removeEventListener("paste", listener);
-    };
-  }, [visible]);
+  usePastedFiles(visible && attaches, form, attach);
 
   useImperativeHandle(ref, () => ({
     answer(cursor) {
@@ -782,52 +740,23 @@ export function Composer({
     field.settle();
     send();
   };
-  const attachLabel = t(
-    takesFiles ? "composer.attach.files" : "composer.attach.images",
-  );
   const attachButton = attaches ? (
-    <>
-      <Input
-        ref={chooser}
-        type="file"
-        // Any text file may be code, whatever its name.
-        accept={takesFiles ? undefined : "image/*"}
-        multiple
-        hidden
-        onChange={(event) => {
-          const input = event.currentTarget;
-          attach(Array.from(input.files ?? []));
-          // The same file can be chosen again once removed.
-          input.value = "";
-        }}
-      />
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label={attachLabel}
-        title={attachLabel}
-        disabled={busy}
-        onMouseDown={(event) => {
-          event.preventDefault();
-        }}
-        onClick={() => {
-          chooser.current?.click();
-        }}
-        className={cn(
+    <AttachButton
+      takesFiles={takesFiles}
+      disabled={busy}
+      onFiles={attach}
+      className={cn(
+        `
+          max-lg:mb-1
+          max-lg:pointer-coarse:mb-0
+        `,
+        attachBelow &&
           `
-            max-lg:mb-1
-            max-lg:pointer-coarse:mb-0
+            composer-beside:absolute composer-beside:right-0
+            composer-beside:bottom-0
           `,
-          attachBelow &&
-            `
-              composer-beside:absolute composer-beside:right-0
-              composer-beside:bottom-0
-            `,
-        )}
-      >
-        <Paperclip aria-hidden="true" className="size-4" />
-      </Button>
-    </>
+      )}
+    />
   ) : null;
 
   const contextMeter = contextShown ? (

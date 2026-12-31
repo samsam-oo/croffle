@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 
 import type { ChatFile, Engine } from "../connection";
 import { chatFiles } from "../connection/chatRpc";
+import { RequestError } from "../connection/http";
+import { whenThere } from "./images";
 
 /** The lists read so far, of one device and event log at a time. */
 let known = {
@@ -21,7 +23,8 @@ function listsOf(scope: string): Map<bigint, readonly ChatFile[]> {
 
 /**
  * The `count` files of the event at `cursor`, read while `active`: null while
- * on their way, `failed` when they could not be read.
+ * on their way, also from another server, `failed` when they could not be
+ * read or that takes long.
  */
 export function useMessageFiles(
   { key, log = 0 }: Pick<Engine, "key" | "log">,
@@ -46,20 +49,23 @@ export function useMessageFiles(
     if (!wanted) return;
     let current = true;
     const controller = new AbortController();
-    chatFiles(key, cursor, controller.signal).then(
-      (list) => {
-        if (!current) return;
-        if (list.length === count) {
-          listsOf(scope).set(cursor, list);
-          setRead((reads) => reads + 1);
-        } else {
-          setFailures(tries + 1);
-        }
+    const fail = () => {
+      if (current) setFailures(tries + 1);
+    };
+    whenThere(
+      async () => {
+        const list = await chatFiles(key, cursor, controller.signal);
+        // The others have yet to come.
+        if (list.length < count) throw new RequestError(409, "conflict");
+        return list;
       },
-      () => {
-        if (current) setFailures(tries + 1);
-      },
-    );
+      controller.signal,
+      fail,
+    ).then((list) => {
+      if (!current) return;
+      listsOf(scope).set(cursor, list);
+      setRead((reads) => reads + 1);
+    }, fail);
     return () => {
       current = false;
       controller.abort();
