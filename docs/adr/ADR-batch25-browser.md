@@ -27,6 +27,33 @@ address was the same.
    view's menu. The connection stays the same.
 2. **Asking for the view that is open brings it forward** in the same way, for
    `open_screen` and `open_browser`. Another target still replaces it in place.
+3. **The page is as wide as the browser says.** A `frame` or `page` message may
+   name the `width` of the picture at 100 %. Without a valid one the app takes
+   1280, so older nodes and engines keep working. The zoom shown is read from
+   it; a click still names a pixel of the picture. This amends
+   [0296](0296-zoom-in-the-live-browser-view.md), whose page is always 1280
+   pixels wide.
+4. **A tab says which chat has it** (owner-chosen picture). It shows the bot's
+   face, the chat's title, and a dot while the bot works in it. The engine
+   sends only the chat's ID; the app looks the title up in its own list and
+   shows the bot's name if the chat is not there. The status names the bot, the
+   chat and "Working", also when the work is for another chat. A tab without a
+   chat looks as before.
+   - The view shows the tab of its own chat first. A tab the user chose stays
+     until they go back to that one or make the view small. Control goes before
+     both; after it the view returns to the chat's tab.
+   - This amends [0367](0367-a-new-browser-view.md) items 2 and 3.
+5. **The window changes size as one.** The window, its page, the picture and
+   the chat beside it move over the same 380 ms and curve. The new layout is
+   applied once and only transforms and opacity move. The window has no shadow
+   on the way, and its buttons come in at the end. Pictures that arrive
+   meanwhile wait: only the latest is drawn, and the engine is told about all
+   of them. Turned around halfway, it goes on from where it is. With reduced
+   motion the size changes at once. This amends
+   [0082](0082-one-screen-for-computer-and-browser.md) item 10.
+6. **A button's background stays inside what it lies on.** This covers the
+   status, the tab cards, the round browser buttons and the menu of the view.
+   Touch targets stay at least 44 px.
 
 ## Alternatives considered
 
@@ -38,6 +65,10 @@ address was the same.
 ## Consequences
 
 - The header no longer unpins a view; "Pin screen" in the menu does.
+- Titles and the chat's own tab need the new engine. Sharper pictures also need
+  the new browser image, and an updated desktop app for connected computers.
+- The changes of size were not measured on a phone or tried with a real
+  computer's screen.
 - Not verified on real devices.
 
 ## Open questions

@@ -6497,6 +6497,9 @@ bot's current step and then gives you the mouse and keyboard, while the
 bot's browser actions wait. The address field, new tabs, closing tabs, and "Open
 keyboard" for typing on a phone work then too; other tabs you can look at any
 time without moving the bot. The small view is only for watching.
+A tab that a chat uses shows the bot's face and the chat's title, with a dot
+while the bot works in it. The view shows the tab of the open chat first. If you
+choose another one, it stays there until you go back or make the view small.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 

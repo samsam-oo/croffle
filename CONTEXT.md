@@ -230,7 +230,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   device, and covers it where there is no room; on a phone every button is at
   the bottom and the tabs are cards. Looking at another tab does not move the
   bot. In control the window is tinted. The page is never resized for a phone,
-  since the bot shares it. Older browser services and nodes show other tabs only
+  since the bot shares it. A tab names the chat that has it and whether the bot
+  works there now, and the view shows the open chat's own tab first
+  (owner-chosen picture, 2026-12-31; details drafted in proposed
+  [ADR-batch25-browser](docs/adr/ADR-batch25-browser.md)). The window, its
+  picture and the chat beside it change size together. Older browser services and nodes show other tabs only
   in control. Not verified on real phones or in the native apps.
 
 - **Shared skills** (owner direction in chat, 2026-12-30: skills for all bots,
