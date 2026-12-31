@@ -23,6 +23,7 @@ chrono-tz = { version = "0.10.4", default-features = false }
 croffle-engine-channels = { path = "engine/crates/channels" }
 croffle-engine-core = { path = "engine/crates/core" }
 croffle-engine-services = { path = "engine/crates/services" }
+croffle-engine-records = { path = "engine/crates/records" }
 croffle-channel = { path = "node/channel" }
 croffle-provider = { path = "node/provider" }
 croffle-proto = { path = "proto" }

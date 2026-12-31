@@ -292,7 +292,7 @@ use crate::db::PgPool;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-pub use common::*;
+pub use croffle_engine_records::chat::*;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use futures_util::FutureExt;
 use futures_util::future::join_all;
@@ -320,44 +320,25 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk;
 use crate::settings;
 
-pub(crate) mod archived;
-pub(crate) mod auto_organize;
-mod branch;
 mod calls;
-pub(crate) mod chain;
 pub(crate) mod channel;
-mod common;
 mod connected;
 mod delete;
 mod drain;
-pub(crate) mod due;
-pub mod files;
 pub(crate) mod fork;
-pub(crate) mod handoff;
-pub(crate) mod hidden;
-pub(crate) mod import;
-pub mod job;
 mod lifecycle;
-mod listing;
-pub(crate) mod notice;
-pub(crate) mod preferences;
 mod queue;
-pub(crate) mod quote;
 pub(crate) mod read;
-pub(crate) mod reply;
 pub(crate) mod rewind;
-pub(crate) mod room;
 pub(crate) mod runaway;
 pub mod schedule;
-pub(crate) mod search;
 mod title;
 /// The chat list, and [`organize`], which has the AI sort it.
 pub mod tree {
     pub(crate) mod organize;
 
-    pub use super::listing::*;
+    pub use croffle_engine_records::chat::tree::*;
 }
-pub(crate) mod waits;
 
 use calls::Calls;
 use connected::Connection;

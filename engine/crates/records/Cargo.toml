@@ -1,0 +1,35 @@
+[package]
+name = "croffle-engine-records"
+version = "0.0.0"
+description = "croffle engine: chat records, documents and skills"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Helpers for the tests of the engine crates; never part of a build that runs.
+testing = ["croffle-engine-core/testing", "croffle-engine-services/testing"]
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+croffle-engine-core.workspace = true
+croffle-engine-services.workspace = true
+croffle-proto.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+croffle-engine-core = { workspace = true, features = ["testing"] }
+croffle-engine-services = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

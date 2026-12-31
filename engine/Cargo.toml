@@ -31,6 +31,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 croffle-engine-channels.workspace = true
 croffle-engine-core.workspace = true
+croffle-engine-records.workspace = true
 croffle-engine-services.workspace = true
 croffle-channel.workspace = true
 croffle-provider.workspace = true

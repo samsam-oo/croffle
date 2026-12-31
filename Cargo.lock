@@ -892,6 +892,7 @@ dependencies = [
  "croffle-channel",
  "croffle-engine-channels",
  "croffle-engine-core",
+ "croffle-engine-records",
  "croffle-engine-services",
  "croffle-proto",
  "croffle-provider",
@@ -984,6 +985,26 @@ dependencies = [
  "url",
  "webpki-roots 1.0.11",
  "zune-jpeg",
+]
+
+[[package]]
+name = "croffle-engine-records"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "croffle-engine-core",
+ "croffle-engine-services",
+ "croffle-proto",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
