@@ -348,7 +348,8 @@ export function BrowserViewer({
 
   /** Changes the page's zoom, from the one its picture shows. */
   const zoom = (step: ZoomStep) => {
-    const from = askedZoom.current ?? pictureZoom(canvas.current?.width ?? 0);
+    const from =
+      askedZoom.current ?? pictureZoom(canvas.current?.width ?? 0, page?.width);
     const percent = nextZoom(from, step);
     if (percent !== from) {
       if (composing.current) {

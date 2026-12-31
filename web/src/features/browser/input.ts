@@ -36,8 +36,8 @@ export const MAX_ADDRESS = 4096;
 
 /** Page zooms in percent, the only ones that the engine takes. */
 const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
-/** Page pixels across the picture of a page at 100 %. */
-const FULL_WIDTH = 1280;
+/** Page pixels across the picture of a page at 100 %, unless it says others. */
+export const FULL_WIDTH = 1280;
 
 /** Keys sent by name; every other one types its text or stays local. */
 const NAMED: Readonly<Record<string, true>> = {
@@ -87,10 +87,12 @@ export function pageKey(event: KeyPress): string | null {
     : prefix(event.shiftKey) + letter;
 }
 
-/** The zoom of a page whose picture is `width` pixels wide, or the nearest. */
-export function pictureZoom(width: number): number {
-  const off = (percent: number) =>
-    Math.abs((FULL_WIDTH * 100) / percent - width);
+/**
+ * The zoom of a page whose picture is `width` pixels wide, and `full` at
+ * 100 %, or the nearest.
+ */
+export function pictureZoom(width: number, full = FULL_WIDTH): number {
+  const off = (percent: number) => Math.abs((full * 100) / percent - width);
   return ZOOMS.reduce<number>(
     (best, percent) => (off(percent) < off(best) ? percent : best),
     100,

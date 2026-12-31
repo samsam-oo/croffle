@@ -1121,6 +1121,30 @@ describe("input", () => {
     ]);
   });
 
+  it.each([
+    { said: {}, picture: 1280, next: 110 },
+    { said: { width: 1280 }, picture: 1600, next: 90 },
+    { said: { width: 1536 }, picture: 1536, next: 110 },
+    { said: { width: 1536 }, picture: 1920, next: 90 },
+    // What makes no sense is taken for nothing said.
+    { said: { width: "1536" }, picture: 1280, next: 110 },
+    { said: { width: 0 }, picture: 1280, next: 110 },
+    { said: { width: 15.5 }, picture: 1280, next: 110 },
+  ])(
+    "reads the zoom off a picture of $picture with $said, and clicks its pixels",
+    async ({ said, picture, next }) => {
+      pictures(picture);
+      const { socket, actions } = await control({ ...NAMED, ...said });
+      click(250, 250);
+      await reply(socket, { type: "ok" });
+      zoomKeyDown("+");
+      expect(actions()).toEqual([
+        { type: "pointer", x: picture / 2, y: expect.any(Number) as number },
+        { type: "zoom", percent: next },
+      ]);
+    },
+  );
+
   it("types composed text before it zooms", async () => {
     pictures(1280);
     const { socket, actions } = await control();
@@ -1712,6 +1736,7 @@ describe("input values", () => {
     const shown = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
     for (const [index, percent] of shown.entries()) {
       expect(pictureZoom(Math.round(128_000 / percent))).toBe(percent);
+      expect(pictureZoom(Math.round(153_600 / percent), 1536)).toBe(percent);
       expect(nextZoom(percent, 1)).toBe(shown[index + 1] ?? 200);
       expect(nextZoom(percent, -1)).toBe(shown[index - 1] ?? 50);
       expect(nextZoom(percent, 0)).toBe(100);

@@ -21,6 +21,7 @@ import { MEDIA_PROTOCOL, mediaOpenFrame, mediaUrl } from "../screen/media";
 import {
   type BrowserAction,
   byteLength,
+  FULL_WIDTH,
   MAX_SCROLL,
   MAX_TYPE_BYTES,
 } from "./input";
@@ -55,6 +56,8 @@ const MAX_REPLY_CHARS = 1024 * 1024;
 const MAX_PICTURE = 4 * 1024 * 1024;
 const MAX_TABS = 1000;
 const TAB_ID = /^[A-Za-z0-9._-]{1,64}$/;
+/** Widest page at 100 % that is believed, in pixels. */
+const MAX_WIDTH = 16_384;
 /** Longest address of a tab in the list; the engine cuts it there. */
 const MAX_TAB_URL = 300;
 
@@ -82,6 +85,8 @@ export interface BrowserPage {
   /** Whether the tab in the picture can go there; null when unknown. */
   readonly back: boolean | null;
   readonly forward: boolean | null;
+  /** How wide its picture is at 100 %, in pixels. */
+  readonly width: number;
   /** All tabs have an `id`: the service can show others and thumbnails. */
   readonly named: boolean;
 }
@@ -253,7 +258,7 @@ function isTabId(value: unknown): value is string {
 
 /** The page of a `frame` or `page` message; null for a malformed one. */
 function parsePage(value: Record<string, unknown>): BrowserPage | null {
-  const { url, tabs: list, shown, back, forward } = value;
+  const { url, tabs: list, shown, back, forward, width } = value;
   if (
     typeof url !== "string" ||
     !Array.isArray(list) ||
@@ -295,6 +300,13 @@ function parsePage(value: Record<string, unknown>): BrowserPage | null {
     shown: shown ?? null,
     back: back ?? null,
     forward: forward ?? null,
+    width:
+      typeof width === "number" &&
+      Number.isSafeInteger(width) &&
+      width > 0 &&
+      width <= MAX_WIDTH
+        ? width
+        : FULL_WIDTH,
     named: tabs.length > 0 && ids.size === tabs.length,
   };
 }
