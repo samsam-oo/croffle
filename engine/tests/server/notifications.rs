@@ -1526,7 +1526,7 @@ impl Group {
         };
         let seat = |id: &str, bot: i64, joined: i64| {
             json!({"id":id, "name":"Someone", "joined_after":joined,
-                   "bots":[{"id":bot.to_string(), "name":"Guide", "role":"Assistant"}]})
+                   "bots":[{"id":bot, "name":"Guide", "role":"Assistant"}]})
         };
         let timeline = json!({
             "id":group.id, "title":"Private room", "status":"active", "host":group.me,
