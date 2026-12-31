@@ -129,13 +129,13 @@ export function validFolderMoves(
 }
 
 /**
- * A change that only puts an item in another place, the archive included. The
- * tree shows it from the moment it is asked for, and takes it back when the
- * engine refuses it.
+ * A change that only puts an item in another place, the archive included, or
+ * opens or closes a folder. The tree shows it from the moment it is asked
+ * for, and takes it back when the engine refuses it.
  */
 export type Placement = Extract<
   TreeChange,
-  { readonly op: "pin" | "move" | "reorder" | "archive" }
+  { readonly op: "pin" | "move" | "reorder" | "archive" | "fold" }
 >;
 
 export function isPlacement(change: TreeChange): change is Placement {
@@ -143,7 +143,8 @@ export function isPlacement(change: TreeChange): change is Placement {
     change.op === "pin" ||
     change.op === "move" ||
     change.op === "reorder" ||
-    change.op === "archive"
+    change.op === "archive" ||
+    change.op === "fold"
   );
 }
 
@@ -179,13 +180,28 @@ export function place(tree: ChatTree, change: Placement): ChatTree {
       folderId === null ? { id, roomId: room.roomId } : { ...room, folderId };
     return { ...tree, rooms };
   }
-  if (change.op === "archive" && change.kind === "folder") {
-    const { id, archived } = change;
+  if (
+    change.op === "fold" ||
+    (change.op === "archive" && change.kind === "folder")
+  ) {
+    const { id } = change;
     const at = tree.folders.findIndex((folder) => folder.id === id);
     const folder = tree.folders[at];
-    if (folder === undefined || folder.archived === archived) return tree;
+    if (
+      folder === undefined ||
+      (change.op === "fold"
+        ? folder.closed === change.closed
+        : folder.archived === change.archived)
+    ) {
+      return tree;
+    }
     const folders = tree.folders.slice();
-    folders[at] = { ...folder, archived };
+    folders[at] = {
+      ...folder,
+      ...(change.op === "fold"
+        ? { closed: change.closed }
+        : { archived: change.archived }),
+    };
     return { ...tree, folders };
   }
   if (change.op === "move" && change.kind === "folder") {
@@ -199,11 +215,11 @@ export function place(tree: ChatTree, change: Placement): ChatTree {
     ) {
       return tree;
     }
+    const moved = { ...folder };
+    if (parentId === null) delete moved.parentId;
+    else moved.parentId = parentId;
     const folders = tree.folders.slice();
-    folders[at] =
-      parentId === null
-        ? { id, title: folder.title, archived: folder.archived }
-        : { ...folder, parentId };
+    folders[at] = moved;
     return { ...tree, folders };
   }
   const at = tree.chats.findIndex((chat) => chat.id === change.id);
@@ -349,6 +365,13 @@ export function checkChange(change: TreeChange): TreeChange | null {
             id: change.id,
             archived: change.archived,
           };
+    case "fold":
+      // Its ID always names a folder.
+      return "kind" in change ||
+        !isId(change.id) ||
+        typeof change.closed !== "boolean"
+        ? null
+        : { op: "fold", id: change.id, closed: change.closed };
     case "hide":
       // As with pins, its ID always names a chat.
       return "kind" in change ||

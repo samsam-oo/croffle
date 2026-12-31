@@ -5668,6 +5668,44 @@ describe("dropping chats before the engine answers", () => {
     expect(await back).toBe("9");
   });
 
+  it("closes a folder at once, puts it back when refused, and keeps it closed as it moves", async () => {
+    const folder = { id: 6, title: "Work", archived: false, closed: false };
+    const folders = [{ id: 5, title: "All", archived: false }, folder];
+    route("GET", TREE, 200, treeReply([], folders));
+    const { engine, state } = await online();
+    const posts = hold("POST");
+    const refused = outcome(
+      engine.changeTree({ op: "fold", id: 6, closed: true }),
+    );
+    expect(state().tree?.folders[1]?.closed).toBe(true);
+    await settle();
+    expect(posts[0]?.body).toEqual({ op: "fold", id: 6, closed: true });
+    await posts[0]?.answer(400, refusal("invalid"));
+    expect(await refused).toBe("invalid");
+    expect(state().tree?.folders[1]?.closed).toBe(false);
+
+    const shut = { ...folder, closed: true };
+    route(
+      "GET",
+      TREE,
+      200,
+      treeReply(
+        [],
+        [
+          { id: 5, title: "All", archived: false },
+          { ...shut, parent_id: 5 },
+        ],
+      ),
+    );
+    latest().changed(RpcMethod.CHAT_TREE_GET);
+    await settle();
+    expect(state().tree?.folders[1]).toStrictEqual({ ...shut, parentId: 5 });
+    void outcome(
+      engine.changeTree({ op: "move", kind: "folder", id: 6, folder_id: null }),
+    );
+    expect(state().tree?.folders[1]).toStrictEqual(shut);
+  });
+
   it("shows a whole drop at once and never a step of it, however the tree is read meanwhile", async () => {
     const dropped = "c4 f5 c9/5 c7/5 c1";
     const { engine, socket, posts, shown } = await holding();

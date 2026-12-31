@@ -593,6 +593,13 @@ function applyChange(
           }
         : "invalid";
     }
+    case "fold":
+      return isFolder(change.id)
+        ? {
+            demo: { ...demo, folders: place(demo, change).folders },
+            id: change.id,
+          }
+        : "invalid";
     case "pin":
       return edit(change.id, { pinned: change.pinned });
     case "hide":

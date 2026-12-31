@@ -586,6 +586,85 @@ describe("Roster", () => {
     expect(work()).toHaveFocus();
   });
 
+  /** `nested` with each folder closed as given, on every device. */
+  const folded = (outer: boolean, inner: boolean): ChatTree => ({
+    ...nested,
+    folders: nested.folders.map((folder, at) => ({
+      ...folder,
+      closed: at === 0 ? outer : inner,
+    })),
+  });
+  const openness = (name: string) => row(name).getAttribute("aria-expanded");
+
+  it("closes a folder on all devices, and shows what another one did", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(5));
+    const { update } = show(changeTree, folded(false, true));
+    expect(openness("Work")).toBe("true");
+    expect(openness("Projects")).toBe("false");
+
+    await user.click(work());
+    expect(changeTree.mock.calls).toEqual([
+      [{ op: "fold", id: 5, closed: true }],
+    ]);
+    update(folded(true, true));
+    expect(openness("Work")).toBe("false");
+    await user.keyboard("{ArrowRight}");
+    expect(changeTree).toHaveBeenLastCalledWith({
+      op: "fold",
+      id: 5,
+      closed: false,
+    });
+
+    update(folded(false, false));
+    expect(openness("Work")).toBe("true");
+    expect(openness("Projects")).toBe("true");
+  });
+
+  it("opens folders around an opened chat here alone, until another device opens them", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(5));
+    const { update } = show(changeTree, folded(true, true));
+    update(folded(true, true), [], "online", 40);
+    expect(notes()).toBeVisible();
+    expect(changeTree).not.toHaveBeenCalled();
+
+    // The account has it closed already.
+    await user.click(row("Projects"));
+    expect(openness("Projects")).toBe("false");
+    expect(changeTree).not.toHaveBeenCalled();
+
+    update(folded(false, true), [], "online", 40);
+    expect(openness("Work")).toBe("true");
+    update(folded(true, true), [], "online", 40);
+    expect(openness("Work")).toBe("false");
+  });
+
+  it("leaves a folder around the chat the page starts with closed", () => {
+    const { update } = show(undefined, { chats: [], folders: [] });
+    update(folded(true, false));
+    expect(openness("Work")).toBe("false");
+    cleanup();
+    show(undefined, {
+      ...folded(true, false),
+      chats: nested.chats.map((each) =>
+        each.id === 41 ? { ...each, folderId: 5 } : each,
+      ),
+    });
+    expect(openness("Work")).toBe("false");
+    expect(work()).toHaveAccessibleDescription("Holds the open chat");
+  });
+
+  it("closes a folder on this device alone while offline", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(5));
+    const { update } = show(changeTree, folded(false, false));
+    update(folded(false, false), [], "offline");
+    await user.click(work());
+    expect(openness("Work")).toBe("false");
+    expect(changeTree).not.toHaveBeenCalled();
+  });
+
   it("says which closed folder holds the open chat, down to the innermost shown", async () => {
     const user = userEvent.setup();
     const { update } = show(undefined, nested);
