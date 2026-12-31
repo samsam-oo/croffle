@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner
+- 2026-12-31: amended by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).
 - Owner-approved direction: summarize each chat's project or topic, save and
   reuse that summary, consider the chats already in each folder, and allow
   broader categories when they help. The mechanics below are proposed.

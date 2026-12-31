@@ -15,7 +15,8 @@
 //! The chats of a folder all share the same words, never just a chain of
 //! pairs. Titles sharing several words come first, wherever the words stand
 //! and whoever else has one of them; a single shared word counts only for
-//! titles that are mainly about it.
+//! titles that are mainly about it. Either way they only make new folders:
+//! shared words never put a chat into one that is there.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -131,8 +132,8 @@ impl Topic<'_, '_> {
 }
 
 /// Adds to `groups` folders for those of `chats` in none of them yet. The
-/// chats' titles have passed [`crate::chat::tree::checked`]. Resolve shared
-/// words just like a title from the helper, never guessing between branches.
+/// chats' titles have passed [`crate::chat::tree::checked`]. As with a title
+/// from the helper, chats whose shared words name an existing folder stay.
 pub(super) fn supplement<'a>(
     chats: impl IntoIterator<Item = &'a Loose>,
     folders: &'a Folders,
@@ -169,7 +170,7 @@ pub(super) fn supplement<'a>(
     for several in [true, false] {
         while let Some((title, chats)) = strongest(&free, several) {
             free.retain(|topic| !chats.iter().any(|(id, _)| *id == topic.chat.0));
-            if let Ok(Some(destination)) = folders.named(&title) {
+            if let Ok(Some(destination)) = folders.new_title(&title) {
                 groups.push(Group { destination, chats });
             }
         }
@@ -741,13 +742,21 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_topic_cannot_choose_between_two_branches() {
-        let chats = loose(&["Garden fence", "Garden pond"]);
-        let existing =
-            super::super::folders::sample(&[&["Home", "Garden"], &["Work", "Garden"]], &[]);
-        let mut groups = Vec::new();
-        supplement(&chats, &existing, &mut groups);
-        assert!(groups.is_empty());
+    fn shared_words_never_fill_an_existing_folder() {
+        for (path, titles) in [
+            (&["Garden"][..], ["Garden fence", "Garden pond"]),
+            (&["Home", "GARDEN"], ["Garden fence", "Garden pond"]),
+            (
+                &["Refund policy"],
+                ["Refund policy draft", "Refund policy FAQ"],
+            ),
+        ] {
+            let chats = loose(&titles);
+            let existing = super::super::folders::sample(&[path], &[]);
+            let mut groups = Vec::new();
+            supplement(&chats, &existing, &mut groups);
+            assert!(groups.is_empty(), "{path:?}");
+        }
     }
 
     #[test]
@@ -757,7 +766,7 @@ mod tests {
             destination: super::super::Destination::New("Building".to_owned()),
             chats: vec![&chats[0], &chats[1]],
         }];
-        let existing = super::super::folders::sample(&[&["Home", "GARDEN"]], &[]);
+        let existing = super::super::folders::sample(&[&["Home", "Pond"]], &[]);
         supplement(&chats, &existing, &mut groups);
         let ids: Vec<Vec<i64>> = groups
             .iter()
@@ -765,6 +774,6 @@ mod tests {
             .collect();
         assert_eq!(ids, [[1, 2], [3, 4]]);
         assert_eq!(groups[0].destination.title(), "Building");
-        assert_eq!(groups[1].destination.title(), "GARDEN");
+        assert_eq!(groups[1].destination.title(), "Garden");
     }
 }

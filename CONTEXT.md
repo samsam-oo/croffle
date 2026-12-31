@@ -2579,9 +2579,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)), reusing
   saved chat topics and considering the topics of chats already in folders
   ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), both proposed).
-  Organize can file into existing folders up to eight levels deep but
-  creates only top-level folders
-  ([0225](docs/adr/0225-organize-into-existing-subfolders.md), proposed).
+  Organize files into an existing folder, up to eight levels deep, only when
+  the project, product or topic is clearly the same; broader groups only make
+  new top-level folders
+  ([0225](docs/adr/0225-organize-into-existing-subfolders.md),
+  [0391](docs/adr/0391-strict-filing-and-a-folder-with-the-title.md), proposed).
   It also puts folders before
   chats once at every level, keeping pins separate. Folders keep their
   relative order. So do shared rooms and private chats together at each
@@ -2595,7 +2597,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   alone; one chat is enough for an existing folder, a new one needs two;
   the last Organize can be undone for an hour unless its result was
   changed by hand. Chats the helper leaves out are then grouped in the
-  engine by telling words their shown titles share, also when the helper is
+  engine into new folders by telling words their shown titles share, also when the helper is
   not connected, fails, or answers unusably; its error shows only when
   nothing changed (drafted, not owner-approved). The notice "No related
   chats found" goes away after three seconds (asked
