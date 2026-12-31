@@ -961,23 +961,28 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
 }
 
 /// Only people a room shows as writing: nobody sees that in a private chat
-/// with a friend's bot.
+/// with a friend's bot. The directory knows at once who has left, the copy in
+/// the workspace a little later.
 async fn typing(state: &AppState, room: String) -> Result<(), Fault> {
-    if !log::in_log(state.accounts.control()).await? {
+    let control = state.accounts.control();
+    if !log::in_log(control).await? {
         return Err(Fault::Invalid);
     }
+    let me = state.accounts.id().await?;
     let private: bool = sqlx::query_scalar(
-        "SELECT timeline->>'direct' IS NOT NULL FROM croffle.people_rooms \
-         WHERE id = $1 AND local_version IS NOT NULL AND status = 'active'",
+        "SELECT r.timeline->>'direct' IS NOT NULL FROM croffle.local_members m \
+         JOIN croffle.local_rooms r ON r.id = m.room \
+         WHERE m.room = $1 AND m.user_id = $2 AND NOT m.departed AND r.status = 'active'",
     )
     .bind(&room)
-    .fetch_optional(&state.pool)
+    .bind(&me)
+    .fetch_optional(control)
     .await?
     .ok_or(Fault::Invalid)?;
     if private {
         return Err(Fault::Forbidden);
     }
-    state.live.typing(room, state.accounts.id().await?);
+    state.live.typing(room, me);
     Ok(())
 }
 
