@@ -24,7 +24,7 @@ export function AccountPreference({
   readonly request: (key: string, enabled?: boolean) => Promise<boolean>;
   readonly id: string;
   readonly label: string;
-  readonly description: ReactNode;
+  readonly description?: ReactNode;
   readonly leading?: ReactNode;
 }) {
   const t = useT();

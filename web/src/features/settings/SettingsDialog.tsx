@@ -1339,11 +1339,7 @@ export function SettingsDialog({
         );
       case "integrations":
         return (
-          <SettingsPage
-            title={t("settings.page.integrations")}
-            description={t("integrations.description")}
-            inOrder
-          >
+          <SettingsPage title={t("settings.page.integrations")} inOrder>
             <IntegrationsPage
               engineKey={engineKey}
               bots={bots}

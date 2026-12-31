@@ -613,7 +613,6 @@ export function VaultPage({
   return (
     <SettingsPage
       title={t("vault.title")}
-      description={t("vault.description")}
       action={data.locked ? null : emergency}
     >
       {data.locked && security}

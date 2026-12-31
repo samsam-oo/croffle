@@ -281,7 +281,6 @@ function Policy({
   return (
     <SettingsPage
       title={t("settings.page.federation")}
-      description={t("people.federation.description")}
       action={
         changed ? (
           <Button
@@ -441,10 +440,7 @@ export function FederationPage({ engineKey }: { readonly engineKey: string }) {
   return initial !== null ? (
     <Policy initial={initial} engineKey={engineKey} />
   ) : (
-    <SettingsPage
-      title={t("settings.page.federation")}
-      description={t("people.federation.description")}
-    >
+    <SettingsPage title={t("settings.page.federation")}>
       <SettingsSection
         busy={!failed}
         description={failed ? undefined : t("settings.federation.loading")}

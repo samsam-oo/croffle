@@ -2,8 +2,6 @@ import type { Area } from "../messages";
 
 export default {
   "vault.title": "Vault",
-  "vault.description":
-    "Keep sensitive information and choose how your bots may use it.",
   "vault.builtIn": "Built-in Vault",
   "vault.engine": "Engine",
   "vault.node": "Node {id}",
