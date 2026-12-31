@@ -651,10 +651,10 @@ older server cannot tell that a card was answered instead of a button. In the
 other direction, its user still presses the old button, and an updated server
 hides the resulting post.
 
-**The friend's review** stays a screen of its own: approve the reply, instruct the
-bot, answer personally, or decline. Approving, editing, answering and declining
-exist (`engine/src/people/workflow.rs`, `resolve`). Instructing does not since
-[0226](0226-sharing-without-private-instructions.md), see question 15.
+**The friend's review** stays a screen of its own, as it is today: approve the
+exact reply once, answer personally, or decline
+(`engine/src/people/workflow.rs`, `resolve`;
+[0226](0226-sharing-without-private-instructions.md)).
 
 **Which chat a question goes to (proposal).** The owner is open to choosing by
 context. This rule is not decided.
@@ -856,8 +856,3 @@ The default is what the text above assumes.
 14. **"Ask through" in a room,** where one's bot asks another person's bot in
     front of everyone: keep it public (default), or ask in a question chat and
     show only the asker the answer?
-15. **Instructing the bot in the friend's review:** the friend can approve or edit
-    the exact reply, answer personally or decline.
-    [0226](0226-sharing-without-private-instructions.md) removed telling the bot
-    how to answer. Bring it back for one reply? Default: yes, for that one
-    question only, with the result shown before it is sent.
