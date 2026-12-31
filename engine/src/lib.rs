@@ -27,25 +27,22 @@ pub mod notifications;
 pub mod people;
 pub mod rpc;
 mod screenshots;
-pub mod script;
 pub mod socket;
 pub mod telemetry;
 #[cfg(test)]
-mod testing;
+use croffle_engine_tools::testing;
 #[cfg(test)]
 mod tests;
 pub(crate) mod usage;
 pub mod viewer;
 pub mod web;
 
-use croffle_engine_channels::guides;
 pub use croffle_engine_core::{
     Fault, auth, config, db, events, guard, ingress, node_wire, outbound, risk, server, settings,
     user_agent,
 };
-use croffle_engine_core::{
-    approvals, changes, hosts, images, keywords, schedule_cron, state, text,
-};
+use croffle_engine_core::{approvals, changes, images, keywords, state, text};
 use croffle_engine_records::chat::files;
-use croffle_engine_services::{integrations, mcp, names, services, vault};
+use croffle_engine_services::{integrations, mcp, services, vault};
 pub use croffle_engine_services::{nodes, secrets};
+pub use croffle_engine_tools::script;

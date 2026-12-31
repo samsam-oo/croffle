@@ -25,6 +25,7 @@ croffle-engine-ai = { path = "engine/crates/ai" }
 croffle-engine-core = { path = "engine/crates/core" }
 croffle-engine-services = { path = "engine/crates/services" }
 croffle-engine-records = { path = "engine/crates/records" }
+croffle-engine-tools = { path = "engine/crates/tools" }
 croffle-channel = { path = "node/channel" }
 croffle-provider = { path = "node/provider" }
 croffle-proto = { path = "proto" }

@@ -34,6 +34,7 @@ croffle-engine-channels.workspace = true
 croffle-engine-core.workspace = true
 croffle-engine-records.workspace = true
 croffle-engine-services.workspace = true
+croffle-engine-tools.workspace = true
 croffle-channel.workspace = true
 croffle-provider.workspace = true
 croffle-proto.workspace = true
@@ -72,6 +73,7 @@ zune-jpeg.workspace = true
 croffle-engine-channels = { workspace = true, features = ["testing"] }
 croffle-engine-core = { workspace = true, features = ["testing"] }
 croffle-engine-services = { workspace = true, features = ["testing"] }
+croffle-engine-tools = { workspace = true, features = ["testing"] }
 # Moves the clock in tests of long waits.
 tokio = { version = "1.54.2", features = ["test-util"] }
 

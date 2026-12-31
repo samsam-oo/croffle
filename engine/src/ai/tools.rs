@@ -1,38 +1,12 @@
-//! The tools of a chat turn. [`base`] runs a call; [`manage`] and [`friends`]
-//! are the two that need the whole engine.
+//! The two tools of a chat turn that need the whole engine.
 
-mod access;
-pub(crate) mod asking;
-mod base;
-mod bots;
-pub(super) mod browser;
-mod channel;
-mod command_secret;
-mod files;
-mod focus;
 mod friends;
-mod history;
-pub(crate) mod ideas;
-mod images;
-mod job;
 pub(crate) mod manage;
-pub mod manual;
-pub(super) mod mcp;
-mod nodes;
-mod notify;
-mod room;
-pub(crate) mod schedule;
-pub(crate) mod secret_input;
-mod shell;
-pub(crate) mod skill;
-mod streak;
-mod task;
-pub(crate) mod thread;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
-pub use base::*;
+pub use croffle_engine_tools::ai::tools::*;
 
 use crate::Fault;
 use crate::auth::Auth;
