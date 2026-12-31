@@ -497,6 +497,15 @@ prints a summary of the gates that passed. Gates, in order:
     delay other devices. Move times in the database instead of waiting.
     With real devices, check the Mac and Windows apps while working in
     another program, and a browser tab left open.
+  - For the test notification ([ADR 0393](adr/0393-send-a-real-test-notification.md),
+    proposed), check that only the calling device gets one, also with a
+    category off, Inbox open and a computer in use, and that withheld alerts
+    stay. Check each result, one try only, the interval per device, and that
+    the send outlives a lost connection but not a revoked device. In the page
+    check every result on a phone, Mac, Windows, HTTPS browser and tab, and
+    that an engine without the method is not called. The browser push services
+    are never contacted, so check their answers in the engine's unit tests.
+    With real devices, leave the phone app after pressing the button.
   - Check the Apple envelope with its preview, generic fallback for older
     payloads without text and keyless registrations, and that no key,
     plaintext excerpt, name or destination

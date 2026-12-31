@@ -124,7 +124,7 @@ fn validate_rpc(frame: &v1::RpcFrame) -> Result<(), WireError> {
         }
         Payload::Changed(changed) => {
             check(
-                changed.methods.len() <= v1::RpcMethod::SecurityNotificationsSet as usize,
+                changed.methods.len() <= v1::RpcMethod::NotificationTest as usize,
                 "methods",
             )?;
             for (index, &value) in changed.methods.iter().enumerate() {

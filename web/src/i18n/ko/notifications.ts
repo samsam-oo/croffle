@@ -12,12 +12,45 @@ export default {
   "notifications.security.hint": "봇이 금고의 키를 읽으면 알려 드려요.",
   "notifications.security.audit":
     "키 값은 표시하지 않아요. 꺼도 감사 기록은 남아요.",
-  "notifications.preview.action": "알림 미리보기",
-  "notifications.preview.title": "미리보기 · 알림",
-  "notifications.preview.body":
-    "실제로 전송한 알림이 아닌 이 화면의 미리보기예요.",
-  "notifications.preview.hint":
-    "권한을 요청하거나 백그라운드 전송을 테스트하지 않아요.",
+  "notifications.test.action": "테스트 알림 보내기",
+  "notifications.test.body":
+    "테스트 알림이에요. 이 기기에서 알림을 받을 수 있어요.",
+  "notifications.test.sending": "테스트 알림을 보내는 중…",
+  "notifications.test.leave":
+    "지금 홈 화면으로 나가 주세요. 몇 초 뒤에 보내요. 앱이 열려 있으면 알림이 뜨지 않아요.",
+  "notifications.test.sent":
+    "테스트 알림을 보냈어요. 잠시 기다려도 뜨지 않으면 이 기기의 알림 설정을 확인해 주세요.",
+  "notifications.test.sent.phone":
+    "테스트 알림을 보냈어요. Croffle이 열려 있으면 뜨지 않아요. 앱에서 나갔는데도 보지 못했다면 이 기기의 알림 설정을 확인해 주세요.",
+  "notifications.test.generic":
+    "테스트 알림을 보냈어요. 이 기기에서는 ‘답변 필요’라는 일반 알림으로만 보이고, Croffle이 열려 있으면 뜨지 않아요.",
+  "notifications.test.local":
+    "이 컴퓨터에 테스트 알림을 보냈어요. 뜨지 않으면 시스템의 알림 설정과 집중 모드를 확인해 주세요.",
+  "notifications.test.tab":
+    "이 탭에 테스트 알림을 보냈어요. 이 브라우저에서는 탭이 열려 있을 때만 알려 드려요.",
+  "notifications.test.tooSoon":
+    "보내지 않았어요. {count}초 뒤에 다시 시도해 주세요.",
+  "notifications.test.denied":
+    "보내지 못했어요. 이 기기에서 Croffle 알림이 허용되지 않았어요.",
+  "notifications.test.notConfigured":
+    "보내지 못했어요. 이 엔진에는 알림 게이트웨이가 없어요.",
+  "notifications.test.notConfigured.web":
+    "보내지 못했어요. 이 엔진은 HTTPS에서만 웹 푸시를 보낼 수 있어요.",
+  "notifications.test.notEnabled":
+    "보내지 못했어요. 먼저 ‘이 기기에 알림’을 켜 주세요.",
+  "notifications.test.gone":
+    "보내지 못했어요. 이 기기의 알림 등록이 만료돼서 다시 등록하고 있어요. 1분 뒤에 다시 시도해 주세요.",
+  "notifications.test.refused":
+    "보내지 못했어요. 푸시 서비스가 거부했어요. 엔진의 알림 설정을 확인해 주세요.",
+  "notifications.test.unavailable":
+    "보내지 못했어요. 푸시 서비스가 바쁘거나 연결되지 않아요. 나중에 다시 시도해 주세요.",
+  "notifications.test.unsupported":
+    "보내지 못했어요. 여기서는 이 기기로 알림을 받을 수 없어요.",
+  "notifications.test.offline": "보내지 못했어요. 먼저 엔진에 연결해 주세요.",
+  "notifications.test.old":
+    "보내지 못했어요. 테스트 알림을 보내려면 엔진을 업데이트해 주세요.",
+  "notifications.test.failed":
+    "테스트 알림을 보냈는지 확인하지 못했어요. 오지 않았다면 다시 시도해 주세요.",
   "notifications.notify": "이 기기에 알림",
   "notifications.checking": "확인 중",
   "notifications.unknown": "지금은 알 수 없어요.",

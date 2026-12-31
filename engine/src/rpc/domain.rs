@@ -376,6 +376,7 @@ fn time_limit(method: RpcMethod) -> Duration {
         VaultRequestsChange => http::SECRET_REQUESTS_TIMEOUT,
         VaultChange => http::VAULT_TIMEOUT,
         ImageUpload => http::IMAGE_TIMEOUT,
+        NotificationTest => notifications::trial::TIMEOUT,
         _ => http::REQUEST_TIMEOUT,
     }
 }
@@ -393,6 +394,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
                 | ChatSearch
                 | ChatQuotes
                 | NotificationPreview
+                | NotificationTest
                 | AiModels
                 | NodeBotImport
                 | ChatArchived
@@ -519,6 +521,7 @@ fn dispatch(
         WebNotificationsSet => Box::pin(notifications::set_web(state, client, request)),
         NotificationBinding => Box::pin(notifications::live::binding(state, headers!())),
         NotificationPreview => Box::pin(notifications::live::preview(state, request)),
+        NotificationTest => Box::pin(notifications::trial::send(state, client, request)),
         AiGet => Box::pin(data::list(state, headers!())),
         AiAccountCreate => Box::pin(data::create(state, request)),
         AiAccountRename => Box::pin(data::rename(state, request)),

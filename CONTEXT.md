@@ -3777,6 +3777,14 @@ tied to a single bot: one node holds separate sessions for several bots.
     Migration `0177`. Settings → Notifications exposes this account-wide
     choice as the security-key-read alert (0384).
     Not verified with real AI models, providers, push services or devices.
+  - **Test notification** (owner decision, 2026-12-31; details drafted in
+    proposed [0393](docs/adr/0393-send-a-real-test-notification.md)):
+    Settings → Notifications sends one real push to the calling device through
+    its stored registration, whatever its alert choices, and says why one was
+    not sent. "Sent" means the push service took it, not that it was shown.
+    Phone apps show no push while open, so the engine waits 8 seconds. At most
+    one every 30 seconds per device. A Mac or Windows app and an HTTP tab show
+    the test themselves. Not tried on real devices.
   - **Phone after the computer** (owner direction, 2026-12-29; details
     drafted in proposed
     [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md)):

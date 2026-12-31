@@ -20,6 +20,7 @@ import {
   subscribeLiveNotifications,
   type NotificationAlert,
 } from "../../liveNotifications";
+import { t } from "../../i18n";
 import { suppressAlert, watchAlertView, watchInput } from "../inbox/visibility";
 import * as api from "./api";
 import {
@@ -47,6 +48,24 @@ type NotificationsProblem =
   | "delivery"
   | Exclude<NotificationsFault, "unavailable">;
 
+/**
+ * How the last test went, as far as anyone can tell: never that it was seen.
+ * `local` was handed to this device's own notifications or tab, without the
+ * engine. `old` is an engine that cannot send one.
+ */
+export type TestNotification =
+  | api.TestPush
+  | {
+      readonly result:
+        | "sending"
+        | "local"
+        | "denied"
+        | "unsupported"
+        | "offline"
+        | "old"
+        | "failed";
+    };
+
 interface State {
   /** The engine's notification gateway, null for none; undefined until known. */
   readonly gateway: string | null | undefined;
@@ -58,6 +77,8 @@ interface State {
   readonly switching: boolean | null;
   readonly problem: NotificationsProblem | null;
   readonly banner: NotificationAlert | null;
+  /** Null until the user asks for one. */
+  readonly test: TestNotification | null;
 }
 
 export interface Notifications extends State {
@@ -66,6 +87,8 @@ export interface Notifications extends State {
   readonly appBadge?: boolean | undefined;
   readonly online: boolean;
   readonly choose: (on: boolean) => void;
+  /** Sends a test the way this device gets its real notifications. */
+  readonly sendTest: () => void;
   /** Closes this alert; does nothing once another one took its place. */
   readonly dismiss: (alert: NotificationAlert) => void;
   /** Keeps this alert in place while the user answers in it. */
@@ -80,6 +103,7 @@ const UNKNOWN: State = {
   switching: null,
   problem: null,
   banner: null,
+  test: null,
 };
 
 /** The paired device's choice. Credentials stay with the app or browser. */
@@ -91,6 +115,7 @@ class DeviceNotifications {
   #browserReady = false;
   readonly #listeners = new Set<() => void>();
   #key = "";
+  #online = false;
   #windowsBinding: string | undefined;
   /** Steps run one at a time, so the engine ends up with the last token. */
   #steps = Promise.resolve();
@@ -117,6 +142,7 @@ class DeviceNotifications {
 
   /** Follows the paired device; each time it comes online, checks again. */
   follow(key: string, online: boolean): void {
+    this.#online = online;
     if (key !== this.#key) {
       this.#key = key;
       this.#windowsBinding = undefined;
@@ -201,6 +227,61 @@ class DeviceNotifications {
       this.#run((key) => this.#turnOff(key, app));
     }
   };
+
+  readonly sendTest = (): void => {
+    if (this.#key === "" || this.#state.test?.result === "sending") return;
+    const key = this.#key;
+    this.#apply(key, { test: { result: "sending" } });
+    void this.#test(key)
+      .catch((): TestNotification => ({ result: "failed" }))
+      .then((test) => {
+        this.#apply(key, { test });
+        // The engine dropped the registration: get this device a new one.
+        if (test.result === "gone" && key === this.#key) this.check();
+      });
+  };
+
+  async #test(key: string): Promise<TestNotification> {
+    const { platform } = this;
+    const { on, problem } = this.#state;
+    if (problem === "unsupported" || problem === "mismatch")
+      return { result: "unsupported" };
+    if (problem === "denied") return { result: "denied" };
+    if (!this.#online) return { result: "offline" };
+    if (platform === "ios" || platform === "android" || platform === "web") {
+      const { test } = await api.getNotifications(key);
+      return test
+        ? api.testNotification(key, platform === "web")
+        : { result: "old" };
+    }
+    // An open Mac app shows no push, and the others have none. Like real
+    // alerts while they run, it goes straight to what they show those with.
+    if (on === false) return { result: "not_enabled" };
+    if (on === null) return { result: "failed" };
+    const alert: NotificationAlert = {
+      binding: await api.notificationBinding(key),
+      // A fixed destination that every app with notifications opens.
+      session_id: "inbox",
+      kind: "answer_needed",
+      title: "Croffle",
+      body: t("notifications.test.body"),
+    };
+    if (key !== this.#key) return { result: "failed" };
+    if (platform === "tab") {
+      this.#latest = ++this.#order;
+      this.#present(alert, "inbox");
+      return { result: "local" };
+    }
+    const fault = await notifyDesktop(alert);
+    if (fault === null) return { result: "local" };
+    return { result: fault === "denied" ? "denied" : "failed" };
+  }
+
+  /** Shows it in the tab, unless the user is writing in another alert. */
+  #present(alert: NotificationAlert, chat: string): void {
+    if (this.#held) this.#waiting = { alert, chat };
+    else this.#showBanner(alert);
+  }
 
   /** No push token, gateway or legacy all-replies opt-in on Windows. */
   async #windows(
@@ -344,9 +425,7 @@ class DeviceNotifications {
     if (this.platform === "tab") {
       if (order < this.#latest) return;
       this.#latest = order;
-      if (this.#held)
-        this.#waiting = { alert, chat: chat ?? `chat:${alert.session_id}` };
-      else this.#showBanner(alert);
+      this.#present(alert, chat ?? `chat:${alert.session_id}`);
       return;
     }
     const fault = await notifyDesktop(alert);
@@ -637,6 +716,7 @@ export function useNotifications(key: string, online: boolean): Notifications {
           : undefined,
       online,
       choose: device.choose,
+      sendTest: device.sendTest,
       refresh: device.check,
       dismiss: device.dismiss,
       hold: device.hold,

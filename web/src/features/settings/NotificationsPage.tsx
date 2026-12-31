@@ -1,5 +1,5 @@
 import { Bell, BellRing, ShieldCheck } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { t, useT, type PlainKey } from "../../i18n";
 import {
@@ -17,6 +17,22 @@ import { AccountPreference } from "./AccountPreference";
 import { securityNotifications } from "./api";
 import { Problem } from "./Problem";
 import type { Notifications } from "./useNotifications";
+
+/** Where to allow notifications again. */
+function allowText(platform: Notifications["platform"]): PlainKey {
+  switch (platform) {
+    case "windows":
+      return "notifications.denied.windows";
+    case "web":
+      return "notifications.denied.web";
+    case "android":
+      return "notifications.denied.android";
+    case "mac":
+      return "notifications.denied.mac";
+    default:
+      return "notifications.denied.ios";
+  }
+}
 
 function problemText({ platform, problem }: Notifications): PlainKey | null {
   switch (problem) {
@@ -44,18 +60,7 @@ function problemText({ platform, problem }: Notifications): PlainKey | null {
     case "leave":
       return "notifications.leave";
     case "denied":
-      if (platform === "windows") {
-        return "notifications.denied.windows";
-      }
-      if (platform === "web") {
-        return "notifications.denied.web";
-      }
-      if (platform === "android") {
-        return "notifications.denied.android";
-      }
-      return platform === "mac"
-        ? "notifications.denied.mac"
-        : "notifications.denied.ios";
+      return allowText(platform);
     case "mismatch":
       return "notifications.mismatch";
     case "unsupported":
@@ -172,6 +177,89 @@ function retry({
   }
 }
 
+/** What became of the test that the user asked for. */
+function TestResult({
+  notifications: { platform, on, problem, test },
+}: {
+  readonly notifications: Notifications;
+}) {
+  const t = useT();
+  if (test === null) return null;
+  const phone = platform === "ios" || platform === "android";
+  let done: string;
+  switch (test.result) {
+    case "sending":
+      // Only here must the user do something before the engine sends it.
+      done = t(
+        phone && on === true
+          ? "notifications.test.leave"
+          : "notifications.test.sending",
+      );
+      break;
+    case "sent":
+      done = t(
+        phone ? "notifications.test.sent.phone" : "notifications.test.sent",
+      );
+      break;
+    case "generic":
+      done = t("notifications.test.generic");
+      break;
+    case "local":
+      done = t(
+        platform === "tab"
+          ? "notifications.test.tab"
+          : "notifications.test.local",
+      );
+      break;
+    case "too_soon":
+      return (
+        <Problem>
+          {t("notifications.test.tooSoon", { count: test.seconds })}
+        </Problem>
+      );
+    case "denied":
+      return (
+        <Problem>
+          {/* The page already tells how to allow them after a check. */}
+          {problem === "denied"
+            ? t("notifications.test.denied")
+            : `${t("notifications.test.denied")} ${t(allowText(platform))}`}
+        </Problem>
+      );
+    case "not_configured":
+      return (
+        <Problem>
+          {t(
+            platform === "web"
+              ? "notifications.test.notConfigured.web"
+              : "notifications.test.notConfigured",
+          )}
+        </Problem>
+      );
+    case "not_enabled":
+      return <Problem>{t("notifications.test.notEnabled")}</Problem>;
+    case "gone":
+      return <Problem>{t("notifications.test.gone")}</Problem>;
+    case "refused":
+      return <Problem>{t("notifications.test.refused")}</Problem>;
+    case "unavailable":
+      return <Problem>{t("notifications.test.unavailable")}</Problem>;
+    case "unsupported":
+      return <Problem>{t("notifications.test.unsupported")}</Problem>;
+    case "offline":
+      return <Problem>{t("notifications.test.offline")}</Problem>;
+    case "old":
+      return <Problem>{t("notifications.test.old")}</Problem>;
+    case "failed":
+      return <Problem>{t("notifications.test.failed")}</Problem>;
+  }
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      {done}
+    </p>
+  );
+}
+
 export function NotificationsPage({
   notifications,
   engineKey,
@@ -184,7 +272,6 @@ export function NotificationsPage({
   readonly events: readonly ChatEvent[] | undefined;
 }) {
   const t = useT();
-  const [preview, setPreview] = useState(false);
   const { description, control } = deviceChoice(notifications);
   const problem = problemText(notifications);
   return (
@@ -195,39 +282,15 @@ export function NotificationsPage({
         <Button
           size="sm"
           variant="secondary"
-          onClick={() => {
-            setPreview((shown) => !shown);
-          }}
-          aria-expanded={preview}
+          disabled={notifications.test?.result === "sending"}
+          onClick={notifications.sendTest}
         >
           <BellRing aria-hidden="true" className="size-4" />
-          {t("notifications.preview.action")}
+          {t("notifications.test.action")}
         </Button>
       }
     >
-      {preview && (
-        <SettingsSection
-          title={t("notifications.preview.title")}
-          description={t("notifications.preview.hint")}
-        >
-          <SettingsGroup>
-            <SettingsRow
-              label={t("notifications.preview.body")}
-              control={
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setPreview(false);
-                  }}
-                >
-                  {t("notifications.dismiss")}
-                </Button>
-              }
-            />
-          </SettingsGroup>
-        </SettingsSection>
-      )}
+      <TestResult notifications={notifications} />
       <SettingsSection title={t("notifications.device")}>
         <SettingsGroup>
           <SettingsRow

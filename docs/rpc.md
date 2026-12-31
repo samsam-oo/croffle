@@ -126,7 +126,7 @@ this inventory does not invent new operation variants or permissions.
 | Bot waits and full replies | `BotWaitsList`, `BotWaitReply` |
 | Telemetry | `TelemetryGet`, `TelemetrySet`, `TelemetryReport` |
 | Inbox | `InboxGet`, `InboxChange`, `AlertPolicyGet`, `AlertPolicySet` |
-| Notifications | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
+| Notifications | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `NotificationTest`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
 | AI accounts/settings | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin` |
 | AI helper/images | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet` |
 | AI policy/learning | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet` |
@@ -144,6 +144,13 @@ that method requires one. Wait/reply access remains bound to the exact
 source chat, source/report visibility and UTF-8 page offsets. Reading a
 reply does not rerun delegation. `context_compacted` stays a durable log
 event, not a new call or a polling channel.
+
+`NotificationTest` takes `{"web":bool}`, sends one test push to the calling
+device and answers `{"result":…}` with status 200
+([ADR 0393](adr/0393-send-a-real-test-notification.md), proposed; values in
+[security.md](security.md#notifications)). It may take up to 25 seconds. An
+engine without a method closes the connection over it, so a client first looks
+for `"test":true` in the answer of `NotificationsGet`.
 
 ## Retained HTTP and independent protocols
 

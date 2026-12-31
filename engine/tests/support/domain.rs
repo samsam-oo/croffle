@@ -564,6 +564,7 @@ fn method(verb: &str, path: &str) -> Option<RpcInvoke> {
         ("POST", "/api/notifications/web") => WebNotificationsSet,
         ("GET", "/api/notifications/binding") => NotificationBinding,
         ("POST", "/api/notifications/preview") => NotificationPreview,
+        ("POST", "/api/notifications/test") => NotificationTest,
         ("GET", "/api/ai") => AiGet,
         ("POST", "/api/ai/accounts") => AiAccountCreate,
         ("POST", "/api/ai/rename") => AiAccountRename,

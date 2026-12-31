@@ -163,7 +163,7 @@ fn invoke_inline_and_credited_boundary_are_exact() {
         ),
         "size",
     );
-    for method in [0, -1, 108] {
+    for method in [0, -1, 109] {
         reject(
             &frame(1, 1, Payload::Invoke(v1::RpcInvoke { method, ..invoke() })),
             "method",

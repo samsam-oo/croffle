@@ -38,6 +38,7 @@
   [0308](0308-hold-phone-alerts-while-using-a-computer.md) (proposed), items
   3 and 4: phone alerts wait while a computer is in use, and a browser on a
   phone registers with `push_only`.
+- 2026-12-31: amended in part by [0393](0393-send-a-real-test-notification.md) (proposed): a test the user asks for is sent without an event.
 
 ## Context
 

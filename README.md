@@ -2850,7 +2850,8 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
   Appearance has the theme and the **Language** of this browser or app:
   System, English or 한국어. Automatic topic folders for new chats start on;
   they leave chats you moved yourself alone. This is separate from Organize.
-- **Notifications** has device opt-in, permission help and alert choices.
+- **Notifications** has device opt-in, a test notification, permission help
+  and alert choices.
   Security-key-read alerts start off, never include the key value, and do not
   affect access records or other alerts when disabled.
 - **Shortcuts** lists the [keyboard shortcuts](#keyboard-shortcuts) and changes
@@ -4203,6 +4204,17 @@ previews described below. Generic pushes do not count.
   alert looks and where its buttons are. This needs no permission beyond
   notifications. Update the engine and the Mac app, and open the app once;
   older versions only open the chat.
+
+**Check that alerts arrive** with **Send a test notification** at the top of
+**Settings → Notifications** (proposed
+[ADR 0393](docs/adr/0393-send-a-real-test-notification.md)). It goes only to
+the device you press it on, whatever its alert choices, and opens Inbox. In
+the iPhone and Android apps, go to the home screen right after you press it:
+an open app shows no alert, so the engine waits 8 seconds. The Mac and Windows
+apps and an HTTP tab show the test themselves; it does not check Apple push
+for a closed Mac app. If nothing was sent, the page says why. “Sent” means
+that the push service took it, not that your device showed it. You can send
+one push every 30 seconds.
 
 **If you said no**, allow notifications for Croffle in Settings →
 Notifications on iPhone, Settings → Apps → Croffle → Notifications on

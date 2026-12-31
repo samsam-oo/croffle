@@ -17,6 +17,7 @@
   search; [0359](0359-shared-skills.md) for skill management; and
   [0355](0355-a-menu-on-every-right-click-and-shortcuts-to-change.md) for the
   visible shortcut reset.
+- 2026-12-31: amended in part by [0393](0393-send-a-real-test-notification.md) (proposed): Notifications sends a real test instead of showing a preview.
 
 ## Context
 

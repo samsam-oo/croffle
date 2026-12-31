@@ -128,6 +128,8 @@
 //! not a new registration of the phone nor 24 hours. Phones do not share
 //! those 64 places with other destinations, and what exceeds theirs waits
 //! there too. Once taken from there it is in memory only, like any other.
+//!
+//! A test that the user asks for skips all of this ([`trial`]).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -165,6 +167,7 @@ mod language;
 pub(crate) mod live;
 pub(crate) mod policy;
 pub(crate) mod security;
+pub(crate) mod trial;
 mod web_push;
 pub(crate) use content::reply::{Reply, splitting};
 pub(crate) use content::text::{body, named, title};
@@ -265,6 +268,11 @@ pub struct Timing {
     pub grace: Duration,
     /// Waits before each further attempt after a passing failure.
     pub retries: [Duration; 3],
+    /// Time to leave a phone app, which shows no push while it is open,
+    /// before a test is sent to it.
+    pub leave: Duration,
+    /// Least time between two tests of one device.
+    pub trial_every: Duration,
 }
 
 impl Default for Timing {
@@ -273,6 +281,8 @@ impl Default for Timing {
             poll: Duration::from_secs(2),
             grace: Duration::from_secs(3),
             retries: [5, 30, 120].map(Duration::from_secs),
+            leave: Duration::from_secs(8),
+            trial_every: Duration::from_secs(30),
         }
     }
 }
@@ -288,6 +298,7 @@ struct Service {
     web: web_push::Sender,
     timing: Timing,
     presence: hold::Presence,
+    trials: trial::Trials,
 }
 
 /// An open WebSocket of a device, until dropped.
@@ -403,6 +414,9 @@ fn web_payload(
 struct Status<'a> {
     gateway: Option<&'a str>,
     enabled: bool,
+    /// Always true. An engine without `NotificationTest` closes the
+    /// connection of a page that calls it, so the page looks here first.
+    test: bool,
 }
 
 #[derive(Deserialize)]
@@ -513,6 +527,7 @@ impl Notifications {
                 web: web_push::Sender::new(seed)?,
                 timing,
                 presence: hold::Presence::default(),
+                trials: trial::Trials::default(),
             })),
         })
     }
@@ -586,6 +601,7 @@ impl Notifications {
         Ok(Status {
             gateway,
             enabled: enabled(pool, device, false, gateway).await?,
+            test: true,
         })
     }
 }
@@ -780,6 +796,79 @@ impl Service {
         tracing::warn!("the push service did not take a notification; dropped it");
     }
 
+    /// What registrations of the transport are bound to, if there is any.
+    fn scope(&self, web_push: bool) -> Option<&str> {
+        if web_push {
+            Some(self.web.public_key())
+        } else {
+            self.gateway.as_ref().map(|gateway| gateway.origin.as_str())
+        }
+    }
+
+    /// The pairing and language of a registration that still stands: a
+    /// replacement has another generation; disabling or revoking removes the
+    /// row. Check it before every send.
+    async fn recipient(
+        &self,
+        pool: &PgPool,
+        due: &Due,
+    ) -> Result<Option<(String, Language)>, Fault> {
+        Ok(sqlx::query_as(
+            "SELECT d.notification_binding, d.language \
+             FROM croffle.notifications n JOIN croffle.devices d ON d.id = n.device_id \
+             WHERE n.device_id = $1 AND n.web_push = $2 AND n.generation = $3 AND n.scope = $4",
+        )
+        .bind(due.device_id)
+        .bind(due.web_push)
+        .bind(&due.generation)
+        .bind(self.scope(due.web_push))
+        .fetch_optional(pool)
+        .await?)
+    }
+
+    /// Opens the sealed registration, or removes one that cannot be used.
+    async fn credential(&self, pool: &PgPool, due: &Due) -> Result<Option<Credential>, Fault> {
+        let scope = self.scope(due.web_push).ok_or(Fault::Unavailable)?;
+        let credential = open(&vault(pool)?, due.device_id, scope, &due.generation)?
+            .filter(|credential| matches!(credential, Credential::Web(_)) == due.web_push);
+        if credential.is_none() {
+            tracing::warn!("a stored registration cannot be used; removed it");
+            forget(pool, due).await?;
+        }
+        Ok(credential)
+    }
+
+    /// Sends one alert. A registration without a preview key gets only its
+    /// kind, and `alert` is not made.
+    async fn push(
+        &self,
+        credential: &Credential,
+        id: &str,
+        kind: &'static str,
+        language: Language,
+        alert: impl Future<Output = Result<content::Alert, Fault>>,
+    ) -> Result<reqwest::Response, Fault> {
+        let (token, message) = match credential {
+            Credential::Apple(token) => (token, apple::Message::generic(id, kind)),
+            Credential::ApplePreview { token, key } => {
+                (token, apple::Message::sealed(id, &alert.await?, key)?)
+            }
+            Credential::Web(subscription) => {
+                let payload = web_payload(id, &alert.await?, language)?;
+                return self.web.send(subscription, &payload).await;
+            }
+        };
+        let gateway = self.gateway.as_ref().ok_or(Fault::Unavailable)?;
+        gateway
+            .client
+            .post(gateway.send.clone())
+            .bearer_auth(token)
+            .json(&message)
+            .send()
+            .await
+            .map_err(|_| Fault::Unavailable)
+    }
+
     /// `None` once this delivery must not be attempted again.
     async fn attempt(
         &self,
@@ -789,25 +878,7 @@ impl Service {
         id: &str,
     ) -> Result<Option<reqwest::Response>, Fault> {
         let pool = &state.pool;
-        let scope = if due.web_push {
-            self.web.public_key()
-        } else {
-            &self.gateway.as_ref().ok_or(Fault::Unavailable)?.origin
-        };
-        // A replacement has another generation; disabling or revoking
-        // removes the row. Recheck before every send.
-        let Some((binding, language)) = sqlx::query_as::<_, (String, Language)>(
-            "SELECT d.notification_binding, d.language \
-             FROM croffle.notifications n JOIN croffle.devices d ON d.id = n.device_id \
-             WHERE n.device_id = $1 AND n.web_push = $2 AND n.generation = $3 AND n.scope = $4",
-        )
-        .bind(due.device_id)
-        .bind(due.web_push)
-        .bind(&due.generation)
-        .bind(scope)
-        .fetch_optional(pool)
-        .await?
-        else {
+        let Some((binding, language)) = self.recipient(pool, due).await? else {
             return Ok(None);
         };
         if !due.push_only
@@ -816,11 +887,7 @@ impl Service {
         {
             return Ok(None);
         }
-        let Some(credential) = open(&vault(pool)?, due.device_id, scope, &due.generation)?
-            .filter(|credential| matches!(credential, Credential::Web(_)) == due.web_push)
-        else {
-            tracing::warn!("a stored registration cannot be used; removed it");
-            forget(pool, due).await?;
+        let Some(credential) = self.credential(pool, due).await? else {
             return Ok(None);
         };
         // Recheck eligibility even for keyless Apple registrations, which
@@ -852,28 +919,9 @@ impl Service {
                 )
             }
         };
-        let (token, message) = match &credential {
-            Credential::Apple(token) => (token, apple::Message::generic(id, kind)),
-            Credential::ApplePreview { token, key } => {
-                let alert = alert.await?;
-                (token, apple::Message::sealed(id, &alert, key)?)
-            }
-            Credential::Web(subscription) => {
-                let alert = alert.await?;
-                let payload = web_payload(id, &alert, language)?;
-                return self.web.send(subscription, &payload).await.map(Some);
-            }
-        };
-        let gateway = self.gateway.as_ref().ok_or(Fault::Unavailable)?;
-        let response = gateway
-            .client
-            .post(gateway.send.clone())
-            .bearer_auth(token)
-            .json(&message)
-            .send()
+        self.push(&credential, id, kind, language, alert)
             .await
-            .map_err(|_| Fault::Unavailable)?;
-        Ok(Some(response))
+            .map(Some)
     }
 }
 
