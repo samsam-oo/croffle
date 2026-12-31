@@ -418,7 +418,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
             Skills,
             Some(
                 "create" | "update" | "enable" | "disable" | "promote" | "demote" | "delete"
-                | "visibility",
+                | "visibility" | "batch",
             ),
         )
         | (Documents, Some("create" | "edit" | "link"))

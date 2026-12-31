@@ -3,6 +3,7 @@ import { RequestError } from "../connection/http";
 import { listEntries, readDoc } from "../profile/api";
 import {
   actOnSkill,
+  batchSkills,
   createSkill,
   demoteSkill,
   listSkills,
@@ -50,14 +51,104 @@ describe("skill management data", () => {
     };
     const future = { ...SKILL, id: 9, visibility: "all", bot_ids: null };
     const items = [own, SKILL, future];
-    const sent = serve({ total: 3, items });
-    await expect(listSkills(KEY, 0, 10, "  minutes  ")).resolves.toEqual({
-      total: 3,
-      items,
-    });
+    const reply = { total: 3, enabled: 2, disabled: 1, items };
+    const sent = serve(reply);
+    await expect(
+      listSkills(KEY, 0, 10, { query: "  minutes  " }),
+    ).resolves.toEqual(reply);
     expect(sent).toEqual([
       { op: "list", include_private: true, offset: 0, limit: 10, q: "minutes" },
     ]);
+  });
+
+  it("sends each filter and the order, and nothing for what is not chosen", async () => {
+    const sent = serve({ total: 0, enabled: 4, disabled: 0, items: [] });
+    await listSkills(KEY, 50, 50, {
+      enabled: false,
+      visibility: "selected",
+      botId: 2,
+      sort: "updated",
+    });
+    expect(sent).toEqual([
+      {
+        op: "list",
+        include_private: true,
+        enabled: false,
+        visibility: "selected",
+        bot_id: 2,
+        sort: "updated",
+        offset: 50,
+        limit: 50,
+      },
+    ]);
+  });
+
+  it.each([
+    [undefined, { total: 0, items: [] }],
+    [undefined, { total: 3, enabled: 1, disabled: 1, items: [] }],
+    [undefined, { total: 0, enabled: -1, disabled: 1, items: [] }],
+    [true, { total: 1, enabled: 2, disabled: 1, items: [] }],
+    [false, { total: 2, enabled: 2, disabled: 1, items: [] }],
+  ])("refuses counts that do not add up: %s %o", async (enabled, reply) => {
+    serve(reply);
+    await expect(listSkills(KEY, 0, 10, { enabled })).rejects.toMatchObject({
+      code: "invalid",
+    });
+  });
+
+  it("changes several at once and tells those refused from those changed", async () => {
+    const off = { ...SKILL, enabled: false };
+    const reply = { items: [off], failed: [{ id: 8, error: "conflict" }] };
+    const sent = serve(reply);
+    await expect(
+      batchSkills(KEY, [SKILL, { ...SKILL, id: 8, version: 5 }], {
+        action: "disable",
+      }),
+    ).resolves.toEqual(reply);
+    expect(sent).toEqual([
+      {
+        op: "batch",
+        action: "disable",
+        skills: [
+          { id: 7, version: 3 },
+          { id: 8, version: 5 },
+        ],
+      },
+    ]);
+  });
+
+  it.each([
+    { items: [], failed: [] },
+    { items: [{ ...SKILL, enabled: false }] },
+    { items: [SKILL], failed: [] },
+    { items: [{ ...SKILL, id: 9, enabled: false }], failed: [] },
+    {
+      items: [{ ...SKILL, enabled: false }],
+      failed: [{ id: 7, error: "conflict" }],
+    },
+    { items: [], failed: [{ id: 7, error: "unknown" }] },
+  ])("does not confirm another bulk change: %o", async (reply) => {
+    serve(reply);
+    await expect(
+      batchSkills(KEY, [SKILL], { action: "disable" }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("takes every skill not refused as deleted, and never sends an invalid bulk change", async () => {
+    const sent = serve({ items: [], failed: [{ id: 8, error: "invalid" }] });
+    await expect(
+      batchSkills(KEY, [SKILL, { id: 8, version: 1 }], { action: "delete" }),
+    ).resolves.toEqual({ items: [], failed: [{ id: 8, error: "invalid" }] });
+    expect(sent).toHaveLength(1);
+    for (const from of [
+      [],
+      [SKILL, SKILL],
+      Array.from({ length: 101 }, (_, i) => ({ id: i + 1, version: 1 })),
+    ])
+      await expect(
+        batchSkills(KEY, from, { action: "delete" }),
+      ).rejects.toMatchObject({ code: "invalid" });
+    expect(sent).toHaveLength(1);
   });
 
   it("does not turn every current chosen bot into future-all, and keeps activation and original owner", async () => {

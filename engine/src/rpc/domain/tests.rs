@@ -328,6 +328,7 @@ fn refresh_queries_do_not_invalidate_themselves() {
         RpcMethod::ChatTreeChange,
         br#"{"op":"pin","id":1,"pinned":true}"#
     ));
+    assert!(changes(RpcMethod::Skills, br#"{"op":"batch"}"#));
     assert!(changes(RpcMethod::Manage, br#"{"action":"approve"}"#));
 }
 

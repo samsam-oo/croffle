@@ -213,7 +213,6 @@ export function SkillControls({
   onChanged,
   onStale,
   onDeleted,
-  heading,
 }: {
   readonly engineKey: string;
   readonly online: boolean;
@@ -226,7 +225,6 @@ export function SkillControls({
   /** It is no longer as shown, so it should be read again. */
   readonly onStale: () => void;
   readonly onDeleted: () => void;
-  readonly heading?: ReactNode;
 }) {
   const editButton = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false);
@@ -282,37 +280,34 @@ export function SkillControls({
         onChanged={change}
         onStale={onStale}
       />
-      <div className="order-first flex items-center justify-between gap-3">
-        {heading}
-        <div className="ml-auto flex shrink-0 gap-2">
-          <Button
-            ref={editButton}
-            size="sm"
-            variant="secondary"
-            disabled={!online}
-            onClick={() => {
-              setProblem(null);
-              setEditing(true);
-            }}
-          >
-            <Pencil aria-hidden="true" className="size-4" />
-            {t("skills.edit.action")}
-          </Button>
-          <Ask
-            engineKey={engineKey}
-            skill={skill}
-            disabled={!online}
-            icon={<Trash2 aria-hidden="true" className="size-4" />}
-            label={t("skills.delete")}
-            question={t("skills.delete.question")}
-            detail={t(shared ? "skills.delete.all" : "skills.delete.one")}
-            confirm={t("skills.delete.confirm")}
-            destructive
-            run={(from) => deleteSkill(engineKey, from)}
-            onDone={onDeleted}
-            onStale={onStale}
-          />
-        </div>
+      <div className="order-first flex justify-end gap-2">
+        <Button
+          ref={editButton}
+          size="sm"
+          variant="secondary"
+          disabled={!online}
+          onClick={() => {
+            setProblem(null);
+            setEditing(true);
+          }}
+        >
+          <Pencil aria-hidden="true" className="size-4" />
+          {t("skills.edit.action")}
+        </Button>
+        <Ask
+          engineKey={engineKey}
+          skill={skill}
+          disabled={!online}
+          icon={<Trash2 aria-hidden="true" className="size-4" />}
+          label={t("skills.delete")}
+          question={t("skills.delete.question")}
+          detail={t(shared ? "skills.delete.all" : "skills.delete.one")}
+          confirm={t("skills.delete.confirm")}
+          destructive
+          run={(from) => deleteSkill(engineKey, from)}
+          onDone={onDeleted}
+          onStale={onStale}
+        />
       </div>
       <Problem>{problem === null ? null : t(problem)}</Problem>
       {online ? null : (

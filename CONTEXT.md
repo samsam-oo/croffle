@@ -256,7 +256,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   reads and changes, prompt indexes, profiles and learning. Legacy app saves
   do not widen chosen audiences; older engines see them as owner-only.
   Skill management lets the user choose recipients; selecting every current bot
-  still does not include future bots. Update the engine and web client together.
+  still does not include future bots. It is one dense table with filters and bulk
+  actions (alternative A chosen by the owner 2026-12-31; details drafted in
+  proposed [ADR-batch25-skills](docs/adr/ADR-batch25-skills.md)).
+  Update the engine and web client together.
   Not verified with real AI models.
 
 - **Background commands in the app** (owner-directed 2026-12-30 with an approved
