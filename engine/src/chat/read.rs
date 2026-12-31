@@ -131,9 +131,9 @@ async fn record(state: &AppState, device: i64, seen: Seen) -> Result<(), Fault> 
         text,
         ..v1::Event::default()
     };
-    events::append_in(&mut tx, device, event).await?;
+    let event = events::append_in(&mut tx, device, event).await?;
     tx.commit().await?;
-    state.events.notify();
+    state.events.notify_of(&event.kind);
     Ok(())
 }
 

@@ -83,6 +83,11 @@ export interface ChatFolder {
   readonly parentId?: number;
   readonly title: string;
   readonly archived: boolean;
+  /**
+   * Whether the user closed it, on whichever device; absent from engines
+   * that do not keep it.
+   */
+  readonly closed?: boolean;
 }
 
 /** An item in the account's order. IDs are unique within each kind. */
@@ -156,6 +161,7 @@ export type TreeChange =
       readonly id: number;
       readonly archived: boolean;
     }
+  | { readonly op: "fold"; readonly id: number; readonly closed: boolean }
   | { readonly op: "hide"; readonly id: number; readonly hidden: boolean }
   | { readonly op: "organize" }
   | { readonly op: "undo_organize"; readonly id: number };
