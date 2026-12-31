@@ -2558,12 +2558,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   /api/chat/auto-organize` (`{"enabled":bool}`, setting
   `chats.auto_organize`). Off disables both, not manual Organize.
   The owner requested optional automatic topic filing on 2026-12-31;
-  the local matching rules and API are drafted in proposed
+  the API is drafted in proposed
   [0383](docs/adr/0383-first-message-title-and-filing.md).
-  Filing reuses fitting nested folders, creates a root only with two
-  recent saved titles as recurring-topic evidence, and moves no other
-  chat or user placement. It adds no helper run or disclosure. Ambiguous
-  or wordless matches stay loose. Settings → General exposes the combined
+  The request that names the chat also lists existing folder paths, and the
+  helper picks one only for the same project, product or topic, else none
+  ([0391](docs/adr/0391-strict-filing-and-a-folder-with-the-title.md),
+  proposed). It creates no folder, moves no other chat or user placement and
+  adds no helper run, but folder names now reach the helper's provider.
+  Settings → General exposes the combined
   naming-and-filing switch (0384). No real-model verification is recorded.
   The engine names each new chat, direct or group, in the background
   from its first message while that switch is on, once; a rename by hand always
@@ -2609,8 +2611,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Settings → General → Helper model (`GET`/`POST /api/ai/helper`, setting
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is
-  never replaced by another. So each new chat's opening message and, for
-  Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
+  never replaced by another. So each new chat's opening message with the paths of
+  existing folders and, for Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
   200 characters of each offered chat, and full paths of offered folders
   also go to the helper's account, which may be another provider than the
   bot's. Organize includes keywords from the user's messages across each
@@ -4848,7 +4850,7 @@ These items are not decided. Do not treat any of them as a requirement.
   [0155](docs/adr/0155-organize-with-bounded-chat-context.md),
   [0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), proposed).
 - **helper model**: The one account and model of the engine that names
-  new chats and runs Organize. It belongs to no bot, has no tools, and
+  new chats, picks their folder and runs Organize. It belongs to no bot, has no tools, and
   never answers in a chat (not the channel **helper** program `croffle`)
   ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed).
