@@ -70,13 +70,15 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
     return found ? 150 : 750;
   }
 
+  // Plain HTTP is never a secure context. HTTPS must be one, so not framed by
+  // an HTTP page.
   const page = new URL(href);
   function samePage() {
     return (
       framed === (window !== window.top) &&
       document.visibilityState === "visible" &&
-      window.isSecureContext &&
-      page.protocol === "https:" &&
+      (page.protocol === "http:" ||
+        (page.protocol === "https:" && window.isSecureContext)) &&
       location.href === href &&
       page.origin === expected &&
       window.origin === expected &&
@@ -181,8 +183,9 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
     const read = ({ target, submitter }, name) =>
       (submitter && attribute(submitter, `form${name}`)) ??
       attribute(target, name);
+    // The origin of a blob: URL can be the same.
     const allowed = (url) =>
-      url?.protocol === "https:" && url.origin === expected;
+      url?.protocol === page.protocol && url.origin === expected;
     function block(event) {
       event.preventDefault();
       seen.native = "blocked";
@@ -489,14 +492,20 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
   const names = uniqueNames();
   if (!names) return false;
   // Only the detached POST needs a page without frames, base URLs or a
-  // controlling service worker. Direct fill never sends a request itself.
+  // controlling service worker, which plain HTTP never has. Direct fill never
+  // sends a request itself.
   const allowPost =
     !framed &&
     window.length === 0 &&
     !document.querySelector(
       "frame, iframe, fencedframe, object, embed, base, input[type=image]",
     ) &&
-    navigator.serviceWorker?.controller === null;
+    !navigator.serviceWorker?.controller;
+  // `crypto.randomUUID` needs a secure context, so HTTPS.
+  const random = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
   const encoder = new TextEncoder();
   const validName = (key) =>
     key &&
@@ -522,7 +531,7 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
     if (
       !url ||
       url.href.length > 4096 ||
-      url.protocol !== "https:" ||
+      url.protocol !== page.protocol ||
       url.origin !== expected ||
       url.username ||
       url.password
@@ -588,7 +597,7 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
   // shown to the model, or any control values in this descriptor.
   const signature = JSON.stringify([href, layout, targets]);
   if (inputs === null) {
-    const binding = crypto.randomUUID().replaceAll("-", "");
+    const binding = random();
     const fields = new Map();
     const direct = [];
     const purposes = new Map();
@@ -671,7 +680,7 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
   // postData events, which other debugger clients on this tab can observe.
   let body;
   if (form.enctype === "multipart/form-data") {
-    const boundary = crypto.randomUUID();
+    const boundary = random();
     const parts = [];
     for (const [name, value] of fields) {
       parts.push(
@@ -691,7 +700,7 @@ async function privateForm(expected, href, reviewed, inputs, submit, framed) {
   }
   // Never navigate to the response or replay the body on a 307/308. Cookies
   // still take effect. Success means submitted, not authenticated.
-  if (navigator.serviceWorker.controller || location.href !== href)
+  if (navigator.serviceWorker?.controller || location.href !== href)
     return false;
   const response = await fetch(form.url, {
     method: "POST",

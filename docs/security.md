@@ -346,14 +346,14 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Mac bundle | [ADR 0080](adr/0080-ready-to-run-mac-bundle-with-cua-driver.md) (proposed; not built or run on a Mac). `image/package-macos.sh` takes the driver only from the archive with the pinned SHA-256, requires Cua AI's signature and version 0.78.0, and signs `croffle` ad hoc: no Developer ID, no notarization, and no change to quarantine, Gatekeeper, or privacy settings. At `./croffle run --computer-use`, also from the background service, the `CuaDriver.app` beside the real `croffle` file is used, never one found through the working directory, `PATH`, or a variable; if anything is there and fails a check, the node exits with status 1 without trying another copy. Checks: no symbolic link at the app, `Contents`, `Contents/MacOS`, or the executable, the installer's Developer ID requirement (stricter than the one above for `/Applications`), `CFBundleExecutable`, `CFBundleIdentifier`, and version 0.78.0 or later, repeated before every restart of the driver. The node runs the app's `cua-driver serve` on the socket `cua.sock` in a new 0700 temporary directory with a random name, one per node run, with `DO_NOT_TRACK=1` and without `CROFFLE_*` or the two upstream variables that would make it act with the terminal's permissions. It refuses every call until the service reports its own macOS permissions, and stops a service that reports another program's. Tool calls use `mcp --embedded` on that socket, which cannot launch another copy. Upstream creates the socket with mode 0600 and accepts only the same user. A `/bin/sh` guard holding a pipe from the node stops the service and deletes the directory when the node ends, also after SIGKILL; on a normal stop a service that has not ended after 10 s is killed with its process group. It can stay running only if the guard is killed too, or if it ignores the stop after the node was killed. |
 | Included driver | [ADR 0280](adr/0280-cua-driver-inside-the-desktop-app.md) (proposed; not run in croffle's app, nor on Windows). Only `croffle managed` uses it, after a non-empty `CROFFLE_CUA_DRIVER` and before, on macOS, `CuaDriver.app`. It is the unmodified `cua-driver` of the official 0.78.0 release: every build checks the archive's pinned SHA-256, also of a kept copy or one named by `CROFFLE_CUA_DRIVER_ARCHIVE`, and Cua AI's signature on the program, and nothing signs it again. On Windows only the x64 installers of `native/windows/package.ps1` include it. It is found only from the real place of the node's program: `../Helpers/cua-driver` on macOS, `cua-driver.exe` in the same folder on Windows. If anything is there and fails its check, Computer Use is off and no other copy is tried. On macOS, before each start of its service: a real executable file, no symbolic link at it or at `Helpers`, and `codesign --verify --strict` with Cua AI's Developer ID requirement (identifier `cua-driver`, team `YCK386LBJ7`). On Windows the node requires only a regular file: whoever can replace it can replace `croffle-node.exe` too. It runs embedded as a child of the node, so on macOS it has croffle's own permissions, and it never asks for any. |
 | Agent screen observations | [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md) (proposed). Only the agent's `croffle` tool can observe: `/computer[@<node>]` with `{"type":"screenshot"}` (also `{"type":"get_desktop_state"}` or exactly `{"action":"screenshot"}`, both normalized), `{"type":"list_windows"}`, `{"type":"get_window_state",…}`, or `{"type":"zoom",…}` goes to the node's `computer_observe` with `{"action":<normalized object>}`; every other `type` stays a `computer` input. The same text typed in chat is refused `invalid` inside the node hub before any node is contacted. Observations count as the `computer` approval category, including the approval card with the exact action text in Manual; device, grant, scope, and whether the bot may use the node are checked before dispatch, and before the result is released the device, the node's `screen` grant for that bot, and the answering link are checked again. The engine re-checks the image (PNG or JPEG by its bytes, 1 byte to 4 MiB); a missing image on a successful capture that asked for one, an image on any other answer, or a changed link fails `unavailable`. Events hold the action (`ai_tool` or its approval) and then only `result` `Screen observed` (also for `list_windows`) or `Screen observation failed` (the node tool's error); engine faults stay bare fault codes. Neither the image, the tree, nor window text is written to events or logs; the image also goes live to the open chat (see AI screenshots in chat). The tool text passes the secret guard before the model sees it; the image is not inspected. Claude Code gets the text plus an MCP `image` block through the engine's in-process `croffle` tool; Codex gets an `inputImage` data URL in the dynamic tool result (in code mode the model passes it to `image(…)` to look). The `croffle` command-line helper stays text-only. Each CLI keeps the image in its own session transcript in the account's profile directory. |
-| Node browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). On Linux and macOS, off unless `CROFFLE_AGENT_BROWSER` and `CROFFLE_BROWSER_PROFILES` are absolute paths. One profile directory and one agent-browser session per bot ID, actions of a bot one at a time, 25 s each; the browser closes after 10 minutes without one. Actions are parsed onto fixed agent-browser commands passed on stdin; its environment is cleared except for the browser's path, `CROFFLE_BROWSER_PLATFORM`, locale, time zone, and temporary directory, stderr is discarded, and errors are fixed texts. `snapshot` and `read` take an `offset` into the whole text and answer one page of it. `observe` ([ADR 0261](adr/0261-browser-answers-that-show-the-page.md), proposed) answers the page or what changed since the bot last saw it; for that the latest page per bot, up to 1 MiB, stays in memory, with filled passwords [masked](#after-a-direct-fill). The default browser service keeps those passwords in memory for that ([ADR 0272](adr/0272-masked-secrets-and-one-time-codes-in-chat.md), proposed). So does the latest picture a viewer got, whatever it shows, for viewers alone while a dialog is open. `watch` ([ADR 0305](adr/0305-real-time-live-browser-view.md), proposed) is the live view, for viewers alone and never offered to the AI: an unmasked picture and the tabs as soon as either changed, also while an action runs. It uses one more loopback debugging connection, with fixed requests only: a screencast or screenshot of the active tab, the titles and URLs of the tabs, whether a tab can go back or forward, and news of dialogs, which it never answers. It opens no port and runs no script, keeps only the latest picture of each tab looked at in memory, and ends about 3 s after the last call. Since the proposed [ADR 0367](adr/0367-a-new-browser-view.md) a viewer can also look at another tab with `watch`, by screenshots about 3 times a second, and get a single picture of any tab with `thumbnail`, for which one more such connection opens for a moment, at most 9 s. Neither changes the active tab or gives a page the focus, but a background page paints while it is looked at, as it would not otherwise. The tabs' IDs and URLs go to viewers alone. A node answers up to 16 such calls at once beside its other tasks. With `CROFFLE_BROWSER_PLATFORM` set, one more loopback debugging connection per browser sets the [desktop it presents](#browsers-for-bots) and reads nothing of the bot's pages. URLs: `http` or `https` without credentials, at most 4096 bytes; loopback, link-local, and unspecified addresses are refused, in Chromium too, so redirects and links are covered. Action contents are never logged. |
+| Node browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). On Linux and macOS, off unless `CROFFLE_AGENT_BROWSER` and `CROFFLE_BROWSER_PROFILES` are absolute paths. One profile directory and one agent-browser session per bot ID, actions of a bot one at a time, 25 s each; each chat of the bot is bound to a tab of its own by the engine's `pin`, which names tabs only and refuses those of other chats ([ADR-batch25-browser](adr/ADR-batch25-browser.md), proposed); the browser closes after 10 minutes without one. Actions are parsed onto fixed agent-browser commands passed on stdin; its environment is cleared except for the browser's path, `CROFFLE_BROWSER_PLATFORM`, locale, time zone, and temporary directory, stderr is discarded, and errors are fixed texts. `snapshot` and `read` take an `offset` into the whole text and answer one page of it. `observe` ([ADR 0261](adr/0261-browser-answers-that-show-the-page.md), proposed) answers the page or what changed since the bot last saw it; for that the latest page per bot, up to 1 MiB, stays in memory, with filled passwords [masked](#after-a-direct-fill). The default browser service keeps those passwords in memory for that ([ADR 0272](adr/0272-masked-secrets-and-one-time-codes-in-chat.md), proposed). So does the latest picture a viewer got, whatever it shows, for viewers alone while a dialog is open. `watch` ([ADR 0305](adr/0305-real-time-live-browser-view.md), proposed) is the live view, for viewers alone and never offered to the AI: an unmasked picture and the tabs as soon as either changed, also while an action runs. It uses one more loopback debugging connection, with fixed requests only: a screencast or screenshot of the active tab, the titles and URLs of the tabs, whether a tab can go back or forward, and news of dialogs, which it never answers. It opens no port and runs no script, keeps only the latest picture of each tab looked at in memory, and ends about 3 s after the last call. Since the proposed [ADR 0367](adr/0367-a-new-browser-view.md) a viewer can also look at another tab with `watch`, by screenshots about 3 times a second, and get a single picture of any tab with `thumbnail`, for which one more such connection opens for a moment, at most 9 s. Neither changes the active tab or gives a page the focus, but a background page paints while it is looked at, as it would not otherwise. The tabs' IDs and URLs go to viewers alone. A node answers up to 16 such calls at once beside its other tasks. With `CROFFLE_BROWSER_PLATFORM` set, one more loopback debugging connection per browser sets the [desktop it presents](#browsers-for-bots) and reads nothing of the bot's pages. URLs: `http` or `https` without credentials, at most 4096 bytes; loopback, link-local, and unspecified addresses are refused, in Chromium too, so redirects and links are covered. Action contents are never logged. |
 | Default browser | [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed). The Compose service `browser` runs `croffle-browser`, which has the browser part of the node and nothing else: no node link, key, scope, shell, files, or screen; it is not a node or device. It listens only on the Unix socket `/cache/croffle-browser/control.sock`, without authentication: access to its volume or directory decides. One request per connection. Ordinary JSON-RPC `tools/call` of `browser` with the engine's bot ID and its answer are each at most 131072 bytes, plus at most one image under the node link's limit. Only a [secure form](#vault-and-secure-forms) request can use up to 800 KiB for JSON escaping. The engine finds out whether the service is there by connecting and closing, which starts no browser. Profiles, commands, URLs, and time limits are those of the Node browser row. |
 | Vault | Paired-device `GET` and `POST` on `/api/vault` and `/api/vault/requests` (256 KiB POST limit). HTTPS or HTTP from a local client address under the default ingress policy. See [Vault and secure forms](#vault-and-secure-forms). |
 | Browser actions of the agent | `/browser` (the default browser) and `/browser@<node>` (that node's) only through the `croffle` tool; typed in chat it is plain text. Neither falls back to the other. The engine sets the bot ID, checks the browser or node before asking, and refuses unknown fields and any type but `open`, `new_tab`, `snapshot`, `read`, `screenshot`, `tabs`, `tab`, `close_tab`, `back`, `forward`, `reload`, `click`, `fill`, `press`, and `scroll`, and since the proposed [ADR 0261](adr/0261-browser-answers-that-show-the-page.md) `hover`, `check`, `uncheck`, `select`, `type`, `wait`, `click_at`, and `steps`, and since the proposed [ADR 0325](adr/0325-browser-scripts-in-one-call.md) [`script`](#browser-scripts). The AI cannot send the engine's own `resume`, `observe`, `watch`, `thumbnail` and `frame`, nor name a tab in `close_tab`. Its `open` becomes `resume`, which shows a tab of that bot already at exactly that URL without loading it and else loads the URL ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed). On Auto the engine sends `observe` after each action that worked and was no look, under the same checks and without an event, and answers with what it says; if it fails, the action still counts as done. `steps` holds 2 to 10 actions that stay on a page (at most 100 s) and is refused on Manual; turn, device, grant or lock, and approval mode are checked again before each one, and it stops at the first failure, dialog, other address or tab, or when the user takes control. `click_at` needs a screenshot from the same turn. All actions are in the `computer` approval category. `ai_tool` holds only the type, the node if given, and for `open` and `new_tab` the host name of some public addresses ([Tool details in the shared log](#tool-details-in-the-shared-log)); an approval leaves out text typed, selected, or waited for, URL queries and fragments, and path parts that look secret; the `result` is `Browser action done` or `Browser action failed`. For `steps` the log holds neither their types nor how many ran. Page text, addresses, titles and dialogs reach the bot without passing the secret guard ([ADR 0272](adr/0272-masked-secrets-and-one-time-codes-in-chat.md), proposed), and so do images; a screenshot also goes live to the open chat (see AI screenshots in chat). Device, grant, and link are checked again before the answer is released. An action written to the browser service or the node's link also writes `ai_screen` with the turn, the node if there is one, and `:browser`, nothing of the action ([ADR 0082](adr/0082-one-screen-for-computer-and-browser.md), proposed). |
 | AI screenshots in chat | [ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md) item 10 (proposed). `GET /api/sessions/{id}/screenshots` follows the screen relay's rules (`croffle.v1`, no query, same origin, binary `Authenticate` with an active device key and cursor `0` within 10 s, binary `ready`), for an existing chat that is not `channel_only` (else `invalid`, close 1007). It only sends: one binary message per image the AI got, the 8-byte big-endian cursor of the call's `ai_tool` or `approval_requested` event, one byte (`0` computer, `1` browser), and the unchanged PNG or JPEG of at most 4 MiB. Any text or binary message from the client after `ready` closes with 1007. Before each image the engine checks that the event is of that kind and chat, that the chat is not `channel_only`, and that the device is active (else close 1008, not sent). There is no database check while idle, so a revoked device's idle socket can stay open but receives nothing; a ping goes out every 10 s, and 20 s of silence drop the socket. At most 8 images wait in the engine's memory for all sockets together, none while no socket is open; a client that lags skips the oldest. No replay, event, history, database row, file, or log line holds an image, except a database row for one the AI then sends with `/images` (see Images in chat). The app connects only while the page is visible, tries at most 3 times in a row, closes on a message with another shape, source, or image signature or over 4 MiB, and shows the images as `data:` URLs, each only once its tool step or its line in the approval card is opened ([ADR 0154](adr/0154-ai-screenshots-inside-their-tool-call.md), proposed). |
 | Images in chat | [ADR 0113](adr/0113-images-in-chat-in-both-directions.md) (proposed; risks in [Images in chat](#images-in-chat)). `POST /api/chat/images` (active device key, the usual `Origin` rules) takes one raw PNG or JPEG of at most 4 MiB (else `413`; another or no `Content-Type` `415`) and answers `{"id"}`, 32 lowercase hex characters, valid for that device, one message, and 10 minutes. The engine decodes the whole image: bytes of another type, an image that does not decode (a JPEG with damaged scan data may pass, as in browsers), a side over 8000 pixels, or more than 40 000 000 pixels are `400`, a 25th waiting upload of a device `429`. An upload may take 60 s. Expired uploads are refused at once and deleted at the next upload of any device, a revoked device's waiting ones with it. `SendChat.image_ids` takes over 1 to 6 of them, together at most 8 MiB, in order, in the transaction that stores the `user` event, or none: an unknown, expired, used, or other device's ID, or a node action with images, is `invalid` with the connection kept open, and nothing is stored. `GET /api/chat/images/{cursor}/{index}` (active device key, no query) answers one stored image unchanged with its checked type, `nosniff`, and `no-store`; an unknown one, or one of a `channel_only` chat, is `400`. Images are rows of `croffle.chat_images` (migration `0064`). The agent's `/images` ([documents.md](documents.md#agent-tool-images)) stores 1 to 6 images as an `assistant_images` event: small `data:` URLs, public `https` addresses, which the engine fetches with the address checked and pinned as for outgoing webhooks, without redirects, proxy, or credentials, and with a bounded read, the last picture the AI got in the same reply as `{"screenshot":<number>}`, from the engine's memory and unchanged (another number is `conflict` and shows nothing; [ADR 0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md), proposed), or a PNG or JPEG file on a node as `{"path","node"?}`, under the scopes, bots, paths, and approval of `/read` (the approval names node and path) and unchanged. With `{"op":"generate"}` it stores one picture made by a Codex account of the bot ([ADR 0358](adr/0358-images-from-nodes-and-every-bot.md), proposed; risks in [Generated pictures](#generated-pictures)). |
 | Files in chat | [ADR 0318](adr/0318-files-in-chat.md) (proposed; risks in [Files in chat](#files-in-chat)). `POST /api/chat/files` (active device key, the usual `Origin` rules) takes JSON with exactly `name` (1 to 128 characters, no control characters, `/` or `\`), `type` (`text`, `csv`, `xlsx` or `pdf`), `data` (the original in standard base64) and, for `xlsx` and `pdf` only, `text` and optionally `truncated`. Text and CSV originals are UTF-8 without NUL, not blank, at most 1 MiB; `.xlsx` and PDF originals at most 10 MiB with the signature of their type, their `text` at most 1 MiB without NUL and not blank. Anything else is `400`, a larger body `413`, a 25th waiting upload of a device `429`. The engine parses neither `.xlsx` nor PDF. The answer `{"id"}` follows the rules of image uploads: one device, one message, 10 minutes, deleted when expired or the device is revoked. `SendChat.file_ids` takes them over in the transaction that stores the `user` event, together with its images, or none. `GET /api/chat/files/{cursor}` answers `{"files":[{"name","type","bytes","truncated"}]}` and `GET /api/chat/files/{cursor}/{index}` the original as `application/octet-stream` with `Content-Disposition: attachment`, `nosniff` and `no-store`, both to an active device only; an unknown file, or one of a `channel_only` chat, is `400`. Files are rows of `croffle.chat_files` (migration `0141`). The agent's `/files` ([documents.md](documents.md#agent-tool-files)) reads their text within the turn's own chat. |
-| Browser viewer | `GET /api/browser/{bot}` (default browser) and `GET /api/nodes/{id}/browser/{bot}` follow the screen relay's rules (`croffle.v1`, no query, same origin, binary `Authenticate` within 10 s, binary `ready`), for an existing bot and, for the latter, a node with the effective `browser` scope that the bot may use (see Bots of a node). Then JSON text messages of at most 16 KiB, on two lanes that don't wait for each other ([ADR 0305](adr/0305-real-time-live-browser-view.md), proposed). Pictures are pushed between the app's `watch` and `pause`; with 3 of them not confirmed by `shown` the engine takes no more, and it keeps none for later. Requests are answered one at a time; a second before the answer, or a `shown` without a picture, closes the socket. A URL over the node's 4096 bytes is `invalid` and never sent on. Watching needs no control and is possible for several viewers, who take turns at 16 `watch` calls per node or default browser, apart from the 4 task slots, or at 2 `frame` calls among those with an older one. The app can send neither. Since the proposed [ADR 0367](adr/0367-a-new-browser-view.md) it can also send, without control, `view` to look at another tab than the bot's, which stays active, and `thumbnail` for one picture of a tab, which takes one of those 16 turns. Both name a tab by an ID of at most 64 letters, digits, `.`, `_` and `-`, bring pictures under the same checks as any other, and don't count as use of the browser. Taking control ends a `view`. So any viewer can see every open tab of the bot, with its title and address. Every action needs control, which one viewer per browser of a bot can hold; `take` waits at most 45 s for the bot's running action. The actions are `open`, `new_tab`, `tab`, `close_tab`, `back`, `forward`, `reload`, `pointer`, `type`, `press`, `scroll`, and `zoom`; `zoom` ([ADR 0296](adr/0296-zoom-in-the-live-browser-view.md), proposed) takes only 11 fixed percents from 50 to 200, is refused to the AI, and is set back to 100 by the bot's next look; `pointer` clicks left, or right with `"button":"right"` ([ADR 0355](adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md), proposed), which is refused to the AI too. `close_tab` can name another tab than the active one. Device and grant, for the default browser also the Vault epoch, are checked every 2 s, before every action, and as the last step before every picture, so one taken before a lock or revocation isn't sent after it; the check holds no lock while the browser waits for a new picture. Bytes already handed to the connection can still arrive; a viewer silent for 20 s is dropped. After 10 minutes without an action of the bot or a viewer, a view opened, or control taken or given back, the engine ends every view of that browser with the code `idle` ([ADR 0310](adr/0310-end-unused-live-browser-views.md), proposed); pictures and a bot that waits for control don't count. Every end of the connection gives control back. Requests, URLs, and pictures are never logged. In the app it shares the floating screen with the desktop ([ADR 0082](adr/0082-one-screen-for-computer-and-browser.md), proposed): it starts view-only also when it opens on its own. Control is asked for only in the expanded view ("Take control"), and the app sends input only once the engine has granted it; the small view never sends any. "Cancel takeover" or Shift+Esc withdraws a pending request. Minimizing gives control back or withdraws the request, and switching the source, browser, or bot, "Stop preview", and "Close screen" end the connection. |
+| Browser viewer | `GET /api/browser/{bot}` (default browser) and `GET /api/nodes/{id}/browser/{bot}` follow the screen relay's rules (`croffle.v1`, no query, same origin, binary `Authenticate` within 10 s, binary `ready`), for an existing bot and, for the latter, a node with the effective `browser` scope that the bot may use (see Bots of a node). Then JSON text messages of at most 16 KiB, on two lanes that don't wait for each other ([ADR 0305](adr/0305-real-time-live-browser-view.md), proposed). Pictures are pushed between the app's `watch` and `pause`; with 3 of them not confirmed by `shown` the engine takes no more, and it keeps none for later. Requests are answered one at a time; a second before the answer, or a `shown` without a picture, closes the socket. A URL over the node's 4096 bytes is `invalid` and never sent on. Watching needs no control and is possible for several viewers, who take turns at 16 `watch` calls per node or default browser, apart from the 4 task slots, or at 2 `frame` calls among those with an older one. The app can send neither. Since the proposed [ADR 0367](adr/0367-a-new-browser-view.md) it can also send, without control, `view` to look at another tab than the bot's, which stays active, and `thumbnail` for one picture of a tab, which takes one of those 16 turns. Both name a tab by an ID of at most 64 letters, digits, `.`, `_` and `-`, bring pictures under the same checks as any other, and don't count as use of the browser. Taking control ends a `view`. So any viewer can see every open tab of the bot, with its title and address, and as `chat` and `busy` the session ID of the chat of this workspace that works in it and whether it does now, never the chat's title ([ADR-batch25-browser](adr/ADR-batch25-browser.md), proposed). Every action needs control, which one viewer per browser of a bot can hold; `take` waits at most 45 s for the bot's running action. The actions are `open`, `new_tab`, `tab`, `close_tab`, `back`, `forward`, `reload`, `pointer`, `type`, `press`, `scroll`, and `zoom`; `zoom` ([ADR 0296](adr/0296-zoom-in-the-live-browser-view.md), proposed) takes only 11 fixed percents from 50 to 200, is refused to the AI, and is set back to 100 by the bot's next look; `pointer` clicks left, or right with `"button":"right"` ([ADR 0355](adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md), proposed), which is refused to the AI too. `close_tab` can name another tab than the active one. Device and grant, for the default browser also the Vault epoch, are checked every 2 s, before every action, and as the last step before every picture, so one taken before a lock or revocation isn't sent after it; the check holds no lock while the browser waits for a new picture. Bytes already handed to the connection can still arrive; a viewer silent for 20 s is dropped. After 10 minutes without an action of the bot or a viewer, a view opened, or control taken or given back, the engine ends every view of that browser with the code `idle` ([ADR 0310](adr/0310-end-unused-live-browser-views.md), proposed); pictures and a bot that waits for control don't count. Every end of the connection gives control back. Requests, URLs, and pictures are never logged. In the app it shares the floating screen with the desktop ([ADR 0082](adr/0082-one-screen-for-computer-and-browser.md), proposed): it starts view-only also when it opens on its own. Control is asked for only in the expanded view ("Take control"), and the app sends input only once the engine has granted it; the small view never sends any. "Cancel takeover" or Shift+Esc withdraws a pending request. Minimizing gives control back or withdraws the request, and switching the source, browser, or bot, "Stop preview", and "Close screen" end the connection. |
 | Browser container | Opt-in with `deploy/compose.browser.yaml` in ordinary Compose (built locally unless `CROFFLE_BROWSER_IMAGE` names another image, which `up` never pulls by itself); included by `pnpm dev` and the Dokploy template: `croffle-browser`, agent-browser 0.45.0 checked by SHA-256, and Debian's Chromium, unpinned. UID 65532, read-only root, all capabilities dropped, `no-new-privileges`, no published port; writable are the volumes `browser-socket` (the socket; mounted read-only in the engine; in development the directory `cache/croffle-browser` instead) and `browser-profiles` and two `noexec` tmpfs. Chromium's sandbox stays on: a wrapper drops the `--no-sandbox` that agent-browser adds in containers, and `deploy/browser/seccomp.json` is Docker's default profile plus the namespace calls the sandbox needs. A managed policy blocks `file://`, downloads, and file dialogs. The container is alone on the network `browser`, which has unfiltered outbound access, and shares no network with the engine, Caddy, Traefik, or PostgreSQL. |
 | Node screen link | `open` is answered with `close` unless the effective scopes include `screen` and either `CROFFLE_VNC_PORT` names a port or, on macOS or Windows, the variable is unset (Node built-in screen rows below). A set but invalid `CROFFLE_VNC_PORT` (empty, not UTF-8, not a port) answers every `open` with `close`, with no fallback. With a port the node connects only to that port on `127.0.0.1` (5 s limit) and answers `opened`. One stream at a time; a second `open` gets `close`. RFB bytes are relayed both ways in chunks of at most 65536 bytes and never logged; ending the session or dropping the stream closes the local connection. |
 | macOS installer | `node/install-macos.sh` ([ADR 0069](adr/0069-cua-driver-bundled-with-the-macos-node.md), proposed; not run on a Mac): no arguments, macOS 14 or later, never as root and never `sudo`. It runs from a checkout only and downloads the pinned release URL with `/usr/bin/curl` (`https` only, also for redirects) into a private temporary directory, and only when it has to install the app. The archive must match the pinned SHA-256 and a listing check (only regular files and directories below its top directory, no `.`, `..`, absolute, duplicate, or unusual names) before only `CuaDriver.app`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` are extracted, into a staging directory inside `/Applications`; system tools run by absolute path. The staged app must pass the same signing requirement as `--computer-use` with identifier, executable, and version 0.78.0, and is moved to `/Applications/CuaDriver.app` by one `rename(2)` into an exclusively created empty directory, then checked again. An existing app there is kept only if it passes that requirement at 0.78.0 or later; anything else is never replaced, moved, or deleted. Notices go to `~/Library/Application Support/croffle/cua-driver-rs-0.78.0/`. It runs `lsregister -f` on the app, then `cargo install --locked --force` with a fresh temporary target directory. It runs no Cua Driver code, pairs nothing, asks for or changes no macOS permission, Gatekeeper, or quarantine setting, and edits no shell profile or `PATH`. Trust rests on the pinned hash (download) and Cua AI's Developer ID (any app it keeps). |
@@ -901,8 +901,27 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   entries, item replacements and provider credentials. Dashlane service
   device keys include the master password. Encryption at rest doesn't
   protect this hop.
-  Website destinations must still match the current page's exact HTTPS
+  Website destinations must still match the current page's exact
   origin, even when the user chooses a login saved for another site.
+- <a id="sign-in-over-http"></a>**Signing in to HTTP websites.** Secure
+  forms work on `http://` pages as on `https://` ones, with the same grants,
+  approvals, trust, lock and masking and no extra step or warning. **Plain
+  HTTP isn't encrypted.** Anyone on the network path between the browser
+  service and the site can read the user name, password, code and session,
+  or change the page and its scripts, for example to show a sign-in form of
+  their own that croffle then fills. Save an `http://` login only for sites
+  on a network you trust, with a password used nowhere else.
+  - **Scheme, host and port must all match.** `http://example.com` and
+    `https://example.com` are different sites: a login saved for one is never
+    found, filled or submitted on the other by itself. Only a paired user can
+    choose it there, as for any [other site](#trusted-sites). `:80` and
+    `:443` count as no port only for `http` and `https` respectively. A
+    website saved without a scheme matches neither.
+  - The browser submits only to the page's own origin, so an HTTP page with a
+    form that posts to HTTPS, or the reverse, isn't submitted. An HTTPS page
+    never fills a frame over HTTP, nor an HTTP page one over HTTPS.
+  - Loopback and link-local addresses stay blocked for the browser.
+    [MCP calls](#secrets-in-commands-and-mcp) still need HTTPS.
 - **Device access.** Use an active paired device in the right workspace.
   The usual `Host` and `Origin` checks apply. No URL queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
@@ -1035,7 +1054,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
     with automatic approval. A login from another site needs the same
     separate confirmation as below. Typed values are never covered.
   - It counts only after the browser reported the step as filled or
-    submitted, and is bound to workspace, chat, bot, exact HTTPS origin,
+    submitted, and is bound to workspace, chat, bot, exact origin,
     Vault epoch and that account or login. It ends 10 minutes after
     the answer, however many steps follow. Each of username, password and
     code is used at most once. Later values are read and sent in the name of
@@ -1088,7 +1107,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   email. The reply is `{items,unavailable}`;
   `unavailable:true` means results may be incomplete.
   Apart from exact logins for a proposed account, only
-  authorized, compatible saved items with a different valid HTTPS
+  authorized, compatible saved items with a different valid
   origin and authorized live logins without an exact website match qualify.
   Saved choices show that origin and use the public item revision. Live
   choices have empty `origin` (no website disclosed) and random `op:` or
@@ -1096,7 +1115,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
 - **Confirm the destination separately.** Selecting an alternate alone
   doesn't release anything. Approval must name a listed alternate on
   this request with `item_id`, `once:true`, `other_site` equal to the
-  request's actual HTTPS origin, and `direct:true` only for a fill.
+  request's actual origin, and `direct:true` only for a fill.
   No saving, changed grant or pinned request. Without separate
   [site trust](#trusted-sites), no automatic use beyond the
   [next steps](#next-steps) of this sign-in.
@@ -1109,7 +1128,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   paired user can add `trust_site:true`. It is rejected anywhere else;
   omit it for one-time use. Only live `op:` or `dcli:` choices and saved
   items whose effective approval is `auto` qualify; Ask is never upgraded.
-  Trust binds the workspace, bot, exact HTTPS origin and login revision,
+  Trust binds the workspace, bot, exact origin and login revision,
   not a domain or provider. The engine records it when it dispatches the
   authorized browser write, not on selection. A record doesn't prove the
   fill or sign-in succeeded.
@@ -1129,7 +1148,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   never falls back to another account. Trust is rechecked before dispatch.
 - **Review and revoke trust.** `GET /api/vault` lists `trusted_sites` with
   `id`, `bot`, `origin`, `name` and `source`: the saved item's original
-  HTTPS origin, `1Password` or `Dashlane`. An active paired device can
+  origin, `1Password` or `Dashlane`. An active paired device can
   `POST /api/vault` with `{"op":"revoke_trusted_site","id":"<TRUST_ID>"}`,
   even while Vault is locked or a reader is offline, without an `epoch`.
   A malformed ID returns `400`, an unknown or already revoked one `409`.
@@ -1142,7 +1161,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   consent adds nothing. At the limit, approving new trust fails without
   dispatching. Revoking waits for a dispatch already in progress and stops
   later automatic use, but can't recall dispatched values or end a site session.
-- **Existing 1Password links.** For an `op` link with an exact HTTPS origin,
+- **Existing 1Password links.** For an `op` link with an exact origin,
   the current provider bot list replaces the item's bot list. Each
   listed bot has automatic item approval. Changes apply immediately,
   without rewriting saved links. The Vault overview reports these
@@ -1156,7 +1175,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   its references, origin, bots and expiry are fixed there.
 - **Automatic fill or submission.** Requires Computer use on Auto through
   dispatch. A saved item needs a current automatic grant for this bot
-  and exact HTTPS origin, matching field IDs and kinds, and each ID
+  and exact origin, matching field IDs and kinds, and each ID
   equal to the site's unambiguous HTML input name. Neither an element
   ID nor a fill token counts. A `password` field going to anything but
   a password input requires an interactive decision, even for an
@@ -1172,7 +1191,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   [later steps](#next-steps) is separate. Saved items still need the checks above,
   except that trust replaces the website match. For live 1Password or
   Dashlane logins the connection's bot grant permits use at the exact
-  HTTPS origin, or a site trusted for that login, with compatible fields
+  origin, or a site trusted for that login, with compatible fields
   in the bound default-browser snapshot. A password requires a password
   input, not merely a plausible label. No automatic saving. Otherwise
   ask the user; an exact match needs no second approval. For Discord, Slack, a
@@ -1187,7 +1206,7 @@ Proposed in [ADR 0364](adr/0364-fork-a-chat.md) and
   AI provider**, stay in the AI command line's session files on the engine,
   not redacted, and enter the chat history if the bot repeats them.
   - It needs the same turn as a search, an unlocked Vault, Computer use on
-    Auto, the exact HTTPS origin and an unexpired item granted to this bot
+    Auto, the exact origin and an unexpired item granted to this bot
     with automatic approval. No card is shown. Items set to ask each time and
     live 1Password or Dashlane logins can't be read. All of this is checked
     again after a provider answered.
@@ -1372,7 +1391,7 @@ computer.
 - **Off by default.** `desktop` on an item is `false` unless a paired
   device turns it on, also for items saved before. It requires automatic
   approval and at least one bot. It doesn't widen website use: secure
-  forms still need the exact HTTPS origin and all their other checks.
+  forms still need the exact origin and all their other checks.
 - **1Password links.** A linked item takes its bots and automatic approval
   from the connection at each use. With the setting on, **a bot added to the
   connection later can type the item too**, and a removed one no longer can.
@@ -1447,9 +1466,9 @@ original key. Revoke exposed credentials and sessions at their sources.
 Only the [original workspace's default browser](#browsers-for-bots)
 supports secure forms. A request uses one fresh snapshot in the same
 turn, one the bot asked for from the start of the text, not the page an
-action answers with. It is bound to the active tab, top HTTPS document,
-URL and selected
-targets, and to the [frame](#sign-in-frames) if they are in one. A new
+action answers with. It is bound to the active tab, top HTTPS or HTTP
+document, URL and selected targets, and to the [frame](#sign-in-frames) if
+they are in one. A new
 snapshot invalidates the old selection. The browser
 rechecks the binding before use. A fixed operation in an isolated
 Chromium world takes values as data, not script text, CLI arguments or
@@ -1482,7 +1501,7 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
   Korean. Each is filled at most once per call, and a call ends when the
   origin changes. The browser clicks the form's first visible submit button
   or presses Enter once in the last filled field. Until it answers, its own
-  form handling may send only a POST over HTTPS to the same origin in the
+  form handling may send only a POST to the same origin in the
   same tab. **This doesn't limit page scripts**: they see the values first
   and can send them anywhere. Nor does it cover a form that a script submits
   later, for example after a CAPTCHA, or into another tab or frame.
@@ -1491,8 +1510,9 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
 - <a id="sign-in-frames"></a>**Sign-in frames**
   ([ADR 0284](adr/0284-secure-fill-in-sign-in-frames.md), proposed). Only if
   the top document has no field marked `username`, `password` or `otp`, the
-  service looks into the page's visible HTTPS frames, at most 8 and up to 3
-  deep. It fills one only if that is the only one with such a field.
+  service looks into the page's visible frames, over HTTPS only or, on an HTTP
+  page, over HTTP only, at most 8 and up to 3 deep. It fills one only if that
+  is the only one with such a field.
   - **The frame's origin is the destination.** Matching, trust, grants, the
     card and Vault activity go by it. The page around the frame has no say, and
     a page of another origin can't read the values. A login saved for another
@@ -1506,9 +1526,10 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
   - **Check the site on the card.** An embedded frame, such as an
     advertisement, can imitate a sign-in, and a hostile page can embed a real
     one and have the bot signed in there.
-  - Two or more sign-in frames, frames that aren't HTTPS or not visible, and
+  - Two or more sign-in frames, frames over HTTP on an HTTPS page or the
+    reverse, frames that aren't visible, and
     closed shadow roots aren't filled. Real Apple pages weren't tested.
-- **Secure form targets** (`submitted`). A separate HTTPS POST to the
+- **Secure form targets** (`submitted`). A separate POST to the
   same origin, without putting the values into the page. One bound form
   action, URL-encoded or multipart, up to 256 controls, unique input
   names (`@fill:` reserved). No frames in the page, `base` elements, image submit
@@ -1739,7 +1760,7 @@ Interactive `search` and secure forms without a specified item each
 check authorized connections on demand, apart from the
 [names kept in memory](#login-names-in-memory). For search, ordinary choices
 and Auto without [site trust](#trusted-sites), a Login's website must
-match the exact HTTPS origin, not just a related domain. Search gives the
+match the exact origin, not just a related domain. Search gives the
 bot matching titles with usernames when available, as in the paired
 user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
@@ -1761,7 +1782,7 @@ is never used, but **stays in memory until the next lookup**, a lock or a
 restart. No timer removes it.
 
 - **What is kept.** For each login its internal locator, title, verified
-  username and the HTTPS origins of its websites, per workspace, connection
+  username and the origins of its websites, per workspace, connection
   revision and Vault epoch. Never values, field references, codes, or the
   path or query of a website. The list is never written to disk, the database
   or a log. Someone who can read the engine's memory can read it.
@@ -1804,10 +1825,13 @@ An engine asks its reader for this with two private operations that
 | `usernames` | `logins`: 1 to 64 IDs from that list | Those that could be read, with `username` if they have one |
 
 **Older nodes refuse both.** Through them only the lookups that never use kept
-names work, so update nodes along with the engine.
+names work, so update nodes along with the engine. An older node also refuses
+every lookup for an [HTTP site](#sign-in-over-http). An engine older than its
+node refuses the whole `all_logins` list if any login in it has an HTTP
+website, so update the engine first.
 
 For both readers the private `other_logins` operation takes the same
-canonical HTTPS `origin` as `logins` but lists only active, versioned
+canonical `origin` as `logins` but lists only active, versioned
 logins **without** an exact match, including a missing website. Neither
 `browse_provider` nor the bot's `catalog` exposes this operation. Only
 the [paired form](#vault-and-secure-forms) can request it, or the engine
@@ -1818,7 +1842,7 @@ results. The same reader access rules, output validation and limits apply.
 | Field of `other_logins` | Value |
 | --- | --- |
 | `action` | `other_logins` |
-| `origin` | The page's exact HTTPS origin, up to 512 bytes |
+| `origin` | The page's exact HTTPS or HTTP origin, up to 512 bytes |
 | `query` | Optional search text, up to 1,100 bytes: not blank, no control characters. Refused for every other action and by older readers |
 
 The engine always sends one. With it, the 1Password reader looks up usernames
@@ -1890,7 +1914,7 @@ for recovery.
 - `vault` and `item` IDs, the listed positive `version` (no edit if
   absent) and `no_passkey: true` for this save only.
 - Optional nonblank `title` (up to 512 UTF-8 bytes) and `website`
-  (absolute HTTPS URL without credentials, query or fragment). This
+  (absolute HTTPS or HTTP URL without credentials, query or fragment). This
   changes only the primary website. Review all remaining sites too:
   existing bot grants can allow automatic login at matching origins.
 - Required `values` object with up to 16 nonempty replacements keyed by
@@ -1970,7 +1994,7 @@ only when resolving `otp`. It never submits a seed.
 Neither the app nor the bot gets those references.
 
 For search, ordinary live choices and Auto without [site trust](#trusted-sites)
-the website must specify HTTPS and match the exact origin. A bare domain
+the website must specify HTTPS or HTTP and match the exact origin. A bare domain
 isn't enough. The reader uses the item's positive
 `modificationDatetime` as its version, not a hash of the values. The
 paired form uses a request-local choice ID, not the catalog UUID.

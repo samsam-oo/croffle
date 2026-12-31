@@ -128,12 +128,22 @@ impl Setup {
 
     /// Starts an action of the agent.
     fn agent(&self, target: Target, action: Value) -> JoinHandle<Result<ToolOutput, Fault>> {
+        self.agent_of(self.bot, target, action)
+    }
+
+    /// The same for any bot.
+    fn agent_of(
+        &self,
+        bot: i64,
+        target: Target,
+        action: Value,
+    ) -> JoinHandle<Result<ToolOutput, Fault>> {
         let (hub, pool) = (self.hub.clone(), self.harness.pool.clone());
-        let (device, bot) = (self.device.id, self.bot);
+        let device = self.device.id;
         tokio::spawn(async move {
             let access = hub.check_browser(&pool, target, bot).await?;
-            hub.browser(&pool, device, access, action, None, ready(()))
-                .await
+            let side = hub.browser_side(&pool, access, action).await?;
+            hub.browser(&pool, device, side, None, ready(())).await
         })
     }
 
@@ -461,10 +471,13 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     // The default profile now requires proof of a live turn, even to look. A
     // raw hub call cannot supply that proof.
     if target == Target::Default {
-        for action in [json!({ "type": "snapshot" }), click] {
+        for (action, fault) in [
+            (json!({ "type": "snapshot" }), Fault::Forbidden),
+            (click, Fault::Conflict),
+        ] {
             assert_eq!(
                 setup.agent(target, action).await.expect("joined"),
-                Err(Fault::Forbidden)
+                Err(fault)
             );
         }
         return;
@@ -506,9 +519,11 @@ async fn a_look_overtaken_by_another_turn_asks_for_the_whole_page() {
             other.await.expect("joined").expect("their snapshot");
         }
         let device = setup.device.id;
-        let ours = setup
-            .hub
-            .browser(pool, device, access, look.clone(), None, ready(()));
+        let ours = async {
+            let side = setup.hub.browser_side(pool, access, look.clone()).await?;
+            let hub = &setup.hub;
+            hub.browser(pool, device, side, None, ready(())).await
+        };
         let answered = async {
             let (call, sent) = service.task(setup.bot).await;
             assert_eq!(sent, json!({ "type": "observe", "fresh": !overtaken }));
@@ -872,6 +887,30 @@ async fn a_browser_from_before_watch_is_asked_for_single_pictures() {
 }
 
 /// The page data of a browser whose active tab is `t1`, with `t2` open too.
+/// The width of a page at 100 % goes to the viewer as the browser says it.
+#[tokio::test]
+async fn a_picture_comes_with_the_width_of_its_page_if_that_is_known() {
+    let setup = Setup::start().await;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    viewer.watch().await;
+    let mut seen = "";
+    for (next, width) in [("a", None), ("b", Some(1536))] {
+        let call = service.look(setup.bot, seen).await;
+        let mut page = json!({ "url": URL, "tabs": [] });
+        if let Some(width) = width {
+            page["width"] = json!(width);
+        }
+        let text = self::seen(&page, next);
+        service.reply(call, &text, false, &JPEG).await;
+        assert_eq!(viewer.answer().await, framed(&page));
+        assert_eq!(viewer.0.bytes().await, JPEG);
+        viewer.send(&json!({ "type": "shown" })).await;
+        seen = next;
+    }
+    setup.harness.finish().await;
+}
+
 fn two_tabs() -> Value {
     json!({ "url": URL, "back": true, "forward": false, "tabs": [
         { "index": 0, "title": "One", "active": true, "id": "t1", "url": URL },
@@ -973,11 +1012,12 @@ async fn a_thumbnail_needs_no_control_and_changes_nothing() {
         viewer.sees(&JPEG).await;
         let look = link.look(bot, "a").await;
 
-        // As many calls as there are places for the bots.
+        // As many calls as there are places for the bots, each of which has
+        // one at a time.
         let snapshot = json!({ "type": "snapshot" });
         let mut running = Vec::new();
-        for _ in 0..nodes::MAX_TASKS {
-            let agent = setup.agent(target, snapshot.clone());
+        for bot in (bot..).take(nodes::MAX_TASKS) {
+            let agent = setup.agent_of(bot, target, snapshot.clone());
             running.push((agent, link.task(bot).await.0));
         }
         viewer.send(&thumbnail).await;

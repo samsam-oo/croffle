@@ -32,7 +32,7 @@ export function Tool({
   return (
     <Button
       variant="ghost"
-      size="sm"
+      size="icon"
       aria-label={label}
       title={reason ?? label}
       aria-disabled={reason !== null || undefined}
@@ -40,7 +40,7 @@ export function Tool({
       disabled={disabled}
       className={cn(
         `
-          w-8 rounded-full px-0
+          screen-button
           hover:bg-foreground/8
           active:bg-foreground/12
           aria-disabled:cursor-default
@@ -49,7 +49,6 @@ export function Tool({
           aria-disabled:active:bg-transparent
           aria-pressed:bg-background aria-pressed:text-foreground
           aria-pressed:hover:bg-background aria-pressed:hover:text-foreground
-          pointer-coarse:w-10
         `,
         strong && "text-foreground",
         className,

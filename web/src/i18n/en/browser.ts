@@ -70,5 +70,5 @@ export default {
   "browser.tabs": "Browser tabs",
   "browser.take": "Take control",
   "browser.type": "Type on the page",
-  "browser.working": "working",
+  "browser.working": "Working",
 } as const satisfies Area<"browser">;

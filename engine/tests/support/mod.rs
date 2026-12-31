@@ -557,8 +557,17 @@ impl BrowserHome {
 
     /// Starts the service, once per directory.
     pub fn serve(&self) -> BrowserService {
+        self.served(NO_PINS)
+    }
+
+    /// The same for a browser that keeps a tab for each chat.
+    pub fn serve_pins(&self) -> BrowserService {
+        self.served(PINS)
+    }
+
+    fn served(&self, pins: &'static str) -> BrowserService {
         let listener = UnixListener::bind(self.socket()).expect("bind the browser socket");
-        BrowserService { listener }
+        BrowserService { listener, pins }
     }
 }
 
@@ -569,6 +578,8 @@ pub const VIEWER_ALIVE: &str = r#"{"type":"alive"}"#;
 /// test answers. Once dropped, the socket refuses connections.
 pub struct BrowserService {
     listener: UnixListener,
+    /// What it answers to the question whether it takes a `pin`.
+    pins: &'static str,
 }
 
 impl BrowserService {
@@ -641,7 +652,19 @@ impl BrowserService {
         stream
     }
 
+    /// The next request but for the question whether it takes a `pin`, which
+    /// it answers by itself.
     async fn read_call(&self) -> (Value, UnixStream) {
+        loop {
+            let (request, stream) = self.read_any().await;
+            if !asks_for_pins(&request) {
+                return (request, stream);
+            }
+            answer_browser(stream, self.pins, true, &[]).await;
+        }
+    }
+
+    async fn read_any(&self) -> (Value, UnixStream) {
         loop {
             let (mut stream, _) = self.listener.accept().await.expect("accept a call");
             let len = match stream.read_u32().await {
@@ -659,6 +682,18 @@ impl BrowserService {
             return (request, stream);
         }
     }
+}
+
+/// What a browser from before `pin` answers to it.
+pub const NO_PINS: &str = "unknown field in action";
+
+/// What one that knows the field answers.
+pub const PINS: &str = "pin must name the tabs of the chat that acts and those of others";
+
+/// Whether the call `request` only asks if the browser takes a `pin`.
+pub fn asks_for_pins(request: &Value) -> bool {
+    let action = &request["params"]["arguments"]["action"];
+    action.get("pin").is_some_and(Value::is_null)
 }
 
 /// One call of the default browser, which waits for its answer.

@@ -1352,7 +1352,7 @@ describe("private secure forms", () => {
             login,
             item,
             { ...saved, origin: "" },
-            { ...saved, origin: "http://example.com" },
+            { ...saved, origin: "http://example.com/path" },
             { ...saved, bots: [] },
             { ...alternate, fields: [] },
           ],
@@ -2158,18 +2158,19 @@ describe("private secure forms", () => {
     ]);
   });
 
-  it("never offers an HTTP login destination on an HTTP engine", async () => {
+  it("offers an HTTP login destination, but none that isn't an exact site", async () => {
     openOverHttp();
-    const pending = { ...request, origin: "http://accounts.example.com" };
+    const pending = { ...request, origin: "http://accounts.example.com/" };
     const { posts } = serve(pending);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     render(<SecretRequest {...chat} />);
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
-    pending.origin = request.origin;
+    pending.origin = "http://accounts.example.com";
     await nextChange();
     expect(screen.getByLabelText(field.label)).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveTextContent(pending.origin);
     expect(posts).toEqual([]);
   });
 

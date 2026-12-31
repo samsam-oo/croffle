@@ -12,6 +12,8 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+use super::{NO_PINS, asks_for_pins};
+
 const WAIT: Duration = Duration::from_secs(15);
 
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -71,9 +73,15 @@ impl Node {
 
     /// The next MCP `tools/call`: its ID, tool name, and arguments.
     pub async fn task(&mut self) -> (u64, String, Value) {
-        let task = self.next().await;
-        assert_eq!(task.kind, "task", "{task:?}");
-        let call: Value = serde_json::from_str(&task.text).expect("task is JSON");
+        let (task, call) = loop {
+            let task = self.next().await;
+            assert_eq!(task.kind, "task", "{task:?}");
+            let call: Value = serde_json::from_str(&task.text).expect("task is JSON");
+            if !asks_for_pins(&call) {
+                break (task, call);
+            }
+            self.answer(task.id, NO_PINS, true).await;
+        };
         assert_eq!(call["method"], "tools/call");
         let name = call["params"]["name"]
             .as_str()

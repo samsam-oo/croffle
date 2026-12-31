@@ -32,7 +32,10 @@
 //! - An input or a look that failed takes the window's look back, so the
 //!   turn looks again instead of trying the same input elsewhere.
 //!
-//! In a bot's browser, an action with a ref needs a new snapshot once the
+//! In a bot's browser every chat works in a tab of its own, so nothing here
+//! says anything of the tabs of other chats. The turn's use of a browser, which
+//! its views show at that tab, ends with the turn ([`Focus::work`]).
+//! An action with a ref needs a new snapshot once the
 //! turn moved to another page or tab, met `conflict`, or had an action fail.
 //! What the engine reads by itself after an action ([`Focus::observed`])
 //! counts as one, but never offers targets for a secure form: only a
@@ -59,7 +62,7 @@ use super::mcp::Catalogs;
 use super::streak::Streak;
 use crate::Fault;
 use crate::nodes::ToolOutput;
-use crate::nodes::browser::Target;
+use crate::nodes::browser::{Target, Working};
 use crate::nodes::observe::{Action, Observation, Window};
 use crate::vault::{self, Role};
 
@@ -80,6 +83,8 @@ pub struct Focus {
     state: Mutex<State>,
     pub(super) catalogs: Catalogs,
     pub(super) streak: Streak,
+    /// The browsers the turn uses, until it ends.
+    working: Mutex<HashMap<Target, Working>>,
     /// At most one external question for review, even on denial or a lost reply.
     pub(super) friend_question: OnceLock<()>,
 }
@@ -197,7 +202,13 @@ impl FormReview {
         }
         let header_end = text.len() - page.len();
         let mut shown = Vec::with_capacity(json.len());
-        if site(page).is_some_and(|page| page != review.origin) {
+        if let Some(page) = site(page).filter(|page| *page != review.origin) {
+            // Nobody on the page could tell that a frame in it is not as safe
+            // as its address says, or that the page around a safe one is not.
+            let secure = |origin: &str| origin.starts_with("https:");
+            if secure(&page) != secure(&review.origin) {
+                return Err(Fault::Unavailable);
+            }
             vault::validate_origin(&review.origin).map_err(|_| Fault::Unavailable)?;
             shown.extend_from_slice(b"Secure fill origin: ");
             shown.extend_from_slice(review.origin.as_bytes());
@@ -425,6 +436,20 @@ impl Focus {
     ) {
         self.state()
             .settle(node, action, cursor, outcome, Instant::now());
+    }
+
+    /// Whether the turn has used the browser `target`.
+    pub(super) fn works(&self, target: Target) -> bool {
+        self.working().contains_key(&target)
+    }
+
+    /// Notes that it does, and with what it tells others so.
+    pub(super) fn work(&self, target: Target, working: Working) {
+        self.working().insert(target, working);
+    }
+
+    fn working(&self) -> MutexGuard<'_, HashMap<Target, Working>> {
+        self.working.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// [`Focus::refuse`] for an action in the browser `target` that relies
@@ -1554,6 +1579,35 @@ mod tests {
         for odd in ["https://a.example\nurl: x", "http://a.example", ""] {
             assert_eq!(snapshot(odd), Err(Fault::Unavailable), "{odd}");
             assert!(form(odd).is_err());
+        }
+    }
+
+    #[test]
+    fn a_frame_and_the_page_around_it_have_the_same_scheme() {
+        for (page, frame, bound) in [
+            ("http://www.example.com", "http://signin.example.net", true),
+            (
+                "https://www.example.com",
+                "http://signin.example.net",
+                false,
+            ),
+            (
+                "http://www.example.com",
+                "https://signin.example.net",
+                false,
+            ),
+            ("https://www.example.com", "http://www.example.com", false),
+        ] {
+            let focus = Focus::default();
+            let header = json!({"origin":frame, "binding":"private", "targets":[], "direct":[
+                {"target":"@fill:1", "type":"password", "role":"password"}
+            ]});
+            let text = format!("Croffle-private-form/1 {header}\nurl: {page}/account\n\n@e1");
+            let mut result = Ok(output(&text, None));
+            focus.settle_browser(Target::Default, "snapshot", 1, 3, None, &mut result);
+            assert_eq!(result.is_ok(), bound, "{frame} in {page}");
+            let form = focus.take_form(frame, [("@fill:1", "password")], 3);
+            assert_eq!(form.is_ok(), bound, "{frame} in {page}");
         }
     }
 

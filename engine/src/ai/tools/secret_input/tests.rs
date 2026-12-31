@@ -284,7 +284,7 @@ fn model_cannot_supply_values_or_ambiguous_targets() {
     ));
     for origin in [
         "",
-        "http://example.com",
+        "ftp://example.com",
         "https://example.com/path",
         "https://example.com@other.example",
     ] {

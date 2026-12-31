@@ -241,6 +241,9 @@ sent, so it does not prove that anything happened.
    - *A view is open*, or waits for its node: a press only pins or
      unpins. It never stops the view, connects again, or counts as a
      dismissal.
+     *Superseded 2026-12-31 by
+     [ADR-batch25-browser](ADR-batch25-browser.md): a press now makes the
+     view large or small.*
    - *Switching the source*, or the node, browser, or bot to view, by hand
      pins the view, also when it goes on standby because the other source is
      unavailable (item 2).

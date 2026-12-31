@@ -101,7 +101,24 @@ fn only_populated_fields_are_offered_with_email_as_fallback() {
 }
 
 #[test]
-fn login_uses_only_exact_https_and_never_falls_back_to_account_data() {
+fn a_login_for_http_is_not_one_for_https() {
+    for (url, origin, expected) in [
+        ("http://example.com/login", "http://example.com", true),
+        ("http://example.com/login", ORIGIN, false),
+        ("https://example.com/login", "http://example.com", false),
+        ("example.com", "http://example.com", false),
+    ] {
+        let data = json!([{"id":ITEM,"url":url,"modificationDatetime":"1"}]);
+        let logins = Browse::Logins {
+            origin: origin.into(),
+        };
+        let result = project(&logins, data.to_string().as_bytes()).expect("valid rows");
+        assert_eq!(!result.entries.is_empty(), expected, "{url} on {origin}");
+    }
+}
+
+#[test]
+fn login_uses_only_the_exact_site_and_never_falls_back_to_account_data() {
     for url in [
         "example.com",
         "http://example.com/",

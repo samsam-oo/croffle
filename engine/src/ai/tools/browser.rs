@@ -51,6 +51,12 @@
 //! An action with refs, or a click at a pixel, of a page the turn no longer
 //! knows is refused before it is asked for or sent; see [`Focus`].
 //!
+//! The chats of a bot share its browser. Each action goes to the tab of the
+//! turn's own chat, and the hub refuses one for the tab of another chat. While
+//! another chat's action runs, one waits for it, with the turn, its devices and
+//! the browser checked again at every poll, and is `limited`, with nothing
+//! sent, when that takes too long.
+//!
 //! While the user controls the browser, an action waits, with its turn and
 //! devices checked again at every poll, and is sent once control is
 //! returned. The hub then refuses with `Conflict` an action that relies on
@@ -59,6 +65,7 @@
 use std::fmt::Display;
 use std::future::ready;
 use std::ops::RangeInclusive;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -77,7 +84,8 @@ use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
 use crate::guard;
 use crate::nodes::browser::{
-    Access, Private, Target, Wait, is_line, is_pixel, is_ref, is_start, is_typed,
+    Access, Private, QUEUE_TIMEOUT, Side, Target, Wait, is_line, is_pixel, is_ref, is_start,
+    is_typed,
 };
 use crate::nodes::{TASK_TIMEOUT, ToolOutput};
 use crate::risk;
@@ -92,7 +100,9 @@ itself: it needs no node and is none. unavailable means it is not running here: 
 /nodes capabilities list browser. Use /browser unless the user wants a node's browser or the \
 work is already under way there; neither replaces the other by itself, so tell the user \
 before you change to the other one. Each keeps its own tabs and sign-ins between calls, \
-apart from the desktop that /computer uses, and other bots do not share them. \
+apart from the desktop that /computer uses, and other bots do not share them. Your other chats \
+do: each works in a tab of its own, which tabs marks as another chat's and you cannot use; open \
+its url yourself instead. On limited one of them kept the browser: nothing was sent, so try again. \
 For data or actions in a service, look for its /mcp tools first. For web pages themselves prefer \
 a browser to /computer, unless the work is \
 already under way in a desktop browser or needs an account signed in only there. If work may be \
@@ -171,7 +181,7 @@ it: the card asks the \
 user about it, and only a login they already trust there under that name is used without asking. \
 Never invent one or browse catalog or search to find one. Use choose_login if the user wants to \
 choose. Only where login answers no_fields or refuses on Manual, or for \
-a form that is no sign-in, use op search with the exact HTTPS origin, then op request with targets \
+a form that is no sign-in, use op search with the page's exact origin (http and https are different sites), then op request with targets \
 from one fresh snapshot without offset, as the guide says; never mix Secure fill targets and \
 Secure form targets. Only the user can choose, confirm or trust a different-site login. \
 Login works alike in every turn, whatever started it. Only a conversation on Discord or Slack has \
@@ -240,7 +250,9 @@ const UNKNOWN_ACTION: &str = "error: unknown action type";
 /// Longest run of steps or script with the look after it. No CLI ends a tool
 /// call by itself and the engine pauses its own limit on their silence
 /// ([`IDLE`](crate::ai::IDLE)) meanwhile, but a run stays below that limit.
-const STEPS_TIME: Duration = Duration::from_secs(100);
+const STEPS_TIME: Duration = Duration::from_secs(118);
+/// Longest one of its actions takes with the wait for other chats' before it.
+const CALL_TIME: Duration = TASK_TIMEOUT.saturating_add(QUEUE_TIMEOUT);
 const _: () = assert!(STEPS_TIME.as_secs() < crate::ai::IDLE.as_secs());
 
 /// Stands for text an approval does not show.
@@ -473,7 +485,7 @@ pub(super) async fn execute(
     super::running(context.pool, context).await?;
     let access = context
         .nodes
-        .check_browser(context.pool, target, context.bot)
+        .check_chat_browser(context.pool, target, context.bot, context.session)
         .await?;
     if access.protected {
         private(context, context.device, access).await?;
@@ -536,6 +548,33 @@ async fn private(context: &Context<'_>, device: i64, access: Access) -> Result<(
     secret_input::private_browser(context, &mut tx, device, access.epoch).await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// The turn of the agent's `action` in its browser, once those of the bot's
+/// other chats are done. It is given up as soon as the turn of `context` may
+/// no longer use that browser, and holds no lock in the database meanwhile.
+pub(super) async fn side(
+    context: &Context<'_>,
+    device: i64,
+    access: Access,
+    action: Value,
+) -> Result<Side, Fault> {
+    let live = async || {
+        super::running(context.pool, context).await?;
+        super::active(context, device).await?;
+        context
+            .nodes
+            .check_chat_browser(context.pool, access.target, context.bot, context.session)
+            .await
+            .map(drop)
+    };
+    let mut queued = pin!(context.nodes.browser_side(context.pool, access, action));
+    loop {
+        match time::timeout(DECISION_POLL, &mut queued).await {
+            Ok(side) => return side,
+            Err(_) => live().await?,
+        }
+    }
 }
 
 /// Whether the browser carried an action out.
@@ -998,7 +1037,7 @@ impl Run<'_> {
         super::active(context, self.allowed.device).await?;
         context
             .nodes
-            .check_browser(context.pool, self.target, context.bot)
+            .check_chat_browser(context.pool, self.target, context.bot, context.session)
             .await
     }
 
@@ -1024,6 +1063,12 @@ impl Run<'_> {
         used: impl Future<Output = ()>,
     ) -> Result<ToolOutput, Fault> {
         let (context, device) = (self.context, self.allowed.device);
+        // Before any lock in the database, which a wait must not hold.
+        let side = Box::pin(side(context, device, access, action)).await?;
+        if !self.focus.works(self.target) {
+            let working = context.nodes.work_browser(context.pool, access).await?;
+            self.focus.work(self.target, working);
+        }
         let private = if access.protected {
             super::active(context, device).await?;
             let mut tx = context.pool.begin().await?;
@@ -1036,7 +1081,7 @@ impl Run<'_> {
         Box::pin(
             context
                 .nodes
-                .browser(context.pool, device, access, action, private, used),
+                .browser(context.pool, device, side, private, used),
         )
         .await
     }
@@ -1103,7 +1148,7 @@ impl Stop {
 /// Whether another step, and the look after it, surely end within
 /// [`STEPS_TIME`] when `elapsed` of it has passed.
 fn fits(elapsed: Duration) -> bool {
-    elapsed + 2 * TASK_TIMEOUT <= STEPS_TIME
+    elapsed + 2 * CALL_TIME <= STEPS_TIME
 }
 
 /// How far `steps` went: `done` of them worked before `stop`.
@@ -1618,10 +1663,8 @@ mod tests {
     #[test]
     fn a_step_starts_only_with_time_for_it_and_the_look_after_it() {
         assert!(fits(Duration::ZERO));
-        assert!(fits(STEPS_TIME - 2 * TASK_TIMEOUT));
-        assert!(!fits(
-            STEPS_TIME - 2 * TASK_TIMEOUT + Duration::from_millis(1)
-        ));
+        assert!(fits(STEPS_TIME - 2 * CALL_TIME));
+        assert!(!fits(STEPS_TIME - 2 * CALL_TIME + Duration::from_millis(1)));
     }
 
     #[test]

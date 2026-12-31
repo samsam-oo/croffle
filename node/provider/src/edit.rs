@@ -118,7 +118,7 @@ fn website(text: &str) -> bool {
     // The URL parser alone repairs missing authorities and discards empty userinfo.
     let authority = rest.split('/').next().unwrap_or_default();
     text.len() <= 2048
-        && scheme.eq_ignore_ascii_case("https")
+        && browse::web(scheme)
         && !authority.is_empty()
         && !authority.contains('@')
         && !text.contains(['\\', '?', '#'])
@@ -443,9 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn website_requires_explicit_https_without_userinfo_query_or_fragment() {
+    fn website_requires_an_explicit_scheme_without_userinfo_query_or_fragment() {
         for href in [
-            "http://example.org",
+            "example.org",
+            "ftp://example.org",
+            "http:example.org",
+            "http://@example.org",
             "https:example.org",
             "https:///example.org",
             "https://@example.org",
@@ -459,6 +462,7 @@ mod tests {
             assert!(!website(href));
         }
         assert!(website("https://example.org:8443/login"));
+        assert!(website("http://192.168.0.10:8080/login"));
     }
 
     #[test]

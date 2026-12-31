@@ -7,7 +7,7 @@ import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
 import type { BrowserTab } from "./session";
 import { TabIcon } from "./TabIcon";
-import { tabName } from "./tabs";
+import { tabLabel, tabName } from "./tabs";
 import { Tool } from "./Tool";
 
 /** What the user can do with the tabs, alike in a row and on cards. */
@@ -16,6 +16,8 @@ export interface TabActions {
   /** The tab in the picture, or the one that is about to be. */
   readonly pictured: BrowserTab | undefined;
   readonly bot: Bot;
+  /** The chat that has a tab, by its title or else its bot; null for none. */
+  readonly chatOf: (tab: BrowserTab) => string | null;
   /** The user has control, so it is not the bot that is in the active tab. */
   readonly held: boolean;
   /** Another tab can be shown; else they only say what is open. */
@@ -31,6 +33,7 @@ export function TabStrip({
   tabs,
   pictured,
   bot,
+  chatOf,
   held,
   canShow,
   reason,
@@ -68,6 +71,7 @@ export function TabStrip({
         {tabs.map((tab) => {
           const current = tab === pictured;
           const name = tabName(tab);
+          const chat = chatOf(tab);
           return (
             <div
               key={tab.id ?? tab.index}
@@ -76,6 +80,8 @@ export function TabStrip({
               className={cn(
                 "flex browser-tab items-center rounded-lg",
                 current && "bg-background",
+                // The same room around the button to close as beside it.
+                chat !== null && current && tabs.length > 1 && "pr-1",
               )}
             >
               <Button
@@ -83,7 +89,14 @@ export function TabStrip({
                 size="sm"
                 aria-current={current || undefined}
                 aria-disabled={(!canShow && !current) || undefined}
-                title={canShow || current ? name : t("browser.needsUpdate")}
+                aria-label={chat === null ? undefined : tabLabel(tab, chat)}
+                title={
+                  !canShow && !current
+                    ? t("browser.needsUpdate")
+                    : chat === null
+                      ? name
+                      : tabLabel(tab, chat)
+                }
                 className={cn(
                   `
                     min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 text-sm
@@ -110,11 +123,17 @@ export function TabStrip({
                   }
                 }}
               >
-                <TabIcon tab={tab} />
-                <span className="min-w-0 flex-1 truncate text-left">
-                  {name}
-                </span>
-                {tab.active && !held ? <BotMark bot={bot} /> : null}
+                {chat === null ? (
+                  <>
+                    <TabIcon tab={tab} />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {name}
+                    </span>
+                    {tab.active && !held ? <BotMark bot={bot} /> : null}
+                  </>
+                ) : (
+                  <ChatTab name={name} chat={chat} busy={tab.busy} bot={bot} />
+                )}
               </Button>
               {current && tabs.length > 1 ? (
                 <Tool
@@ -139,6 +158,44 @@ export function TabStrip({
         onPress={onNew}
       />
     </div>
+  );
+}
+
+/** What a tab says that a chat has: the bot, and under its name the chat. */
+function ChatTab({
+  name,
+  chat,
+  busy,
+  bot,
+}: {
+  readonly name: string;
+  readonly chat: string;
+  readonly busy: boolean;
+  readonly bot: Bot;
+}) {
+  return (
+    <>
+      <BotAvatar name={bot.name} botId={bot.id} size="tile" />
+      <span className="min-w-0 flex-1 py-1 text-left leading-tight">
+        <span className="block truncate">{name}</span>
+        <span className="flex items-center gap-1 text-xs">
+          {busy ? <BusyDot /> : null}
+          <span className="truncate font-normal text-muted-foreground">
+            {chat}
+          </span>
+        </span>
+      </span>
+    </>
+  );
+}
+
+/** Says that the bot acts in a tab now, next to words for it. */
+export function BusyDot() {
+  return (
+    <span
+      aria-hidden="true"
+      className="h-2 w-2 shrink-0 rounded-full bg-working"
+    />
   );
 }
 

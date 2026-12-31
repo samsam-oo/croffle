@@ -30,9 +30,9 @@ use tokio::time::{self, Instant};
 
 use super::super::focus::Place;
 use super::{
-    Access, BROWSE_FAILED, BROWSED, Before, CHECK_MS, Call, FAILED, Fault, LEADING, LOOSE,
-    NOT_SHOWN, PERHAPS, Run, SETTLE_MS, STEPS_TIME, Stop, TASK_TIMEOUT, ToolOutput, UNSEEN,
-    answered, documents, one, paused, private, remind,
+    Access, BROWSE_FAILED, BROWSED, Before, CALL_TIME, CHECK_MS, Call, FAILED, Fault, LEADING,
+    LOOSE, NOT_SHOWN, PERHAPS, Run, SETTLE_MS, STEPS_TIME, Stop, ToolOutput, UNSEEN, answered,
+    documents, one, paused, private, remind,
 };
 use crate::script::{Answer, Broken, CPU, MAX_CONSOLE, MAX_RESULT, Program, Said, Thrown};
 
@@ -43,10 +43,10 @@ const MAX_SCRIPT: usize = 12 * 1024;
 /// Most calls of `page`.
 const MAX_CALLS: usize = 100;
 /// How long a program runs. A call begun by then may still take
-/// [`TASK_TIMEOUT`].
+/// [`CALL_TIME`].
 const TIME: Duration = Duration::from_secs(65);
 /// Until when the look after it can begin and still end in time.
-const LOOK_TIME: Duration = STEPS_TIME.saturating_sub(TASK_TIMEOUT);
+const LOOK_TIME: Duration = STEPS_TIME.saturating_sub(CALL_TIME);
 const _: () = assert!(TIME.as_secs() < LOOK_TIME.as_secs());
 /// Most parts of a long snapshot that one `find` reads.
 const MAX_PARTS: usize = 5;

@@ -33,13 +33,13 @@ interface Props {
 
 function validWebsite(text: string) {
   if (
-    !/^https:\/\/[^/@]+(?:\/|$)/i.test(text) ||
+    !/^https?:\/\/[^/@]+(?:\/|$)/i.test(text) ||
     /[\s\p{Cc}?#\\]/u.test(text) ||
     new Blob([text]).size > 2048
   )
     return false;
   try {
-    return new URL(text).protocol === "https:";
+    return ["http:", "https:"].includes(new URL(text).protocol);
   } catch {
     return false;
   }

@@ -232,7 +232,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   device, and covers it where there is no room; on a phone every button is at
   the bottom and the tabs are cards. Looking at another tab does not move the
   bot. In control the window is tinted. The page is never resized for a phone,
-  since the bot shares it. Older browser services and nodes show other tabs only
+  since the bot shares it. A tab names the chat that has it and whether the bot
+  works there now, and the view shows the open chat's own tab first
+  (owner-chosen picture, 2026-12-31; details drafted in proposed
+  [ADR-batch25-browser](docs/adr/ADR-batch25-browser.md)). The window, its
+  picture and the chat beside it change size together. Older browser services and nodes show other tabs only
   in control. Not verified on real phones or in the native apps.
 
 - **Shared skills** (owner direction in chat, 2026-12-30: skills for all bots,
@@ -306,10 +310,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   Vault and secure forms allow HTTP from local client addresses only.
   Use it only on trusted networks: the app warns at credential entry
   but sends secrets in clear. Public clients still need HTTPS. This
-  doesn't change the exact HTTPS origin required for website logins.
+  doesn't change the exact origin required for website logins.
+  Website logins work on HTTP pages as on HTTPS ones, without a separate
+  permission or warning (owner decision, 2026-12-31; details drafted in
+  proposed [ADR-batch25-browser](docs/adr/ADR-batch25-browser.md)). Scheme,
+  host and port must all match, so a login for one is never used by itself
+  on the other. HTTP is [not encrypted](docs/security.md#sign-in-over-http).
   Secure forms need the original workspace's default browser. In private
   direct chat, `/secrets` can fill visible editable fields on the top
-  HTTPS page or in a single sign-in frame (proposed 0284, below),
+  page or in a single sign-in frame (proposed 0284, below),
   including JavaScript sign-in steps, or send a separate
   same-origin POST. Neither requires saving. `filled` doesn't mean
   `submitted`: page scripts can read values immediately, but the bot
@@ -357,7 +366,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   JSON editing can erase one the CLI can't see. An exact allowlist
   permits testing but not browsing or editing.
   In private direct chats, `search` also returns live login names from
-  both providers for the exact HTTPS origin. A secure form without a
+  both providers for the exact origin. A secure form without a
   specified item checks independently. With Computer use on Auto and a
   complete lookup, a single eligible match across saved and live items
   can fill or submit without asking. Existing connection grants permit
@@ -385,9 +394,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   1Password reader gets details only for logins that may match the search
   text. Not tried with a real 1Password account.
   Only a paired user can ask a pending form without a specified item
-  for other logins and confirm one fill or POST to the actual HTTPS
+  for other logins and confirm one fill or POST to the actual
   origin. This includes authorized live logins with no matching website
-  and compatible saved items for another HTTPS origin. They can also opt
+  and compatible saved items for another origin. They can also opt
   in to **trust this site for this login**, off by default and limited
   to that bot, exact origin and login revision. On Auto, later ordinary
   private requests can then use it without asking, including for passwords
@@ -398,7 +407,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [service device keys](docs/security.md#browsing-dashlane) contain its
   master password. `dcli` is no longer available as a custom reader kind.
   Review existing 1Password links: those with
-  an exact HTTPS origin inherit automatic grants for the connection's
+  an exact origin inherit automatic grants for the connection's
   current bots, even if previously set to Ask or fewer bots. See
   [limits](docs/security.md#vault-and-secure-forms); live providers and
   site sign-ins are unverified.
@@ -577,14 +586,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 - **Secure fill in sign-in frames** (the owner reported in chat on 2026-12-29
   that a sign-in at Apple ends with `no_fields` and asked to fix it; details
   drafted in proposed [0284](docs/adr/0284-secure-fill-in-sign-in-frames.md)):
-  if the page itself has no sign-in fields and exactly one visible HTTPS frame
+  if the page itself has no sign-in fields and exactly one visible frame
   does, `login` and `request` fill that frame. Lookup, trust and the card go by
   the frame's origin, not the page's. A login saved for another host, such as
   `apple.com` against `idmsa.apple.com`, still needs the user to pick it once
-  or to trust it. Not filled are two sign-in frames on one page, frames that
-  aren't HTTPS and closed shadow roots. The separate POST still refuses pages
-  with frames. Needs a new engine and browser service image, which the Dokploy
-  template doesn't pin yet. Real Apple pages are not tested.
+  or to trust it. Not filled are two sign-in frames on one page, HTTP frames on
+  an HTTPS page or the reverse, and closed shadow roots. The separate POST
+  still refuses pages with frames. Needs a new engine and browser service
+  image, which the Dokploy template doesn't pin yet. Real Apple pages are not
+  tested.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots, and in
@@ -1671,11 +1681,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser opens on its own too, view-only. A view that opened on its own
   follows the AI between the two and closes 30 seconds after the work
   ends, counted anew when the bot goes on; a pinned or expanded one stays
-  as it is. "Screen" in the header is a toggle for that pin (also asked
-  for by the owner that day), the same one as "Pin screen": with nothing
-  open it pins and shows the view on standby, on a live view it only pins
-  or unpins, and unpinned means automatic again, also for a view the user
-  opened. Switching by hand pins. Stopping a view keeps the running turns that
+  as it is. With nothing open, "Screen" in the header pins and shows the view on
+  standby. On a live view it makes it large and pins it, and makes a large
+  one small again (owner-reported 2026-12-31; details drafted in proposed
+  [ADR-batch25-browser](docs/adr/ADR-batch25-browser.md)). "Pin screen" in
+  the menu pins or unpins, and unpinned means automatic again, also for a
+  view the user opened. Switching by hand pins. Stopping a view keeps the running turns that
   used it from opening either source again. Only one source is connected
   at a time, and an unavailable one says why. When a node offers a browser
   too, "Browser to view" chooses between it and "Default browser" on
@@ -5054,7 +5065,7 @@ These items are not decided. Do not treat any of them as a requirement.
   screen when a bot asks for it by name. Allowed per item. Not a secure
   form: no website is checked and the screen isn't hidden.
 - **trusted site**: A paired user's standing consent for one bot to use
-  one login revision on one exact HTTPS origin that differs from the
+  one login revision on one exact origin that differs from the
   login's website. Not a bot grant or a change to the login.
 - **asking**: A bot putting questions to the user on a card in the chat with
   `/ask` and waiting for the answer within its turn

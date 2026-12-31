@@ -78,8 +78,8 @@ use super::cdp::{Connection, endpoint};
 use super::identity::PAGE_OVERRIDE;
 use super::zoom::jpeg_size;
 use super::{
-    BAD_TAB, Browser, CLOSED, FAILED, LIMIT, SLOW, Tab, Turn, UNAVAILABLE, dialog, is_id, page,
-    tabs,
+    BAD_TAB, Browser, CLOSED, FAILED, LIMIT, QUALITY, SLOW, Tab, Turn, UNAVAILABLE, dialog, is_id,
+    page, tabs,
 };
 use crate::wire::image_mime;
 
@@ -373,6 +373,11 @@ impl Cast {
         });
     }
 
+    /// The tabs as they were listed last.
+    pub(super) fn tabs(&self) -> Vec<Tab> {
+        self.known.borrow().tabs.clone()
+    }
+
     /// The tabs and, if asked for as well, the answer to `dialog status`.
     pub(super) fn listed(&self, tabs: &[Tab], status: Option<&Value>) {
         self.list(tabs.to_vec(), status, Instant::now());
@@ -588,7 +593,7 @@ async fn shoot(
     session: &str,
     identity: Option<&Value>,
 ) -> Option<Vec<u8>> {
-    let jpeg = json!({"format": "jpeg", "quality": 70});
+    let jpeg = json!({"format": "jpeg", "quality": QUALITY});
     // Nothing waits for these answers, as in a capture.
     chrome
         .send(Some(session), "Page.enable", &json!({}))
@@ -842,7 +847,7 @@ impl Session {
             .send(Some(&self.id), "Page.stopScreencast", &json!({}))
             .await?;
         self.began = Instant::now();
-        let jpeg = json!({"format": "jpeg", "quality": 70});
+        let jpeg = json!({"format": "jpeg", "quality": QUALITY});
         let id = chrome
             .send(Some(&self.id), "Page.startScreencast", &jpeg)
             .await?;
@@ -855,7 +860,7 @@ impl Session {
     }
 
     async fn shoot(&mut self, chrome: &mut Connection, now: Instant) -> Option<()> {
-        let jpeg = json!({"format": "jpeg", "quality": 70});
+        let jpeg = json!({"format": "jpeg", "quality": QUALITY});
         let id = chrome
             .send(Some(&self.id), "Page.captureScreenshot", &jpeg)
             .await?;
@@ -1506,7 +1511,7 @@ mod tests {
 
     /// A picture of a page that looks like `look`.
     fn jpeg(look: u8) -> Vec<u8> {
-        sized(look, 1_280, 633)
+        sized(look, 1_536, 777)
     }
 
     fn sized(look: u8, width: u16, height: u16) -> Vec<u8> {
@@ -1649,7 +1654,7 @@ mod tests {
 
         async fn act(&self, action: Value) {
             let action = Action::parse(&action, false).expect("action");
-            let done = self.fake.browser.run(self.bot, &action, LIMIT).await;
+            let done = self.fake.browser.run(self.bot, &action, None, LIMIT).await;
             assert!(done.is_ok(), "{action:?}");
         }
     }
@@ -1794,12 +1799,13 @@ mod tests {
         assert_eq!(
             first["tabs"],
             json!([
-                {"index": 0, "title": "Tab a", "active": true, "id": "ta",
+                {"index": 0, "title": "Tab a", "active": true, "id": "ta", "pin": "ta.a",
                     "url": "https://a.example/"},
-                {"index": 1, "title": "Tab b", "active": false, "id": "tb",
+                {"index": 1, "title": "Tab b", "active": false, "id": "tb", "pin": "tb.b",
                     "url": "https://b.example/"}
             ])
         );
+        assert_eq!(first["width"], 1_536);
         // The blank page before it is none to go back to.
         assert_eq!(
             (&first["back"], &first["forward"]),
@@ -1807,7 +1813,10 @@ mod tests {
         );
         assert_eq!(first.get("shown"), None);
         let cast = &chrome.heard("Page.startScreencast")[0];
-        assert_eq!(cast["params"], json!({"format": "jpeg", "quality": 70}));
+        assert_eq!(
+            cast["params"],
+            json!({"format": "jpeg", "quality": QUALITY})
+        );
 
         // Nothing new, neither for a picture that looks the same nor for one
         // that is none.
@@ -1905,13 +1914,13 @@ mod tests {
 
         // Nor is a picture of the old size right after a zoom.
         chrome.paint("b", &jpeg(8));
-        turn(162).cast.resized((640, 316));
+        turn(162).cast.resized((768, 389));
         chrome.paint("b", &jpeg(9));
         let (zoomed, ()) = tokio::join!(chrome.watch(""), async {
             sleep(Duration::from_millis(100)).await;
-            chrome.paint("b", &sized(9, 640, 316));
+            chrome.paint("b", &sized(9, 768, 389));
         });
-        assert_eq!(zoomed.1, sized(9, 640, 316));
+        assert_eq!(zoomed.1, sized(9, 768, 389));
     }
 
     #[tokio::test]

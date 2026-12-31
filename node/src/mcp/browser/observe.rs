@@ -31,6 +31,8 @@ const MAX_LINE: usize = 1_000;
 /// Largest page kept for a comparison, in bytes. Any larger one is answered
 /// as a page each time.
 const MAX_SEEN: usize = 1024 * 1024;
+/// Most tabs with such a page.
+const MAX_BASELINES: usize = 4;
 /// Longest line that counts as a notice such as "Loading...", in characters.
 const MAX_NOTICE: usize = 40;
 
@@ -52,6 +54,31 @@ pub(super) struct Seen {
     text: Option<String>,
 }
 
+/// The pages shown last, one for each of the latest tabs, so that chats which
+/// take turns in one browser still learn only what changed in their own tab.
+#[derive(Default)]
+pub(super) struct Baselines(Vec<Seen>);
+
+impl Baselines {
+    pub(super) fn take(&mut self, target: &str) -> Option<Seen> {
+        let at = self.0.iter().position(|seen| seen.document.0 == target)?;
+        Some(self.0.remove(at))
+    }
+
+    /// Takes the place of what that tab showed before.
+    pub(super) fn put(&mut self, seen: Seen) {
+        let _older = self.take(&seen.document.0);
+        if self.0.len() == MAX_BASELINES {
+            self.0.remove(0);
+        }
+        self.0.push(seen);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// The answers of one look.
 struct View {
     /// The URL and the controls in the answer to `snapshot`, and the visible
@@ -70,6 +97,14 @@ struct View {
 }
 
 impl View {
+    /// The target of the active tab, empty if it is not known.
+    fn target(&self) -> String {
+        let tabs = self.tabs["tabs"].as_array();
+        let active = tabs.and_then(|tabs| tabs.iter().find(|tab| tab["active"] == true));
+        let target = active.and_then(|tab| tab["targetId"].as_str());
+        target.unwrap_or_default().to_owned()
+    }
+
     /// The tab moved on while the look was taken.
     fn torn(&self) -> bool {
         let active = self.tabs["tabs"]
@@ -115,14 +150,17 @@ impl Browser {
         let mut header = String::new();
         if offset == 0 {
             if forms
-                && let Some((_, loader)) = &view.document
+                && let Some((target, loader)) = &view.document
                 && let Some((line, review)) =
                     forms::review(&view.page, &view.tabs, &view.endpoint, loader).await
             {
                 header = line;
-                state.review = Some(review);
+                state.reviews.insert(target.clone(), review);
             }
-            state.seen = view.seen();
+            let _older = state.seen.take(&view.target());
+            if let Some(seen) = view.seen() {
+                state.seen.put(seen);
+            }
         }
         Ok(page(&header, &text, offset))
     }
@@ -166,6 +204,7 @@ impl Browser {
                 continue;
             }
             let full = page_text(&view.url, &view.controls);
+            let target = view.target();
             let (mut tabs, dialog) = (super::tabs(&mut view.tabs), view.dialog.take());
             if let Value::String(title) = view.title["title"].take()
                 && !torn
@@ -178,7 +217,8 @@ impl Browser {
                 before = Some((full, seen));
                 continue;
             }
-            let compared = match (&state.seen, &seen) {
+            let old = state.seen.take(&target);
+            let compared = match (&old, &seen) {
                 (Some(old), Some(new)) if fresh => compare(old, new, full.len()),
                 _ => Compared::Page,
             };
@@ -187,20 +227,25 @@ impl Browser {
             let pending = match &compared {
                 Compared::Page => false,
                 Compared::Same => true,
-                Compared::Changes(_) => notice(state.seen.as_ref(), seen.as_ref()),
+                Compared::Changes(_) => notice(old.as_ref(), seen.as_ref()),
             };
             if pending && !last {
+                if let Some(old) = old {
+                    state.seen.put(old);
+                }
                 before = Some((full, seen));
                 continue;
             }
             // The next difference then covers a text that is unknown now.
-            if let (Some(old), Some(new)) = (state.seen.take(), &mut seen)
+            if let (Some(old), Some(new)) = (old, &mut seen)
                 && new.text.is_none()
                 && old.document == new.document
             {
                 new.text = old.text;
             }
-            state.seen = seen;
+            if let Some(seen) = seen {
+                state.seen.put(seen);
+            }
             let mut report = super::whereabouts(&mut tabs, Some(&dialog), &state.guard);
             let (observed, body) = match compared {
                 Compared::Page => ("page", None),

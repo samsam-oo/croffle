@@ -1,11 +1,12 @@
 // node --test node/src/mcp/browser/form.test.mjs
-// No network beyond a disposable loopback TLS fixture. The same isolated
+// No network beyond disposable loopback fixtures. The same isolated
 // function runs on a real page with hostile JavaScript hooks and redirects.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer as createPlainServer } from "node:http";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import test from "node:test";
@@ -151,20 +152,25 @@ function find({ frame, childFrames = [] }, id) {
   return null;
 }
 
-async function fixture(t) {
+// Chrome takes loopback addresses for a secure context even over plain HTTP,
+// so there the page has a name.
+async function fixture(t, { plain = false } = {}) {
   const posts = [];
   const gets = [];
   const replayed = [];
   const credentials = tls();
-  const other = createServer(credentials, (req, res) => {
+  const serve = (handler) =>
+    plain ? createPlainServer(handler) : createServer(credentials, handler);
+  const place = plain ? "http://plain.test" : "https://127.0.0.1";
+  const other = serve((req, res) => {
     replayed.push(req.method);
     res.end();
   });
   other.listen(0, "127.0.0.1");
   await once(other, "listening");
   t.after(() => other.close());
-  const crossOrigin = `https://127.0.0.1:${other.address().port}`;
-  const server = createServer(credentials, async (req, res) => {
+  const crossOrigin = `${place}:${other.address().port}`;
+  const server = serve(async (req, res) => {
     if (req.url === "/worker.js") {
       res.writeHead(200, { "Content-Type": "text/javascript" });
       res.end(`self.addEventListener("fetch", event => {
@@ -200,8 +206,10 @@ async function fixture(t) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
-  const origin = `https://127.0.0.1:${server.address().port}`;
-  const page = await launch(t, credentials);
+  const origin = `${place}:${server.address().port}`;
+  const page = await launch(t, credentials, [
+    "--host-resolver-rules=MAP plain.test 127.0.0.1",
+  ]);
   await page.goto(origin);
   const observer = await page.context().newCDPSession(page);
   const events = [];
@@ -1069,12 +1077,99 @@ test("submitting keeps the checks of a direct fill and never lets Enter reach an
   assert.equal(posts.length, 0);
 });
 
+test("a plain HTTP page works the same without the APIs of a secure context", async (t) => {
+  const { page, origin, crossOrigin, posts, replayed, invoke, fill, submit } =
+    await fixture(t, { plain: true });
+  assert.deepEqual(
+    await page.evaluate(() => [
+      window.isSecureContext,
+      typeof crypto.randomUUID,
+      typeof navigator.serviceWorker,
+    ]),
+    [false, "undefined", "undefined"],
+  );
+  const https = origin.replace("http:", "https:");
+  const fields = [
+    ["account", "test@example.com"],
+    ["pwd", "test-only"],
+  ];
+  const first = await invoke(null);
+  const second = await invoke(null);
+  assert.match(first.binding, /^[a-f0-9]{32}$/);
+  assert.match(second.binding, /^[a-f0-9]{32}$/);
+  assert.notEqual(first.binding, second.binding);
+  assert.deepEqual(first.targets, [
+    { form: 0, target: "account", type: "email" },
+    { form: 0, target: "pwd", type: "password" },
+  ]);
+
+  // The private POST, in both encodings, never for the HTTPS site.
+  const send = (signature, expected) =>
+    invoke(fields, expected, null, signature);
+  assert.equal(await send(first.signature, https), false);
+  assert.equal(await send(first.signature), true);
+  assert.equal(new URLSearchParams(posts[0].body).get("pwd"), "test-only");
+  await page.evaluate(() => {
+    document.forms[0].enctype = "multipart/form-data";
+  });
+  assert.equal(await send((await invoke(null)).signature), true);
+  const multipart = await new Response(posts[1].body, {
+    headers: { "Content-Type": posts[1].type },
+  }).formData();
+  assert.equal(multipart.get("pwd"), "test-only");
+  assert.deepEqual(replayed, []);
+  assert.equal(await page.evaluate(() => window.touched), false);
+
+  // A direct fill, then with a submission.
+  await page.setContent(form('method="post" action="/login"'));
+  const review = await invoke(null);
+  assert.deepEqual(
+    review.direct.map(({ role }) => role),
+    ["username", "password"],
+  );
+  assert.equal(await fill(review, values, https), false);
+  assert.equal(await fill(await invoke(null), values), true);
+  assert.equal(
+    await page.evaluate(() => document.querySelector("[name=pwd]").value),
+    values[1][1],
+  );
+  assert.equal(posts.length, 2);
+  assert.equal(await submit(values), "submitted");
+  await page.waitForURL(`${origin}/welcome`);
+  assert.equal(posts.length, 3);
+
+  // Elsewhere is also the same host over HTTPS, or on another port.
+  for (const site of [https, crossOrigin]) {
+    await page.setContent(form(`method="post" action="${site}/login"`));
+    assert.deepEqual((await invoke(null)).targets, []);
+    assert.equal(await submit(values), "filled");
+    await page.waitForTimeout(50);
+    assert.equal(page.url(), `${origin}/welcome`);
+  }
+  assert.equal(posts.length, 3);
+  assert.deepEqual(replayed, []);
+});
+
+test("an HTTPS page never takes values for HTTP or sends them there", async (t) => {
+  const { page, origin, posts, invoke, fill, submit } = await fixture(t);
+  const http = origin.replace("https:", "http:");
+  assert.equal(await invoke(null, http), false);
+  await page.setContent(form(`method="post" action="${http}/login"`));
+  const review = await invoke(null);
+  assert.deepEqual(review.targets, []);
+  assert.equal(await fill(review, values, http), false);
+  assert.equal(await submit(values), "filled");
+  await page.waitForTimeout(50);
+  assert.equal(page.url(), `${origin}/`);
+  assert.equal(posts.length, 0);
+});
+
 // A page that shows sign-in pages of `idp.sign.test` in frames. `documents`
-// has a body for each host and path.
+// has a body for each host and path, over HTTPS and HTTP.
 async function framing(t, documents) {
   const credentials = tls();
   const requests = [];
-  const server = createServer(credentials, async (req, res) => {
+  const answer = async (req, res) => {
     let body = "";
     for await (const bytes of req) body += bytes;
     const [host] = req.headers.host.split(":");
@@ -1086,14 +1181,20 @@ async function framing(t, documents) {
     }
     res.writeHead(200, { "Content-Type": "text/html" });
     res.end(`<!doctype html>${documents[host + req.url] ?? "Hello"}`);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => server.close());
-  const { port } = server.address();
+  };
+  const rules = [];
+  for (const [port, server] of [
+    [443, createServer(credentials, answer)],
+    [80, createPlainServer(answer)],
+  ]) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    rules.push(`MAP *.test:${port} 127.0.0.1:${server.address().port}`);
+  }
   const page = await launch(t, credentials, [
     "--site-per-process",
-    `--host-resolver-rules=MAP *.test:443 127.0.0.1:${port}`,
+    `--host-resolver-rules=${rules.join(",")}`,
   ]);
   const entered = { count: 0 };
   return {
@@ -1200,6 +1301,25 @@ test("both steps of a sign-in work in a frame, whichever process it is in", asyn
     assert.equal(page.url(), `https://${host}/`);
     assert.equal(await page.evaluate(() => window.keys), 0);
   }
+});
+
+test("a plain HTTP page takes a sign-in frame over HTTP, not one over HTTPS", async (t) => {
+  const post = form('method="post" action="/login"');
+  const documents = { "idp.sign.test/": post };
+  const place = await framing(t, documents);
+  const { page, requests } = place;
+  documents["www.page.test/"] = embed().replace("https:", "http:");
+  await page.goto("http://www.page.test/");
+  assert.equal(await page.evaluate(() => window.isSecureContext), false);
+  assert.equal((await place.invoke()).direct[1].role, "password");
+  assert.equal(await place.submit(values), "submitted");
+  await place.frame().waitForURL("http://idp.sign.test/welcome");
+  assert.equal(requests.filter(({ method }) => method === "POST").length, 1);
+
+  documents["www.page.test/"] = embed();
+  await page.goto("http://www.page.test/");
+  assert.equal(place.frame().url(), "https://idp.sign.test/");
+  assert.equal(await place.invoke(), false);
 });
 
 test("a page counts only the frames in sight", async (t) => {

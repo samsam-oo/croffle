@@ -8,7 +8,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import {
   afterEach,
   beforeEach,
@@ -89,6 +89,20 @@ const MOVED = {
   url: OTHER.url,
   tabs: NAMED.tabs.map((tab) => ({ ...tab, active: !tab.active })),
 };
+/** The chat the view is in, and another one of the same bot. */
+const TITLES: Readonly<Record<string, string>> = {
+  "9": "Weekend trip",
+  "6": "Rental car",
+};
+/** `NAMED` with these fields for its first and second tab. */
+const claimed = (first: object, second: object, active = 0) => ({
+  ...NAMED,
+  tabs: NAMED.tabs.map((tab, index) => ({
+    ...tab,
+    active: index === active,
+    ...(index === 0 ? first : second),
+  })),
+});
 /** An empty tab beside another one. */
 const EMPTY = {
   url: "about:blank",
@@ -165,13 +179,16 @@ function Host({
   botId = 7,
   large = true,
   working = false,
+  resize,
 }: {
   /** Null for the default browser. */
   readonly nodeId?: number | null;
   readonly botId?: number;
   readonly large?: boolean;
-  /** The bot acts in the browser now. */
+  /** The bot acts in the browser now, for this chat. */
   readonly working?: boolean;
+  /** Gets what the page's own button for the window does. */
+  readonly resize?: RefObject<((large: boolean) => void) | null>;
 }) {
   const bot = { id: botId, name: "Ada", sessionId: 1n };
   const [expanded, setExpanded] = useState(large);
@@ -186,6 +203,7 @@ function Host({
       box={box}
       picture={picture}
       trigger={trigger}
+      {...(resize === undefined ? {} : { resize })}
       id="screen"
       title="Ada"
       face={bot}
@@ -214,6 +232,8 @@ function Host({
         bot={bot}
         worker={working ? bot : null}
         nodeId={nodeId}
+        chat="9"
+        chatTitle={(chat) => TITLES[chat] ?? null}
         title={nodeId === null ? "Ada · Default browser" : "Ada · Studio"}
         deviceKey={KEY}
         expanded={expanded}
@@ -1121,6 +1141,30 @@ describe("input", () => {
     ]);
   });
 
+  it.each([
+    { said: {}, picture: 1280, next: 110 },
+    { said: { width: 1280 }, picture: 1600, next: 90 },
+    { said: { width: 1536 }, picture: 1536, next: 110 },
+    { said: { width: 1536 }, picture: 1920, next: 90 },
+    // What makes no sense is taken for nothing said.
+    { said: { width: "1536" }, picture: 1280, next: 110 },
+    { said: { width: 0 }, picture: 1280, next: 110 },
+    { said: { width: 15.5 }, picture: 1280, next: 110 },
+  ])(
+    "reads the zoom off a picture of $picture with $said, and clicks its pixels",
+    async ({ said, picture, next }) => {
+      pictures(picture);
+      const { socket, actions } = await control({ ...NAMED, ...said });
+      click(250, 250);
+      await reply(socket, { type: "ok" });
+      zoomKeyDown("+");
+      expect(actions()).toEqual([
+        { type: "pointer", x: picture / 2, y: expect.any(Number) as number },
+        { type: "zoom", percent: next },
+      ]);
+    },
+  );
+
   it("types composed text before it zooms", async () => {
     pictures(1280);
     const { socket, actions } = await control();
@@ -1348,6 +1392,330 @@ describe("other tabs", () => {
     fireEvent.click(cards.getByRole("button", { name: "Other" }));
     await wait(10_000);
     expect(socket.requests()).toEqual([]);
+  });
+});
+
+describe("tabs of chats", () => {
+  const status = () => screen.getByRole("status");
+  const views = (socket: FakeSocket) =>
+    socket.requests().filter(({ type }) => type === "view");
+  const strip = () =>
+    within(screen.getByRole("group", { name: "Browser tabs" }));
+
+  it("names the chat of a tab and what goes on, and leaves others as they are", async () => {
+    await open(true, claimed({ chat: "9", busy: true }, { chat: "6" }));
+    expect(
+      strip().getByRole("button", {
+        name: "Example, Weekend trip, Working",
+      }),
+    ).toHaveTextContent("ExampleWeekend trip");
+    expect(
+      strip().getByRole("button", { name: "Other, Rental car" }),
+    ).toBeInTheDocument();
+    expect(status()).toHaveTextContent("Ada Weekend trip Working");
+    cleanup();
+
+    await open(true, NAMED);
+    expect(
+      strip().getByRole("button", { name: /^Example ?Ada is here$/ }),
+    ).toBeInTheDocument();
+    expect(strip().getByRole("button", { name: "Other" })).toBeEnabled();
+    expect(status()).toHaveTextContent("View only");
+  });
+
+  it("names the bot for a chat that is not known here", async () => {
+    await open(true, claimed({ chat: "77", busy: true }, {}));
+    expect(
+      strip().getByRole("button", { name: "Example, Ada, Working" }),
+    ).toHaveTextContent("ExampleAda");
+    expect(status()).toHaveTextContent(/^Ada Working$/);
+  });
+
+  it.each([9, "", "0", "-9", "9x", "12345678901234567890", null])(
+    "takes the chat %j for none, along with its work",
+    async (chat) => {
+      const { socket } = await open(
+        true,
+        claimed({ chat, busy: true }, { busy: true }),
+      );
+      expect(socket.closed).toBe(false);
+      expect(
+        strip().getByRole("button", { name: /^Example ?Ada is here$/ }),
+      ).toBeInTheDocument();
+      expect(status()).toHaveTextContent("View only");
+    },
+  );
+
+  it("takes only true for work", async () => {
+    await open(true, claimed({ chat: "9", busy: "yes" }, {}));
+    expect(
+      strip().getByRole("button", { name: "Example, Weekend trip" }),
+    ).toBeInTheDocument();
+    expect(status()).toHaveTextContent("View only");
+  });
+
+  it("shows the bot's work for another chat, in the small view as well", async () => {
+    const { socket } = await open(
+      false,
+      claimed({ chat: "6", busy: true }, {}),
+    );
+    expect(status()).toHaveTextContent("Ada Rental car Working");
+    // It goes on elsewhere, and only the list of tabs changes.
+    await reply(socket, {
+      type: "page",
+      ...claimed({}, { chat: "6", busy: true }),
+    });
+    expect(status()).toHaveTextContent("Ada works in another tab");
+    await reply(socket, { type: "page", ...claimed({}, { chat: "6" }) });
+    expect(status()).toHaveTextContent("View only");
+  });
+
+  it("says on the cards of a phone which chat has a tab", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    await open(true, claimed({ chat: "9", busy: true }, { chat: "77" }));
+    fireEvent.click(button("2 tabs"));
+    const cards = within(screen.getByRole("list", { name: "Browser tabs" }));
+    const [first, second] = cards.getAllByRole("listitem");
+    expect(
+      cards.getByRole("button", { name: "Example, Weekend trip, Working" }),
+    ).toHaveAttribute("aria-current", "true");
+    expect(first).toHaveTextContent("Weekend tripWorking");
+    expect(
+      cards.getByRole("button", { name: "Other, Ada" }),
+    ).toBeInTheDocument();
+    expect(second).not.toHaveTextContent("Working");
+  });
+
+  it("shows the tab of its own chat first, whichever is active", async () => {
+    const mine = claimed({ chat: "6", busy: true }, { chat: "9" });
+    const { socket } = await open(true, mine);
+    expect(views(socket)).toEqual([{ type: "view", tab: "t2" }]);
+    // The picture of the active tab came first, but was not for this chat.
+    expect(createImageBitmap).not.toHaveBeenCalled();
+    await frame(socket, { ...mine, shown: "t2" } as typeof PAGE);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(status()).toHaveTextContent("Ada works in another tab");
+    // Neither its becoming active nor another's changes that.
+    await frame(socket, claimed({ chat: "6" }, { chat: "9", busy: true }, 1));
+    await frame(socket, { ...mine, shown: "t2" } as typeof PAGE);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toHaveLength(1);
+  });
+
+  it("goes to its own tab once the chat gets one, and back without it", async () => {
+    const { socket } = await open(true, claimed({ chat: "6" }, {}));
+    expect(views(socket)).toEqual([]);
+    const mine = claimed({ chat: "6" }, { chat: "9" });
+    await reply(socket, { type: "page", ...mine });
+    expect(views(socket)).toEqual([{ type: "view", tab: "t2" }]);
+    await frame(socket, { ...mine, shown: "t2" } as typeof PAGE);
+    await reply(socket, {
+      type: "page",
+      ...claimed({ chat: "6" }, {}),
+      shown: "t2",
+    });
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: null });
+  });
+
+  it("stays at a tab the user chose until they go back or make it small", async () => {
+    const mine = claimed({ chat: "9" }, { chat: "6", busy: true });
+    const { socket } = await open(true, mine);
+    fireEvent.click(button("Other, Rental car, Working"));
+    const other = { ...mine, shown: "t2" } as typeof PAGE;
+    await frame(socket, other);
+    await reply(socket, { type: "page", ...other });
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toEqual([{ type: "view", tab: "t2" }]);
+
+    fireEvent.click(button("Example, Weekend trip"));
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: "t1" });
+    await frame(socket, mine);
+    fireEvent.click(button("Other, Rental car, Working"));
+    await frame(socket, other);
+    fireEvent.click(button("Minimize screen"));
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: "t1" });
+  });
+
+  it("keeps an active tab the user chose once another one is active", async () => {
+    const { socket } = await open(
+      true,
+      claimed({ chat: "9" }, { chat: "6" }, 1),
+    );
+    await frame(socket, {
+      ...claimed({ chat: "9" }, { chat: "6" }, 1),
+      shown: "t1",
+    } as typeof PAGE);
+    fireEvent.click(button("Other, Rental car"));
+    expect(views(socket).at(-1)).toEqual({ type: "view", tab: "t2" });
+    await frame(socket, claimed({ chat: "9" }, { chat: "6" }, 1));
+    const moved = claimed({ chat: "9" }, { chat: "6" });
+    await frame(socket, { ...moved, shown: "t2" } as typeof PAGE);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toHaveLength(2);
+  });
+
+  it("leaves the user in control where they are, and goes back after it", async () => {
+    const mine = claimed({ chat: "9" }, { chat: "6" });
+    const { socket } = await control(mine);
+    fireEvent.click(button("Other, Rental car"));
+    expect(socket.requests().at(-1)).toEqual({ type: "tab", index: 1 });
+    await reply(socket, { type: "ok" });
+    await frame(socket, claimed({ chat: "9" }, { chat: "6" }, 1));
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(views(socket)).toEqual([]);
+
+    fireEvent.click(button("Return control to Ada"));
+    expect(views(socket)).toEqual([]);
+    await reply(socket, { type: "ok" });
+    expect(views(socket)).toEqual([{ type: "view", tab: "t1" }]);
+  });
+});
+
+describe("on the way between two sizes", () => {
+  interface Motion {
+    readonly element: Element;
+    readonly keyframes: Keyframe[] | PropertyIndexedKeyframes;
+    readonly options: KeyframeAnimationOptions;
+    cancelled: boolean;
+    onfinish: (() => void) | null;
+  }
+  let motions: Motion[] = [];
+  let reduced = false;
+
+  beforeEach(() => {
+    motions = [];
+    reduced = false;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: reduced && query.includes("reduced-motion"),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    HTMLElement.prototype.animate = function (keyframes, options) {
+      const motion = {
+        element: this,
+        keyframes,
+        options,
+        cancelled: false,
+        onfinish: null,
+        cancel() {
+          motion.cancelled = true;
+        },
+      } as Motion & { cancel: () => void };
+      motions.push(motion);
+      return motion as unknown as Animation;
+    };
+    // The small card, with the page in it, lies in a corner of the large one.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        return this.closest("[data-corner]") === null
+          ? new DOMRect(0, 0, 500, 500)
+          : new DOMRect(400, 0, 100, 50);
+      },
+    );
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    });
+  });
+
+  /** The motions that are part of the zoom on its way. */
+  const running = () => motions.filter(({ cancelled }) => !cancelled);
+  const finish = async (of: readonly Motion[]) => {
+    await act(async () => {
+      for (const { onfinish } of of) onfinish?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  };
+
+  it("moves the window and its picture over one time and curve", async () => {
+    await open(false);
+    fireEvent.click(button("Expand screen"));
+    const moving = running().filter(
+      ({ keyframes }) => "transform" in keyframes || "scale" in keyframes,
+    );
+    expect(moving.map(({ element }) => element)).toContain(surface());
+    // The window, the page in it, and the picture on that.
+    expect(moving).toHaveLength(3);
+    const timings = moving.map(({ options }) => options);
+    expect(new Set(timings.map((timing) => JSON.stringify(timing))).size).toBe(
+      1,
+    );
+    expect(timings[0]?.duration).toBeGreaterThanOrEqual(360);
+    expect(timings[0]?.duration).toBeLessThanOrEqual(400);
+    const window = screen.getByRole("dialog");
+    expect(window.style.boxShadow).toBe("none");
+    await finish(running());
+    expect(window.style.boxShadow).toBe("");
+    expect(window.style.backgroundColor).toBe("");
+  });
+
+  it("holds the latest picture until it is there, confirming the others", async () => {
+    const { socket } = await open(false);
+    const drawn = vi.mocked(createImageBitmap);
+    drawn.mockClear();
+    const before = socket.pictures().length;
+    const shown = () => socket.pictures().slice(before);
+    fireEvent.click(button("Expand screen"));
+    const later = { ...PAGE, url: "https://example.com/later" };
+    await frame(socket);
+    await frame(socket);
+    await frame(socket, later);
+    expect(drawn).not.toHaveBeenCalled();
+    expect(shown()).toEqual(["shown", "shown"]);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com");
+
+    await finish(running());
+    expect(drawn).toHaveBeenCalledOnce();
+    expect(shown()).toEqual(["shown", "shown", "shown"]);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com/later");
+    await frame(socket);
+    expect(drawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("turns around on the way, also from outside the window, and ends once", async () => {
+    const resize: RefObject<((large: boolean) => void) | null> = {
+      current: null,
+    };
+    render(<Host large={false} resize={resize} />);
+    const socket = lastSocket();
+    act(() => {
+      socket.onopen?.(new Event("open"));
+      socket.binary(new TextEncoder().encode("ready"));
+    });
+    await frame(socket);
+    const drawn = vi.mocked(createImageBitmap);
+    drawn.mockClear();
+    act(() => {
+      resize.current?.(true);
+    });
+    const there = running();
+    expect(there).not.toEqual([]);
+    act(() => {
+      resize.current?.(false);
+    });
+    expect(there.every(({ cancelled }) => cancelled)).toBe(true);
+    await frame(socket);
+    // The end of the first comes too late to mean anything.
+    await finish(there);
+    expect(drawn).not.toHaveBeenCalled();
+    await finish(running());
+    expect(drawn).toHaveBeenCalledOnce();
+    expect(button("Expand screen")).toBeInTheDocument();
+  });
+
+  it("is there at once with reduced motion", async () => {
+    reduced = true;
+    const { socket } = await open(false);
+    const drawn = vi.mocked(createImageBitmap);
+    drawn.mockClear();
+    fireEvent.click(button("Expand screen"));
+    expect(motions).toEqual([]);
+    expect(button("Minimize screen")).toBeInTheDocument();
+    await frame(socket);
+    expect(drawn).toHaveBeenCalledOnce();
   });
 });
 
@@ -1712,6 +2080,7 @@ describe("input values", () => {
     const shown = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
     for (const [index, percent] of shown.entries()) {
       expect(pictureZoom(Math.round(128_000 / percent))).toBe(percent);
+      expect(pictureZoom(Math.round(153_600 / percent), 1536)).toBe(percent);
       expect(nextZoom(percent, 1)).toBe(shown[index + 1] ?? 200);
       expect(nextZoom(percent, -1)).toBe(shown[index - 1] ?? 50);
       expect(nextZoom(percent, 0)).toBe(100);

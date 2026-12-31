@@ -36,6 +36,9 @@
 //! also while another action runs, and can show another tab than the active
 //! one. `thumbnail` is a single picture of any tab. See the module [`watch`].
 //!
+//! A `pin` beside an action's own fields has it run in the tab of one of
+//! several chats that share this browser. See the module [`pins`].
+//!
 //! `close_tab` closes the active tab or, for a viewer, the one that `tab`
 //! names, which leaves the active one active.
 //!
@@ -61,11 +64,12 @@ mod guard;
 mod identity;
 mod observe;
 mod page;
+mod pins;
 mod wait;
 mod watch;
 mod zoom;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -80,6 +84,7 @@ use tokio::sync::MutexGuard;
 use tokio::time::timeout;
 use url::{Host, Url};
 
+use self::pins::{Pin, Room};
 use self::wait::Wait;
 use super::computer;
 
@@ -111,14 +116,16 @@ const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// Chrome keeps session cookies over a restart only when it also restores the
 /// last session. [`forget_tabs`] leaves no tabs in that to restore.
 ///
-/// A headless Chrome's screen is 800x600, smaller than agent-browser's window.
+/// A headless Chrome's screen is 800x600, smaller than the window, whose size
+/// is [`zoom::WINDOW`].
 const CHROME_ARGS: &str = "--host-resolver-rules=MAP localhost ~NOTFOUND,\
     MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
     MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
     MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND\n\
     --disable-blink-features=AutomationControlled\n\
     --restore-last-session\n\
-    --screen-info={1920x1080}";
+    --screen-info={1920x1080}\n\
+    --window-size=1536,864";
 
 /// Milliseconds without a command after which a bot's Chrome closes.
 const IDLE_MS: &str = "600000";
@@ -154,9 +161,11 @@ const MAX_PAGE: usize = 30 * 1024;
 const MAX_ID: usize = 64;
 
 /// Where the pointer rests before anything has moved it: about the middle of
-/// agent-browser's 1280x720 window, so a scroll reaches the main content.
-/// At another zoom it is scaled.
-const CENTER: (u64, u64) = (640, 300);
+/// the 1536x864 window, so a scroll reaches the main content. At another zoom
+/// it is scaled.
+const CENTER: (u64, u64) = (768, 360);
+/// JPEG quality of every picture, for viewers and the AI.
+const QUALITY: u8 = 80;
 
 const KEYS: [&str; 14] = [
     "Enter",
@@ -241,17 +250,21 @@ const LAST_TAB: &str = "the last tab cannot be closed";
 const TOO_LARGE: &str = "the page is too large";
 const FAILED: &str = "the browser could not do that";
 
-/// Only the latest default-browser snapshot can authorize one private
-/// operation. Of its values only the passwords of a direct fill are kept, to
+/// Only the latest default-browser snapshot of a tab can authorize one private
+/// operation there. Of its values only the passwords of a direct fill are kept, to
 /// mask them. The page seen last is kept masked. Nothing here leaves the
 /// memory.
 #[derive(Default)]
 struct State {
     pointed: bool,
-    review: Option<forms::Review>,
+    /// By the target of the tab.
+    reviews: BTreeMap<String, forms::Review>,
     guard: guard::Guard,
     identity: identity::Sidecar,
-    seen: Option<observe::Seen>,
+    seen: observe::Baselines,
+    /// The targets of tabs whose dialog was dismissed to leave them, see
+    /// [`pins`].
+    dismissed: BTreeSet<String>,
     zoom: zoom::Zoom,
     /// The target of the tab and the picture in the latest frame, for viewers
     /// while a dialog keeps Chrome from taking another.
@@ -265,8 +278,28 @@ impl State {
         if forms::Review::filled(inputs).next().is_some() {
             self.guard.hold(review, inputs);
             // It may show what is a secret only now.
-            self.seen = None;
+            self.seen.clear();
         }
+    }
+
+    /// The review that `binding` names, once, and the target of its tab.
+    fn claim(&mut self, binding: &str) -> Result<(String, forms::Review), &'static str> {
+        for target in self.reviews.keys().cloned().collect::<Vec<_>>() {
+            let mut slot = self.reviews.remove(&target);
+            if let Ok(review) = forms::Review::claim(&mut slot, binding) {
+                return Ok((target, review));
+            }
+            // One of another binding stays; an old one was taken out.
+            self.reviews.extend(slot.map(|review| (target, review)));
+        }
+        Err(FAILED)
+    }
+
+    /// Forgets what belongs to tabs that are not among the `open` ones.
+    fn keep(&mut self, open: &[Tab]) {
+        let is_open = |target: &String| open.iter().any(|tab| tab.target == *target);
+        self.reviews.retain(|target, _| is_open(target));
+        self.dismissed.retain(is_open);
     }
 }
 
@@ -307,9 +340,10 @@ pub(super) async fn run(
             watch::Look::Thumbnail(tab) => watch::thumbnail(tab, &turn).await,
         };
     }
+    let pin = Pin::parse(action)?;
     let action = Action::parse(action, default_browser)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
-    browser.run(bot_id, &action, LIMIT).await
+    browser.run(bot_id, &action, pin.as_ref(), LIMIT).await
 }
 
 /// Service only. No action and no frame runs meanwhile. Returns an empty text
@@ -323,7 +357,10 @@ pub(super) async fn submit_secrets(
     let done = timeout(LIMIT, async {
         let _order = turn.order.lock().await;
         let mut state = turn.state.lock().await;
-        let review = forms::Review::claim(&mut state.review, request.binding)?;
+        let (target, review) = state.claim(request.binding)?;
+        browser
+            .face(request.bot, &target, &mut state, &turn)
+            .await?;
         // Before dispatch: a timeout, a lost reply or a partial fill doesn't
         // mean the page never received any values.
         state.protect(&review, request.inputs);
@@ -387,6 +424,8 @@ enum Action<'a> {
     },
     Tabs,
     Tab(usize),
+    /// The tab with this ID, only by a [`Pin`].
+    Show(String),
     /// The active tab, or the one with this ID, which only a viewer in
     /// control can name, not the AI.
     CloseTab(Option<&'a str>),
@@ -437,7 +476,7 @@ impl<'a> Action<'a> {
         };
         if fields
             .keys()
-            .any(|key| key != "type" && !allowed.contains(&key.as_str()))
+            .any(|key| !matches!(key.as_str(), "type" | "pin") && !allowed.contains(&key.as_str()))
         {
             return Err("unknown field in action");
         }
@@ -710,6 +749,7 @@ impl Browser {
         &self,
         bot: i64,
         action: &Action<'_>,
+        pin: Option<&Pin<'_>>,
         limit: Duration,
     ) -> Result<(String, Vec<u8>), &'static str> {
         let turn = turn(bot);
@@ -718,7 +758,10 @@ impl Browser {
                 Action::Frame => None,
                 _ => Some(turn.order.lock().await),
             };
-            self.perform(bot, action, &turn).await
+            match pin {
+                Some(pin) => self.pinned(bot, action, pin, &turn).await,
+                None => self.perform(bot, action, &turn, &Room::default()).await,
+            }
         })
         .await
         .unwrap_or(Err(SLOW));
@@ -754,6 +797,7 @@ impl Browser {
         bot: i64,
         action: &Action<'_>,
         turn: &Turn,
+        room: &Room,
     ) -> Result<(String, Vec<u8>), &'static str> {
         let (mut state, acting) = self.enter(bot, turn).await;
         if !matches!(
@@ -764,7 +808,12 @@ impl Browser {
                 | Action::Read { .. }
                 | Action::Tabs
         ) {
-            state.review = None;
+            match &room.target {
+                Some(target) => {
+                    state.reviews.remove(target);
+                }
+                None => state.reviews.clear(),
+            }
         }
         self.unzoom(bot, action, &mut state).await;
         let commands = match action {
@@ -801,15 +850,21 @@ impl Browser {
             Action::Tabs => {
                 let mut tabs = self.tabs(bot).await?;
                 state.guard.mask_tabs(&mut tabs);
-                return Ok((lines(&tabs), Vec::new()));
+                let active = |at: usize| if tabs[at].active { " (active)" } else { "" };
+                return Ok((lines(&tabs, active), Vec::new()));
             }
             Action::Tab(index) => {
                 let tabs = self.tabs(bot).await?;
                 let tab = tabs.get(*index).ok_or(NO_TAB)?;
                 vec![json!(["tab", tab.id])]
             }
+            Action::Show(id) => vec![json!(["tab", id])],
             Action::Resume(url) => {
-                let answer = self.resume(bot, url, &state.guard).await?;
+                let answer = self.resume(bot, url, &state.guard, room).await;
+                if room.fresh {
+                    self.note_new_tab(bot, &mut state).await;
+                }
+                let answer = answer?;
                 self.keep_zoom(bot, &answer["tab"], &mut state).await;
                 return Ok((answer.to_string(), Vec::new()));
             }
@@ -822,8 +877,8 @@ impl Browser {
                 // would hang.
                 vec![json!(["wait", "0"]), json!(["tab", "close", tab.id])]
             }
-            Action::Open(url) => vec![json!(["open", url.as_str()])],
-            Action::NewTab(url) => {
+            Action::Open(url) if !room.fresh => vec![json!(["open", url.as_str()])],
+            Action::Open(url) | Action::NewTab(url) => {
                 let opened = self.new_tab(bot, url, &state.guard).await;
                 self.note_new_tab(bot, &mut state).await;
                 return Ok((opened?.to_string(), Vec::new()));
@@ -886,16 +941,18 @@ impl Browser {
     }
 
     /// Shows a tab that is at `url` without loading it again, the active one
-    /// first, or else opens `url` in the active tab. `resumed` in the answer
-    /// tells which.
+    /// first, or else opens `url` in the active tab or as `room` says, which
+    /// also names tabs to leave alone. `resumed` in the answer tells which.
     async fn resume(
         &self,
         bot: i64,
         url: &Url,
         guard: &guard::Guard,
+        room: &Room,
     ) -> Result<Value, &'static str> {
         let shows = |shown: &str| Url::parse(shown).is_ok_and(|shown| shown == *url);
-        let tabs = self.tabs(bot).await?;
+        let mut tabs = self.tabs(bot).await?;
+        tabs.retain(|tab| !room.taken.contains(&tab.id));
         let (active, others): (Vec<&Tab>, Vec<&Tab>) = tabs.iter().partition(|tab| tab.active);
         let mut left = false;
         for tab in active.iter().chain(&others).filter(|tab| shows(&tab.url)) {
@@ -913,6 +970,11 @@ impl Browser {
                 Err(FAILED) => {}
                 Err(message) => return Err(message),
             }
+        }
+        if room.fresh {
+            let mut state = self.new_tab(bot, url, guard).await?;
+            state["resumed"] = false.into();
+            return Ok(state);
         }
         let mut commands = Vec::with_capacity(2);
         if left && let Some(tab) = active.first() {
@@ -1129,7 +1191,7 @@ impl Browser {
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_MS)
             .env("AGENT_BROWSER_ARGS", CHROME_ARGS)
             .env("AGENT_BROWSER_SCREENSHOT_FORMAT", "jpeg")
-            .env("AGENT_BROWSER_SCREENSHOT_QUALITY", "70")
+            .env("AGENT_BROWSER_SCREENSHOT_QUALITY", QUALITY.to_string())
             .env("AGENT_BROWSER_NO_WEBMCP", "1")
             .env("AGENT_BROWSER_NO_VERSION_CHECK", "1")
             .envs(
@@ -1362,7 +1424,8 @@ fn overview(mut tabs: Vec<Tab>, status: Option<&Value>, guard: &guard::Guard) ->
 
 /// The same for a viewer, with more: the picture is of the tab `shown`, or
 /// else of the active one, and `history` tells whether that can go back and
-/// forward.
+/// forward. `width` is that of the picture at 100 % zoom, and `pin` what the
+/// engine calls a tab, see [`pins`].
 fn page(
     tabs: &[Tab],
     shown: Option<&Tab>,
@@ -1378,6 +1441,7 @@ fn page(
             let mut entry = entry(index, tab, dialog);
             if is_id(&tab.id) {
                 entry["id"] = tab.id.as_str().into();
+                entry["pin"] = pins::name(tab).into();
             }
             if urls {
                 entry["url"] = cut(&tab.url, MAX_TAB_URL).into();
@@ -1386,7 +1450,8 @@ fn page(
         });
         let list: Vec<Value> = list.collect();
         let url = shown.map(|tab| cut(&tab.url, MAX_ACTIVE_URL));
-        let mut page = json!({"url": url.unwrap_or_default(), "tabs": list});
+        let width = zoom::WINDOW.0;
+        let mut page = json!({"url": url.unwrap_or_default(), "tabs": list, "width": width});
         if let Some(other) = other {
             page["shown"] = other.id.as_str().into();
         }
@@ -1410,14 +1475,14 @@ fn dialog(status: &Value) -> Option<&str> {
     (status["hasDialog"] == true).then(|| status["message"].as_str().unwrap_or_default())
 }
 
-/// The tabs for the AI, one per line.
-fn lines(tabs: &[Tab]) -> String {
+/// The tabs for the AI, one per line, each index with the `mark` of that tab.
+fn lines(tabs: &[Tab], mark: impl Fn(usize) -> &'static str) -> String {
     let mut text = String::new();
     for (index, tab) in tabs.iter().enumerate() {
-        let active = if tab.active { " (active)" } else { "" };
+        let mark = mark(index);
         let title = cut(&tab.title, MAX_TITLE);
         let url = cut(&tab.url, MAX_TAB_URL);
-        text.push_str(&format!("{index}{active}: {title} | {url}\n"));
+        text.push_str(&format!("{index}{mark}: {title} | {url}\n"));
     }
     text
 }
@@ -1781,8 +1846,9 @@ mod tests {
                 bot: i64,
                 action: Value,
             ) -> Result<(String, Vec<u8>), &'static str> {
+                let pin = Pin::parse(&action)?;
                 let action = Action::parse(&action, false)?;
-                self.browser.run(bot, &action, LIMIT).await
+                self.browser.run(bot, &action, pin.as_ref(), LIMIT).await
             }
 
             fn read(&self, name: &str) -> String {
@@ -1960,7 +2026,7 @@ mod tests {
                 let state = turn.state.lock().await;
                 let page = page_text(&state.guard.mask(&url), "");
                 let place = whereabouts(&mut tabs, Some(&dialog), &state.guard);
-                let list = lines(&tabs);
+                let list = lines(&tabs, |_| "");
                 let picture = overview(tabs, Some(&dialog), &state.guard);
                 for text in [page, place.to_string(), list, picture] {
                     assert!(!text.contains('7'), "{text}");
@@ -2260,9 +2326,14 @@ mod tests {
                 &format!("Not {PASSWORD}\nCode {OTP}"),
             );
             let fake = Fake::new("", &[before, after.clone(), after]);
-            turn(125).state.lock().await.seen = Some(observe::Seen::fixture());
+            turn(125)
+                .state
+                .lock()
+                .await
+                .seen
+                .put(observe::Seen::fixture());
             fill(125, PASSWORD).await;
-            assert!(turn(125).state.lock().await.seen.is_none());
+            assert!(turn(125).state.lock().await.seen.take("target").is_none());
             let snapshot = fake.run(125, json!({"type": "snapshot"})).await;
             assert!(!leaks(&snapshot.expect("page").0));
             let (text, _) = fake
@@ -2521,10 +2592,10 @@ mod tests {
             assert_eq!(image, b"jpeg");
             assert_eq!(
                 serde_json::from_str::<Value>(&text).unwrap_or_default(),
-                json!({"url": "https://two.example/", "tabs": [
-                    {"index": 0, "title": "One", "active": false, "id": "t4",
+                json!({"url": "https://two.example/", "width": 1536, "tabs": [
+                    {"index": 0, "title": "One", "active": false, "id": "t4", "pin": "t4",
                         "url": "https://one.example/"},
-                    {"index": 1, "title": "Two", "active": true, "id": "t9",
+                    {"index": 1, "title": "Two", "active": true, "id": "t9", "pin": "t9",
                         "url": "https://two.example/"},
                 ]})
             );
@@ -2588,9 +2659,9 @@ mod tests {
 
         #[tokio::test]
         async fn a_zoom_is_a_resolution_that_the_bots_next_look_sets_back() {
-            // A picture of 1280 by 633 pixels, as Debian's Chromium takes it.
+            // A picture of 1536 by 777 pixels, as Debian's Chromium takes it.
             let picture =
-                r"printf '\377\330\377\300\000\021\010\002\171\005\000' > run/bot-140.jpg";
+                r"printf '\377\330\377\300\000\021\010\003\011\006\000' > run/bot-140.jpg";
             let body = format!("cd \"$HOME\"; case $n in 1) {picture};; esac");
             let done = format!("[{},{TABS},{NO_DIALOG}]", ok("{}"));
             let page = ok(r#"{"origin":"https://two.example/","snapshot":"","refs":{}}"#);
@@ -2622,14 +2693,14 @@ mod tests {
             ] {
                 assert!(fake.run(140, action.clone()).await.is_ok(), "{action}");
             }
-            assert_eq!(fake.input(2)[0], json!(["set", "viewport", "1910", "945"]));
-            assert_eq!(fake.input(3)[0], json!(["mouse", "move", "955", "448"]));
-            let reset = json!(["set", "viewport", "1280", "633"]);
+            assert_eq!(fake.input(2)[0], json!(["set", "viewport", "2293", "1160"]));
+            assert_eq!(fake.input(3)[0], json!(["mouse", "move", "1146", "537"]));
+            let reset = json!(["set", "viewport", "1536", "777"]);
             assert_eq!(fake.input(5)[0], reset);
             assert_eq!(fake.input(8)[0], reset);
             assert_eq!(fake.input(9)[0][0], "snapshot");
             // The pointer may have rested outside the smaller page.
-            assert_eq!(fake.input(10)[0], json!(["mouse", "move", "640", "300"]));
+            assert_eq!(fake.input(10)[0], json!(["mouse", "move", "768", "360"]));
             // Nothing is left to set back.
             assert_eq!(fake.read("starts").len(), answers.len());
         }
@@ -2659,11 +2730,11 @@ mod tests {
                 assert!(fake.run(141, action.clone()).await.is_ok(), "{action}");
             }
             // Without a picture yet the page counts as high as the window.
-            assert_eq!(fake.input(1)[0], json!(["set", "viewport", "2560", "1440"]));
+            assert_eq!(fake.input(1)[0], json!(["set", "viewport", "3072", "1728"]));
             // The other tab follows the window.
-            assert_eq!(fake.input(4)[0], json!(["set", "viewport", "640", "360"]));
+            assert_eq!(fake.input(4)[0], json!(["set", "viewport", "768", "432"]));
             assert_eq!(fake.input(6)[0], json!(["tab", "t9"]));
-            assert_eq!(fake.input(7)[0], json!(["set", "viewport", "640", "360"]));
+            assert_eq!(fake.input(7)[0], json!(["set", "viewport", "768", "432"]));
         }
 
         #[tokio::test]
@@ -2702,7 +2773,7 @@ mod tests {
             ] {
                 assert!(fake.run(142, action.clone()).await.is_ok(), "{action}");
             }
-            let reset = json!(["set", "viewport", "1280", "720"]);
+            let reset = json!(["set", "viewport", "1536", "864"]);
             assert_eq!(fake.input(8)[0], reset);
             assert_eq!(fake.input(11)[0], json!(["tab", "t10"]));
             assert_eq!(fake.input(12)[0], reset);
@@ -2971,7 +3042,7 @@ mod tests {
             let limit = Duration::from_millis(200);
             let result = hung
                 .browser
-                .run(106, &Action::Read { offset: 0 }, limit)
+                .run(106, &Action::Read { offset: 0 }, None, limit)
                 .await;
             assert_eq!(result, Err(SLOW));
             let page = ok(r#"{"finalUrl":"https://one.example/","content":"Hello"}"#);
