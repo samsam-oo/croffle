@@ -647,12 +647,70 @@
     calc(var(--spacing) * 2) 0;
 }
 
+/* On the line of a chat's floating header below lg, beside Back. */
+@utility header-line {
+  top: 0.5rem;
+  height: 2.75rem;
+}
+
 /* Room for Back and Forward, which float at the wide pane's top left. */
 @utility pane-lead {
   padding-left: 5rem;
 
   @media (pointer: coarse) {
     padding-left: 7rem;
+  }
+}
+
+/*
+ * Below lg, what a chat's header has over its log: the heading and, in
+ * `floating-buttons`, the round buttons beside it, whichever page draws them.
+ * Almost opaque instead of a blur of the log behind, which would be drawn
+ * again for each frame of a scroll.
+ */
+@utility floating-chip {
+  min-height: 2.75rem;
+  color: var(--foreground);
+  background-color: color-mix(in srgb, var(--input) 92%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--foreground) 7%, transparent),
+    var(--elevation-sm);
+
+  &:is(button):active {
+    background-color: var(--secondary);
+  }
+
+  @media (hover: hover) {
+    &:is(button):hover {
+      background-color: var(--secondary);
+    }
+  }
+}
+
+@utility floating-buttons {
+  & > button,
+  & .screen-trigger {
+    width: 2.75rem;
+    height: 2.75rem;
+    margin: 0;
+
+    &:not([aria-pressed="true"]) {
+      @apply floating-chip;
+    }
+  }
+}
+
+/* The bot's name or the status after the title, which keeps the larger part
+ * of the pill. */
+@utility pill-aside {
+  flex-shrink: 0;
+  max-width: clamp(4rem, 45vw - 5rem, 8rem);
+}
+
+/* The smallest phones, where the title needs the room of the bot's name. */
+@custom-variant phone-small {
+  @media (width < 22.5rem) {
+    @slot;
   }
 }
 
@@ -878,10 +936,11 @@
 /*
  * The chat's message field: at most 6rem tall, as any field, but on a very
  * short visible viewport (a phone on its side, over its keyboard) never so
- * tall that the thread above it gets less than 2.5rem. Around the field go
- * the chat header (3.5rem on such a screen), the composer's padding and
- * model row (4.5rem), and what `composer-stacked`, `composer-images` and
- * `composer-quoted` add.
+ * tall that the thread above it shows less than 4.75rem: a line of the last
+ * message, its time and the room under it. Around the field go what the chat header
+ * covers of the thread (`--log-head`, 3.75rem on such a screen), the
+ * composer's padding and model row (4.5rem), and what `composer-stacked`,
+ * `composer-images` and `composer-quoted` add.
  * Never under a touch target (2.75rem); the field scrolls beyond. Beside a
  * mouse one line is as tall as the buttons, in the size of the messages.
  * Bound to the element, so it outweighs the field's own `max-h-24` in any
@@ -891,7 +950,7 @@
   &:is(textarea) {
     max-height: clamp(
       2.75rem,
-      var(--viewport-height) - 10.5rem - var(--composer-row, 0rem) -
+      var(--viewport-height) - 13rem - var(--composer-row, 0rem) -
         var(--composer-images, 0rem) - var(--composer-quote, 0rem),
       var(--composer-most, 6rem)
     );
@@ -997,14 +1056,14 @@
 /*
  * A composer with images. Their strip has a line of its own over the message
  * field (3.75rem) while the chat header, the strip, and a one-line composer
- * (15.5rem, and `composer-stacked`) fit the visible viewport; else it moves
+ * (15.75rem, and `composer-stacked`) fit the visible viewport; else it moves
  * beside the field, where it adds 0.75rem at most and scrolls sideways.
  * `--composer-spare` is the switch: far more than any length here while they
  * fit, else negative, so a `clamp()` around it takes one end or the other.
  */
 @utility composer-images {
   --composer-spare: calc(
-    (var(--viewport-height) - 15.5rem - var(--composer-row, 0rem)) * 1000
+    (var(--viewport-height) - 15.75rem - var(--composer-row, 0rem)) * 1000
   );
   --composer-images: clamp(0.75rem, var(--composer-spare), 3.75rem);
 }
@@ -1052,6 +1111,9 @@
  */
 @utility chat-pane {
   @media (width < 64rem) {
+    /* What the floating header takes of the log, with the fade under it;
+     * less on a short screen, down to 0.5rem below the header. */
+    --log-head: clamp(3.75rem, var(--viewport-height) / 8, 5rem);
     contain: size style;
   }
 
@@ -1184,6 +1246,69 @@
     :where([data-pane-room~="flat"]) & > .composer-box {
       align-self: stretch;
       max-height: 100%;
+    }
+
+    /* Attachments have no line of their own: they go beside the field. */
+    :where([data-pane-room~="cramped"])
+      &
+      [data-slot="composer-content"]:where(:has(> ul)) {
+      flex-flow: row wrap;
+      align-items: flex-end;
+
+      & > ul {
+        width: max(6.5rem, 33%);
+        margin-bottom: 0;
+      }
+
+      & > [data-slot="message-field"] {
+        flex: 1 1 0;
+
+        &::before {
+          height: 2.75rem;
+        }
+      }
+
+      & > [data-slot="composer-actions"] {
+        flex-basis: 100%;
+      }
+
+      & textarea {
+        max-height: clamp(
+          2.75rem,
+          var(--viewport-height) - var(--edge-top) - 14.5rem,
+          22rem
+        );
+      }
+    }
+
+    /* Nor do the buttons over the lowest keyboards: one line, one row. */
+    :where([data-pane-room~="shallow"]) & [data-slot="composer-content"] {
+      flex-flow: row nowrap;
+      align-items: flex-end;
+
+      & > [data-slot="message-field"] {
+        flex: 1 1 0;
+
+        &::before {
+          height: 2.75rem;
+        }
+      }
+
+      & > [data-slot="composer-actions"] {
+        flex-basis: auto;
+      }
+
+      & textarea {
+        max-height: 2.75rem;
+      }
+    }
+
+    /* The model beside that row takes no more than its own width. */
+    :where([data-pane-room~="flat"][data-pane-room~="shallow"])
+      &
+      > [data-slot="composer-model"] {
+      flex-basis: auto;
+      max-width: 50%;
     }
 
     /* The model can now sit near the top before text grows. Its menus
@@ -1682,11 +1807,14 @@
 }
 
 /*
- * From `lg` up a chat's header floats over its log. The first message starts
- * below it, and what the browser or a link scrolls to stays clear of it and
+ * A chat's header floats over its log. The first message starts below it, and
+ * what the browser or a link scrolls to stays clear of it and, from `lg` up,
  * of the fade over the composer. useMessageLog reads the same scroll padding.
  */
 @utility log-clear {
+  --log-top: var(--log-head, 5rem);
+  scroll-padding-block: var(--log-top) 0.75rem;
+
   @media (width >= 64rem) {
     --log-top: 5rem;
     scroll-padding-block: var(--log-top) 2rem;
@@ -1703,15 +1831,26 @@
 }
 
 @utility log-clear-start {
-  @media (width >= 64rem) {
-    padding-top: var(--log-top);
+  padding-top: var(--log-top);
+}
+
+/* The fade over the start of a log, as tall as what the header takes. */
+@utility log-head {
+  height: var(--log-head, 5rem);
+}
+
+/* Something stands between the header and the log, so on a phone, with its
+ * little room, the log need not clear the header too. */
+@utility log-below {
+  @media (width < 64rem) {
+    --log-head: 1rem;
   }
 }
 
 /* What scrolls melts into the pane under the floating header
  * controls and just above the composer, without a hard edge. */
 @utility floating-fade {
-  --from: var(--background);
+  --from: var(--fade, var(--background));
   background-image: linear-gradient(
     to bottom,
     var(--from) 38%,
@@ -1720,6 +1859,10 @@
     color-mix(in srgb, var(--from) 18%, transparent) 88%,
     transparent
   );
+}
+
+@utility fade-sidebar {
+  --fade: var(--sidebar);
 }
 
 /* The front avatar of a pair is set off by the color behind it,

@@ -239,6 +239,14 @@ function Draft({
         ) : null}
       </ChatHeader>
       {chatAi.dialogs}
+      {/* Below lg nothing here scrolls under the header. */}
+      <div
+        aria-hidden="true"
+        className="
+          h-12 shrink-0
+          lg:hidden
+        "
+      />
       <div
         // While its message is sent it is laid out as the chat to come, so
         // nothing jumps as that takes its place.
@@ -272,9 +280,9 @@ function Draft({
               `
                 flex items-center text-xl font-semibold
                 lg:justify-center
-                new-chat-short:absolute new-chat-short:top-1
-                new-chat-short:right-3 new-chat-short:left-12
-                new-chat-short:ml-3 new-chat-short:h-12 new-chat-short:text-lg
+                new-chat-short:absolute new-chat-short:header-line
+                new-chat-short:right-3 new-chat-short:left-16
+                new-chat-short:ml-1 new-chat-short:text-lg
               `,
               sending && "lg:sr-only",
             )}
@@ -391,7 +399,6 @@ function FirstThread({
           mt-auto flex flex-col py-3
           max-lg:overflow-y-clip
           lg:pt-20 lg:pb-8
-          sm:max-lg:pointer-coarse:pb-1
           sm:max-lg:pointer-fine:py-6
         "
       >

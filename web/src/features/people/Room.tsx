@@ -1,14 +1,8 @@
-import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  LockKeyhole,
-  LogOut,
-} from "lucide-react";
+import { ChevronDown, Copy, LockKeyhole, LogOut, Users } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
 import { t, tx, type PlainKey } from "../../i18n";
-import { Button, cn, Input, useParked } from "../../ui";
+import { Button, cn, Input, useParked, useQuickActions } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
 import {
@@ -20,6 +14,7 @@ import {
 import { PlainText } from "../chat/PlainText";
 import { ChatHeader, HeadingPill } from "../chat/ChatHeader";
 import type { Bot } from "../connection";
+import { alertsAction } from "../inbox/alertsOpener";
 import { useWide } from "../shell/useWide";
 import { handle } from "./address";
 import { Conversation } from "./Conversation";
@@ -39,6 +34,9 @@ import {
   type RoomProps,
   type Submit,
 } from "./types";
+
+/** Between the title and its menu, in px (spacing 2). */
+const MENU_GAP = 8;
 
 type Controls = Pick<RoomProps, "local" | "busy"> & { readonly submit: Submit };
 
@@ -365,11 +363,6 @@ export function Room({
       {room.direct || bots > 0 ? t("people.chat.bots", { count: bots }) : null}
     </>
   );
-  const name = (
-    <bdi id={titleId} className="truncate text-lg font-semibold">
-      <PlainText text={thread.title} strict />
-    </bdi>
-  );
   // A one-to-one chat with a title says whom it is with, not how many.
   const aside =
     thread.aside === undefined ? null : (
@@ -378,81 +371,69 @@ export function Room({
       </bdi>
     );
   const detail = aside ?? (room.status !== "open" && counts ? summary : null);
-  const subtitle = detail && (
-    <span className="truncate text-xs font-normal text-muted-foreground">
-      {detail}
-    </span>
-  );
+  // Below lg the notifications go in the menu of the title.
+  const alerts = useRef<(() => void) | null>(null);
+  const bell = !wide && Boolean(notifications);
+  const { open: openMenu, menu } = useQuickActions();
+  const between =
+    (Boolean(notice) && !details.open) ||
+    (room.status !== "open" && requests > 0);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col chat-container">
       <div
         ref={pane}
-        className="contents"
+        className={cn("contents", between && "log-below")}
         aria-hidden={details.open || undefined}
       >
-        <ChatHeader navigation={navigation} actions={notifications}>
+        <ChatHeader
+          navigation={navigation}
+          actions={notifications}
+          alerts={wide ? null : alerts}
+        >
           <h2
             aria-labelledby={aside ? `${titleId} ${asideId}` : titleId}
-            className="
-              min-w-0
-              max-lg:flex-1
-              lg:pointer-events-auto lg:flex
-            "
+            className="pointer-events-auto flex min-w-0"
           >
-            {wide ? (
-              <HeadingPill
-                ref={title}
-                avatar={<ThreadAvatar thread={thread} />}
-                title={
-                  <span id={titleId}>
-                    <PlainText text={thread.title} strict />
-                  </span>
-                }
-                detail={detail}
-                opens={t("people.chat.details")}
-                onClick={room.status === "open" ? undefined : details.show}
-              />
-            ) : room.status === "open" ? (
-              <span className="flex min-h-10 items-center gap-2">
-                <ThreadAvatar thread={thread} large />
-                <span className="flex min-w-0 flex-col">
-                  {name}
-                  {subtitle}
+            <HeadingPill
+              ref={title}
+              avatar={<ThreadAvatar thread={thread} large={!wide} />}
+              title={
+                <span id={titleId}>
+                  <PlainText text={thread.title} strict />
                 </span>
-              </span>
-            ) : (
-              <Button
-                ref={title}
-                variant="ghost"
-                className="
-                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
-                  text-foreground cut-background
-                  sm:gap-3
-                "
-                onClick={details.show}
-              >
-                <ThreadAvatar thread={thread} large />
-                <span className="flex min-w-0 flex-col">
-                  <span className="flex items-center gap-1">
-                    {name}
-                    <ChevronRight
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
-                  </span>{" "}
-                  {subtitle}
-                </span>{" "}
-                <span className="sr-only">{t("people.chat.details")}</span>
-              </Button>
-            )}
+              }
+              detail={detail}
+              opens={t(bell ? "chat.menu.open" : "people.chat.details")}
+              onClick={room.status === "open" ? undefined : details.show}
+              menu={
+                bell
+                  ? (event) => {
+                      openMenu(
+                        event,
+                        () => [
+                          {
+                            label: t("people.chat.details"),
+                            icon: Users,
+                            onSelect: details.show,
+                          },
+                          ...alertsAction(alerts),
+                        ],
+                        { gap: MENU_GAP },
+                      );
+                    }
+                  : undefined
+              }
+            />
           </h2>
         </ChatHeader>
+        {menu}
         {/* The header floats over the log, so what stands between them, if
             anything does, has to clear it by itself. */}
         <div
           className="
             shrink-0
+            not-empty:pt-16
             lg:not-empty:pt-12
           "
         >
@@ -498,9 +479,8 @@ export function Room({
           >
             <div
               className="
-                mx-auto flex w-full thread-width flex-col gap-6 px-4 pt-4
+                mx-auto flex w-full thread-width flex-col gap-6 px-4 pt-16
                 safe-bottom
-                lg:pt-16
               "
             >
               <Lobby {...controls} {...profiles} />

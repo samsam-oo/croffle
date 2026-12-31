@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
+import { CircleAlert, FoldVertical } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -10,7 +10,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -52,7 +51,6 @@ import { listFormat, t, useLocale, useT, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
-  menuTrigger,
   useParked,
   useWorkspaceShortcut,
   type MenuEvent,
@@ -429,7 +427,7 @@ function StatusLine({ status }: { readonly status: ActivityState }) {
     <span
       className="
         flex max-w-full shrink-0 items-center gap-2
-        max-sm:gap-1
+        max-lg:gap-1
       "
     >
       <span
@@ -445,59 +443,6 @@ function StatusLine({ status }: { readonly status: ActivityState }) {
         {status.label}
       </span>
     </span>
-  );
-}
-
-/** On a phone, let a status that wraps use the space below the avatar. */
-function HeadingLines({
-  avatar,
-  title,
-  subtitle,
-  status,
-}: {
-  readonly avatar: ReactNode;
-  readonly title: ReactNode;
-  readonly subtitle: ReactElement | null;
-  readonly status: ActivityState | null;
-}) {
-  return (
-    <>
-      <span
-        className={cn(
-          "shrink-0",
-          subtitle && status && "max-sm:self-start max-sm:pt-1",
-        )}
-      >
-        {avatar}
-      </span>
-      <span className="flex min-w-0 flex-col">
-        {title}{" "}
-        {subtitle || status ? (
-          <span
-            className={cn(
-              `
-                flex min-w-0 items-center gap-x-2 text-xs font-normal
-                text-muted-foreground
-                max-sm:flex-wrap
-              `,
-              subtitle && "max-sm:-ml-8",
-            )}
-          >
-            {subtitle ? (
-              <span
-                className="
-                  flex min-w-0 items-center gap-1
-                  max-sm:ml-8
-                "
-              >
-                {subtitle}
-              </span>
-            ) : null}{" "}
-            {status && <StatusLine status={status} />}
-          </span>
-        ) : null}
-      </span>
-    </>
   );
 }
 
@@ -1904,6 +1849,8 @@ export function Conversation({
     [visitors, bot.sessionId, bot.id, members, loaded, live, asks],
   );
   const headerActions = useMemo(() => actions?.(answered), [actions, answered]);
+  const opener = useRef<(() => void) | null>(null);
+  const alerts = wide || headerActions === undefined ? null : opener;
   const asksShown = !history.newer;
   /** The newest screenshot of the bot that asks about its screen. */
   const screenOf = ({ bot_id: id, prompt }: AskRequest): string | undefined =>
@@ -2384,6 +2331,7 @@ export function Conversation({
           // Over a short log, not in it, so below the header by itself.
           short &&
             `
+              mt-16
               lg:mt-12
               chat-narrow:mt-20
             `,
@@ -2471,9 +2419,17 @@ export function Conversation({
   const onBotMenu = (event: MenuEvent) => {
     openBotMenu(event, bot.id);
   };
-  const pillStatus = status ? (
-    <span className="flex shrink-0 text-xs font-normal text-muted-foreground">
-      <StatusLine status={status} />
+  // Below lg it stands where the bot's name does, with no room for others.
+  const shownStatus = wide ? status : state;
+  const pillStatus = shownStatus ? (
+    <span
+      className="
+        flex shrink-0 text-xs font-normal text-muted-foreground
+        max-lg:pill-aside max-lg:border-l max-lg:border-border max-lg:pl-2
+        max-lg:text-sm
+      "
+    >
+      <StatusLine status={shownStatus} />
     </span>
   ) : null;
   // A chat goes by its own title, then its bot, as in the chat list. What the
@@ -2491,6 +2447,7 @@ export function Conversation({
     room,
     name: bot.name,
     listing: details.open ? { ...listing, problem: null } : listing,
+    alerts,
     onAbout:
       participants !== undefined
         ? details.show
@@ -2516,6 +2473,7 @@ export function Conversation({
         navigation={navigation}
         model={wide && recipient !== null ? chatAi.model : null}
         actions={headerActions}
+        alerts={alerts}
       >
         <h2
           id={headingId}
@@ -2526,132 +2484,40 @@ export function Conversation({
                 ? heading
                 : `${heading}, ${aside}`
           }
-          className="
-            min-w-0
-            max-lg:flex-1
-            lg:pointer-events-auto lg:flex
-          "
+          className="pointer-events-auto flex min-w-0"
         >
-          {wide ? (
-            participants === undefined ? (
-              <HeadingPill
-                {...pressHint}
-                popup
-                menu={chatMenu.open}
-                disabled={aboutOff}
-                onClick={showProfile}
-                onMenu={onBotMenu}
-                avatar={headingAvatar}
-                title={heading}
-                detail={underHeading}
-                status={pillStatus}
-              />
-            ) : (
-              <HeadingPill
-                ref={trigger}
-                opens={
-                  chatMenu.open === undefined
-                    ? t("chat.menu.details")
-                    : t("chat.menu.open")
-                }
-                menu={chatMenu.open}
-                onClick={details.show}
-                avatar={headingAvatar}
-                title={title}
-                detail={participants.map(({ label }) => label).join(", ")}
-                status={pillStatus}
-              />
-            )
-          ) : participants === undefined ? (
-            <Button
-              variant="ghost"
-              aria-haspopup={chatMenu.open === undefined ? "dialog" : "menu"}
+          {participants === undefined ? (
+            <HeadingPill
+              {...pressHint}
+              popup
+              menu={chatMenu.open}
               disabled={aboutOff}
-              onClick={
-                chatMenu.open ??
-                ((event) => {
-                  showProfile(event.currentTarget);
-                })
-              }
-              {...menuTrigger(onBotMenu)}
-              className="
-                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
-                disabled:opacity-100
-                data-held:select-none
-                sm:gap-3
-              "
-            >
-              {pressHint.hint === undefined ? null : (
-                <span className="sr-only">{pressHint.hint}</span>
-              )}{" "}
-              <HeadingLines
-                avatar={headingAvatar}
-                title={
-                  <span className="flex items-center gap-1">
-                    <bdi className="truncate text-lg font-semibold">
-                      {heading}
-                    </bdi>
-                    <ChevronDown
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
-                  </span>
-                }
-                subtitle={
-                  underHeading === undefined ? null : (
-                    <span className="truncate">{underHeading}</span>
-                  )
-                }
-                status={status}
-              />{" "}
-              {pressHint.opens === undefined ? null : (
-                <span className="sr-only">{pressHint.opens}</span>
-              )}
-            </Button>
+              onClick={showProfile}
+              onMenu={onBotMenu}
+              avatar={headingAvatar}
+              title={heading}
+              detail={underHeading}
+              status={pillStatus}
+            />
           ) : (
-            <Button
-              variant="ghost"
+            <HeadingPill
               ref={trigger}
-              aria-haspopup={chatMenu.open === undefined ? undefined : "menu"}
-              onClick={chatMenu.open ?? details.show}
-              className="
-                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
-                cut-background
-                sm:gap-3
-              "
-            >
-              <HeadingLines
-                avatar={
-                  <span
-                    className="
-                      flex items-center justify-center
-                      max-sm:h-8 max-sm:w-8
-                      max-sm:*:scale-80
-                    "
-                  >
-                    {headingAvatar}
-                  </span>
-                }
-                title={
-                  <bdi className="truncate text-lg font-semibold">{title}</bdi>
-                }
-                subtitle={
-                  <>
-                    {t("chat.bots", { count: participants.length })}
-                    <ChevronRight
-                      aria-hidden="true"
-                      className="size-4 shrink-0"
-                    />
-                  </>
-                }
-                status={status}
-              />{" "}
-              <span className="sr-only">
-                {chatMenu.open === undefined
+              opens={
+                chatMenu.open === undefined
                   ? t("chat.menu.details")
-                  : t("chat.menu.open")}
-              </span>
-            </Button>
+                  : t("chat.menu.open")
+              }
+              menu={chatMenu.open}
+              onClick={details.show}
+              avatar={headingAvatar}
+              title={title}
+              detail={
+                wide
+                  ? participants.map(({ label }) => label).join(", ")
+                  : t("chat.bots", { count: participants.length })
+              }
+              status={pillStatus}
+            />
           )}
         </h2>
       </ChatHeader>
@@ -2805,9 +2671,8 @@ export function Conversation({
           seeking === "missing" ? (
             <div
               className="
-                pointer-events-none absolute inset-x-0 top-2 z-sticky flex
+                pointer-events-none absolute inset-x-0 top-16 z-sticky flex
                 flex-wrap justify-center gap-2 px-4
-                lg:top-16
                 chat-narrow:top-24
               "
             >

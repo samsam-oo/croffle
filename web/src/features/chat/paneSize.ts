@@ -11,6 +11,8 @@ const ROOMS = [
   { name: "flat", width: 40, narrower: Infinity, shorter: 16 },
   { name: "row", width: 30, narrower: Infinity, shorter: 20 },
   { name: "short", width: 0, narrower: Infinity, shorter: 26 },
+  { name: "cramped", width: 0, narrower: Infinity, shorter: 21 },
+  { name: "shallow", width: 0, narrower: Infinity, shorter: 17 },
   { name: "tight", width: 0, narrower: 19, shorter: Infinity },
 ] as const;
 

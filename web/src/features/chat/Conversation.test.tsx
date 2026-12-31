@@ -4028,7 +4028,7 @@ describe("Conversation in a group", () => {
     const field = chat.getByRole("textbox", { name: "Message" });
     await user.type(field, "draft");
     const trigger = chat.getByRole("button", {
-      name: `${title} 4 bots Scout is replying Chat details`,
+      name: `${title} 4 bots Replying Chat details`,
     });
     expect(chat.getByRole("heading", { name: title })).toBeVisible();
     expect(chat.queryByRole("list", { name: "Participants" })).toBeNull();

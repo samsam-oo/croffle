@@ -2956,8 +2956,9 @@ describe("Friends", () => {
     window.history.replaceState(null, "", `/chats/shared/${shared}`);
     render(<App />);
     await user.click(
-      await screen.findByRole("button", { name: /Chat details/u }),
+      await screen.findByRole("button", { name: /Weekend.*Chat actions/u }),
     );
+    await user.click(screen.getByRole("menuitem", { name: "Chat details" }));
     const panel = within(screen.getByRole("region", { name: "Chat details" }));
     const close = { op: "close", room: shared };
     await user.click(panel.getByRole("button", { name: "Leave chat" }));

@@ -25,6 +25,7 @@ import { MESSAGES } from "../connection/client";
 import { useAsking } from "../chat/asking/useAsking";
 import { attachmentsOf } from "../chat/attachments";
 import { ChannelApprovals } from "../chat/ChannelApprovals";
+import { ChatHeader } from "../chat/ChatHeader";
 import { Conversation } from "../chat/Conversation";
 import { answering, ChatGuests } from "../chat/guests";
 import { ChatHistories } from "../chat/histories";
@@ -405,9 +406,9 @@ function AfterFirstFrame({
       onPointerCancel={() => {
         pressed.current = false;
       }}
-      className="flex shrink-0 items-center pane-header"
+      className="relative"
     >
-      {navigation}
+      <ChatHeader navigation={navigation}>{null}</ChatHeader>
     </div>
   );
 }
