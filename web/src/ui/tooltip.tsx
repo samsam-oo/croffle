@@ -1,23 +1,9 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 import { cn } from "./cn";
-import { place } from "./place";
 
 /** Closes the tooltip shown now, so a hovered and a focused one never overlap. */
 let closeShown: (() => void) | null = null;
-
-/** When the last one closed, by `performance.now()`. */
-let closedAt = -Infinity;
-
-/** How soon after that the next one opens without its `delay`. */
-const NEXT_MS = 300;
 
 /** The trigger's name, shortcut and dismissal on activation. */
 export interface TooltipTriggerProps {
@@ -35,12 +21,10 @@ export interface TooltipTriggerProps {
  * leaves behind, such as after closing a dialog), stays while the pointer is
  * over it, and activation, Escape or another tooltip opening closes it until
  * the next hover or focus. It floats above the trigger, centered, or with
- * `align` in line with the trigger's start or end. `placement` can put it
- * `below`, or closer `under` one that is small. It is in the top layer, so
- * nothing around the trigger clips it, and gives way at the window's edges
- * (see `place`). `stacked` puts the shortcut under the label, for a narrower
- * one. With a `delay`, in ms, the pointer has to rest that long first, unless
- * it comes from another tooltip. `className` sizes the box around the trigger.
+ * `align` in line with the trigger's start or end, for one beside that edge of the
+ * window. `placement` can put it below a button, or `under` a trigger of any
+ * height. `stacked` puts the shortcut under the label, for a narrower one.
+ * `className` sizes the box around the trigger.
  */
 export function Tooltip({
   label,
@@ -48,7 +32,6 @@ export function Tooltip({
   align,
   placement = "above",
   stacked = false,
-  delay = 0,
   className,
   children,
 }: {
@@ -57,36 +40,19 @@ export function Tooltip({
   readonly align?: "start" | "end" | undefined;
   readonly placement?: "above" | "below" | "under" | undefined;
   readonly stacked?: boolean | undefined;
-  readonly delay?: number | undefined;
   readonly className?: string | undefined;
   readonly children: (trigger: TooltipTriggerProps) => ReactNode;
 }) {
   const id = useId();
   const labelId = `${id}-label`;
   const shortcutId = `${id}-shortcut`;
-  const box = useRef<HTMLSpanElement>(null);
-  const popup = useRef<HTMLSpanElement>(null);
-  const [hover, setHover] = useState<"off" | "resting" | "on">("off");
+  const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const open = (hover === "on" || focused) && !dismissed;
+  const open = (hovered || focused) && !dismissed;
 
   useEffect(() => {
-    if (hover !== "resting") {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setHover("on");
-    }, delay);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [hover, delay]);
-
-  useLayoutEffect(() => {
-    const trigger = box.current;
-    const tip = popup.current;
-    if (!open || trigger === null || tip === null) {
+    if (!open) {
       return;
     }
     const close = () => {
@@ -99,82 +65,26 @@ export function Tooltip({
         close();
       }
     };
-    const settle = () => {
-      const side = placement === "above" ? "above" : "below";
-      // Its padding is on the trigger's side, and as tall on either.
-      tip.toggleAttribute("data-above", side === "above");
-      const took = place(tip, trigger.getBoundingClientRect(), {
-        side,
-        align: align ?? "center",
-      });
-      tip.toggleAttribute("data-above", took === "above");
-    };
-    // What scrolls or slides in takes the trigger along.
-    const onMove = ({ target }: Event) => {
-      if (!(target instanceof Node) || !target.contains(trigger)) {
-        return;
-      }
-      if (target instanceof Element) {
-        const pane = target.getBoundingClientRect();
-        const at = trigger.getBoundingClientRect();
-        if (
-          at.bottom < pane.top ||
-          at.top > pane.bottom ||
-          at.right < pane.left ||
-          at.left > pane.right
-        ) {
-          close();
-          return;
-        }
-      }
-      settle();
-    };
-    // Some browsers have no popovers; there it is only fixed.
-    const popover = "showPopover" in tip;
-    if (popover) {
-      tip.popover = "manual";
-      tip.showPopover();
-    }
-    settle();
     document.addEventListener("keydown", onKeyDown);
-    // Capture: scrolling panes do not bubble their scroll events.
-    window.addEventListener("scroll", onMove, true);
-    window.addEventListener("animationend", onMove, true);
-    window.addEventListener("resize", settle);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onMove, true);
-      window.removeEventListener("animationend", onMove, true);
-      window.removeEventListener("resize", settle);
-      if (popover) {
-        tip.hidePopover();
-      }
-      closedAt = performance.now();
       if (closeShown === close) {
         closeShown = null;
       }
     };
-    // Another text is as wide as it is.
-  }, [open, label, shortcut, align, placement]);
+  }, [open]);
 
   return (
     <span
-      ref={box}
       className={cn("relative inline-flex", className)}
       onPointerEnter={(event) => {
         if (event.pointerType !== "touch") {
-          setHover(
-            delay === 0 ||
-              closeShown !== null ||
-              performance.now() - closedAt < NEXT_MS
-              ? "on"
-              : "resting",
-          );
+          setHovered(true);
           setDismissed(false);
         }
       }}
       onPointerLeave={() => {
-        setHover("off");
+        setHovered(false);
       }}
       onFocus={(event) => {
         if (event.target.matches(":focus-visible")) {
@@ -195,41 +105,49 @@ export function Tooltip({
           setDismissed(true);
         },
       })}
-      {/* Its padding bridges the gap to the trigger, so moving onto it keeps
-          it. Closed it is not laid out: a log has hundreds of these. */}
+      {/* A zero-height strip on the trigger's top edge stacks the tooltip
+          upward. Its padding bridges the gap, so moving onto it keeps it. */}
       <span
-        ref={popup}
-        role="tooltip"
-        data-slot="tooltip"
         hidden={!open}
         className={cn(
-          "fixed z-overlay w-max overflow-visible bg-transparent",
-          placement === "under"
-            ? `
-              pt-1
-              data-above:pt-0 data-above:pb-1
+          "absolute inset-x-0 z-overlay flex",
+          placement === "above" && "top-0 h-0 flex-col-reverse",
+          placement === "below" &&
             `
-            : `
-              pt-2
-              data-above:pt-0 data-above:pb-2
+              top-8 flex-col
+              pointer-coarse:top-12
             `,
+          placement === "under" && "place-under flex-col",
+          align === undefined && "items-center",
+          align === "start" && "items-start",
+          align === "end" && "items-end",
         )}
       >
         <span
+          role="tooltip"
           className={cn(
-            `
-              flex animate-fade-in rounded-lg bg-primary px-2 py-1 text-xs
-              font-medium whitespace-nowrap text-primary-foreground shadow-md
-            `,
-            stacked ? "flex-col items-start" : "items-center gap-2",
+            "w-max",
+            placement === "above" && "pb-2",
+            placement === "below" && "pt-2",
+            placement === "under" && "pt-1",
           )}
         >
-          <span id={labelId}>{label}</span>
-          {shortcut === undefined ? null : (
-            <kbd id={shortcutId} className="font-sans font-normal">
-              {shortcut}
-            </kbd>
-          )}
+          <span
+            className={cn(
+              `
+                flex animate-fade-in rounded-lg bg-primary px-2 py-1 text-xs
+                font-medium whitespace-nowrap text-primary-foreground shadow-md
+              `,
+              stacked ? "flex-col items-start" : "items-center gap-2",
+            )}
+          >
+            <span id={labelId}>{label}</span>
+            {shortcut === undefined ? null : (
+              <kbd id={shortcutId} className="font-sans font-normal">
+                {shortcut}
+              </kbd>
+            )}
+          </span>
         </span>
       </span>
     </span>

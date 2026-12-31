@@ -15,7 +15,6 @@ import { createPortal } from "react-dom";
 import { copyText } from "../copyText";
 import { t, type PlainKey } from "../i18n";
 import { haptic } from "../ios";
-import { cn } from "./cn";
 import {
   byTouch,
   dialogAt,
@@ -29,7 +28,6 @@ import {
   targetSections,
 } from "./menu-targets";
 import type { MenuEvent } from "./menu-trigger";
-import { liftOff, visiblePart, type Lift } from "./lift";
 import { place, type Anchor } from "./place";
 import { composes } from "./shortcuts";
 
@@ -55,11 +53,6 @@ export interface QuickActionsOptions {
   readonly heading?: string | undefined;
   /** Room between a menu button and the menu under it, in px; else none. */
   readonly gap?: number | undefined;
-  /**
-   * For a message: a long press lifts its bubble off the page, which blurs,
-   * and puts the menu in line with this end of it.
-   */
-  readonly lift?: "start" | "end" | undefined;
   /** Called once the menu that opened is closed, whichever way. */
   readonly onClose?: (() => void) | undefined;
 }
@@ -80,13 +73,6 @@ interface Session extends Omit<QuickActionsOptions, "gap"> {
  * row: ahead of the browser's own long press, which selects a word.
  */
 const LONG_PRESS_MS = 400;
-/** Room between what a finger rests on and its menu, in px (spacing 2). */
-const TOUCH_GAP = 8;
-/**
- * How long after the viewport changed the page may still settle, in ms: a
- * keyboard takes a moment to slide, and a log goes to its end after it.
- */
-const SETTLE_MS = 500;
 /** How far a finger may wander before the press counts as a scroll. */
 const SLOP_PX = 8;
 
@@ -106,7 +92,7 @@ const SLOP_PX = 8;
  */
 function followPress(
   event: TouchEvent<HTMLElement>,
-  show: () => boolean,
+  show: (anchor: Anchor) => boolean,
 ): (() => void) | null {
   const trigger = event.currentTarget;
   // A touch stays with the element it began on, even one a new render of the
@@ -143,7 +129,8 @@ function followPress(
   };
   const press = () => {
     window.clearTimeout(timer);
-    opened = trigger.isConnected && show();
+    opened =
+      trigger.isConnected && show({ left: x, right: x, top: y, bottom: y });
     giveUp();
   };
   const timer = window.setTimeout(press, LONG_PRESS_MS);
@@ -239,11 +226,7 @@ function Popup({
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
-  const lifted = useRef<Lift | null>(null);
-  /** Until when the page moves by itself, by `performance.now()`. */
-  const settling = useRef(0);
   const { trigger, layer, heading } = session;
-  const touch = session.by === "touch";
 
   const dismiss = useCallback(() => {
     if (ref.current?.contains(document.activeElement) === true) {
@@ -280,93 +263,23 @@ function Popup({
       popup.popover = "manual";
       popup.showPopover();
     }
-    const { anchor, lift } = session;
-    const from = trigger.getBoundingClientRect();
-    const raised =
-      lift === undefined ? null : liftOff(trigger, popup, lift, TOUCH_GAP);
-    lifted.current = raised;
-    const fit = () => {
-      if (raised !== null) {
-        raised.fit();
-        return;
-      }
-      // Where the anchor is now, if what it belongs to has moved.
-      const to = trigger.isConnected ? trigger.getBoundingClientRect() : from;
-      const across = to.left - from.left;
-      const along = to.top - from.top;
-      place(popup, {
-        left: anchor.left + across,
-        right: anchor.right + across,
-        top: anchor.top + along,
-        bottom: anchor.bottom + along,
-      });
-    };
-    if (raised === null) {
-      fit();
-    }
-
-    let frame = 0;
-    const follow = () => {
-      fit();
-      if (performance.now() < settling.current) {
-        frame = requestAnimationFrame(follow);
-      }
-    };
-    const { innerWidth: width } = window;
-    const settle = () => {
-      settling.current = performance.now() + SETTLE_MS;
-      cancelAnimationFrame(frame);
-      follow();
-    };
-    const resized = () => {
-      // An on-screen keyboard only changes the height: the menu stays.
-      if (
-        window.innerWidth !== width ||
-        !("matchMedia" in window) ||
-        !window.matchMedia("(pointer: coarse)").matches
-      ) {
-        dismiss();
-      } else {
-        settle();
-      }
-    };
-    const listening = new AbortController();
-    const { signal } = listening;
-    window.addEventListener("resize", resized, { signal });
-    // iOS lays its keyboard over the page, which keeps its size.
-    window.visualViewport?.addEventListener("resize", settle, { signal });
-    window.visualViewport?.addEventListener("scroll", fit, { signal });
-    raised?.stage.addEventListener("click", dismiss, { signal });
-    raised?.stage.addEventListener("touchmove", dismiss, {
-      passive: true,
-      signal,
-    });
-    raised?.stage.addEventListener("wheel", dismiss, {
-      passive: true,
-      signal,
-    });
-
+    place(popup, session.anchor);
     if (session.by === "keyboard") {
       enter(popup.querySelector<HTMLElement>('[role="menuitem"]') ?? popup);
-    } else {
-      // Taking the focus from a field would hide what is selected in it, and
-      // put the on-screen keyboard away.
-      const focused = document.activeElement;
-      if (
-        focused === null ||
-        fieldAt(focused) === null ||
-        (session.by === "pointer" && focused !== trigger)
-      ) {
-        enter(popup);
-      }
+      return;
     }
-    return () => {
-      listening.abort();
-      cancelAnimationFrame(frame);
-      lifted.current = null;
-      raised?.drop();
-    };
-  }, [session, trigger, enter, dismiss]);
+    // Taking the focus from a field would hide what is selected in it, and
+    // put the on-screen keyboard away; the resize that follows would close
+    // the menu.
+    const focused = document.activeElement;
+    if (
+      focused === null ||
+      fieldAt(focused) === null ||
+      (session.by === "pointer" && focused !== trigger)
+    ) {
+      enter(popup);
+    }
+  }, [session, trigger, enter]);
 
   useEffect(() => {
     const outside = (event: Event) => {
@@ -374,20 +287,6 @@ function Popup({
         event.target instanceof Node &&
         ref.current?.contains(event.target) === true
       ) {
-        return;
-      }
-      if (
-        event.type === "scroll" &&
-        // Nobody can scroll the page under a lifted message.
-        (lifted.current !== null || performance.now() < settling.current)
-      ) {
-        return;
-      }
-      if (
-        event.target instanceof Node &&
-        lifted.current?.stage.contains(event.target) === true
-      ) {
-        // Closes as the finger lifts, so that nothing under it is clicked.
         return;
       }
       // The press is for the menu alone: the dialog around it stays open.
@@ -444,10 +343,12 @@ function Popup({
     window.addEventListener("keydown", onKeyDown, true);
     // Capture: scrolling panes do not bubble their scroll events.
     window.addEventListener("scroll", outside, true);
+    window.addEventListener("resize", dismiss);
     return () => {
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", outside, true);
+      window.removeEventListener("resize", dismiss);
     };
   }, [layer, enter, dismiss, onClose]);
 
@@ -468,14 +369,12 @@ function Popup({
       aria-describedby={heading === undefined ? undefined : `${id}-heading`}
       tabIndex={-1}
       data-slot="quick-actions"
-      className={cn(
-        `
-          fixed z-modal flex w-max max-w-full animate-pop-in flex-col
-          overflow-y-auto overscroll-contain text-foreground shadow-md
-          focus:outline-none
-        `,
-        touch ? "touch-menu rounded-2xl" : "rounded-xl bg-surface-raised p-1",
-      )}
+      className="
+        fixed z-modal flex w-max max-w-full animate-pop-in flex-col
+        overflow-y-auto overscroll-contain rounded-xl bg-surface-raised p-1
+        text-foreground shadow-md
+        focus:outline-none
+      "
       onMouseDown={(event) => {
         // Keep focus, and with it the selection, in a field.
         event.preventDefault();
@@ -488,12 +387,7 @@ function Popup({
         <p
           id={`${id}-heading`}
           role="presentation"
-          className={cn(
-            "text-xs text-muted-foreground",
-            touch
-              ? "border-b border-foreground/10 px-4 py-2"
-              : "px-3 pt-2 pb-1",
-          )}
+          className="px-3 pt-2 pb-1 text-xs text-muted-foreground"
         >
           {heading}
         </p>
@@ -507,15 +401,8 @@ function Popup({
             {action.apart === true && index > 0 ? (
               <div
                 role="separator"
-                className={cn(
-                  "shrink-0",
-                  touch
-                    ? "h-2 bg-background/50"
-                    : "mx-3 my-1 border-t border-border",
-                )}
+                className="mx-3 my-1 shrink-0 border-t border-border"
               />
-            ) : touch && index > 0 ? (
-              <div className="shrink-0 border-t border-foreground/10" />
             ) : null}
             <button
               type="button"
@@ -524,38 +411,25 @@ function Popup({
               aria-describedby={
                 action.shortcut === undefined ? undefined : shortcutId
               }
-              className={cn(
-                `
-                  flex w-full shrink-0 cursor-pointer items-center text-left
-                  whitespace-nowrap transition-colors duration-150 ease-standard
-                  select-none
-                  focus-visible:bg-accent focus-visible:outline-2
-                  focus-visible:outline-ring
-                `,
-                touch
-                  ? `
-                    flex-row-reverse justify-between gap-6 px-4 text-lg
-                    active:bg-accent
-                  `
-                  : `
-                    min-h-8 gap-2 rounded-lg px-3 text-sm
-                    hover:bg-muted
-                    pointer-coarse:min-h-11
-                  `,
-              )}
+              className="
+                flex min-h-8 w-full shrink-0 cursor-pointer items-center gap-2
+                rounded-lg px-3 text-left text-sm whitespace-nowrap
+                transition-colors duration-150 ease-standard select-none
+                hover:bg-muted
+                focus-visible:bg-accent focus-visible:outline-2
+                focus-visible:outline-ring
+                pointer-coarse:min-h-11
+              "
               onClick={() => {
                 choose(action);
               }}
             >
               <Icon
                 aria-hidden="true"
-                className={cn(
-                  "shrink-0",
-                  touch ? "size-5" : "size-4 text-muted-foreground",
-                )}
+                className="size-4 shrink-0 text-muted-foreground"
               />
               {action.label}
-              {action.shortcut === undefined || touch ? null : (
+              {action.shortcut === undefined ? null : (
                 <kbd
                   id={shortcutId}
                   aria-hidden="true"
@@ -666,7 +540,7 @@ export function useMenu(): {
  */
 export function useLongPress(): (
   event: TouchEvent<HTMLElement>,
-  show: () => boolean,
+  show: (anchor: Anchor) => boolean,
 ) => void {
   /** Lets the last long press go of the page; see `followPress`. */
   const releaseTouch = useRef<(() => void) | null>(null);
@@ -700,14 +574,13 @@ export function useLongPress(): (
  * A secondary press counts the selection from before it began, since macOS
  * selects the word under it ahead of `contextmenu`; `pointerdown` itself
  * never opens the menu. Called from `onTouchStart` too, `open` also opens the
- * menu by the trigger a finger rests on before it lifts, with larger rows and
- * a message lifted off the page (`lift`), but selected text keeps the
- * browser's own handles; a trigger's styles must turn text selection off while
- * it has `data-held`; a text field with the focus then keeps it. Escape, Tab,
- * a press outside, scrolling and resizing close the menu, but an on-screen
- * keyboard that comes or goes only moves it; focus returns to the trigger
- * before an action runs. Copy actions report "Copied." or "Copy failed." in a
- * status message.
+ * menu at a finger that rests on the trigger, or under a menu button, before
+ * it lifts, but selected text keeps the browser's own handles; a trigger's
+ * styles must turn text
+ * selection off while it has `data-held`; a text field with the focus then
+ * keeps it. Escape, Tab, a press outside, scrolling and resizing
+ * close the menu; focus returns to the trigger before an action runs. Copy
+ * actions report "Copied." or "Copy failed." in a status message.
  */
 export function useQuickActions(): {
   open: (
@@ -724,7 +597,7 @@ export function useQuickActions(): {
     (
       event: MenuEvent,
       getActions: (beside: boolean) => readonly QuickAction[],
-      { heading, gap = 0, lift, onClose }: QuickActionsOptions = {},
+      { heading, gap = 0, onClose }: QuickActionsOptions = {},
     ) => {
       const trigger = event.currentTarget;
       const { nativeEvent } = event;
@@ -752,16 +625,7 @@ export function useQuickActions(): {
           return false;
         }
         const layer = dialogAt(trigger) ?? document.body;
-        show({
-          actions,
-          heading,
-          onClose,
-          trigger: focus,
-          layer,
-          anchor,
-          by,
-          lift: by === "touch" ? lift : undefined,
-        });
+        show({ actions, heading, onClose, trigger: focus, layer, anchor, by });
         // For a tap on a menu button or a long press, not a right click.
         if (by === "touch" || event.type === "click") {
           haptic("selection");
@@ -770,13 +634,14 @@ export function useQuickActions(): {
       };
       if ("touches" in event) {
         notePress({ pointerType: "touch", button: 0, ctrlKey: false });
-        followTouch(event, () => {
-          const { left, right, top, bottom } = visiblePart(trigger);
-          return offer(
-            { left, right, top: top - TOUCH_GAP, bottom: bottom + TOUCH_GAP },
+        followTouch(event, (finger) =>
+          offer(
+            trigger instanceof HTMLButtonElement
+              ? trigger.getBoundingClientRect()
+              : finger,
             "touch",
-          );
-        });
+          ),
+        );
         return;
       }
       if (nativeEvent instanceof PointerEvent && event.type === "pointerdown") {

@@ -1,4 +1,4 @@
-import { CircleAlert, FoldVertical } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -51,6 +52,7 @@ import { listFormat, t, useLocale, useT, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
+  menuTrigger,
   useParked,
   useWorkspaceShortcut,
   type MenuEvent,
@@ -68,7 +70,6 @@ import { AskSummary } from "./asking/AskSummary";
 import { SubmitError } from "./asking/SubmitError";
 import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
-import { ActivityLine, ActivityRow } from "./ActivityRow";
 import { AutomationNote } from "./AutomationNote";
 import { bubble } from "./bubble";
 import { BotReply } from "./BotReply";
@@ -135,13 +136,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import { RowAvatar } from "./RowAvatar";
 import type { ChatHistories } from "./histories";
 import { ImageGallery } from "./ImageGallery";
-import {
-  GroupLeads,
-  isActivity,
-  RowGroups,
-  rowsOf,
-  type RowView,
-} from "./rows";
+import { GroupLeads, RowGroups, rowsOf, type RowView } from "./rows";
 import { Seen } from "./seen";
 import { NotSent, Sending, SendProblem } from "./SendState";
 import { sentEvents } from "./sentEvents";
@@ -434,7 +429,7 @@ function StatusLine({ status }: { readonly status: ActivityState }) {
     <span
       className="
         flex max-w-full shrink-0 items-center gap-2
-        max-lg:gap-1
+        max-sm:gap-1
       "
     >
       <span
@@ -450,6 +445,59 @@ function StatusLine({ status }: { readonly status: ActivityState }) {
         {status.label}
       </span>
     </span>
+  );
+}
+
+/** On a phone, let a status that wraps use the space below the avatar. */
+function HeadingLines({
+  avatar,
+  title,
+  subtitle,
+  status,
+}: {
+  readonly avatar: ReactNode;
+  readonly title: ReactNode;
+  readonly subtitle: ReactElement | null;
+  readonly status: ActivityState | null;
+}) {
+  return (
+    <>
+      <span
+        className={cn(
+          "shrink-0",
+          subtitle && status && "max-sm:self-start max-sm:pt-1",
+        )}
+      >
+        {avatar}
+      </span>
+      <span className="flex min-w-0 flex-col">
+        {title}{" "}
+        {subtitle || status ? (
+          <span
+            className={cn(
+              `
+                flex min-w-0 items-center gap-x-2 text-xs font-normal
+                text-muted-foreground
+                max-sm:flex-wrap
+              `,
+              subtitle && "max-sm:-ml-8",
+            )}
+          >
+            {subtitle ? (
+              <span
+                className="
+                  flex min-w-0 items-center gap-1
+                  max-sm:ml-8
+                "
+              >
+                {subtitle}
+              </span>
+            ) : null}{" "}
+            {status && <StatusLine status={status} />}
+          </span>
+        ) : null}
+      </span>
+    </>
   );
 }
 
@@ -655,8 +703,6 @@ const Entry = memo(function Entry({
   end,
   last,
   prompted,
-  above,
-  below,
   cutoff,
   arrivals,
   onSendMount,
@@ -764,7 +810,6 @@ const Entry = memo(function Entry({
           from={own ? null : actorName(item.actorId, engine)}
           to={to}
           start={start}
-          prompted={prompted}
           end={end}
           arriving={arriving}
           literal={original || command}
@@ -901,16 +946,58 @@ const Entry = memo(function Entry({
         </MessageRow>
       );
     }
-    // A tool call that opens the bot's messages names it where several may
-    // speak; its avatar stands beside the first message after.
+    // Everything else sits in the bot's lane, past the avatars' (Lane). A tool
+    // call that opens the bot's messages shows who speaks, as a reply does.
     case "tool": {
       const by = speaker(item.botId);
       const named = group || by !== bot;
       return (
-        <ActivityRow data-slot="tool-calls" above={above} below={below} opens>
-          <Arrival arriving={arriving} effect="fade">
-            {start && !named ? (
-              <span className="sr-only">{nameOf(item.botId)}</span>
+        <LogItem
+          data-slot="tool-calls"
+          className={cn(
+            // The group's line and the calls in it need a phone's full width.
+            `
+              flex gap-2
+              sm:gap-3 sm:pr-24
+              lg:gap-2 lg:pr-10
+            `,
+            start && (prompted ? "mt-1" : "mt-4"),
+            start && !prompted && "sm:max-lg:mt-6",
+          )}
+        >
+          {/* Beside the name where one shows, else centered on the calls'
+              line. */}
+          <Lane
+            named={named}
+            arriving={arriving}
+            className={cn(
+              named
+                ? `
+                  pt-1
+                  lg:pt-0
+                `
+                : `
+                  flex h-8 items-center
+                  pointer-coarse:h-11
+                `,
+            )}
+          >
+            {start ? <RowAvatar bot={by} /> : null}
+          </Lane>
+          {/* A group of calls never moves as it first shows. */}
+          <Arrival
+            arriving={arriving}
+            effect="fade"
+            className="flex min-w-0 flex-1 flex-col items-start gap-1"
+          >
+            {start ? (
+              <span
+                className={cn(
+                  named ? "px-1 text-xs text-muted-foreground" : "sr-only",
+                )}
+              >
+                {nameOf(item.botId)}
+              </span>
             ) : null}
             <ToolCallGroup
               tools={tools}
@@ -918,25 +1005,10 @@ const Entry = memo(function Entry({
               clipped={clipped}
               shots={shots}
               arrives={arrives}
-              bot={start && named ? nameOf(item.botId) : null}
-              below={below}
             />
+            {turnNotes}
           </Arrival>
-          {turnNotes === null ? null : (
-            <div
-              className="
-                flex gap-2
-                sm:gap-3
-                lg:gap-2
-              "
-            >
-              <Lane named={named} />
-              <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
-                {turnNotes}
-              </div>
-            </div>
-          )}
-        </ActivityRow>
+        </LogItem>
       );
     }
     case "picture":
@@ -952,7 +1024,6 @@ const Entry = memo(function Entry({
           <PictureNote picture={item} accounts={accounts} />
         </MessageRow>
       );
-    // Cards and results sit in the bot's lane, past the avatars' (Lane).
     case "approval":
       return approving === null ? null : (
         <LogItem
@@ -1022,8 +1093,7 @@ const Entry = memo(function Entry({
           text={handoffText(item.kind, item.text, labels)}
           time={time}
           failed={item.replyFailed}
-          above={above}
-          below={below}
+          group={group}
           linked={linked}
           arriving={arriving}
         />
@@ -1033,8 +1103,7 @@ const Entry = memo(function Entry({
         <JobNote
           end={item}
           bot={group || speaker(item.botId) !== bot ? nameOf(item.botId) : null}
-          above={above}
-          below={below}
+          group={group}
           arriving={arriving}
         />
       );
@@ -1044,13 +1113,14 @@ const Entry = memo(function Entry({
           notices={notices}
           labels={labels}
           places={places}
+          group={group}
           sender={
-            start && signed(item, { group, speaker, bot })
-              ? nameOf(item.by)
+            signed(item, { group, speaker, bot })
+              ? { bot: speaker(item.by), name: nameOf(item.by) }
               : null
           }
-          above={above}
-          below={below}
+          start={start}
+          prompted={prompted}
           arriving={arriving}
         />
       );
@@ -1072,30 +1142,23 @@ const Entry = memo(function Entry({
       );
     case "context_compacted":
       return (
-        <ActivityRow
+        <LogItem
           data-slot="context-compacted"
           role="separator"
           aria-label={t("chat.activity.compactedLabel")}
           title={t("chat.activity.compactedHint")}
-          above={above}
-          below={below}
+          className="
+            my-1 flex w-full items-center gap-3 text-center text-xs
+            text-muted-foreground
+            before:flex-1 before:border-t before:border-border
+            after:flex-1 after:border-t after:border-border
+            lg:my-2 lg:gap-4
+          "
         >
-          <Arrival
-            arriving={arriving}
-            effect="fade"
-            className="flex text-xs text-muted-foreground"
-          >
-            <ActivityLine
-              icon={
-                <FoldVertical aria-hidden="true" className="size-4 shrink-0" />
-              }
-            >
-              <span className="min-w-0 truncate">
-                {t("chat.activity.compacted")}
-              </span>
-            </ActivityLine>
-          </Arrival>
-        </ActivityRow>
+          <span className="shrink-0 leading-normal whitespace-nowrap">
+            {t("chat.activity.compacted")}
+          </span>
+        </LogItem>
       );
     case "note":
       return (
@@ -1841,8 +1904,6 @@ export function Conversation({
     [visitors, bot.sessionId, bot.id, members, loaded, live, asks],
   );
   const headerActions = useMemo(() => actions?.(answered), [actions, answered]);
-  const opener = useRef<(() => void) | null>(null);
-  const alerts = wide || headerActions === undefined ? null : opener;
   const asksShown = !history.newer;
   /** The newest screenshot of the bot that asks about its screen. */
   const screenOf = ({ bot_id: id, prompt }: AskRequest): string | undefined =>
@@ -2044,9 +2105,6 @@ export function Conversation({
     const chat = { group, speaker, bot };
     // The last message of each run of one author's, which has their time.
     const closing = new Set<string>();
-    // And the first, which has their avatar, also below steps of the author.
-    const opening = new Set<string>();
-    let first: string | null = null;
     let followed = false;
     for (let at = items.length - 1; at >= 0; at -= 1) {
       const item = items[at];
@@ -2058,26 +2116,16 @@ export function Conversation({
         !sameAuthor(item, next, chat)
       ) {
         followed = false;
-        if (first !== null) opening.add(first);
-        first = null;
       }
-      if (isMessage(item)) {
-        first = item.key;
-        if (!followed) closing.add(item.key);
+      if (isMessage(item) && !followed) {
+        closing.add(item.key);
         followed = true;
       }
     }
-    if (first !== null) opening.add(first);
     return kept.groups.of(
-      rows.map(({ item, index, tools, notices, id }, at) => {
+      rows.map(({ item, index, tools, notices, id }) => {
         const before = items[index - 1];
         const after = items[index + 1];
-        // A new day starts a new group, and so does whatever else parts it.
-        const parted = (key: string) => parts.has(key) || key === goneFrom;
-        const next = rows[at + 1]?.item;
-        const activity = isActivity(item);
-        const follows =
-          before !== undefined && isActivity(before) && !parted(item.key);
         const day = breaks.get(item.key);
         return {
           key: confirmed?.get(id) ?? id,
@@ -2085,23 +2133,21 @@ export function Conversation({
           tools,
           notices,
           day,
+          // A new day starts a new group, and so does whatever else parts it.
           start:
-            parted(item.key) ||
-            (isMessage(item)
-              ? opening.has(item.key)
-              : !sameAuthor(item, before, chat)),
+            parts.has(item.key) ||
+            item.key === goneFrom ||
+            !sameAuthor(item, before, chat),
           end:
             after === undefined ||
             parts.has(after.key) ||
             !sameAuthor(item, after, chat),
           last: closing.has(item.key),
-          prompted: follows,
-          above: activity && follows,
-          below:
-            activity &&
-            next !== undefined &&
-            isActivity(next) &&
-            !parted(next.key),
+          // A plain reminder only notifies, as most notices do; the others
+          // start the turn that follows them.
+          prompted:
+            (before?.type === "automation" && before.kind !== "reminder") ||
+            (before?.type === "notice" && before.woke),
           pending: sent.find((message) => String(message.id) === item.key),
           quoted:
             item.type === "user"
@@ -2338,7 +2384,6 @@ export function Conversation({
           // Over a short log, not in it, so below the header by itself.
           short &&
             `
-              mt-16
               lg:mt-12
               chat-narrow:mt-20
             `,
@@ -2426,17 +2471,9 @@ export function Conversation({
   const onBotMenu = (event: MenuEvent) => {
     openBotMenu(event, bot.id);
   };
-  // Below lg it stands where the bot's name does, with no room for others.
-  const shownStatus = wide ? status : state;
-  const pillStatus = shownStatus ? (
-    <span
-      className="
-        flex shrink-0 text-xs font-normal text-muted-foreground
-        max-lg:pill-aside max-lg:border-l max-lg:border-border max-lg:pl-2
-        max-lg:text-sm
-      "
-    >
-      <StatusLine status={shownStatus} />
+  const pillStatus = status ? (
+    <span className="flex shrink-0 text-xs font-normal text-muted-foreground">
+      <StatusLine status={status} />
     </span>
   ) : null;
   // A chat goes by its own title, then its bot, as in the chat list. What the
@@ -2454,7 +2491,6 @@ export function Conversation({
     room,
     name: bot.name,
     listing: details.open ? { ...listing, problem: null } : listing,
-    alerts,
     onAbout:
       participants !== undefined
         ? details.show
@@ -2480,7 +2516,6 @@ export function Conversation({
         navigation={navigation}
         model={wide && recipient !== null ? chatAi.model : null}
         actions={headerActions}
-        alerts={alerts}
       >
         <h2
           id={headingId}
@@ -2491,40 +2526,132 @@ export function Conversation({
                 ? heading
                 : `${heading}, ${aside}`
           }
-          className="pointer-events-auto flex min-w-0"
+          className="
+            min-w-0
+            max-lg:flex-1
+            lg:pointer-events-auto lg:flex
+          "
         >
-          {participants === undefined ? (
-            <HeadingPill
-              {...pressHint}
-              popup
-              menu={chatMenu.open}
+          {wide ? (
+            participants === undefined ? (
+              <HeadingPill
+                {...pressHint}
+                popup
+                menu={chatMenu.open}
+                disabled={aboutOff}
+                onClick={showProfile}
+                onMenu={onBotMenu}
+                avatar={headingAvatar}
+                title={heading}
+                detail={underHeading}
+                status={pillStatus}
+              />
+            ) : (
+              <HeadingPill
+                ref={trigger}
+                opens={
+                  chatMenu.open === undefined
+                    ? t("chat.menu.details")
+                    : t("chat.menu.open")
+                }
+                menu={chatMenu.open}
+                onClick={details.show}
+                avatar={headingAvatar}
+                title={title}
+                detail={participants.map(({ label }) => label).join(", ")}
+                status={pillStatus}
+              />
+            )
+          ) : participants === undefined ? (
+            <Button
+              variant="ghost"
+              aria-haspopup={chatMenu.open === undefined ? "dialog" : "menu"}
               disabled={aboutOff}
-              onClick={showProfile}
-              onMenu={onBotMenu}
-              avatar={headingAvatar}
-              title={heading}
-              detail={underHeading}
-              status={pillStatus}
-            />
+              onClick={
+                chatMenu.open ??
+                ((event) => {
+                  showProfile(event.currentTarget);
+                })
+              }
+              {...menuTrigger(onBotMenu)}
+              className="
+                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
+                disabled:opacity-100
+                data-held:select-none
+                sm:gap-3
+              "
+            >
+              {pressHint.hint === undefined ? null : (
+                <span className="sr-only">{pressHint.hint}</span>
+              )}{" "}
+              <HeadingLines
+                avatar={headingAvatar}
+                title={
+                  <span className="flex items-center gap-1">
+                    <bdi className="truncate text-lg font-semibold">
+                      {heading}
+                    </bdi>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                  </span>
+                }
+                subtitle={
+                  underHeading === undefined ? null : (
+                    <span className="truncate">{underHeading}</span>
+                  )
+                }
+                status={status}
+              />{" "}
+              {pressHint.opens === undefined ? null : (
+                <span className="sr-only">{pressHint.opens}</span>
+              )}
+            </Button>
           ) : (
-            <HeadingPill
+            <Button
+              variant="ghost"
               ref={trigger}
-              opens={
-                chatMenu.open === undefined
+              aria-haspopup={chatMenu.open === undefined ? undefined : "menu"}
+              onClick={chatMenu.open ?? details.show}
+              className="
+                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
+                cut-background
+                sm:gap-3
+              "
+            >
+              <HeadingLines
+                avatar={
+                  <span
+                    className="
+                      flex items-center justify-center
+                      max-sm:h-8 max-sm:w-8
+                      max-sm:*:scale-80
+                    "
+                  >
+                    {headingAvatar}
+                  </span>
+                }
+                title={
+                  <bdi className="truncate text-lg font-semibold">{title}</bdi>
+                }
+                subtitle={
+                  <>
+                    {t("chat.bots", { count: participants.length })}
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                  </>
+                }
+                status={status}
+              />{" "}
+              <span className="sr-only">
+                {chatMenu.open === undefined
                   ? t("chat.menu.details")
-                  : t("chat.menu.open")
-              }
-              menu={chatMenu.open}
-              onClick={details.show}
-              avatar={headingAvatar}
-              title={title}
-              detail={
-                wide
-                  ? participants.map(({ label }) => label).join(", ")
-                  : t("chat.bots", { count: participants.length })
-              }
-              status={pillStatus}
-            />
+                  : t("chat.menu.open")}
+              </span>
+            </Button>
           )}
         </h2>
       </ChatHeader>
@@ -2678,8 +2805,9 @@ export function Conversation({
           seeking === "missing" ? (
             <div
               className="
-                pointer-events-none absolute inset-x-0 top-16 z-sticky flex
+                pointer-events-none absolute inset-x-0 top-2 z-sticky flex
                 flex-wrap justify-center gap-2 px-4
+                lg:top-16
                 chat-narrow:top-24
               "
             >

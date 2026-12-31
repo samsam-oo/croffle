@@ -1,17 +1,8 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { Button, Tooltip } from "./index";
-
-/** A button of a row whose tooltips wait for the pointer to rest. */
-function Waiting({ label }: { readonly label: string }) {
-  return (
-    <Tooltip label={label} delay={300}>
-      {(trigger) => <Button {...trigger}>{label}</Button>}
-    </Tooltip>
-  );
-}
 
 function renderTool() {
   render(
@@ -67,45 +58,6 @@ describe("Tooltip", () => {
     await user.keyboard("{Enter}");
     expect(button).toHaveFocus();
     expect(screen.queryByRole("tooltip")).toBeNull();
-  });
-
-  it("waits for the pointer to rest, but not from one tooltip to the next", () => {
-    vi.useFakeTimers();
-    // Past the one an earlier test closed.
-    vi.advanceTimersByTime(10_000);
-    try {
-      render(
-        <>
-          <Waiting label="Copy" />
-          <Waiting label="Fork" />
-        </>,
-      );
-      const copy = screen.getByRole("button", { name: "Copy" });
-      const fork = screen.getByRole("button", { name: "Fork" });
-      const mouse = { pointerType: "mouse" };
-      const rest = (ms: number) => {
-        act(() => {
-          vi.advanceTimersByTime(ms);
-        });
-      };
-      fireEvent.pointerEnter(copy, mouse);
-      rest(200);
-      fireEvent.pointerLeave(copy, mouse);
-      rest(1000);
-      expect(screen.queryByRole("tooltip")).toBeNull();
-
-      fireEvent.pointerEnter(copy, mouse);
-      rest(299);
-      expect(screen.queryByRole("tooltip")).toBeNull();
-      rest(1);
-      expect(screen.getByRole("tooltip")).toHaveTextContent("Copy");
-      fireEvent.pointerLeave(copy, mouse);
-      expect(screen.queryByRole("tooltip")).toBeNull();
-      fireEvent.pointerEnter(fork, mouse);
-      expect(screen.getByRole("tooltip")).toHaveTextContent("Fork");
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("stays open while the pointer moves onto it", async () => {

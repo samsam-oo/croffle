@@ -16,34 +16,13 @@ import { MessageFoot, type MessageBar } from "./MessageFoot";
 import { useSwipeReply } from "./useSwipeReply";
 
 /**
- * Whether the pointer is on what `column` holds, or in a gap between that,
- * and not in the empty room beside it.
- */
-function isOn(
-  column: HTMLElement | null,
-  { target, clientX: x }: PointerEvent,
-): boolean {
-  // React also passes on what happens in a dialog opened from the message.
-  if (!(target instanceof Node) || column?.contains(target) !== true) {
-    return false;
-  }
-  return (
-    target !== column ||
-    Array.from(column.children).some((child) => {
-      const { left, right } = child.getBoundingClientRect();
-      return left <= x && x <= right;
-    })
-  );
-}
-
-/**
  * One message of a log, in every kind of chat, with all that belongs to it:
  * the user's own (`mine`) at the right, anyone else's, a person's or a
  * bot's, at the left past the column of avatars. Its `children`, one below
  * the other, are its Sender and bubbles, with its `state` on the line below
- * (see MessageFoot). While a mouse or a pen is on those, or the keyboard on
- * it, and while the menu of its bar is open, it has the bar that `barOf`
- * makes; only this row renders for that.
+ * (see MessageFoot). While a mouse, a pen or the keyboard is on it, and while
+ * the menu of its bar is open, it has the bar that `barOf` makes; only this
+ * row renders for that.
  */
 export function MessageRow({
   ref,
@@ -82,7 +61,7 @@ export function MessageRow({
   readonly state?: ReactNode;
   /** More about that, on a line of its own. */
   readonly note?: ReactNode;
-  /** Called only while the pointer or the keyboard is on the message. */
+  /** Called only while the pointer or the keyboard is on the row. */
   readonly barOf?: (() => MessageBar) | undefined;
   /** Answers it as a finger pulls it to the left. */
   readonly onSwipe?: (() => void) | undefined;
@@ -97,17 +76,14 @@ export function MessageRow({
     barOf !== undefined && dim !== "gone" && (hovered || focused || menu);
   const body = useRef<HTMLDivElement>(null);
   const sign = useSwipeReply(body, onSwipe);
-  const onPoint = (event: PointerEvent) => {
-    // A finger has the menu instead.
-    if (event.pointerType !== "touch") setHovered(isOn(body.current, event));
-  };
   const pointing =
     barOf === undefined
       ? undefined
       : {
-          // Both: the page can also move under a pointer that rests.
-          onPointerOver: onPoint,
-          onPointerMove: onPoint,
+          onPointerEnter: (event: PointerEvent) => {
+            // A finger has the menu instead.
+            if (event.pointerType !== "touch") setHovered(true);
+          },
           onPointerLeave: () => {
             setHovered(false);
           },
@@ -123,7 +99,7 @@ export function MessageRow({
   const space = cn(
     start && (prompted ? "mt-1" : "mt-4"),
     start && !prompted && "sm:max-lg:mt-6",
-    // Its bar lies over the messages below.
+    // Its bar and tooltips lie over the messages below.
     pointed && "relative z-sticky",
     // A finger that pulls sideways is no scroll of the page.
     onSwipe !== undefined && "touch-pan-y touch-pinch-zoom",
@@ -175,21 +151,11 @@ export function MessageRow({
     </>
   );
   return label === undefined ? (
-    <LogItem
-      ref={ref}
-      data-mine={mine || undefined}
-      {...pointing}
-      className={cn(sides, space)}
-    >
+    <LogItem ref={ref} {...pointing} className={cn(sides, space)}>
       {content}
     </LogItem>
   ) : (
-    <LogItem
-      ref={ref}
-      data-mine={mine || undefined}
-      {...pointing}
-      className={cn(space)}
-    >
+    <LogItem ref={ref} {...pointing} className={cn(space)}>
       <article
         aria-label={label}
         tabIndex={sought ? -1 : undefined}

@@ -6,14 +6,13 @@ import {
   LoaderCircle,
   ShieldAlert,
 } from "lucide-react";
-import { Fragment, memo, useState, type ReactNode } from "react";
+import { Fragment, memo, useRef, useState, type ReactNode } from "react";
 
 import { t, tx, useLocale, type PlainKey } from "../../i18n";
 import { cn } from "../../ui";
 import type { Shot } from "../screen/shots";
-import { ActivityBot, ActivityLine } from "./ActivityRow";
 import { Arrival } from "./Arrival";
-import { Disclosure } from "./Disclosure";
+import { Disclosure, StatusLine } from "./Disclosure";
 import { ErrorLine, Outcome } from "./Outcome";
 import {
   DRAW,
@@ -48,6 +47,7 @@ import {
 } from "./tool";
 import { changeText } from "./toolDetail";
 import { ToolCount } from "./ToolCount";
+import { useLineGlide } from "./useLineGlide";
 
 /**
  * Where a tool call stands, as far as the loaded log tells: `stopped` and
@@ -435,9 +435,6 @@ function StateIcon({ state }: { readonly state: State }) {
   }
 }
 
-/** A step that is done, among the others of its group: nothing to look at. */
-const DONE_STEP = <span aria-hidden="true" className="activity-dot" />;
-
 const NO_ACCOUNTS: ReadonlyMap<number, string> = new Map();
 
 interface CallProps {
@@ -477,8 +474,7 @@ export function ToolCall({
   const { outcome } = tool;
   const state = stateOf(tool, kind, clipped);
   const label = labelOf(tool, kind, state);
-  const icon = state === "done" ? DONE_STEP : <StateIcon state={state} />;
-  const named = cn("font-medium", state !== "done" && "text-foreground");
+  const icon = <StateIcon state={state} />;
   const given = givenOf(tool, kind);
   const failure = failureOf(tool, kind);
   const output =
@@ -502,14 +498,9 @@ export function ToolCall({
     shot === undefined
   ) {
     return (
-      // It opens nothing, so it wraps rather than hide a part.
-      <p data-slot="tool-status" className="flex text-xs text-muted-foreground">
-        <ActivityLine icon={icon}>
-          <span className={cn("min-w-0 py-2 wrap-break-word", named)}>
-            {suffix === undefined ? label : `${label} ${suffix}`}
-          </span>
-        </ActivityLine>
-      </p>
+      <StatusLine icon={icon}>
+        {suffix === undefined ? label : `${label} ${suffix}`}
+      </StatusLine>
     );
   }
   // The path, or what else it was about, on one line; all of it is inside.
@@ -518,6 +509,9 @@ export function ToolCall({
   const mono =
     path !== null ||
     (detail?.programs !== undefined && detail.purpose === undefined);
+  // Only the target is ever cut: what happened to it stays whole
+  // beside it, and wraps on a narrow screen.
+  const whole = cn("min-w-0 wrap-break-word", target !== null && "sm:shrink-0");
   // The whole line, hidden characters spelled out, for a pointer on a cut one.
   const line = [
     label,
@@ -532,27 +526,27 @@ export function ToolCall({
   ].join(" ");
   return (
     <Disclosure
-      row
+      compact
+      wrap
       icon={icon}
       title={line}
       summary={
-        // The target is cut first: what happened to it stays whole beside it.
         <>
-          <span className="min-w-0 truncate">
-            <span className={cn(named)}>{label}</span>
-            {target === null ? null : (
-              <>
-                {" "}
-                <span className={cn("ml-1", mono && "font-mono")}>
-                  <PlainText text={target} strict />
-                </span>
-              </>
-            )}
+          <span className={cn("font-medium text-foreground", whole)}>
+            {label}
           </span>
+          {target === null ? null : (
+            <>
+              {" "}
+              <span className={cn("min-w-0 truncate", mono && "font-mono")}>
+                <PlainText text={target} strict />
+              </span>
+            </>
+          )}
           {suffix === undefined ? null : (
             <>
               {" "}
-              <span className="shrink-0">{suffix}</span>
+              <span className={cn(whole)}>{suffix}</span>
             </>
           )}
         </>
@@ -613,23 +607,15 @@ const ToolRow = memo(function ToolRow({
   accounts,
   clipped,
   shot,
-  below,
-}: CallProps & {
-  readonly arriving: boolean;
-  /** Another step, or more activity, stands right below it. */
-  readonly below: boolean;
-}) {
+}: CallProps & { readonly arriving: boolean }) {
   useLocale();
   return (
-    <li
-      data-above
-      data-below={below || undefined}
-      data-dot={
-        stateOf(tool, toolKind(tool.action), clipped) === "done" || undefined
-      }
-      className="activity-node"
-    >
-      <Arrival arriving={arriving} effect="fade">
+    <li className="max-w-full min-w-0">
+      <Arrival
+        arriving={arriving}
+        effect="fade"
+        className="flex min-w-0 flex-col items-start"
+      >
         <ToolCall
           tool={tool}
           accounts={accounts}
@@ -642,10 +628,6 @@ const ToolRow = memo(function ToolRow({
 });
 
 interface GroupProps extends Pick<CallProps, "accounts"> {
-  /** The bot whose calls they are, where that has to show. */
-  readonly bot?: string | null;
-  /** More activity stands right below them. */
-  readonly below: boolean;
   readonly tools: readonly Tool[];
   /** Keys of calls whose outcome may lie past the loaded messages. */
   readonly clipped: ReadonlySet<string>;
@@ -655,19 +637,17 @@ interface GroupProps extends Pick<CallProps, "accounts"> {
   readonly arrives: (key: string) => boolean;
 }
 
-function ToolList({
-  tools,
-  accounts,
-  clipped,
-  shots,
-  arrives,
-  below,
-}: GroupProps) {
+function ToolList({ tools, accounts, clipped, shots, arrives }: GroupProps) {
   // Calls that came in while closed are just there when the list opens.
   const [through] = useState(() => tools.at(-1)?.key);
   const last = tools.findIndex((tool) => tool.key === through);
   return (
-    <ul>
+    <ul
+      className="
+        -mr-1 flex min-w-0 flex-col items-start gap-0.5
+        lg:-mr-2
+      "
+    >
       {tools.map((tool, index) => (
         <ToolRow
           key={tool.key}
@@ -676,7 +656,6 @@ function ToolList({
           accounts={accounts}
           clipped={clipped.has(tool.key)}
           shot={shots.get(tool.key)}
-          below={below || index < tools.length - 1}
         />
       ))}
     </ul>
@@ -710,13 +689,13 @@ const NOTES: readonly (readonly [State, (count: number) => string])[] = [
  * made, and none still runs: the bot got past an earlier failure, which shows
  * on that call's own line. Closed at first, it opens to each call in order.
  * It stays as the user left it while calls are added, until the chat is left
- * (see `foldToolCalls` in Conversation). As the number changes it slides, and a
- * call that comes in sight fades in.
+ * (see `foldToolCalls` in Conversation). As its line changes, the number and
+ * the line's end glide along, and a call that comes in sight fades in.
  * The screenshot the AI got from a call is inside that call.
  */
 export function ToolCallGroup(props: GroupProps) {
   useLocale();
-  const { tools, clipped, bot = null, below } = props;
+  const { tools, clipped } = props;
   const counts = new Map<State, number>();
   let last: State = "done";
   let latest = -1n;
@@ -754,26 +733,37 @@ export function ToolCallGroup(props: GroupProps) {
     ...notes,
   ].join(" ");
   const lead = tools[0]?.key;
+  const line = useRef<HTMLSpanElement>(null);
+  useLineGlide(line, title, lead);
   return (
     <Disclosure
-      row
       nested
-      below={below}
+      wrap
+      lineRef={line}
       icon={<StateIcon state={state} />}
       title={title}
-      end={bot === null ? undefined : <ActivityBot name={bot} />}
       summary={
-        <span className="min-w-0 truncate">
-          <span className="font-medium text-foreground">
+        <>
+          <span className="shrink-0">
             {tx("chatTools.calls", {
               count,
               shown: <ToolCount key={lead} count={count} />,
             })}
           </span>
           {notes.map((note) => (
-            <Fragment key={note}> {note}</Fragment>
+            <Fragment key={note}>
+              {" "}
+              <span
+                className="
+                  min-w-0
+                  sm:truncate
+                "
+              >
+                {note}
+              </span>
+            </Fragment>
           ))}
-        </span>
+        </>
       }
     >
       {() => <ToolList {...props} />}

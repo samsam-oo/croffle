@@ -10,9 +10,10 @@ import { Fragment } from "react";
 
 import { t, useLocale, type PlainKey } from "../../i18n";
 import { cn } from "../../ui";
-import { ActivityRow, type InRun } from "./ActivityRow";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
+import { Lane } from "./Lane";
+import { LogItem } from "./LogItem";
 import { clockTime, exactTime } from "./messageTime";
 import { PlainText } from "./PlainText";
 import { isResumed, reveal } from "./text";
@@ -74,8 +75,9 @@ function subjectOf(text: string): string | null {
 }
 
 /**
- * An event that started or fed an automatic turn, as a row of activity: what
- * it is, the start of a reminder or scheduled prompt, that work between bots
+ * An event that started or fed an automatic turn, in the bot's lane with the
+ * same disclosure as a tool call and a rule running on to the edge: what it
+ * is, the start of a reminder or scheduled prompt, that work between bots
  * started once more after a restart, and when. Opened, it shows the
  * whole note as plain text. It opens by itself when its automatic reply
  * failed, and a reminder from before check-backs, which nothing answers, is
@@ -86,10 +88,10 @@ export function AutomationNote({
   text,
   time,
   failed,
+  group,
   arriving,
   linked,
-  ...run
-}: InRun & {
+}: {
   readonly linked: boolean;
   readonly kind: Kind;
   readonly text: string;
@@ -97,6 +99,8 @@ export function AutomationNote({
   readonly time: number;
   /** Its automatic reply failed. */
   readonly failed: boolean;
+  /** In a group chat, whose bots' lane is past an avatar column. */
+  readonly group: boolean;
   /** Came in in sight, so it arrives softly, once. */
   readonly arriving: boolean;
 }) {
@@ -124,43 +128,56 @@ export function AutomationNote({
   ].join(" ");
   const summary = (
     <>
-      <span className="min-w-0 truncate">
-        <span className="font-medium text-foreground">{title}</span>
-        {subject === null ? null : (
-          <>
-            {" "}
-            <PlainText text={subject} />
-          </>
-        )}
+      <span className="min-w-0 truncate font-medium text-foreground">
+        {title}
       </span>
+      {subject === null ? null : (
+        <>
+          {" "}
+          <span className="min-w-0 truncate">
+            <PlainText text={subject} />
+          </span>
+        </>
+      )}
       {suffixes.map((suffix) => (
         <Fragment key={suffix}>
           {" "}
-          <span className="shrink-0">{suffix}</span>
+          <span className="min-w-0 truncate">{suffix}</span>
         </Fragment>
       ))}
+      {time === 0 ? null : (
+        <span className="shrink-0 truncate">
+          <span aria-hidden="true">·</span>
+          <time
+            dateTime={new Date(time).toISOString()}
+            title={exactTime(time)}
+            className="px-2"
+          >
+            {clockTime(time)}
+          </time>
+        </span>
+      )}
     </>
   );
   return (
-    <ActivityRow {...run}>
-      <Arrival arriving={arriving} effect="fade">
+    <LogItem
+      className="
+        mt-6 flex gap-3
+        lg:mt-4 lg:gap-2
+      "
+    >
+      <Lane named={group} />
+      <Arrival
+        arriving={arriving}
+        className="flex min-w-0 flex-1 items-center gap-3"
+      >
         <Disclosure
-          row
+          quiet
+          className="peer"
           open={failed || kind === "reminder"}
           icon={<Icon aria-hidden="true" className="size-4 shrink-0" />}
           title={line}
           summary={summary}
-          end={
-            time === 0 ? undefined : (
-              <time
-                dateTime={new Date(time).toISOString()}
-                title={exactTime(time)}
-                className="tabular-nums"
-              >
-                {clockTime(time)}
-              </time>
-            )
-          }
         >
           <p
             tabIndex={linked ? -1 : undefined}
@@ -173,7 +190,14 @@ export function AutomationNote({
             <PlainText text={text} />
           </p>
         </Disclosure>
+        <span
+          aria-hidden="true"
+          className="
+            min-w-4 flex-1 border-t border-border
+            peer-open:hidden
+          "
+        />
       </Arrival>
-    </ActivityRow>
+    </LogItem>
   );
 }

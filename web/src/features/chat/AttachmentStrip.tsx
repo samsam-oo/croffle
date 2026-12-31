@@ -35,11 +35,6 @@ function RemoveButton({
       onClick={(event) => {
         onRemove(id, event.detail === 0);
       }}
-      // As far from the end as from the top and bottom, which touch fills.
-      className="
-        mr-2
-        pointer-coarse:mr-0
-      "
     >
       <X aria-hidden="true" className="size-4" />
     </Button>
@@ -84,10 +79,7 @@ export function AttachmentStrip({
         {images.map(({ id, url }, index) => (
           <li
             key={id}
-            className="
-              flex shrink-0 items-center gap-2 rounded-lg bg-surface-raised
-              pointer-coarse:gap-0
-            "
+            className="flex shrink-0 items-center rounded-lg bg-surface-raised"
           >
             <Button
               ref={(element) => {

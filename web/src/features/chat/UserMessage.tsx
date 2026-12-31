@@ -28,7 +28,6 @@ export function UserMessage({
   from,
   to,
   start,
-  prompted = false,
   end,
   arriving,
   literal,
@@ -60,8 +59,6 @@ export function UserMessage({
   /** Who it is to; null for the bot of a direct chat alone. */
   readonly to: string | null;
   readonly start: boolean;
-  /** See MessageRow. */
-  readonly prompted?: boolean;
   readonly end: boolean;
   readonly arriving: boolean;
   /** Shown as plain text, not Markdown. */
@@ -90,7 +87,6 @@ export function UserMessage({
       ref={ref}
       mine
       start={start}
-      prompted={prompted}
       arriving={arriving}
       effect={from === null ? "send" : "rise"}
       state={editor === undefined ? state : null}

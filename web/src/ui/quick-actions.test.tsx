@@ -82,7 +82,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
 });
 
 describe("a menu button", () => {
@@ -164,66 +163,6 @@ describe("a menu button", () => {
 });
 
 describe("a message", () => {
-  it("is lifted by a long press as a copy that repeats no id", () => {
-    function Message() {
-      const { open, menu } = useQuickActions();
-      return (
-        <>
-          <p
-            onTouchStart={(event) => {
-              open(event, () => [QUOTE], { lift: "end" });
-            }}
-          >
-            Hello <b id="part">you</b>
-          </p>
-          {menu}
-        </>
-      );
-    }
-    render(<Message />);
-    const bubble = screen.getByText("Hello");
-    touch("touchStart", bubble, 5);
-    wait(400);
-    touch("touchEnd", bubble);
-    expect(document.querySelectorAll("#part")).toHaveLength(1);
-    const stage = document.querySelector<HTMLElement>(
-      '[data-slot="menu-lift"]',
-    );
-    expect(stage).toHaveTextContent("Hello you");
-    expect(bubble).toHaveAttribute("data-lifted");
-
-    // A reply being written scrolls the log under it.
-    fireEvent.scroll(document);
-    fireEvent.pointerDown(stage ?? document);
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-    fireEvent.click(stage ?? document);
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(stage).not.toBeInTheDocument();
-    expect(bubble).not.toHaveAttribute("data-lifted");
-  });
-
-  it.each([
-    { name: "stays as a keyboard opens", coarse: true, width: 390, open: true },
-    { name: "closes on a turn", coarse: true, width: 844, open: false },
-    {
-      name: "closes as a window is resized",
-      coarse: false,
-      width: 390,
-      open: false,
-    },
-  ])("has a menu that $name", ({ coarse, width, open }) => {
-    vi.stubGlobal("innerWidth", 390);
-    vi.stubGlobal("matchMedia", () => ({ matches: coarse }));
-    render(<Harness />);
-    fireEvent.contextMenu(message());
-    vi.stubGlobal("innerWidth", width);
-    vi.stubGlobal("innerHeight", 390);
-    fireEvent(window, new Event("resize"));
-    // The log goes to its end after the keyboard.
-    fireEvent.scroll(document);
-    expect(screen.queryAllByRole("menu")).toHaveLength(open ? 1 : 0);
-  });
-
   it("ticks once for a long press the browser reports as well", () => {
     render(<Harness />);
     touch("touchStart", message(), 5);

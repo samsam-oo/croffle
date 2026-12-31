@@ -113,7 +113,7 @@ export function FormatTools({
     if (toolbar.current === null) {
       return;
     }
-    place(toolbar.current, anchor, { side: "above", gap: 8 });
+    place(toolbar.current, anchor, true);
     if (keyboard) {
       tools.current[0]?.focus({ preventScroll: true });
     }
@@ -191,15 +191,17 @@ export function FormatTools({
     >
       {TOOLS.map((tool, index) => {
         const Icon = tool.icon;
-        // The vertical padding is here, not on the toolbar, so the pointer
-        // can move from the tool onto its tooltip.
+        // Static, so the tooltip lines up with the toolbar, which stays
+        // within the viewport and is wider than any tooltip, and not with a
+        // tool at its end. The vertical padding is here, not on the toolbar,
+        // so the pointer can move from the tool onto its tooltip.
         return (
           <Tooltip
             key={tool.format}
             label={t(tool.label)}
             shortcut={shortcuts.label(tool.format)}
             align={tool.align}
-            className="py-1"
+            className="static py-1"
           >
             {(trigger) => (
               <Button

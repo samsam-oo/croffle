@@ -2,21 +2,19 @@ import { ChevronDown } from "lucide-react";
 import type { ReactNode, Ref } from "react";
 
 import { Button, cn, menuTrigger, type MenuEvent } from "../../ui";
-import { AlertsOpenerContext, type AlertsOpener } from "../inbox/alertsOpener";
 
 /**
- * The top row of a chat, of any kind. Its parts float over the log, which
- * fades out under them (LogEdges): Back at the left, the heading in the middle,
- * and the model and `actions` at the right. Between them the log takes the
- * pointer. From `lg` up the workspace has its Back and Forward at the left,
- * which this keeps room for, and in a narrow pane (`chat-narrow`) the model has
- * a line of its own.
+ * The top row of a chat, of any kind. On a narrow screen it is a bar over the
+ * log. From `lg` up its parts float over the log, which fades out under them
+ * (LogEdges): Back and Forward of the workspace at the left, which this keeps
+ * room for, the heading in the middle, and the model and `actions` at the
+ * right. Between them the log takes the pointer. In a narrow pane
+ * (`chat-narrow`) the model has a line of its own.
  */
 export function ChatHeader({
   navigation,
   model,
   actions,
-  alerts = null,
   children,
 }: {
   /** Shown first, such as a way back to the bot list. */
@@ -25,8 +23,6 @@ export function ChatHeader({
   readonly model?: ReactNode;
   /** Shown last, such as the screen of this chat. */
   readonly actions?: ReactNode;
-  /** Takes the notifications among the `actions` into the heading's menu. */
-  readonly alerts?: AlertsOpener | null;
   /** The heading. */
   readonly children: ReactNode;
 }) {
@@ -34,28 +30,34 @@ export function ChatHeader({
     <header
       data-tauri-drag-region="deep"
       className="
-        pointer-events-none window-drag absolute inset-x-0 top-0 z-overlay grid
-        header-columns items-center gap-2 px-3 pt-2
-        lg:px-2
+        flex shrink-0 items-center
+        max-lg:pane-header
+        lg:pointer-events-none lg:window-drag lg:absolute lg:inset-x-0 lg:top-0
+        lg:z-overlay lg:grid lg:header-columns lg:gap-2 lg:px-2 lg:pt-2
       "
     >
       <div
         className="
-          flex
-          lg:pane-lead
+          max-lg:contents
+          lg:flex lg:pane-lead
         "
       >
         <div
           className="
-            pointer-events-auto
-            max-lg:floating-buttons
+            max-lg:contents
+            lg:pointer-events-auto
           "
         >
           {navigation}
         </div>
       </div>
       {children}
-      <div className="flex items-center justify-end gap-2">
+      <div
+        className="
+          max-lg:contents
+          lg:flex lg:items-center lg:justify-end lg:gap-2
+        "
+      >
         {model ? (
           <div
             data-slot="model-pill"
@@ -70,11 +72,11 @@ export function ChatHeader({
         ) : null}
         <div
           className="
-            pointer-events-auto flex gap-2
-            max-lg:floating-buttons
+            max-lg:contents
+            lg:pointer-events-auto lg:flex lg:gap-2
           "
         >
-          <AlertsOpenerContext value={alerts}>{actions}</AlertsOpenerContext>
+          {actions}
         </div>
       </div>
     </header>
@@ -82,10 +84,9 @@ export function ChatHeader({
 }
 
 /**
- * The heading of a chat, as a pill: who or what it is, more about it while
- * there is room, and what is going on, which below `lg` takes the place of
- * more. With `onClick` it opens something, with `menu` a menu under it, else
- * it is only text.
+ * The heading of a chat from `lg` up, as a pill: who or what it is, more
+ * about it while there is room, and what is going on. With `onClick` it opens
+ * something, with `menu` a menu under it, else it is only text.
  */
 export function HeadingPill({
   ref,
@@ -132,16 +133,11 @@ export function HeadingPill({
       {avatar} <bdi className="min-w-0 truncate font-semibold">{title}</bdi>{" "}
       {detail ? (
         <span
-          className={cn(
-            `
-              min-w-0 truncate border-l border-border pl-2 text-xs font-normal
-              text-muted-foreground
-              max-lg:pill-aside max-lg:text-sm
-              phone-small:hidden
-              chat-narrow:hidden
-            `,
-            status && "max-lg:hidden",
-          )}
+          className="
+            min-w-0 truncate border-l border-border pl-2 text-xs font-normal
+            text-muted-foreground
+            chat-narrow:hidden
+          "
         >
           {detail}
         </span>
@@ -152,15 +148,8 @@ export function HeadingPill({
   const look = cn(`
     max-w-full min-w-0 shrink gap-2 rounded-full bg-input pr-3 text-left text-sm
     text-foreground cut-input
-    max-lg:floating-chip max-lg:text-lg
   `);
-  const start =
-    lead === undefined
-      ? `
-        pl-1
-        max-lg:pl-1.5
-      `
-      : "pl-3";
+  const start = lead === undefined ? "pl-1" : "pl-3";
   if (onClick === undefined && menu === undefined) {
     return (
       <span className={cn("flex min-h-8 items-center", look, start)}>
@@ -206,8 +195,8 @@ export function HeadingPill({
 }
 
 /**
- * What lies over the edges of a chat's log: it fades out under the header and,
- * from `lg` up, above the message field. Right after the log, which is a
+ * What lies over the edges of a chat's log from `lg` up: it fades out under
+ * the header and above the message field. Right after the log, which is a
  * `peer`, so that the ring of its focus shows whole, over the fades. None of
  * it takes the pointer.
  */
@@ -217,8 +206,9 @@ export function LogEdges() {
       <div
         aria-hidden="true"
         className="
-          pointer-events-none absolute inset-x-0 top-0 z-sticky log-head
+          pointer-events-none absolute inset-x-0 top-0 z-sticky h-20
           floating-fade
+          max-lg:hidden
         "
       />
       <div
@@ -234,6 +224,7 @@ export function LogEdges() {
         className="
           pointer-events-none absolute inset-0 z-sticky
           peer-focus-visible:inset-ring-2 peer-focus-visible:inset-ring-ring
+          max-lg:hidden
         "
       />
     </>

@@ -46,10 +46,7 @@ it("names the little room of a pane, before it first shows and after", () => {
   // Over the keyboard of a phone on its side.
   size(844, 200);
   resized();
-  expect(pane).toHaveAttribute(
-    "data-pane-room",
-    "flat row short cramped shallow",
-  );
+  expect(pane).toHaveAttribute("data-pane-room", "flat row short");
 });
 
 it("counts in the text size and keeps its answer while hidden", () => {

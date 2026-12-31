@@ -34,8 +34,6 @@ import type {
   Engine,
   PendingSend,
 } from "../connection";
-import { JobStore } from "../jobs/store";
-import { JobsContext } from "../jobs/useJobs";
 import { navigate, ProfileContext } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 
@@ -474,82 +472,6 @@ describe("Conversation", () => {
     expect(within(log()).getAllByRole("listitem")[0]).toHaveTextContent(
       /^Background task 7 Done · Reply failed$/u,
     );
-  });
-
-  it("opens the log of a background command from its row, whose name says how it ended", async () => {
-    const user = userEvent.setup();
-    const ended = (id: number, state: string, name: string) =>
-      event("job_state", {
-        text: JSON.stringify({
-          id,
-          state,
-          name,
-          started: 1_767_000_000_000,
-          ended: 1_767_000_252_000,
-        }),
-      });
-    const events = [
-      ended(7, "succeeded", "Links"),
-      ended(8, "stopped", "Images"),
-    ];
-    const engine = engineWith({ events });
-    const store = new JobStore("key");
-    store.take(events, 0);
-    render(
-      <JobsContext value={store}>
-        <Conversation engine={engine} bot={bot} />
-      </JobsContext>,
-    );
-    const row = within(log()).getByRole("button", {
-      name: "View log: Links · Done · 4m 12s",
-    });
-    expect(
-      within(log()).getByRole("button", {
-        name: "View log: Images · Stopped · 4m 12s",
-      }),
-    ).toBeVisible();
-    await user.click(row);
-    expect(await screen.findByRole("dialog", { name: "Links" })).toBeVisible();
-  });
-
-  it("joins activity in a row, up to a message or a new day, and shows compactions in a row once", () => {
-    const before = { at: december(19, 23, 59) };
-    const after = { at: december(20, 0, 1) };
-    const show = growing([
-      event("user", { text: "Check everything", ...before }),
-      event("ai_started", before),
-      event("context_compacted", before),
-      event("context_compacted", before),
-      ...ran("/schedule now", before),
-      event("context_compacted", after),
-      ...ran("/task list", after),
-      event("assistant", { text: "All set.", ...after }),
-    ]);
-    /** Whether the line through the icons comes from above and goes on. */
-    const joins = () =>
-      Array.from(
-        log().querySelectorAll<HTMLElement>(
-          '[data-slot="context-compacted"], [data-slot="tool-calls"]',
-        ),
-        (row) => [
-          row.dataset["slot"],
-          row.hasAttribute("data-above"),
-          row.hasAttribute("data-below") ||
-            row.querySelector("summary[data-below]") !== null,
-        ],
-      );
-    const rows = [
-      ["context-compacted", false, true],
-      ["tool-calls", true, false],
-      ["context-compacted", false, true],
-      ["tool-calls", true, false],
-    ];
-    expect(joins()).toEqual(rows);
-    // One that comes in after a message starts a run of its own.
-    show(event("context_compacted", after));
-    expect(joins()).toEqual([...rows, ["context-compacted", false, false]]);
-    show(event("context_compacted", after));
-    expect(joins()).toEqual([...rows, ["context-compacted", false, false]]);
   });
 
   it("says that work between bots started once more after a restart", async () => {
@@ -2663,16 +2585,16 @@ describe("Conversation while a reply has nothing to show yet", () => {
     for (let call = 1; call <= 11; call += 1) {
       show(event("ai_tool", { text: "/shell command" }));
       kept();
-      // The avatar stays with the bubble as their run comes in above it.
-      expect(avatars()).toEqual([null, null, "Scout"]);
+      // From the first call on, their run is the one entry with the avatar.
+      expect(avatars()).toEqual([null, "Scout", null]);
       show(event("result", { text: "Command succeeded" }));
       kept();
     }
     expect(runTexts()).toEqual(["11 tool calls"]);
     expect(runLine().parentElement?.querySelector("ul")).toBeNull();
-    // Both name the bot, for assistive technology.
+    // So does the bot's name, for assistive technology.
     expect(entries()[1]).toHaveTextContent(/^Scout/u);
-    expect(entry).toHaveTextContent(/^Scout · replying$/u);
+    expect(entry.textContent).toBe("");
 
     // The words flow in, in the bubble's place, below the calls.
     show(event("ai_delta", { text: "All fine." }));
@@ -2682,7 +2604,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     expect(waitingBubbles()).toEqual([]);
     show(event("assistant", { text: "All fine." }));
     expect(waitingBubbles()).toEqual([]);
-    expect(avatars()).toEqual([null, null, "Scout"]);
+    expect(avatars()).toEqual([null, "Scout", null]);
   });
 
   it.each([
@@ -2746,7 +2668,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     );
     kept();
     expect(entries()).toHaveLength(3);
-    expect(avatars()).toEqual([null, null, "Scout"]);
+    expect(avatars()).toEqual([null, "Scout", null]);
 
     // The words take their place above the call and open the run.
     show(
@@ -2777,7 +2699,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     kept();
     // No empty entry leads the run in place of the call.
     expect(entries()).toHaveLength(3);
-    expect(avatars()).toEqual([null, null, "Scout"]);
+    expect(avatars()).toEqual([null, "Scout", null]);
   });
 
   it("keeps it below an approval while the user decides and the action runs", async () => {
@@ -3620,8 +3542,8 @@ describe("Conversation with tool calls in a row", () => {
       "Listed tasks",
       "Listed nodes",
     ]);
-    // The bot shows beside its first words, below both runs.
-    expect(avatars()).toEqual([null, null, null, null, null, "Scout"]);
+    // The bot shows again below the date, on the second run.
+    expect(avatars()).toEqual([null, null, "Scout", null, "Scout", null]);
   });
 
   it("lists what each call was about and tells that an MCP tool failed last", async () => {
@@ -4106,7 +4028,7 @@ describe("Conversation in a group", () => {
     const field = chat.getByRole("textbox", { name: "Message" });
     await user.type(field, "draft");
     const trigger = chat.getByRole("button", {
-      name: `${title} 4 bots Replying Chat details`,
+      name: `${title} 4 bots Scout is replying Chat details`,
     });
     expect(chat.getByRole("heading", { name: title })).toBeVisible();
     expect(chat.queryByRole("list", { name: "Participants" })).toBeNull();
@@ -4429,7 +4351,7 @@ describe("Conversation in a group", () => {
     });
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
-    expect(runTexts(groupLog())).toEqual(["2 tool calls Scout"]);
+    expect(runTexts(groupLog())).toEqual(["2 tool calls"]);
     await openRuns(user, runLines(groupLog()));
     expect(shownCalls(groupLog())).toEqual([
       "Checked time",
@@ -4458,9 +4380,9 @@ describe("Conversation in a group", () => {
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
     expect(runTexts(groupLog())).toEqual([
-      "2 tool calls Ada",
-      "2 tool calls Ann",
-      "1 tool call Ada",
+      "2 tool calls",
+      "2 tool calls",
+      "1 tool call",
     ]);
     expect(shownCalls(groupLog())).toEqual([]);
     await openRuns(user, runLines(groupLog()));
@@ -4520,17 +4442,17 @@ describe("Conversation in a group", () => {
       <Conversation engine={engine} bot={lead} room={room} />,
     );
 
-    // Each run of calls, however short, names its own bot, whose avatar is
-    // beside its reply waiting right below.
-    expect(avatars(groupLog())).toEqual([null, null, "Ada", null, "Ann"]);
+    // Each run of calls, however short, opens its own bot's messages, named
+    // once, with that bot's reply waiting right below.
+    expect(avatars(groupLog())).toEqual([null, "Ada", null, "Ann", null]);
     const [, adaCalls, adaReply, annCall, annReply] = entries(groupLog());
-    expect(adaCalls).toHaveTextContent(/^3 tool calls Ada$/u);
-    expect(annCall).toHaveTextContent(/^1 tool call · Running… Ann$/u);
+    expect(adaCalls).toHaveTextContent(/^Ada.*3 tool calls/u);
+    expect(annCall).toHaveTextContent(/^Ann.*1 tool call · Running…$/u);
     await openRuns(userEvent.setup(), runLines(groupLog()).slice(1));
     expect(within(groupLog()).getByTitle("Reading file… ann-1")).toBeVisible();
     expect(annCall).toHaveTextContent(/ann-1/u);
-    expect(adaReply).toHaveTextContent(/^Ada · replying$/u);
-    expect(annReply).toHaveTextContent(/^Ann · replying$/u);
+    expect(adaReply?.textContent).toBe("");
+    expect(annReply?.textContent).toBe("");
     const [adaWaiting, annWaiting, ...others] = waitingBubbles(groupLog());
     expect(others).toEqual([]);
     expect(adaReply).toContainElement(adaWaiting ?? null);
@@ -4551,12 +4473,12 @@ describe("Conversation in a group", () => {
       />,
     );
     await waitFor(() => {
-      expect(adaReply).toHaveTextContent(/^Ada · replyingAda is done\.$/u);
+      expect(adaReply).toHaveTextContent(/^Ada is done\.$/u);
     });
     const left = waitingBubbles(groupLog());
     expect(left).toHaveLength(1);
     expect(left[0]).toBe(annWaiting);
-    expect(avatars(groupLog())).toEqual([null, null, "Ada", null, "Ann"]);
+    expect(avatars(groupLog())).toEqual([null, "Ada", null, "Ann", null]);
   });
 
   it("names a bot again when its replies run past midnight", () => {
@@ -4959,8 +4881,8 @@ describe("Conversation with a guest", () => {
       null,
       "Scout",
       null,
-      null,
       "Ada",
+      null,
       null,
       "Scout",
       "Ann",
@@ -4969,11 +4891,7 @@ describe("Conversation with a guest", () => {
     for (const own of within(log()).getAllByText("Scout")) {
       expect(own).toHaveClass("sr-only");
     }
-    // On its run of calls and over its words.
-    expect(within(log()).getAllByText("Ada")).toHaveLength(2);
-    for (const guest of within(log()).getAllByText("Ada")) {
-      expect(guest).not.toHaveClass("sr-only");
-    }
+    expect(within(log()).getByText("Ada")).not.toHaveClass("sr-only");
     expect(within(log()).getByText("Ann")).not.toHaveClass("sr-only");
     expect(screen.getByText("Ann is replying")).toBeInTheDocument();
   });
@@ -5154,27 +5072,19 @@ describe("Long press on a message", () => {
     return fireEvent(target, touched);
   }
 
-  it.each<[string | RegExp, string]>([
-    ["a question", "160px"],
-    [/^an answer/u, "100px"],
-  ])(
-    "opens the actions of %s below it, without a click as it lifts",
-    (text, end) => {
+  it.each(["a question", /^an answer/u])(
+    "opens the actions of %s at the finger, without a click as it lifts",
+    (text) => {
       show();
       const target = within(log()).getByText(text);
-      const bubble = target.closest<HTMLElement>('[data-slot="bubble"]');
-      if (bubble === null) throw new Error("The text has no bubble.");
-      vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(
-        new DOMRect(100, 80, 60, 20),
-      );
 
       touch("touchStart", target, [120, 90]);
       wait(399);
       expect(menu()).toBeNull();
       wait(1);
       const opened = menu();
-      expect(opened?.style.getPropertyValue("--popup-x")).toBe(end);
-      expect(opened?.style.getPropertyValue("--popup-y")).toBe("108px");
+      expect(opened?.style.getPropertyValue("--popup-x")).toBe("120px");
+      expect(opened?.style.getPropertyValue("--popup-y")).toBe("90px");
       expect(
         screen.getAllByRole("menuitem").map((item) => item.textContent),
       ).toEqual(["Reply", "Copy", "Select text", "Copy link"]);

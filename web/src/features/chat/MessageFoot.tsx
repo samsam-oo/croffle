@@ -1,13 +1,10 @@
 import { Ellipsis, type LucideIcon } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { useLocale, useT } from "../../i18n";
 import { Button, cn, Tooltip } from "../../ui";
 import type { MessageMenuEvent } from "./MessageText";
 import { clockTime, exactTime } from "./messageTime";
-
-/** How long the pointer rests on a button of the bar before its tooltip. */
-const REST_MS = 300;
 
 /** One thing to do with a message, in the bar below it and in its menu. */
 export interface MessageAction {
@@ -65,43 +62,6 @@ export function MessageTime({
   );
 }
 
-/** A button of the bar: for a mouse small enough to clear the bubble above. */
-function BarButton({
-  label,
-  icon: Icon,
-  ...props
-}: Omit<ComponentProps<typeof Button>, "variant" | "size" | "className"> & {
-  /** Its tooltip. */
-  readonly label: string;
-  readonly icon: LucideIcon;
-}) {
-  return (
-    <Tooltip label={label} placement="under" delay={REST_MS}>
-      {(trigger) => (
-        <Button
-          {...trigger}
-          {...props}
-          variant="ghost"
-          size="icon"
-          className="
-            hover:bg-secondary
-            active:bg-accent
-            pointer-fine:short-control pointer-fine:w-6 pointer-fine:rounded-md
-          "
-        >
-          <Icon
-            aria-hidden="true"
-            className="
-              size-3.5
-              pointer-coarse:size-4
-            "
-          />
-        </Button>
-      )}
-    </Tooltip>
-  );
-}
-
 /**
  * The line under a message: its `state`, which is its time or what became of
  * sending it, and, while the pointer or the keyboard is on the message, the
@@ -131,45 +91,47 @@ export function MessageFoot({
       <span
         role="group"
         aria-label={t("chat.message.actions")}
-        className={cn(
-          `
-            flex animate-rise-in gap-0.5
-            pointer-coarse:gap-0
-          `,
-          floats
-            ? `
-              rounded-lg bg-surface-raised p-0.5 shadow-sm
-              pointer-coarse:rounded-full pointer-coarse:p-0
-            `
-            : `
-              -my-1
-              pointer-coarse:-my-4
-            `,
-        )}
+        className="
+          -my-2 flex
+          pointer-coarse:-my-4
+        "
       >
-        {actions.map(({ id, label, hint, icon, run }) => (
-          <BarButton
-            key={id}
-            label={hint ?? label}
-            {...(hint === undefined
-              ? {}
-              : { "aria-labelledby": undefined, "aria-label": label })}
-            icon={icon}
-            onClick={run}
-          />
+        {actions.map(({ id, label, hint, icon: Icon, run }) => (
+          <Tooltip key={id} label={hint ?? label} placement="under">
+            {(trigger) => (
+              <Button
+                {...trigger}
+                {...(hint === undefined
+                  ? {}
+                  : { "aria-labelledby": undefined, "aria-label": label })}
+                variant="ghost"
+                size="icon"
+                onClick={run}
+              >
+                <Icon aria-hidden="true" className="size-4" />
+              </Button>
+            )}
+          </Tooltip>
         ))}
         {onMore === undefined ? null : (
-          <BarButton
-            label={t("chat.message.more")}
-            icon={Ellipsis}
-            aria-haspopup="menu"
-            onClick={(event) => {
-              onMenu(true);
-              onMore(event, () => {
-                onMenu(false);
-              });
-            }}
-          />
+          <Tooltip label={t("chat.message.more")} placement="under">
+            {(trigger) => (
+              <Button
+                {...trigger}
+                variant="ghost"
+                size="icon"
+                aria-haspopup="menu"
+                onClick={(event) => {
+                  onMenu(true);
+                  onMore(event, () => {
+                    onMenu(false);
+                  });
+                }}
+              >
+                <Ellipsis aria-hidden="true" className="size-4" />
+              </Button>
+            )}
+          </Tooltip>
         )}
       </span>
     );
@@ -177,13 +139,12 @@ export function MessageFoot({
     return null;
   }
   return floats ? (
-    // Right below the bubble, also while the bar rises: the pointer never
-    // leaves the message on its way there.
     <span
       className={cn(
         `
-          absolute place-under z-sticky
-          pointer-coarse:-mt-1
+          absolute place-under z-sticky -mt-1 flex rounded-full
+          bg-surface-raised py-2 shadow-sm
+          pointer-coarse:py-4
         `,
         mine ? "right-0" : "left-0",
       )}
