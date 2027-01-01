@@ -147,6 +147,11 @@ pub(crate) async fn stop(root: &Root, id: &str) -> Result<State, &'static str> {
     root.commands.stop(id).await
 }
 
+/// Background commands count as work even while no engine task is active.
+pub(crate) fn busy(root: &Root) -> bool {
+    root.commands.busy()
+}
+
 /// Kills every background command that still runs, for a node that may no
 /// longer use the shell. They stay known as stopped.
 pub(crate) fn stop_all(root: &Root) {

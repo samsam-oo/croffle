@@ -269,7 +269,7 @@ this inventory does not invent new operation variants or permissions.
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Accounts, social, federation             | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange`                                                                                                              |
 | Bots, people                             | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending`                                                                                                  |
-| Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                                              |
+| Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`, `NodeUpdateStatus`, `NodeUpdateStart`                                                                              |
 | Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                                                  |
 | Coding workers                           | `AcpList`, `AcpDetail`, `AcpBody`, `AcpLink`, `AcpAnswer`, `AcpDecide`, `AcpInstruct`, `AcpStop` |
 | Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                                                 |
@@ -394,6 +394,80 @@ Active paired devices only, just like `AiAskingSet` with `forget: true`:
 - `AiAskingAnswerDelete` takes `{bot_id, id}` and returns `{ok:true}` even
   when the save is already gone or replaced. Save, delete and forget-all
   invalidate `AiAskingAnswersList`; reload from the first page.
+
+## Node daemon updates
+
+`NodeUpdateStatus` (220) and `NodeUpdateStart` (221) require a positive node
+`target`. They use ordinary authenticated `/rpc`; no new HTTP endpoint or UI.
+Only an active, provisioned account with directory role `owner` or `admin`
+may use them, and only for an active node in its own workspace. A linked
+desktop node additionally belongs to its linked calling device. An ordinary
+member is denied even for a node in its own workspace; an administrator does
+not gain access to another workspace's nodes.
+
+Status takes **empty input**, no scope metadata. It returns 200 with all fields:
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `platform` | Node's current canonical product version and platform; empty before a capable link reports. |
+| `daemon`, `can_update`, `busy` | Booleans. Busy includes node-local work, engine in-flight tasks/streams, starting/running background commands, and unfinished ACP sessions including approval/question waits. |
+| `state` | `idle`, `busy`, `downloading`, `verifying`, `restarting`, `done`, or `failed`. |
+| `target`, `error` | Strings, empty when absent; failure does not imply earlier external work was undone. |
+| `online`, `supported` | Booleans: current connection and update-status support on that connection. Old nodes remain usable but cannot update through this RPC. |
+| `latest_version`, `available` | Latest official stable version and whether this current daemon has a newer complete platform artifact. |
+| `release_error` | Empty or `release_unavailable`. A cached stale version is informational only after a lookup failure. |
+| `manual_command` | `cargo install --path node --locked --force --bin croffle`, run manually from a locally reviewed, matching official release checkout. |
+| `verification` | `github_https_sha256_no_signature`: no release signature exists for standalone nodes. |
+
+An offline node or old node with no update report returns `state:idle`,
+`can_update:false`, `available:false`; an updating node that disconnects keeps
+its pending state until reconnect or a five-minute result timeout. Timeout
+reports `failed` with an **unknown** result, not a proven rollback. The engine
+does not persist this tracker across its own restart; the node supervisor
+reports its actual result on reconnect.
+
+Start takes exactly `{version:string,force:boolean}`; both fields are required.
+`version` must be canonical stable `X.Y.Z` (each component at most nine digits),
+equal to the latest official release and strictly newer than the node.
+No URL, tag, repository or asset name is accepted from the caller.
+Accepted dispatch returns **202 with the same status shape**, initially
+`downloading`; it does not mean the download or installation has finished.
+Offline/unsupported/non-daemon nodes, unavailable platform assets, duplicate
+starts, wrong/latest-or-older versions and busy-without-force requests are
+refused. `force:true` is an explicit user confirmation that running work may
+be interrupted; it never permits an old or unverified binary.
+
+Poll status after dispatch and refresh it when `RpcChanged` includes
+`NodeUpdateStatus`. Refresh after app reconnect too. **Never automatically
+replay Start** after response loss or reconnect. `done` is reported only when
+a reconnecting/status-reporting node has the requested version; rollback
+reports `failed` with its still-running old version and error. New tasks and
+screen opens are refused during the update. The node rechecks busy state
+locally before accepting, so a stale app snapshot is not authority.
+
+The engine looks up only
+`https://api.github.com/repos/samsam-oo/croffle/releases/latest`, shared across
+workspaces, with a 15-minute cache, conditional ETag revalidation, bounded
+one-MiB responses, single-flight requests and at least one-minute failure
+backoff (up to an hour for server retry/rate-limit hints). Incapable/offline
+nodes do not trigger a lookup. There is no force-refresh input. Availability
+requires uploaded, nonempty, bounded `croffle-node-{version}-{platform}` and
+`.sha256` companions at exact official GitHub release download URLs.
+Platforms are `linux-x86_64`, `linux-aarch64`, `macos-x86_64`, and
+`macos-aarch64`; no Windows daemon replacement is advertised. Workflow-only
+artifacts, app installers, app signatures and `SHA256SUMS` do not make a
+standalone node available. The node derives URLs locally and verifies its
+download itself. GitHub HTTPS plus a separately downloaded checksum detects
+corruption, **not compromise of the release publisher**; this is not signature
+verification.
+
+For the manual command, first finish/stop work and stop a foreground node;
+then build from the chosen release checkout and rerun its original launch
+command with the same flags and environment. For an existing managed daemon,
+restart it with `croffle daemon restart` after replacement, retaining its saved
+settings. Do not substitute `croffle daemon install`: it captures the current
+environment/scopes anew. Desktop-app-managed nodes should update through their
+app's release path instead. No command is executed silently by the engine.
 
 ## Coding workers
 

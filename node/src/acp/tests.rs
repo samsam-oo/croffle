@@ -112,6 +112,18 @@ async fn real_stdio_permissions_questions_diffs_and_warm_follow_up() {
             .await
             .expect("follow up");
         assert_eq!(event(&mut w, "done").await["text"], "");
+        let task = w.task.abort_handle();
+        let mut workers = Workers(std::collections::HashMap::from([("warm".to_owned(), w)]));
+        assert!(
+            workers.busy(),
+            "a warm ACP session requires explicit update force"
+        );
+        workers.close().await;
+        assert!(!workers.busy());
+        assert!(
+            task.is_finished(),
+            "forced shutdown joins the adapter owner"
+        );
     }
 }
 #[tokio::test]

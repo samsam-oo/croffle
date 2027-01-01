@@ -307,7 +307,7 @@ crates=$mac/cargo-home/registry/src/index
 mkdir -p "$repo/image" "$repo/node" "$mac/bin" "$mac/abs" "$mac/sysroot/share/doc/rust" \
 	"$mac/homebrew/share/doc/rustc" \
 	"$crates/dep-a-1.2.3/src" "$crates/dep-b-0.1.0" "$crates/dep-c-0.1.0" "$work/pkg"
-cp "$image/package-macos.sh" "$repo/image/"
+cp "$image/package-macos.sh" "$image/package-licenses.sh" "$repo/image/"
 cp "$image/../node/LICENSE" "$repo/node/"
 # rust_notices <crate...>: a notice page listing these third-party crates
 rust_notices() {
@@ -650,5 +650,8 @@ for tool in docker curl wget xorriso; do
 	[[ ! -e $work/called-$tool ]] || die "$tool was called"
 done
 ok 'no docker, curl, wget, or xorriso call was made'
+
+bash "$image/tests/package-node-update.sh"
+ok 'standalone update package: isolated fake-toolchain checks'
 
 printf '%d image tests passed\n' "$passed"

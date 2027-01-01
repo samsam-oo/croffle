@@ -263,6 +263,7 @@ pub(super) mod manager {
         };
         let failed = |error| format!("could not start `croffle run`: {error}");
         command
+            .env(crate::update::DAEMON_ENV, "1")
             .stdin(Stdio::null())
             .stdout(output().map_err(failed)?)
             .stderr(output().map_err(failed)?);

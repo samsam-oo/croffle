@@ -26,6 +26,9 @@ const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccd
 const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const WAIT: Duration = Duration::from_secs(10);
 
+#[path = "client/update.rs"]
+mod update;
+
 async fn bind() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));

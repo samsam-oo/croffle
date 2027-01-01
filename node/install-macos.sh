@@ -390,8 +390,8 @@ main() {
     deploy=$MIN_MACOS
   fi
   say "Building and installing Croffle (this can take several minutes)."
-  # A fresh target directory: every croffle-node is version 0.0.0, so a
-  # reused one could keep artifacts of other sources.
+  # A fresh target directory keeps artifacts of another checkout out of the
+  # installation, even when both checkouts have the same product version.
   MACOSX_DEPLOYMENT_TARGET=$deploy cargo install --locked --force \
     --path "$here" --target-dir "$WORK/target" ||
     die "cargo install failed; fix the error above and run this installer again"

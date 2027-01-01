@@ -257,6 +257,10 @@ enum RpcMethod {
   RPC_METHOD_ACP_ANSWER = 215;
   RPC_METHOD_ACP_DECIDE = 216;
   RPC_METHOD_ACP_STOP = 217;
+  // Target node, no input -> update capability, release availability and progress.
+  RPC_METHOD_NODE_UPDATE_STATUS = 220;
+  // Target node, {version:string,force:bool} -> accepted status. Never replay.
+  RPC_METHOD_NODE_UPDATE_START = 221;
 }
 
 message RpcInvoke {

@@ -41,6 +41,7 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 mod acp;
 mod drain;
+mod node_update;
 mod reactions;
 
 struct Env {

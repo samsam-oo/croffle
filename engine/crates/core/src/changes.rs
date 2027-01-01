@@ -211,6 +211,7 @@ fn affected(method: RpcMethod) -> &'static [RpcMethod] {
         PeopleGet => &[PeopleGet],
         PeoplePending => &[PeoplePending],
         NodesList => &[NodesList],
+        NodeUpdateStatus | NodeUpdateStart => &[NodeUpdateStatus],
         LinkedNodeGet => &[LinkedNodeGet],
         NodeMcpCatalog => &[NodeMcpCatalog],
         DevicesList => &[DevicesList],

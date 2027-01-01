@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "croffle-node"
-version = "0.0.0"
+version = "1.0.5"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -1146,12 +1146,14 @@ dependencies = [
  "flate2",
  "futures-util",
  "getrandom 0.4.4",
+ "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
  "macos-accessibility-client",
  "process-wrap",
  "prost",
+ "reqwest",
  "rusqlite",
  "rustix",
  "rustls",
@@ -1159,12 +1161,14 @@ dependencies = [
  "screencapturekit",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlite-vfs",
  "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
  "url",
+ "webpki-roots 1.0.11",
  "winsafe",
  "xcap",
  "xkeysym",

@@ -6094,6 +6094,78 @@ croffle daemon uninstall   # stop and remove it; the pairing stays
   30 seconds. On Linux the uninstall leaves lingering on; turn it off with
   `loginctl disable-linger` if nothing else needs it.
 
+##### Updates requested from the app
+
+A current engine and standalone node negotiate update support. Only the
+node's owner or an administrator can request it. Checking for a release
+does not install anything: an update needs the user's explicit action.
+The engine reports availability and the node reports busy work, downloading,
+verification, restart, completion or failure. Foreground nodes, nodes
+inside the desktop app, Windows and unsupported platforms do not use this
+self-update path; update those manually or through their app.
+
+A busy node refuses unless the user explicitly requests a forced update.
+That can interrupt running work, including a coding session; it is not a
+promise to resume commands safely. The service keeps its pairing and saved
+settings, replaces only its executable and rolls back to the previous
+binary if the replacement cannot authenticate and reconnect within 60 seconds.
+The old child has 15 seconds to stop cleanly; failure leaves its binary
+installed. Crash recovery uses a local journal beside the executable.
+The existing service supervisor stays running; no unit/plist settings or
+service-manager commands change. Never request a downgrade, even with
+force. See proposed [ADR 0420](docs/adr/0420-node-updates.md)
+for the protocol and trust boundary.
+
+**Availability is not a published-release claim.** On 2027-01-02 the public
+[latest release](https://github.com/samsam-oo/croffle/releases/latest)
+reported v1.0.4 and contained no standalone node update binaries. The
+`macos-node` workflow uploads temporary workflow artifacts, not release
+assets. Until the publisher attaches the binary and its checksum for your
+platform to a stable release, no update is available. An older node must
+first be upgraded manually to a version that supports this protocol.
+
+**Verification:** downloads are bounded and restricted to the official
+`samsam-oo/croffle` GitHub release and GitHub's asset HTTPS hosts. The node
+requires the exact platform/version, published size and SHA-256 checksum
+before replacing anything. **Standalone nodes have no publisher signature
+or pinned signing key yet.** The Mac app's updater signature and Cua
+Driver's signature do not authenticate this binary. SHA-256 plus official
+GitHub HTTPS detects corruption, but not a compromised publisher that
+replaces both binary and checksum. No unverified file or arbitrary URL is
+installed.
+
+**Publisher steps still required (do not run as an installation):**
+
+1. Set `node/Cargo.toml` to the same product version as the app before
+   release preparation; for 1.0.6, set it to `1.0.6` too. `croffle --version`
+   and package names read that value, not a separate override.
+2. From the reviewed, committed release source with its refreshed lockfile
+   and pinned Rust toolchain, run this locally on **each native target**:
+
+   ```sh
+   bash image/package-node-update.sh /path/to/new-output-directory
+   ```
+
+   It builds a locked release binary, checks its version and size, and
+   writes `croffle-node-X.Y.Z-PLATFORM`, its `.sha256` and accompanying
+   `.licenses.tar.gz` notices. Supported targets: GNU Linux x86_64/aarch64, and
+   macOS x86_64/aarch64 (macOS 14 or later). This is a reproducible
+   procedure with matching source/toolchain/platform inputs, not a claim
+   of identical bytes across different libc or macOS SDK versions. It
+   never installs, starts services, pairs a node or publishes a release.
+3. After native builds and upgrade/rollback checks, an authorized publisher
+   must attach each binary, its exact `.sha256` companion and accompanying
+   notices to the official stable `vX.Y.Z` GitHub release. Missing target
+   pairs stay unavailable. Existing app archives are not node artifacts.
+   Keep the separately installed Cua Driver and its notices; this updates
+   only `croffle`.
+4. To add independent node signatures, first establish a publisher key,
+   pinned node verifier and key-rotation/revocation policy, then publish
+   signed manifests. No signature support is implied by this procedure.
+
+No real release, download/install on a real service, architecture matrix
+build or macOS update/rollback has been verified by this change.
+
 What this means for access is in
 [docs/security.md](docs/security.md#node-background-service).
 

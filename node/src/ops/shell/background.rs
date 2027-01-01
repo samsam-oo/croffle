@@ -124,6 +124,12 @@ fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Commands {
+    pub(in crate::ops) fn busy(&self) -> bool {
+        locked(&self.entries)
+            .iter()
+            .any(|entry| *entry.state.borrow() == State::Running)
+    }
+
     /// Starts `line` in `root` as `id`, to be killed after `limit`, and
     /// returns once it runs.
     pub(in crate::ops) async fn start(

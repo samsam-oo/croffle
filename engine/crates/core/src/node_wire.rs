@@ -18,6 +18,8 @@
 //!   sent only when the engine's upgrade response has [`HOSTNAME_HEADER`].
 //! - `ready`, engine to node: `scopes` are the granted scopes, zero while the
 //!   node waits for approval.
+//! - `update` to a node and `update_status` from it: 1 to 4096 bytes
+//!   of JSON `text` after `ready` with [`UPDATE_HEADER`].
 //! - `task`, engine to node: positive `id` equal to the numeric JSON-RPC id;
 //!   `text` is one MCP JSON-RPC request of 1 to [`MAX_TEXT`] UTF-8 bytes.
 //! - `result`, node to engine: the task `id`; `text` is the JSON-RPC response
@@ -144,6 +146,8 @@ pub const HOSTNAME_HEADER: &str = "x-croffle-node-hostname";
 pub const MCP_HEADER: &str = "x-croffle-node-mcp";
 /// Enables provider discovery after `ready` over a trusted HTTPS proxy.
 pub const VAULT_HEADER: &str = "x-croffle-node-vault";
+/// Enables dedicated update/status frames after authenticated `ready`.
+pub const UPDATE_HEADER: &str = "x-croffle-node-update";
 
 /// Length of the `auth` node key in hexadecimal characters.
 const KEY_LEN: usize = 64;
@@ -280,6 +284,12 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
             frame.id > 0,
             text == 0,
             data <= croffle_provider::MAX_LOGINS,
+            frame.scopes == 0,
+        ),
+        "update" | "update_status" => (
+            frame.id == 0,
+            (1..=4096).contains(&text),
+            data == 0,
             frame.scopes == 0,
         ),
         "open" | "opened" | "close" => (frame.id > 0, text == 0, data == 0, frame.scopes == 0),
@@ -630,6 +640,26 @@ mod tests {
     fn image_vectors_have_the_agreed_mime() {
         for (name, bytes, mime) in IMAGES {
             assert_eq!(image_mime(&hex(bytes)), mime, "{name}");
+        }
+    }
+
+    #[test]
+    fn update_control_frames_are_bounded_and_cannot_carry_tasks_or_bytes() {
+        for kind in ["update", "update_status"] {
+            let valid = frame(kind, 0, &"x".repeat(4096), &[], 0);
+            assert_eq!(
+                decode(&encode(&valid).expect("encode")).expect("decode"),
+                valid
+            );
+            for bad in [
+                frame(kind, 0, "", &[], 0),
+                frame(kind, 0, &"x".repeat(4097), &[], 0),
+                frame(kind, 1, "{}", &[], 0),
+                frame(kind, 0, "{}", &[1], 0),
+                frame(kind, 0, "{}", &[], SHELL),
+            ] {
+                assert!(encode(&bad).is_err());
+            }
         }
     }
 

@@ -2612,6 +2612,16 @@ owner) adds self-hosted nodes. The details are in the
     daemon install` takes the terminal's settings anew; without
     `CROFFLE_NODE_SCOPES` that is the default list, which may be wider. The
     engine's grant still limits it.
+  - *Updating the daemon.* An update runs code as the service user.
+    Only an owner or administrator in the node's workspace can request
+    one. The node chooses its own platform asset; neither the app nor
+    the engine supplies a download address. A SHA-256 checksum from the
+    same GitHub release guards against corruption, **not** compromise
+    of the publisher or release account. The desktop app and Cua Driver
+    signatures do not sign the standalone node. See
+    [release requirements](adr/0420-node-updates.md). Forcing an update
+    can interrupt commands and coding workers; verify external effects
+    before retrying them.
   - *One link.* A lock per state file keeps the service and `croffle run`
     from replacing each other's link. It does not detect a copy of the
     state file elsewhere or a version from before this change.
