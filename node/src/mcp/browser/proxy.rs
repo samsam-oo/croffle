@@ -630,8 +630,17 @@ mod tests {
             .expect("site");
         assert_eq!(request(&mut proxied, 0).await, "GET / HTTP/1.1\r\n\r\n");
 
-        // No proxy, no page.
-        drop((proxied, listener));
+        // No proxy, no page. Bound without listening, a socket refuses, and no
+        // other test gets its port.
+        let unreachable = tokio::net::TcpSocket::new_v4().expect("socket");
+        unreachable
+            .bind((Ipv4Addr::LOCALHOST, 0).into())
+            .expect("bind");
+        let proxy = Proxy::parse(&json!({"server": "http://proxy.example.com:8080"}));
+        let upstream = unreachable.local_addr().expect("address");
+        let relay = Relay::start(Arc::new(proxy.expect("valid")), upstream)
+            .await
+            .expect("relay");
         let mut chrome = TcpStream::connect(relay.at).await.expect("connect");
         chrome
             .write_all(b"GET http://site.example/ HTTP/1.1\r\n\r\n")

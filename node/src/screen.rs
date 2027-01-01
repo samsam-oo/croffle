@@ -452,8 +452,14 @@ mod tests {
         screen.receive(frame("open", 5, &[]), SCREEN).await;
         assert_eq!(next(&mut rx).await, control("close", 5));
 
-        let (listener, mut screen, mut rx) = setup().await;
-        drop(listener);
+        // Bound without listening: it refuses, and no other test gets its port.
+        let unreachable = tokio::net::TcpSocket::new_v4().expect("socket");
+        unreachable
+            .bind((Ipv4Addr::LOCALHOST, 0).into())
+            .expect("bind loopback");
+        let port = unreachable.local_addr().expect("address").port();
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut screen = Screen::with_backend(tx, Backend::Vnc(port));
         screen.receive(frame("open", 6, &[]), SCREEN).await;
         assert_eq!(next(&mut rx).await, control("close", 6), "never opened");
     }
