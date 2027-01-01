@@ -189,7 +189,6 @@ export function Skills({
             online={online}
             skill={null}
             botId={bot.id}
-            bots={engine.bots}
             returnFocus={add}
             onSaved={() => {
               setCreating(false);

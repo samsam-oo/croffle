@@ -78,9 +78,7 @@ function summary(
   failed: SkillBatchResult["failed"],
 ): string {
   // Only these take a skill as it is written; others miss it or its bot.
-  const fits =
-    batch.action === "enable" ||
-    (batch.action === "visibility" && batch.visibility !== "owner");
+  const fits = batch.action === "enable";
   const count = { unfit: 0, conflict: 0, gone: 0 };
   for (const { error } of failed) {
     if (error === "conflict") count.conflict++;
@@ -273,7 +271,8 @@ export function SkillsPage({
         <Button
           ref={openId === NEW ? remember : undefined}
           size="sm"
-          disabled={!online || data === undefined}
+          // Each belongs to a bot.
+          disabled={!online || data === undefined || bots.length === 0}
           onClick={() => {
             setNote(null);
             show(NEW);
@@ -390,7 +389,6 @@ export function SkillsPage({
             {chosen.size === 0 ? null : (
               <SkillBulkBar
                 count={chosen.size}
-                bots={bots}
                 wide={wide}
                 online={online}
                 busy={busy}
@@ -414,8 +412,6 @@ export function SkillsPage({
             engineKey={engineKey}
             online={online}
             id={target}
-            bots={bots}
-            botId={botId}
             revision={revision}
             returnFocus={returnFocus}
             onChanged={put}
@@ -439,12 +435,12 @@ export function SkillsPage({
             engineKey={engineKey}
             online={online}
             skill={null}
-            botId={botId ?? null}
+            botId={botId}
             bots={bots}
             returnFocus={returnFocus}
-            onSaved={(skill) => {
+            onSaved={() => {
               setNote("skills.created");
-              show(String(skill.id));
+              close();
               refresh();
             }}
             onStale={refresh}

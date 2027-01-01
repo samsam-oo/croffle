@@ -3,7 +3,6 @@ import { useRef, useState, type ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
 import { Button, ConfirmDialog, DialogExit, Switch } from "../../ui";
-import type { Bot } from "../connection";
 import { MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { Problem } from "../settings/Problem";
 import {
@@ -17,7 +16,6 @@ import {
   type SkillText,
 } from "./api";
 import { SkillForm } from "./SkillForm";
-import { SkillSharing } from "./SkillSharing";
 
 /** Turns a skill on or off at once, as it is now. */
 export function SkillSwitch({
@@ -177,8 +175,6 @@ export function SkillControls({
   engineKey,
   online,
   skill,
-  bots,
-  botId,
   onChanged,
   onStale,
   onDeleted,
@@ -187,9 +183,6 @@ export function SkillControls({
   readonly online: boolean;
   /** Its current version. */
   readonly skill: SkillText;
-  readonly bots: readonly Bot[];
-  /** The bot whose profile shows it, or the one the chat is with. */
-  readonly botId: number | undefined;
   readonly onChanged: (skill: SkillText) => void;
   /** It is no longer as shown, so it should be read again. */
   readonly onStale: () => void;
@@ -240,15 +233,6 @@ export function SkillControls({
         />
       </div>
       <SkillLimit skill={skill} />
-      <SkillSharing
-        engineKey={engineKey}
-        skill={skill}
-        bots={bots}
-        fit={fit}
-        disabled={!online}
-        onChanged={change}
-        onStale={onStale}
-      />
       <div className="order-first flex justify-end gap-2">
         <Button
           ref={editButton}
@@ -290,8 +274,6 @@ export function SkillControls({
             engineKey={engineKey}
             online={online}
             skill={skill}
-            botId={botId ?? null}
-            bots={bots}
             returnFocus={editButton}
             onSaved={(saved) => {
               setEditing(false);

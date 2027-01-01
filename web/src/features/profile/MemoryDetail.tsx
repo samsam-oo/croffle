@@ -396,14 +396,8 @@ function DocumentPage(
                 engineKey={key}
                 online={props.engine.status === "online"}
                 skill={skill}
-                bots={props.engine.bots}
-                botId={botId}
                 onChanged={(next) => {
                   onChanged();
-                  if (!next.shared && next.bot_id !== botId) {
-                    onBack();
-                    return;
-                  }
                   accept({ ...doc, ...next });
                   props.onPage(0);
                 }}

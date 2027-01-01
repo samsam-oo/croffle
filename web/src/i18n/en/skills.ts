@@ -4,16 +4,12 @@ export default {
   "skills.skill": "Skill",
   "skills.readOnly": "Skill · Read only",
   "skills.allBots": "All bots",
-  "skills.allBots.hint": "Bots you create later use it too.",
   "skills.thisBot": "This bot only",
   "skills.selectedBots": "Selected bots",
-  "skills.selectedBots.hint": "Choose bots",
-  "skills.selectedBots.detail": "The original bot keeps access.",
   "skills.activation.selected": {
     one: "{count} selected bot can use this skill.",
     other: "{count} selected bots can use this skill.",
   },
-  "skills.sharing.question": "Which bots should use it?",
   "skills.ownerRemoved": "Original bot removed",
   "skills.search": "Search skill titles, content and bots",
   "skills.search.empty": "No matching skills.",
@@ -27,9 +23,9 @@ export default {
   "skills.scope.one": "Only one bot uses it.",
   "skills.scope.bot": "Only {bot} uses it.",
   "skills.tooLong":
-    "Too long to enable or to use for all bots. Shorten the steps to {size} bytes, and when to use it to 512.",
+    "Too long to enable. Shorten the steps to {size} bytes, and when to use it to 512.",
   "skills.incomplete":
-    "Before it can be enabled or used for all bots, it needs both when to use it and the steps.",
+    "Before it can be enabled, it needs both when to use it and the steps.",
   "skills.views": "Skill views",
   "skills.offline": "Connect to the engine to change skills.",
 
@@ -56,18 +52,10 @@ export default {
   "skills.save": "Save",
   "skills.saving": "Saving…",
   "skills.form.taken":
-    "Another shared skill already has this title. Choose another one. What you typed is still here.",
+    "Another skill already has this title. Choose another one. What you typed is still here.",
   "skills.form.changed":
     "The skill was changed elsewhere. What you typed is still here: check it, then save again.",
 
-  "skills.promote": "Use for all bots",
-  "skills.promote.question": "Use this skill for all bots?",
-  "skills.promote.detail":
-    "Every bot will use it, also ones you create later. A bot with its own skill of this name goes on using that one.",
-  "skills.demote": "Use for one bot only…",
-  "skills.demote.question": "Use this skill for one bot only?",
-  "skills.demote.detail": "The other bots stop using it.",
-  "skills.demote.confirm": "Use for one bot only",
   "skills.bot": "Bot",
   "skills.delete": "Delete",
   "skills.delete.question": "Delete this skill?",
@@ -77,10 +65,6 @@ export default {
 
   "skills.problem.changed":
     "The skill was changed elsewhere. Check it before you try again.",
-  "skills.problem.name":
-    "Another shared skill already has this title. Rename one of them first.",
-  "skills.problem.botName":
-    "That bot already has its own skill of this title. Choose another bot or rename one of them.",
   "skills.problem.access":
     "This device no longer has access. Check your connection to the engine.",
   "skills.problem.refused":
@@ -96,11 +80,8 @@ export default {
   "skills.page.empty.hint": "Create a skill here or let a bot learn one.",
   "skills.loading": "Loading the skills…",
   "skills.created": "Skill created.",
-  "skills.demoted": "The skill is now one bot’s own. It is in its profile.",
   "skills.deleted": "Skill deleted.",
 
-  "skills.eachBot": "Original bot only",
-  "skills.eachBot.hint": "Differs by skill.",
   "skills.bots.count": { one: "{count} bot", other: "{count} bots" },
   "skills.column.bots": "Used by",
   "skills.column.updated": "Changed",
@@ -120,13 +101,6 @@ export default {
   "skills.bulk.count": { one: "{count} selected", other: "{count} selected" },
   "skills.bulk.enable": "Turn on",
   "skills.bulk.disable": "Turn off",
-  "skills.bulk.bots": "Change bots",
-  "skills.bulk.bots.short": "Bots",
-  "skills.bulk.bots.detail": {
-    one: "Applies to {count} skill.",
-    other: "Applies to {count} skills.",
-  },
-  "skills.bulk.bots.apply": "Apply",
   "skills.bulk.delete.question": {
     one: "Delete {count} skill?",
     other: "Delete {count} skills?",
