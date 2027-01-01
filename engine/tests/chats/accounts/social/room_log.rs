@@ -245,10 +245,13 @@ async fn a_bot_that_joins_while_its_room_is_copied_keeps_its_number() {
     carol.post(SOCIAL, &expand(&joined, &brought)).await;
     bob.post(PEOPLE, &send(id, Some(&carol), "Which trail?", false))
         .await;
+    // With its version, as a delivery does: those of the posts here may wait
+    // for the room too, and would else add to it what it already has.
     sqlx::query(
         "UPDATE croffle.people_rooms p SET timeline = r.timeline, past = r.past, \
-             past_count = r.past_count, sent_at = r.sent_at \
-         FROM croffle.local_rooms r WHERE r.id = p.id AND p.id = $1",
+             past_count = r.past_count, sent_at = r.sent_at, local_version = m.version \
+         FROM croffle.local_rooms r JOIN croffle.local_members m ON m.room = r.id \
+         WHERE r.id = p.id AND m.user_id = p.me AND p.id = $1",
     )
     .bind(id.as_str())
     .execute(&mut *held)
