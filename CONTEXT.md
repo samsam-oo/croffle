@@ -92,7 +92,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   legacy human reactions; advanced reactions need negotiated support.
   [RPC fields and limits](docs/rpc.md#private-chat-reactions).
   Migration `0207` adds an index, no table. Update engine and clients together
-  and reload tabs. No private multiple-bot groups or new UI.
+  and reload tabs. No private multiple-bot groups. The app has six quick
+  reactions and a panel with every emoji in both kinds of chat.
 
 - **Persona-aware Organize and automatic filing** (owner direction,
   2027-01-01; details drafted in proposed

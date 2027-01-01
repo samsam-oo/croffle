@@ -36,7 +36,12 @@ unable to see or act there. User changes reach the next direct Ask turn as
 context, without starting one. Ask keeps this room protocol, not private
 `ChatReact`. Active archived rooms accept reactions without restoring the chat;
 closed/left rooms refuse them. Reactions are not retryable pending posts.
-No new table or UI.
+No new table.
+
+The app shows them as [0414](0414-private-chat-reactions.md#in-the-app) says,
+with a number in chats of more than two people or several bots, and names the
+bots that reacted. While `can` lacks `reactions`, its panel has only the eight
+older emoji and says why; the six quick ones are among them.
 
 Advertise peer feature `reactions`. Nonlegacy emoji or any bot reaction needs
 it on every participant server and the ordering host. Older `edits` peers
@@ -62,5 +67,5 @@ real-AI, device or deployment verification is claimed.
 
 ## Open questions
 
-Owner acceptance of drafted limits, capability policy and UI designs; see
+Owner acceptance of drafted limits and capability policy; see
 [context](../../CONTEXT.md#current-status).

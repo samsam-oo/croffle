@@ -1311,7 +1311,7 @@ participant server and the ordering host, including compatible history.
 Unsupported changes are refused, never skipped. See proposed
 [0414](docs/adr/0414-private-chat-reactions.md),
 [0415](docs/adr/0415-room-reactions.md) and [RPC contract](docs/rpc.md).
-No new reaction UI is included.
+The app then offers every emoji; where a server is older, the eight it knows.
 
 ##### PostgreSQL roles
 

@@ -253,8 +253,7 @@ out-of-page target still apply when that target loads.
 
 Engine and clients must update together; reload web tabs. Unknown protobuf
 fields can end older app connections; this is not an old-client fallback.
-This is a backend/tool and minimal decoder contract, not a reaction UI or
-verification claim. See proposed [ADR 0414](adr/0414-private-chat-reactions.md).
+This is a contract, not a verification claim. See proposed [ADR 0414](adr/0414-private-chat-reactions.md).
 
 ## Domain method inventory
 
