@@ -435,8 +435,8 @@ mod tests {
     #[test]
     fn masking_preserves_json_text_within_the_combined_nesting_budget() {
         let masks = Masks::new(&["secret-7".into()]).expect("compile response mask");
-        let document = serde_json::to_string(&json!([["safe\\"]]))
-            .expect("encode shallow text fixture");
+        let document =
+            serde_json::to_string(&json!([["safe\\"]])).expect("encode shallow text fixture");
         let safe = masks.redact(json!({"text": document}));
         assert_eq!(safe["text"], document);
     }
