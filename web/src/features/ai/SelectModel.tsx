@@ -330,6 +330,7 @@ export function SelectModelDialog({
       }}
     >
       <DialogContent
+        size="drawer"
         aria-describedby={undefined}
         aria-busy={saving || undefined}
       >

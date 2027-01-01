@@ -168,6 +168,7 @@ export function ChannelApprovals({
       >
         <DialogContent
           {...(shown && { "aria-describedby": undefined })}
+          size="drawer"
           dismiss="buttons"
           onOpenAutoFocus={(event) => {
             const panel = event.currentTarget;

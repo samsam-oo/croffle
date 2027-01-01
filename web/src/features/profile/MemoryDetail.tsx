@@ -15,7 +15,8 @@ import { displayLabels } from "../labels";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
 import type { SkillText } from "../skills/api";
-import { SkillControls, SkillLimit } from "../skills/SkillControls";
+import { BotSkill } from "../skills/BotSkill";
+import { SkillLimit } from "../skills/SkillControls";
 import {
   listHistory,
   listSources,
@@ -392,10 +393,11 @@ function DocumentPage(
           ) : (
             <>
               <Problem onRetry={refresh}>{error}</Problem>
-              <SkillControls
+              <BotSkill
                 engineKey={key}
                 online={props.engine.status === "online"}
                 skill={skill}
+                bots={props.engine.bots}
                 onChanged={(next) => {
                   onChanged();
                   accept({ ...doc, ...next });

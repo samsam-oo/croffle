@@ -25,7 +25,14 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { browserMoved, focusQuietly, highlightOnce } from "../../ui";
+import {
+  browserMoved,
+  focusQuietly,
+  highlightOnce,
+  insteadOfBack,
+  leaveThen,
+  wouldLose,
+} from "../../ui";
 import { MAX_MEMBERS } from "../connection/tree";
 import type { Bot } from "../connection/types";
 import type { Item } from "../inbox/api";
@@ -383,9 +390,46 @@ function writeTemporary(
 
 function travel(distance: number): void {
   if (moving) return;
-  uncoverTemporary();
+  leaveThen(() => {
+    uncoverTemporary();
+    moving = true;
+    window.history.go(distance);
+  });
+}
+
+/** Takes back the entry of what closes by itself, which nothing holds up. */
+export function stepBack(): void {
   moving = true;
-  window.history.go(distance);
+  window.history.back();
+}
+
+/** The entry open, to return to after the browser has already left it. */
+let here: { readonly state: unknown; readonly url: string } | null = null;
+
+/** Called whenever the entry open was written or another one was opened. */
+export function rememberEntry(): void {
+  here = { state: window.history.state, url: window.location.href };
+}
+
+/** Starts over where the entries around the one open are no longer known. */
+let forgetPages: ((landed: string | undefined) => void) | null = null;
+
+/**
+ * Keeps a step that the browser has just taken from leaving something open
+ * that closes first, or that has unsaved changes. The browser cannot be held
+ * back, so the entry it left is opened anew before anything renders, and what
+ * lay ahead of it is gone.
+ */
+function holdTravel(event: PopStateEvent): boolean {
+  const instead = moving || here === null ? null : insteadOfBack(event);
+  if (instead === null || here === null) return false;
+  const landed = (window.history.state as EntryState | null)?.workspaceEntry;
+  window.history.pushState(here.state, "", here.url);
+  forgetPages?.(landed);
+  instead(() => {
+    window.history.back();
+  });
+  return true;
 }
 
 /**
@@ -397,7 +441,10 @@ export function travelShown(event: PopStateEvent): boolean {
 }
 
 function subscribe(onChange: RouteListener): () => void {
-  if (listeners.size === 0) window.addEventListener("popstate", changed);
+  if (listeners.size === 0) {
+    rememberEntry();
+    window.addEventListener("popstate", changed);
+  }
   listeners.add(onChange);
   return () => {
     listeners.delete(onChange);
@@ -407,7 +454,11 @@ function subscribe(onChange: RouteListener): () => void {
 
 /** `pushState` and `replaceState` fire no event, so `writePage` calls this. */
 function changed(event?: PopStateEvent, uncover = false): void {
-  if (event !== undefined) uncoverTemporary();
+  if (event !== undefined) {
+    if (holdTravel(event)) return;
+    uncoverTemporary();
+  }
+  rememberEntry();
   shown = event === undefined ? uncover : travelShown(event);
   moving = false;
   revealed = event !== undefined || uncover;
@@ -581,6 +632,14 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
     publish();
   };
 
+  rememberEntry();
+  forgetPages = (landed) => {
+    // After a step forward the next one is not where it was.
+    if (pages.findIndex((page) => page.key === landed) <= index) return;
+    pages.length = 0;
+    index = -1;
+    publish();
+  };
   const unsubscribe = subscribe((traveled) => {
     if (!traveled) return;
     const state = window.history.state as EntryState | null;
@@ -596,6 +655,7 @@ function trackWorkspace(update: (history: WorkspaceHistory) => void) {
   return () => {
     unsubscribe();
     recordVisit = null;
+    forgetPages = null;
     botCaller = null;
     pages.length = 0;
     temporaryPages.clear();
@@ -1006,6 +1066,7 @@ function cleanAddress(): void {
       "",
       url,
     );
+    rememberEntry();
   }
 }
 
@@ -1039,6 +1100,8 @@ export function useCleanAddress(): void {
  * A chat opened from the Inbox stays with it, whatever opens in that chat,
  * until another page or `inbox` says otherwise.
  * The address keeps its fragment, but no query other than the page's own.
+ * A page the user opens waits for them to agree where something open in
+ * Settings or beside a chat is not saved (see `useStay`).
  */
 export function navigate(
   name: RouteParam | "workspace",
@@ -1047,6 +1110,18 @@ export function navigate(
   inbox?: InboxStep,
 ): void {
   let before = currentRoute();
+  const leaves =
+    name === "settings"
+      ? value !== before.settings
+      : value !== before.chat ||
+        (name === "workspace" && before.settings !== null);
+  const beneath = name === "chat" && before.settings !== null;
+  if (mode === "push" && leaves && !beneath && wouldLose()) {
+    leaveThen(() => {
+      navigate(name, value, mode, inbox);
+    });
+    return;
+  }
   let uncovered = false;
   if (temporaryPage() !== undefined) {
     if (name === "settings" && value === null) {

@@ -14,6 +14,7 @@ import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { answered, ran } from "../../test/schedules";
 import { openOptions, pickOption } from "../../test/select";
+import { findPage, pageBack, queryPage } from "../../test/settings";
 import type { Bot, ChatEvent, ChatRoom, ChatTree } from "../connection";
 import { changed as invalidate } from "../connection/changes";
 import { SettingsDialog } from "../settings/SettingsDialog";
@@ -211,10 +212,9 @@ function openAt(path: string, props: Parameters<typeof Settings>[0] = {}) {
 
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const row = (text: string) => button(new RegExp(`^${text}`));
-const dialog = (name: string) => screen.findByRole("dialog", { name });
 const gone = (name: string) =>
   waitFor(() => {
-    expect(screen.queryByRole("dialog", { name })).toBeNull();
+    expect(queryPage(name)).toBeNull();
   });
 
 async function travel(go: () => void) {
@@ -244,7 +244,7 @@ describe("the list of schedules", () => {
 
     await user.click(await row("Sum up the news."));
     expect(window.location.pathname).toBe(`${PATH}/7`);
-    expect(await dialog("Scheduled prompt")).toHaveTextContent("Next run");
+    expect(await findPage("Scheduled prompt")).toHaveTextContent("Next run");
     await travel(() => {
       window.history.back();
     });
@@ -269,7 +269,7 @@ describe("the list of schedules", () => {
     expect(screen.queryByText("Sum up the news.")).toBeNull();
     await user.click(await row("Of the second."));
     expect(screen.queryByText("Sum up the news.")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(pageBack());
     await gone("Scheduled prompt");
     expect(window.location.pathname).toBe(`${PATH}/bots/2`);
     expect(screen.queryByText("Sum up the news.")).toBeNull();
@@ -282,7 +282,7 @@ describe("the list of schedules", () => {
     ).toBeVisible();
     await user.click(await button("New schedule"));
     expect(
-      within(await dialog("New schedule")).getByRole("combobox", {
+      within(await findPage("New schedule")).getByRole("combobox", {
         name: "Bot",
       }),
     ).toHaveTextContent("Second");
@@ -310,14 +310,14 @@ describe("the list of schedules", () => {
     const shown = await row("Sum up the news.");
     expect(shown).toHaveTextContent("Helper · Discord · Team");
     await user.click(shown);
-    const detail = within(await dialog("Scheduled prompt"));
+    const detail = within(await findPage("Scheduled prompt"));
     expect(detail.getByText("Discord · Team")).toBeVisible();
     expect(await detail.findByText("Done")).toBeVisible();
     expect(detail.queryByRole("button", { name: /Done|Open chat/ })).toBeNull();
     expect(detail.queryByRole("group", { name: "Runs in" })).toBeNull();
     await user.click(detail.getByRole("button", { name: "Edit" }));
     expect(
-      within(await dialog("Edit schedule")).queryByRole("group", {
+      within(await findPage("Edit schedule")).queryByRole("group", {
         name: "Runs in",
       }),
     ).toBeNull();
@@ -407,7 +407,7 @@ describe("staying up to date", () => {
     const { user, rerender } = openAt(PATH);
     await user.click(await row("Sum up the news."));
     rerender(<Settings online={false} />);
-    const detail = within(await dialog("Scheduled prompt"));
+    const detail = within(await findPage("Scheduled prompt"));
     for (const name of ["Run now", "Pause", "Edit", "New chat each time"]) {
       expect(detail.getByRole("button", { name })).toBeDisabled();
     }
@@ -557,7 +557,7 @@ describe("a new schedule", () => {
   const day = tomorrow();
 
   async function write(user: UserEvent, text = " Water the plants. ") {
-    const form = within(await dialog("New schedule"));
+    const form = within(await findPage("New schedule"));
     await user.type(form.getByRole("textbox", { name: "Prompt" }), text);
     return form;
   }
@@ -618,7 +618,7 @@ describe("a new schedule", () => {
 
   it("says at its field what is missing or has passed", async () => {
     const { user } = openAt(`${PATH}/new`);
-    const form = within(await dialog("New schedule"));
+    const form = within(await findPage("New schedule"));
     expect(form.queryByRole("alert")).toBeNull();
     const submit = form.getByRole("button", { name: "Create schedule" });
     await user.click(submit);
@@ -671,14 +671,14 @@ describe("editing", () => {
     const { user } = openAt(`${PATH}/7`);
     await user.click(await button("Edit"));
     expect(window.location.pathname).toBe(`${PATH}/7/edit`);
-    const form = within(await dialog("Edit schedule"));
+    const form = within(await findPage("Edit schedule"));
     expect(form.getByRole("combobox", { name: "Repeat" })).toHaveTextContent(
       "Cron 15 8 15 */3 *",
     );
     expect(form.queryByLabelText("Time")).toBeNull();
     await user.type(form.getByRole("textbox"), " Briefly.");
     await user.click(form.getByRole("button", { name: "Save" }));
-    expect(await dialog("Scheduled prompt")).toHaveTextContent(
+    expect(await findPage("Scheduled prompt")).toHaveTextContent(
       "Sum up the news. Briefly.",
     );
     expect(engine.calls).toEqual([
@@ -695,18 +695,18 @@ describe("editing", () => {
   it("asks before closing drops what was changed, and only then", async () => {
     const { user } = openAt(PATH);
     await user.click(await button("New schedule"));
-    await dialog("New schedule");
+    await findPage("New schedule");
     await user.keyboard("{Escape}");
     await gone("New schedule");
     await user.click(await button("New schedule"));
     await user.type(
-      within(await dialog("New schedule")).getByRole("textbox"),
+      within(await findPage("New schedule")).getByRole("textbox"),
       "Water the plants.",
     );
     await user.keyboard("{Escape}");
     await user.click(await button("Keep editing"));
     expect(
-      within(await dialog("New schedule")).getByRole("textbox"),
+      within(await findPage("New schedule")).getByRole("textbox"),
     ).toHaveValue("Water the plants.");
     await user.keyboard("{Escape}");
     await user.click(await button("Discard"));
@@ -723,18 +723,18 @@ describe("editing", () => {
       }),
     ];
     const { user } = openAt(`${PATH}/7/edit`);
-    const form = within(await dialog("Edit schedule"));
+    const form = within(await findPage("Edit schedule"));
     expect(
       form.getByRole("combobox", { name: "Day of the week" }),
     ).toHaveTextContent("Wednesday");
     await user.click(form.getByRole("button", { name: "Save" }));
-    await dialog("Scheduled prompt");
+    await findPage("Scheduled prompt");
     expect(engine.calls).toEqual([]);
   });
 
   it("refuses to overwrite a change made elsewhere, and keeps what was entered", async () => {
     const { user, rerender } = openAt(`${PATH}/7/edit`);
-    const form = within(await dialog("Edit schedule"));
+    const form = within(await findPage("Edit schedule"));
     fireEvent.change(form.getByLabelText("Time"), {
       target: { value: "10:30" },
     });
@@ -756,7 +756,7 @@ describe("editing", () => {
 
     engine.write = null;
     await user.click(form.getByRole("button", { name: "Save" }));
-    await dialog("Scheduled prompt");
+    await findPage("Scheduled prompt");
     const timing = { repeat: "daily", time: "10:30", zone: HERE };
     expect(engine.calls).toEqual([
       { op: "update", id: 7, revision: 3, timing },

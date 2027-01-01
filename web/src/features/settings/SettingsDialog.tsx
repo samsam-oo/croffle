@@ -238,7 +238,7 @@ const PAGE_DEFINITIONS: readonly {
         id: SHORTCUTS_ID,
         title: "shortcuts.title",
         keywords:
-          "hotkeys hotkey key keybinding binding combination ctrl cmd change customize reset 단축키 키보드 바로가기 조합 변경 초기화",
+          "hotkeys hotkey key keybinding binding combination ctrl cmd change customize reset enter shift send new line message 단축키 키보드 바로가기 조합 변경 초기화 보내기 줄바꿈 메시지 입력",
       },
     ],
   },
@@ -575,7 +575,7 @@ const BOT_ITEMS: readonly PageItem[] = [
     id: ASKING_ID,
     title: "settings.item.asking",
     keywords:
-      "asking mode questions how often frequency autonomous balanced collaborative clarify forget remembered answers",
+      "asking back mode questions how often frequency rarely normally often autonomous balanced collaborative clarify forget remembered answers 질문 되묻기 빈도 기억한 답변",
   },
   {
     id: LEARNING_ID,

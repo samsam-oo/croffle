@@ -9,6 +9,8 @@ export default {
   "notifications.phone": "휴대폰으로 알리기",
   "notifications.security": "보안 · 키 읽기 알림",
   "notifications.security.hint": "봇이 금고의 키를 읽으면 알려 드려요.",
+  "notifications.test": "테스트 알림",
+  "notifications.test.hint": "이 기기에 알림이 잘 오는지 확인해요.",
   "notifications.test.action": "테스트 알림 보내기",
   "notifications.test.body":
     "테스트 알림이에요. 이 기기에서 알림을 받을 수 있어요.",
@@ -49,6 +51,9 @@ export default {
   "notifications.test.failed":
     "테스트 알림을 보냈는지 확인하지 못했어요. 오지 않았다면 다시 시도해 주세요.",
   "notifications.notify": "이 기기에 알림",
+  "notifications.notify.hint": "앱을 닫아도 이 기기로 알려 드려요.",
+  "notifications.notify.hint.windows":
+    "창을 닫아도 앱이 켜져 있으면 알려 드려요.",
   "notifications.checking": "확인 중",
   "notifications.unknown": "지금은 알 수 없어요.",
   "notifications.offline": "확인하려면 엔진에 연결해 주세요.",

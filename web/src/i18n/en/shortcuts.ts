@@ -5,6 +5,11 @@ export default {
   "shortcuts.group.chats": "Chats",
   "shortcuts.group.chat": "Open chat",
   "shortcuts.group.writing": "Writing",
+  "shortcuts.message": "Message field",
+  "shortcuts.message.send": "Send",
+  "shortcuts.message.send.hint":
+    "Not while an input method is still composing text.",
+  "shortcuts.message.newLine": "New line",
   "shortcuts.newChat": "New chat",
   "shortcuts.quickChat": "Quick chat",
   "shortcuts.quickChat.refused":

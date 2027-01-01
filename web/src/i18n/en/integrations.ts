@@ -22,7 +22,6 @@ export default {
   "integrations.account": "Account",
   "integrations.account.named": "Account {name}",
   "integrations.account.via": "via {provider}",
-  "integrations.account.sheet": "Bots, label, and sign-in",
   "integrations.account.held":
     "Still connected at Composio. No bot can use it.",
   "integrations.account.broken":

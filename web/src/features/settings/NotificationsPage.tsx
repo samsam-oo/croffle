@@ -1,4 +1,4 @@
-import { Bell, BellRing, ShieldCheck } from "lucide-react";
+import { Bell, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { t, useT, type PlainKey } from "../../i18n";
@@ -275,21 +275,7 @@ export function NotificationsPage({
   const { description, control } = deviceChoice(notifications);
   const problem = problemText(notifications);
   return (
-    <SettingsPage
-      title={t("notifications.title")}
-      action={
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={notifications.test?.result === "sending"}
-          onClick={notifications.sendTest}
-        >
-          <BellRing aria-hidden="true" className="size-4" />
-          {t("notifications.test.action")}
-        </Button>
-      }
-    >
-      <TestResult notifications={notifications} />
+    <SettingsPage title={t("notifications.title")}>
       <SettingsSection title={t("notifications.device")}>
         <SettingsGroup>
           <SettingsRow
@@ -305,10 +291,33 @@ export function NotificationsPage({
               </span>
             }
             label={t("notifications.notify")}
-            description={description}
+            description={
+              description ??
+              t(
+                notifications.platform === "windows"
+                  ? "notifications.notify.hint.windows"
+                  : "notifications.notify.hint",
+              )
+            }
             control={control}
           />
+          <SettingsRow
+            label={t("notifications.test")}
+            description={t("notifications.test.hint")}
+            control={
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label={t("notifications.test.action")}
+                disabled={notifications.test?.result === "sending"}
+                onClick={notifications.sendTest}
+              >
+                {t("notifications.send")}
+              </Button>
+            }
+          />
         </SettingsGroup>
+        <TestResult notifications={notifications} />
         <Problem onRetry={retry(notifications)}>
           {problem === null ? null : t(problem)}
         </Problem>

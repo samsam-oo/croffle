@@ -195,6 +195,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       return saveChannel(body);
     case "GET /api/ai/asking":
       return json(200, server.asking);
+    case "POST /api/ai/asking/answers":
+      return json(200, { answers: [], total: 0, next: null });
     case "GET /api/ai/images":
       return json(200, {
         bots: server.approvals.bots.map(({ bot_id: id }) => ({
@@ -285,6 +287,7 @@ function writes(): Call[] {
     (call) =>
       call.method === "POST" &&
       call.path !== "/api/chat/archived" &&
+      call.path !== "/api/ai/asking/answers" &&
       !(
         call.path === "/api/bots/profile" &&
         (call.body as Record<string, unknown> | null)?.["op"] === "proxy"
@@ -1252,8 +1255,8 @@ describe("settings pages", () => {
       within(dialog).getByRole("region", { name: "General" }),
     );
     expect(general.getAllByRole("region")).toEqual(
-      ["Appearance", "Chat organization", "Message input", "Privacy"].map(
-        (name) => general.getByRole("region", { name }),
+      ["Appearance", "Chat organization", "Privacy"].map((name) =>
+        general.getByRole("region", { name }),
       ),
     );
     await user.click(nav.getByRole("button", { name: "Integrations" }));
@@ -1773,7 +1776,8 @@ describe("settings pages", () => {
         [
           "Model order",
           "Image generation",
-          "Asking",
+          "How often it asks back",
+          "Remembered answers",
           "Automatic learning",
           "Browser proxy",
           "Delete bot",

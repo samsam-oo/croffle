@@ -395,6 +395,32 @@ describe("unread messages on the app icon", () => {
   });
 });
 
+it("says what each kind of notification is, and lists the key reads last", async () => {
+  render(<Page />);
+  const kinds = within(
+    screen.getByRole("region", { name: "Notifications to receive" }),
+  );
+  await waitFor(() => {
+    expect(kinds.getAllByRole("switch")).toHaveLength(4);
+  });
+  const switches = kinds.getAllByRole("switch");
+  expect(switches.at(-1)).toHaveAccessibleName("Security · key-read alerts");
+  for (const hint of [
+    "Approval requests, questions, and work that failed.",
+    "Notify you when a bot reads a key from the Vault.",
+  ]) {
+    expect(kinds.getByText(hint)).toBeVisible();
+  }
+  // The test is a setting of this device, with its button at the end.
+  const device = within(screen.getByRole("region", { name: "This device" }));
+  expect(
+    device.getByText("Check that notifications reach this device."),
+  ).toBeVisible();
+  expect(
+    device.getByRole("button", { name: "Send a test notification" }),
+  ).toHaveTextContent("Send");
+});
+
 describe("turning notifications on and off", () => {
   it("hands the app's token to the engine and keeps it nowhere", async () => {
     openSecurely("https://engine.example.com");

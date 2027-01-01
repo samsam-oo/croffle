@@ -11,7 +11,7 @@ import { flushSync } from "react-dom";
 import { t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
-  DetailDialog,
+  DetailPage,
   DialogCancel,
   Input,
   SettingsSelect,
@@ -235,8 +235,7 @@ export function ScheduleForm({
   /** Problems show from the first try on, and go as they are solved. */
   const [tried, setTried] = useState(false);
 
-  // Only once the dialog holds the focus: before that, the Settings window
-  // around it would take it back.
+  // Only once the page holds the focus, which it takes as it opens.
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       field.current?.focus();
@@ -334,14 +333,11 @@ export function ScheduleForm({
   };
 
   return (
-    <DetailDialog
+    <DetailPage
       title={base === null ? t("schedules.new") : t("schedules.edit.title")}
-      description={t("schedules.schedule")}
-      action={null}
       onClose={onClose}
-      onEscape={undefined}
       returnFocus={returnFocus}
-      dirty={dirty}
+      dirty={dirty && !busy}
       footer={
         <>
           <DialogCancel />
@@ -569,6 +565,6 @@ export function ScheduleForm({
         )}
         <FormProblem>{failure === null ? null : t(failure)}</FormProblem>
       </form>
-    </DetailDialog>
+    </DetailPage>
   );
 }

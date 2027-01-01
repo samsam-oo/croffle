@@ -12,6 +12,7 @@ import { BotIcon } from "lucide-react";
 import { StrictMode, useEffect, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { pressTwice } from "../../test/press";
 import { openOptions, pickOption } from "../../test/select";
 import {
   Input,
@@ -60,6 +61,13 @@ interface FakeAccount {
  * No `effort` is Auto; no `fast` is Fast mode off. A null provider is the
  * unbound Auto step of a bot no account answers yet.
  */
+interface FakeAnswer {
+  readonly id: string;
+  readonly question: string;
+  readonly answer: unknown;
+  readonly saved_at_ms: number;
+}
+
 interface FakeStep {
   provider: string | null;
   account_id: number | null;
@@ -319,6 +327,8 @@ const server = {
   approvalsError: null as string | null,
   /** Each bot's stored asking mode; a bot missing here is on Balanced. */
   asking: new Map<number, string>(),
+  /** What each bot remembers of answers, the newest first. */
+  answers: new Map<number, readonly FakeAnswer[]>(),
   /** What each bot learns; a bot missing here learns everything. */
   learning: new Map<number, FakeLearning>(),
   dreams: [] as { bot_id: number; ideas: string[]; expires_at_ms: number }[],
@@ -510,6 +520,7 @@ function handle(path: string, init: RequestInit): Response {
         return json(400, { error: "invalid" });
       }
       if (body?.["forget"] === true) {
+        server.answers.delete(id);
         return json(200, { ok: true });
       }
       if (
@@ -519,6 +530,26 @@ function handle(path: string, init: RequestInit): Response {
         return json(400, { error: "invalid" });
       }
       server.asking.set(id, mode);
+      return json(200, { ok: true });
+    }
+    case "POST /api/ai/asking/answers": {
+      const all = server.answers.get(Number(body?.["bot_id"])) ?? [];
+      const from =
+        all.findIndex((answer) => answer.id === body?.["before"]) + 1;
+      const end = from + Number(body?.["limit"]);
+      const answers = all.slice(from, end);
+      return json(200, {
+        answers,
+        total: all.length,
+        next: end < all.length ? answers.at(-1)?.id : null,
+      });
+    }
+    case "POST /api/ai/asking/answers/delete": {
+      const id = Number(body?.["bot_id"]);
+      const kept = server.answers.get(id) ?? [];
+      const left = kept.filter((answer) => answer.id !== body?.["id"]);
+      if (left.length === kept.length) return json(400, { error: "invalid" });
+      server.answers.set(id, left);
       return json(200, { ok: true });
     }
     case "GET /api/ai/dreams":
@@ -780,6 +811,7 @@ beforeEach(() => {
   server.approvals.clear();
   server.approvalsError = null;
   server.asking.clear();
+  server.answers.clear();
   server.learning.clear();
   server.dreams = [];
   server.permissions.clear();
@@ -935,7 +967,8 @@ function expectDetail(name: string) {
   expect(shownSections()).toEqual([
     "Model order",
     "Image generation",
-    "Asking",
+    "How often it asks back",
+    "Remembered answers",
     "Automatic learning",
   ]);
   expect(within(page).queryByRole("list", { name: "Bots" })).toBeNull();
@@ -1928,7 +1961,10 @@ describe("bot AI choice", () => {
 
     expect(
       server.calls.filter(
-        (call) => call.method === "POST" && call.path !== "/api/ai/models",
+        (call) =>
+          call.method === "POST" &&
+          call.path !== "/api/ai/models" &&
+          call.path !== "/api/ai/asking/answers",
       ),
     ).toEqual([]);
   });
@@ -3903,25 +3939,26 @@ describe("bot approvals", () => {
   });
 });
 
-/** The Asking section, on its tab. */
+/** The section of how often the bot asks back, on its tab. */
 function askingSection() {
   showTab("General");
-  return screen.getByRole("region", { name: "Asking" });
+  return screen.getByRole("region", { name: "How often it asks back" });
 }
 
-function askingSelect() {
-  return within(askingSection()).getByRole("combobox", { name: "Asking mode" });
+type AskingChoice = "Rarely" | "Normally" | "Often";
+
+function askingChoice(name: AskingChoice) {
+  return within(askingSection()).getByRole("radio", { name });
 }
 
-/** The mode's save status: the unnamed one, unlike the remembered answers'. */
 function askingStatus() {
   return within(askingSection()).getByRole("status", { name: "" });
 }
 
-/** Waits until the Asking section shows a loaded mode as `mode`. */
-async function askingShown(mode: "Autonomous" | "Balanced" | "Collaborative") {
+/** Waits until the section shows a loaded mode as `mode`. */
+async function askingShown(mode: AskingChoice) {
   await waitFor(() => {
-    expect(askingSelect().textContent).toBe(mode);
+    expect(askingChoice(mode)).toBeChecked();
   });
 }
 
@@ -3941,14 +3978,13 @@ describe("asking mode", () => {
   it("saves a mode for one bot only, and leaves the approvals alone", async () => {
     const user = userEvent.setup();
     const view = await showBot();
-    await askingShown("Balanced");
-    expect(
-      (await openOptions(user, askingSelect())).map(
-        (option) => option.textContent,
-      ),
-    ).toEqual(["Autonomous", "Balanced", "Collaborative"]);
+    await askingShown("Normally");
+    // Each says what the bot does with it, not only its name.
+    for (const name of ["Rarely", "Normally", "Often"] as const) {
+      expect(askingChoice(name)).toHaveAccessibleDescription(/Asks /u);
+    }
 
-    await pickOption(user, askingSelect(), "Collaborative");
+    await user.click(askingChoice("Often"));
     await waitFor(() => {
       expect(askingStatus()).toHaveTextContent("Saved.");
     });
@@ -3958,26 +3994,26 @@ describe("asking mode", () => {
     expect(modeSelect().textContent).toBe("Auto");
 
     await chooseBot(view, "Second");
-    await askingShown("Balanced");
+    await askingShown("Normally");
     expect(askingStatus()).toBeEmptyDOMElement();
     await chooseBot(view, "Helper");
-    await askingShown("Collaborative");
+    await askingShown("Often");
     expect(askingWrites()).toHaveLength(1);
   });
 
   it("writes only the newest of the modes chosen during a save, also the one it started from", async () => {
     const user = userEvent.setup();
     await showBot();
-    await askingShown("Balanced");
+    await askingShown("Normally");
     const release = hold("POST /api/ai/asking");
 
-    await pickOption(user, askingSelect(), "Collaborative");
+    await user.click(askingChoice("Often"));
     await waitFor(() => {
       expect(askingWrites()).toHaveLength(1);
     });
-    await pickOption(user, askingSelect(), "Autonomous");
-    await pickOption(user, askingSelect(), "Balanced");
-    expect(askingSelect().textContent).toBe("Balanced");
+    await user.click(askingChoice("Rarely"));
+    await user.click(askingChoice("Normally"));
+    expect(askingChoice("Normally")).toBeChecked();
     expect(askingWrites()).toHaveLength(1);
 
     release();
@@ -3988,22 +4024,22 @@ describe("asking mode", () => {
       { bot_id: 1, mode: "collaborative" },
       { bot_id: 1, mode: "balanced" },
     ]);
-    expect(askingSelect().textContent).toBe("Balanced");
+    expect(askingChoice("Normally")).toBeChecked();
   });
 
   it("follows another device's change, and only an asking one", async () => {
     const { update } = await showBot();
-    await askingShown("Balanced");
+    await askingShown("Normally");
     const before = askingLoads();
 
     server.asking.set(1, "autonomous");
     update({ revision: 2n, approvalsRevision: 2n, learningRevision: 2n });
     await act(() => Promise.resolve());
     expect(askingLoads()).toBe(before);
-    expect(askingSelect().textContent).toBe("Balanced");
+    expect(askingChoice("Normally")).toBeChecked();
 
     update({ askingRevision: 3n });
-    await askingShown("Autonomous");
+    await askingShown("Rarely");
     expect(askingLoads()).toBe(before + 1);
     expect(askingWrites()).toEqual([]);
   });
@@ -4011,22 +4047,22 @@ describe("asking mode", () => {
   it("keeps a mode the engine did not save until a retry", async () => {
     const user = userEvent.setup();
     await showBot();
-    await askingShown("Balanced");
+    await askingShown("Normally");
     server.offline.add("POST /api/ai/asking");
 
-    await pickOption(user, askingSelect(), "Autonomous");
+    await user.click(askingChoice("Rarely"));
     expect(
       await within(askingSection()).findByText(
         "Not saved: the engine is unreachable.",
       ),
     ).toBeInTheDocument();
-    expect(askingSelect().textContent).toBe("Autonomous");
+    expect(askingChoice("Rarely")).toBeChecked();
     expect(within(approvalsSection()).queryByRole("alert")).toBeNull();
 
     server.offline.clear();
     await user.click(
       within(askingSection()).getByRole("button", {
-        name: "Retry saving asking mode",
+        name: "Retry saving how often it asks back",
       }),
     );
     await waitFor(() => {
@@ -4040,9 +4076,9 @@ describe("asking mode", () => {
   it("lets another device's mode win over an unsaved failed one", async () => {
     const user = userEvent.setup();
     const { update } = await showBot();
-    await askingShown("Balanced");
+    await askingShown("Normally");
     server.offline.add("POST /api/ai/asking");
-    await pickOption(user, askingSelect(), "Autonomous");
+    await user.click(askingChoice("Rarely"));
     await within(askingSection()).findByText(
       "Not saved: the engine is unreachable.",
     );
@@ -4050,7 +4086,7 @@ describe("asking mode", () => {
     server.offline.clear();
     server.asking.set(1, "collaborative");
     update({ askingRevision: 4n });
-    await askingShown("Collaborative");
+    await askingShown("Often");
     expect(askingStatus()).toHaveTextContent("Changed on another device.");
     expect(within(askingSection()).queryByRole("alert")).toBeNull();
     expect(askingWrites()).toEqual([]);
@@ -4064,20 +4100,20 @@ describe("asking mode", () => {
 
     expect(
       await within(askingSection()).findByText(
-        "The asking mode is not available right now.",
+        "How often it asks back is not available right now.",
       ),
     ).toBeInTheDocument();
-    expect(within(askingSection()).queryByRole("combobox")).toBeNull();
+    expect(within(askingSection()).queryByRole("radio")).toBeNull();
     // The approvals still work.
     await modeShown("Auto");
 
     server.offline.clear();
     await user.click(
       within(askingSection()).getByRole("button", {
-        name: "Retry loading asking mode",
+        name: "Retry loading how often it asks back",
       }),
     );
-    await askingShown("Autonomous");
+    await askingShown("Rarely");
     expect(askingWrites()).toEqual([]);
   });
 
@@ -4088,86 +4124,187 @@ describe("asking mode", () => {
 
     expect(
       await within(askingSection()).findByText(
-        "This bot's asking mode is not available yet.",
+        "How often this bot asks back is not available yet.",
       ),
     ).toBeInTheDocument();
-    expect(within(askingSection()).queryByRole("combobox")).toBeNull();
+    expect(within(askingSection()).queryByRole("radio")).toBeNull();
     expect(askingWrites()).toEqual([]);
   });
+});
 
-  it("forgets a bot's remembered answers only once confirmed, keeping its mode", async () => {
-    server.asking.set(1, "autonomous");
-    const user = userEvent.setup();
+/** The section of what the bot remembers, on its tab. */
+function answersSection() {
+  showTab("General");
+  return screen.getByRole("region", { name: "Remembered answers" });
+}
+
+/** The listed questions, from the newest on. */
+function questions(scope: HTMLElement) {
+  return within(scope)
+    .queryAllByRole("listitem")
+    .map((row) => row.textContent);
+}
+
+/** `count` answers, the newest first. */
+function remembered(count: number): readonly FakeAnswer[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `answer-${String(index + 1)}`,
+    question: `Question ${String(index + 1)}?`,
+    answer: `Answer ${String(index + 1)}`,
+    saved_at_ms: Date.now() - index * 86_400_000,
+  }));
+}
+
+/** The requests to forget one answer so far. */
+function forgotten(): unknown[] {
+  return posts("/api/ai/asking/answers/delete");
+}
+
+describe("remembered answers", () => {
+  it("shows the newest ones in words, and says when there are none", async () => {
+    const saved_at_ms = Date.now();
+    server.answers.set(1, [
+      { id: "a", question: "How many?", answer: 7.5, saved_at_ms },
+      { id: "b", question: "Send it?", answer: true, saved_at_ms },
+      {
+        id: "c",
+        question: "Which ones?",
+        answer: ["Short", "Quiet"],
+        saved_at_ms: Date.UTC(2001, 4, 3),
+      },
+    ]);
     const view = await showBot();
-    await askingShown("Autonomous");
-    const forget = within(askingSection()).getByRole("button", {
-      name: "Forget remembered answers",
+    await waitFor(() => {
+      expect(questions(answersSection())).toEqual([
+        expect.stringMatching(/^How many\?7\.5/u),
+        expect.stringMatching(/^Send it\?Yes/u),
+        // An old one says its year.
+        expect.stringMatching(/^Which ones\?Short, Quiet.*2001/u),
+      ]);
     });
-
-    // Keep has the focus, so Enter keeps the answers, as Escape does.
-    await user.click(forget);
+    // All of them show, so nothing opens more.
     expect(
-      within(askingSection()).getByRole("button", { name: "Keep" }),
-    ).toHaveFocus();
-    await user.keyboard("{Enter}");
-    expect(forget).toHaveFocus();
-    await user.click(forget);
-    await user.keyboard("{Escape}");
-    expect(forget).toHaveFocus();
-    expect(forget).toHaveAttribute("aria-expanded", "false");
-    expect(askingWrites()).toEqual([]);
+      within(answersSection()).queryByRole("button", { name: /^Show all/u }),
+    ).toBeNull();
 
-    const release = hold("POST /api/ai/asking");
-    await user.click(forget);
-    await user.click(
-      within(askingSection()).getByRole("button", { name: "Forget answers" }),
-    );
-    expect(forget).toHaveFocus();
-    expect(within(askingSection()).getByText("Forgetting…")).toBeVisible();
-    // Nothing more can be asked for while it runs.
-    await user.click(forget);
-    expect(forget).toHaveAttribute("aria-expanded", "false");
-    release();
-    expect(
-      await within(askingSection()).findByText("Forgotten."),
-    ).toBeVisible();
-    expect(askingWrites()).toEqual([{ bot_id: 1, forget: true }]);
-    expect(askingSelect().textContent).toBe("Autonomous");
-    expect(askingStatus()).toBeEmptyDOMElement();
-
-    // Another bot's answers were not forgotten, and it does not say so.
     await chooseBot(view, "Second");
-    await askingShown("Balanced");
-    expect(within(askingSection()).queryByText("Forgotten.")).toBeNull();
+    expect(
+      await within(answersSection()).findByText("No remembered answers yet."),
+    ).toBeVisible();
+    expect(
+      within(answersSection()).queryByRole("button", { name: "Forget all" }),
+    ).toBeNull();
   });
 
-  it("says when the answers were not forgotten, and tries again", async () => {
+  it("forgets one on the second press, and moves on to the next", async () => {
+    server.answers.set(1, remembered(3));
     const user = userEvent.setup();
     await showBot();
-    await askingShown("Balanced");
-    server.offline.add("POST /api/ai/asking");
+    const forget = await screen.findByRole("button", {
+      name: "Forget the answer to Question 2?",
+    });
+    await user.click(forget);
+    expect(forget).toHaveAccessibleName(
+      "Confirm: Forget the answer to Question 2?",
+    );
+    expect(forgotten()).toEqual([]);
+    // Another press elsewhere takes it back.
     await user.click(
-      within(askingSection()).getByRole("button", {
-        name: "Forget remembered answers",
-      }),
+      screen.getByRole("button", { name: "Forget the answer to Question 1?" }),
     );
-    await user.click(
-      within(askingSection()).getByRole("button", { name: "Forget answers" }),
-    );
-    expect(await within(askingSection()).findByRole("alert")).toHaveTextContent(
-      "Not forgotten: the engine is unreachable.",
-    );
-    expect(within(askingSection()).queryByText("Forgotten.")).toBeNull();
+    expect(forget).toHaveAccessibleName("Forget the answer to Question 2?");
+    await pressTwice(user, forget);
+    await waitFor(() => {
+      expect(questions(answersSection())).toHaveLength(2);
+    });
+    expect(forgotten()).toEqual([{ bot_id: 1, id: "answer-2" }]);
+    expect(
+      within(answersSection()).getByText("Forgotten."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Forget the answer to Question 3?" }),
+    ).toHaveFocus();
+  });
+
+  it("keeps one that the engine could not forget, and says so", async () => {
+    server.answers.set(1, remembered(1));
+    const user = userEvent.setup();
+    await showBot();
+    const forget = await screen.findByRole("button", {
+      name: "Forget the answer to Question 1?",
+    });
+    server.offline.add("POST /api/ai/asking/answers/delete");
+    await pressTwice(user, forget);
+    expect(
+      await within(answersSection()).findByRole("alert"),
+    ).toHaveTextContent("Not forgotten: the engine is unreachable.");
+    expect(questions(answersSection())).toHaveLength(1);
 
     server.offline.clear();
-    await user.click(
-      within(askingSection()).getByRole("button", { name: "Try again" }),
-    );
+    await pressTwice(user, forget);
     expect(
-      await within(askingSection()).findByText("Forgotten."),
+      await within(answersSection()).findByText("No remembered answers yet."),
     ).toBeVisible();
-    expect(within(askingSection()).queryByRole("alert")).toBeNull();
+    expect(within(answersSection()).queryByRole("alert")).toBeNull();
+  });
+
+  it("opens all of them, which takes several reads, and returns to the button", async () => {
+    server.answers.set(1, remembered(40));
+    const user = userEvent.setup();
+    await showBot();
+    const all = await screen.findByRole("button", { name: /^Show all/u });
+    expect(all).toHaveTextContent("40");
+    expect(questions(answersSection())).toHaveLength(3);
+
+    await user.click(all);
+    const list = await screen.findByRole("dialog", {
+      name: "Remembered answers",
+    });
+    await waitFor(() => {
+      expect(questions(list)).toHaveLength(40);
+    });
+    expect(questions(list)[39]).toMatch(/^Question 40\?/u);
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(all).toHaveFocus();
+    });
+  });
+
+  it("forgets all of them only once confirmed, keeping how often it asks", async () => {
+    server.asking.set(1, "autonomous");
+    server.answers.set(1, remembered(5));
+    const user = userEvent.setup();
+    await showBot();
+    await askingShown("Rarely");
+    const forget = await screen.findByRole("button", { name: "Forget all" });
+    await user.click(forget);
+    expect(askingWrites()).toEqual([]);
+    await user.click(
+      screen.getByRole("heading", { name: "Remembered answers" }),
+    );
+    await pressTwice(user, forget);
+    expect(
+      await within(answersSection()).findByText("No remembered answers yet."),
+    ).toBeVisible();
     expect(askingWrites()).toEqual([{ bot_id: 1, forget: true }]);
+    expect(askingChoice("Rarely")).toBeChecked();
+  });
+
+  it("says when they cannot be read, and reads them again", async () => {
+    server.answers.set(1, remembered(2));
+    server.offline.add("POST /api/ai/asking/answers");
+    const user = userEvent.setup();
+    await showBot();
+    expect(
+      await within(answersSection()).findByRole("alert"),
+    ).toHaveTextContent("Could not load the remembered answers.");
+    server.offline.clear();
+    await user.click(
+      within(answersSection()).getByRole("button", { name: "Try again" }),
+    );
+    await waitFor(() => {
+      expect(questions(answersSection())).toHaveLength(2);
+    });
   });
 });
 

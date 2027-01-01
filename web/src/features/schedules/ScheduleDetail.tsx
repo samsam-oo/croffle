@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import { Badge, Button, ConfirmDialog, DetailDialog } from "../../ui";
+import { Badge, Button, ConfirmDialog, DetailPage } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { replyErrorMessage } from "../chat/text";
 import { ConnectionActions } from "../settings/ConnectionRow";
@@ -215,7 +215,7 @@ function RecentRuns({
   );
 }
 
-/** One schedule with everything about it: a dialog, on a phone a sheet. */
+/** One schedule with everything about it. */
 export function ScheduleDetail({
   engineKey,
   online,
@@ -336,13 +336,11 @@ export function ScheduleDetail({
     </Button>
   );
   return (
-    <DetailDialog
+    <DetailPage
       title={
         kind === "prompt" ? t("schedules.prompt") : t("schedules.reminder")
       }
-      description={t("schedules.schedule")}
       onClose={onClose}
-      onEscape={undefined}
       returnFocus={returnFocus}
       action={
         <ConnectionActions
@@ -460,6 +458,6 @@ export function ScheduleDetail({
         now={now}
         onOpenChat={onOpenChat}
       />
-    </DetailDialog>
+    </DetailPage>
   );
 }

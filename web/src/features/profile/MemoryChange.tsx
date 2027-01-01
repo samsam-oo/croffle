@@ -162,6 +162,7 @@ function ChangeDialog({
         </Button>
       </DialogTrigger>
       <DialogContent
+        size="drawer"
         aria-describedby={undefined}
         aria-busy={busy || undefined}
         dirty={draft !== opened}
@@ -175,7 +176,7 @@ function ChangeDialog({
             <Textarea
               value={draft}
               rows={6}
-              className="composer-field-large font-normal"
+              className="max-h-max font-normal"
               autoComplete="off"
               readOnly={busy || conflict}
               onChange={(event) => {

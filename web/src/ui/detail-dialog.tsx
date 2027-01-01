@@ -1,4 +1,11 @@
-import type { ReactNode, RefObject } from "react";
+import {
+  createContext,
+  useContext,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
 
 import {
   Dialog,
@@ -63,6 +70,29 @@ export function detailContentProps(
   } satisfies DialogContentProps;
 }
 
+/** Where a `DetailFooter` goes; undefined where it stays in its place. */
+const FooterContext = createContext<HTMLElement | null | undefined>(undefined);
+
+/**
+ * The `footer` of a `DetailPage`, from within its children, for what only they
+ * know, such as whether there is something to save.
+ */
+export function DetailFooter({ children }: { readonly children: ReactNode }) {
+  const slot = useContext(FooterContext);
+  if (slot === undefined) return <DialogFooter>{children}</DialogFooter>;
+  return slot === null
+    ? null
+    : createPortal(
+        <DialogFooter>
+          {/* One row on a phone too, where a footer stacks its buttons. */}
+          <div className="flex w-full min-w-0 items-center justify-end gap-2">
+            {children}
+          </div>
+        </DialogFooter>,
+        slot,
+      );
+}
+
 /**
  * The details of something in a list or a message, or a form about it, in the
  * same panel as every dialog. Open for as long as it is rendered: `onClose`
@@ -97,7 +127,7 @@ export function DetailDialog({
   readonly returnFocus: RefObject<HTMLElement | null>;
   /** Without an exit, for what shows or takes a secret; see `Dialog`. */
   readonly instant?: boolean | undefined;
-  readonly size?: "form" | "wide";
+  readonly size?: "form" | "wide" | "drawer" | undefined;
   /** What closes it; see `DialogContent`. */
   readonly dismiss?: DialogContentProps["dismiss"];
   readonly dirty?: boolean;
@@ -106,6 +136,7 @@ export function DetailDialog({
   readonly footer?: ReactNode;
   readonly children: ReactNode;
 }) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   return (
     <Dialog
       open
@@ -127,7 +158,11 @@ export function DetailDialog({
             {description}
           </DialogDescription>
         </DialogHeader>
-        <DialogBody>{children}</DialogBody>
+        <DialogBody>
+          <FooterContext value={slot}>{children}</FooterContext>
+        </DialogBody>
+        {/* Not a div, which the body looks for after itself. */}
+        <section ref={setSlot} className="contents" />
         {footer === undefined || footer === null ? null : (
           <DialogFooter>{footer}</DialogFooter>
         )}

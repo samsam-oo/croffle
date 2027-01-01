@@ -19,13 +19,11 @@ import {
   Button,
   buttonVariants,
   cn,
-  Dialog,
+  DetailPage,
   DialogExit,
-  DialogTrigger,
   Input,
   SettingsGroup,
   SettingsSection,
-  DetailDialog,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
 import { watch } from "../connection/changes";
@@ -55,7 +53,7 @@ import { Problem } from "./Problem";
 /** The search target and detail route for MCP servers. */
 export const MCP_TARGET = "mcp";
 
-/** A request of the page; `add` belongs to the new-server dialog. */
+/** A request of the page; `add` belongs to the form for a new server. */
 type Step = "add" | "assign" | "update" | "remove";
 
 /** A sign-in request of one server. */
@@ -65,7 +63,7 @@ type SignInStep = "start" | "cancel" | "disconnect";
 type Detail = "access" | "signin" | "edit";
 
 /**
- * A question in a server's dialog that waits for an answer, never in the
+ * A question on a server's page that waits for an answer, never in the
  * address: about the removal (below what is open), or about disconnecting (in
  * the sign-in).
  */
@@ -787,14 +785,14 @@ function SignInPanel({
 
 /**
  * One server: a single button that says what it is, who may use it, and its
- * state, and opens a dialog with the rest. The dialog names who calls the
+ * state, and opens a page with the rest. The page names who calls the
  * server and its endpoint or command in full, and has a section each for its
  * bots, where every change saves at once, its optional sign-in, which a server
  * called by a node never has, and its name and how it is reached, saved with a
- * button. The removal is in the dialog's menu and is
+ * button. The removal is in the page's menu and is
  * asked at its end, so what is open above it stays. Escape takes back a
- * question before it closes the dialog. A failure also shows under the
- * button, for a dialog closed before the answer.
+ * question before it closes the page. A failure also shows under the
+ * button, for a page closed before the answer.
  */
 function ServerRow({
   addButton,
@@ -1023,9 +1021,8 @@ function ServerRow({
       )}
       <DialogExit>
         {detail === null ? null : (
-          <DetailDialog
+          <DetailPage
             title={name}
-            description={t("mcp.server")}
             onClose={onClose}
             onEscape={question === null ? undefined : keep}
             returnFocus={returnFocus}
@@ -1167,7 +1164,7 @@ function ServerRow({
                 onKeep={keep}
               />
             ) : null}
-          </DetailDialog>
+          </DetailPage>
         )}
       </DialogExit>
     </div>
@@ -1177,10 +1174,10 @@ function ServerRow({
 /**
  * Settings → Integrations: servers called by the engine or by a paired node,
  * whose tools the bots given access may call through the agent's `/mcp`
- * tool. A server is added in a dialog, which stays open while the engine
+ * tool. A server is added on a page of its own, which stays open while the engine
  * registers it, for the chosen bots only; access changes save at once (one
  * request at a time, the newest choice last), its name and how it is reached
- * with a button that closes the dialog, and removal asks first. A server
+ * with a button that closes its page, and removal asks first. A server
  * the engine calls may be signed in to with OAuth, one sign-in shared by its
  * bots; its outcome arrives through the RPC subscription. Reloads
  * when any device changes the servers or a sign-in (`revision`); the servers
@@ -1188,7 +1185,7 @@ function ServerRow({
  * old value in between. The address says which section of which server is
  * open, or the form for a new one (see `useSettingsSheet`). Going between a
  * server's sections replaces the address, so one Back returns to the list, as
- * closing any of the dialogs does.
+ * closing any of the pages does.
  */
 export function McpPage({
   engineKey,
@@ -1731,56 +1728,52 @@ export function McpPage({
         ) : undefined
       }
       action={
-        <Dialog
-          open={adding}
-          onOpenChange={(next) => {
-            // No form opens at the limit, and a registration that runs keeps
-            // its form until it is answered.
-            if (next ? full : pending?.step === "add") return;
-            if (next) show("new");
-            else close();
+        <Button
+          ref={addButton}
+          variant="secondary"
+          size="sm"
+          disabled={servers === null}
+          // At the limit it stays focusable: the focus returns here after
+          // the last server is added, and it says why it is unavailable.
+          aria-disabled={full ? true : undefined}
+          aria-describedby={full ? limitId : undefined}
+          className="
+            aria-disabled:cursor-not-allowed aria-disabled:opacity-50
+            aria-disabled:hover:bg-secondary
+            aria-disabled:hover:text-secondary-foreground
+            aria-disabled:active:bg-secondary
+            aria-disabled:active:text-secondary-foreground
+          "
+          onClick={() => {
+            if (!full) show("new");
           }}
         >
-          <DialogTrigger asChild>
-            <Button
-              ref={addButton}
-              variant="secondary"
-              size="sm"
-              disabled={servers === null}
-              // At the limit it stays focusable: the focus returns here after
-              // the last server is added, and it says why it is unavailable.
-              aria-disabled={full ? true : undefined}
-              aria-describedby={full ? limitId : undefined}
-              className="
-                aria-disabled:cursor-not-allowed aria-disabled:opacity-50
-                aria-disabled:hover:bg-secondary
-                aria-disabled:hover:text-secondary-foreground
-                aria-disabled:active:bg-secondary
-                aria-disabled:active:text-secondary-foreground
-              "
-            >
-              <Plus aria-hidden="true" className="size-4" />
-              {t("mcp.form.add")}
-            </Button>
-          </DialogTrigger>
-          {adding && servers !== null ? (
-            <AddServer
-              nodes={nodes}
-              bots={bots}
-              labels={labels}
-              botId={botId}
-              servers={servers}
-              busy={busy}
-              adding={pending?.step === "add"}
-              failure={addFailure}
-              onAdd={add}
-            />
-          ) : null}
-        </Dialog>
+          <Plus aria-hidden="true" className="size-4" />
+          {t("mcp.form.add")}
+        </Button>
       }
     >
+      <DialogExit>
+        {adding && servers !== null ? (
+          <AddServer
+            nodes={nodes}
+            bots={bots}
+            labels={labels}
+            botId={botId}
+            servers={servers}
+            busy={busy}
+            adding={pending?.step === "add"}
+            failure={addFailure}
+            returnFocus={addButton}
+            onAdd={add}
+            onClose={() => {
+              close();
+            }}
+          />
+        ) : null}
+      </DialogExit>
       <Announcer note={note} />
-      {/* Back can leave the dialog before the engine refuses its server. */}
+      {/* Back can leave the form before the engine refuses its server. */}
       <Problem>{adding ? null : addFailure}</Problem>
       <SettingsGroup>
         {servers === null ? (

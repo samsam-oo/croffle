@@ -35,21 +35,33 @@ export default {
   "policies.approvals.manage.hint":
     "Change bots, models, nodes, channels and other settings.",
 
-  "policies.asking": "Asking",
-  "policies.asking.name": "asking mode",
-  "policies.asking.unavailable": "The asking mode is not available right now.",
-  "policies.asking.stale": "Could not refresh the asking mode.",
-  "policies.asking.missing": "This bot's asking mode is not available yet.",
-  "policies.asking.mode": "Asking mode",
-  "policies.asking.autonomous": "Autonomous",
-  "policies.asking.balanced": "Balanced",
-  "policies.asking.collaborative": "Collaborative",
   "policies.asking.remembered": "Remembered answers",
-  "policies.asking.forget": "Forget {answers}",
-  "policies.asking.forget.answers": "remembered answers",
-  "policies.asking.forget.question": "Forget every answer this bot remembers?",
-  "policies.asking.forget.confirm": "Forget answers",
-  "policies.asking.forget.keep": "Keep",
+  "policies.asking": "How often it asks back",
+  "policies.asking.name": "how often it asks back",
+  "policies.asking.unavailable":
+    "How often it asks back is not available right now.",
+  "policies.asking.stale": "Could not refresh how often it asks back.",
+  "policies.asking.missing":
+    "How often this bot asks back is not available yet.",
+  "policies.asking.autonomous": "Rarely",
+  "policies.asking.autonomous.hint":
+    "Asks only when it cannot go on properly without an answer, or when a wrong guess would cost a lot or be hard to undo. Otherwise it picks something that can be undone and tells you what it assumed.",
+  "policies.asking.balanced": "Normally",
+  "policies.asking.balanced.hint":
+    "Asks when it cannot find out by itself and the answer changes the result a lot.",
+  "policies.asking.collaborative": "Often",
+  "policies.asking.collaborative.hint":
+    "Asks before every important choice, such as taste, direction or scope, with what it recommends. It decides small things by itself.",
+  "policies.asking.approvals":
+    "Asking back is not approving. Your approval settings stay the same whatever you choose.",
+  "policies.asking.remembered.hint":
+    "What the bot remembers so that it does not ask the same again. Once you forget an answer, it asks again when it needs to.",
+  "policies.asking.remembered.none": "No remembered answers yet.",
+  "policies.asking.remembered.failed": "Could not load the remembered answers.",
+  "policies.asking.remembered.all": "Show all",
+  "policies.asking.remembered.count": { one: "{count}", other: "{count}" },
+  "policies.asking.forget.all": "Forget all",
+  "policies.asking.forget.one": "Forget the answer to {question}",
   "policies.asking.forgetting": "Forgetting…",
   "policies.asking.forgotten": "Forgotten.",
   "policies.asking.forget.refused": "Not forgotten: the engine refused this.",

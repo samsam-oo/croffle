@@ -15,7 +15,7 @@ import {
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
-  DetailDialog,
+  DetailPage,
   Dialog,
   DialogContent,
   DialogExit,
@@ -23,7 +23,6 @@ import {
   DialogTitle,
   SettingsGroup,
   SettingsSection,
-  useHeld,
   usePhoneLayout,
   useUnsaved,
 } from "../../ui";
@@ -65,13 +64,13 @@ export const INTEGRATIONS_TARGET = "integrations";
 type Detail = "access" | "edit";
 
 /**
- * What an account shows below its row, or on a phone in its sheet. The
+ * What an account shows below its row, or on a phone on its page. The
  * question how to disconnect takes the place of what is open and is never in
  * the address.
  */
 type View = Detail | "disconnect";
 
-/** The dialog on top of the page; all of them share one window. */
+/** What is open over the page: a dialog, or the page that connects an app. */
 type Open =
   | { readonly kind: "profile" }
   | { readonly kind: "key"; readonly profile: api.Profile }
@@ -140,7 +139,7 @@ function Panel({
 
 /**
  * A new label for an account; its ID and bots stay. On a phone the button
- * that saves it is in the footer of the sheet.
+ * that saves it is in the bar of the page.
  */
 function LabelForm({
   id,
@@ -179,7 +178,7 @@ function LabelForm({
         autoComplete="off"
         enterKeyHint="done"
         readOnly={busy}
-        // On a phone it would open the keyboard over the sheet.
+        // On a phone it would open the keyboard over the page.
         autoFocus={!phone}
         onChange={(event) => {
           setLabel(event.target.value);
@@ -277,7 +276,7 @@ function Disconnect({
  * provider would not give up only offers to try again or forget it. One taken
  * over from Composio is signed in there, never here. Escape closes whatever
  * the row opened. On a phone the row is one button, and all of this is in the
- * sheet it opens.
+ * page it opens.
  */
 function AccountRow({
   account,
@@ -293,7 +292,7 @@ function AccountRow({
   connectable,
   failure,
   phone,
-  sheet,
+  opened,
   note,
   rowRef,
   returnFocus,
@@ -320,16 +319,16 @@ function AccountRow({
   readonly connectable: boolean;
   readonly failure: string | null;
   readonly phone: boolean;
-  /** On a phone, whether its sheet shows `view`. */
-  readonly sheet: boolean;
-  /** What an action did, announced in the sheet, which hides the page. */
+  /** On a phone, whether its page shows `view`. */
+  readonly opened: boolean;
+  /** What an action did, announced there, as it hides the list. */
   readonly note: string | null;
   /** The button that is the row on a phone. */
   readonly rowRef: Ref<HTMLButtonElement>;
-  /** What gets the focus once the sheet closes. */
+  /** What gets the focus once that page closes. */
   readonly returnFocus: RefObject<HTMLElement | null>;
   readonly onView: (view: View | null) => void;
-  /** Closes the sheet, with any question in it. */
+  /** Closes the page, with any question in it. */
   readonly onClose: () => void;
   readonly onAssign: (access: api.Access) => void;
   readonly onRename: (label: string) => void;
@@ -509,7 +508,7 @@ function AccountRow({
             show(account.status === "reconnect" ? "edit" : "access");
           }}
         />
-        {failure === null || sheet ? null : (
+        {failure === null || opened ? null : (
           <p
             role="alert"
             className="px-3 pb-2 text-sm wrap-break-word text-destructive"
@@ -518,10 +517,9 @@ function AccountRow({
           </p>
         )}
         <DialogExit>
-          {sheet ? (
-            <DetailDialog
+          {opened ? (
+            <DetailPage
               title={name}
-              description={t("integrations.account.sheet")}
               onClose={onClose}
               returnFocus={returnFocus}
               footer={
@@ -590,7 +588,7 @@ function AccountRow({
                   </div>
                 </>
               )}
-            </DetailDialog>
+            </DetailPage>
           ) : null}
         </DialogExit>
       </div>
@@ -848,7 +846,7 @@ function ProfileRow({
  * profile already has, or to picking an app. Access changes save at once (one
  * request at a time, the newest choice last). Reloads when any device changes
  * them (`revision`). The address says which account's access or label is open
- * (see `useSettingsSheet`): below its row, or on a phone in a sheet.
+ * (see `useSettingsSheet`): below its row, or on a phone on its page.
  */
 export function IntegrationsPage({
   engineKey,
@@ -880,9 +878,9 @@ export function IntegrationsPage({
   const opener = useRef<HTMLElement | null>(null);
   /** The account rows on a phone, by account. */
   const rows = useRef(new Map<string, HTMLButtonElement>());
-  /** The account whose sheet shows, for work that ends late. */
-  const shownSheet = useRef<string | null>(null);
-  /** What gets the focus once the sheet closes. */
+  /** The account whose page shows, for work that ends late. */
+  const shownPage = useRef<string | null>(null);
+  /** What gets the focus once that page closes. */
   const returnFocus = useRef<HTMLElement | null>(null);
   /** A change runs: set at once, so a second one cannot slip through. */
   const working = useRef(false);
@@ -912,8 +910,6 @@ export function IntegrationsPage({
   /** What a change left behind at the provider, for the user to finish. */
   const [leftover, setLeftover] = useState<Leftover | null>(null);
   const [dialog, setDialog] = useState<Open | null>(null);
-  /** Also of the one that has just closed. */
-  const dialogKind = useHeld(dialog?.kind, dialog === null);
   /** A request of the dialog runs, so it must not close. */
   const [held, setHeld] = useState(false);
   const labels = useMemo(() => botLabels(bots), [bots]);
@@ -942,30 +938,30 @@ export function IntegrationsPage({
     if (gone) show(null, null, "replace");
   }, [gone, show]);
 
-  // One sheet at a time, and none under the dialog.
-  const sheetAccount = asking ?? openId;
-  const sheetId =
+  // None under a dialog, but one that connects it again opens over it.
+  const pageAccount = asking ?? openId;
+  const pageId =
     phone &&
-    dialog === null &&
-    state?.accounts.some((account) => account.id === sheetAccount) === true
-      ? sheetAccount
+    (dialog === null || dialog.kind === "connect") &&
+    state?.accounts.some((account) => account.id === pageAccount) === true
+      ? pageAccount
       : null;
   useLayoutEffect(() => {
-    shownSheet.current = sheetId;
-    if (sheetId !== null) {
-      returnFocus.current = rows.current.get(sheetId) ?? null;
+    shownPage.current = pageId;
+    if (pageId !== null) {
+      returnFocus.current = rows.current.get(pageId) ?? null;
     }
-  }, [sheetId]);
+  }, [pageId]);
 
   /**
    * Moves the focus on from a control of an account that its own action took
-   * away. A sheet keeps the focus and returns it to the row when it closes,
+   * away. Its page keeps the focus and returns it to the row when it closes,
    * unless that row goes too (`removed`).
    */
   const moveFocus = (accountId: string, removed: boolean) => {
-    if (shownSheet.current === null) {
+    if (shownPage.current === null) {
       connectButton.current?.focus();
-    } else if (removed && shownSheet.current === accountId) {
+    } else if (removed && shownPage.current === accountId) {
       returnFocus.current = connectButton.current;
     }
   };
@@ -979,7 +975,7 @@ export function IntegrationsPage({
     setAsking(null);
     if (view !== null) {
       if (openId !== accountId || detail !== view) {
-        // Back leaves a sheet whichever of its sections were looked at.
+        // Back leaves its page whichever of its sections were looked at.
         show(
           accountId,
           view,
@@ -995,7 +991,7 @@ export function IntegrationsPage({
     }
   };
 
-  const closeSheet = () => {
+  const closePage = () => {
     // A question ends with what the address opens, if that opens anything.
     if (openId !== null) close();
     else setAsking(null);
@@ -1111,8 +1107,8 @@ export function IntegrationsPage({
         // Its bots are gone either way.
         unsaved.current.delete(account.id);
         setEdits(new Map(unsaved.current));
-        if (revoke && !deleted && shownSheet.current === account.id) {
-          // Its sheet stays, with what went wrong and how to try again.
+        if (revoke && !deleted && shownPage.current === account.id) {
+          // Its page stays, with what went wrong and how to try again.
           setAsking(null);
         } else {
           closeAccount(account.id, () => {
@@ -1136,8 +1132,8 @@ export function IntegrationsPage({
         }
       },
       () => {
-        // A sheet stays and shows why.
-        if (shownSheet.current === account.id) return;
+        // Its page stays and shows why.
+        if (shownPage.current === account.id) return;
         // The account may be unusable by now; the reload shows it.
         moveFocus(account.id, false);
         closeAccount(account.id);
@@ -1277,7 +1273,7 @@ export function IntegrationsPage({
                       failure?.id === account.id ? t(failure.text) : null
                     }
                     phone={phone}
-                    sheet={sheetId === account.id}
+                    opened={pageId === account.id}
                     note={note}
                     rowRef={(button) => {
                       if (button === null) rows.current.delete(account.id);
@@ -1285,11 +1281,11 @@ export function IntegrationsPage({
                     }}
                     returnFocus={returnFocus}
                     onView={(next) => {
-                      // The sheet announces only what happens in it.
+                      // The page announces only what happens in it.
                       if (phone) setNote(null);
                       showView(account.id, next);
                     }}
-                    onClose={closeSheet}
+                    onClose={closePage}
                     onAssign={(access) => {
                       assign(account.id, access);
                     }}
@@ -1315,8 +1311,7 @@ export function IntegrationsPage({
                           profileId: account.profileId,
                           reconnect: account,
                         },
-                        // The dialog replaces the sheet and its buttons.
-                        phone ? returnFocus.current : from,
+                        from,
                       );
                     }}
                     onDisconnect={(revoke) => {
@@ -1437,19 +1432,61 @@ export function IntegrationsPage({
           ) : null}
         </SettingsGroup>
       </SettingsSection>
+      <DialogExit>
+        {dialog?.kind !== "connect" ? null : (
+          <ConnectApp
+            engineKey={engineKey}
+            profiles={profiles}
+            accounts={accounts}
+            bots={bots}
+            labels={labels}
+            botId={botId}
+            profileId={dialog.profileId}
+            reconnect={dialog.reconnect}
+            full={full}
+            busy={held}
+            returnFocus={opener}
+            onAddProfile={() => {
+              setDialog({ kind: "profile" });
+            }}
+            onBusy={setHeld}
+            onDone={(done, oldKept) => {
+              const closeDialog = () => {
+                // The page it was opened from is closed by then.
+                if (phone && dialog.reconnect !== null) {
+                  opener.current = returnFocus.current;
+                }
+                if (opener.current?.isConnected !== true) {
+                  opener.current = connectButton.current;
+                }
+                setDialog(null);
+              };
+              // The page below must not show again on its way out.
+              if (dialog.reconnect === null) closeDialog();
+              else closeAccount(dialog.reconnect.id, closeDialog);
+              setNote(t(done.key, { name: done.name }));
+              setLeftover(oldKept ? { kind: "signIn", done } : null);
+              void load();
+            }}
+            onClose={() => {
+              setDialog(null);
+            }}
+          />
+        )}
+      </DialogExit>
       <Dialog
-        // The other two take a key.
-        instant={dialogKind !== "connect"}
-        open={dialog !== null}
+        // It takes a key.
+        instant
+        open={dialog !== null && dialog.kind !== "connect"}
         onOpenChange={(next) => {
           // A request that runs keeps its form until it is answered.
           if (!next && !held) setDialog(null);
         }}
       >
-        {dialog === null ? null : (
+        {dialog === null || dialog.kind === "connect" ? null : (
           <DialogContent
-            // A press outside does not lose a key typed in the other two.
-            dismiss={dialog.kind === "connect" ? "free" : "buttons"}
+            // A press outside does not lose a key typed in it.
+            dismiss="buttons"
             aria-describedby={undefined}
             aria-busy={held || undefined}
             // As in the MCP server dialog: the Settings window's shortcuts
@@ -1459,8 +1496,6 @@ export function IntegrationsPage({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              // The sheet that the dialog had replaced has the focus again.
-              if (shownSheet.current !== null) return;
               const from = opener.current;
               (from?.isConnected === true
                 ? from
@@ -1481,7 +1516,7 @@ export function IntegrationsPage({
                   onAdded={added}
                 />
               </>
-            ) : dialog.kind === "key" ? (
+            ) : (
               <ReplaceKey
                 engineKey={engineKey}
                 profile={dialog.profile}
@@ -1493,33 +1528,6 @@ export function IntegrationsPage({
                       name: dialog.profile.name,
                     }),
                   );
-                  void load();
-                }}
-              />
-            ) : (
-              <ConnectApp
-                engineKey={engineKey}
-                profiles={profiles}
-                accounts={accounts}
-                bots={bots}
-                labels={labels}
-                botId={botId}
-                profileId={dialog.profileId}
-                reconnect={dialog.reconnect}
-                full={full}
-                onAddProfile={() => {
-                  setDialog({ kind: "profile" });
-                }}
-                onBusy={setHeld}
-                onDone={(done, oldKept) => {
-                  const closeDialog = () => {
-                    setDialog(null);
-                  };
-                  // The sheet below must not show again on its way out.
-                  if (dialog.reconnect === null) closeDialog();
-                  else closeAccount(dialog.reconnect.id, closeDialog);
-                  setNote(t(done.key, { name: done.name }));
-                  setLeftover(oldKept ? { kind: "signIn", done } : null);
                   void load();
                 }}
               />

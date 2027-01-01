@@ -414,7 +414,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   do not widen chosen audiences; older engines see them as owner-only.
   Skill management is one dense table with filters and bulk
   actions (alternative A chosen by the owner 2026-12-31; details drafted in
-  proposed [0402](docs/adr/0402-manage-many-skills.md)).
+  proposed [0402](docs/adr/0402-manage-many-skills.md)). A skill opens on a page
+  that is edited in place
+  ([0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md), proposed).
   Update the engine and web client together.
   Not verified with real AI models.
 
@@ -1521,6 +1523,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   from the bottom as a sheet. A press above it or a swipe down closes it. With
   unsaved changes it first asks whether to discard them. Dialogs for secrets,
   codes and approvals close by their buttons only.
+  Since the proposed [0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)
+  (owner direction with confirmed drafts, 2027-01-01), what may grow longer than
+  the screen is no dialog: in Settings a page over the one it is opened from, and
+  from a chat a drawer at the right, which fills a phone. Back with unsaved
+  changes asks there too.
 - Motion in the web client (smoother motion asked for by the user,
   2026-12-22): moving between views, opening menus, and interaction
   feedback use short transitions. They follow the device's reduced-motion
@@ -2084,12 +2091,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   Bots are told to use cards even for one question. In a private direct chat,
   the bot can remember selected preferences in the turn receiving them without a
   checkbox ([0178](docs/adr/0178-question-cards-and-remembered-preferences.md),
-  proposed). Each bot has an **asking mode**, "Balanced" by default. Routes
+  proposed). Each bot has an **asking mode**, `balanced` by default, shown in its
+  settings as "How often it asks back" with a sentence for each choice. Routes
   `GET`/`POST /api/asking` and `/api/ai/asking`, migrations `0065`, `0066`
   and `0220`, plus `0221` for photo answers. Paired devices can list a bot's
   saved answers and forget one by [RPC](docs/rpc.md) (owner direction 2027-01-01;
   [0429](docs/adr/0429-individual-remembered-answers.md), proposed).
-  The list and hiding the timer on untimed cards are separate client work.
+  The bot's settings list them, with a button that forgets one on a second press
+  and a page with all of them
+  ([0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md), proposed).
+  Hiding the timer on untimed cards is separate client work.
   Not run with a real AI CLI.
 - Screen with the open conversation (after the owner questioned the
   Screen entry in the bot list, 2026-12-20; defaults in the proposed
@@ -2588,7 +2599,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   2026-12-24 (the user asked for a simpler structure instead of more
   switches; the tabs are drafted in the proposed
   [0136](docs/adr/0136-bot-settings-by-task.md)) that page has four
-  tabs: "General" with "Model order", "Asking", and "Automatic learning"
+  tabs: "General" with "Model order", "How often it asks back" (once "Asking"),
+  "Remembered answers" and "Automatic learning"
   (proposed
   [0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md));
   "Access" with the approvals and "Manage croffle" (proposed
@@ -3487,9 +3499,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [docs/documents.md](docs/documents.md#agent-tool-mcp) and
   [docs/security.md](docs/security.md#mcp-servers)): Settings →
   Integrations → MCP servers lists the registered remote MCP servers;
-  "Add server" opens the "Add MCP server" dialog over Settings, for a
+  "Add server" opens the page "Add MCP server" over the list, for a
   name, an endpoint URL, and access. Access, also changed in a
-  server's dialog (see "MCP servers and app accounts as short rows"
+  server's details (see "MCP servers and app accounts as short rows"
   below), is one list of checkboxes, "All" above the bots (next item);
   a new server starts without "All", and one with no bots is kept but
   disabled. Assignments save at once; removing asks
@@ -3548,7 +3560,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafted in the proposed
   [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md); reference in
   [docs/security.md](docs/security.md#mcp-servers)): a registered
-  server may be signed in from its dialog in Settings → Integrations → MCP
+  server may be signed in from its details in Settings → Integrations → MCP
   servers ("Sign-in"), optionally with a public client ID and scopes,
   through the OAuth authorization code flow with PKCE `S256` in a new
   browser tab, or from the app window (next item); servers without a
@@ -3680,16 +3692,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   server at every width, and each app account in windows narrower than
   48rem, where Settings shows one page at a time, is one compact row, a
   single button with its name, its address or identity, its bot access, and
-  its status or any problem. It opens the details in a dialog, on a phone a
-  sheet from the bottom, with "Bot access", "Sign-in" (servers the
+  its status or any problem. It opens the details on a page over the list
+  (since [0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)), with "Bot access", "Sign-in" (servers the
   engine calls), and "Edit". "More actions" (⋯) in its header holds
   "Remove" (servers and imported accounts), "Disconnect", or "Forget" (other
   accounts), which still ask first.
   The page addresses are the same, and one Back returns to the list, also
   after changing between the parts; closing does the same, and Back
-  does not open a closed dialog again, "Add MCP server" included. The exact
+  does not open a closed page again, "Add MCP server" included. The exact
   request of a card with which a bot asks to change croffle, an MCP sign-in
-  included, opens in such a sheet too, before and after the decision; the
+  included, opens in a drawer there, before and after the decision; the
   sign-in card there has "Deny", "Approve", and an icon for the request.
   Wider windows keep opening app accounts and these requests in place. No
   API, permission, or approval change. Not checked on a real phone.
@@ -4967,6 +4979,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Mention any of your bots in any private chat | proposed | Owner direction, 2026-12-29: other bots can be mentioned in a chat they are not part of, and in one-to-one chats too. [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md) drafts the rest: the guest that answers once without joining, the rules for names, an unknown `@` staying text in one-to-one chats, what a guest sees and may do, the catch-up of the chat's own bot, no learning, and the list in the app. Not tried with a real AI CLI. Open: acceptance, and whether a guest should be easy to add to a group for good. Amends 0047, 0063 and 0064 in part. What a guest may start is widened by 0336. Direct-chat guest calls superseded in part by 0377: one-to-one mentions are references only, while private-group user prose supports mentions anywhere. |
 | The chat list by touch, and a menu for each place | proposed | Owner directions with confirmed drafts, 2027-01-01 ([0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md)): a bot at work as a ring on the chat's picture, a long press for the menu of a chat or folder and moving on to drag it, copy buttons that say themselves that they copied, and right-click menus per place with none on an empty one. Implemented in the web app. Real phones, screen readers and the app windows are unverified. |
 | New chat's composer and the phone's keyboard | proposed | Owner directions, 2027-01-01 ([0442](docs/adr/0442-new-chat-composer-and-the-phone-keyboard.md)): on a phone New chat's large composer sits right above the keyboard; the "Send" key of an iPhone adds a line; "Jump to latest" keeps the keyboard. Implemented in the web app. A real iPhone and an iPad with a keyboard are unverified. |
+| Settings pages, chat drawers and asking back | proposed | Owner directions with confirmed drafts, 2027-01-01 ([0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)): tall dialogs as pages in Settings and as drawers from a chat, a skill edited on its page, how often a bot asks back explained, with remembered answers to forget one by one, a sentence for every notification, and the keys of the message field under Shortcuts. Implemented in the web app. Real phones, the native apps and screen readers are unverified. |
 | Mentions anywhere and multiline answers | proposed | Owner-directed 2026-12-31 ([0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)): direct-chat mentions reference other bots while the chat's own bot and chosen model answer; picker/highlighting and eligible group/shared mentions work at any position, including after Korean text; text and free question-card answers accept several lines in growing fields. Owner-confirmed drafts 11 and 08: every in-app free-input question card, including Inbox, uses Enter/Shift+Enter for newlines and the send arrow to submit, without changing OS notification quick replies; New chat grows downward before the first send, keeping the title and first line in place, with 384px desktop / 352px mobile text-field ceilings, earlier text-only scrolling in short space and unchanged behavior after send. Drafted: exact punctuation boundaries, unchanged shared access/literal modes and explicit recipients, leading-only command and AI follow-up parsing, retained per-type limits and shared default validation. No migration. Open: acceptance of these drafted details, punctuation and whether limits fit. Amends 0047, 0064, 0116, 0202, 0209, 0288 and 0300 in part. |
 | Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |
 | Organize with bounded chat context | proposed | Approved by the owner as a direction on 2026-12-24 ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)): Organize may send the helper model the start of a chat's first message, bot names, and existing folder titles besides titles, and some of the chat's content, which the assistant read as the user's latest messages. Drafted, not owner-approved: that reading, up to 2 latest messages, 200 characters per excerpt, 64 KiB in all, and 8 KiB of folder titles; the messages left out (commands, connected apps' messages, text the secret guard refuses); "New chat" and used "General" chats offered too; one chat enough for an existing folder; a repeated chat keeping its first place; one log line of counts; and migration `0081`. Excerpts may hold personal content and go to another provider than the bot's. Compared only on made-up chats through a different client, not with a real AI CLI through the engine. Supersedes 0074 item 7 in part. Open: whether that reading is what the owner meant, and a setting that keeps Organize to titles. |
@@ -5372,7 +5385,8 @@ These items are not decided. Do not treat any of them as a requirement.
   permission `questions:ask` of connected apps, which lets an app write to a
   bot.
 - **asking mode**: How often a bot asks: `autonomous`, `balanced` (the
-  default), or `collaborative`. It guides the model and is separate from the
+  default), or `collaborative`; "Rarely", "Normally" and "Often" in the app
+  (0430, proposed). It guides the model and is separate from the
   **approval settings** (0116, proposed).
 - **remembered answer**: A card answer the asking bot saves as a preference
   for its later direct chats. Separate from the summary in chat,

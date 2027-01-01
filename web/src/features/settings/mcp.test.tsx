@@ -9,6 +9,7 @@ import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { NO_NOTIFICATIONS } from "../../test/notifications";
 import { openOverHttp, openSecurely } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
+import { findPage, InSettings, pageBack, queryPage } from "../../test/settings";
 import type { Bot, NodeInfo } from "../connection";
 import { changed } from "../connection/changes";
 import { MCP, SHELL } from "../screen/scopes";
@@ -368,14 +369,16 @@ function Page({
   readonly botId?: number;
 }) {
   return (
-    <McpPage
-      engineKey={KEY}
-      nodes={nodes}
-      online={online}
-      bots={bots}
-      revision={revision}
-      botId={botId}
-    />
+    <InSettings>
+      <McpPage
+        engineKey={KEY}
+        nodes={nodes}
+        online={online}
+        bots={bots}
+        revision={revision}
+        botId={botId}
+      />
+    </InSettings>
   );
 }
 
@@ -391,19 +394,14 @@ function rowButton(name: string, text = "") {
   });
 }
 
-/** The dialog of a server, or on a phone its sheet. */
-function dialogOf(name: string) {
-  return screen.findByRole("dialog", { name });
-}
-
-function expectNoDialog(name: string) {
-  expect(screen.queryByRole("dialog", { name })).toBeNull();
+function expectNoPage(name: string) {
+  expect(queryPage(name)).toBeNull();
 }
 
 /** Opens a server's access; `users` is who its row says may use it. */
 async function openAccess(user: UserEvent, name: string, users: string) {
   await user.click(await rowButton(name, users));
-  const dialog = await dialogOf(name);
+  const dialog = await findPage(name);
   expect(
     within(dialog).getByRole("group", { name: `Access for ${name}` }),
   ).toBeInTheDocument();
@@ -430,19 +428,18 @@ function checkedBots(scope: HTMLElement) {
 }
 
 /** Closes the dialog of `name`; the browser may answer that later. */
-async function closeDialog(user: UserEvent, name: string) {
-  await user.click(
-    within(await dialogOf(name)).getByRole("button", { name: "Close" }),
-  );
+async function closePage(user: UserEvent, name: string) {
+  await findPage(name);
+  await user.click(pageBack());
   await waitFor(() => {
-    expectNoDialog(name);
+    expectNoPage(name);
     expect(window.location.pathname).toBe("/settings/mcp");
   });
 }
 
 /** Asks to remove `name` from the menu of its dialog. */
 async function askRemoval(user: UserEvent, name: string) {
-  const dialog = within(await dialogOf(name));
+  const dialog = within(await findPage(name));
   await user.click(dialog.getByRole("button", { name: "More actions" }));
   await user.click(dialog.getByRole("menuitem", { name: `Remove ${name}` }));
 }
@@ -668,7 +665,7 @@ describe("MCP servers page", () => {
     expect(await servers.findByText("No MCP servers yet.")).toBeInTheDocument();
 
     await user.click(servers.getByRole("button", { name: "Add server" }));
-    const form = screen.getByRole("dialog", { name: "Add MCP server" });
+    const form = await findPage("Add MCP server");
     // Never every bot unless chosen; only the chat's bot is checked.
     expect(allBox(form)).not.toBeChecked();
     expect(checkedBots(form)).toEqual(["Second"]);
@@ -709,10 +706,8 @@ describe("MCP servers page", () => {
         bot_ids: [1, 2],
       },
     ]);
-    expect(
-      screen.queryByRole("dialog", { name: "Add MCP server" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Added Docs search.");
+    expect(queryPage("Add MCP server")).not.toBeInTheDocument();
+    expect(screen.getByText("Added Docs search.")).toBeInTheDocument();
   });
 
   it("adds a server for every bot, including later ones, only when chosen", async () => {
@@ -721,7 +716,7 @@ describe("MCP servers page", () => {
     await screen.findByText("No MCP servers yet.");
 
     await user.click(screen.getByRole("button", { name: "Add server" }));
-    const form = screen.getByRole("dialog", { name: "Add MCP server" });
+    const form = await findPage("Add MCP server");
     expect(allBox(form)).not.toBeChecked();
     expect(checkedBots(form)).toEqual([]);
     await user.click(allBox(form));
@@ -773,7 +768,7 @@ describe("MCP servers page", () => {
     render(<Page botId={2} />);
     await screen.findByText("No MCP servers yet.");
     await user.click(screen.getByRole("button", { name: "Add server" }));
-    const form = screen.getByRole("dialog", { name: "Add MCP server" });
+    const form = await findPage("Add MCP server");
 
     // Clearing All leaves nobody, not the bot checked before it.
     await user.click(allBox(form));
@@ -819,7 +814,7 @@ describe("MCP servers page", () => {
     await serverRow("Docs");
 
     await user.click(screen.getByRole("button", { name: "Add server" }));
-    const form = screen.getByRole("dialog", { name: "Add MCP server" });
+    const form = await findPage("Add MCP server");
     const name = within(form).getByRole("textbox", { name: "Server name" });
     const url = within(form).getByRole("textbox", { name: "Endpoint URL" });
     const add = within(form).getByRole("button", { name: "Add server" });
@@ -894,7 +889,7 @@ describe("MCP servers page", () => {
     await waitFor(() => {
       expect(within(dialog).getByRole("status")).toHaveTextContent("Saved.");
     });
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(
       within(await serverRow("Docs")).getByText("2 bots"),
     ).toBeInTheDocument();
@@ -910,7 +905,7 @@ describe("MCP servers page", () => {
     await waitFor(() => {
       expect(engine.servers[0]?.bot_ids).toEqual([3]);
     });
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(
       within(await serverRow("Docs")).getByText("1 bot"),
     ).toBeInTheDocument();
@@ -945,7 +940,7 @@ describe("MCP servers page", () => {
       { op: "assign", id: engine.servers[0]?.id, bot_ids: null },
       { op: "assign", id: engine.servers[0]?.id, bot_ids: [] },
     ]);
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs", "No bots")).toBeInTheDocument();
   });
 
@@ -1182,7 +1177,7 @@ describe("MCP servers page", () => {
     });
     expect(third).toBeChecked();
     expect(listReads()).toBe(reads + 1);
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs", "1 bot")).toBeInTheDocument();
   });
 
@@ -1210,7 +1205,7 @@ describe("MCP servers page", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       "Could not save the access. Try again.",
     );
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs", "3 bots")).toBeInTheDocument();
   });
 
@@ -1233,7 +1228,7 @@ describe("MCP servers page", () => {
     await waitFor(() => {
       expect(checkedBots(dialog)).toEqual(["Helper", "Second", "Third"]);
     });
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs", "3 bots")).toBeInTheDocument();
   });
 
@@ -1259,7 +1254,7 @@ describe("MCP servers page", () => {
     expect(
       within(dialog).queryByRole("button", { name: "Remove server" }),
     ).toBeNull();
-    expect(await dialogOf("Docs")).toBe(dialog);
+    expect(await findPage("Docs")).toBe(dialog);
     expect(more).toHaveFocus();
     expect(changes()).toEqual([]);
 
@@ -1268,7 +1263,7 @@ describe("MCP servers page", () => {
       within(dialog).getByRole("button", { name: "Remove server" }),
     );
     expect(await serverRow("Tracker")).toBeInTheDocument();
-    expectNoDialog("Docs");
+    expectNoPage("Docs");
     expect(screen.queryByRole("group", { name: "Server Docs" })).toBeNull();
     expect(changes()).toEqual([{ op: "remove", id: stored(1, "", null).id }]);
     await waitFor(() => {
@@ -1302,7 +1297,7 @@ describe("MCP servers called by a node", () => {
   /** Opens the new-server form and names the server. */
   async function openForm(user: UserEvent, name: string) {
     await user.click(await screen.findByRole("button", { name: "Add server" }));
-    const form = await screen.findByRole("dialog", { name: "Add MCP server" });
+    const form = await findPage("Add MCP server");
     await user.type(
       within(form).getByRole("textbox", { name: "Server name" }),
       name,
@@ -1808,13 +1803,13 @@ describe("MCP servers called by a node", () => {
     expect(
       within(docs).getByRole("button", { name: "Sign-in" }),
     ).toBeInTheDocument();
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     let dialog = await openAccess(user, "Figma", "1 bot");
     expect(within(dialog).getByText("studio.local")).toBeInTheDocument();
     expect(
       within(dialog).queryByRole("button", { name: "Sign-in" }),
     ).toBeNull();
-    await closeDialog(user, "Figma");
+    await closePage(user, "Figma");
 
     const figma = await serverRow("Figma");
     const summary = within(figma).getByRole("button");
@@ -1869,7 +1864,7 @@ describe("editing an MCP server", () => {
   /** Opens the "Edit" section of a server. */
   async function openEdit(user: UserEvent, name: string) {
     await user.click(await rowButton(name));
-    const dialog = await dialogOf(name);
+    const dialog = await findPage(name);
     await user.click(within(dialog).getByRole("button", { name: "Edit" }));
     return within(dialog);
   }
@@ -1951,7 +1946,7 @@ describe("editing an MCP server", () => {
     expect(name).toHaveValue("Docs2");
     // Nothing is lost anymore.
     await user.type(name, "{Backspace}");
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(changes()).toEqual([]);
   });
 
@@ -2191,7 +2186,7 @@ describe("editing an MCP server", () => {
       "assign",
     ]);
     // Going on in another section, the user keeps the dialog.
-    expect(await dialogOf("Manual")).toBeInTheDocument();
+    expect(await findPage("Manual")).toBeInTheDocument();
   });
 
   it("shows another device's change except in what was typed here", async () => {
@@ -2320,7 +2315,7 @@ describe("MCP sign-in API", () => {
 /** Opens a server's sign-in; `state` is what its row says of one, if any. */
 async function openSignIn(user: UserEvent, name: string, state = "") {
   await user.click(await rowButton(name, state));
-  const dialog = await dialogOf(name);
+  const dialog = await findPage(name);
   const section = within(dialog).getByRole("button", { name: "Sign-in" });
   await user.click(section);
   expect(section).toHaveAttribute("aria-pressed", "true");
@@ -2414,7 +2409,7 @@ describe("MCP server sign-in in the app", () => {
     expect(signInCalls()).toEqual([]);
 
     // It goes on while the dialog is closed.
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     dialog = await openSignIn(user, "Docs", "Signing in…");
 
     finish(serverId, true);
@@ -2423,7 +2418,7 @@ describe("MCP server sign-in in the app", () => {
       await Promise.resolve();
     });
     expect(await within(dialog).findByText("Signed in.")).toBeInTheDocument();
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs", "Signed in")).toBeInTheDocument();
   });
 
@@ -2616,7 +2611,7 @@ describe("MCP server sign-in", () => {
     ).toBeInTheDocument();
 
     // The row says so too, and the link is still there afterwards.
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     let row = await serverRow("Docs");
     expect(within(row).getByText("Signing in…")).toBeInTheDocument();
     expect(within(row).getByRole("button")).toHaveAccessibleName(
@@ -2641,7 +2636,7 @@ describe("MCP server sign-in", () => {
     await act(() => vi.advanceTimersByTimeAsync(6_000));
     expect(engine.calls).toHaveLength(reads);
 
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     row = await serverRow("Docs");
     expect(within(row).getByText("Signed in")).toBeInTheDocument();
     expect(within(row).getByRole("button")).toHaveAccessibleName(
@@ -2688,7 +2683,7 @@ describe("MCP server sign-in", () => {
       ),
     ).toBeInTheDocument();
     expect(within(dialog).queryByRole("link")).toBeNull();
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(
       within(await serverRow("Docs")).getByText("Signed in"),
     ).toBeInTheDocument();
@@ -2743,7 +2738,7 @@ describe("MCP server sign-in", () => {
     await user.click(cancel);
     expect(await within(dialog).findByText("Signed in.")).toBeInTheDocument();
     expect(cancel).not.toBeInTheDocument();
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     const row = await serverRow("Docs");
     expect(within(row).getByText("Signed in")).toBeInTheDocument();
     expect(within(row).queryByText("Signing in…")).toBeNull();
@@ -2786,7 +2781,7 @@ describe("MCP server sign-in", () => {
       await within(dialog).findByRole("button", { name: "Start sign-in" }),
     ).toBeVisible();
     expect(within(dialog).queryByText(/did not finish/u)).toBeNull();
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs")).not.toHaveAccessibleName(/did not finish/u);
     answers.release();
   });
@@ -2817,7 +2812,7 @@ describe("MCP server sign-in", () => {
     expect(
       within(dialog).getByRole("button", { name: "Sign-in" }),
     ).toHaveFocus();
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(within(await serverRow("Docs")).queryByText("Signed in")).toBeNull();
 
     // The reload still wins: another device signed in meanwhile.
@@ -2847,7 +2842,7 @@ describe("MCP server sign-in", () => {
       ),
     ).toBeInTheDocument();
     await user.click(await rowButton("Docs"));
-    const dialog = await dialogOf("Docs");
+    const dialog = await findPage("Docs");
     // Reconnecting is offered at once.
     expect(
       within(dialog).getByRole("button", { name: "Start sign-in" }),
@@ -2881,7 +2876,7 @@ describe("MCP server sign-in", () => {
       expect(within(dialog).queryByText(/Sign-in expired/u)).toBeNull();
     });
     expect(signInCalls()).toEqual([{ op: "disconnect", id: serverId }]);
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(
       within(await serverRow("Docs")).queryByText(/Sign-in expired/u),
     ).toBeNull();
@@ -3040,7 +3035,7 @@ describe("MCP servers by address", () => {
     window.history.replaceState(null, "", "/settings/mcp");
     window.history.pushState(null, "", `${address}/signin`);
     render(<Page />);
-    const dialog = await dialogOf("Tracker");
+    const dialog = await findPage("Tracker");
     expect(
       within(dialog).getByRole("button", { name: "Sign-in" }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -3061,10 +3056,10 @@ describe("MCP servers by address", () => {
 
     // Both sections share one entry, so Back leaves the server.
     await travel(-1);
-    expectNoDialog("Tracker");
+    expectNoPage("Tracker");
     expect(window.location.pathname).toBe("/settings/mcp");
     await travel(1);
-    const again = await dialogOf("Tracker");
+    const again = await findPage("Tracker");
     expect(window.location.pathname).toBe(`${address}/access`);
     expect(
       within(again).getByRole("button", { name: "Bot access" }),
@@ -3081,7 +3076,7 @@ describe("MCP servers by address", () => {
     engine.servers = [stored(1, "Docs", [2])];
     const address = `/settings/mcp/${engine.servers[0]?.id ?? ""}/access`;
     openAt(address);
-    const dialog = await dialogOf("Docs");
+    const dialog = await findPage("Docs");
     const all = allBox(dialog);
     const helper = within(dialog).getByRole("checkbox", { name: "Helper" });
     expect(changes()).toEqual([]);
@@ -3127,7 +3122,7 @@ describe("MCP servers by address", () => {
     engine.servers = [{ ...stored(1, "Figma", [1]), node_id: 7 }];
     const address = `/settings/mcp/${engine.servers[0]?.id ?? ""}`;
     openAt(`${address}/signin`);
-    const dialog = await dialogOf("Figma");
+    const dialog = await findPage("Figma");
     expect(
       within(dialog).getByRole("list", { name: "Bots for Figma" }),
     ).toBeInTheDocument();
@@ -3145,7 +3140,7 @@ describe("MCP servers by address", () => {
     window.history.replaceState(null, "", "/settings/mcp");
     window.history.pushState(null, "", path);
     render(<Page nodes={[STUDIO]} />);
-    const dialog = within(await dialogOf("Figma"));
+    const dialog = within(await findPage("Figma"));
     expect(dialog.getByRole("button", { name: "Edit" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -3160,15 +3155,13 @@ describe("MCP servers by address", () => {
     ).toEqual(["Bot access", "Edit"]);
     expect(window.location.pathname).toBe(path);
     await travel(-1);
-    expectNoDialog("Figma");
+    expectNoPage("Figma");
     expect(window.location.pathname).toBe("/settings/mcp");
   });
 
   it("opens the form for a new server, but not at the limit", async () => {
     const { unmount } = openAt("/settings/mcp/new");
-    expect(
-      await screen.findByRole("dialog", { name: "Add MCP server" }),
-    ).toBeInTheDocument();
+    expect(await findPage("Add MCP server")).toBeInTheDocument();
     unmount();
 
     engine.servers = Array.from({ length: api.MAX_SERVERS }, (_, index) =>
@@ -3199,7 +3192,7 @@ describe("MCP servers by address", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Add server" }));
     expect(window.location.pathname).toBe("/settings/mcp/new");
-    const form = screen.getByRole("dialog", { name: "Add MCP server" });
+    const form = await findPage("Add MCP server");
     await user.type(
       within(form).getByRole("textbox", { name: "Server name" }),
       "Search",
@@ -3212,14 +3205,16 @@ describe("MCP servers by address", () => {
     );
 
     await travel(-1);
-    expect(form).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(form).not.toBeInTheDocument();
+    });
     await openAccess(user, "Docs", "1 bot");
     expect(window.location.pathname).toBe(address);
     answer.release();
     expect(await screen.findByText("Added Search.")).toBeInTheDocument();
-    expect(await dialogOf("Docs")).toBeInTheDocument();
+    expect(await findPage("Docs")).toBeInTheDocument();
     expect(window.location.pathname).toBe(address);
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await serverRow("Search")).toBeInTheDocument();
   });
 });
@@ -3279,20 +3274,20 @@ describe("MCP servers on phones", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("saves access from the sheet, also when it closes before the answer", async () => {
+  it("saves access from the page, also when it closes before the answer", async () => {
     stubPhone();
     engine.servers = [stored(1, "Docs", [])];
     const user = userEvent.setup();
     openAt("/settings/mcp");
     await user.click(await rowButton("Docs", "No bots"));
-    const sheet = within(await dialogOf("Docs"));
-    expect(sheet.getByText("https://docs.example.com/mcp")).toBeInTheDocument();
+    const page = within(await findPage("Docs"));
+    expect(page.getByText("https://docs.example.com/mcp")).toBeInTheDocument();
 
     const saves = held();
     engine.hold = saves.promise;
-    await user.click(sheet.getByRole("checkbox", { name: "Helper" }));
-    await user.click(sheet.getByRole("checkbox", { name: "Third" }));
-    await closeDialog(user, "Docs");
+    await user.click(page.getByRole("checkbox", { name: "Helper" }));
+    await user.click(page.getByRole("checkbox", { name: "Third" }));
+    await closePage(user, "Docs");
     const row = await rowButton("Docs", "2 bots");
     await waitFor(() => {
       expect(row).toHaveFocus();
@@ -3307,25 +3302,25 @@ describe("MCP servers on phones", () => {
     ]);
   });
 
-  it("gives a server to every bot at once, also when the sheet is left before the answer", async () => {
+  it("gives a server to every bot at once, also when the page is left before the answer", async () => {
     stubPhone();
     engine.servers = [stored(1, "Docs", [2])];
     const user = userEvent.setup();
     openAt("/settings/mcp");
     await user.click(await rowButton("Docs", "1 bot"));
-    const sheet = await dialogOf("Docs");
+    const page = await findPage("Docs");
 
     const save = held();
     engine.hold = save.promise;
-    await user.click(allBox(sheet));
+    await user.click(allBox(page));
     expect(changes()).toEqual([
       { op: "assign", id: engine.servers[0]?.id, bot_ids: null },
     ]);
-    // The other section, or closing the sheet, does not drop the choice.
-    await user.click(within(sheet).getByRole("button", { name: "Sign-in" }));
-    await user.click(within(sheet).getByRole("button", { name: "Bot access" }));
-    expect(allBox(sheet)).toBeChecked();
-    await closeDialog(user, "Docs");
+    // The other section, or closing the page, does not drop the choice.
+    await user.click(within(page).getByRole("button", { name: "Sign-in" }));
+    await user.click(within(page).getByRole("button", { name: "Bot access" }));
+    expect(allBox(page)).toBeChecked();
+    await closePage(user, "Docs");
     const row = await rowButton("Docs", "All bots");
     save.release();
     await waitFor(() => {
@@ -3333,7 +3328,7 @@ describe("MCP servers on phones", () => {
     });
 
     await user.click(row);
-    const again = await dialogOf("Docs");
+    const again = await findPage("Docs");
     expect(allBox(again)).toBeChecked();
     await user.click(within(again).getByRole("checkbox", { name: "Second" }));
     expect(allBox(again)).not.toBeChecked();
@@ -3341,7 +3336,7 @@ describe("MCP servers on phones", () => {
       expect(engine.servers[0]?.bot_ids).toEqual([1, 3]);
     });
     expect(changes()).toHaveLength(2);
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs", "2 bots")).toBeInTheDocument();
   });
 
@@ -3360,35 +3355,35 @@ describe("MCP servers on phones", () => {
       await rowButton("Docs", "Sign-in expired\\. Reconnect needed\\."),
     );
     expect(window.location.pathname).toBe(`/settings/mcp/${serverId}/signin`);
-    const sheet = within(await dialogOf("Docs"));
-    expect(sheet.getByRole("button", { name: "Sign-in" })).toHaveAttribute(
+    const page = within(await findPage("Docs"));
+    expect(page.getByRole("button", { name: "Sign-in" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    expect(sheet.getByRole("button", { name: "Start sign-in" })).toBeEnabled();
+    expect(page.getByRole("button", { name: "Start sign-in" })).toBeEnabled();
 
     const question = () =>
-      sheet.queryByRole("group", { name: /^Disconnect Docs\?/u });
-    await user.click(sheet.getByRole("button", { name: "Disconnect" }));
+      page.queryByRole("group", { name: /^Disconnect Docs\?/u });
+    await user.click(page.getByRole("button", { name: "Disconnect" }));
     expect(question()).toBeInTheDocument();
-    await user.click(sheet.getByRole("button", { name: "Bot access" }));
-    await user.click(sheet.getByRole("button", { name: "Sign-in" }));
+    await user.click(page.getByRole("button", { name: "Bot access" }));
+    await user.click(page.getByRole("button", { name: "Sign-in" }));
     expect(question()).toBeNull();
     expect(signInCalls()).toEqual([]);
 
-    await user.click(sheet.getByRole("button", { name: "Disconnect" }));
+    await user.click(page.getByRole("button", { name: "Disconnect" }));
     await user.click(
       within(
-        sheet.getByRole("group", { name: /^Disconnect Docs\?/u }),
+        page.getByRole("group", { name: /^Disconnect Docs\?/u }),
       ).getByRole("button", { name: "Disconnect" }),
     );
     // Nothing is left to disconnect, but signing in still is offered.
     await waitFor(() => {
-      expect(sheet.queryByRole("button", { name: "Disconnect" })).toBeNull();
+      expect(page.queryByRole("button", { name: "Disconnect" })).toBeNull();
     });
-    expect(sheet.getByRole("button", { name: "Start sign-in" })).toBeEnabled();
+    expect(page.getByRole("button", { name: "Start sign-in" })).toBeEnabled();
     expect(signInCalls()).toEqual([{ op: "disconnect", id: serverId }]);
-    await closeDialog(user, "Docs");
+    await closePage(user, "Docs");
     expect(await rowButton("Docs")).not.toHaveAccessibleName(/Reconnect/u);
   });
 
@@ -3398,30 +3393,30 @@ describe("MCP servers on phones", () => {
     const serverId = engine.servers[0]?.id ?? "";
     const user = userEvent.setup();
     openAt(`/settings/mcp/${serverId}/signin`);
-    const dialog = await dialogOf("Docs");
-    const sheet = within(dialog);
-    const start = await sheet.findByRole("button", { name: "Start sign-in" });
-    const advanced = sheet.getByRole("button", { name: "Advanced" });
+    const dialog = await findPage("Docs");
+    const page = within(dialog);
+    const start = await page.findByRole("button", { name: "Start sign-in" });
+    const advanced = page.getByRole("button", { name: "Advanced" });
     const scopes = () =>
-      sheet.getByRole("textbox", { name: "Scopes (optional)" });
+      page.getByRole("textbox", { name: "Scopes (optional)" });
     expect(advanced).toHaveAttribute("aria-expanded", "false");
-    expect(sheet.queryByRole("textbox")).toBeNull();
+    expect(page.queryByRole("textbox")).toBeNull();
 
     await user.click(advanced);
-    expect(sheet.getByText(CALLBACK)).toBeInTheDocument();
+    expect(page.getByText(CALLBACK)).toBeInTheDocument();
     await user.type(
-      sheet.getByRole("textbox", { name: "Client ID (optional)" }),
+      page.getByRole("textbox", { name: "Client ID (optional)" }),
       "public-client",
     );
     await user.type(scopes(), 'read "all"');
     await user.click(advanced);
-    expect(sheet.queryByRole("textbox")).toBeNull();
+    expect(page.queryByRole("textbox")).toBeNull();
     // What will be sent still shows.
     expect(dialog).toHaveTextContent("public-client");
     expect(dialog).toHaveTextContent('read "all"');
 
     await user.click(start);
-    expect(sheet.getByRole("alert")).toHaveTextContent(
+    expect(page.getByRole("alert")).toHaveTextContent(
       "Separate scopes with spaces",
     );
     expect(advanced).toHaveAttribute("aria-expanded", "true");
@@ -3431,9 +3426,9 @@ describe("MCP servers on phones", () => {
 
     await user.clear(scopes());
     await user.type(scopes(), "read");
-    await user.click(sheet.getByRole("button", { name: "Start sign-in" }));
+    await user.click(page.getByRole("button", { name: "Start sign-in" }));
     expect(
-      await sheet.findByRole("link", { name: `Continue to ${PROVIDER}` }),
+      await page.findByRole("link", { name: `Continue to ${PROVIDER}` }),
     ).toHaveAttribute("href", AUTH_URL);
     expect(signInCalls()).toEqual([
       {
@@ -3452,38 +3447,38 @@ describe("MCP servers on phones", () => {
     const user = userEvent.setup();
     openAt("/settings/mcp");
     await user.click(await rowButton("Docs"));
-    let sheet = within(await dialogOf("Docs"));
-    // Escape closes the menu alone, not the sheet it is in.
-    await user.click(sheet.getByRole("button", { name: "More actions" }));
+    let page = within(await findPage("Docs"));
+    // Escape closes the menu alone, not the page it is in.
+    await user.click(page.getByRole("button", { name: "More actions" }));
     await user.keyboard("{Escape}");
-    expect(sheet.queryByRole("menu")).toBeNull();
-    expect(await dialogOf("Docs")).toBeInTheDocument();
-    expect(sheet.queryByRole("button", { name: "Remove server" })).toBeNull();
+    expect(page.queryByRole("menu")).toBeNull();
+    expect(await findPage("Docs")).toBeInTheDocument();
+    expect(page.queryByRole("button", { name: "Remove server" })).toBeNull();
 
     await askRemoval(user, "Docs");
-    await user.click(sheet.getByRole("button", { name: "Keep" }));
-    expect(sheet.queryByRole("button", { name: "Remove server" })).toBeNull();
-    expect(sheet.getByRole("button", { name: "More actions" })).toHaveFocus();
+    await user.click(page.getByRole("button", { name: "Keep" }));
+    expect(page.queryByRole("button", { name: "Remove server" })).toBeNull();
+    expect(page.getByRole("button", { name: "More actions" })).toHaveFocus();
     expect(changes()).toEqual([]);
 
     engine.refuse = { status: 503, error: "unavailable" };
     await askRemoval(user, "Docs");
-    await user.click(sheet.getByRole("button", { name: "Remove server" }));
+    await user.click(page.getByRole("button", { name: "Remove server" }));
     const failure = "Could not remove the server. Try again.";
-    expect(await sheet.findByRole("alert")).toHaveTextContent(failure);
-    await closeDialog(user, "Docs");
+    expect(await page.findByRole("alert")).toHaveTextContent(failure);
+    await closePage(user, "Docs");
     expect(
       within(await serverRow("Docs")).getByRole("alert"),
     ).toHaveTextContent(failure);
 
     await user.click(await rowButton("Docs"));
-    sheet = within(await dialogOf("Docs"));
+    page = within(await findPage("Docs"));
     // Closing took the question back.
-    expect(sheet.queryByRole("button", { name: "Remove server" })).toBeNull();
+    expect(page.queryByRole("button", { name: "Remove server" })).toBeNull();
     await askRemoval(user, "Docs");
-    await user.click(sheet.getByRole("button", { name: "Remove server" }));
+    await user.click(page.getByRole("button", { name: "Remove server" }));
     await waitFor(() => {
-      expectNoDialog("Docs");
+      expectNoPage("Docs");
     });
     expect(await rowButton("Tracker")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Server Docs" })).toBeNull();
@@ -3497,7 +3492,7 @@ describe("MCP servers on phones", () => {
     ]);
   });
 
-  it("keeps the sheet opened since when a removal ends late", async () => {
+  it("keeps the page opened since when a removal ends late", async () => {
     stubPhone();
     engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", [1])];
     const tracker = `/settings/mcp/${engine.servers[1]?.id ?? ""}/access`;
@@ -3508,68 +3503,68 @@ describe("MCP servers on phones", () => {
     const answer = held();
     engine.hold = answer.promise;
     await user.click(
-      within(await dialogOf("Docs")).getByRole("button", {
+      within(await findPage("Docs")).getByRole("button", {
         name: "Remove server",
       }),
     );
     await travel(-1);
-    expectNoDialog("Docs");
+    expectNoPage("Docs");
     await user.click(await rowButton("Tracker"));
     expect(window.location.pathname).toBe(tracker);
 
     answer.release();
-    // The sheet hides the list from assistive technology.
+    // The page hides the list from assistive technology.
     await waitFor(() => {
       expect(
         screen.queryByRole("group", { name: "Server Docs", hidden: true }),
       ).toBeNull();
     });
-    expect(await dialogOf("Tracker")).toBeInTheDocument();
+    expect(await findPage("Tracker")).toBeInTheDocument();
     expect(window.location.pathname).toBe(tracker);
-    await closeDialog(user, "Tracker");
+    await closePage(user, "Tracker");
   });
 
-  it("adds nothing to the history when a sheet closes or its server is removed", async () => {
+  it("adds nothing to the history when a page closes or its server is removed", async () => {
     stubPhone();
     engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", [1])];
     const address = `/settings/mcp/${engine.servers[0]?.id ?? ""}`;
     const user = userEvent.setup();
     openAt("/settings/mcp");
     await user.click(await rowButton("Docs"));
-    let sheet = within(await dialogOf("Docs"));
+    let page = within(await findPage("Docs"));
     const entries = window.history.length;
-    await user.click(sheet.getByRole("button", { name: "Sign-in" }));
+    await user.click(page.getByRole("button", { name: "Sign-in" }));
     expect(window.location.pathname).toBe(`${address}/signin`);
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expectNoDialog("Docs");
+      expectNoPage("Docs");
     });
     expect(window.location.pathname).toBe("/settings/mcp");
-    // The sheet is ahead of the list, not behind it.
+    // The page is ahead of the list, not behind it.
     await travel(1);
-    sheet = within(await dialogOf("Docs"));
+    page = within(await findPage("Docs"));
     expect(window.location.pathname).toBe(`${address}/signin`);
 
     await askRemoval(user, "Docs");
-    await user.click(sheet.getByRole("button", { name: "Remove server" }));
+    await user.click(page.getByRole("button", { name: "Remove server" }));
     await waitFor(() => {
-      expectNoDialog("Docs");
+      expectNoPage("Docs");
       expect(window.location.pathname).toBe("/settings/mcp");
     });
     expect(window.history.length).toBe(entries);
     expect(await rowButton("Tracker")).toBeInTheDocument();
   });
 
-  it("leaves the sheet of a server removed on another device", async () => {
+  it("leaves the page of a server removed on another device", async () => {
     stubPhone();
     engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", [1])];
     const page = openAt(`/settings/mcp/${engine.servers[0]?.id ?? ""}/access`);
-    await dialogOf("Docs");
+    await findPage("Docs");
 
     engine.servers = engine.servers.slice(1);
     page.rerender(<Page revision={1n} />);
     expect(await rowButton("Tracker")).toBeInTheDocument();
-    expectNoDialog("Docs");
+    expectNoPage("Docs");
     await waitFor(() => {
       expect(window.location.pathname).toBe("/settings/mcp");
     });
@@ -3581,12 +3576,12 @@ describe("MCP servers on phones", () => {
     engine.servers = [direct(1, "Files", "npx", ["-y", "files-server"])];
     const address = `/settings/mcp/${engine.servers[0]?.id ?? ""}`;
     openAt(`${address}/signin`);
-    const sheet = within(await dialogOf("Files"));
+    const page = within(await findPage("Files"));
     expect(
-      sheet.getByRole("list", { name: "Bots for Files" }),
+      page.getByRole("list", { name: "Bots for Files" }),
     ).toBeInTheDocument();
-    expect(sheet.queryByRole("button", { name: "Sign-in" })).toBeNull();
-    expect(sheet.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(page.queryByRole("button", { name: "Sign-in" })).toBeNull();
+    expect(page.getByRole("button", { name: "Edit" })).toBeInTheDocument();
     await waitFor(() => {
       expect(window.location.pathname).toBe(`${address}/access`);
     });
@@ -3597,17 +3592,17 @@ describe("MCP servers on phones", () => {
     engine.servers = [stored(1, "Docs", [1])];
     const path = `/settings/mcp/${engine.servers[0]?.id ?? ""}/access`;
     openAt(path);
-    await dialogOf("Docs");
+    await findPage("Docs");
 
     resize(true);
     expect(
-      within(await dialogOf("Docs")).getByRole("checkbox", { name: "Helper" }),
+      within(await findPage("Docs")).getByRole("checkbox", { name: "Helper" }),
     ).toBeChecked();
     expect(window.location.pathname).toBe(path);
 
     resize(false);
     expect(
-      within(await dialogOf("Docs")).getByRole("checkbox", { name: "Helper" }),
+      within(await findPage("Docs")).getByRole("checkbox", { name: "Helper" }),
     ).toBeChecked();
     expect(window.location.pathname).toBe(path);
   });
@@ -3691,9 +3686,7 @@ describe("MCP servers in Settings", () => {
       () => user.click(screen.getByRole("button", { name: "Cancel" })),
     ]) {
       await user.click(add);
-      const form = await screen.findByRole("dialog", {
-        name: "Add MCP server",
-      });
+      const form = await findPage("Add MCP server");
       const name = within(form).getByRole("textbox", { name: "Server name" });
       // What a dismissed dialog held is gone.
       expect(name).toHaveValue("");

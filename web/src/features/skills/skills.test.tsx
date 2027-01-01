@@ -145,7 +145,13 @@ function answer(body: Fields): Response {
   }
   if (body.op === "history") {
     const found = engine.skills.find(({ id }) => id === body.id);
-    return page(found === undefined ? [] : [found, { ...found, version: 2 }]);
+    if (found === undefined) return page([]);
+    const { offset = 0, limit = 50 } = body;
+    const versions = [found, { ...found, version: 2 }];
+    return Response.json({
+      total: versions.length,
+      items: versions.slice(offset, offset + limit),
+    });
   }
   const found = engine.skills.find(({ id }) => id === body.id);
   if (body.op === "read") {
@@ -317,9 +323,9 @@ describe("the skills of a bot", () => {
     engine.skills = [skill({ shared: true, ...scope })];
     const user = await openProfile();
     await user.click(await button(/^Backup check/));
-    await button("Edit");
-    expect(screen.queryByRole("radio")).toBeNull();
     await user.click(await button("Edit"));
+    await field("Title");
+    expect(screen.queryByRole("radio")).toBeNull();
     await user.type(await field("Steps"), " Compare them.");
     await user.click(await button("Save"));
     await waitFor(() => {
@@ -355,9 +361,10 @@ describe("the skills of a bot", () => {
     expect(steps).toHaveValue("Read the reports. Compare them.");
     expect(await field("When to use it")).toHaveValue("Changed elsewhere.");
     await user.click(await button("Save"));
-    expect(
-      await screen.findByText("Read the reports. Compare them."),
-    ).toBeVisible();
+    expect(await screen.findByText("Skill saved.")).toBeInTheDocument();
+    // Only an edit has something to save.
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(steps).toHaveValue("Read the reports. Compare them.");
     const edit = {
       op: "update",
       id: 7,
@@ -414,7 +421,6 @@ describe("the skills in Settings", () => {
     const user = userEvent.setup();
     render(settings());
     await user.click(await button(/^Backup check/));
-    await user.click(await button("Edit"));
     const title = await screen.findByRole("textbox", { name: "Title" });
     await user.type(title, "!");
     await user.keyboard("{Escape}");
@@ -519,11 +525,14 @@ describe("the skills in Settings", () => {
     const user = userEvent.setup();
     render(settings());
     await user.click(await button(/^Backup check/));
-    await user.click(await screen.findByRole("tab", { name: "History" }));
+    await user.click(await button(/^Earlier versions/));
     await user.click(await button(/^Version 2/));
-    expect(await screen.findByText("Earlier steps.")).toBeVisible();
-    expect(screen.queryByRole("switch", { name: "Enabled" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    const earlier = within(
+      await screen.findByRole("dialog", { name: "Version 2" }),
+    );
+    expect(await earlier.findByText("Earlier steps.")).toBeVisible();
+    expect(earlier.queryByRole("switch")).toBeNull();
+    expect(earlier.queryByRole("textbox")).toBeNull();
     expect(engine.writes).toEqual([]);
   });
 
@@ -533,12 +542,17 @@ describe("the skills in Settings", () => {
     render(settings());
     await user.click(await button(/^Backup check/));
     expect(window.location.pathname).toBe("/settings/skills/7");
-    await user.click(await button("Delete"));
+    await user.click(await button("Delete skill"));
     expect(engine.writes).toEqual([]);
     expect(
       await screen.findByText("It is deleted for every bot."),
     ).toBeVisible();
-    await user.click(await button("Delete skill"));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: /^Delete/ })).getByRole(
+        "button",
+        { name: "Delete skill" },
+      ),
+    );
     expect(await screen.findByText("No skills yet.")).toBeVisible();
     await waitFor(() => {
       expect(window.location.pathname).toBe("/settings/skills");

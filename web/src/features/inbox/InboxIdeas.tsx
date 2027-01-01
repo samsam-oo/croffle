@@ -196,7 +196,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
       ) : (
         fallback
       )}
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent size="drawer" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>{t("inbox.ideas")}</DialogTitle>
         </DialogHeader>

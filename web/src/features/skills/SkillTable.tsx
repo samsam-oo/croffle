@@ -73,16 +73,19 @@ function Pick({
 }
 
 /** Who can use it: a bot, how many of them, or all. */
-function UsedBy({
+export function UsedBy({
   skill,
   bots,
   names,
   wide,
+  large = false,
 }: {
   readonly skill: Skill;
   readonly bots: readonly Bot[];
   readonly names: ReadonlyMap<number, string>;
   readonly wide: boolean;
+  /** On the skill's own page. */
+  readonly large?: boolean;
 }) {
   const ids = new Set([
     ...(skill.bot_id === null ? [] : [skill.bot_id]),
@@ -128,7 +131,10 @@ function UsedBy({
   return (
     <span
       className={cn(
-        "flex w-full min-w-0 items-center gap-1 text-xs text-muted-foreground",
+        "flex w-full min-w-0 items-center",
+        large
+          ? "gap-2 text-sm text-foreground"
+          : "gap-1 text-xs text-muted-foreground",
         !wide && "justify-end",
       )}
     >

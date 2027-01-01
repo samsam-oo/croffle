@@ -693,13 +693,14 @@ export async function requestIfChanged(
     : { value: parse(reply.raw), etag: reply.etag || null };
 }
 
-/** For fractional domain values, such as usage costs. */
+/** For domain values that may be fractional, such as usage costs. */
 export async function requestPlain(
   method: RpcMethod,
   key: string,
   maxBytes: number,
+  body?: Readonly<Record<string, Body>>,
 ): Promise<unknown> {
-  const { raw } = await exchange(method, key, undefined, maxBytes);
+  const { raw } = await exchange(method, key, body, maxBytes);
   return JSON.parse(raw);
 }
 

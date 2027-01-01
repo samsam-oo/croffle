@@ -473,8 +473,10 @@ profile, though the bot can reveal private details in a reply.
 **Skills** holds procedures a bot follows for a kind of work.
 **Settings → Skill management** brings together skills for one bot, chosen bots
 and all bots. Search by title, summary, content or an eligible bot's name;
-open a skill to read its content and versions, edit, delete, turn it on or off,
-or change which bots use it. Activation and sharing are separate choices.
+a skill opens on a page of its own, where you edit its texts at once and press
+"Save", turn it on or off, read earlier versions or delete it (proposed
+[ADR 0430](docs/adr/0430-settings-pages-drawers-and-asking-back.md)). Change
+which bots use it from the list. Activation and sharing are separate choices.
 Choosing every current bot still means **Chosen bots**; only **All bots**
 includes bots created later. The original bot retains access while it exists.
 If it was deleted, assign another owner. Bots sharing a skill use the same
@@ -2470,12 +2472,12 @@ for a card: "Ask me before you choose the colors."
   typed, but not file contents. In a direct chat or a private group, the bot may also
   remember a lasting preference for later direct chats with it, without asking
   you to confirm. It is told not to save sensitive or one-time answers.
-  "Forget remembered answers" in the bot's "Asking" settings clears all its
-  saved preferences, not the chat summaries. Listing them and forgetting
-  one at a time are available through [RPC](docs/rpc.md).
+  The bot's settings list them under "Remembered answers", where you can forget
+  one or all of them. The chat summaries stay.
 
 How often a bot asks is set under Settings → Bots → the bot →
-"Asking": "Autonomous", "Balanced" (the default), or "Collaborative".
+"How often it asks back": "Rarely", "Normally" (the default), or "Often". Each
+choice says when the bot then asks.
 Cards also come from schedules, other bots' work and connected apps, but there
 the bot is told to ask only when it cannot go on without the answer. A question
 from an answer on Discord or Slack, a webhook or a friend waits under "Channel
@@ -3180,7 +3182,8 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
 
 Choose a bot under **Bots** to open its four tabs:
 
-- **General:** "Model order", "Asking", and "Automatic learning".
+- **General:** "Model order", "How often it asks back", "Remembered
+  answers", and "Automatic learning".
 - **Access:** when the bot asks before it acts ("Approval mode"), and
   "Manage Croffle".
 - **Channels:** what the bot may do on a Discord or Slack connection
@@ -3357,6 +3360,8 @@ app's global Quick chat shortcut.
   your browser also uses.
 - The changes stay on this device. An older app forgets them when you close it.
 - On a phone the page is there only once you used a keyboard.
+- The page starts with the keys of the message field, such as Enter and
+  Shift + Enter. Those cannot be changed.
 - Tab changes the bot only in a new private chat to a single bot, and only
   if you have others. In a list it moves the item instead, in every chat. To
   leave the message field by keyboard there, press Esc and then Tab (proposed
@@ -3429,7 +3434,7 @@ Each address starts with your engine's own, for example
 | `/settings/notifications` | Device notification settings. |
 | `/settings/notifications/items/reply-finished` | Reply notification choices; use `security-key-read` for security-key-read alerts. |
 | `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
-| `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
+| `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, `answers` (every remembered answer), or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
 | `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `language`, `auto-topic` and `helper-model`. The older `reply-finished` link still opens its setting under Notifications. |
 | `/settings/integrations/items/mcp` | MCP servers under Integrations. Use `integrations` for Apps or `app-provider` for App provider in place of `mcp`. |
 | `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
@@ -4518,8 +4523,8 @@ previews described below. Generic pushes do not count.
   notifications. Update the engine and the Mac app, and open the app once;
   older versions only open the chat.
 
-**Check that alerts arrive** with **Send a test notification** at the top of
-**Settings → Notifications** (proposed
+**Check that alerts arrive** with **Send** next to **Test notification** in
+**Settings → Notifications → This device** (proposed
 [ADR 0393](docs/adr/0393-send-a-real-test-notification.md)). It goes only to
 the device you press it on, whatever its alert choices, and opens Inbox. In
 the iPhone and Android apps, go to the home screen right after you press it:

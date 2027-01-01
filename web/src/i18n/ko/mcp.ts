@@ -3,7 +3,6 @@ import type { Area } from "../messages";
 export default {
   "mcp.title": "MCP 서버",
   "mcp.list": "서버",
-  "mcp.server": "MCP 서버",
   "mcp.serverOf": "{name} 서버",
   "mcp.engine": "엔진",
   "mcp.empty": "아직 MCP 서버가 없어요.",

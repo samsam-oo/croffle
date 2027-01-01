@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
+import { findPage, InSettings, pageBack, queryPage } from "../../test/settings";
 import type { Bot } from "../connection";
 import { BotIntegrations } from "./BotIntegrations";
 import * as api from "./integrations";
@@ -2548,7 +2549,11 @@ describe("connected accounts on phones", () => {
 
   function openList() {
     window.history.replaceState(null, "", LIST);
-    render(<Page />);
+    render(
+      <InSettings>
+        <Page />
+      </InSettings>,
+    );
   }
 
   /** The one button of a listed account, once it says `text`. */
@@ -2558,39 +2563,39 @@ describe("connected accounts on phones", () => {
     });
   }
 
-  function sheetOf(name: string) {
-    return screen.findByRole("dialog", { name });
+  function pageOf(name: string) {
+    return findPage(name);
   }
 
-  async function expectNoSheet(name: string) {
+  async function expectNoPage(name: string) {
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name })).toBeNull();
+      expect(queryPage(name)).toBeNull();
     });
   }
 
-  /** Waits until no sheet or dialog is left over the list. */
+  /** Waits until no page or dialog is left over the list. */
   async function expectList() {
     await waitFor(() => {
+      expect(
+        document.querySelector('[data-slot="settings-detail-page"]'),
+      ).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(window.location.pathname).toBe(LIST);
     });
   }
 
-  /** Closes the sheet of `name`; the browser may answer that later. */
-  async function closeSheet(user: UserEvent, name: string) {
-    await user.click(
-      within(await sheetOf(name)).getByRole("button", { name: "Close" }),
-    );
+  /** Closes the page of `name`; the browser may answer that later. */
+  async function closePage(user: UserEvent, name: string) {
+    await pageOf(name);
+    await user.click(pageBack());
     await expectList();
   }
 
-  /** Chooses `action`, such as "Forget", from the menu of an account's sheet. */
+  /** Chooses `action`, such as "Forget", from the menu of an account's page. */
   async function choose(user: UserEvent, action: string, name: string) {
-    const sheet = within(await sheetOf(name));
-    await user.click(sheet.getByRole("button", { name: "More actions" }));
-    await user.click(
-      sheet.getByRole("menuitem", { name: `${action} ${name}` }),
-    );
+    const page = within(await pageOf(name));
+    await user.click(page.getByRole("button", { name: "More actions" }));
+    await user.click(page.getByRole("menuitem", { name: `${action} ${name}` }));
   }
 
   it("lists each account as one button that names it, its identity, and its problem", async () => {
@@ -2622,20 +2627,20 @@ describe("connected accounts on phones", () => {
     const user = setup();
     openList();
     await user.click(await phoneRow("Gmail · Work", "1 bot"));
-    const sheet = within(await sheetOf("Gmail · Work"));
+    const page = within(await pageOf("Gmail · Work"));
     engine.refuse.set("assign", { status: 409, error: "conflict" });
-    await user.click(sheet.getByRole("checkbox", { name: "All" }));
+    await user.click(page.getByRole("checkbox", { name: "All" }));
     const failure = "Something changed first. Try again.";
-    expect(await sheet.findByRole("alert")).toHaveTextContent(failure);
+    expect(await page.findByRole("alert")).toHaveTextContent(failure);
     expect(sent("assign")).toEqual([
       { op: "assign", id: account(1, "").id, bot_ids: null },
     ]);
-    expect(sheet.getByRole("checkbox", { name: "All" })).not.toBeChecked();
-    expect(sheet.getByRole("checkbox", { name: "Helper" })).toBeChecked();
-    expect(sheet.getByRole("checkbox", { name: "Second" })).not.toBeChecked();
+    expect(page.getByRole("checkbox", { name: "All" })).not.toBeChecked();
+    expect(page.getByRole("checkbox", { name: "Helper" })).toBeChecked();
+    expect(page.getByRole("checkbox", { name: "Second" })).not.toBeChecked();
     expect(engine.accounts[0]?.bot_ids).toEqual([1]);
 
-    await closeSheet(user, "Gmail · Work");
+    await closePage(user, "Gmail · Work");
     expect(
       within(await row("Gmail · Work")).getByRole("alert"),
     ).toHaveTextContent(failure);
@@ -2645,23 +2650,21 @@ describe("connected accounts on phones", () => {
     });
   });
 
-  it("refuses a taken label in the sheet, then returns to the renamed account", async () => {
+  it("refuses a taken label in the page, then returns to the renamed account", async () => {
     stubPhone();
     engine.accounts = [account(1, "Work"), account(2, "Personal")];
     const user = setup();
     openList();
     await user.click(await phoneRow("Gmail · Work"));
-    const sheet = within(await sheetOf("Gmail · Work"));
-    await user.click(sheet.getByRole("button", { name: "Edit" }));
-    const field = sheet.getByRole("textbox", { name: "Label" });
-    // The keyboard would cover the sheet before it is asked for.
+    const page = within(await pageOf("Gmail · Work"));
+    await user.click(page.getByRole("button", { name: "Edit" }));
+    const field = page.getByRole("textbox", { name: "Label" });
+    // The keyboard would cover the page before it is asked for.
     expect(field).not.toHaveFocus();
     await user.clear(field);
     await user.type(field, "personal");
-    await user.click(sheet.getByRole("button", { name: "Save label" }));
-    expect(sheet.getByRole("alert")).toHaveTextContent(
-      "already has this label",
-    );
+    await user.click(page.getByRole("button", { name: "Save label" }));
+    expect(page.getByRole("alert")).toHaveTextContent("already has this label");
     expect(sent("rename")).toEqual([]);
 
     await user.clear(field);
@@ -2676,38 +2679,38 @@ describe("connected accounts on phones", () => {
     ]);
   });
 
-  it("keeps the sheet opened since when a new label is saved late", async () => {
+  it("keeps the page opened since when a new label is saved late", async () => {
     stubPhone();
     engine.accounts = [account(1, "Work"), account(2, "Personal")];
     const personal = `${LIST}/${account(2, "").id}/access`;
     const user = setup();
     openList();
     await user.click(await phoneRow("Gmail · Work"));
-    const sheet = within(await sheetOf("Gmail · Work"));
-    await user.click(sheet.getByRole("button", { name: "Edit" }));
+    const page = within(await pageOf("Gmail · Work"));
+    await user.click(page.getByRole("button", { name: "Edit" }));
     const release = hold("rename");
-    const field = sheet.getByRole("textbox", { name: "Label" });
+    const field = page.getByRole("textbox", { name: "Label" });
     await user.clear(field);
     await user.type(field, "Home{Enter}");
     await goBack();
-    await expectNoSheet("Gmail · Work");
+    await expectNoPage("Gmail · Work");
     await user.click(await phoneRow("Gmail · Personal"));
     expect(window.location.pathname).toBe(personal);
 
     release();
-    // The sheet hides the list from assistive technology.
+    // The page hides the list from assistive technology.
     expect(
       await screen.findByRole("group", {
         name: "Account Gmail · Home",
         hidden: true,
       }),
     ).toBeInTheDocument();
-    expect(await sheetOf("Gmail · Personal")).toBeInTheDocument();
+    expect(await pageOf("Gmail · Personal")).toBeInTheDocument();
     expect(window.location.pathname).toBe(personal);
-    await closeSheet(user, "Gmail · Personal");
+    await closePage(user, "Gmail · Personal");
   });
 
-  it("returns from a canceled reconnect to the sheet and from a finished one to the list", async () => {
+  it("returns from a canceled reconnect to the page and from a finished one to the list", async () => {
     stubPhone();
     engine.accounts = [account(1, "Work", { status: "reconnect" })];
     const user = setup();
@@ -2716,16 +2719,16 @@ describe("connected accounts on phones", () => {
     expect(window.location.pathname).toBe(`${LIST}/${account(1, "").id}/edit`);
     const reconnect = async () => {
       await user.click(
-        within(await sheetOf("Gmail · Work")).getByRole("button", {
+        within(await pageOf("Gmail · Work")).getByRole("button", {
           name: "Reconnect Gmail · Work",
         }),
       );
       await screen.findByRole("link", { name: "Sign in to Gmail" });
     };
     await reconnect();
-    // One window at a time.
-    await expectNoSheet("Gmail · Work");
-    await user.click(screen.getByRole("button", { name: "Close" }));
+    // It covers the page it was opened from.
+    await expectNoPage("Gmail · Work");
+    await user.click(pageBack());
     await reconnect();
     expect(sent("start")).toHaveLength(2);
     expect(sent("finish")).toEqual([]);
@@ -2754,24 +2757,22 @@ describe("connected accounts on phones", () => {
     expect(window.location.pathname).toBe(
       `${LIST}/${account(1, "").id}/access`,
     );
-    const sheet = within(await sheetOf("Gmail · Work"));
+    const page = within(await pageOf("Gmail · Work"));
     expect(
-      sheet.getByRole("button", { name: "Try again to revoke Gmail · Work" }),
+      page.getByRole("button", { name: "Try again to revoke Gmail · Work" }),
     ).toBeEnabled();
-    expect(sheet.queryByRole("button", { name: "Bot access" })).toBeNull();
-    expect(sheet.queryByRole("checkbox")).toBeNull();
+    expect(page.queryByRole("button", { name: "Bot access" })).toBeNull();
+    expect(page.queryByRole("checkbox")).toBeNull();
 
     await choose(user, "Forget", "Gmail · Work");
-    await user.click(sheet.getByRole("button", { name: "Keep" }));
-    expect(sheet.getByRole("button", { name: "More actions" })).toHaveFocus();
+    await user.click(page.getByRole("button", { name: "Keep" }));
+    expect(page.getByRole("button", { name: "More actions" })).toHaveFocus();
     expect(sent("disconnect")).toEqual([]);
     await choose(user, "Forget", "Gmail · Work");
-    await user.click(
-      sheet.getByRole("button", { name: "Remove from Croffle" }),
-    );
+    await user.click(page.getByRole("button", { name: "Remove from Croffle" }));
     expect(await screen.findByText("No app accounts yet.")).toBeInTheDocument();
     await expectList();
-    // The row that opened the sheet is gone.
+    // The row that opened the page is gone.
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Connect app" })).toHaveFocus();
     });
@@ -2780,29 +2781,29 @@ describe("connected accounts on phones", () => {
     ]);
   });
 
-  it("keeps a failed revocation in the sheet, then in the list", async () => {
+  it("keeps a failed revocation in the page, then in the list", async () => {
     stubPhone();
     engine.accounts = [account(1, "Work")];
     engine.disconnected = { revoked: false, deleted: false };
     const user = setup();
     openList();
     await user.click(await phoneRow("Gmail · Work"));
-    const sheet = within(await sheetOf("Gmail · Work"));
+    const page = within(await pageOf("Gmail · Work"));
     await choose(user, "Disconnect", "Gmail · Work");
     expect(sent("disconnect")).toEqual([]);
     await user.click(
-      sheet.getByRole("button", { name: "Remove and revoke access" }),
+      page.getByRole("button", { name: "Remove and revoke access" }),
     );
 
     const failure = "Composio did not revoke or delete the sign-in. Try again.";
-    expect(await sheet.findByRole("alert")).toHaveTextContent(failure);
+    expect(await page.findByRole("alert")).toHaveTextContent(failure);
     expect(
-      sheet.getByRole("button", { name: "Try again to revoke Gmail · Work" }),
+      page.getByRole("button", { name: "Try again to revoke Gmail · Work" }),
     ).toBeInTheDocument();
     // No bot can use it, so there is no access to choose.
-    expect(sheet.queryByRole("button", { name: "Bot access" })).toBeNull();
+    expect(page.queryByRole("button", { name: "Bot access" })).toBeNull();
 
-    await closeSheet(user, "Gmail · Work");
+    await closePage(user, "Gmail · Work");
     expect(
       await phoneRow("Gmail · Work", "Still connected at Composio"),
     ).toBeInTheDocument();

@@ -3792,9 +3792,9 @@ async function sectionSaved(page, section, method, stage, action) {
 /**
  * Runs `action` on a bot's page and waits for the AI settings write it
  * starts: the engine must accept it and the page, outside its Approvals,
- * Permissions, Asking, and Automatic learning, must then say "Saved."; a
- * refused write fails with the page's "Not saved" reason. The response is
- * awaited from before the action so a quick write is not missed.
+ * Permissions, How often it asks back, and Automatic learning, must then say
+ * "Saved."; a refused write fails with the page's "Not saved" reason. The
+ * response is awaited from before the action so a quick write is not missed.
  */
 async function autosaved(page, bot, stage, action) {
   const answer = waitForRpc(

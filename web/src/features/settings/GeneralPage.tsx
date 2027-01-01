@@ -1,66 +1,16 @@
-import { ArrowUpRight, FolderHeart } from "lucide-react";
+import { FolderHeart } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useT } from "../../i18n";
-import {
-  Button,
-  SettingsGroup,
-  SettingsPage,
-  SettingsRow,
-  SettingsSection,
-  cn,
-} from "../../ui";
+import { SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
 import type { ChatEvent } from "../connection";
-import { navigate } from "../shell/navigation";
 import type { ThemeChoice } from "../theme/theme";
 import { AccountPreference } from "./AccountPreference";
 import { AppearancePage } from "./AppearancePage";
 import { autoOrganize } from "./api";
 import { OrganizationContext } from "./organizationContext";
 import { PrivacyPage } from "./PrivacyPage";
-import { useHasKeyboard } from "./ShortcutsPage";
 import type { Telemetry } from "./useTelemetry";
-
-function GeneralFooter({
-  telemetry,
-  keyboard,
-}: {
-  readonly telemetry: Telemetry;
-  readonly keyboard: boolean;
-}) {
-  return (
-    <div className={cn("grid gap-6", keyboard && "lg:grid-cols-2")}>
-      {keyboard && <MessageInput />}
-      <PrivacyPage telemetry={telemetry} />
-    </div>
-  );
-}
-
-function MessageInput() {
-  const t = useT();
-  return (
-    <SettingsSection title={t("ai.input")}>
-      <SettingsGroup>
-        <SettingsRow
-          label={t("ai.input.enter")}
-          description={t("ai.input.hint")}
-          control={
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                navigate("settings", "shortcuts");
-              }}
-            >
-              {t("shortcuts.title")}
-              <ArrowUpRight aria-hidden="true" className="size-4" />
-            </Button>
-          }
-        />
-      </SettingsGroup>
-    </SettingsSection>
-  );
-}
 
 export function GeneralPage({
   theme,
@@ -80,7 +30,6 @@ export function GeneralPage({
   readonly children?: ReactNode;
 }) {
   const t = useT();
-  const keyboard = useHasKeyboard();
   const auto = (
     <AccountPreference
       engineKey={engineKey}
@@ -112,7 +61,7 @@ export function GeneralPage({
           {children}
         </OrganizationContext.Provider>
       )}
-      <GeneralFooter telemetry={telemetry} keyboard={keyboard} />
+      <PrivacyPage telemetry={telemetry} />
     </SettingsPage>
   );
 }

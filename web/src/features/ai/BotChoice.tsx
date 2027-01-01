@@ -40,6 +40,7 @@ import { ImageGeneration } from "./ImageGeneration";
 import { Learning } from "./Learning";
 import { Permissions } from "./Permissions";
 import type { Policy, PolicySnapshot } from "./policyAutosave";
+import { RememberedAnswers } from "./RememberedAnswers";
 import { usePolicies } from "./usePolicies";
 
 const STATUS: Readonly<Record<SaveState["kind"], PlainKey | null>> = {
@@ -207,7 +208,7 @@ function ModelOrder({
  * One bot's settings in four tabs. General: the models that answer it (its
  * model order, each step an account and the model it asks for, tried top to
  * bottom), the accounts that make its pictures, how often it asks the user
- * questions, what it learns by itself, and deleting the bot. Access: its
+ * back and the answers it remembers, what it learns by itself, and deleting the bot. Access: its
  * approvals and permissions. Channels:
  * `channelPermissions`. Apps: `children`, its connected accounts and apps.
  * A tab mounts, and so loads, what only it needs when it is first shown.
@@ -457,6 +458,10 @@ export function BotChoice({
             <Asking
               key={`asking:${String(bot.id)}`}
               settings={asking}
+              botId={bot.id}
+            />
+            <RememberedAnswers
+              key={`answers:${String(bot.id)}`}
               engineKey={settings.engineKey}
               botId={bot.id}
             />

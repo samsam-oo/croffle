@@ -5,7 +5,7 @@ import {
   Button,
   Checkbox,
   ConfirmButton,
-  DetailDialog,
+  DetailPage,
   DialogCancel,
 } from "../../ui";
 import { FormProblem } from "../settings/FormProblem";
@@ -114,7 +114,6 @@ export function ProviderItemEditor(props: Props) {
         ref={trigger}
         variant="outline"
         size="sm"
-        aria-haspopup="dialog"
         onClick={() => {
           setOpen(true);
         }}
@@ -122,7 +121,7 @@ export function ProviderItemEditor(props: Props) {
         {t("vault.live.edit")}
       </Button>
       {open && (
-        <EditDialog
+        <EditPage
           key={`${String(epoch)}:${provider.id}:${vault.id}:${item.id}:${String(item.version)}`}
           {...props}
           version={item.version}
@@ -136,7 +135,7 @@ export function ProviderItemEditor(props: Props) {
   );
 }
 
-function EditDialog({
+function EditPage({
   engineKey,
   epoch,
   provider,
@@ -224,9 +223,11 @@ function EditDialog({
   };
   const labels = replacementLabels(rows.map(({ field }) => field));
   return (
-    <DetailDialog
+    <DetailPage
       instant
+      local
       dismiss="buttons"
+      dirty={changed && !busy}
       title={t("vault.live.edit")}
       description={t("vault.live.edit.hint")}
       action={
@@ -236,7 +237,6 @@ function EditDialog({
       }
       returnFocus={returnFocus}
       onClose={onClose}
-      onEscape={undefined}
       footer={
         <>
           <DialogCancel disabled={busy} />
@@ -324,6 +324,6 @@ function EditDialog({
           {t("vault.saving")}
         </p>
       )}
-    </DetailDialog>
+    </DetailPage>
   );
 }

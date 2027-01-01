@@ -27,6 +27,7 @@ import { Button } from "./button";
 import { cn } from "./cn";
 import { Input } from "./input";
 import { focusQuietly } from "./landing";
+import { leaveThen } from "./leave";
 import {
   browserMoved,
   clearSlide,
@@ -34,9 +35,11 @@ import {
   startSlide,
   useParked,
 } from "./paneSlide";
+import { SettingsPagesContext } from "./settings-pages";
 import { SettingsJumpContext, type SettingsTarget } from "./settings-target";
 import { matchesShortcut, useShortcuts } from "./shortcuts";
 import { useEdgeBack } from "./useEdgeBack";
+import { useSettingsPages } from "./useSettingsPages";
 
 /** A setting Settings search can find; `id` is the DOM id of its element. */
 export interface SettingsShellItem {
@@ -483,17 +486,28 @@ interface ShellOptions {
   readonly onExit?: (() => void) | undefined;
 }
 
+/** What scrolls a page of Settings. */
+export const SETTINGS_SCROLL = `
+  min-h-0 flex-1 settings-scroll overflow-y-auto overscroll-contain px-4 pt-4
+  focus:outline-none
+  max-md:scroll-bottom
+  md:px-10 md:pb-12
+`;
+
 /** The bar above a page on phones: the way back and the page's name. */
-function PhoneBar({
+export function PhoneBar({
   title,
   back,
   label,
+  action,
   onBack,
 }: {
   readonly title: string | undefined;
   /** What the way back leads to, and its name where that says too little. */
   readonly back: string;
   readonly label?: string | undefined;
+  /** A button at the other end. */
+  readonly action?: ReactNode;
   readonly onBack: () => void;
 }) {
   return (
@@ -522,6 +536,7 @@ function PhoneBar({
       >
         <span className="truncate">{title}</span>
       </div>
+      {action}
     </div>
   );
 }
@@ -732,7 +747,44 @@ function SettingsBody({
   /** The page chosen is still to come, or gone. */
   const pageMissing = subpageOpen && shownSubpage === undefined;
   const listed = !wide && subpageOpen;
-  useParked(sectionRef, listed);
+  const lastShownId = useRef<string | undefined>(undefined);
+  /** The pages opened from a page, over it; see `DetailPage`. */
+  const {
+    setHost,
+    pages,
+    context: pagesContext,
+    end: endPages,
+    endedSince: pagesEndedSince,
+  } = useSettingsPages({
+    wide,
+    from: shownSubpage?.title ?? shown?.title ?? "",
+    scrolled: () => {
+      const scroller = scrollRef.current;
+      return scroller === null || scroller.offsetParent === null
+        ? null
+        : { page: lastShownId.current ?? "", top: scroller.scrollTop };
+    },
+    // Not every browser keeps it while the page is hidden.
+    onUncovered: ({ page, top }) => {
+      const scroller = scrollRef.current;
+      if (scroller !== null && page === lastShownId.current) {
+        scroller.scrollTop = top;
+      }
+    },
+    beneath: () =>
+      [subpageRef.current ?? sectionRef.current].filter(
+        (pane) => pane !== null,
+      ),
+    onKey: (event) => {
+      if (!matchesShortcut(event.nativeEvent, "searchSettings")) return false;
+      event.preventDefault();
+      focusSearch();
+      return true;
+    },
+  });
+  const paged = pages.length > 0;
+  useParked(sectionRef, listed || (!wide && paged));
+  useParked(subpageRef, !wide && paged);
   const pageShown = wide || detailOpen;
   // Nothing of a page is needed for the list alone, which opens faster so.
   const [opened, setOpened] = useState(pageShown);
@@ -762,26 +814,34 @@ function SettingsBody({
   );
 
   const travel = (offset: number) => {
+    const top = pages.at(-1);
+    if (top !== undefined && offset < 0) {
+      top.close();
+      return;
+    }
     const index = trail.index + offset;
     if (index < 0 || index >= trail.places.length) return;
     const next = trail.places[index] ?? null;
-    const focused = document.activeElement;
-    if (
-      focused instanceof HTMLElement &&
-      scrollRef.current?.contains(focused)
-    ) {
-      focused.blur();
-      leftPage.current = true;
-    }
-    setTrail({ ...trail, index });
-    setView({
-      place: next,
-      page: next ?? view.page,
-      entryKey: next === null ? view.entryKey : placeKey(next),
-      target: targetOf(next),
-      moved: true,
+    leaveThen(() => {
+      const focused = document.activeElement;
+      if (
+        focused instanceof HTMLElement &&
+        scrollRef.current?.contains(focused)
+      ) {
+        focused.blur();
+        leftPage.current = true;
+      }
+      setTrail({ ...trail, index });
+      setView({
+        place: next,
+        page: next ?? view.page,
+        entryKey: next === null ? view.entryKey : placeKey(next),
+        target: targetOf(next),
+        moved: true,
+      });
+      endPages();
+      onPlaceChange(next, "replace");
     });
-    onPlaceChange(next, "replace");
   };
 
   // A place not asked for below, such as from Back or a link. Those asked for
@@ -822,18 +882,24 @@ function SettingsBody({
   }, [place, wide, shownSection, subpage, onPlaceChange]);
 
   // Back and Forward leave a page without a click that would take the focus
-  // out of its field and commit it. Capturing runs before the place changes.
+  // out of its field and commit it. Capturing runs before the place changes,
+  // but not in every browser, where a page that it closed has returned the
+  // focus already.
+  const leaveByStep = useEffectEvent((event: PopStateEvent) => {
+    travelShown.current = browserMoved(event);
+    if (pagesEndedSince(event.timeStamp)) return;
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLElement &&
+      scrollRef.current?.contains(focused) === true
+    ) {
+      leftPage.current = true;
+      focused.blur();
+    }
+  });
   useEffect(() => {
     const leave = (event: PopStateEvent) => {
-      travelShown.current = browserMoved(event);
-      const focused = document.activeElement;
-      if (
-        focused instanceof HTMLElement &&
-        scrollRef.current?.contains(focused) === true
-      ) {
-        leftPage.current = true;
-        focused.blur();
-      }
+      leaveByStep(event);
     };
     window.addEventListener("popstate", leave, true);
     return () => {
@@ -853,17 +919,20 @@ function SettingsBody({
           : preferred(subpages),
       item: item?.id ?? null,
     };
-    setView({
-      place: next,
-      page: next,
-      entryKey: entry.key,
-      target: targetOf(next),
-      moved: false,
+    leaveThen(() => {
+      setView({
+        place: next,
+        page: next,
+        entryKey: entry.key,
+        target: targetOf(next),
+        moved: false,
+      });
+      if (!wide && item === null) {
+        focusRequest.current = "page";
+      }
+      endPages();
+      navigate(next, "push");
     });
-    if (!wide && item === null) {
-      focusRequest.current = "page";
-    }
-    navigate(next, "push");
   };
 
   /**
@@ -964,7 +1033,7 @@ function SettingsBody({
   };
   useEdgeBack(
     subpageRef,
-    covered && subpageOpen,
+    covered && subpageOpen && !paged,
     () => {
       flushSync(showSubpages);
     },
@@ -982,7 +1051,7 @@ function SettingsBody({
     ].filter((pane) => pane !== null);
   useEdgeBack(
     detailRef,
-    covered && !subpageOpen,
+    covered && !subpageOpen && !paged,
     () => {
       flushSync(() => {
         back(true);
@@ -1043,7 +1112,10 @@ function SettingsBody({
 
   const focusSearch = () => {
     if (pageShown && !wide) {
-      showList("search");
+      leaveThen(() => {
+        endPages();
+        showList("search");
+      });
       return;
     }
     searchRef.current?.focus();
@@ -1124,7 +1196,6 @@ function SettingsBody({
     shownSection === undefined
       ? undefined
       : pageKey({ section: shownSection, subpage });
-  const lastShownId = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
     const last = lastShownId.current;
@@ -1304,15 +1375,11 @@ function SettingsBody({
       ref={current ? scrollRef : undefined}
       data-slot="settings-scroll"
       tabIndex={-1}
-      className="
-        min-h-0 flex-1 settings-scroll overflow-y-auto overscroll-contain px-4
-        pt-4
-        focus:outline-none
-        max-md:scroll-bottom
-        md:px-10 md:pb-12
-      "
+      className={cn(SETTINGS_SCROLL)}
     >
-      <SettingsJumpContext value={jumps}>{content}</SettingsJumpContext>
+      <SettingsPagesContext value={pagesContext}>
+        <SettingsJumpContext value={jumps}>{content}</SettingsJumpContext>
+      </SettingsPagesContext>
     </div>
   );
 
@@ -1338,7 +1405,9 @@ function SettingsBody({
           leaveOnEscape(event.nativeEvent, event.currentTarget)
         ) {
           event.preventDefault();
-          if (listed && detailOpen) leaveSubpage();
+          const top = pages.at(-1);
+          if (top !== undefined) top.close();
+          else if (listed && detailOpen) leaveSubpage();
           else if (!wide && detailOpen) back(false);
           else onExit?.();
         }
@@ -1595,7 +1664,7 @@ function SettingsBody({
                 variant="ghost"
                 size="icon"
                 aria-label={t("ui.settings.previous")}
-                disabled={trail.index === 0}
+                disabled={trail.index === 0 && !paged}
                 onClick={() => {
                   travel(-1);
                 }}
@@ -1658,13 +1727,13 @@ function SettingsBody({
         {/* On phones a section's list stays under the page opened from it. */}
         <div
           ref={sectionRef}
-          aria-hidden={listed || undefined}
+          aria-hidden={listed || paged || undefined}
           className={cn(
             `
               flex min-h-0 min-w-0 flex-1 flex-col
               max-md:pane-layer
             `,
-            wide && subpageOpen && "hidden",
+            wide && (subpageOpen || paged) && "hidden",
           )}
         >
           {wide ? null : (
@@ -1684,12 +1753,16 @@ function SettingsBody({
         {shown?.subpages === undefined || !opened || subpage === null ? null : (
           <div
             ref={subpageRef}
-            className="
-              edge-back-over flex min-h-0 min-w-0 flex-1 flex-col
-              data-edge-back:shadow-md
-              max-md:absolute max-md:inset-0 max-md:bg-background
-              max-md:pane-layer
-            "
+            aria-hidden={paged || undefined}
+            className={cn(
+              `
+                edge-back-over flex min-h-0 min-w-0 flex-1 flex-col
+                data-edge-back:shadow-md
+                max-md:absolute max-md:inset-0 max-md:bg-background
+                max-md:pane-layer
+              `,
+              wide && paged && "hidden",
+            )}
           >
             {wide ? null : (
               <PhoneBar
@@ -1727,6 +1800,8 @@ function SettingsBody({
             )}
           </div>
         )}
+        {/* No box of its own, so that its pages are laid out in this one. */}
+        <div ref={setHost} className="contents" />
       </div>
     </div>
   );

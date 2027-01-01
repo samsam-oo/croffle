@@ -19,7 +19,12 @@ export { cn } from "./cn";
 export { ConfirmButton, useSecondPress } from "./confirm-button";
 export { addMenuActions, ContextMenu } from "./context-menu";
 export { CopyButton, useCopy } from "./copy-button";
-export { DetailDialog, detailContentProps } from "./detail-dialog";
+export {
+  DetailDialog,
+  DetailFooter,
+  detailContentProps,
+} from "./detail-dialog";
+export { DetailPage } from "./detail-page";
 export {
   BottomSheetContent,
   ConfirmDialog,
@@ -43,6 +48,13 @@ export {
 } from "./dialog";
 export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";
+export {
+  insteadOfBack,
+  leaveThen,
+  releaseStays,
+  stepWithin,
+  wouldLose,
+} from "./leave";
 export { focusQuietly, highlightOnce, KEY_FOCUS, whileMarked } from "./landing";
 export { codeSource, fileSource, tableSource } from "./menu-targets";
 export {

@@ -6,12 +6,14 @@
  */
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
-import { useDialogLeaving, useHeld } from "../../ui";
+import { releaseStays, stepWithin, useDialogLeaving, useHeld } from "../../ui";
 import {
   currentRoute,
   isTemporaryPage,
   navigate,
   parseRouteId,
+  rememberEntry,
+  stepBack,
   useRouteParam,
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
@@ -162,7 +164,9 @@ export function useSettingsDetail(section: string): SettingsDetail {
       if (id !== null) {
         value += view === null ? `/${id}` : `/${id}/${view}`;
       }
-      navigate("settings", value, mode);
+      stepWithin(() => {
+        navigate("settings", value, mode);
+      });
     },
     [section, route],
   );
@@ -204,6 +208,7 @@ function markEntry(mount: string | null): void {
   const openedFromList = mount === null ? undefined : markOf(mount);
   if (state?.openedFromList !== openedFromList) {
     window.history.replaceState({ ...state, openedFromList }, "");
+    rememberEntry();
   }
 }
 
@@ -218,7 +223,7 @@ export interface SettingsSheet extends SettingsDetail {
   readonly close: (after?: () => void) => void;
 }
 
-/** `useSettingsDetail` for a page that shows its details in dialogs. */
+/** `useSettingsDetail` for a page that opens its details as pages over it. */
 export function useSettingsSheet(section: string): SettingsSheet {
   const wide = useWide();
   const route = useSettingsRoute();
@@ -286,7 +291,8 @@ export function useSettingsSheet(section: string): SettingsSheet {
         isMarked(mount)
       ) {
         leaving.current = after ?? (() => undefined);
-        window.history.back();
+        releaseStays();
+        stepBack();
         return;
       }
       show(null, null, "replace");

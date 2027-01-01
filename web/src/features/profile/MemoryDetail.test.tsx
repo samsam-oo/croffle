@@ -166,6 +166,28 @@ describe("memory detail", () => {
     },
   );
 
+  it("asks before an edit is dropped, and goes on where it was", async () => {
+    const answer = vi.fn(() => reply(note));
+    const { user, press } = open(note, answer);
+    await press("Edit");
+    const draft = screen.getByRole("textbox", { name: "Memory content" });
+    await user.type(draft, " Bring bread.");
+    await user.keyboard("{Escape}");
+    await press("Keep editing");
+    await waitFor(() => {
+      expect(draft).toHaveFocus();
+    });
+    expect(draft).toHaveValue(`${note.content} Bring bread.`);
+    await press("Close");
+    await press("Discard");
+    await waitFor(() => {
+      expect(draft).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Edit" })).toHaveFocus();
+    });
+    // Only the memory was read.
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the shared memory on cancel and only clears the reviewed version", async () => {
     const writes: Action[] = [];
     const { press, onBack } = open(shared, (action) => {

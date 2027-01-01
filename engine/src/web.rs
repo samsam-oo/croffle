@@ -518,7 +518,9 @@ fn is_settings_item(section: &str, item: &str) -> bool {
                             | "approvals"
                             | "permissions"
                             | "asking"
+                            | "answers"
                             | "learning"
+                            | "browser-proxy"
                             | "delete-bot"
                             | "channels"
                             | "connected-apps"
@@ -969,6 +971,8 @@ mod tests {
             "bot-settings/2/approvals".to_owned(),
             "bot-settings/2/permissions".to_owned(),
             "bot-settings/2/asking".to_owned(),
+            "bot-settings/2/answers".to_owned(),
+            "bot-settings/2/browser-proxy".to_owned(),
             "bot-settings/2/learning".to_owned(),
             "bot-settings/2/delete-bot".to_owned(),
             "bot-settings/2/channels".to_owned(),

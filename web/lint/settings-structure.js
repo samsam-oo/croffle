@@ -8,7 +8,8 @@
  *   and other controls keep their native props.
  * - Shell is a top-level surface, never nested in a dialog or wrapper.
  *   Each other container sits directly in its parent: Page in Shell,
- *   Section in Page, Group in Section, Row in Group. "Directly"
+ *   Section in Page or in the DetailPage that opens over one, Group in
+ *   Section, Row in Group. "Directly"
  *   looks through fragments, conditionals, and callbacks such as map(), and
  *   rows also through ul/ol/li list markup. A container at the root of a
  *   component's returned tree is composition and passes.
@@ -172,7 +173,12 @@ export const settingsStructure = {
           });
         } else if (
           parent &&
-          (parent.viaAttribute || ui.get(parent.name) !== required)
+          (parent.viaAttribute ||
+            (ui.get(parent.name) !== required &&
+              !(
+                name === "SettingsSection" &&
+                ui.get(parent.name) === "DetailPage"
+              )))
         ) {
           context.report({
             node: opening,

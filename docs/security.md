@@ -2188,7 +2188,7 @@ are in the [implementation table](#implementation-boundaries).
   an answer is a lasting, non-sensitive preference is the model's judgment;
   it can be wrong or influenced by untrusted input. Only that bot receives
   saved preferences as context in later private direct app chats, but it can
-  repeat what it learned. "Forget remembered answers" clears its preferences,
+  repeat what it learned. "Forget all" under "Remembered answers" clears its preferences,
   not chat summaries, backups, vendor records or existing CLI sessions.
 - **Files become text on the device.** The page reads the chosen file and sends
   at most 16 KiB of text. An Excel `.xlsx` (at most 2 MiB, 8 MiB unpacked) is

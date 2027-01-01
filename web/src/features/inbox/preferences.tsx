@@ -81,16 +81,19 @@ const categories = [
   {
     id: "important",
     label: "inbox.alerts.important",
+    hint: "inbox.alerts.important.hint",
     icon: CircleAlert,
   },
   {
     id: "replies",
     label: "inbox.alerts.replies",
+    hint: "inbox.alerts.replies.hint",
     icon: MessageCircle,
   },
   {
     id: "scheduled",
     label: "inbox.alerts.scheduled",
+    hint: "inbox.alerts.scheduled.hint",
     icon: CalendarClock,
   },
 ] as const;
@@ -122,9 +125,8 @@ export function NotificationCategories({
         description={t("notifications.categories.hint")}
       >
         <SettingsGroup>
-          {children}
           {value !== null &&
-            categories.map(({ id, label, icon: Icon }) => (
+            categories.map(({ id, label, hint, icon: Icon }) => (
               <SettingsRow
                 key={id}
                 leading={
@@ -136,6 +138,7 @@ export function NotificationCategories({
                   />
                 }
                 label={t(label)}
+                description={t(hint)}
                 control={
                   <Switch
                     label={t(label)}
@@ -148,6 +151,7 @@ export function NotificationCategories({
                 }
               />
             ))}
+          {children}
           {status}
         </SettingsGroup>
       </SettingsSection>

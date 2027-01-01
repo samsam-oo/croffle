@@ -70,6 +70,11 @@ const fixtures: Readonly<
   [RpcMethod.AI_PERMISSIONS_SET]: ["POST", "/api/ai/permissions"],
   [RpcMethod.AI_ASKING_GET]: ["GET", "/api/ai/asking"],
   [RpcMethod.AI_ASKING_SET]: ["POST", "/api/ai/asking"],
+  [RpcMethod.AI_ASKING_ANSWERS_LIST]: ["POST", "/api/ai/asking/answers"],
+  [RpcMethod.AI_ASKING_ANSWER_DELETE]: [
+    "POST",
+    "/api/ai/asking/answers/delete",
+  ],
   [RpcMethod.AI_ACCOUNT_REMOVE]: ["POST", "/api/ai/remove"],
   [RpcMethod.AI_MODELS]: ["POST", "/api/ai/models"],
   [RpcMethod.AI_LOGIN]: ["POST", "/api/ai/login"],
