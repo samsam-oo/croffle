@@ -75,6 +75,7 @@ export default {
   "settings.item.images": "이미지 생성",
   "settings.item.approvals": "승인",
   "settings.item.permissions": "권한",
+  "settings.item.browserProxy": "브라우저 프록시",
   "settings.item.deleteBot": "봇 삭제",
   "settings.item.channelPermissions": "채널 권한",
   "settings.item.asking": "질문",
@@ -107,6 +108,47 @@ export default {
   "settings.hidden.shown": "채팅 목록에 다시 나와요: {title}",
   "settings.hidden.failed": "표시하지 못했어요: {title}. {problem}",
   "settings.bot.access": "접근 권한",
+  "settings.browserProxy.hint":
+    "이 봇의 브라우저가 다음에 시작될 때 적용돼요. 프록시에 문제가 있으면 직접 연결하지 않고 페이지를 열지 않아요.",
+  "settings.browserProxy.loadFailed": "프록시를 불러오지 못했어요.",
+  "settings.browserProxy.address": "주소",
+  "settings.browserProxy.address.hint": "비워 두면 직접 연결해요.",
+  "settings.browserProxy.address.removes":
+    "저장하면 프록시와 사용자 이름, 비밀번호가 삭제돼요.",
+  "settings.browserProxy.username": "사용자 이름(선택 사항)",
+  "settings.browserProxy.password": "비밀번호(선택 사항)",
+  "settings.browserProxy.password.saved":
+    "저장된 비밀번호가 있어요. 비워 두면 그대로 유지돼요.",
+  "settings.browserProxy.password.moved":
+    "주소나 사용자 이름을 바꾸면 저장된 비밀번호는 유지되지 않아요. 다시 입력하거나, 비밀번호가 없으면 비워 두세요.",
+  "settings.browserProxy.save": "저장",
+  "settings.browserProxy.saving": "저장 중…",
+  "settings.browserProxy.saved": "저장됨",
+  "settings.browserProxy.stale":
+    "다른 곳에서 프록시가 바뀌었어요. 편집한 내용은 저장되지 않았어요.",
+  "settings.browserProxy.invalid.address":
+    "호스트와 포트가 있는 http, https, socks5 주소를 입력해 주세요.",
+  "settings.browserProxy.invalid.extra":
+    "주소에서 사용자 이름, 경로, 쿼리를 빼 주세요.",
+  "settings.browserProxy.invalid.local":
+    "localhost 같은 루프백 주소나 링크 로컬 주소는 쓸 수 없어요.",
+  "settings.browserProxy.invalid.socks5":
+    "비밀번호가 있는 SOCKS5 프록시는 지원하지 않아요.",
+  "settings.browserProxy.invalid.colon": "사용자 이름에는 ‘:’을 쓸 수 없어요.",
+  "settings.browserProxy.invalid.noUsername":
+    "비밀번호와 함께 쓸 사용자 이름을 입력해 주세요.",
+  "settings.browserProxy.invalid.username":
+    "사용자 이름이 너무 길거나 쓸 수 없는 문자가 있어요.",
+  "settings.browserProxy.invalid.password":
+    "비밀번호가 너무 길거나 쓸 수 없는 문자가 있어요.",
+  "settings.browserProxy.failed.refused":
+    "엔진이 이 프록시를 거부했어요. 주소와 사용자 이름, 비밀번호를 확인해 주세요.",
+  "settings.browserProxy.failed.access":
+    "이 기기에서는 프록시를 바꿀 수 없어요. 기기 연결을 확인해 주세요.",
+  "settings.browserProxy.failed.limited":
+    "요청이 너무 많아요. 잠시 뒤에 다시 시도해 주세요.",
+  "settings.browserProxy.failed.unconfirmed":
+    "바뀌었는지 확인하지 못했어요. 연결을 확인하고 다시 시도해 주세요.",
   "settings.deleteBot.question": "{name} 봇을 삭제할까요?",
   "settings.deleteBot.detail": "이 봇이 있는 비공개 채팅이 모두 사라져요.",
   "settings.deleteBot.offline": "이 봇을 삭제하려면 엔진에 다시 연결해 주세요.",

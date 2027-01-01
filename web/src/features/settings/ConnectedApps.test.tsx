@@ -714,6 +714,7 @@ describe("a link to a part of the connected apps", () => {
       "app-inbox",
       "approvals",
       "asking",
+      "browser-proxy",
       "channels",
       "connected-apps",
       "delete-bot",

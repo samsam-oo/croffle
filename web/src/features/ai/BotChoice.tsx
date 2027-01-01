@@ -229,6 +229,7 @@ export function BotChoice({
   learningRevision,
   imagesRevision,
   botId,
+  browserProxy,
   deletion,
   channelPermissions,
   channelsUnsaved,
@@ -253,6 +254,8 @@ export function BotChoice({
   readonly imagesRevision: bigint;
   /** The bot shown; the first bot when undefined or not among `bots`. */
   readonly botId?: number | undefined;
+  /** The section with the proxy of this bot's browser. */
+  readonly browserProxy?: ReactNode;
   /** The section for deleting this bot, only while its page is open. */
   readonly deletion?: ReactNode;
   /** The section with the bot's channel permissions. */
@@ -464,6 +467,7 @@ export function BotChoice({
               botId={bot.id}
             />
             <ProfileEntry botId={bot.id} />
+            {browserProxy}
             {tab === "general" ? deletion : null}
           </>
         ) : null}

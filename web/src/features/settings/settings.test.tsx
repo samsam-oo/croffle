@@ -169,6 +169,10 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
         activity: [],
         available: [],
       });
+    case "POST /api/bots/profile":
+      return body?.["op"] === "proxy"
+        ? json(200, { server: "", username: "", has_password: false })
+        : json(400, { error: "invalid" });
     case "POST /api/bots/delete":
       return server.deletion ?? json(200, { ok: true });
     case "GET /api/ai":
@@ -281,6 +285,10 @@ function writes(): Call[] {
     (call) =>
       call.method === "POST" &&
       call.path !== "/api/chat/archived" &&
+      !(
+        call.path === "/api/bots/profile" &&
+        (call.body as Record<string, unknown> | null)?.["op"] === "proxy"
+      ) &&
       !(call.path === "/api/connect" && isConnectRead(call.body)),
   );
 }
@@ -1767,6 +1775,7 @@ describe("settings pages", () => {
           "Image generation",
           "Asking",
           "Automatic learning",
+          "Browser proxy",
           "Delete bot",
         ],
       ],
@@ -3059,6 +3068,7 @@ describe("settings links", () => {
     ["images", "images", "General"],
     ["asking", "asking", "General"],
     ["learning", "learning", "General"],
+    ["browser-proxy", "browser-proxy", "General"],
     ["delete-bot", "delete-bot", "General"],
     ["approvals", "approvals", "Access"],
     ["permissions", "permissions", "Access"],
@@ -3231,6 +3241,7 @@ describe("settings links", () => {
     ["generate pictures", "images", "General"],
     ["how often questions", "asking", "General"],
     ["automatic learning", "learning", "General"],
+    ["socks5", "browser-proxy", "General"],
     ["delete bot", "delete-bot", "General"],
     ["approval mode", "approvals", "Access"],
     ["mcp setup", "approvals", "Access"],

@@ -83,6 +83,7 @@ import type { ThemeChoice } from "../theme/theme";
 import { USAGE_ID, UsagePage } from "../usage/UsagePage";
 import { VaultPage } from "../vault/VaultPage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
+import { BotBrowserProxy } from "./BotBrowserProxy";
 import { BotChannelPermissions } from "./BotChannelPermissions";
 import { BotIntegrations } from "./BotIntegrations";
 import { BotListPage } from "./BotListPage";
@@ -91,6 +92,7 @@ import {
   ASKING_ID,
   BOT_PANELS,
   botPanelRoute,
+  BROWSER_PROXY_ID,
   CHANNEL_PERMISSIONS_ID,
   CONNECTED_APPS_ID,
   DELETE_BOT_ID,
@@ -551,6 +553,11 @@ const BOT_ITEMS: readonly PageItem[] = [
     title: "settings.item.permissions",
     keywords:
       "permission manage croffle allow access app settings chats bots admin control",
+  },
+  {
+    id: BROWSER_PROXY_ID,
+    title: "settings.item.browserProxy",
+    keywords: "proxy http https socks5 network connection ip address",
   },
   {
     id: DELETE_BOT_ID,
@@ -1198,6 +1205,16 @@ export function SettingsDialog({
             imagesRevision={imagesRevision}
             botId={subpageId}
             onAccountsChanged={onAccountsChanged}
+            browserProxy={
+              // A typed password goes when the page is left.
+              activeBot?.id !== subpageId ? null : (
+                <BotBrowserProxy
+                  key={subpageId}
+                  engineKey={engineKey}
+                  botId={subpageId}
+                />
+              )
+            }
             deletion={
               activeBot?.id !== subpageId ? null : (
                 <DeleteBot

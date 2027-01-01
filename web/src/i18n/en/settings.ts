@@ -81,6 +81,7 @@ export default {
   "settings.item.images": "Image generation",
   "settings.item.approvals": "Approvals",
   "settings.item.permissions": "Permissions",
+  "settings.item.browserProxy": "Browser proxy",
   "settings.item.deleteBot": "Delete bot",
   "settings.item.channelPermissions": "Channel permissions",
   "settings.item.asking": "Asking",
@@ -116,6 +117,47 @@ export default {
   "settings.hidden.shown": "{title} is in the chat list again.",
   "settings.hidden.failed": "Couldn't show {title}. {problem}",
   "settings.bot.access": "Access",
+  "settings.browserProxy.hint":
+    "Changes apply the next time this bot’s browser starts. If the proxy fails, pages don’t open; the browser never connects directly instead.",
+  "settings.browserProxy.loadFailed": "Could not load the proxy.",
+  "settings.browserProxy.address": "Address",
+  "settings.browserProxy.address.hint": "Leave empty to connect directly.",
+  "settings.browserProxy.address.removes":
+    "Saving removes the proxy with its username and password.",
+  "settings.browserProxy.username": "Username (optional)",
+  "settings.browserProxy.password": "Password (optional)",
+  "settings.browserProxy.password.saved":
+    "A password is saved. Leave empty to keep it.",
+  "settings.browserProxy.password.moved":
+    "The saved password isn’t kept when the address or username changes. Enter it again, or leave empty for no password.",
+  "settings.browserProxy.save": "Save",
+  "settings.browserProxy.saving": "Saving…",
+  "settings.browserProxy.saved": "Saved",
+  "settings.browserProxy.stale":
+    "The proxy changed elsewhere. Your edits haven’t been saved.",
+  "settings.browserProxy.invalid.address":
+    "Enter an http, https or socks5 address with a host and port.",
+  "settings.browserProxy.invalid.extra":
+    "Leave out any username, path or query in the address.",
+  "settings.browserProxy.invalid.local":
+    "Loopback and link-local addresses, such as localhost, can’t be used.",
+  "settings.browserProxy.invalid.socks5":
+    "SOCKS5 proxies with a password are not supported.",
+  "settings.browserProxy.invalid.colon": "A username can’t contain “:”.",
+  "settings.browserProxy.invalid.noUsername":
+    "Enter the username that goes with the password.",
+  "settings.browserProxy.invalid.username":
+    "This username is too long or has characters that can’t be used.",
+  "settings.browserProxy.invalid.password":
+    "This password is too long or has characters that can’t be used.",
+  "settings.browserProxy.failed.refused":
+    "The engine refused this proxy. Check the address, username and password.",
+  "settings.browserProxy.failed.access":
+    "This device can’t change the proxy. Check your pairing.",
+  "settings.browserProxy.failed.limited":
+    "Too many requests. Wait a moment and try again.",
+  "settings.browserProxy.failed.unconfirmed":
+    "Couldn’t confirm the change. Check your connection and try again.",
   "settings.deleteBot.question": "Delete {name}?",
   "settings.deleteBot.detail":
     "You’ll lose every private chat that includes this bot.",

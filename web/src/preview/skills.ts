@@ -235,6 +235,9 @@ type Request = Edit & {
   readonly section?: string;
   readonly q?: string;
   readonly sort?: "title" | "updated";
+  readonly server?: string;
+  readonly username?: string;
+  readonly password?: string;
   readonly action?: string;
   readonly skills?: readonly {
     readonly id: number;
@@ -471,11 +474,57 @@ function documentOf(skill: Kept) {
   };
 }
 
-/** Answers what a bot's profile reads; undefined for its changes. */
+interface Proxy {
+  readonly server: string;
+  readonly username: string;
+  readonly has_password: boolean;
+}
+
+/** The browser proxies by bot; a password is only ever known to be there. */
+const proxies = new Map<number, Proxy>([
+  [
+    2,
+    {
+      server: "http://proxy.example.com:8080",
+      username: "maple",
+      has_password: true,
+    },
+  ],
+]);
+
+/** A bot's browser proxy, after the change if `request` is one. */
+function proxyOf(request: Request): Proxy | Response {
+  const { op, bot_id: bot = 0, server = "", username = "", password } = request;
+  const now = proxies.get(bot) ?? {
+    server: "",
+    username: "",
+    has_password: false,
+  };
+  if (op === "proxy") return now;
+  if (
+    password === undefined &&
+    now.has_password &&
+    (server !== now.server || username !== now.username)
+  )
+    return refusal("invalid");
+  const next = {
+    server,
+    username,
+    has_password: password === undefined ? now.has_password : password !== "",
+  };
+  proxies.set(bot, next);
+  return next;
+}
+
+/**
+ * Answers what a bot's profile reads, and its browser proxy; undefined for
+ * its other changes.
+ */
 export function botProfile(body: BodyInit | null | undefined): unknown {
   const request = parse(body);
   if (request === null) return undefined;
   const { op, bot_id: bot, id, version, offset, limit } = request;
+  if (op === "proxy" || op === "save_proxy") return proxyOf(request);
   if (op === "photo") return { photo: "", look: "" };
   if (op === "get") {
     return {
