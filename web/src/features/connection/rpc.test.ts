@@ -1346,9 +1346,17 @@ describe("UI log snapshots, changes and reconnect resync", () => {
         value: { through: 12n, ready: { deviceId: 5n, cursor: 12n } },
       },
     });
+    const futureMethod = 9999 as RpcMethod;
     ws.receive({
       id: 1,
-      payload: { case: "changed", value: { methods: [RpcMethod.BOTS_LIST] } },
+      payload: { case: "changed", value: { methods: [futureMethod] } },
+    });
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "changed",
+        value: { methods: [RpcMethod.BOTS_LIST, futureMethod] },
+      },
     });
     ws.disconnect();
     value.reconnect();

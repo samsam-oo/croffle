@@ -3026,6 +3026,24 @@ Surfaces are in the
   developer identity. Without a signing identity the node is signed ad hoc on a
   Mac; nothing is notarized.
 
+## Coding workers
+
+ACP runs a pinned, locally installed Claude Code adapter with the node
+account's rights. Trust that account, its Claude configuration and the
+selected project. File and shell grants are both required; normal file-tool
+path restrictions are **not** an OS sandbox. The adapter and provider see
+the task, answers and project data. Sign in on the node, never through chat.
+Manual command policy gates launch and each ACP permission request, not
+every internal operation Claude can perform without requesting permission.
+Automatic policy grants a single use, never a remembered permission.
+
+The engine checks displayed output for recognizable credentials before
+storage. This does not detect arbitrary secrets. Unsafe or incomplete
+approval requests fail closed. Like command output, worker text is untrusted.
+Only a device can decide permissions or answer escalated questions. The
+implementation-choice rule relies in part on bot judgment, not a semantic
+security boundary. Lost workers are not resumed. See [0423](adr/0423-node-coding-workers.md).
+
 ## Browsers for bots
 
 [ADR 0079](adr/0079-browser-for-bots-on-a-node.md) (proposed; the owner

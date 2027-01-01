@@ -2113,6 +2113,7 @@ pub(crate) async fn cancel(State(state): State<AppState>, request: Request) -> R
 /// in the same transaction ([`handoff`]). Call once on startup, before
 /// serving: it assumes no other engine instance runs turns on the same database.
 pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
+    acp::recover(pool).await?;
     let open: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM croffle.sessions WHERE ai_turn IS NOT NULL ORDER BY id")
             .fetch_all(pool)

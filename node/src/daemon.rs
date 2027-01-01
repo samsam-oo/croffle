@@ -52,7 +52,7 @@ use windows::manager as system;
 
 /// The environment the service saves besides the resolved state file:
 /// everything `croffle run` reads that a service manager would not provide.
-const CAPTURED: [&str; 14] = [
+const CAPTURED: [&str; 15] = [
     "PATH",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
@@ -60,6 +60,7 @@ const CAPTURED: [&str; 14] = [
     "CROFFLE_NODE_SCOPES",
     "CROFFLE_NODE_MCP_ENDPOINTS",
     "CROFFLE_NODE_MCP_STDIO",
+    "CROFFLE_CLAUDE_AGENT_ACP",
     "CROFFLE_VNC_PORT",
     "CROFFLE_CUA_DRIVER",
     "CROFFLE_AGENT_BROWSER",
@@ -482,6 +483,7 @@ mod tests {
             match name {
                 "PATH" => Some("/opt/é:/bin"),
                 "CROFFLE_VNC_PORT" => Some(""),
+                "CROFFLE_CLAUDE_AGENT_ACP" => Some("/opt/bin/claude-agent-acp"),
                 "CROFFLE_NODE_SCOPES" => None,
                 "CROFFLE_NODE_STATE" => panic!("the resolved path is used"),
                 _ => None,
@@ -496,6 +498,7 @@ mod tests {
                 "env": {
                     "PATH": "/opt/é:/bin",
                     "CROFFLE_VNC_PORT": "",
+                    "CROFFLE_CLAUDE_AGENT_ACP": "/opt/bin/claude-agent-acp",
                     "CROFFLE_NODE_STATE": "/s/node.state",
                 },
             })

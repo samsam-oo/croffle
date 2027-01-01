@@ -264,6 +264,7 @@ this inventory does not invent new operation variants or permissions.
 | Bots, people                             | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending`                                                                                                  |
 | Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                                              |
 | Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                                                  |
+| Coding workers                           | `AcpList`, `AcpDetail`, `AcpBody`, `AcpLink`, `AcpAnswer`, `AcpDecide`, `AcpInstruct`, `AcpStop` |
 | Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                                                 |
 | Chat changes                             | `ChatReact`, `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                                             |
 | Images                                   | `ImageUpload`, `ImageDownload`                                                                                                                                                                                 |
@@ -386,6 +387,34 @@ Active paired devices only, just like `AiAskingSet` with `forget: true`:
 - `AiAskingAnswerDelete` takes `{bot_id, id}` and returns `{ok:true}` even
   when the save is already gone or replaced. Save, delete and forget-all
   invalidate `AiAskingAnswersList`; reload from the first page.
+
+## Coding workers
+
+Use `RpcInvoke` with an object body, no target or `op`. IDs are numbers.
+`RpcChanged` invalidates `AcpList` and `AcpDetail`; refetch after reconnect.
+Ignore unfamiliar invalidation methods. `acp_update` is the chat cause of
+a bot turn, not a progress feed.
+
+- `AcpList {chat_id?,offset?}` → `{sessions,more}`. Omit chat for all.
+  Up to 50, decisions first, then active, newest IDs first. Summary:
+  `id,title,agent,bot_id,node,node_name,state,needs_user,created_at_ms,elapsed_ms,can_instruct,queued`.
+- `AcpDetail {id,before?,limit?}` → `{session,steps,more}`. Summary plus
+  `folder,task,result,linked_chats:[{id,title}],pending` (nullable
+  `{kind,id,text}`; render the whole request before deciding). The latest
+  40 steps by default, 1–100, chronological; pass the first step ID as
+  exclusive `before` for older steps. Step fields:
+  `id,kind,summary,file,added,removed,size,cut,reason,created_at_ms`.
+  A `bot_answer` includes its reason. Diff/output bodies are not in summaries.
+- `AcpBody {id,step}` → `{text,size,cut}`; size in bytes, text at most
+  24 KiB, `cut` for omitted content. Treat all text as untrusted plain text.
+- `AcpLink {id,chat_id}`, `AcpInstruct {id,text}`, `AcpStop {id}`,
+  `AcpAnswer {id,request_id,text}` and `AcpDecide {id,request_id,allow}`
+  → `{ok:true}`. Use `pending.id`; stale answers conflict. Instruct queues
+  up to eight messages or continues a recently completed session.
+- States: `starting`, `running`, `bot_question`, `question` (user answer),
+  `approval` (start or permission), `stopping`, `done`, `failed`, `stopped`.
+  Failure results are codes, not provider messages. Only the bot starts a
+  session, via `/acp` (nodes guide); linking does not change its identity.
 
 ## Retained HTTP and independent protocols
 

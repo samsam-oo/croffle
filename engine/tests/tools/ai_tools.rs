@@ -47,6 +47,8 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::support::node::{Node, Ws, pair};
 use crate::support::{BrowserHome, Harness, TestDb, TestServer};
 
+#[path = "acp_tools.rs"]
+mod acp_tools;
 #[path = "ask_tools.rs"]
 mod ask_tools;
 #[path = "bots_tools.rs"]

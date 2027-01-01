@@ -7003,6 +7003,23 @@ See [docs/quality.md](docs/quality.md) for every gate and
 [ADR 0014](docs/adr/0014-m1-workspace-and-tooling.md) for the workspace and
 tooling defaults.
 
+## Coding workers
+
+Upgrade the engine (migration `0210`), clients and node together. The bot's
+`/acp` tool is optional; the activity and decision screens are not included.
+Do not enable it without a client that can handle pending requests.
+
+On the node, use a dedicated OS account and trusted projects. Install Node.js
+22 or newer and `npm install -g @agentclientprotocol/claude-agent-acp@0.120.1`.
+Sign into Claude Code locally as that user. Set `CROFFLE_CLAUDE_AGENT_ACP`
+in the node service environment to the absolute path of the adapter executable
+(`claude-agent-acp`). For the installed service run `croffle daemon install`
+again with that setting (restart alone keeps the old environment). For
+`croffle run`, relaunch it. Grant the bot shell and files.
+Use an existing folder relative to that user's home. The folder is a working
+directory, not a sandbox. Work may incur provider charges. After an interruption,
+inspect the files before starting another session. See [security](docs/security.md#coding-workers).
+
 ## Documentation
 
 - [CONTEXT.md](CONTEXT.md) — project context, glossary, and open questions.

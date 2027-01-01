@@ -27,6 +27,13 @@ const METHODS = new Set<RpcMethod>(
 );
 const PRINTABLE = /^[\x20-\x7e]*$/u;
 
+/** A newer engine may invalidate resources this client does not watch. */
+export function knownMethods(methods: RpcMethod[]): RpcMethod[] {
+  return methods.every((method) => METHODS.has(method))
+    ? methods
+    : methods.filter((method) => METHODS.has(method));
+}
+
 function validEvent(event: Event): boolean {
   return (
     event.cursor > 0n &&
@@ -131,7 +138,7 @@ function validFrame(frame: RpcFrame): boolean {
       return payload.value.json !== "";
     case "changed":
       return (
-        payload.value.methods.every((method) => METHODS.has(method)) &&
+        payload.value.methods.every((method) => method > 0) &&
         new Set(payload.value.methods).size === payload.value.methods.length
       );
     default:

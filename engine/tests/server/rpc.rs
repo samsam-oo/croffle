@@ -38,6 +38,7 @@ const CALL_MS: u32 = 10_000;
 static UPLOAD_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+mod acp;
 mod reactions;
 
 struct Env {

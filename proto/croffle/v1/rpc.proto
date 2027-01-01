@@ -248,6 +248,15 @@ enum RpcMethod {
   // Private reaction: {session_id:int64,cursor:int64,emoji:string,on:bool}
   // -> {ok:true}. Ordered updates arrive as chat_react events.
   RPC_METHOD_CHAT_REACT = 200;
+  // Coding workers. List and detail invalidations carry no worker data.
+  RPC_METHOD_ACP_LIST = 210;
+  RPC_METHOD_ACP_DETAIL = 211;
+  RPC_METHOD_ACP_BODY = 212;
+  RPC_METHOD_ACP_INSTRUCT = 213;
+  RPC_METHOD_ACP_LINK = 214;
+  RPC_METHOD_ACP_ANSWER = 215;
+  RPC_METHOD_ACP_DECIDE = 216;
+  RPC_METHOD_ACP_STOP = 217;
 }
 
 message RpcInvoke {

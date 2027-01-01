@@ -141,7 +141,7 @@ use tokio::time::{self, MissedTickBehavior};
 use super::chain::{self, Step};
 use super::due::{Start, advance, advance_cron};
 use super::{
-    Attached, Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree,
+    Attached, Chat, Lease, Running, acp, close_open, event, handoff, job, notice, start_turn, tree,
 };
 use crate::Fault;
 use crate::ai::ledger::Kind;
@@ -243,6 +243,7 @@ enum Job {
     /// The end of a background command.
     Command(job::Pending),
     Answer(answers::Pending),
+    Acp(job::Pending),
 }
 
 impl Job {
@@ -253,6 +254,7 @@ impl Job {
             Self::Notice(pending) => pending.session,
             Self::Command(pending) => pending.session,
             Self::Answer(pending) => pending.session,
+            Self::Acp(pending) => pending.session,
         }
     }
 
@@ -263,6 +265,7 @@ impl Job {
             Self::Notice(pending) => Label::Notice(pending.id, pending.session),
             Self::Command(pending) => Label::Command(pending.id, pending.session),
             Self::Answer(pending) => Label::Answer(pending.cursor, pending.session),
+            Self::Acp(pending) => Label::Acp(pending.id, pending.session),
         }
     }
 }
@@ -279,6 +282,7 @@ enum Label {
     /// Background command and session.
     Command(i64, i64),
     Answer(i64, i64),
+    Acp(i64, i64),
 }
 
 impl Label {
@@ -305,6 +309,12 @@ impl Label {
             ),
             Self::Answer(cursor, session) => tracing::warn!(
                 answer.cursor = cursor,
+                session,
+                schedule.fault = fault.code(),
+                "{what}"
+            ),
+            Self::Acp(id, session) => tracing::warn!(
+                acp.id = id,
                 session,
                 schedule.fault = fault.code(),
                 "{what}"
@@ -372,8 +382,9 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
     let notices = notice::pending(&chat.pool).await?;
     let ended = job::pending(&chat.pool).await?;
     let answers = answers::pending(chat).await?;
+    let coding = acp::pending(&chat.pool).await?;
     let mut due: Vec<(i64, Due)> = Vec::with_capacity(
-        schedules.len() + work.len() + notices.len() + ended.len() + answers.len(),
+        schedules.len() + work.len() + notices.len() + ended.len() + answers.len() + coding.len(),
     );
     due.extend(
         answers
@@ -409,6 +420,11 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
         ended
             .into_iter()
             .map(|pending| (pending.since, Due::Turn(Job::Command(pending)))),
+    );
+    due.extend(
+        coding
+            .into_iter()
+            .map(|pending| (pending.since, Due::Turn(Job::Acp(pending)))),
     );
     // Stable: each list keeps its order at equal times.
     due.sort_by_key(|(since, _)| *since);
@@ -679,6 +695,13 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         }
         Job::Command(pending) => claim_command(&mut tx, pending, lease.token).await?,
         Job::Answer(_) => unreachable!("answers claim their own continuation"),
+        Job::Acp(pending) => {
+            if lock_sponsored(&mut tx, pending.device, pending.session, lease.token).await? {
+                acp::claim(&mut tx, pending).await?
+            } else {
+                None
+            }
+        }
     };
     let Some(start) = claimed else {
         drop(tx);
@@ -698,6 +721,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         Job::Notice(pending) => notice::mark_started(&mut tx, pending, turn).await?,
         Job::Command(pending) => job::mark_started(&mut tx, pending, turn).await?,
         Job::Answer(_) => unreachable!("answers reuse their resolution event"),
+        Job::Acp(pending) => acp::started(&mut tx, pending, turn).await?,
     }
     chat.commit(tx).await?;
     drop(recorded);

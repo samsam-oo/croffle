@@ -26,6 +26,7 @@ import {
 import {
   decodeRpc,
   encodeRpc,
+  knownMethods,
   RPC_CHUNK_BYTES,
   RPC_MAX_BYTES,
   RPC_MAX_INPUT_BYTES,
@@ -615,7 +616,9 @@ export class RpcClient {
         }
       } else if (payload.case === "changed" && entry.subscribed) {
         try {
-          entry.options.onChanged?.(payload.value.methods);
+          const methods = knownMethods(payload.value.methods);
+          if (methods.length || !payload.value.methods.length)
+            entry.options.onChanged?.(methods);
         } catch {
           this.#fail(entry, "internal", true);
         }
