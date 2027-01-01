@@ -47,6 +47,106 @@ async fn each_account_starts_empty_and_pairing_preserves_its_own_bot() {
 }
 
 #[tokio::test]
+async fn revoking_a_device_invalidates_outstanding_device_and_node_links() {
+    for member in [false, true] {
+        let (harness, _home) = start().await;
+        let owner = Device::owner(&harness).await;
+        let account = if member {
+            owner.invite("member").await
+        } else {
+            owner
+        };
+        let second = account
+            .join(&account.post(ACCOUNTS, &json!({"op":"pair"})).await)
+            .await;
+        let device = account.post(ACCOUNTS, &json!({"op":"pair"})).await;
+        let node = account.post("/api/nodes/pair", &json!({})).await;
+        let other_device = second.post(ACCOUNTS, &json!({"op":"pair"})).await;
+        second
+            .post(
+                &format!("/api/devices/{}/revoke", account.number),
+                &json!({}),
+            )
+            .await;
+        for (link, kind) in [
+            (&device, "device"),
+            (&node, "node"),
+            (&other_device, "device"),
+        ] {
+            assert_eq!(redeem(account.addr, &link["token"], kind).await.status, 401);
+        }
+        let fresh = second.post(ACCOUNTS, &json!({"op":"pair"})).await;
+        assert_eq!(
+            redeem(second.addr, &fresh["token"], "device").await.status,
+            200
+        );
+        finish(harness).await;
+    }
+}
+
+#[tokio::test]
+async fn revoking_a_device_invalidates_its_accounts_outstanding_member_invitations() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let admin = owner.invite("admin").await;
+    owner
+        .post(
+            ACCOUNTS,
+            &json!({"op":"role", "user":admin.user, "role":"admin"}),
+        )
+        .await;
+    for (account, username) in [(&admin, "newmember"), (&owner, "newownerinvite")] {
+        let second = account
+            .join(&account.post(ACCOUNTS, &json!({"op":"pair"})).await)
+            .await;
+        let invitation = account.invitation().await;
+        second
+            .post(
+                &format!("/api/devices/{}/revoke", account.number),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(
+            onboard(account.addr, &invitation["token"], username, username)
+                .await
+                .status,
+            401
+        );
+        let fresh = second.invitation().await;
+        assert_eq!(
+            onboard(second.addr, &fresh["token"], username, username)
+                .await
+                .status,
+            200
+        );
+    }
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn self_revocation_invalidates_outstanding_pairing_links() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let link = member.post(ACCOUNTS, &json!({"op":"pair"})).await;
+    assert_eq!(
+        member
+            .write(
+                &format!("/api/devices/{}/revoke", member.number),
+                &json!({}),
+            )
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        redeem(member.addr, &link["token"], "device").await.status,
+        401
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn an_existing_profile_and_room_belong_to_the_already_paired_owner() {
     let db = TestDb::create().await;
     let pool = db.pool().await;

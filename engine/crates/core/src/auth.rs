@@ -348,9 +348,10 @@ impl Auth {
     /// valid for five minutes, or refuses with `Limited` while
     /// [`MAX_NODE_INVITES`] node tokens (from the app or the operator) are
     /// still unexpired. Expired tokens are pruned first.
-    pub async fn invite_node(&self) -> Result<String, Fault> {
+    pub async fn invite_node(&self, device: i64) -> Result<String, Fault> {
         let token = self.credential().await?;
         let mut tx = self.pool.begin().await?;
+        lock_devices(&mut tx, &[device]).await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(INVITE_LOCK)
             .execute(&mut *tx)
@@ -676,7 +677,8 @@ impl Auth {
 
     /// Revokes a device or node for good, by the operator or from the app
     /// by an authenticated device: deletes its row, key digest and details
-    /// included, and with a node its grant, with a device its linked node.
+    /// included, and with a node its grant, with a device its linked node
+    /// and the account's outstanding pairing links and member invitations.
     /// Its ID stays only as an actor in history. Repeating it, also
     /// concurrently, succeeds again; an ID that was never paired is
     /// `Invalid`.
@@ -696,17 +698,36 @@ impl Auth {
         .await?;
         let mut tx = self.pool.begin().await?;
         // Every part reads the rows as they were before the deletion.
-        let (known, scheduled): (bool, bool) = sqlx::query_as(
-            "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING id) \
+        let (known, scheduled, device): (bool, bool, bool) = sqlx::query_as(
+            "WITH gone AS (DELETE FROM croffle.devices WHERE id = $1 RETURNING kind) \
              SELECT EXISTS (SELECT 1 FROM gone) \
                  OR EXISTS (SELECT 1 FROM croffle.actors WHERE id = $1 AND id > 0), \
-                 EXISTS (SELECT 1 FROM croffle.schedules WHERE device_id = $1)",
+                 EXISTS (SELECT 1 FROM croffle.schedules WHERE device_id = $1), \
+                 EXISTS (SELECT 1 FROM gone WHERE kind = 'device')",
         )
         .bind(device_id)
         .fetch_one(&mut *tx)
         .await?;
         if scheduled {
             events::append_in(&mut tx, device_id, events::schedules_changed()).await?;
+        }
+        if device {
+            sqlx::query("DELETE FROM croffle.pairing_tokens")
+                .execute(&mut *tx)
+                .await?;
+            let account = crate::accounts::member_id(&self.pool);
+            // Directory invitations and local tokens must disappear in
+            // one commit. No workspace-local reads follow this switch.
+            sqlx::query("SET LOCAL croffle.workspace = 'primary'")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "DELETE FROM croffle.member_invites \
+                 WHERE invited_by = COALESCE($1, (SELECT id FROM croffle.users WHERE is_primary))",
+            )
+            .bind(account)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         if known {

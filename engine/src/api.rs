@@ -338,14 +338,15 @@ pub(crate) async fn pair(
 
 /// `POST /api/nodes/pair`.
 pub(crate) async fn pair_node(State(state): State<AppState>, request: Request) -> Response {
-    if let Err(fault) = device(&state, request.headers()).await {
-        return http::fault(fault);
-    }
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
     let Empty {} = match read_json(request).await {
         Ok(body) => body,
         Err(response) => return response,
     };
-    match state.auth.invite_node().await {
+    match state.auth.invite_node(device).await {
         Ok(token) => respond(StatusCode::OK, &Invite { token }),
         Err(fault) => http::fault(fault),
     }
