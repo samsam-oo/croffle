@@ -237,8 +237,20 @@ function ShellPage({
       stay: { unsaved, release, leave },
       asking: asking && !leaving,
       answer,
+      askedFrom,
     }),
-    [leaving, close, end, keep, unsaved, release, leave, asking, answer],
+    [
+      leaving,
+      close,
+      end,
+      keep,
+      unsaved,
+      release,
+      leave,
+      asking,
+      answer,
+      askedFrom,
+    ],
   );
   const panel = useMemo(
     () => ({ size: "page" as const, sheet: !wide, closable: false }),

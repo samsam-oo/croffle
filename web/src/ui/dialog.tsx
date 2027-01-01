@@ -49,6 +49,8 @@ interface DialogState {
   /** Asks whether to discard the changes. */
   readonly asking: boolean;
   readonly answer: (discard: boolean) => void;
+  /** What had the focus when it asked. */
+  readonly askedFrom: RefObject<Element | null>;
 }
 
 /** The nearest dialog, or detail page, around. */
@@ -69,6 +71,7 @@ export const DialogContext = createContext<DialogState>({
   },
   asking: false,
   answer: () => undefined,
+  askedFrom: { current: null },
 });
 
 /** Tells a `DialogExit` when the layer of the dialog right in it is gone. */
@@ -204,7 +207,7 @@ export function Dialog({
     },
     [setPresent, onLayer],
   );
-  const { keep, release, unsaved, leave, answer, forget, asking } =
+  const { keep, release, unsaved, leave, answer, forget, asking, askedFrom } =
     useDiscard();
   if (asking && !open) forget();
   const change = useRef<(next: boolean) => void>(() => undefined);
@@ -245,6 +248,7 @@ export function Dialog({
       stay,
       asking: asking && open,
       answer,
+      askedFrom,
     }),
     [
       open,
@@ -258,6 +262,7 @@ export function Dialog({
       stay,
       asking,
       answer,
+      askedFrom,
     ],
   );
   return (
@@ -618,11 +623,14 @@ function isBusy(busy: ComponentProps<"div">["aria-busy"]): boolean {
   return busy === true || busy === "true";
 }
 
-/** Asked over a dialog with unsaved changes; see `useUnsaved`. */
+/**
+ * Asked over a dialog with unsaved changes; see `useUnsaved`. Going on with
+ * them returns the focus to where it was, unless `onCloseAutoFocus` does.
+ */
 export function DiscardQuestion({
   onCloseAutoFocus,
 }: Pick<DialogContentProps, "onCloseAutoFocus">) {
-  const { asking, answer } = useContext(DialogContext);
+  const { open, asking, answer, askedFrom } = useContext(DialogContext);
   return (
     <ConfirmDialog
       open={asking}
@@ -637,7 +645,16 @@ export function DiscardQuestion({
       onConfirm={() => {
         answer(true);
       }}
-      onCloseAutoFocus={onCloseAutoFocus}
+      onCloseAutoFocus={
+        onCloseAutoFocus ??
+        ((event) => {
+          event.preventDefault();
+          const from = askedFrom.current;
+          if (open && from instanceof HTMLElement) {
+            from.focus({ preventScroll: true });
+          }
+        })
+      }
     />
   );
 }
