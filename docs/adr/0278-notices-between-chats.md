@@ -1,6 +1,10 @@
 # 0278 — Notices between chats
 
 - Status: proposed
+- Amended in part by proposed
+  [0413](0413-strict-recall-and-explicit-context-provenance.md): explicit
+  source-chat/date provenance and NOT-this-conversation framing for model
+  input. Sending permissions and delivery limits remain.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): every turn may send and get notices, and wake a chat within
   limits.

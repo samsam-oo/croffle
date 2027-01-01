@@ -1,6 +1,11 @@
 # 0391 — Strict filing, and a folder with the title
 
 - Status: proposed
+- Superseded in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): automatic
+  filing may create folders and move related eligible chats, manual
+  Organize may re-file machine placements, and bounded bot identity hints
+  reach the helper. Existing-folder matching remains strict.
 - Date: 2026-12-31
 - Deciders: project owner
 - Owner requirements, from user feedback: Organize puts a chat into an

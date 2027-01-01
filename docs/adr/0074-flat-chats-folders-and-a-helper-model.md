@@ -1,6 +1,11 @@
 # 0074 — Flat Chats, optional folders, and a helper model
 
 - Status: proposed
+- Amended in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): bounded bot
+  identity data, re-filing machine placements, automatic new folders and
+  independent automatic undo. Existing confirmations and manual-placement
+  protection remain.
 - Date: 2026-12-22
 - Superseded in part by [0211](0211-organize-folders-first.md)
   (proposed): only the restriction to one level of folders.

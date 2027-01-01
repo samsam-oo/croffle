@@ -1,6 +1,10 @@
 # 0211 — Organize folders first
 
 - Status: proposed
+- Amended in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): eligibility,
+  prior-parent undo and automatic filing; stable folders-first manual
+  ordering remains.
 - Date: 2026-12-27
 - Deciders: project owner
 - 2026-12-31: amended by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).

@@ -1,6 +1,10 @@
 # 0116 — The AI asks the user with `/ask`
 
 - Status: proposed
+- Extended by proposed
+  [0413](0413-strict-recall-and-explicit-context-provenance.md), item 37:
+  the built-in ask guide requires self-contained cards, because a card can
+  hide preceding prose or tables. No card UI or request limit is changed.
 - Amended in part by [0377](0377-mentions-anywhere-and-multiline-answers.md)
   (proposed, owner-directed 2026-12-31): text and free "other" answers accept
   multiple lines in growing fields; every in-app free-input question card,

@@ -1,6 +1,10 @@
 # 0045 — Check-back reminders and work between bots
 
 - Status: proposed
+- Amended in part by proposed
+  [0413](0413-strict-recall-and-explicit-context-provenance.md): handoff
+  model input includes explicit source-chat metadata and begin/end
+  boundaries, never source history or documents beyond the brief.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 7, automatic turns may send, delegate and cancel, within
   limits.

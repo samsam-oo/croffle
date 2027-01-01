@@ -1,6 +1,10 @@
 # 0155 — Organize with bounded chat context
 
 - Status: proposed
+- Amended in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): bounded bot
+  identity hints, already-filed eligible chats and independent automatic undo.
+  The original rules below remain historical.
 - Date: 2026-12-24
 - Deciders: project owner
 - Note (2026-12-26): superseded in part by proposed

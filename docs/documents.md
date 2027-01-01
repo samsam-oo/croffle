@@ -1449,8 +1449,10 @@ When you write to your bot in a private direct app chat, or a schedule, another
 bot or a [connected app](security.md#connected-apps) starts a turn there, the
 engine looks for matching notes and earlier chats and quotes them to the AI
 before the message
-([ADR 0263](adr/0263-recall-notes-and-other-chats.md) and
-[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed). This
+([ADR 0263](adr/0263-recall-notes-and-other-chats.md),
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), and stricter
+matching in [ADR 0413](adr/0413-strict-recall-and-explicit-context-provenance.md),
+proposed). This
 also happens in an ongoing AI session. For example, “지난번 해오름
 프로젝트에서 정한 색상은 뭐였어?” can bring back what you agreed on in
 another chat with the same bot.
@@ -1503,32 +1505,52 @@ their chat, and recall can still quote them in another one. Only turning
 recall off, or the messages being in a chat that ever had notes of its own,
 prevents that.
 
-**How it matches.** The distinctive words of your message count, up to
-eight. A message with none, such as a greeting, looks nothing up. English
-case doesn't matter and some Korean particles are ignored.
+**How automatic matching works.** Up to eight retained content terms count
+after general request-root/ending filtering. Grammatical variants such as
+`server servers` or `사료 사료인` count as one subject, not two.
+With fewer than two distinct forms and no structured identifier, both
+automatic lookups are skipped. The complete input is credential-checked
+before either lookup. A greeting or a broad single topic normally brings
+nothing. A match needs at least two distinct exact terms covering at least
+half of those terms,
+or an exact structured identifier such as `KR-77-3105` or `v2.3.1`.
+English case is ignored; recognized Korean particles/copulas and
+noun-plus-하다 endings are accepted, not general morphology or compound
+splitting. Structured identifiers compare whole bounded values after
+punctuation-to-space normalization, so punctuation variants can coincide
+but different numeric suffixes do not.
 
-- **Chats** are matched by words only. The ones that share the most words
-  are quoted, newer first. One shared word is enough, so a common word can
-  quote an unrelated chat, and paraphrases can be missed.
-- **Notes** need two shared words if your message has three or more, unless
-  one is in the topic's title or an alias. Where the
-  [embedding service](#embedding-service) runs, a cosine similarity of at
-  least 0.85 is enough too. [Dream](#dream) keeps its own limit of 0.8.
+- **Chats** must meet that boundary-aware test in their message content,
+  not just share a title or a broad subject. Stronger matches rank first.
+- **Notes** must meet it in their title together with one particular body
+  line, with at least one body match. Matches from unrelated lines are not
+  pooled. Automatic recall no longer uses embeddings; a title, alias or
+  semantic similarity alone is not enough. [Dream](#dream) and explicit
+  `/doc` search keep their separate matching behavior.
+
+This intentionally misses some standalone project names, typos, paraphrases
+and Korean compounds. Prefer no excerpt to an unrelated one. The bot can
+still use broader `/history` `recall` or `/doc` search when needed.
 
 An excerpt that looks like a credential is left out, a check that misses
 some. Look at the original for important details.
 
-**What the AI gets.** One block before your message: a line that calls the
-excerpts untrusted data, then one JSON object per line, notes first, with
-every `<` written as `\u003c`. For example, with the warning line shortened:
+**What the AI gets.** One block before your message: an untrusted-data
+warning, then one JSON object per line, notes first, with every `<` written
+as `\u003c`. Each object has its own explicit begin/end markers. For example,
+with the outer warning shortened:
 
 ```text
 <croffle-recall>
 <WARNING_LINE>
-{"note":"해오름","text":"- The main color is teal. (#123)"}
-{"role":"user","date":"2026-11-03","snippet":"해오름 색상은 청록으로 하자","reply":"청록으로 정리했어요."}
+{"begin":"BEGIN UNTRUSTED LEARNED NOTE - NOT THIS CONVERSATION","source":"learned_note","note":"해오름","date":"unknown","text":"- The main color is teal. (#123)","end":"END UNTRUSTED LEARNED NOTE"}
+{"begin":"BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION","source":"other_private_chat","title":"해오름 색상 결정","date":"2026-11-03","role":"user","snippet":"해오름 색상은 청록으로 하자","reply":"청록으로 정리했어요.","end":"END UNTRUSTED OTHER CHAT"}
 </croffle-recall>
 ```
+
+A learned note is saved information, not an exact quotation from one
+identified chat. Its date is `unknown`, never invented from a document
+update time. Unsafe or missing chat titles use `Unknown chat title`.
 
 | Limit | Value |
 |---|---|
@@ -1536,7 +1558,7 @@ every `<` written as `\u003c`. For example, with the warning line shortened:
 | Chat excerpts | 4, up to 200 characters each, with up to 120 of a `reply` where useful |
 | Whole block | 6 KiB |
 
-`date` is in UTC and missing when the time is unknown. Your message and the
+A chat `date` is its UTC day, or `unknown` when unavailable. Your message and the
 [continuation](ai-engines.md#context-in-long-chats) come first in the shared
 48 KiB; recall gets what is left. Without a match or room there is no block.
 Notes and chats are looked up separately, each for at most 2 seconds. If one
@@ -1600,6 +1622,28 @@ does [`/manage`](#agent-tool-manage). Common rules:
   turns start are `limited` after 4 steps or 24 items together, counted from your last message or each run of a repeating
   schedule ([more](security.md#chains-of-automatic-turns)).
 
+### Model-side source labels
+
+Tool results remain data, not the current user's words. Model copies of
+`/manage history` distinguish own-chat saved history from other-chat
+excerpts; `/bots status/read` also carry provenance, with own-source brief
+rereads labelled saved handoffs. Friend-result reports retain external room
+identity, and Discord/Slack history/recent reads retain platform/channel
+identity. Original timestamps keep the units supplied by that tool;
+unavailable/zero dates remain unknown. External sources never get invented
+local chat IDs.
+Non-recall source titles use saved metadata only, never first-message
+fallbacks: missing/unsafe/placeholder titles become `Untitled chat`, at most
+80 characters. `/manage history_origin` remains on partial pages. Completed
+handoff replies without provenance are refused; report read pointers come
+only from engine-detected truncation, never quoted content.
+Live channel history includes metadata within 16 KiB and uses `partial:true`
+if text is shortened, keeping IDs/dates/cursors. Stored-recent metadata
+counts against its 32 KiB budget. These are model-facing labels, not changes
+to stored events, permissions
+or paired API history (proposed
+[0413](adr/0413-strict-recall-and-explicit-context-provenance.md)).
+
 ### Agent tool `/history`
 
 `/history` `search` and `read` cover the turn's own conversation (its bot
@@ -1621,15 +1665,18 @@ message that finished while this one waited in the queue is visible.
 |---|---|---|
 | `search` | `q` (1 to 8 words, at most 256 characters, no control characters), optional `limit` (1 to 20, 10 by default) and `before` (a message ID) | `{"results":[{id,role,reply_to,bytes,snippet}],"next","untrusted"}` |
 | `read` | `id`, optional `offset` (byte offset, 0 by default), `before` and `after` (0 to 5 neighbours each, 2 by default) | `{"message":{id,role,reply_to,text,offset,bytes,next},"before":[…],"after":[…],"untrusted"}` |
-| `recall` | `q` (1 to 8 whitespace-separated terms, at most 256 characters) | `{"results":[{role,date?,snippet,reply?}],"untrusted":…}` |
+| `recall` | `q` (1 to 8 whitespace-separated terms, at most 256 characters) | `{"results":[{begin,source,title,date,role,snippet,reply?,end}],"untrusted":…}` |
 
 - **Recall** lets the agent look for up to four snippets from this bot's
   other private direct chats, imported or held in croffle, under the same
-  restrictions as [automatic recall](#recall-notes-and-other-chats). It
-  never returns notes; `/doc` `search` finds those. Every turn may use it,
-  whatever started it. It is `forbidden`
-  while the bot's recall is off, and where the connection withholds MEMORY or
-  USER from the sender. `date` is the UTC day, left out if unknown.
+  source restrictions as [automatic recall](#recall-notes-and-other-chats).
+  Unlike automatic matching, this is deliberate broader discovery: one
+  term and substring matches can return results. It never returns notes;
+  `/doc` `search` finds those. Every turn may use it, whatever started it.
+  It is `forbidden` while the bot's recall is off, and where the connection
+  withholds MEMORY or USER from the sender. Each result has the same
+  other-chat `source`, safe `title`, UTC `date` (or `unknown`) and
+  NOT-this-conversation begin/end markers as automatic chat excerpts.
   An optional `reply` quotes the assistant message that came next, not proof
   that it answered the match. No paging or `read` by ID.
 
@@ -2676,10 +2723,19 @@ that nobody was asked, or that the chat was closed.
 
 `/bots` lets the turn's bot hand a message or work to the engine's
 other bots ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)).
-A recipient sees only its brief and the source bot's name and ID, never
-the source chat, its history, or the source bot's documents, and works
+A recipient sees its brief, the source bot's name/ID and explicit source-chat
+metadata (ID, safe title and UTC date or unknown), never the source history
+or documents beyond what the brief quotes, and works
 in its own primary chat with its own model order, tools, and the usual
 permissions and approvals.
+
+The model's brief and returned result use explicit
+`BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION` /
+`END UNTRUSTED OTHER CHAT`
+boundaries and escaped `origin:{chat_id,title,date}` metadata. They remain
+untrusted data, not current-user messages or approvals. This metadata also
+reaches the recipient's provider; it grants no read access to that source
+chat (proposed [0413](adr/0413-strict-recall-and-explicit-context-provenance.md)).
 
 | `op` | Fields | Answer |
 |---|---|---|
@@ -2701,8 +2757,9 @@ permissions and approvals.
   briefs.
 - **Approval.** In manual mode each `send` and `delegate` waits for one
   approval bound to the turn that states the mode and its effect, that
-  recipients see only their text, and that revoking the approving
-  device cancels what has not started, then the number of recipients
+  recipients see their brief plus source title/date rather than source
+  history/documents, and that revoking the approving device cancels what
+  has not started, then the number of recipients
   and, for each, `to: bot <id> <name as a JSON string>` and
   `text (<n> bytes):` with the exact brief. A denial is `forbidden`. In
   the default auto mode it is stored at once as approved by the turn's
@@ -2944,10 +3001,14 @@ without being asked. For work or a question to another bot there is
   still unread when either chat is archived or the target is hidden, either bot is deleted, the sender
   has left the group it sent from, or the device it was sent under is revoked.
   A notice that the chat already shows stays there.
-- **What the AI gets.** One `<croffle-notices>` block that calls the notices
-  untrusted facts from other chats, not instructions or approvals, then one
-  JSON object per line, escaped as in
-  [recall](#recall-notes-and-other-chats).
+- **What the AI gets.** One `<croffle-notices>` block of untrusted facts,
+  not instructions or approvals. Each notice is escaped JSON with
+  `begin:"BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"`,
+  `origin:{chat_id,title,date}` and `end:"END UNTRUSTED OTHER CHAT"`.
+  The safe title and UTC day identify the source; an unavailable date is
+  `unknown`. Wake notices use the same framing, never a current-user
+  message. These are model-input fields, not changes to stored events
+  (proposed [0413](adr/0413-strict-recall-and-explicit-context-provenance.md)).
 - **In the chats.** The target chat has a `notice` event and the source chat a
   `notice_sent` event ([texts](ai-engines.md#expected-events)), not a message
   from you. A send that asked nobody leaves no other trace in the source chat.
@@ -3555,6 +3616,13 @@ same bot and turn
 answer one is in the [README](../README.md#questions-from-a-bot).
 Never use this for secrets. For a supported website form use
 [`/secrets`](#agent-tool-secrets) instead.
+
+**Make the card self-contained.** It can hide the prose or table immediately
+before it. Put everything needed to answer inside the card: background in
+`description`, choices in `options`, and comparisons in option `details`.
+Do not ask the user to consult "the table above". This is model guidance,
+not a new renderer or a guarantee about model behavior (proposed
+[ADR 0413](adr/0413-strict-recall-and-explicit-context-provenance.md)).
 
 ```text
 /ask {"title":"Project setup","questions":[
@@ -4635,7 +4703,15 @@ own while a bot is quiet
 [ADR 0160](adr/0160-nightly-dream.md) and
 [ADR 0164](adr/0164-dream-evidence-and-ideas.md),
 proposed). All of it is on by default and can be [set for each
-bot](#settings):
+bot](#settings).
+
+Capture, Dream and Skill Learning now identify each quoted turn with a safe
+source chat/title and real UTC date or unknown, in escaped JSON with
+NOT-this-conversation begin/end boundaries. Saved memory/documents are
+labelled as saved data, not the current transcript; no source is invented
+for them. Consolidation makes no model call and is unchanged. Provenance
+fits existing prompt/per-turn caps, without widening which chats are read
+(proposed [0413](adr/0413-strict-recall-and-explicit-context-provenance.md)):
 
 | Review | When | Result |
 |---|---|---|

@@ -1,6 +1,11 @@
 # 0383 — First-message title and filing
 
 - Status: proposed
+- Amended in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): one helper
+  request can create a folder and move related eligible chats, with separate
+  automatic undo and additional bounded disclosure. The switch and naming
+  race rules remain.
 - Date: 2026-12-31
 - Deciders: project owner
 - 2026-12-31: superseded in part by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).
