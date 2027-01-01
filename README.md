@@ -2259,6 +2259,15 @@ Unknown mentions and `@all` stay ordinary text. This also holds for messages
 from a [connected app](#what-chatting-allows). `@Atlas /run ls`, where Atlas
 is another bot, is prose, not a command for Atlas or the chat's bot.
 
+**Mention another of your chats.** Type `#` and pick one by its title. In a
+one-to-one chat with a bot, the bot reads the latest message of that chat and
+can look up more of it, which also goes to that bot's AI provider. In a group
+or with friends, only the title goes along, for everyone there to see. In a
+message it is a link that opens the chat for you. Hidden and archived chats are
+not offered. `@` and `#` also work where you write an answer to a bot's
+question, except that a group's questions take `@` only. Start a heading with
+`# ` as before.
+
 **Ask another of your bots in a private group.** Mention any bot of your
 account anywhere in the message, for example “What do you think, @Atlas?”
 (proposed [ADR 0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md),

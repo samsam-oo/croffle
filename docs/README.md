@@ -11,10 +11,11 @@ Wire defaults remain proposed and integrated/real-device verification is
 not claimed. Endpoint-shaped paired API references elsewhere in feature
 docs are retired interface/body-shape references, not active HTTP routes.
 
-Explicit chat mentions and submitted form references are backend-only in
-proposed [ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md).
+Explicit chat mentions and submitted form references are in proposed
+[ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md), and how the
+app offers and shows them in [0444](adr/0444-choose-chats-with-a-number-sign.md).
 The client stores `#[42:선택한 제목]` and reuses `ChatTreeGet.chats` with
-`RpcSubscribe.rooms:true`; the picker and title-link UI are separate work.
+`RpcSubscribe.rooms:true`.
 Only a paired user's private one-to-one turn can read a selected, currently
 visible source. Group/friend destinations keep the picked raw label only.
 The [exact grammar and client contract](rpc.md#explicit-chat-mentions),
@@ -798,6 +799,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0414](adr/0414-private-chat-reactions.md) | Private chat reactions | proposed; private reactions, natural bot use and any emoji owner-directed; the six quick reactions, the panel with every emoji and no number in one-to-one chats owner-confirmed; event-log/RPC/tool details, emoji data, skin tones and refusals drafted; `0207` index, coordinated client upgrade |
 | [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; the app as in 0414, and only the eight older emoji beside an older server; extends 0403 |
 | [0443](adr/0443-room-answers-look-like-one-to-one.md) | Bot answers in friend and group chats look like one-to-one ones | proposed; owner directions 2027-01-01 (item 36), details drafted; existing components only |
+| [0444](adr/0444-choose-chats-with-a-number-sign.md) | Choose chats with `#` in messages and question cards | proposed; items 28/28b owner-directed, details drafted; the popup of `@`, no new look; client side of 0418 |
 | [0428](adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md) | The chat list by touch, and a menu for each place | proposed; owner directions with confirmed drafts, 2027-01-01: the ring on a chat's picture for replies too, a long press instead of the "…" button, copy buttons that keep their size, a menu for each place and none on an empty one; the folder dialog, what a refused copy does and places outside the drafts drafted; amends 0355, 0366 and 0398 in part |
 | [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |
 | [0431](adr/0431-questions-without-a-deadline.md) | Questions without a deadline | proposed; owner direction 2027-01-01; durable cards and late answers |

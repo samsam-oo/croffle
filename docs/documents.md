@@ -1659,8 +1659,8 @@ A genuine paired user's ordinary private one-to-one input can select any
 currently readable eligible chat in the workspace with `#[42:선택한 제목]`.
 This includes visible private groups and shared-room logs, but never self,
 hidden/archive branches, channel-only or connected-app chats. The
-[exact escaping and picker contract](rpc.md#explicit-chat-mentions) is client
-work; this scope adds no picker or title-link renderer.
+[exact escaping and picker contract](rpc.md#explicit-chat-mentions) is what
+the app's picker follows ([0444](adr/0444-choose-chats-with-a-number-sign.md)).
 
 Resolve IDs at turn time, not labels. Up to the first four distinct IDs per
 user message or form quote the latest canonical visible message per ID,

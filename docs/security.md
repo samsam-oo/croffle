@@ -4684,8 +4684,11 @@ not automatic room recall or general cross-chat history permission.
   erase existing provider context or vendor copies.
 
 See [grammar and picker](rpc.md#explicit-chat-mentions) and
-[tool response](documents.md#explicit-chat-references). The backend does not
-implement client picker/link UI, and no real-model behavior is verified here.
+[tool response](documents.md#explicit-chat-references). No real-model behavior
+is verified here. The app sends an ID only for a chat chosen in its list, not
+for the same words typed, and never opens a chat by an ID that a friend wrote
+([0444](adr/0444-choose-chats-with-a-number-sign.md)). To friends the message
+holds the chosen title and the chat's number.
 
 ### Cross-chat recall
 

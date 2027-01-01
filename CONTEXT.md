@@ -62,7 +62,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Submitted text/textarea/location and allowed free `other` answers resolve
   `@`/`#` references inline or on late delivery; unchanged bot-authored defaults,
   option labels, files and photos grant nothing. No dispatch or resolved
-  excerpt/title persistence in answer summaries. No picker/UI, migration or
+  excerpt/title persistence in answer summaries. In the app `#` lists the
+  chats by title in messages and question cards, and a message shows a chosen
+  one as a link (proposed
+  [0444](docs/adr/0444-choose-chats-with-a-number-sign.md)). No migration or
   real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
   [model contract](docs/documents.md#explicit-chat-references) and
   [disclosure limits](docs/security.md#explicit-chat-mentions).
