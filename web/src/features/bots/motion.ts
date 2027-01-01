@@ -1,5 +1,3 @@
-import type { Mood } from "./mood";
-
 /** Offsets in percent of the figure (a glance in its own units), degrees and factors. */
 interface Spot {
   readonly x?: number;
@@ -52,10 +50,14 @@ const EASE = curve(0.45, 0, 0.55, 1);
 const UP = curve(0.33, 0.67, 0.67, 1);
 const DOWN = curve(0.33, 0, 0.67, 0.33);
 
+/** One deep breath, which swings on a little as jelly would. */
 export const breathe = (sx: number, sy: number, time: number): Loop => ({
   keys: [
     [0, {}],
-    [0.45, { sx, sy }],
+    [0.36, { sx: 1 + (sx - 1) * 2, sy: 1 + (sy - 1) * 1.7 }],
+    [0.58, { sx: 1 - (sx - 1) * 1.5, sy: 1 - (sy - 1) * 1.1 }],
+    [0.74, { sx: 1 + (sx - 1) * 0.7, sy: 1 + (sy - 1) * 0.5 }],
+    [0.87, { sx: 1 - (sx - 1) * 0.3, sy: 1 - (sy - 1) * 0.2 }],
     [1, {}],
   ],
   time,
@@ -93,7 +95,7 @@ interface Hop {
 
 /**
  * Jumps with weight: a crouch before, a stretch on the way, a squash where it
- * lands, a small settle. All times are milliseconds within `time`; what is
+ * lands, and a swing that dies away. All times are milliseconds within `time`; what is
  * left after the last one is rest. `lean` comes closer for a while.
  */
 export function hops(
@@ -113,10 +115,11 @@ export function hops(
 ): Moves {
   const rig: Key[] = [];
   const squash: Key[] = [];
-  const flat = (by: number): Spot => ({ sx: 1 + by * 0.1, sy: 1 - by * 0.15 });
-  const long = (by: number): Spot => ({ sx: 1 - by * 0.07, sy: 1 + by * 0.1 });
+  const flat = (by: number): Spot => ({ sx: 1 + by * 0.14, sy: 1 - by * 0.19 });
+  const long = (by: number): Spot => ({ sx: 1 - by * 0.11, sy: 1 + by * 0.15 });
   let carried = 0;
-  list.forEach(({ at, up, air, r = 0 }, index) => {
+  list.forEach(({ at, up: height, air, r = 0 }, index) => {
+    const up = height * 1.15;
     const force = weight * Math.min(1.2, 0.35 + up / 20);
     const last = list[index - 1];
     const next = list[index + 1];
@@ -135,7 +138,19 @@ export function hops(
       [end + 60, flat(force * 1.12)],
     );
     if (!next || next.at - end > 230) {
-      squash.push([end + 190, long(force * 0.35)], [end + 320, {}]);
+      // It swings on for as long as there is time before what follows.
+      const until = Math.min(
+        time,
+        next ? next.at - 230 : time,
+        lean ? lean[0] - 180 : time,
+      );
+      const by = Math.min(1, (until - end - 60) / 520);
+      squash.push(
+        [end + 60 + 130 * by, long(force * 0.7)],
+        [end + 60 + 250 * by, flat(force * 0.42)],
+        [end + 60 + 360 * by, long(force * 0.2)],
+        [end + 60 + 510 * by, {}],
+      );
       rig.push([end + 240, {}]);
       carried = 0;
     }
@@ -159,93 +174,6 @@ export function hops(
   });
   return { rig: loop(rig), squash: loop(squash) };
 }
-
-/** A quick turn that goes a little too far, holds, and comes back. */
-const tilt = (time: number, r: number, hold: number): Loop => ({
-  time,
-  keys: [
-    [0, {}],
-    [500 / time, {}],
-    [620 / time, { r: -r * 0.3 }],
-    [800 / time, { r: r * 1.35 }],
-    [960 / time, { r: r * 0.9 }],
-    [1080 / time, { r }],
-    [(1080 + hold) / time, { r }],
-    [(1380 + hold) / time, {}],
-    [1, {}],
-  ],
-});
-
-/**
- * What everyone does. All loops start and end at rest and touch only
- * transform and opacity. A strong accent is followed by a pause.
- */
-export const MOVES: Readonly<Record<Mood, Moves>> = {
-  idle: { squash: breathe(0.988, 1.028, 3800) },
-  thinking: {
-    squash: breathe(0.993, 1.018, 4200),
-    rig: {
-      keys: [
-        [0, {}],
-        [0.3, { r: -3.4 }],
-        [0.7, { r: 2 }],
-        [1, {}],
-      ],
-      time: 6200,
-    },
-    ...glance(5200, [0.28, -2.7, -0.2], [0.66, -1, 0.3], [0.92, 0, 0]),
-  },
-  working: hops(3200, [
-    { at: 260, up: 7, air: 330 },
-    { at: 720, up: 7, air: 330 },
-    { at: 1180, up: 7, air: 330 },
-  ]),
-  asking: { squash: breathe(0.99, 1.022, 4400), rig: tilt(4400, 5, 1100) },
-  waiting: hops(
-    3800,
-    [
-      { at: 300, up: 10, air: 370 },
-      { at: 820, up: 5, air: 260 },
-    ],
-    { lean: [1620, 2500, 0.05] },
-  ),
-  // Breathes in, and lets it all out.
-  blocked: {
-    squash: {
-      keys: [
-        [0, {}],
-        [0.22, { sx: 0.985, sy: 1.04 }],
-        [0.3, { sx: 0.985, sy: 1.045 }],
-        [0.42, { sx: 1.045, sy: 0.93 }],
-        [0.62, { sx: 1.035, sy: 0.945 }],
-        [0.85, {}],
-        [1, {}],
-      ],
-      time: 5200,
-    },
-    rig: {
-      keys: [
-        [0, {}],
-        [0.3, { r: 1 }],
-        [0.44, { r: -2.5 }],
-        [0.64, { r: -2 }],
-        [0.88, {}],
-        [1, {}],
-      ],
-      time: 5200,
-    },
-  },
-  done: hops(
-    1500,
-    [
-      { at: 260, up: 17, air: 480 },
-      { at: 850, up: 5, air: 260 },
-    ],
-    { once: true },
-  ),
-  stopped: { squash: breathe(0.998, 1.007, 7600) },
-  offline: {},
-};
 
 /** Where a part is, with nothing left out. */
 export type Place = Required<Spot>;

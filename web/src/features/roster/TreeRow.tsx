@@ -534,13 +534,7 @@ export function TreeRow({
             </>
           ) : (
             <>
-              <span
-                title={doing}
-                className="
-                  shrink-0
-                  max-lg:mx-2 max-lg:scale-150
-                "
-              >
+              <span title={doing} className="roster-avatar shrink-0">
                 {icon}
               </span>
               <span

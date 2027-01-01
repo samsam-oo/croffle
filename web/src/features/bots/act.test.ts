@@ -85,7 +85,12 @@ it("lets a figure in the air come down instead of holding it there", () => {
   const working = new Act(role("lively", "working"), 0);
   const height = (act: Act, at: number) => -act.place("rig", at).y;
   let top = 0;
-  while (height(working, top) < 9.9) top += 1;
+  while (
+    height(working, top) < 9.9 ||
+    height(working, top + 1) > height(working, top)
+  ) {
+    top += 1;
+  }
   const idle = new Act(role("lively", "idle", false), top, working);
   expect(height(idle, top + 90)).toBeLessThan(height(idle, top) - 1);
   expect(height(idle, top + 200)).toBeLessThan(2);

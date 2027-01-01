@@ -1,5 +1,5 @@
 import type { Detail } from "./body";
-import { faceParts } from "./face";
+import { faceParts, shines } from "./face";
 import { drawFigure, FADED, placedAbout } from "./figure";
 import { flatPastry, framed } from "./flat";
 import glazes from "./glazes.json";
@@ -113,7 +113,7 @@ export function botFigure(
   mood: Mood = "idle",
 ): string {
   const words = figureWords(name, look);
-  const key = `${detail} ${mood} ${words}`;
+  const key = `${detail} ${mood} ${String(shines(detail))} ${words}`;
   let url = drawn.get(key);
   if (url === undefined) {
     url = `data:image/svg+xml,${encodeURIComponent(draw(words, detail, mood))}`;

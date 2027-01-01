@@ -1,9 +1,9 @@
 import type { Figure, Placement } from "./figure";
+import { movesOf } from "./habits";
 import type { Mood } from "./mood";
 import {
   after,
   breathe,
-  MOVES,
   placeBetween,
   placeIn,
   REST,
@@ -20,7 +20,6 @@ import {
   type Eye,
   type Pose,
 } from "./poses";
-import { habitOf } from "./temperaments";
 
 /** Milliseconds from one mood to another, until the last swing is over. */
 const CHANGE = 630;
@@ -55,6 +54,22 @@ export interface Track {
   readonly time: number;
 }
 
+/** How high any but a large figure jumps, in percent of itself. */
+const HIGHEST = 9;
+
+const between = (value: number, least: number, most: number) =>
+  Math.max(least, Math.min(most, value));
+
+/** A squash that gets less wide, for a figure beside others. */
+const narrowed = (loop: Loop): Loop => ({
+  ...loop,
+  keys: loop.keys.map(([at, { sx = 1, ...spot }, by]) => [
+    at,
+    { ...spot, sx: 1 + (sx - 1) * 0.8 },
+    by,
+  ]),
+});
+
 /** How long a loop still stays where it is at `at`. */
 function pause({ loop, from, time }: Track, at: number): number {
   const lap = Math.max(0, at - from) % time;
@@ -79,6 +94,8 @@ export interface Role {
   readonly live: boolean;
   /** One of many: it does without what makes the page draw its face anew. */
   readonly crowd: boolean;
+  /** From 0 to 1, its own: no two of them keep time. */
+  readonly beat?: number;
 }
 
 /** From 0 to 1, starting and ending without a jerk. */
@@ -125,6 +142,7 @@ export class Act implements Role {
   readonly mood: Mood;
   readonly live: boolean;
   readonly crowd: boolean;
+  readonly beat: number;
   readonly from: number;
   /** When only this act is left. */
   readonly until: number;
@@ -144,6 +162,7 @@ export class Act implements Role {
     this.mood = role.mood;
     this.live = role.live;
     this.crowd = role.crowd;
+    this.beat = role.beat ?? 0;
     this.from = from;
     this.#before = before;
     const { temper } = role.figure;
@@ -242,27 +261,37 @@ export class Act implements Role {
 
   #loops(): ReadonlyMap<Part, readonly Track[]> {
     const { temper, roam } = this.figure;
-    const habit = habitOf(temper, this.mood);
-    const { rig, squash, drift, gaze } = habit ?? MOVES[this.mood];
-    // Its own moves are already drawn to its measure.
-    const [far, fast] = habit ? [1, 1] : [temper.amp, temper.tempo];
+    const { rig, squash, drift, gaze } = movesOf(this.mood, temper.id);
+    const far = between(temper.amp, 0.8, 1.2);
+    const fast = temper.tempo * (0.94 + this.beat * 0.12);
     const { detail } = this.figure.room;
-    // At 20px it does not turn.
-    const turn = detail === "low" ? 0 : 1;
+    const large = detail === "high";
+    // A small one turns less, or its eyes would jump from pixel to pixel.
+    const turn = large ? 1 : 0.4;
     const tracks = new Map<Part, Track[]>();
     const add = (part: Part, loop: Loop | undefined, amp: number) => {
       const measure = { amp, turn };
       if (!loop || (loop.once && this.#settled)) return;
       const time = loop.time / fast;
-      tracks.set(part, [{ loop, measure, from: this.#begin, time }]);
+      // What goes on and on begins somewhere within.
+      const from = this.#begin - (loop.once ? 0 : this.beat * time);
+      tracks.set(part, [{ loop, measure, from, time }]);
     };
-    // Large jumps are for a large figure. In any other, what moves apart from
-    // the rest would do so by less than a pixel, and the eyes only with the face.
-    const large = detail === "high";
-    const jump = far * (large ? 1 : 0.6);
+    // A small one stays within its row, however high it means to jump. What
+    // moves apart from the rest of it would do so by less than a pixel, and its
+    // eyes go only with the face.
+    const peak = Math.max(
+      1,
+      ...(rig?.keys ?? []).map(([, { y = 0 }]) => Math.abs(y)),
+    );
+    const jump = large ? far : Math.min(far * 0.7, HIGHEST / peak);
     const look = far * roam;
     add("rig", rig, jump);
-    add("squash", squash, jump);
+    add(
+      "squash",
+      large ? squash : squash && narrowed(squash),
+      Math.min(1, far) * (detail === "low" ? 0.85 : 1),
+    );
     if (!this.crowd) add("drift", drift, large ? look : look * GLANCE);
     if (large) {
       add("ground", rig && under(rig), jump);

@@ -4,6 +4,7 @@ import { useId, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { Button, cn, menuTrigger, type MenuEvent } from "../../ui";
 import { PlainText } from "../chat/PlainText";
+import { isListSize, LIST_SIZES, type ListSize } from "../bots/listSizes";
 import { handle } from "./address";
 import type { User } from "./types";
 
@@ -15,7 +16,8 @@ export function ProfileAvatar({
   avatar,
   size = "md",
 }: Pick<Person, "name" | "avatar"> & {
-  readonly size?: "sm" | "md" | "lg" | "profile" | "xl" | "thread" | "row";
+  readonly size?:
+    "sm" | "md" | "lg" | "profile" | "xl" | "thread" | "row" | ListSize;
 }) {
   return (
     <span
@@ -37,6 +39,8 @@ export function ProfileAvatar({
         size === "profile" && "h-12 w-12 text-xl",
         size === "xl" && "h-20 w-20 text-3xl",
         size === "row" && "avatar-row text-base",
+        isListSize(size) &&
+          cn(LIST_SIZES[size], size === "list" ? "text-base" : "text-xs"),
       )}
     >
       {/^data:image\/(?:jpeg|png);base64,/.test(avatar) ? (

@@ -2024,6 +2024,37 @@
     drop-shadow(0 calc(-1 * var(--gap)) 0 var(--cut, var(--sidebar)));
 }
 
+/*
+ * Pictures in a row of the chat list (features/bots/listSizes.ts), on a phone
+ * enlarged by 1.5 where the row has two lines. Each of a pair is five eighths
+ * of the two, or a little more where they are small.
+ */
+@utility avatar-list {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+@utility avatar-list-small {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+/* What a small one or a small pair stands in. */
+@utility avatar-list-slot {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+@utility avatar-list-pair {
+  width: 1.40625rem;
+  height: 1.40625rem;
+}
+
+@utility avatar-list-pair-small {
+  width: 1.1875rem;
+  height: 1.1875rem;
+}
+
 /* The ring of a chat's running commands on the lower right of its avatar,
  * inside a disc of the tone behind both (`cut-fill`). On a phone it is 16px
  * there, before the 1.5 that a row with two lines enlarges its avatar by. */
@@ -2241,6 +2272,15 @@
 @utility roster-folder-tools {
   gap: 0.5rem;
   padding-right: var(--row-end, 0.625rem);
+}
+
+/* The avatar of a row with two lines, enlarged on a phone into room of its
+ * own. */
+@utility roster-avatar {
+  @media (width < 64rem) {
+    margin-inline: 0.5625rem;
+    scale: 1.5;
+  }
 }
 
 /* The first line of a chat's row over its preview. */

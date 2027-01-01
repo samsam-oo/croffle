@@ -1,6 +1,4 @@
-import { HABITS } from "./habits";
 import type { Mood } from "./mood";
-import type { Moves } from "./motion";
 import {
   openness,
   POSES,
@@ -264,6 +262,9 @@ function within(
 const limit = (value: number, most: number) =>
   Math.max(-most, Math.min(most, value));
 
+/** Mouths are small against the eyes. */
+const SMALL_MOUTH = 0.78;
+
 /** All eyes are drawn a touch smaller on dough. */
 const ON_DOUGH = 0.98;
 
@@ -314,7 +315,7 @@ export function poseOf(temper: Temper, mood: Mood, shape: Shape): Pose {
     rest.mw *= temper.mouth;
   }
   for (const part of ["mw", "mt", "mb", "smirk", "cat"] as const) {
-    rest[part] *= shape.mouth;
+    rest[part] *= shape.mouth * SMALL_MOUTH;
   }
   [rest.gx, rest.gy] = within(rest.gx, rest.gy, 1.6);
   rest.cheek = Math.min(1, rest.cheek * temper.cheek);
@@ -350,7 +351,3 @@ export function stanceOf(
     sy: base.sy * (always.sy ?? 1),
   };
 }
-
-/** What it does in a mood of its own accord, if not what everyone does. */
-export const habitOf = ({ id }: Temper, mood: Mood): Moves | undefined =>
-  HABITS[id]?.[mood];

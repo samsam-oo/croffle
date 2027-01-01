@@ -695,12 +695,13 @@ const ChatRow = memo(function ChatRow({
         thread === undefined ? (
           <ChatAvatar
             {...recipients(chat, names)}
+            list
             large={!compact && !under}
             {...rowFaces(log, asking, settled, offline)}
             work={work}
           />
         ) : (
-          <ThreadAvatar thread={thread} large={!compact} work={work} />
+          <ThreadAvatar thread={thread} list large={!compact} work={work} />
         )
       }
       current={current}
@@ -1546,7 +1547,7 @@ const RosterList = memo(function RosterList({
             : summary
         }
         details={compact ? undefined : { preview: summary, createdAtMs: 0 }}
-        icon={<ThreadAvatar thread={thread} large={!compact} />}
+        icon={<ThreadAvatar thread={thread} list large={!compact} />}
         {...(item === undefined ? {} : dragOf(item))}
         onActivate={(mouseClick) => {
           openRoom(id, mouseClick);
@@ -1580,7 +1581,7 @@ const RosterList = memo(function RosterList({
       return thread === undefined ? null : (
         <LiftedRow
           ref={drag.cardRef}
-          icon={<ThreadAvatar thread={thread} large={!compact} />}
+          icon={<ThreadAvatar thread={thread} list large={!compact} />}
           title={thread.title}
           detail={(compact ? thread.aside : undefined) ?? thread.summary}
         />
@@ -1599,9 +1600,9 @@ const RosterList = memo(function RosterList({
         ref={drag.cardRef}
         icon={
           thread === undefined ? (
-            <ChatAvatar {...recipients(chat, names)} large={!compact} />
+            <ChatAvatar {...recipients(chat, names)} list large={!compact} />
           ) : (
-            <ThreadAvatar thread={thread} large={!compact} />
+            <ThreadAvatar thread={thread} list large={!compact} />
           )
         }
         title={heading}

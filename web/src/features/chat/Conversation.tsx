@@ -27,6 +27,7 @@ import {
 } from "../connection";
 import { RequestError } from "../connection/http";
 import { BotAvatar } from "../bots/BotAvatar";
+import type { Mood } from "../bots/mood";
 import { BotMenuContext, useBotMenu } from "../bots/useBotMenu";
 import type { Item as InboxItem } from "../inbox/api";
 import {
@@ -132,7 +133,7 @@ import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
-import { FaceContext, facesOf, RESTING, type Face } from "./moods";
+import { FaceContext, facesOf } from "./moods";
 import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
 import { PictureNote } from "./PictureNote";
@@ -214,7 +215,7 @@ const andList = listFormat();
 
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
 const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
-const NO_FACES: ReadonlyMap<string, Face> = new Map();
+const NO_FACES: ReadonlyMap<string, Mood> = new Map();
 const NONE_SENT: readonly PendingSend[] = [];
 const NONE_GIVEN: ReadonlyMap<string, readonly Reaction[]> = new Map();
 const NO_FORKS: ReadonlyMap<string, readonly ForkLink[]> = new Map();
@@ -1175,7 +1176,7 @@ const Entries = memo(function Entries({
   readonly rows: readonly RowView[];
   readonly shared: LogProps;
   /** What the avatars that are not still and idle show, by row key. */
-  readonly faces: ReadonlyMap<string, Face>;
+  readonly faces: ReadonlyMap<string, Mood>;
   /** The key of the message a link just opened. */
   readonly linkedKey: string | null;
   /** Stands for `arrivals` among the messages that wait for their events. */
@@ -1191,7 +1192,7 @@ const Entries = memo(function Entries({
   return rows.map(({ key, day, dim, forked, goes, ...row }) => {
     const { item, pending } = row;
     return (
-      <FaceContext key={key} value={faces.get(key) ?? RESTING}>
+      <FaceContext key={key} value={faces.get(key) ?? "idle"}>
         {forked && source !== null ? <ForkDivider source={source} /> : null}
         {goes ? <GoneDivider count={going} /> : null}
         <DimContext value={dim}>
@@ -1358,7 +1359,7 @@ export function Conversation({
     forks: new Kept<ReadonlyMap<string, readonly ForkLink[]>>(),
     given: new Kept<ReadonlyMap<string, readonly Reaction[]>>(),
     groups: new RowGroups(),
-    faces: new Kept<ReadonlyMap<string, Face>>(),
+    faces: new Kept<ReadonlyMap<string, Mood>>(),
   }));
   const say = useT();
   const title = room === undefined ? bot.name : shownTitle(room.title);

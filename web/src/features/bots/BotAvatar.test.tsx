@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -270,6 +270,57 @@ it("moves to another mood while it holds still, if anyone can see it", () => {
   expect(still(container)).toBe(
     botFigure("Scout", "medium", undefined, "idle"),
   );
+});
+
+it("only swaps its picture beside a message, whose mood it follows", () => {
+  vi.useFakeTimers();
+  const browser = stubBrowser(false);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 10, 32, 32),
+  );
+  const { container, rerender } = render(
+    <BotAvatar name="Scout" size="thread" mood="thinking" />,
+  );
+  rerender(<BotAvatar name="Scout" size="thread" mood="done" />);
+  expect(still(container)).toBe(
+    botFigure("Scout", "medium", undefined, "done"),
+  );
+  expect(container.querySelector("[data-figure]")).toBeNull();
+  expect(browser.running.size).toBe(0);
+});
+
+it("smiles for a moment when it is pressed, unless nothing may move", () => {
+  vi.useFakeTimers();
+  for (const reduced of [false, true]) {
+    const browser = stubBrowser(reduced);
+    const { container, unmount } = render(
+      <BotAvatar name="Scout" mood="blocked" alive />,
+    );
+    browser.see(true);
+    const own = mouth(container);
+    const avatar = container.querySelector("[data-figure]")?.parentElement;
+    if (!avatar) throw new Error("no avatar");
+    const press = () => {
+      fireEvent.pointerDown(avatar, { button: 0 });
+      fireEvent.pointerUp(avatar);
+    };
+    press();
+    if (reduced) {
+      expect(mouth(container)).toBe(own);
+      expect(browser.running.size).toBe(0);
+    } else {
+      expect(mouth(container)).not.toBe(own);
+      pass(2000);
+      expect(mouth(container)).toBe(own);
+      // A press that turns into a scroll is none.
+      fireEvent.pointerDown(avatar, { button: 0 });
+      fireEvent.pointerCancel(avatar);
+      fireEvent.pointerUp(avatar);
+      expect(mouth(container)).toBe(own);
+    }
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  }
 });
 
 it("holds still under another pane, and goes on when that has gone", async () => {

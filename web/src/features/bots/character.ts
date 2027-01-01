@@ -5,6 +5,7 @@ import { faceParts, type FaceParts } from "./face";
 import { drawFigure, FADED, placedAbout, type Figure } from "./figure";
 import { sheetOf } from "./figureBitmap";
 import type { Mood } from "./mood";
+import { Life } from "./life";
 import { frames, moveOf, scaleOf, transformOf, type Place } from "./motion";
 import type { Pose } from "./poses";
 import { crowded, waitForTurn, watch, type Watch } from "./stage";
@@ -34,6 +35,15 @@ const BLINKS: Readonly<
   blocked: [3200, 7000],
   stopped: [6000, 11000],
 };
+
+/** A number from 0 to 1 that is always the same for a text. */
+function beatOf(text: string): number {
+  let h = 2166136261;
+  for (const char of text) {
+    h = Math.imul(h ^ (char.codePointAt(0) ?? 0), 16777619);
+  }
+  return (h >>> 0) / 2 ** 32;
+}
 
 /** An animation and when it began, by the figure's clock. */
 interface Playing {
@@ -125,6 +135,10 @@ export class Character {
   readonly #id: string;
   readonly #first: Mood;
   readonly #watch: Watch | undefined;
+  /** What it does besides its mood, and whether it smiles for it. */
+  readonly life: Life;
+  #smiling = false;
+  #removed = false;
   /** What the figure was drawn for. */
   #key = "";
   #figure: Figure | undefined;
@@ -158,6 +172,11 @@ export class Character {
     this.#id = id;
     this.#first = first;
     this.#mood = first;
+    this.life = new Life((on) => {
+      this.#smiling = on;
+      const act = this.#act;
+      if (act) this.#put(this.#poseOf(act, this.#now), 0);
+    });
     this.#watch = watch(host, this.#update);
   }
 
@@ -188,6 +207,9 @@ export class Character {
   }
 
   remove() {
+    this.#removed = true;
+    this.#wanted = "";
+    this.life.stop();
     this.#watch?.stop();
     this.#stop();
     this.#host.replaceChildren();
@@ -202,11 +224,21 @@ export class Character {
     return new Act({ figure, mood, live: false, crowd: false }, this.#now);
   }
 
+  /** Its face now: what its act says, or a smile of its own. */
+  #poseOf(act: Act, now: number): Pose {
+    return this.#smiling ? act.figure.pose("done") : act.pose(now);
+  }
+
   /** Does what is wanted of it as far as anyone can see it. */
   readonly #update = () => {
     const [act, figure, mood] = [this.#act, this.#figure, this.#mood];
     const cue = this.#watch?.cue() ?? "never";
-    if (!act || !figure || cue === "wait") return;
+    if (this.#removed || !act || !figure || cue === "wait") return;
+    this.life.update(
+      cue === "go" && this.#onRest === undefined,
+      mood,
+      figure.temper.id,
+    );
     if (cue === "freeze") {
       this.#lift(false);
       this.#freeze(act);
@@ -340,6 +372,7 @@ export class Character {
     [this.#pose, this.#shut] = [act.pose(now), 0];
     this.#parts = faceParts(figure.room, this.#pose);
     this.#built = build(this.#id, figure, this.#parts);
+    this.life.bind(this.#built, figure.room.detail);
     [this.#pictures, this.#wanted] = [undefined, ""];
     this.#front = "";
     this.#turnFace(act, now);
@@ -449,7 +482,8 @@ export class Character {
     this.#wake();
     // Bitmaps of the same face stay, as when it only comes into view.
     if (role.mood !== before.mood || !role.crowd) this.#unfold();
-    const act = new Act(role, this.#now, before);
+    const beat = beatOf(this.#id + this.#key);
+    const act = new Act({ ...role, beat }, this.#now, before);
     this.#act = act;
     this.#start(act);
     // Over a little before, as a still picture may take its place then.
@@ -567,7 +601,7 @@ export class Character {
     const blink = this.#blink;
     const at = blink ? (now - blink.from) / blink.slow : 0;
     if (!this.#pictures) {
-      this.#put(act.pose(now), closing(at), blink?.only);
+      this.#put(this.#poseOf(act, now), closing(at), blink?.only);
       this.#turnFace(act, now);
     }
     if (blink && at >= 250) {
