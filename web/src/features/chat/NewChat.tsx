@@ -315,7 +315,12 @@ function Draft({
               {peopleButton}
             </div>
           )}
-          {sending ? problem : null}
+          {/* On a phone the composer is at the bottom, where the chat will have
+              its own, and grows upward. */}
+          {wide || sending ? null : (
+            <div aria-hidden="true" className="min-h-0 flex-1" />
+          )}
+          {wide && !sending ? null : problem}
           {draft.message === null ? null : (
             <FirstThread
               message={draft.message}
@@ -343,7 +348,7 @@ function Draft({
             }}
             sending={sending}
           />
-          {sending ? null : problem}
+          {wide && !sending ? problem : null}
           <p role="status" className="sr-only">
             {sending
               ? t("composer.new.starting")

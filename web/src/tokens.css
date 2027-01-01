@@ -950,9 +950,11 @@
   anchor-name: --message-field;
   padding: 0.5rem 0.5rem 0.5rem 0.75rem;
 
-  /* That of a new chat is far up its page: a toast goes below it. */
-  .new-chat-compose & {
-    anchor-name: none;
+  /* That of a wide new chat is far up its page: a toast goes below it. */
+  @media (width >= 64rem) {
+    .new-chat-compose & {
+      anchor-name: none;
+    }
   }
 
   @media (pointer: coarse) {
@@ -1229,10 +1231,13 @@
 }
 
 /*
- * Before the first send, anchor the heading and first line instead of the
- * composer's bottom. The flex column below uses the remaining pane height:
+ * Before the first send, from `lg` up, anchor the heading and first line
+ * instead of the composer's bottom. On a phone the recipients stay at the top
+ * and the composer at the bottom, right above the keyboard, where that of the
+ * chat will be; what is left between them is `--mention-room` at least, with
+ * the header. The flex column below uses the remaining pane height:
  * attachments, hints and the model row keep their room; only text shrinks
- * and scrolls. A short or keyboard viewport gives up the top whitespace.
+ * and scrolls.
  */
 @utility new-chat-offset {
   --new-chat-top: min(
@@ -1244,15 +1249,12 @@
   padding-bottom: 1.75rem;
 
   @media (width < 64rem) {
-    --new-chat-top: 3.5rem;
-    --mention-room: calc(var(--new-chat-top) + 4rem);
-    --new-chat-menu: calc(var(--new-chat-top) + 10rem);
+    --new-chat-top: 0.25rem;
+    --mention-room: 8rem;
     padding-bottom: 0;
 
-    :where(html[data-keyboard-open], [data-pane-room~="short"]) & {
-      --new-chat-top: 0.25rem;
-      --mention-room: 2.75rem;
-      --new-chat-menu: 2.75rem;
+    :where([data-pane-room~="short"]) & {
+      --mention-room: 5rem;
     }
   }
 }
@@ -1396,12 +1398,6 @@
       > [data-slot="composer-model"] {
       flex-basis: auto;
       max-width: 50%;
-    }
-
-    /* The model can now sit near the top before text grows. Its menus
-     * still open upward, so use that starting room, not the whole screen. */
-    & .composer-menu {
-      max-height: min(22rem, var(--new-chat-menu));
     }
   }
 }

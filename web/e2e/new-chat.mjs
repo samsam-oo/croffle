@@ -1,6 +1,8 @@
 /** Browser-only layout checks for an open, unsent private New chat draft. */
 import assert from "node:assert/strict";
 
+/** The side-by-side layout starts here (`lg` in tokens.css). */
+const WIDE = 1024;
 const MESSAGE = { name: "Message", exact: true };
 const DRAFT = { name: "New chat", exact: true };
 const FIRST = "**The first line stays here.**";
@@ -117,11 +119,20 @@ function visibleLayout(now, stage, row) {
   );
 }
 
+/** A wide draft grows downward, one on a phone upward from the bottom. */
 function anchored(before, after, stage) {
   assert(
     Math.abs(before.heading.y - after.heading.y) <= 1,
     `${stage}: the heading moved`,
   );
+  if (after.pane.width < WIDE) {
+    assert(
+      Math.abs(before.form.bottom - after.form.bottom) <= 1 &&
+        Math.abs(before.send.y - after.send.y) <= 1,
+      `${stage}: the composer left the bottom`,
+    );
+    return;
+  }
   assert(
     Math.abs(before.field.y - after.field.y) <= 1,
     `${stage}: the first line moved`,
@@ -182,10 +193,12 @@ export async function checkNewChatGrowth(page) {
           grown.field.height > before.field.height + 1,
           `${stage}: text did not grow`,
         );
-        assert(
-          grown.send.y > before.send.y + 1,
-          `${stage}: Send did not lower`,
-        );
+        if (width >= WIDE) {
+          assert(
+            grown.send.y > before.send.y + 1,
+            `${stage}: Send did not lower`,
+          );
+        }
       }
       await field.fill(LONG);
       await frames(page);
@@ -305,7 +318,6 @@ export async function checkNewChatGrowth(page) {
       await draft
         .getByText(
           "A command takes no attachments. Remove them or the command.",
-          { exact: true },
         )
         .waitFor({ state: "visible" });
       visibleLayout(await layout(field), "New chat with a composer message");
@@ -350,9 +362,14 @@ export async function checkSentComposer(page) {
   }
 }
 
-/** Unsent phone drafts are top-anchored, not bottom-docked like sent chats. */
+/** Unsent phone drafts are docked at the bottom, as sent chats are. */
 export async function checkNewChatLayout(page, row = false) {
   const field = page.getByRole("region", DRAFT).getByRole("textbox", MESSAGE);
   await frames(page);
-  visibleLayout(await layout(field), "New chat", row);
+  const now = await layout(field);
+  visibleLayout(now, "New chat", row);
+  assert(
+    now.pane.bottom - now.form.bottom <= 24,
+    "New chat: the composer is not at the bottom",
+  );
 }
