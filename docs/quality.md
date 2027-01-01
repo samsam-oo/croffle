@@ -1548,27 +1548,27 @@ Use synthetic transcripts and isolated workspaces
 ### Recall checks
 
 For [recall of notes and other chats](documents.md#recall-notes-and-other-chats)
-([ADR 0263](adr/0263-recall-notes-and-other-chats.md), proposed), use
-invented people, projects and codes only, never real chats.
+([ADR 0263](adr/0263-recall-notes-and-other-chats.md) and revised
+[ADR 0413](adr/0413-strict-recall-and-explicit-context-provenance.md),
+proposed), use invented people, projects and codes only, never real chats.
+These are check instructions, not results from this change.
 
-- **Quality set.** `engine/tests/ai/recall_quality.rs` files the
-  topics and chats of `engine/tests/fixtures/recall.json` as the engine
-  stores them, asks every question as a real turn with a fake Codex CLI and
-  reads the prompt it got. It runs with the other engine integration tests.
-  Without `CROFFLE_EMBEDDING_URL` it covers matching by words alone: facts,
-  codes, Korean endings, small typos and changed facts must be found, the
-  newer fact first. Greetings, unrelated questions, questions that share a
-  common word and removed facts must bring no block. The set includes notes
-  a person wrote, archived topics and chats, imports, the primary chat,
-  failed, cancelled and scheduled turns, a group and a chat with notes of
-  its own. Each block must also keep its limits and order.
-- **With the real embedding model.** Set `CROFFLE_EMBEDDING_URL` and use a
-  PostgreSQL with pgvector, as for the
-  [semantic check](documents.md#verification-limits), and run the test with
-  `--nocapture`. It reports how many questions of each kind were right.
-  Questions that need the model, chats asked about in other words and known
-  false matches are reported, not asserted. The numbers describe this set,
-  not real use.
+- **Quality set.** `engine/tests/ai/recall_quality.rs` uses the invented
+  topics/chats in `engine/tests/fixtures/recall.json` and a fake Codex CLI
+  to inspect delivered prompts. Cover clearly related Korean messages,
+  grammatical endings, exact identifiers, unrelated same-word chats,
+  title-only notes and terms split across unrelated note lines. Automatic
+  recall should omit broad single topics, typos, paraphrases and
+  substring-only matches rather than attach loosely related text.
+  Retain source-eligibility cases: imports, archives, primary chats,
+  different bots, group/connected-app/channels, chat-only notes, failed,
+  cancelled and automatic source turns.
+- **Provenance and limits.** Check source kind, safe title, honest UTC date
+  or unknown, explicit NOT-this-conversation begin/end boundaries, escaping,
+  and the existing 4-note/4-chat and 6 KiB/3 KiB budgets. Explicit
+  `/history` recall remains broad discovery with the same source exclusions.
+  Automatic learned-note lookup no longer calls embeddings; the historical
+  embedding measurements in 0263 do not validate this revised matcher.
 - **Prompt cache and automatic turns.** `engine/tests/ai/ai/compact.rs`
   checks for both CLIs that a user's turn and a scheduled turn of one session
   get the same tools and guidance, with Computer use on Auto and on Manual,

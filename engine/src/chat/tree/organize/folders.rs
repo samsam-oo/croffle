@@ -197,6 +197,15 @@ impl Folders {
             .filter(|folder| folder.offered)
     }
 
+    /// The prompt-local number of an already-filed chat's current folder.
+    pub(super) fn number(&self, id: i64) -> Option<usize> {
+        self.choices
+            .iter()
+            .take(self.offered)
+            .position(|folder| folder.ids.last() == Some(&id))
+            .map(|at| at + 1)
+    }
+
     /// A new root titled `title`. `None` for a title that only collects
     /// leftovers or that a visible folder already has: only its number
     /// chooses that one.

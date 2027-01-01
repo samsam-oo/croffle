@@ -103,6 +103,37 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
 | ID-0 ping                           | Connection ping echo; not a method or subscription checkpoint.                                                                                                                                                                                                                                                                                                                                     |
 | `RpcMediaOpen` on `/rpc/media`      | Authenticated opening with key and one of `screen` (node), `browser` (bot, node; 0 selects default), `screenshots` (chat). Existing bounded interactive media follows, with the same permissions/revocation checks; old `/api/...` media upgrades are retired.                                                                                                                                     |
 
+### Organize and automatic filing
+
+`AutoOrganizeGet`/`AutoOrganizeSet` read/write `{"enabled":bool}` for the
+workspace's combined first-message naming/filing setting, default on.
+These remain active-device methods, not node methods. Off does not gate
+manual `ChatTreeChange` `{"op":"organize"}`.
+
+`ChatTreeGet` can additionally return
+`"auto_organize_undo_ids":[<UNDO_ID>,…]`: **all** unexpired automatic
+filing records, newest first, omitted when empty. IDs are ordinary JSON
+numbers, workspace-scoped, and do not promise the record is still undoable.
+A conflicting newer record does not suppress older IDs. Invoke the existing
+`ChatTreeChange` `{"op":"undo_organize","id":<UNDO_ID>}` for either manual
+or automatic undo. Undo is once within one hour, atomic, and returns the
+existing `conflict` status for expired, consumed or changed results. It
+restores prior parents and recorded order rather than assuming the root.
+Required current/previous folders must still exist and be visible; undo
+does not compare a saved previous-ancestry snapshot or preexisting ancestor
+titles. Filing-time snapshot checks are stricter.
+
+Automatic filing retains independent records and does not replace the
+latest manual undo or sort the list. It can create a folder and move related
+eligible chats in the same title-helper request. No new RPC enum method,
+event body, table or automatic-undo UI is added; migration `0217` adds undo
+columns. Discovery may include records that conflict after a manual move,
+pin, hide or archive. See proposed
+[0412](adr/0412-persona-aware-organize-and-automatic-filing.md) for
+eligibility, helper disclosure and upgrade limits.
+
+### Chat-specific details
+
 `ChatQuotes` takes up to 40 post IDs of one friend or group chat as `posts`
 instead of `cursors`; posts that are not in the chat are left out.
 

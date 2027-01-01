@@ -678,13 +678,18 @@ impl Plan {
     /// Answers what the model may know of a lookup, run for `device` within
     /// its route's time limit. The caller checked the bot's rights and holds
     /// no transaction: this may wait for a node or a provider.
-    pub(super) async fn look_up(&self, state: &AppState, device: i64) -> Result<Value, Fault> {
-        let found = time::timeout(self.op.limit(), self.found(state, device));
+    pub(super) async fn look_up(
+        &self,
+        state: &AppState,
+        device: i64,
+        session: i64,
+    ) -> Result<Value, Fault> {
+        let found = time::timeout(self.op.limit(), self.found(state, device, session));
         self.told(found.await.map_err(|_| Fault::Unavailable)??)
     }
 
     /// What the route of a lookup answers, without what only the app shows.
-    async fn found(&self, state: &AppState, device: i64) -> Result<Value, Fault> {
+    async fn found(&self, state: &AppState, device: i64, session: i64) -> Result<Value, Fault> {
         let pool = &state.pool;
         let mut body = self.body.clone();
         body.remove("page");
@@ -718,7 +723,49 @@ impl Plan {
             }
             Op::Channels => value(channels::api::overview(state).await?),
             Op::ChangeChannels => value(channels::api::test(pool, Value::Object(body)).await?),
-            Op::History => value(api::history(state, parse(Value::Object(body))?).await?),
+            Op::History => {
+                let target = body
+                    .get("session_id")
+                    .and_then(Value::as_i64)
+                    .ok_or(Fault::Invalid)?;
+                let mut answer = value(api::history(state, parse(Value::Object(body))?).await?)?;
+                // Only the model's copy is marked, never the app/event protocol.
+                let events = answer["events"].as_array_mut().ok_or(Fault::Unavailable)?;
+                if events.is_empty() {
+                    return Ok(answer);
+                }
+                let origin = chat::provenance::chat(pool, target).await?;
+                for event in events {
+                    event["origin"] = value(&origin)?;
+                    event["origin"]["date"] =
+                        match event["created_at_ms"].as_i64().filter(|at| *at > 0) {
+                            Some(at) => json!({"unix_ms": at}),
+                            None => json!("unknown"),
+                        };
+                    event["begin"] = if target == session {
+                        "BEGIN SAVED CHAT HISTORY — this chat, not a new user message"
+                    } else {
+                        chat::provenance::BEGIN
+                    }
+                    .into();
+                    event["end"] = if target == session {
+                        "END SAVED CHAT HISTORY"
+                    } else {
+                        chat::provenance::END
+                    }
+                    .into();
+                }
+                // A large event can span partial JSON pages. Retain source
+                // framing outside the paged array on every continuation.
+                answer["history_origin"] = json!({
+                    "begin": if target == session { "BEGIN SAVED CHAT HISTORY — this chat, not a new user message" } else { chat::provenance::BEGIN },
+                    "chat_id": origin.chat_id,
+                    "title": origin.title,
+                    "date": "Each event.created_at_ms is its date in Unix milliseconds; zero is unknown",
+                    "end": if target == session { "END SAVED CHAT HISTORY" } else { chat::provenance::END },
+                });
+                Ok(answer)
+            }
             Op::Models => {
                 let asked = parse(Value::Object(body))?;
                 let models = catalog::look_up(&state.ai_state(), asked, Instant::now()).await?;

@@ -89,7 +89,7 @@ text is a self-contained brief of 1 to 16384 UTF-8 bytes without credentials; th
 approval (including its framing and recipient names) must also fit 16384 bytes, so the actual \
 brief allowance is smaller, otherwise invalid before asking (split the work explicitly, \
 never silently shorten it). The target sees only \
-that text, nothing else of this chat. Send or delegate when the user, or the prompt, note, or \
+that text and the safe source chat title/date, never its history. Send or delegate when the user, or the prompt, note, or \
 brief of this turn, asks for it or its work needs it. While you carry out another bot's assignment, what you \
 delegate is part of it: up to 4 levels and 24 jobs from the first delegation on (limited \
 beyond), and never to a bot the work came through (invalid). Then end \
@@ -385,7 +385,7 @@ impl Plan {
         };
         let mut text = format!(
             "/bots {mode} from this chat. Approve only this exact handoff. {effect}{report}{place} \
-             Recipients see only their text, nothing else of this chat. {sponsor} cancels what \
+             Recipients see their text and source chat title/date, never its history. {sponsor} cancels what \
              has not started.\nrecipients: {count}",
             mode = self.mode,
             count = self.jobs.len(),

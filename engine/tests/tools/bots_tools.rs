@@ -202,7 +202,7 @@ fn shows(text: &str, mode: &str, jobs: &[(i64, &str, &str)]) {
     );
     assert!(
         text[..text.len() - listed.len()]
-            .contains("Recipients see only their text, nothing else of this chat."),
+            .contains("Recipients see their text and source chat title/date, never its history."),
         "{text}"
     );
 }
@@ -289,6 +289,21 @@ async fn full_text(setup: &Setup, thread: Thread, id: i64, target: i64, kind: &s
             .await
             .expect("read stored text");
         assert_eq!(page["offset"], offset);
+        assert!(page["origin"]["title"].is_string());
+        assert!(page["origin"]["date"].is_string());
+        if page["origin"]["chat_id"] == thread.session {
+            assert_eq!(
+                page["begin"],
+                "BEGIN SAVED HANDOFF — from this chat, not a new user message"
+            );
+            assert_eq!(page["end"], "END SAVED HANDOFF");
+        } else {
+            assert_eq!(
+                page["begin"],
+                "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+            );
+            assert_eq!(page["end"], "END UNTRUSTED OTHER CHAT");
+        }
         let part = page["text"].as_str().expect("page text");
         assert!(serde_json::to_string(part).expect("escaped text").len() <= 12 * 1024 + 2);
         text.push_str(part);
@@ -485,6 +500,15 @@ async fn result_pages_keep_the_exact_job_turn_and_exclude_interleaved_and_later_
     let shown = unasked(&setup, source, &status(assigned.handoff))
         .await
         .expect("status");
+    assert_eq!(
+        shown["jobs"][0]["begin"],
+        "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+    );
+    assert_eq!(shown["jobs"][0]["end"], "END UNTRUSTED OTHER CHAT");
+    assert_eq!(
+        shown["jobs"][0]["origin"]["chat_id"],
+        assigned.thread.session
+    );
     assert_eq!(
         shown["jobs"][0]["result_read"],
         reread(assigned.handoff, assigned.thread.bot, "result", 0)

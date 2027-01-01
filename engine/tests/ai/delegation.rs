@@ -476,15 +476,20 @@ async fn nested_work_reports_up_level_by_level() {
         report.ends_with(quoted(BRAVO_REPLY).trim_end()),
         "Ranger's reply: {report}"
     );
-    for part in [
-        "goes back to the bot that assigned",
-        &format!(
-            "Your assignment from bot Scout (#{}):\n> {SCRIBE_BRIEF}\n",
-            scout.0
-        ),
-    ] {
-        assert!(prompt.contains(part), "{part:?} in {prompt:?}");
-    }
+    assert!(prompt.contains("goes back to the bot that assigned"));
+    let header = format!("Your assignment from bot Scout (#{}):\n", scout.0);
+    let assignment: Value = serde_json::from_str(
+        prompt
+            .split_once(&header)
+            .expect("assignment header")
+            .1
+            .lines()
+            .next()
+            .expect("brief"),
+    )
+    .expect("marked assignment");
+    assert_eq!(assignment["origin"]["chat_id"], scout.1);
+    assert_eq!(assignment["text"], quoted(SCRIBE_BRIEF));
 
     // Scout gets Scribe's reply to its report, the user Scout's.
     replies(&env, TOKEN_B).await;

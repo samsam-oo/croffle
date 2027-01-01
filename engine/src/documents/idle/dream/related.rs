@@ -78,6 +78,7 @@ mod tests {
 
     fn turn(user: &str, fresh: bool) -> Sample {
         Sample {
+            origin: crate::chat::provenance::Source::new(1, "작업 기록", None),
             session: 1,
             source: 2,
             episode: 3,

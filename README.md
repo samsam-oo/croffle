@@ -1243,6 +1243,23 @@ Migration `0126` indexes
 earlier messages, so with a long history this start can take longer and the
 database needs more disk space.
 
+**Organize and recall upgrade (2027-01-01).** Back up before applying the
+normal engine migrations. Migration `0217` adds undo columns to existing
+records, not tables, and preserves older root-only undo records.
+Automatic naming/filing remains on unless you turned it off: it can now
+create folders and move earlier machine placements. Turn it off before
+starting new chats if you do not want that behavior or its additional
+helper disclosure. Manual placements are protected. Undo reverses filing,
+not text already sent to a provider or cached topic keywords.
+Automatic recall is now stricter and can omit formerly found matches;
+explicit `/history` `recall` remains available while recall is on.
+Existing provider sessions are retained: old attached excerpts are not
+purged. Turn recall off and start a fresh private chat for a new provider
+session without carrying that old session forward; this erases neither
+history nor vendor copies.
+See [0412](docs/adr/0412-persona-aware-organize-and-automatic-filing.md)
+and [0413](docs/adr/0413-strict-recall-and-explicit-context-provenance.md).
+
 **Browser change on upgrade:** every existing bot's default browser
 becomes [protected](docs/security.md#protected-browser-profiles), even
 if you never saved a password. Earlier takeovers and incomplete history
@@ -1782,13 +1799,19 @@ like tabs, in an order you set and your devices share (proposed
   Organize never files shared rooms or sends their details to the helper.
   You can reorder the list again afterward.
   The first press only asks; press again to run it, or
-  press Escape or elsewhere to cancel. Organize also files related loose
-  bot chats into matching folders up to eight levels deep. One chat can
-  join an existing folder. A new folder needs at least two chats and
-  always starts at the top level. Organize skips chats already in folders,
-  pinned or archived chats, channel-only chats and chats you moved yourself.
-  "Undo" reverses both filing and ordering,
-  even if only the order changed. Use it before the notice disappears.
+  press Escape or elsewhere to cancel. Organize can file loose bot chats
+  and re-file earlier machine placements, including into matching folders
+  up to eight levels deep. Existing folders require the same project,
+  product or specific topic; two loosely related chats can make a new
+  top-level folder. Pinned, hidden, archived and channel-only chats stay
+  out, as do archived branches and chats you ever placed by hand (including
+  creating one inside a folder). Manual Organize may file a connected-app
+  chat using its safe saved title and bot/profile data, never its messages
+  or message-derived topics; automatic filing excludes it.
+  "Undo" restores previous folders and ordering, even after an order-only
+  change. Use it before the notice disappears. The latest manual undo
+  remains available to API clients for one hour; a changed result can
+  conflict rather than overwrite your changes.
 - **Archive** removes a private bot chat and its messages from the main list
   and ordinary chat search without deleting them. Use the archive icon on its row or, on a
   phone or touch screen, "Archive" in "Actions for <title>". "Undo" in the
@@ -1890,19 +1913,25 @@ listed inside it, excluding pinned and archived chats. When there’s nothing
 left to read, it shows no number.
 
 New private bot chats are automatically named and filed from their first
-message by default. The account-wide engine API `GET`/`POST
-/api/chat/auto-organize` reads or writes `{"enabled":true|false}`.
-Off disables **both** automatic naming and filing, not manual **Organize**.
-Filing uses only local saved-title matches: it can reuse a fitting folder
-up to eight levels deep, or make a top-level folder only when two recent
-chats already share a telling topic word. Those other chats never move.
-A chat you placed, including at the root while the helper worked, stays
-there. Ambiguous matches stay loose. Filing adds no AI request or disclosure
-beyond the title helper; its conservative word matching does not understand
-every topic or cross-language match. Change the combined naming-and-filing
-choice in **Settings → General**. See proposed
-[ADR 0383](docs/adr/0383-first-message-title-and-filing.md) for the engine
-behavior and [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md) for the UI.
+message by default. **Settings → General** controls the account-wide
+combined choice; paired RPC clients use `AutoOrganizeGet`/`AutoOrganizeSet`
+with `{"enabled":true|false}`. Off disables **both** automatic naming and
+filing, not manual **Organize**. The one title-helper request may choose an
+existing folder or create a new top-level folder with at least one related
+eligible chat. It can move those chats even if earlier machine filing put
+them in folders. Your manual placements, including root moves, win.
+Unusable or stale filing leaves the valid title intact.
+
+Automatic filing does not sort the list or replace the latest manual Undo.
+Each automatic filing has its own one-hour undo record. API clients discover
+these in `ChatTreeGet.auto_organize_undo_ids` and pass an ID to
+`ChatTreeChange` as `{"op":"undo_organize","id":<UNDO_ID>}`.
+There is no new automatic-undo screen or notice in this backend change.
+Undo is atomic and can conflict after a move, pin, hide or archive; it never
+silently moves a chat back after your own placement. See proposed
+[ADR 0412](docs/adr/0412-persona-aware-organize-and-automatic-filing.md)
+for limits and [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md)
+for the existing setting.
 
 Titles and Organize use the **helper model** in Settings → General →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account
@@ -1910,15 +1939,19 @@ offers it, otherwise the default model of a connected account. That account
 may be another provider than the chat's bot, and what it gets counts against
 its quota:
 
-- for a title, the first message of the new chat;
-- for Organize, up to 150 loose chats' titles, up to 3 bot names per chat,
-  and the start of the first and up to 2 latest messages you wrote, at
-  most 200 characters each. The helper also gets topic keywords from
-  across those chats, full folder paths (including parent names) and
-  keywords from the titles of recent bot chats directly in those folders,
-  not their messages. Folder data takes up to 8 KiB of the 64 KiB request.
+- for a title and automatic filing, the first message, up to 100 existing
+  folder paths in 4 KiB, bounded eligible titles from other chats (not their
+  messages), and bounded descriptive bot profiles;
+- for Organize, up to 150 eligible chats' titles, up to 3 bot profiles per
+  chat, and the start of the first and up to 2 latest messages you wrote,
+  at most 200 characters each. Profiles include the bot's name and SOUL
+  description/personality/instructions as quoted data, not helper
+  instructions. The helper also gets topic keywords from across those
+  chats, full folder paths and keywords from recent member titles, not
+  their messages. Folder data takes up to 8 KiB of the 64 KiB request.
+  MEMORY and USER are not sent.
 
-The engine saves up to 6 keywords per loose chat to reuse until you write
+The engine saves up to 6 keywords per eligible chat to reuse until you write
 again. It picks them from your messages locally, without another AI request
 (proposed [ADR 0155](docs/adr/0155-organize-with-bounded-chat-context.md)
 and [ADR 0176](docs/adr/0176-organize-by-chat-and-folder-topics.md)).

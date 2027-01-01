@@ -95,10 +95,13 @@ pub(super) async fn samples(
     .bind(EPISODES as i64)
     .fetch_all(&mut **tx)
     .await?;
+    let cursors: Vec<i64> = rows.iter().map(|row| row.0).collect();
+    let mut origins = crate::chat::provenance::sources(&mut **tx, &cursors).await?;
     let turns = rows
         .into_iter()
-        .map(
-            |(source, episode, session, sender, user, assistant)| Sample {
+        .map(|(source, episode, session, sender, user, assistant)| {
+            Ok(Sample {
+                origin: origins.remove(&source).ok_or(Fault::Conflict)?,
                 source,
                 episode,
                 session,
@@ -106,9 +109,9 @@ pub(super) async fn samples(
                 user,
                 assistant,
                 fresh: false,
-            },
-        )
-        .collect();
+            })
+        })
+        .collect::<Result<_, Fault>>()?;
     Ok(select(turns, cursor, latest))
 }
 
@@ -233,6 +236,7 @@ mod tests {
 
     fn turn(source: i64, episode: i64, user: &str) -> Sample {
         Sample {
+            origin: crate::chat::provenance::Source::new(1, "작업 기록", None),
             session: 1,
             episode,
             source,

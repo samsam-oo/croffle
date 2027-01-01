@@ -1,6 +1,10 @@
 # 0176 — Organize by chat and folder topics
 
 - Status: proposed
+- Amended in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): eligible
+  already-filed chats may move; two loosely related chats may form a new
+  folder. Existing destinations still require a specific topic match.
 - Date: 2026-12-26
 - Deciders: project owner
 - 2026-12-31: amended by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).

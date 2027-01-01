@@ -1,6 +1,10 @@
 # 0263 — Recall notes and other chats
 
 - Status: proposed
+- Superseded in part by proposed
+  [0413](0413-strict-recall-and-explicit-context-provenance.md): matching and
+  excerpt provenance. The one-shared-word behavior and historical quality
+  measurements below do not describe the revised matcher.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 1, every turn of a direct chat, and `recall` in every turn.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): `recall` also in Discord and Slack answers.

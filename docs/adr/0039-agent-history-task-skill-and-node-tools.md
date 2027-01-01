@@ -1,6 +1,9 @@
 # 0039 — Agent tools for history, tasks, skills, and nodes
 
 - Status: proposed
+- Extended by proposed
+  [0413](0413-strict-recall-and-explicit-context-provenance.md): cross-chat
+  recall results identify their source separately from current-chat history.
 - Date: 2026-12-20
 - Deciders: project owner
 - Amends, in part: [0038](0038-built-in-memory-skill.md) items 1 and 3

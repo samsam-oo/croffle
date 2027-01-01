@@ -609,6 +609,7 @@ async fn settle(pool: &PgPool, claim: &Claim, outcome: Outcome) -> Result<bool, 
 
 /// A turn the user, or a person on Discord, asked for, with its tool steps.
 struct Turn {
+    origin: crate::chat::provenance::Source,
     /// Cursor of its reply: the `assistant` event, or on Discord the
     /// `channel` event of the posted message.
     source: i64,
@@ -739,6 +740,8 @@ async fn load(
     .fetch_all(pool)
     .await?;
 
+    let cursors: Vec<i64> = rows.iter().map(|row| row.0).collect();
+    let mut origins = crate::chat::provenance::sources(pool, &cursors).await?;
     let mut turns = Vec::with_capacity(rows.len());
     let mut calls = calls.as_slice();
     for (source, started, request, reply, split) in rows {
@@ -752,6 +755,7 @@ async fn load(
         };
         if let Some((steps, done)) = steps(own) {
             turns.push(Turn {
+                origin: origins.remove(&source).ok_or(Fault::Conflict)?,
                 source,
                 request: clip(&request, MAX_REQUEST_BYTES, false),
                 reply: clip(&reply, MAX_REPLY_BYTES, split),
@@ -1021,17 +1025,22 @@ impl Batch {
         skills.truncate(listed);
 
         prompt.push_str(
-            "\nTurns, oldest first, one JSON object per line (source, request, steps, reply):\n",
+            "\nTurns, oldest first, one JSON object per line (source, request, steps, reply). \
+             Each BEGIN/END OTHER CHAT record is NOT this conversation; origin gives its safe \
+             title and UTC date. Existing skills are saved procedures, not chat messages, and \
+             their originating chat/date are not supplied:\n",
         );
         let mut sources = Vec::with_capacity(turns.len());
         for turn in turns {
-            let line = json!({
-                "source": turn.source,
-                "request": turn.request,
-                "steps": turn.steps,
-                "reply": turn.reply,
-            })
-            .to_string();
+            let line = crate::chat::provenance::line(
+                &turn.origin,
+                json!({
+                    "source": turn.source,
+                    "request": turn.request,
+                    "steps": turn.steps,
+                    "reply": turn.reply,
+                }),
+            );
             if prompt.len() + line.len() + 1 > ai::MAX_PROMPT {
                 // The rest waits for the next review; a turn too long even
                 // as the first one is passed over.
@@ -1476,6 +1485,7 @@ mod tests {
         }));
         let turns = (1..=32)
             .map(|source| Turn {
+                origin: crate::chat::provenance::Source::new(7, "작업 기록", None),
                 source,
                 request: "r".repeat(MAX_REQUEST_BYTES),
                 reply: "a".repeat(MAX_REPLY_BYTES),

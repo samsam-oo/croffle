@@ -327,7 +327,6 @@ macro_rules! says {
         )
     };
 }
-pub(crate) use says;
 
 const TOPICS: &str = concat!(
     ranked_page!(),

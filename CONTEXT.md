@@ -38,6 +38,34 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Persona-aware Organize and automatic filing** (owner direction,
+  2027-01-01; details drafted in proposed
+  [0412](docs/adr/0412-persona-aware-organize-and-automatic-filing.md)):
+  two loosely related chats may make a folder; eligible earlier machine
+  placements may move. The existing helper receives bounded bot identity
+  data as quoted hints, never MEMORY or USER. Automatic first-message
+  filing can create folders and move related chats in its existing title
+  request. Manual placements, pins, hidden/archive branches and shared rooms
+  are protected. Migration `0217` adds undo columns only; automatic undo IDs
+  are discoverable through `ChatTreeGet` for one hour, independently of the
+  latest manual undo. No new automatic-undo UI is included. See the
+  [upgrade notes](README.md#upgrade-and-operation); undo retracts neither
+  disclosure nor topic caches.
+
+- **Stricter recall and explicit provenance** (owner direction,
+  2027-01-01; details drafted in proposed
+  [0413](docs/adr/0413-strict-recall-and-explicit-context-provenance.md)):
+  automatic recall prefers no excerpt over a broad one-word match.
+  Qualifying excerpts identify another chat or a learned note, with safe
+  title, honest date and begin/end warnings; explicit history discovery
+  remains broader. Cross-chat notices, handoffs and helper-learning context
+  identify their source, while saved memory is not presented as the current
+  transcript. The ask guide requires cards to include all answering context
+  because preceding prose or tables can be hidden. This is backend/model
+  guidance, not a new card design. The isolation audit found no concrete
+  session/cache routing defect; runtime sessions are retained, so old
+  attached excerpts are not purged. Real-model behavior is unverified here.
+
 - **A browser proxy per bot** (owner-directed 2027-01-01; details drafted in
   proposed [ADR 0405](docs/adr/0405-a-browser-proxy-per-bot.md)): each bot's
   browser can have its own `http`, `https` or `socks5` proxy, set in Settings →
@@ -2004,8 +2032,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   text can so reach the AI provider without a separate request.** Turn it
   off per bot in a chat's **Context**, which also stops notices between chats
   (below). The agent can look further in those
-  chats with `/history` `recall`. Chats are matched by words, notes also by
-  meaning with local embeddings. Behavior with real AI providers is
+  chats with `/history` `recall`. Automatic chat and note matches now need
+  two distinct exact content terms covering at least half the retained
+  query, or an exact structured identifier. Korean grammatical endings
+  are supported; arbitrary substrings, broad single topics and
+  embedding-only note matches are not. Explicit discovery remains broader.
+  Excerpts carry safe source titles, dates and NOT-this-conversation
+  begin/end markers; learned notes are identified as notes, not exact
+  chat quotations (proposed 0413). Behavior with real AI providers is
   unverified.
 - Bot documents (owner direction, 2026-12-20; defaults in
   the proposed
@@ -2284,8 +2318,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   briefs to 1 to 4 of them at once (`assignment`), each turn in the
   target's primary chat; once all have ended, the source chat gets one
   `report` turn on their results, without polling. Each send or
-  delegate is one approval in manual mode, recipients see only their
-  brief, results are untrusted data, automatic turns start handoffs only within
+  delegate is one approval in manual mode. Recipients see their brief and
+  source chat ID/safe title/date, not source history or documents beyond
+  the brief; both briefs and results have explicit other-chat boundaries
+  (proposed 0413). Automatic turns start handoffs only within
   limits (proposed 0336, below), and
   revoking the approving device drops what
   has not started. One worker launches every automatic turn, at most 4
@@ -2315,8 +2351,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   chats of the same bot; "Bot handoffs" decides for another bot's chat. In a
   group the member that sends counts, not the lead. A
   notice shows at once and reaches the AI with that chat's next turn. A
-  waking one starts a turn there. The text is untrusted data, and a notice causes
-  no alert or unread mark. In the app it is one faint row in the bot's lane
+  waking one starts a turn there. Model input marks the text as another
+  chat's untrusted data, with source chat/title, UTC date or unknown, and
+  explicit NOT-this-conversation begin/end boundaries (proposed 0413).
+  A notice causes no alert or unread mark. In the app it is one faint row in the bot's lane
   that opens to the full text, and consecutive notices fold into one row
   (chosen by the owner, 2026-12-29). Nothing was run with a real AI CLI.
 - Several tool calls at once, background commands, and resumed and nested
@@ -2641,20 +2679,24 @@ tied to a single bot: one node holds separate sessions for several bots.
   is sent (asked for by the user, 2026-12-22). A failed creation, or a bot
   made on another device, does not change the open page. The account and
   model can be chosen on the setup page (0092, 0256).
-  Automatic first-message naming and filing of new private bot chats now
-  share an account-wide switch, on by default, through `GET`/`POST
-  /api/chat/auto-organize` (`{"enabled":bool}`, setting
-  `chats.auto_organize`). Off disables both, not manual Organize.
-  The owner requested optional automatic topic filing on 2026-12-31;
-  the API is drafted in proposed
-  [0383](docs/adr/0383-first-message-title-and-filing.md).
-  The request that names the chat also lists existing folder paths, and the
-  helper picks one only for the same project, product or topic, else none
-  ([0391](docs/adr/0391-strict-filing-and-a-folder-with-the-title.md),
-  proposed). It creates no folder, moves no other chat or user placement and
-  adds no helper run, but folder names now reach the helper's provider.
-  Settings → General exposes the combined
-  naming-and-filing switch (0384). No real-model verification is recorded.
+  Automatic first-message naming and filing of new private bot chats share
+  an account-wide switch, on by default, through `AutoOrganizeGet`/
+  `AutoOrganizeSet` (`{"enabled":bool}`, setting `chats.auto_organize`).
+  Off disables both, not manual Organize. The one title request can pick
+  an existing folder or create a root folder with at least one related
+  eligible chat, and may move earlier machine placements (owner direction,
+  2027-01-01; drafted details in proposed
+  [0412](docs/adr/0412-persona-aware-organize-and-automatic-filing.md),
+  amending 0383/0391). It adds no helper request, but existing folder paths,
+  bounded other-chat titles and bot identity hints now reach the helper's
+  provider. It does not sort or overwrite manual placement. Invalid or stale
+  filing leaves a valid title intact. Automatic filing records have their
+  own undo IDs, exposed newest first as optional
+  `ChatTreeGet.auto_organize_undo_ids`, usable for one hour with
+  `ChatTreeChange` `{"op":"undo_organize","id":…}`. The latest manual undo
+  survives automatic filing; changes to its result can make undo conflict.
+  No automatic-undo UI is added. Settings → General keeps the existing
+  combined switch (0384). No real-model verification is recorded here.
   The engine names each new chat, direct or group, in the background
   from its first message while that switch is on, once; a rename by hand always
   wins, and until it has a title the chat shows the start of its first
@@ -2665,7 +2707,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   (owner-directed, 2026-12-24); Escape, an outside press, or blur cancels.
   A separate press runs Organize (proposed
   [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). It files loose
-  chats by their titles, bots and short excerpts of the user's messages
+  or previously machine-filed eligible chats by their titles, bounded bot
+  identity hints and short excerpts of the user's messages
   ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)), reusing
   saved chat topics and considering the topics of chats already in folders
   ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), both proposed).
@@ -2681,12 +2724,19 @@ tied to a single bot: one node holds separate sessions for several bots.
   helper or files them. Undo restores the exact previous order including
   rooms, even without filing
   ([0211](docs/adr/0211-organize-folders-first.md), proposed).
-  For filing it considers at most 150 loose chats,
-  "New chat" and used "General" ones included, never pinned or
-  archived ones, channel-only ones or ones ever moved by hand, leaving unrelated chats
-  alone; one chat is enough for an existing folder, a new one needs two;
-  the last Organize can be undone for an hour unless its result was
-  changed by hand. Chats the helper leaves out are then grouped in the
+  For filing it considers at most 150 eligible chats,
+  "New chat" and used "General" ones included, never pinned, hidden or
+  archived ones (archived ancestry included), channel-only ones, or chats
+  ever placed by hand. Manual Organize may offer connected-app chats by
+  safe title and bot/profile only, never their messages or derived topics;
+  automatic filing excludes them. One chat is enough for an existing
+  folder; a new one needs two and can group loosely similar subjects.
+  The latest manual Organize can be undone for an hour; original parents
+  are restored, not assumed to be the root. Undo is atomic and conflicts
+  after a conflicting placement/order change, pin, hide or archive, or
+  when a required current/previous folder is no longer visible. Undo checks
+  exact parent IDs, not saved preexisting ancestor titles or paths.
+  Chats the helper leaves out are then grouped in the
   engine into new folders by telling words their shown titles share, also when the helper is
   not connected, fails, or answers unusably; its error shows only when
   nothing changed (drafted, not owner-approved). The notice "No related
@@ -2700,11 +2750,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is
   never replaced by another. So each new chat's opening message with the paths of
-  existing folders and, for Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
-  200 characters of each offered chat, and full paths of offered folders
-  also go to the helper's account, which may be another provider than the
-  bot's. Organize includes keywords from the user's messages across each
-  loose chat and from saved titles of recent chats directly in those folders. Migration
+  existing folders, bounded other-chat titles and bot profiles and, for
+  Organize, titles, up to 3 bot profiles and up to 3 excerpts of at most
+  200 characters of each offered chat also go to the helper's account,
+  which may be another provider than the bot's. Profiles contain the name
+  and SOUL description/personality/instructions as untrusted data, not
+  MEMORY or USER. Organize includes keywords from the user's messages
+  across each eligible chat and from saved titles of recent chats directly
+  in the offered folders. Migration
   `0095_organize_topics.sql` stores chat keywords for reuse. Organize excludes
   bots' replies, tool output, channel text, commands, connected apps'
   messages and text the secret guard refuses. All archived bot chats
@@ -2732,6 +2785,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   history (one still titled "General" takes its group's name).
   `0081_organize_context.sql` lets that record hold a single chat and marks
   the chats of connected apps.
+  `0217` adds prior-parent arrays and an automatic flag to existing undo
+  rows, without a new table; older root-only undo rows remain readable.
 - Chat-list controls and live browser choices (owner-directed, 2026-12-23;
   details in proposed
   [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)): in both
@@ -4546,7 +4601,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
 | Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |
 | Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. Superseded in part by 0263 (next row). |
-| Recall notes and other chats | proposed | Owner direction, 2026-12-28: improve memory in the manner of OpenMausBot (methodology reference only) and recall other chats by default, with a switch per bot. [0263](docs/adr/0263-recall-notes-and-other-chats.md) drafts the rest: learned topic notes, chats held in croffle and the primary chat, what is left out, the 6 KiB block and matching. Supersedes 0254 in part. Open: measured recall quality, and whether chats need matching by meaning. |
+| Recall notes and other chats | proposed | Owner direction, 2026-12-28: recall other chats by default with a switch per bot. [0263](docs/adr/0263-recall-notes-and-other-chats.md) drafts sources and the 6 KiB block; matching/provenance superseded in part by [0413](docs/adr/0413-strict-recall-and-explicit-context-provenance.md), owner-directed 2027-01-01. Historical recall measurements do not validate the revised matcher. |
+| Persona-aware Organize and automatic filing | proposed | Owner direction, 2027-01-01: include bot identity, group two loosely related chats, create automatic folders and move earlier machine placements with undo. [0412](docs/adr/0412-persona-aware-organize-and-automatic-filing.md) drafts bounds, exclusions, independent one-hour automatic undo and columns-only migration `0217`; no new UI. |
+| Strict recall, source context and self-contained questions | proposed | Owner direction, 2027-01-01: stop session mix-ups by stricter automatic matching and unmistakable other-chat context; question cards must contain needed comparisons/options rather than depend on hidden preceding text. [0413](docs/adr/0413-strict-recall-and-explicit-context-provenance.md) drafts matching, provenance and isolation details. |
 | Long bot imports | proposed | Owner direction, 2026-12-28: import text beyond 8,192 bytes without shortening it first. [0255](docs/adr/0255-long-bot-imports.md) proposes 64 KiB each for SOUL, MEMORY and imported skill bodies, with no increase to skill activation limits. |
 | Learned and imported skills on by default | proposed | Owner direction, 2026-12-29: imported skills are on automatically, and learned skills are on by default as well. [0275](docs/adr/0275-learned-and-imported-skills-on-by-default.md) drafts the rest: whatever the "Skills" approval says, `auto_enable` as the only opt-out for learned skills, proposed updates and skills over 8 KiB staying disabled, and no migration. Supersedes 0109, 0201 and 0255 in part. Open: a notice when a learned skill becomes active, and the 32 skills a message lists. |
 | New bot page | proposed | Owner direction, 2026-12-28: move complex bot creation out of a modal. [0256](docs/adr/0256-new-bot-page.md) proposes a workspace page with separate setup and import review steps. |

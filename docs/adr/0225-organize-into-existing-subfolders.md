@@ -1,6 +1,10 @@
 # 0225 — Organize into existing subfolders
 
 - Status: proposed
+- Amended in part by proposed
+  [0412](0412-persona-aware-organize-and-automatic-filing.md): already-filed
+  chats that were never manually placed may move, with their original
+  parents retained for undo.
 - Date: 2026-12-27
 - Deciders: project owner
 - 2026-12-31: amended by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).

@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod pairs;
+
 const CHOICE: &str = "/api/chat/auto-organize";
 
 async fn folder(env: &Env, chat: i64) -> Option<i64> {
@@ -34,8 +36,8 @@ fn answer(title: &str, folder: Value) -> String {
     json!({"title": title, "folder": folder}).to_string()
 }
 
-/// The numbered folders in the last request for a title.
-fn offered(env: &Env) -> Value {
+/// The complete last request for a title, with quoted helper data.
+fn title_prompt(env: &Env) -> String {
     let requests = env.fakes.lines("title-claude-alpha");
     let request: Value =
         serde_json::from_str(requests.last().expect("a request")).expect("JSON user message");
@@ -44,6 +46,11 @@ fn offered(env: &Env) -> Value {
         .as_str()
         .or_else(|| content[0]["text"].as_str())
         .expect("prompt text");
+    prompt.to_owned()
+}
+
+fn offered(env: &Env) -> Value {
+    let prompt = title_prompt(env);
     let list = prompt
         .lines()
         .find_map(|line| line.strip_prefix("Existing folders: "))
@@ -265,10 +272,15 @@ async fn automatic_first_message_files_into_the_chosen_folder_without_extra_help
     assert_eq!(folder(&env, chat).await, Some(nested));
     assert_eq!(env.openings(), ["Opening of 소유권 설명"]);
     assert!(env.fakes.lines("review-claude-alpha").is_empty());
-    let changed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.chat_order) OR EXISTS (SELECT 1 FROM croffle.chat_organized)",
-    ).fetch_one(&env.pool).await.expect("no broad organization");
-    assert!(!changed);
+    let sorted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.chat_order)")
+        .fetch_one(&env.pool)
+        .await
+        .expect("automatic filing does not sort");
+    assert!(!sorted);
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.chat_organized WHERE automatic AND chats = ARRAY[$1]::bigint[] AND previous = ARRAY[NULL]::bigint[])",
+    ).bind(chat).fetch_one(&env.pool).await.expect("independent automatic undo");
+    assert!(recorded);
     env.finish().await;
 }
 

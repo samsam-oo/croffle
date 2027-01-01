@@ -976,6 +976,14 @@ pub async fn structured(
         // Sent on purpose by the user: a line that looks like a key must not
         // keep a page of the file back.
         Ok(value) if verb == "/files" => serialized(&value).map(Into::into),
+        Ok(value) if verb == "/history" && op == "recall" => {
+            let text = crate::text::json_line(&value);
+            if text.len() > MAX_DOC_ANSWER {
+                Err(Fault::Limited)
+            } else {
+                guard::check(&text).map(|()| text.into())
+            }
+        }
         Ok(value) => answer(value).map(Into::into),
         Err(fault) => Err(fault),
     };
@@ -1332,7 +1340,8 @@ async fn read_recent(context: &Context<'_>, action: &str, platform: &str) -> Res
     logged(context, action).await?;
     let room = context.channels.room(platform).ok_or(Fault::Unavailable);
     let outcome = async {
-        channel::legacy(context.pool, platform, room?).await?;
+        let room = room?;
+        channel::legacy(context.pool, platform, room).await?;
         let text = context
             .channels
             .recent(
@@ -1343,7 +1352,22 @@ async fn read_recent(context: &Context<'_>, action: &str, platform: &str) -> Res
                 platform,
             )
             .await?;
-        guard::check(&text).map(|()| text)
+        guard::check(&text)?;
+        let (warning, body) = text.split_once('\n').ok_or(Fault::Unavailable)?;
+        let body: Value = serde_json::from_str(body).map_err(|_| Fault::Unavailable)?;
+        let marked = crate::chat::provenance::external(
+            "Linked external channel (title unavailable)",
+            serde_json::json!(
+                "Each messages[].created_at_ms is its date in Unix milliseconds; zero is unknown"
+            ),
+            serde_json::json!({"platform": platform, "channel": room}),
+            body,
+        );
+        let text = format!("{warning}\n{}", crate::text::json_line(&marked));
+        if text.len() > MAX_DOC_ANSWER {
+            return Err(Fault::Invalid);
+        }
+        Ok(text)
     }
     .await;
     if let Err(fault) = &outcome {

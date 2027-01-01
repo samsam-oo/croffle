@@ -356,8 +356,8 @@ impl Channels {
         auth.check(self.sponsor, Kind::Device)
             .await
             .map_err(|_| Fault::Forbidden)?;
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT m.message_id, e.text FROM croffle.channel_messages m \
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT m.message_id, e.text, e.created_at_ms FROM croffle.channel_messages m \
              JOIN croffle.events e ON e.cursor = m.event_cursor \
              WHERE m.platform = $1 AND m.room = $2 AND e.kind = 'channel' \
                AND e.bot_id = $3 AND e.session_id = $4 \
@@ -373,10 +373,10 @@ impl Channels {
         let messages: Vec<_> = rows
             .iter()
             .rev()
-            .map(|(id, text)| {
+            .map(|(id, text, at)| {
                 let body = text.split_once('\n').map_or("", |(_, body)| body);
                 let text = fit(body, MAX_RECENT_TEXT_BYTES);
-                serde_json::json!({ "id": id, "text": text, "cut": text.len() < body.len() })
+                serde_json::json!({ "id": id, "text": text, "cut": text.len() < body.len(), "created_at_ms": at })
             })
             .collect();
         let answer = serde_json::json!({ "platform": platform, "messages": messages });

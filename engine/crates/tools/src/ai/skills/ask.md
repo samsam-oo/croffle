@@ -28,6 +28,9 @@ When to ask:
 
 How to ask:
 
+- A question card can hide the text just before it, including tables. Put
+  everything needed to answer inside the card itself: context, tables,
+  options and comparisons. Never rely on preceding reply text being visible.
 - Write in the user's language, short and concrete, with 2 to 5 options where
   there are options. If one is better, name it in `recommended` with an honest
   `recommendation_reason`; never press the user. Say in `reason` why you ask

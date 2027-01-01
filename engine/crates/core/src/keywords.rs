@@ -93,6 +93,167 @@ pub fn terms(input: &str) -> Vec<String> {
     terms
 }
 
+/// Grammatical suffixes accepted as forms of one piece of recall evidence.
+const RECALL_SUFFIXES: &[&str] = &[
+    "에서는",
+    "에서도",
+    "에는",
+    "에도",
+    "으로는",
+    "으로",
+    "에서",
+    "에게",
+    "까지",
+    "부터",
+    "처럼",
+    "보다",
+    "하고",
+    "한테",
+    "이랑",
+    "이의",
+    "이고",
+    "이고요",
+    "이다",
+    "입니다",
+    "이며",
+    "이라",
+    "이어서",
+    "이라서",
+    "이라면",
+    "인",
+    "를",
+    "을",
+    "이",
+    "가",
+    "은",
+    "는",
+    "의",
+    "에",
+    "로",
+    "와",
+    "과",
+    "도",
+    "만",
+    "할",
+    "하는",
+    "하기",
+    "한다",
+    "했다",
+    "합니다",
+    "해요",
+    "해서",
+    "하며",
+    "인가요",
+    "인가",
+    "이야",
+    "이지",
+    "야",
+];
+
+/// Conservative vocabulary for unsolicited recall. Requests are not subject
+/// evidence, and grammatical variants of one word never count twice.
+pub fn recall_terms(input: &str) -> Vec<String> {
+    let mut kept: Vec<String> = terms(input)
+        .into_iter()
+        .filter(|term| {
+            // A single letter followed by a Korean particle (C로, A는)
+            // is no stronger evidence than that letter on its own.
+            !request(term)
+                && !(term.as_bytes()[0].is_ascii_alphabetic() && PARTICLES.contains(&&term[1..]))
+        })
+        .map(|term| {
+            if term.chars().all(hangul)
+                && let Some(stem) = ["하기", "하는", "할", "인가요", "인가", "이야", "이지", "야"]
+                    .iter()
+                    .find_map(|&ending| term.strip_suffix(ending))
+                && stem.chars().count() >= 2
+            {
+                return stem.to_owned();
+            }
+            term
+        })
+        .collect();
+    // Keep the shorter shared form, irrespective of query order. The list
+    // has at most MAX_TERMS entries, so no extra vocabulary/index is needed.
+    for at in (0..kept.len()).rev() {
+        if kept.iter().enumerate().any(|(other, term)| {
+            (term.len() < kept[at].len() || (term == &kept[at] && other < at))
+                && form_of(term, &kept[at])
+        }) {
+            kept.remove(at);
+        }
+    }
+    kept
+}
+
+fn request(term: &str) -> bool {
+    matches!(term, "주세요" | "해주세요" | "해줄래")
+        || [
+            "부탁", "도와", "설명", "추천", "보여", "진행", "요약", "알려", "말해",
+        ]
+        .iter()
+        .any(|&root| {
+            term.strip_prefix(root).is_some_and(|ending| {
+                [
+                    "해",
+                    "해줘",
+                    "해주세요",
+                    "해줄래",
+                    "해줘요",
+                    "줘",
+                    "주세요",
+                    "줄래",
+                    "줘요",
+                ]
+                .contains(&ending)
+            })
+        })
+}
+
+/// Whether `word` is just `base` with an accepted grammatical suffix.
+fn form_of(base: &str, word: &str) -> bool {
+    word.strip_prefix(base).is_some_and(|ending| {
+        ending.is_empty()
+            || RECALL_SUFFIXES.contains(&ending)
+            || (base.is_ascii() && !recall_identifier(base) && matches!(ending, "s" | "es"))
+    })
+}
+
+/// Whether automatic discovery can possibly meet its evidence threshold.
+pub fn recallable(terms: &[String]) -> bool {
+    terms.len() >= 2 || terms.iter().any(|term| recall_identifier(term))
+}
+
+/// A bounded SQL regular expression for a whole content word or identifier.
+/// Only a finite list of Korean grammatical suffixes is accepted, never an
+/// arbitrary prefix/suffix inside another word. English plurals are accepted.
+pub fn recall_pattern(term: &str) -> String {
+    let mut literal = String::new();
+    for c in term.chars() {
+        if c.is_alphanumeric() {
+            literal.push(c);
+        } else if !literal.ends_with(" +") {
+            literal.push_str(" +");
+        }
+    }
+    let plural = if term.is_ascii() && !recall_identifier(term) {
+        "s|es|"
+    } else {
+        ""
+    };
+    static SUFFIXES: LazyLock<String> = LazyLock::new(|| RECALL_SUFFIXES.join("|"));
+    format!("(^| ){literal}({plural}{})?( |$)", SUFFIXES.as_str())
+}
+
+/// A structured ASCII identifier can stand alone; an ordinary word cannot.
+pub fn recall_identifier(term: &str) -> bool {
+    code(term).is_some_and(|code| code == term)
+}
+
+fn hangul(c: char) -> bool {
+    ('\u{AC00}'..='\u{D7A3}').contains(&c)
+}
+
 fn add(terms: &mut Vec<String>, term: String) {
     if !terms.contains(&term) {
         terms.push(term);
@@ -170,6 +331,29 @@ mod tests {
             terms("one two three four five six seven eight nine").len(),
             8
         );
+    }
+
+    #[test]
+    fn automatic_recall_keeps_subjects_not_requests_or_single_word_stems() {
+        assert!(recall_terms("내용을 알려줘 부탁해 도와줘").is_empty());
+        assert_eq!(
+            recall_terms("몬스테라를 분갈이할 때 펄라이트를 얼마나 섞지?"),
+            ["몬스테라", "분갈이", "펄라이트", "섞지"]
+        );
+        assert!(recall_identifier("kr-77-3105"));
+        assert!(!recall_identifier("harbor"));
+        for (repeated, base) in [
+            ("server servers", "server"),
+            ("servers server", "server"),
+            ("사료 사료인", "사료"),
+            ("사료인 사료", "사료"),
+        ] {
+            let terms = recall_terms(repeated);
+            assert_eq!(terms, [base]);
+            assert!(!recallable(&terms), "{repeated}");
+        }
+        assert!(recallable(&recall_terms("server capacity")));
+        assert!(recallable(&recall_terms("kr-77-3105")));
     }
 
     #[test]

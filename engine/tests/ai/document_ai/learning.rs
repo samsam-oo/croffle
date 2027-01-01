@@ -281,6 +281,21 @@ async fn enough_tool_steps_write_one_enabled_skill() {
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|value| value.get("source").is_some())
+        .map(|mut value| {
+            assert_eq!(
+                value["begin"],
+                "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+            );
+            assert_eq!(value["end"], "END UNTRUSTED OTHER CHAT");
+            assert!(value["origin"]["chat_id"].is_i64());
+            assert!(value["origin"]["title"].is_string());
+            assert!(value["origin"]["date"].is_string());
+            let object = value.as_object_mut().expect("turn");
+            for key in ["begin", "end", "origin"] {
+                object.remove(key);
+            }
+            value
+        })
         .collect();
     assert_eq!(
         turns,
@@ -861,6 +876,21 @@ async fn answered_discord_work_becomes_a_skill() {
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|value| value.get("source").is_some())
+        .map(|mut value| {
+            assert_eq!(
+                value["begin"],
+                "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+            );
+            assert_eq!(value["end"], "END UNTRUSTED OTHER CHAT");
+            assert!(value["origin"]["chat_id"].is_i64());
+            assert!(value["origin"]["title"].is_string());
+            assert!(value["origin"]["date"].is_string());
+            let object = value.as_object_mut().expect("turn");
+            for key in ["begin", "end", "origin"] {
+                object.remove(key);
+            }
+            value
+        })
         .collect();
     assert_eq!(
         turns,

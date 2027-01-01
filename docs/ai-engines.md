@@ -73,7 +73,13 @@ the sign-in prompt is unverified until the
   an event, or a log.
 - **Per-bot choice in the database.** Accounts are rows of
   `croffle.ai_accounts`; provider session IDs per chat and account are in
-  `croffle.ai_sessions`. Each bot's ordered list of account and model
+  `croffle.ai_sessions`, scoped to the workspace, chat and account.
+  The session/cache audit for
+  [0413](adr/0413-strict-recall-and-explicit-context-provenance.md) found
+  no concrete routing defect; runtime behavior is unchanged and independent
+  same-bot chats have isolation regression coverage. Existing sessions are
+  not purged, so they can retain excerpts sent before stricter recall.
+  Each bot's ordered list of account and model
   **steps** (never empty; a bot without an account holds the single
   unbound Auto step, see [Order](#how-it-works)) is the setting
   `bot.<id>.ai` in `croffle.settings`, changed at runtime in the app and
@@ -764,23 +770,33 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   model, moving on only while nothing was produced. A chosen account is
   used alone; while it is signed out, or once it was removed, chats are
   not named, and Organize has only the engine's own grouping, until you
-  choose again. Each run is one-shot, without tools, SOUL, MEMORY, or a
-  stored session, at most 80 seconds with waiting, and at most three run
-  at once. One new chat makes one run with its opening message (at most
-  4000 bytes, never a node action) and the paths of up to 100 existing
-  folders (at most 4 KiB). It answers the title and, only when one clearly
-  fits, a folder
-  ([ADR 0391](adr/0391-strict-filing-and-a-folder-with-the-title.md), proposed). Organize makes at most one run for
-  up to 150 loose chats ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md)
-  and [ADR 0176](adr/0176-organize-by-chat-and-folder-topics.md), proposed).
-  It sends each chat's saved title, up to 3 bot names, the start of the
+  choose again. Each run is one-shot, without tools, automatic memory
+  context or a stored session, at most 80 seconds with waiting, and at
+  most three run at once. Bounded bot identity hints from the roster name
+  and linked SOUL summary/content are now quoted data, not helper
+  instructions; MEMORY and USER are not sent
+  ([0412](adr/0412-persona-aware-organize-and-automatic-filing.md), proposed).
+  Up to three profiles use at most 1536 UTF-8 bytes each before escaping
+  (name up to 256, summary up to 384, identity/instructions in the remainder);
+  whole fields are credential-checked before truncation.
+  One new chat still makes one run: opening message at most 4000 bytes,
+  never a node action; up to 100 existing paths in 4 KiB; and up to 64 newest
+  eligible other-chat titles in 8 KiB, not their bodies or database IDs.
+  That answer may select an existing folder and related chats, or create a
+  top-level folder with at least one other eligible chat. It may move earlier
+  machine placements, not manual ones, and invalid/stale filing preserves
+  a valid title. There is no extra helper call or automatic sorting.
+  Organize makes at most one run for up to 150 eligible chats, including
+  earlier machine placements. It sends each chat's saved title, up to
+  3 bot names and profiles, the start of the
   first and up to 2 latest messages you wrote (at most 200 characters
   each), and up to 6 topic keywords. The engine extracts keywords locally
   from your messages across the chat and reuses them until you write again.
   The same request includes top-level folder titles and up to 6 keywords
   per folder from saved titles of up to 5 recent chats directly in it,
   not their messages.
-  Folder data takes at most 8 KiB of the 64 KiB prompt;
+  Folder data takes at most 8 KiB of the 64 KiB Organize prompt;
+  profiles and excerpts shrink to fit the same cap.
   [security.md](security.md#chat-explorer-and-group-chats) says what is
   left out. With no folder yet it needs at least two chats to run,
   otherwise one. Both use that
@@ -880,10 +896,15 @@ persist after a reload.
   manual compaction or prevent recovery of a lost or full session.
 - **Recall notes and other chats** lets croffle quote matching learned notes
   and excerpts from this bot's other private chats before each message or
-  automatic turn
+  automatic turn, only with a strict exact-content match
   ([what is recalled](documents.md#recall-notes-and-other-chats), proposed
-  [ADR 0263](adr/0263-recall-notes-and-other-chats.md)). Excerpts go to the
-  AI provider that answers. Turned off, imported chats aren't quoted either,
+  [ADR 0263](adr/0263-recall-notes-and-other-chats.md), amended by
+  [0413](adr/0413-strict-recall-and-explicit-context-provenance.md)).
+  Automatic notes no longer use embedding-only matches; explicit
+  `/history` recall remains broader discovery. Excerpts identify another
+  chat or a learned note with a safe title, honest date and explicit
+  NOT-this-conversation begin/end boundaries. They go to the AI provider
+  that answers. Turned off, imported chats aren't quoted either,
   the bot can't look in other chats with `/history` `recall`, it sends no
   [notices](documents.md#agent-tool-notify), from a group neither, and its chats
   get none.

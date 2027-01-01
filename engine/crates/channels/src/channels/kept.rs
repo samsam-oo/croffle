@@ -31,7 +31,7 @@ const RECENT: &str = "\
     SELECT channel_history.id AS row_id, message_id AS \"id\", thread, author AS \"from\", \
         bot_id IS NOT NULL AS bot, \
         CASE WHEN webhook THEN 'webhook' WHEN external_bot THEN 'bot' END AS source, \
-        changed_at IS NOT NULL AS edited, text \
+        changed_at IS NOT NULL AS edited, extract(epoch FROM created_at)::float8 AS at, text \
     FROM croffle.channel_history \
     WHERE connection_id = $1 AND room = $2 AND expires_at > now() \
         AND (conversation_id IS NOT NULL OR bot_id IS NOT NULL \
@@ -89,6 +89,8 @@ struct Recent {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     edited: bool,
     text: String,
+    /// Unix seconds at the stored source, not a new message's time.
+    at: f64,
 }
 
 /// Options for a page of the stored messages in a channel.
@@ -97,6 +99,8 @@ pub struct RecentOptions<'a> {
     pub limit: Option<i64>,
     pub query: Option<&'a str>,
     pub cursor: Option<&'a str>,
+    /// Caller-owned model framing outside `recent`, included in its cap.
+    pub outer_bytes: usize,
 }
 
 /// A message to quote later. `conversation` is null outside one, `bot` for
@@ -201,7 +205,7 @@ pub async fn recent(
     }))
     .map_err(|_| Fault::Invalid)?
     .len();
-    let mut used = base;
+    let mut used = base.saturating_add(options.outer_bytes);
     let mut messages = Vec::new();
     let mut scan_before = cursor;
     let mut oldest_row_id = None;
