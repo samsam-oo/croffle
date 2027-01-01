@@ -16,6 +16,8 @@
 # ports. It needs the Playwright Chromium headless shell installed for the
 # current user (`pnpm --dir web exec playwright install --only-shell
 # chromium`); a missing browser fails the gate.
+#
+# Rust tests run with cargo-nextest, which must be installed (docs/quality.md).
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -132,7 +134,7 @@ start_postgres() {
   # directory only the current user can enter.
   # Migration 0190 rewrites every table in one transaction and holds about
   # 3000 locks. Tests that migrate from an empty database run it side by side,
-  # one per test thread, which the default of 64 locks per transaction cannot
+  # one per test slot, which the default of 64 locks per transaction cannot
   # hold (SQLSTATE 53200).
   # Every test runs one or more engines, each with a pool of its own. Together
   # they need more than the default of 100 connections; one refused (SQLSTATE
@@ -159,7 +161,9 @@ EOF
 
 rust_tests() {
   start_postgres
-  DATABASE_URL=$test_database_url cargo test --workspace --locked
+  DATABASE_URL=$test_database_url cargo nextest run --workspace --locked --no-fail-fast
+  # nextest runs no documentation tests.
+  DATABASE_URL=$test_database_url cargo test --workspace --locked --doc
 }
 
 web() {
@@ -202,6 +206,9 @@ e2e() {
   fi
   env -i "${env_vars[@]}" node web/e2e/demo.mjs
 }
+
+cargo nextest --version >/dev/null 2>&1 ||
+  fail "cargo-nextest not found; install the version docs/quality.md names"
 
 step "install web dependencies (frozen lockfile)" pnpm install --frozen-lockfile
 

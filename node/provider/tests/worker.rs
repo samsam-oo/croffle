@@ -35,6 +35,14 @@ fn main() -> ExitCode {
         Some("--fixture-hold") => {
             unix::hold(&std::path::PathBuf::from(args.next().expect("socket")))
         }
+        // cargo-nextest asks every test binary for its tests, and once more
+        // for the ignored ones. This one is a single test, run below.
+        Some("--list") => {
+            if !args.any(|arg| arg == "--ignored") {
+                println!("worker: test");
+            }
+            ExitCode::SUCCESS
+        }
         _ => {
             // A direct invocation with no operator profile cannot opt itself
             // in through inherited reader settings or command line options.
