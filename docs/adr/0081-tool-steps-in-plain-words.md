@@ -35,6 +35,8 @@
   [0154](0154-ai-screenshots-inside-their-tool-call.md) (proposed), only
   items 3 and 4: a step with a picture the AI got can be opened and shows it
   there.
+- Amended in part by [0433](0433-tables-tool-steps-questions-and-pictures-in-chats.md) (proposed): an opened step
+  says only what its line does not, on one line.
 
 ## Context
 

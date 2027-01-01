@@ -43,6 +43,8 @@
   pasted anywhere in the chat, and the app turns WebP, HEIC where the browser
   can open it, other formats it can open, and images that are too large into
   JPEG on the device. What the engine takes is unchanged.
+- Amended in part by [0433](0433-tables-tool-steps-questions-and-pictures-in-chats.md) (proposed): a tile paints
+  a small copy of its picture; the viewer shows the original.
 
 ## Context
 

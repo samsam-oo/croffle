@@ -38,6 +38,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Reading in chats** (owner-directed 2027-01-01 with confirmed drafts; details
+  drafted in proposed [0432](docs/adr/0432-archived-chats-open-read-only.md) and
+  [0433](docs/adr/0433-tables-tool-steps-questions-and-pictures-in-chats.md)):
+  an archived chat opens in place, read only, with **Restore chat** instead of
+  the message field. Tables are numbered sheets with Copy in the corner, an
+  opened tool step adds one line, a question leaves the text before it in view,
+  and tiles paint small copies of large pictures. Web client only, no engine
+  change; not tried in the real apps or on a real Mac.
+
 - **Reactions** (owner-directed 2027-01-01; details drafted in proposed
   [0414](docs/adr/0414-private-chat-reactions.md) and
   [0415](docs/adr/0415-room-reactions.md)): own private one-bot chats gain
@@ -1507,8 +1516,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   as before. A link gives no access: it works
   only in a browser paired with the same engine at the same origin. It
   carries no title, message, or draft, so an unsent new chat stays in the
-  page where it was typed. An archived chat is not opened by its link; it
-  is restored first in Settings → Archived chats. No API change.
+  page where it was typed. The link of an archived chat opens it read only
+  (proposed [0432](docs/adr/0432-archived-chats-open-read-only.md)). No API
+  change.
 - Message links in the web client (asked for by the user, 2026-12-22):
   "Copy message link" in a message's quick actions copies
   `<origin>/chats/<chat number>/messages/<cursor>`, for user and bot text
@@ -1523,10 +1533,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0408](docs/adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md),
   proposed); a failed load offers
   "Retry", and a message that is not found is reported. "Jump to latest"
-  removes the message from the address. If the chat or its folder is
-  known to be archived, the notice identifies which and links to Archived
-  chats for manual restoration. An unknown chat gets "Message unavailable"
-  without guessing why. Neither case opens another chat or restores one.
+  removes the message from the address. In an archived chat the message opens read only; nothing
+  is restored by that. An unknown chat gets "Message unavailable"
+  without guessing why, and no other chat opens.
   Without the Clipboard API (plain HTTP on a LAN address) the app tries
   the browser's older copy command;
   if copying fails either way, a dialog shows the link selected for
@@ -2909,8 +2918,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   folders), and each change is a `chat_tree` event without text; the app
   stores nothing about chats on the device. Archiving only hides, never
   deletes: an archived chat, or one in an archived folder, is absent
-  from the list and search, and its conversation stays hidden until it
-  is restored or a schedule runs in it (proposed
+  from the list and search until it is restored or a schedule runs in it, and
+  is read only when opened from Settings → Archived chats (proposed
+  [0432](docs/adr/0432-archived-chats-open-read-only.md),
   [0295](docs/adr/0295-schedules-bring-archived-chats-back.md)).
   This is a view rule of the app, not access control (asked
   for by the user on 2026-12-20; defaults in the proposed
@@ -4851,7 +4861,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Steering a running reply | proposed | Asked for by the user on 2026-12-20 ([0065](docs/adr/0065-steering-a-running-reply.md)): a message sent during a reply should steer the running reply instead of only waiting in a queue. Drafted, not owner-approved: steering only for a plain WebSocket chat message directly behind the running socket turn of the one bot it addresses (never `@all` or several members), from the same active device with the same account and model choice, without a node action or a pressed Stop, one offer at a time; the `user` event stored once at once; `ai_steered` with `<user cursor>:<offset>` in the same turn; refusals answered later as follow-ups; an unclear offer never replayed and reported to the sender as `unavailable`; and the app splitting the reply at that offset. Whether other devices or model choices should steer is open. |
 | One "Chats" list with group roots | proposed | Directed by the owner on 2026-12-20 ([0066](docs/adr/0066-one-chats-list-with-group-chats-as-roots.md)): merge the separate bot and group chat parts into one "Chats" list where bots and group chats sit side by side, in an order set freely by drag and drop; suggested by the owner the same day: a group, like a bot, opening several chats with depth below it, like Slack's DM list. Drafted, not owner-approved: a group's own name (`group_title`) apart from its chats' titles, fixed members and lead for all its chats, "General" as the first chat and "New chat" for more, each chat its own session and room; a group's own folders, moves only within one bot or group; one root order kept in the engine, changed by a relative `reorder` under the tree's lock, roots it misses appended bots then groups; `group_id`, `group_title`, `order`, `group_chat`, group `folder`, and `rename` `group`; migration `0032` making every existing group chat its own group and splitting shared group folders; roots never archived; archived group items on "Group chats" in Settings; Alt+Up and Alt+Down to reorder. Open: changing a group's members, archiving whole roots, and sharing history between a group's chats. Superseded by the flat list of the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md), groups as records with a name included. |
 | New chats named by the AI | proposed | Asked for by the user on 2026-12-20 ([0055](docs/adr/0055-new-chats-open-at-once-and-the-ai-names-them.md)): "New chat" creates and opens a chat directly, without naming it or a form, and the AI chooses a fitting title from what the chat opens with. Drafted, not owner-approved: `auto_title` (migration `0028`, default `false`, no backfill) only for new direct chats created as "New chat"; only the chat's first AI turn may set a title, once, through the agent-only `/chat {"op":"title","title"}` (`{"ok":true}`; `invalid` for bad fields or titles, "New chat" in any case included; `conflict` when not eligible; `forbidden` in groups before logging; `ai_tool` `/chat title`, `chat_tree`, and `result` without the title); any rename by hand ends it, even to "New chat"; the first-message fallback stays; guidance only in that turn, without an extra model call. Open: later title suggestions and turning naming off. Amends 0047 items 3, 5, and 7. In groups `conflict` instead of `forbidden` per the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md). Naming by the bot's first turn and `/chat` superseded by the helper model of the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
-| Archived chats in Settings | proposed | Asked for by the user on 2026-12-20 ([0057](docs/adr/0057-archived-chats-in-settings.md)): archived items move to Settings per bot, and an archived chat must be restored before its conversation can be seen. Drafted, not owner-approved: "Archived chats" in the General group as a branch like "Bot settings" with one entry per bot and a separate "Group chats" entry; only the outermost archived items; rows with title, "Chat" or "Folder", and location, and "Restore" only, in place through the existing `archive` change; no "Archive" section, and nothing archived or below an archived folder in the tree, "Pinned", or search; the pane falling back to another visible chat or "No chats to show"; a view rule only, with the engine, API, and CLI unchanged. Amends 0047 items 3 and 6, 0026 item 1, and 0056; where the items are listed moved inside Bot settings by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md), then to Settings → Other → Archived chats by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted, and whether work waiting in an archived chat, such as an approval, should be signalled. |
+| Archived chats in Settings | proposed | Asked for by the user on 2026-12-20 ([0057](docs/adr/0057-archived-chats-in-settings.md)): archived items move to Settings per bot, and an archived chat must be restored before its conversation can be seen. Drafted, not owner-approved: "Archived chats" in the General group as a branch like "Bot settings" with one entry per bot and a separate "Group chats" entry; only the outermost archived items; rows with title, "Chat" or "Folder", and location, and "Restore" only, in place through the existing `archive` change; no "Archive" section, and nothing archived or below an archived folder in the tree, "Pinned", or search; the pane falling back to another visible chat or "No chats to show"; a view rule only, with the engine, API, and CLI unchanged. Amends 0047 items 3 and 6, 0026 item 1, and 0056; where the items are listed moved inside Bot settings by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md), then to Settings → Other → Archived chats by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). That it must be restored before it opens is replaced by the proposed [0432](docs/adr/0432-archived-chats-open-read-only.md). Open: whether it is accepted, and whether work waiting in an archived chat, such as an approval, should be signalled. |
 | Archived chats inside Bot settings | proposed | Asked for by the user on 2026-12-20 after a screenshot of General → Archived chats ([0061](docs/adr/0061-archived-chats-in-bot-settings.md)): archived chats also belong inside "Bot settings". Drafted, not owner-approved: no "Archived chats" in General; one "Bot settings" branch whose "Bots" list holds every bot once and then a "Group chats" entry, also with no bots; each bot's page showing "Model order", "Approvals", and an always-shown "Archived chats" for that bot only; "Group chats" showing only its archived group chats, without "Model order" or "Approvals"; search for "Archived chats" opening the open chat's bot (else the first; left out without bots) and "Archived group chats" opening "Group chats". Amends 0057 item 1, 0056 items 1, 3, and 4, and 0026 item 1; the rows, "Restore", and the explorer and view rules of 0057 stay. Superseded by the one "Archived chats" page of the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
 | Replies split at tool calls and compact tool steps | proposed | Directed by the owner on 2026-12-20 ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md)): tool steps read "Doing…" while running and "Done" after, start collapsed, and take much less room; text written after a tool appears as a new message; reply text is written out smoothly, following OpenMausBot as a methodology reference. Drafted, not owner-approved: the `ai_boundary` event, its UTF-16 offset that counts text the secret guard holds back and its emission rules, the guard releasing an ordinary held last word (never a credential-shaped or ambiguous end) before a tool call, splitting older logs at visible `ai_delta` text turned into boundary markers in the app's memory, the reveal of about 400 ms per piece including a successful reply's end, the English action labels, pending approvals staying open, and the grapheme reveal with its catch-up and reduced-motion rules; since the user's report of 2026-12-22, one waiting bubble with moving dots during and after tool calls and the avatar on a reply that starts with tool steps; after the owner's reported mid-reply failures were traced to `pnpm dev` restarts, `ai_failed` `interrupted` for turns an engine stop left open and the `SIGUSR1` drain of development reloads. Open: the reveal pace for very long replies and slow devices, localizing the labels, and whether a production stop should drain too. Amends 0021 items 8 and 9 and 0024 item 1. |
 | Date dividers and event times | proposed | Asked for by the user on 2026-12-20 ([0052](docs/adr/0052-date-dividers-and-event-times.md)): a date divider when the day changes in a chat. Drafted, not owner-approved: the database append time as `created_at_ms` (migration `0027`; older events 0, unknown, never backfilled), `Event` field 8 and the same field in `POST /api/chat/history`, dating each entry by the event it is keyed by, the full date on the device's calendar, and no divider above the first loaded or an undated entry; amends [0024](docs/adr/0024-tonal-chat-app-design.md) item 5. Open: showing stored times of day, relative labels, and dates in `/history`. |
@@ -5027,8 +5037,9 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **chat folder**: An optional folder in "Chats" that holds subfolders
   and private chats or shared rooms without changing their context.
-  **Archiving** a private chat or folder hides it and its contents until
-  restored in Settings → Archived chats; a schedule that runs in a
+  **Archiving** a private chat or folder takes it and its contents out of the
+  list until restored. Settings → Archived chats opens them read only
+  ([0432](docs/adr/0432-archived-chats-open-read-only.md), proposed). A schedule that runs in a
   hidden chat brings that chat back
   ([0295](docs/adr/0295-schedules-bring-archived-chats-back.md), proposed).
   Nothing is deleted and
