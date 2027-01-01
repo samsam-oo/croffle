@@ -419,15 +419,18 @@ export function useMessageLog({
         shownKeys.current = keys;
         anchors.current = captureAnchors(element, entries, keys);
         // The keyboard goes on from the message, unless it is in use
-        // elsewhere, such as in a dialog.
+        // elsewhere, such as in a dialog. The pane around the log, or its
+        // Back button, only has the focus because the page just opened.
         const active = document.activeElement;
         const target = entry.querySelector<HTMLElement>(
           '[aria-current], article[tabindex="-1"]',
         );
         if (
           active === null ||
-          active === document.body ||
-          element.contains(active)
+          active.contains(element) ||
+          element.contains(active) ||
+          (active.matches("[data-quiet-focus]") &&
+            active.closest("main")?.contains(element) === true)
         ) {
           focusQuietly(target);
         }

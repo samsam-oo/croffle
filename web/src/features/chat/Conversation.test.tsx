@@ -27,7 +27,7 @@ import * as domainRpc from "../connection/domainRpc";
 import { setLocale } from "../../i18n";
 import { pressTwice } from "../../test/press";
 import { PNG } from "../../test/socket";
-import { Input } from "../../ui";
+import { Button, focusQuietly, Input } from "../../ui";
 import type {
   Bot,
   ChatEvent,
@@ -2271,6 +2271,34 @@ describe("Conversation with images in several messages", () => {
 });
 
 describe("Conversation message links", () => {
+  it.each([
+    ["the page itself put it on the pane", "main", true],
+    ["the page itself put it on Back", "button", true],
+    ["the user is on a control of the pane", "button", false],
+  ] as const)("with the focus where %s", (_where, role, moves) => {
+    const sent = event("user", { text: "the linked words" });
+    render(
+      <main tabIndex={-1}>
+        <Button>Back</Button>
+        <Conversation engine={engineWith({ events: [sent] })} bot={bot} />
+      </main>,
+    );
+    const before =
+      role === "main"
+        ? screen.getByRole("main")
+        : screen.getByRole("button", { name: "Back" });
+    if (moves) focusQuietly(before);
+    else before.focus();
+    window.history.replaceState(
+      null,
+      "",
+      `/chats/10/messages/${String(sent.cursor)}`,
+    );
+    fireEvent.popState(window);
+    expect(bubble("the linked words")).toHaveAttribute("aria-current", "true");
+    expect(moves ? bubble("the linked words") : before).toHaveFocus();
+  });
+
   it("copies a clean link to a user message by right click and keyboard", async () => {
     const user = userEvent.setup();
     const sent = event("user", { text: "What time is it?" });
