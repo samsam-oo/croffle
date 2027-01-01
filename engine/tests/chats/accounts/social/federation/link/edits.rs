@@ -259,6 +259,93 @@ async fn edits_only_peers_keep_human_legacy_reactions_until_unicode_and_bot_upgr
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_checks_bot_reactions_only_for_its_own_member_pairs() {
+    let (mut a, mut b) = pair().await;
+    let mut c = Node::new("carol").await;
+    befriend(&a, &c, "carol").await;
+    befriend(&b, &c, "carol").await;
+    for node in [&mut a, &mut b, &mut c] {
+        node.run();
+    }
+    linked(&a, &b).await;
+    linked(&a, &c).await;
+    linked(&b, &c).await;
+    let [guide] = bots(a.owner(), ["Guide"]).await;
+    let mut group = fresh(b.owner());
+    group["bot_id"] = guide.clone();
+    group["members"] = json!([
+        {"user":b.owner().user, "bot_id":null},
+        {"user":c.owner().user, "bot_id":null}
+    ]);
+    let room = a.owner().post(SOCIAL, &group).await["room"].clone();
+    rounds(&[&a, &b, &c]).await;
+    a.say(&room, "For everyone").await;
+    for node in [&a, &b, &c] {
+        until("the original post reaches every server", async || {
+            node.texts(&room).await == ["For everyone"]
+        })
+        .await;
+    }
+    a.settle().await;
+    let first = post_id(a.owner(), &room, 0).await;
+    let unrelated: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.local_grants($1) \
+         WHERE owner_id = $2 AND friend_id = $3 AND bot_id = $4",
+    )
+    .bind(room.as_str().expect("room"))
+    .bind(&a.owner().user)
+    .bind(&c.owner().user)
+    .bind(guide.as_i64().expect("bot"))
+    .fetch_one(&b.engine.harness.pool)
+    .await
+    .expect("guest grant visibility");
+    assert_eq!(unrelated, 0);
+    for missing_features in [false, true] {
+        if missing_features {
+            sqlx::query("UPDATE croffle.federation_sent SET features = NULL WHERE domain = $1")
+                .bind(c.domain())
+                .execute(&b.engine.harness.pool)
+                .await
+                .expect("third server need not be reachable by the guest");
+        }
+        people::edits::react_as_bot(
+            &a.engine.state,
+            a.owner().number,
+            room.as_str().expect("room"),
+            guide.as_i64().expect("bot"),
+            first.as_str().expect("post"),
+            "👍",
+            !missing_features,
+        )
+        .await
+        .expect("ordering server authorized the bot");
+        for node in [&a, &b, &c] {
+            let reactions = if missing_features {
+                Value::Null
+            } else {
+                json!([{"emoji":"👍", "by":[format!("{}:{}", a.owner().user, guide)]}])
+            };
+            until("the bot reaction reaches every server", async || {
+                let view = node.owner().get(PEOPLE).await;
+                assert_eq!(
+                    super::super::super::room(&view, &room)["status"],
+                    "active",
+                    "server {}",
+                    node.domain()
+                );
+                node.settle().await;
+                let shown = node.shown(&room).await;
+                shown[0]["post"]["reactions"] == reactions
+            })
+            .await;
+        }
+    }
+    for node in [a, b, c] {
+        node.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unicode_reaction_history_refuses_an_edits_only_joiner_until_upgrade() {
     let (mut a, mut b) = pair().await;
     let mut c = Node::new("carol").await;

@@ -43,6 +43,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::Semaphore;
+use zune_jpeg::errors::DecodeErrors;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::{JpegDecoder, SampleRatios};
 
@@ -93,6 +94,8 @@ const PNG: &str = "image/png";
 const JPEG: &str = "image/jpeg";
 /// Every complete JPEG has this end-of-image marker.
 const JPEG_END: [u8; 2] = [0xff, 0xd9];
+/// Full-sized extended-XMP chunks need fewer than 65 segments at 4 MiB.
+const MAX_JPEG_XMP: usize = 128;
 
 /// Decoding a large picture takes a few hundred megabytes, so only one is
 /// decoded at a time.
@@ -216,9 +219,53 @@ fn ends(data: &[u8]) -> bool {
     data.windows(2).rev().any(|pair| pair == JPEG_END)
 }
 
+/// Whether a JPEG holds at most `max` extended-XMP segments before its first
+/// scan. The decoder sorts and compares all of them again after each marker.
+/// Finds markers the way the decoder does, so that neither misses one.
+fn few_xmp(data: &[u8], max: usize) -> bool {
+    const EXTENDED_XMP: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+
+    let mut rest = data.get(2..).unwrap_or_default();
+    let mut found = 0;
+    while let Some(at) = rest.iter().position(|&byte| byte == 0xff) {
+        rest = &rest[at..];
+        // Fill bytes, and zeros among them, come before the marker itself.
+        let Some(at) = rest.iter().position(|&byte| byte != 0xff && byte != 0) else {
+            break;
+        };
+        let marker = rest[at];
+        rest = &rest[at + 1..];
+        if marker == 0xda {
+            break;
+        }
+        let Some((&length, _)) = rest.split_first_chunk() else {
+            break;
+        };
+        let Some(segment) = rest.get(2..usize::from(u16::from_be_bytes(length))) else {
+            break;
+        };
+        rest = &rest[2 + segment.len()..];
+        if marker == 0xe1 && segment.starts_with(EXTENDED_XMP) {
+            found += 1;
+            if found > max {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Bounds repeated coefficient work while keeping ordinary ten-scan photos.
+fn jpeg_scan_limit(width: usize, height: usize) -> usize {
+    (640_000_000 / (width * height)).clamp(16, 64)
+}
+
 /// Decodes a JPEG, a complete one only ([`ends`]).
 fn jpeg(data: &[u8], max_side: usize) -> Option<()> {
     if !ends(data) {
+        return None;
+    }
+    if !few_xmp(data, MAX_JPEG_XMP) {
         return None;
     }
     let mut decoder = JpegDecoder::new(Cursor::new(data));
@@ -227,6 +274,10 @@ fn jpeg(data: &[u8], max_side: usize) -> Option<()> {
     if !fits(width, height, max_side) {
         return None;
     }
+    let options = decoder
+        .options()
+        .jpeg_set_max_scans(jpeg_scan_limit(width, height));
+    decoder.set_options(options);
     // Brightness alone still reads every scan and takes a third of the pixels.
     // The decoder has no such output for other colors. Where colors are halved
     // only vertically it can panic on valid files, and for larger ratios it
@@ -239,12 +290,15 @@ fn jpeg(data: &[u8], max_side: usize) -> Option<()> {
         decoder.info()?.sample_ratio,
         SampleRatios::None | SampleRatios::H | SampleRatios::HV
     ) {
-        let options = decoder.options().jpeg_set_out_colorspace(ColorSpace::Luma);
-        decoder.set_options(options);
-        if decoder.decode().is_ok() {
-            return Some(());
+        decoder.set_options(options.jpeg_set_out_colorspace(ColorSpace::Luma));
+        match decoder.decode() {
+            Ok(_) => return Some(()),
+            Err(DecodeErrors::Format(message)) if message.starts_with("Too many scans") => {
+                return None;
+            }
+            Err(_) => {}
         }
-        decoder = JpegDecoder::new(Cursor::new(data));
+        decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
     }
     decoder.decode().ok().map(drop)
 }
@@ -585,6 +639,149 @@ mod tests {
 
     pub(super) fn jpeg_file() -> Vec<u8> {
         STANDARD.decode(GRAY).expect("base64")
+    }
+
+    pub(super) fn progressive_file(scans: usize) -> Vec<u8> {
+        let mut file = vec![0xff, 0xd8, 0xff, 0xdb, 0, 0x43, 0];
+        file.extend_from_slice(&[1; 64]);
+        file.extend_from_slice(&[
+            0xff, 0xc2, 0, 0x0b, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xff, 0xc4, 0, 0x14, 0x10, 1,
+        ]);
+        file.extend_from_slice(&[0; 15]);
+        file.push(1);
+        for _ in 0..scans {
+            file.extend_from_slice(&[0xff, 0xda, 0, 8, 1, 1, 0, 1, 0x3f, 0, 0, 0, 0]);
+        }
+        file.extend_from_slice(&JPEG_END);
+        file
+    }
+
+    pub(super) fn camera_progressive_file() -> Vec<u8> {
+        // A 16x16 RGB gradient, encoded with the usual ten progressive scans.
+        STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wgARCAAQABADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAYH/8QAFQEBAQAAAAAAAAAAAAAAAAAABgf/2gAMAwEAAhADEAAAAcrTxxR//8QAFRABAQAAAAAAAAAAAAAAAAAAABP/2gAIAQEAAQUCuuuu/8QAFhEAAwAAAAAAAAAAAAAAAAAAABZi/9oACAEDAQE/AXyj/8QAFhEAAwAAAAAAAAAAAAAAAAAAABdi/9oACAECAQE/AV1J/8QAFBABAAAAAAAAAAAAAAAAAAAAIP/aAAgBAQAGPwIf/8QAFRABAQAAAAAAAAAAAAAAAAAAAHH/2gAIAQEAAT8hpSlP/9oADAMBAAIAAwAAABDL/8QAFhEAAwAAAAAAAAAAAAAAAAAAABHw/9oACAEDAQE/EJZ//8QAFhEAAwAAAAAAAAAAAAAAAAAAABHw/9oACAECAQE/EJR//8QAFRABAQAAAAAAAAAAAAAAAAAAABH/2gAIAQEAAT8Qllll/9k=").expect("base64")
+    }
+
+    fn app1(file: &mut Vec<u8>, payload: &[u8]) {
+        file.extend_from_slice(&[0xff, 0xe1]);
+        file.extend_from_slice(
+            &u16::try_from(payload.len() + 2)
+                .expect("APP1 length")
+                .to_be_bytes(),
+        );
+        file.extend_from_slice(payload);
+    }
+
+    pub(super) fn fragmented_metadata_file() -> Vec<u8> {
+        let mut file = vec![0xff, 0xd8];
+        let mut segment = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
+        segment.extend_from_slice(&[b'A'; 32]);
+        segment.extend_from_slice(&100_u32.to_be_bytes());
+        segment.extend_from_slice(&1_u32.to_be_bytes());
+        for _ in 0..201 {
+            app1(&mut file, &segment);
+        }
+        file.extend_from_slice(&jpeg_file()[2..]);
+        file
+    }
+
+    pub(super) fn extended_metadata_file() -> Vec<u8> {
+        let mut packet = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#.to_vec();
+        let end = b"</rdf:RDF></x:xmpmeta>";
+        packet.resize(MAX_BYTES - 8192 - end.len(), b' ');
+        packet.extend_from_slice(end);
+        // The GUID is the MD5 of this complete XML packet.
+        let guid = b"5FC211854D9A1646721B77DADD0B1CB5";
+        let mut file = vec![0xff, 0xd8];
+        app1(
+            &mut file,
+            concat!(
+                "http://ns.adobe.com/xap/1.0/\0",
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF ",
+                "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+                "<rdf:Description xmlns:xmpNote=\"http://ns.adobe.com/xmp/note/\" ",
+                "xmpNote:HasExtendedXMP=\"5FC211854D9A1646721B77DADD0B1CB5\"/>",
+                "</rdf:RDF></x:xmpmeta>"
+            )
+            .as_bytes(),
+        );
+        let prefix = b"http://ns.adobe.com/xmp/extension/\0";
+        let chunk_size = u16::MAX as usize - 2 - prefix.len() - 40;
+        for (index, chunk) in packet.chunks(chunk_size).enumerate() {
+            let mut segment = prefix.to_vec();
+            segment.extend_from_slice(guid);
+            segment.extend_from_slice(&u32::try_from(packet.len()).expect("packet").to_be_bytes());
+            segment.extend_from_slice(
+                &u32::try_from(index * chunk_size)
+                    .expect("offset")
+                    .to_be_bytes(),
+            );
+            segment.extend_from_slice(chunk);
+            app1(&mut file, &segment);
+        }
+        file.extend_from_slice(&jpeg_file()[2..]);
+        assert!(file.len() <= MAX_BYTES);
+        file.resize(MAX_BYTES, 0);
+        file
+    }
+
+    #[test]
+    fn extended_metadata_is_counted_wherever_the_decoder_finds_it() {
+        let mut segment = b"http://ns.adobe.com/xmp/extension/\0".to_vec();
+        segment.extend_from_slice(&[0; 40]);
+        for before in [&[][..], &[1, 2, 3], &[0xff, 0xff], &[0xff, 0, 0xff, 0]] {
+            let mut file = vec![0xff, 0xd8];
+            for _ in 0..3 {
+                file.extend_from_slice(before);
+                app1(&mut file, &segment);
+            }
+            assert!(few_xmp(&file, 3), "{before:?}");
+            assert!(!few_xmp(&file, 2), "{before:?}");
+        }
+        // Inside another segment it is data; cut anywhere, it is no panic.
+        let mut file = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0xff, 0xe1];
+        app1(&mut file, &segment);
+        assert!(few_xmp(&file, 1));
+        for end in 0..file.len() {
+            assert!(few_xmp(&file[..end], 1));
+        }
+    }
+
+    #[test]
+    fn progressive_scan_work_is_bounded() {
+        assert!(refused(JPEG, progressive_file(65)));
+    }
+
+    #[test]
+    fn extended_metadata_fragment_work_is_bounded() {
+        assert!(refused(JPEG, fragmented_metadata_file()));
+    }
+
+    #[test]
+    fn ordinary_progressive_and_full_sized_extended_metadata_are_kept() {
+        let progressive = camera_progressive_file();
+        assert_eq!(
+            progressive
+                .windows(2)
+                .filter(|pair| *pair == [0xff, 0xda])
+                .count(),
+            10
+        );
+        let metadata = extended_metadata_file();
+        let mut decoder = JpegDecoder::new(Cursor::new(&metadata[..]));
+        decoder.decode_headers().expect("extended XMP headers");
+        assert_eq!(
+            decoder
+                .info()
+                .expect("JPEG info")
+                .extended_xmp
+                .as_ref()
+                .map(Vec::len),
+            Some(MAX_BYTES - 8192)
+        );
+        for file in [progressive, metadata] {
+            let picture = Picture::new(JPEG, file.clone()).expect("ordinary JPEG");
+            assert_eq!(picture.bytes(), file);
+        }
     }
 
     fn png_file(width: u32, height: u32) -> Vec<u8> {

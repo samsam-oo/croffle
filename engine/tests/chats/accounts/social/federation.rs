@@ -91,6 +91,279 @@ fn fresh(peer: &Device) -> Value {
     chat
 }
 
+async fn peer_social(a: &Engine, b: &Engine, body: Value) -> reqwest::StatusCode {
+    use sha2::Digest as _;
+
+    let domain = b.owner.addr.to_string();
+    let seq: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.federation_sent AS s (domain, last_sent) VALUES ($1, 1) \
+         ON CONFLICT (workspace_id, domain) DO UPDATE SET last_sent = s.last_sent + 1 RETURNING last_sent",
+    )
+    .bind(&domain)
+    .fetch_one(&a.harness.pool)
+    .await
+    .expect("peer sequence");
+    let bytes = serde_json::to_vec(&json!({"deliver":{
+        "from":a.owner.addr.to_string(), "to":domain, "seq":seq,
+        "nonce":"a".repeat(64), "kind":"social", "body":body
+    }}))
+    .expect("peer envelope");
+    let proof = sha2::Sha256::digest(&bytes).to_vec();
+    sqlx::query(
+        "INSERT INTO croffle.federation_outbox (domain, seq, kind, body, proof, due) \
+         VALUES ($1, $2, 'social', $3, $4, now() + interval '12 seconds')",
+    )
+    .bind(&domain)
+    .bind(seq)
+    .bind(body)
+    .bind(proof)
+    .execute(&a.harness.pool)
+    .await
+    .expect("live callback proof");
+    let status = reqwest::Client::builder()
+        .local_address(std::net::IpAddr::from([127, 0, 0, 2]))
+        .build()
+        .expect("independent peer source")
+        .post(format!("http://{domain}/api/federation/exchange"))
+        .header("content-type", "application/json")
+        .body(bytes)
+        .send()
+        .await
+        .expect("peer response")
+        .status();
+    sqlx::query("DELETE FROM croffle.federation_outbox WHERE domain = $1 AND seq = $2")
+        .bind(domain)
+        .bind(seq)
+        .execute(&a.harness.pool)
+        .await
+        .expect("release callback proof");
+    status
+}
+
+fn remote_request(id: usize, ticket: usize, username: &str) -> Value {
+    json!({"op":"request", "ticket":format!("{ticket:032x}"), "username":username,
+           "profile":{"id":format!("{id:032x}"), "username":"visitor",
+                      "name":"Visitor", "status":"", "avatar":""}})
+}
+
+#[tokio::test]
+async fn withdrawn_unaccepted_profiles_release_their_principals_and_avatars() {
+    use base64::Engine as _;
+
+    let a = Engine::new("alice").await;
+    let b = Engine::new("bob").await;
+    a.enable().await;
+    b.enable().await;
+    let avatar = format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(super::room_files::photo(256))
+    );
+    for id in 1..=3 {
+        let mut body = remote_request(id, id, "bob");
+        body["profile"]["avatar"] = json!(avatar);
+        assert_eq!(peer_social(&a, &b, body).await, reqwest::StatusCode::OK);
+        assert_eq!(
+            b.owner.get(SOCIAL).await["contacts"][0]["relation"],
+            "incoming"
+        );
+        assert_eq!(
+            peer_social(
+                &a,
+                &b,
+                json!({"op":"end", "ticket":format!("{id:032x}"),
+                       "actor":format!("{id:032x}"), "target":b.owner.user}),
+            )
+            .await,
+            reqwest::StatusCode::OK
+        );
+    }
+    assert_eq!(b.owner.get(SOCIAL).await["contacts"], json!([]));
+    let profiles: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.remote_people")
+        .fetch_one(&b.harness.pool)
+        .await
+        .expect("retained profiles");
+    let principals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.social_principals p \
+         WHERE NOT EXISTS (SELECT FROM croffle.users u WHERE u.id = p.id)",
+    )
+    .fetch_one(&b.harness.pool)
+    .await
+    .expect("retained remote principals");
+    a.finish().await;
+    b.finish().await;
+    assert_eq!((profiles, principals), (0, 0));
+}
+
+#[tokio::test]
+async fn social_replies_are_bounded_per_domain_and_resume_after_delivery() {
+    let a = Engine::new("alice").await;
+    let b = Engine::new("bob").await;
+    a.enable().await;
+    b.enable().await;
+    for ticket in 1..=64 {
+        assert_eq!(
+            peer_social(&a, &b, remote_request(1, ticket, "unknown")).await,
+            reqwest::StatusCode::OK
+        );
+    }
+    let status = peer_social(&a, &b, remote_request(1, 65, "unknown")).await;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.federation_outbox WHERE domain = $1 AND kind = 'social'",
+    )
+    .bind(a.owner.addr.to_string())
+    .fetch_one(&b.harness.pool)
+    .await
+    .expect("queued replies");
+    assert!(queued <= 64, "one domain retained {queued} replies");
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    let received: i64 =
+        sqlx::query_scalar("SELECT seq FROM croffle.federation_received WHERE domain = $1")
+            .bind(a.owner.addr.to_string())
+            .fetch_one(&b.harness.pool)
+            .await
+            .expect("retryable receive cursor");
+    assert_eq!(received, 64);
+    b.tick().await;
+    b.tick().await;
+    assert_eq!(
+        peer_social(&a, &b, remote_request(1, 65, "unknown")).await,
+        reqwest::StatusCode::OK
+    );
+    exchange(&a, &b).await;
+    for engine in [&a, &b] {
+        let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.federation_outbox")
+            .fetch_one(&engine.harness.pool)
+            .await
+            .expect("recovered queue");
+        assert_eq!(waiting, 0);
+    }
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
+async fn refreshing_a_pending_request_coalesces_its_profile_reply() {
+    let a = Engine::new("alice").await;
+    let b = Engine::new("bob").await;
+    a.enable().await;
+    b.enable().await;
+    for ticket in 1..=4 {
+        assert_eq!(
+            peer_social(&a, &b, remote_request(1, ticket, "bob")).await,
+            reqwest::StatusCode::OK
+        );
+    }
+    let replies: Vec<Value> = sqlx::query_scalar(
+        "SELECT body FROM croffle.federation_outbox \
+         WHERE domain = $1 AND kind = 'social' AND body->>'op' = 'resolved' ORDER BY seq",
+    )
+    .bind(a.owner.addr.to_string())
+    .fetch_all(&b.harness.pool)
+    .await
+    .expect("pending profile replies");
+    a.finish().await;
+    b.finish().await;
+    assert_eq!(
+        replies.len(),
+        1,
+        "only the newest pending profile is needed"
+    );
+    assert_eq!(replies[0]["ticket"], format!("{:032x}", 4));
+}
+
+#[tokio::test]
+async fn removing_a_peer_preserves_room_profiles_and_delivers_the_end_notice() {
+    use base64::Engine as _;
+
+    for historical_room in [false, true] {
+        let (a, b) = connected().await;
+        let avatar = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(super::room_files::photo(256))
+        );
+        a.owner
+            .post(
+                ACCOUNTS,
+                &json!({"op":"update", "username":"alice", "name":"Alice",
+                        "status":"Reading", "avatar":avatar}),
+            )
+            .await;
+        exchange(&a, &b).await;
+        let room = if historical_room {
+            let room = a.owner.post(SOCIAL, &fresh(&b.owner)).await["room"].clone();
+            a.owner
+                .post(PEOPLE, &send(&room, None, "Earlier post", false))
+                .await;
+            exchange(&a, &b).await;
+            Some(room)
+        } else {
+            None
+        };
+        b.owner.post(SOCIAL, &action("remove", &a.owner)).await;
+        let profile: Option<(String, String)> =
+            sqlx::query_as("SELECT avatar, status FROM croffle.remote_people WHERE id = $1")
+                .bind(&a.owner.user)
+                .fetch_optional(&b.harness.pool)
+                .await
+                .expect("remaining profile");
+        assert_eq!(
+            profile,
+            historical_room.then_some((avatar, "Reading".to_owned()))
+        );
+        exchange(&b, &a).await;
+        assert_eq!(a.owner.get(SOCIAL).await["contacts"], json!([]));
+        assert_eq!(b.owner.get(SOCIAL).await["contacts"], json!([]));
+        if let Some(room) = room {
+            let view = b.owner.get(PEOPLE).await;
+            let copy = super::room(&view, &room);
+            assert_eq!(copy["status"], "closed");
+            assert_eq!(copy["messages"][0]["text"], "Earlier post");
+        }
+        a.finish().await;
+        b.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_block_retains_identity_without_an_unaccepted_profile_payload() {
+    use base64::Engine as _;
+
+    let a = Engine::new("alice").await;
+    let b = Engine::new("bob").await;
+    a.enable().await;
+    b.enable().await;
+    let id = format!("{:032x}", 1);
+    let mut request = remote_request(1, 1, "bob");
+    request["profile"]["status"] = json!("Reading");
+    request["profile"]["avatar"] = json!(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(super::room_files::photo(256))
+    ));
+    assert_eq!(peer_social(&a, &b, request).await, reqwest::StatusCode::OK);
+    b.owner
+        .post(SOCIAL, &json!({"op":"block", "user":id}))
+        .await;
+    let profile: (String, String) =
+        sqlx::query_as("SELECT avatar, status FROM croffle.remote_people WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&b.harness.pool)
+            .await
+            .expect("blocked identity");
+    assert_eq!(profile, (String::new(), String::new()));
+    b.owner
+        .post(SOCIAL, &json!({"op":"unblock", "user":id}))
+        .await;
+    let retained: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM croffle.social_principals WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&b.harness.pool)
+            .await
+            .expect("released principal");
+    a.finish().await;
+    b.finish().await;
+    assert!(!retained);
+}
+
 #[tokio::test]
 async fn only_administrators_set_policy_and_own_domain_requests_stay_local() {
     let (harness, _home) = start().await;

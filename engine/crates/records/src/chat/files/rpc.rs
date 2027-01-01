@@ -3,7 +3,7 @@
 
 use croffle_proto::{RPC_CHUNK_BYTES, v1};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 
 use super::{File, Kind, MAX_TEXT, stage_locked, valid_name, visible_data, visible_files};
 use crate::services::Services;
@@ -18,11 +18,11 @@ pub struct Upload {
     kind: Kind,
     data: Vec<u8>,
     text: Vec<u8>,
-    _permit: SemaphorePermit<'static>,
+    _permit: (OwnedSemaphorePermit, SemaphorePermit<'static>),
 }
 
 impl Upload {
-    pub fn new(meta: v1::RpcUpload) -> Result<Self, Fault> {
+    pub fn new(state: &Services, meta: v1::RpcUpload) -> Result<Self, Fault> {
         let kind = Kind::parse(&meta.kind).ok_or(Fault::Invalid)?;
         if meta.token.len() != 16
             || !valid_name(&meta.name)
@@ -37,13 +37,18 @@ impl Upload {
         {
             return Err(Fault::Invalid);
         }
-        let permit = UPLOADS.try_acquire().map_err(|_| Fault::Limited)?;
+        let workspace = state
+            .rpc_uploads
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Fault::Limited)?;
+        let global = UPLOADS.try_acquire().map_err(|_| Fault::Limited)?;
         Ok(Self {
             data: Vec::with_capacity(meta.size as usize),
             text: Vec::with_capacity(meta.text_size as usize),
             meta,
             kind,
-            _permit: permit,
+            _permit: (workspace, global),
         })
     }
 

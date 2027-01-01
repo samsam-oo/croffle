@@ -88,7 +88,8 @@ macro_rules! reply {
 /// answered (`croffle.handoffs`), and whatever these started. Each automatic
 /// turn names the root it came from (`croffle.turn_chains`), but a run of a
 /// repeating schedule is a root of its own, so it goes on with the turn that
-/// asked for the schedule.
+/// asked for the schedule, and keeps that turn's restriction
+/// (`memory_restricted`) once the schedule is edited or deleted.
 #[macro_export]
 macro_rules! forbids_memory {
     ($turn:literal) => {
@@ -105,6 +106,9 @@ macro_rules! forbids_memory {
                  WHERE k.turn = c.turn AND k.root = k.turn AND a.ai_turn IS NOT NULL\
              ) earlier (turn)) \
              SELECT 1 FROM cause c WHERE EXISTS (\
+                 SELECT 1 FROM croffle.turn_chains k \
+                 WHERE k.turn = c.turn AND k.memory_restricted) \
+             OR EXISTS (\
                  SELECT 1 FROM croffle.events e \
                  JOIN croffle.people_sessions p ON p.session_id = e.session_id \
                  WHERE e.cursor = c.turn) \

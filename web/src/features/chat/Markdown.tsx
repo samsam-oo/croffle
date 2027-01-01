@@ -7,6 +7,7 @@ import type {
   LinkReference,
   Nodes,
   Parents,
+  Root,
   RootContent,
   Table,
 } from "mdast";
@@ -506,6 +507,61 @@ function placed(node: Nodes): boolean {
   );
 }
 
+/** How deep the marks of a message may nest before it shows as written. */
+const MAX_DEPTH = 100;
+/** Quotes and lists on one line that nest deeper, without parsing them. */
+const DEEP = new RegExp(
+  String.raw`^[ \t]*(?:>[ \t]*|(?:[*+-]|\d{1,9}[.)])[ \t]+){${String(MAX_DEPTH + 1)}}`,
+  "mu",
+);
+
+/** Whether `tree` nests deeper than `MAX_DEPTH`; never recursive itself. */
+function tooDeep(tree: Root): boolean {
+  let level: readonly Nodes[] = tree.children;
+  for (let depth = 0; level.length > 0; depth += 1) {
+    if (depth > MAX_DEPTH) {
+      return true;
+    }
+    level = level.flatMap((node) => ("children" in node ? node.children : []));
+  }
+  return false;
+}
+
+/**
+ * `text` as a tree that is safe to walk recursively: one nested too deep,
+ * which would overflow the stack and take the whole page down, is a single
+ * paragraph of the text as written.
+ */
+function treeOf(text: string): Root {
+  if (!DEEP.test(text)) {
+    try {
+      const tree = fromMarkdown(text, MARKDOWN);
+      if (!tooDeep(tree)) {
+        return tree;
+      }
+    } catch (error) {
+      // The parser itself recurses into nested marks.
+      if (!(error instanceof RangeError)) {
+        throw error;
+      }
+    }
+  }
+  const position = {
+    start: { line: 1, column: 1, offset: 0 },
+    end: { line: 1, column: text.length + 1, offset: text.length },
+  };
+  return {
+    type: "root",
+    children: [
+      {
+        type: "paragraph",
+        children: [{ type: "text", value: text, position }],
+        position,
+      },
+    ],
+  };
+}
+
 /**
  * The top-level blocks of `source` from offset `from` on, keyed from `first`
  * by their position. The leading `mentions` read as plain text: the engine
@@ -534,7 +590,7 @@ function parse(
       PLACEHOLDER.repeat(mention.end - mention.start);
     at = mention.end;
   }
-  const tree = fromMarkdown(masked + text.slice(at), MARKDOWN);
+  const tree = treeOf(masked + text.slice(at));
   const definitions = new Map<string, Definition>();
   let defines = false;
   const collect = (node: Nodes) => {

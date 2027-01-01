@@ -194,6 +194,7 @@ fn recalls(action: &str) -> bool {
     let private: &[&str] = match verb {
         "/history" => &["recall"],
         "/manage" => &["chats", "history"],
+        "/notify" => &["list"],
         _ => return false,
     };
     serde_json::from_str::<Value>(body)

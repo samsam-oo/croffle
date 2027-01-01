@@ -80,7 +80,7 @@ pub(super) async fn run(
                 return Ok(None);
             }
             Payload::Upload(meta) => {
-                let mut upload = crate::files::rpc::Upload::new(meta)?;
+                let mut upload = crate::files::rpc::Upload::new(&state, meta)?;
                 let mut chunks = chunks.ok_or(Fault::Invalid)?;
                 replies
                     .send(Payload::Credit(v1::RpcCredit { offset: 0 }))
@@ -119,9 +119,18 @@ async fn invoke(
     revocations: &std::sync::atomic::AtomicUsize,
 ) -> Result<(), Fault> {
     validate_arguments(meta.size as usize, &meta.data)?;
-    let argument_permit = ARGUMENTS
-        .try_acquire_many(meta.size)
-        .map_err(|_| Fault::Limited)?;
+    let argument_permit = if meta.size as usize > RPC_CHUNK_BYTES {
+        let workspace = state
+            .rpc_arguments
+            .try_acquire_many(meta.size)
+            .map_err(|_| Fault::Limited)?;
+        let global = ARGUMENTS
+            .try_acquire_many(meta.size)
+            .map_err(|_| Fault::Limited)?;
+        Some((workspace, global))
+    } else {
+        None
+    };
     let input = if meta.size as usize <= RPC_CHUNK_BYTES {
         std::mem::take(&mut meta.data)
     } else {

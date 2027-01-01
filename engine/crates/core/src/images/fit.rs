@@ -26,6 +26,8 @@ const MAX_INPUT_PIXELS: usize = 64_000_000;
 const MAX_INPUT_SIDE: usize = 65_535;
 /// Largest color profile kept, so that it cannot fill the file.
 const MAX_PROFILE: usize = 512 * 1024;
+/// Full-sized extended-XMP chunks need fewer than 160 segments at 9.5 MiB.
+const MAX_INPUT_XMP: usize = 160;
 
 /// Why a picture could not be made to fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,17 +77,20 @@ fn size(mime: &str, data: &[u8]) -> Option<(usize, usize)> {
         let info = decoder.read_header_info().ok()?;
         return Some((info.width as usize, info.height as usize));
     }
-    let mut decoder = jpeg(data);
+    let mut decoder = jpeg(data)?;
     decoder.decode_headers().ok()?;
     decoder.dimensions()
 }
 
-fn jpeg(data: &[u8]) -> JpegDecoder<Cursor<&[u8]>> {
+fn jpeg(data: &[u8]) -> Option<JpegDecoder<Cursor<&[u8]>>> {
+    if !super::few_xmp(data, MAX_INPUT_XMP) {
+        return None;
+    }
     let options = DecoderOptions::default()
         .set_max_width(MAX_INPUT_SIDE)
         .set_max_height(MAX_INPUT_SIDE)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
-    JpegDecoder::new_with_options(Cursor::new(data), options)
+    Some(JpegDecoder::new_with_options(Cursor::new(data), options))
 }
 
 /// Colors of `kind`, 8 bits a channel, without a size.
@@ -134,9 +139,12 @@ impl Pixels {
         if !super::ends(data) {
             return None;
         }
-        let mut decoder = jpeg(data);
-        let pixels = decoder.decode().ok()?;
+        let mut decoder = jpeg(data)?;
+        decoder.decode_headers().ok()?;
         let (width, height) = decoder.dimensions()?;
+        let scans = super::jpeg_scan_limit(width, height);
+        decoder.set_options(decoder.options().jpeg_set_max_scans(scans));
+        let pixels = decoder.decode().ok()?;
         // The profile of other colors does not describe the decoded ones.
         let profile = match decoder.input_colorspace()? {
             ColorSpace::YCbCr | ColorSpace::RGB => decoder.icc_profile(),
@@ -449,6 +457,36 @@ mod tests {
         let pixels = shown(&picture);
         assert_eq!((pixels.width, pixels.height), (8000, 3));
         assert!(pixels.data.iter().all(|&value| value == 255));
+    }
+
+    #[test]
+    fn progressive_scan_work_is_bounded_when_fitting() {
+        let mut file = crate::images::tests::progressive_file(65);
+        file.resize(MAX_BYTES + 1, 0);
+        assert!(matches!(fit(file), Err(Unfit::Broken)));
+    }
+
+    #[test]
+    fn extended_metadata_fragment_work_is_bounded_before_reading_dimensions() {
+        let file = crate::images::tests::fragmented_metadata_file();
+        assert!(size(JPEG, &file).is_none());
+    }
+
+    #[test]
+    fn ordinary_progressive_and_extended_metadata_can_be_fitted() {
+        for mut file in [
+            crate::images::tests::camera_progressive_file(),
+            crate::images::tests::extended_metadata_file(),
+        ] {
+            let (picture, reduced) = fit(file.clone()).expect("ordinary JPEG");
+            assert!(!reduced);
+            assert_eq!(picture.bytes(), file);
+            file.resize(MAX_BYTES + 1, 0);
+            let (picture, reduced) = fit(file).expect("ordinary JPEG fitted");
+            assert!(reduced);
+            let pixels = shown(&picture);
+            assert!(matches!((pixels.width, pixels.height), (16, 16) | (3, 2)));
+        }
     }
 
     #[test]

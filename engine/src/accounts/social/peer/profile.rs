@@ -118,12 +118,71 @@ impl Profile {
     }
 }
 
+/// Profile writers hold this row until their new edge is installed. Lock it
+/// before checking references, so removal cannot race a replacement request.
+pub(in crate::accounts::social) async fn prune(
+    db: &mut PgConnection,
+    id: &str,
+) -> Result<(), Fault> {
+    if sqlx::query("SELECT FROM croffle.remote_people WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let (linked, retained): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT FROM croffle.friends WHERE $1 IN (left_id, right_id)) \
+                OR EXISTS (SELECT FROM croffle.local_members WHERE user_id = $1), \
+                EXISTS (SELECT FROM croffle.blocks WHERE blocked_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    if linked {
+        return Ok(());
+    }
+    if retained {
+        sqlx::query(
+            "UPDATE croffle.remote_people SET avatar = '', status = '' \
+             WHERE id = $1 AND (avatar <> '' OR status <> '')",
+        )
+        .bind(id)
+        .execute(db)
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM croffle.remote_people WHERE id = $1")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("DELETE FROM croffle.social_principals WHERE id = $1")
+            .bind(id)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Drain only changed accounts. Leave one coalesced marker per blocked
 /// domain, not an unbounded queue of old profiles and avatars.
 pub(crate) async fn profiles(db: &mut PgConnection) -> Result<(), Fault> {
     sqlx::query("DELETE FROM croffle.social_requests WHERE expires <= now()")
         .execute(&mut *db)
         .await?;
+    let unused: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM croffle.remote_people p \
+         WHERE NOT EXISTS (SELECT FROM croffle.friends WHERE p.id IN (left_id, right_id)) \
+           AND NOT EXISTS (SELECT FROM croffle.local_members WHERE user_id = p.id) \
+           AND (avatar <> '' OR status <> '' \
+                OR NOT EXISTS (SELECT FROM croffle.blocks WHERE blocked_id = p.id)) \
+         ORDER BY id LIMIT 64 FOR UPDATE OF p SKIP LOCKED",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for id in unused {
+        prune(db, &id).await?;
+    }
     let changed: Vec<(String, Vec<String>)> = sqlx::query_as(
         "WITH dirty AS (DELETE FROM croffle.social_updates d USING croffle.federation_settings s \
          WHERE s.enabled AND NOT (d.domain = ANY(s.blocked)) \

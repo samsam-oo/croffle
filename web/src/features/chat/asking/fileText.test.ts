@@ -92,4 +92,13 @@ describe("readFile", () => {
     });
     expect(await readFile(file(bytes, "a.xlsx"))).toMatch(/could not be read/u);
   });
+
+  it("reads past a format of unclosed brackets at once", async () => {
+    const bytes = workbook([{ name: "A", rows: ONE_CELL }], {
+      "xl/styles.xml": `<styleSheet xmlns="${SHEET_NS}"><numFmts><numFmt numFmtId="164" formatCode="${"[".repeat(400_000)}"/></numFmts></styleSheet>`,
+    });
+    expect(await readFile(file(bytes, "a.xlsx"))).toMatchObject({
+      content: "1\n",
+    });
+  });
 });

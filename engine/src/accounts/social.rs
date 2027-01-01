@@ -522,6 +522,7 @@ async fn edit(db: &mut PgConnection, me: &str, user: &str, sql: &'static str) ->
     if let Some(link) = link {
         link.changed(db, me, user, sql == ACCEPT).await?;
     }
+    peer::prune(db, user).await?;
     Ok(())
 }
 

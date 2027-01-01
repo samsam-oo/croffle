@@ -967,11 +967,13 @@ async fn check_reactions(
     timeline: &Timeline,
     messages: &[Message],
     from: usize,
+    ordering: bool,
 ) -> Result<(), Fault> {
-    if (messages.iter().any(edits::is_change)
-        && !crate::federation::room_supports(db, &timeline.id, edits::FEATURE).await?)
-        || (messages.iter().any(edits::needs_reactions)
-            && !crate::federation::room_supports(db, &timeline.id, edits::REACTIONS).await?)
+    if ordering
+        && ((messages.iter().any(edits::is_change)
+            && !crate::federation::room_supports(db, &timeline.id, edits::FEATURE).await?)
+            || (messages.iter().any(edits::needs_reactions)
+                && !crate::federation::room_supports(db, &timeline.id, edits::REACTIONS).await?))
     {
         return Err(Fault::Forbidden);
     }
@@ -989,6 +991,7 @@ async fn check_reactions(
             let denied: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT FROM croffle.local_members p \
                  WHERE p.room = $1 AND p.user_id <> $2 AND NOT p.departed \
+                   AND EXISTS (SELECT FROM croffle.users WHERE id = $2 OR id = p.user_id) \
                    AND NOT EXISTS (SELECT FROM croffle.local_grants($4) g \
                        WHERE g.owner_id = $2 AND g.friend_id = p.user_id AND g.bot_id = $3))",
             )
@@ -1076,7 +1079,7 @@ async fn append_as(
     .fetch_all(&mut *db)
     .await?;
     check_members(&timeline, &members)?;
-    check_reactions(db, &timeline, added, timeline.count()).await?;
+    check_reactions(db, &timeline, added, timeline.count(), origin.is_none()).await?;
     // Whether every server in the room takes notes, quotes and times inside a
     // message.
     let capable = crate::federation::room_supports(db, room, "room_log").await?;

@@ -473,11 +473,9 @@ fn credential(text: &str) -> bool {
 }
 
 fn private_key(text: &str) -> bool {
-    text.match_indices("-----BEGIN").any(|(at, _)| {
-        text[at..]
-            .lines()
-            .next()
-            .is_some_and(|line| line.contains("PRIVATE KEY"))
+    text.lines().any(|line| {
+        line.find("-----BEGIN")
+            .is_some_and(|at| line[at..].contains("PRIVATE KEY"))
     })
 }
 
@@ -852,6 +850,37 @@ fn literal(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_markers_keep_credential_checks_linear() {
+        use std::time::{Duration, Instant};
+
+        fn elapsed(text: &str) -> Duration {
+            (0..3)
+                .map(|_| {
+                    let start = Instant::now();
+                    assert_eq!(check(std::hint::black_box(text)), Ok(()));
+                    start.elapsed()
+                })
+                .min()
+                .expect("three measurements")
+        }
+
+        assert_eq!(check(&"a".repeat(1024 * 1024)), Ok(()));
+        for marker in ["-----BEGIN", "dls_", "token:", "Bearer ", "device code:("] {
+            let small = marker.repeat(64 * 1024 / marker.len());
+            let large = marker.repeat(256 * 1024 / marker.len());
+            let small_time = elapsed(&small);
+            let large_time = elapsed(&large);
+            assert!(
+                large_time <= small_time * 8,
+                "{marker}: {small_time:?} -> {large_time:?}"
+            );
+        }
+        assert_eq!(check("PRIVATE KEY -----BEGIN"), Ok(()));
+        assert_eq!(check("-----BEGIN label PRIVATE KEY"), Err(Fault::Invalid));
+        assert_eq!(check("-----BEGIN label\nPRIVATE KEY"), Ok(()));
+    }
 
     #[test]
     fn resolved_escapes_hide_no_credential() {

@@ -60,7 +60,7 @@ const VARIABLES: [&str; 12] = [
 
 /// More variables that name keys, settings, or programs. They count only in
 /// a shared home folder: ones chosen earlier must stay usable.
-const HOME_VARIABLES: [&str; 19] = [
+const HOME_VARIABLES: [&str; 21] = [
     "XDG_STATE_HOME",
     "CARGO_HOME",
     "RUSTUP_HOME",
@@ -80,6 +80,8 @@ const HOME_VARIABLES: [&str; 19] = [
     "BASH_ENV",
     "CROFFLE_BROWSER_PROFILES",
     "CROFFLE_CUA_DRIVER",
+    "CROFFLE_AGENT_BROWSER",
+    "AGENT_BROWSER_EXECUTABLE_PATH",
 ];
 
 /// Variables for folders that a home folder is beside or apart from.

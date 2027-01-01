@@ -272,7 +272,7 @@ function customFormat(code: string): Moment {
   // Quoted, escaped, and padding characters are shown, not filled in.
   const plain = code.replace(/"[^"]*"|\\.|[_*]./gu, "");
   if (/\[(?:h+|m+|s+)\]/iu.test(plain)) return "elapsed";
-  return /[dhmsy]/iu.test(plain.replace(/\[[^\]]*\]/gu, "")) ? "date" : null;
+  return /[dhmsy]/iu.test(plain.replace(/\[[^\][]*\]/gu, "")) ? "date" : null;
 }
 
 /** The format of each cell style, by its index. */

@@ -2,6 +2,7 @@
 //! AI call, and commit the exact public message before attempting delivery.
 //! Neither a database transaction nor a model waits for a human or a peer.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use sqlx::PgConnection;
@@ -78,6 +79,43 @@ fn message(
     })
 }
 
+fn next_questions(local: &Local) -> Vec<Message> {
+    let messages = &local.room.messages;
+    let latest = Latest::of(messages);
+    let answered: HashSet<&str> = messages
+        .iter()
+        .filter_map(|message| message.reply_to.as_deref())
+        .collect();
+    let members: HashMap<_, _> = local
+        .room
+        .members
+        .iter()
+        .map(|member| (member.id.as_str(), member))
+        .collect();
+    let stayed = |person: &str, at| {
+        members
+            .get(person)
+            .is_none_or(|member| member.left_after.is_none() && member.joined_after <= at)
+    };
+    let mut selected = HashSet::new();
+    let mut questions = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        let at = local.room.past + index;
+        if !selected.contains(&message.target_bot)
+            && message.kind == "message"
+            && message.target.as_ref() == Some(&local.me)
+            && stayed(&local.me, at)
+            && stayed(&message.author, at)
+            && !latest.deleted(message)
+            && !answered.contains(message.id.as_str())
+        {
+            selected.insert(message.target_bot);
+            questions.push(message.clone());
+        }
+    }
+    questions
+}
+
 /// Delivers what is due and returns the questions to [`answer`], the oldest
 /// of each bot. Never waits for a model.
 pub(super) async fn advance(state: &AppState, local: Local) -> Result<Vec<Message>, Fault> {
@@ -85,18 +123,7 @@ pub(super) async fn advance(state: &AppState, local: Local) -> Result<Vec<Messag
         transport::post(state, &local.room.id, decision).await?;
         return Ok(Vec::new());
     }
-    let latest = Latest::of(&local.room.messages);
-    let mut questions: Vec<Message> = Vec::new();
-    for message in &local.room.messages {
-        if addressed(&local, message)
-            && !latest.deleted(message)
-            && child(&local, &message.id).is_none()
-            && !questions.iter().any(|q| q.target_bot == message.target_bot)
-        {
-            questions.push(message.clone());
-        }
-    }
-    Ok(questions)
+    Ok(next_questions(&local))
 }
 
 #[derive(sqlx::FromRow)]
@@ -550,4 +577,179 @@ pub(super) async fn resolve(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::{Member, Period, Timeline};
+    use super::*;
+
+    fn question(id: &str, author: &str, bot: Option<i64>) -> Message {
+        Message {
+            id: id.into(),
+            author: author.into(),
+            author_bot: None,
+            kind: "message".into(),
+            target: Some("owner".into()),
+            target_bot: bot,
+            batch: None,
+            reply_to: None,
+            text: "Hello".into(),
+            via_bot: false,
+            quote: None,
+            sent_at: None,
+            files: None,
+            of: None,
+            emoji: None,
+            on: None,
+        }
+    }
+
+    fn member(id: &str, joined_after: usize) -> Member {
+        Member {
+            id: id.into(),
+            name: id.into(),
+            joined_after,
+            left_after: None,
+            earlier: Vec::new(),
+            bot: None,
+            allow_bots: false,
+            bots: Vec::new(),
+        }
+    }
+
+    fn local(messages: Vec<Message>) -> Local {
+        Local {
+            local_policy: None,
+            me: "owner".into(),
+            bot_id: Some(1),
+            revision: 0,
+            room: Timeline {
+                id: "room".into(),
+                title: "Questions".into(),
+                direct: false,
+                host: "owner".into(),
+                status: "active".into(),
+                members: vec![member("owner", 0), member("asker", 0)],
+                messages,
+                past: 0,
+            },
+            sent_at: Vec::new(),
+            quotes: Default::default(),
+            replies: false,
+        }
+    }
+
+    #[test]
+    fn next_questions_keep_order_membership_and_one_unanswered_post_per_bot() {
+        let mut messages = vec![
+            question("before-owner", "asker", Some(1)),
+            Message {
+                kind: "note".into(),
+                ..question("note", "asker", Some(1))
+            },
+            question("before-asker", "asker", Some(1)),
+            Message {
+                target: Some("elsewhere".into()),
+                ..question("elsewhere", "asker", Some(1))
+            },
+            question("answered", "asker", Some(1)),
+            Message {
+                kind: "note".into(),
+                target: None,
+                reply_to: Some("answered".into()),
+                ..question("answer", "asker", None)
+            },
+            question("before-return", "returner", Some(1)),
+            question("deleted", "asker", Some(1)),
+            Message {
+                kind: "delete".into(),
+                of: Some("deleted".into()),
+                ..question("deletion", "asker", None)
+            },
+            question("first", "returner", Some(1)),
+            question("later", "asker", Some(1)),
+            question("implicit", "asker", None),
+            question("second-bot", "asker", Some(2)),
+            question("left", "departed", Some(3)),
+        ];
+        for (id, bot) in [("batch-first", 3), ("batch-second", 4)] {
+            messages.push(Message {
+                batch: Some("batch".into()),
+                ..question(id, "asker", Some(bot))
+            });
+        }
+        messages.push(Message {
+            kind: "delete".into(),
+            of: Some("batch-first".into()),
+            ..question("batch-deletion", "asker", None)
+        });
+        messages.push(question("third-bot", "asker", Some(3)));
+        let mut room = local(messages);
+        room.room.past = 10;
+        room.room.members = vec![
+            member("owner", 12),
+            member("asker", 14),
+            Member {
+                earlier: vec![Period {
+                    joined_after: 0,
+                    left_after: 17,
+                    bots: Vec::new(),
+                }],
+                ..member("returner", 18)
+            },
+            Member {
+                left_after: Some(100),
+                ..member("departed", 0)
+            },
+        ];
+        let selected = next_questions(&room);
+        let ids: Vec<_> = selected.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(ids, ["first", "implicit", "second-bot", "third-bot"]);
+    }
+
+    #[test]
+    fn selecting_unanswered_questions_grows_linearly() {
+        fn history(count: usize) -> Local {
+            let mut room = local(
+                (0..count)
+                    .map(|index| {
+                        question(
+                            &format!("{index:032x}"),
+                            "asker",
+                            Some(i64::try_from(index).expect("bot ID")),
+                        )
+                    })
+                    .collect(),
+            );
+            room.room.members[0].joined_after = 1;
+            room.room.members[1].joined_after = 1;
+            room
+        }
+
+        fn elapsed(room: &Local) -> Duration {
+            (0..3)
+                .map(|_| {
+                    let start = Instant::now();
+                    let selected = next_questions(std::hint::black_box(room));
+                    let elapsed = start.elapsed();
+                    assert_eq!(selected.len(), room.room.messages.len() - 1);
+                    std::hint::black_box(&selected);
+                    elapsed
+                })
+                .min()
+                .expect("three measurements")
+        }
+
+        let small = history(4_000);
+        let large = history(16_000);
+        let small_time = elapsed(&small);
+        let large_time = elapsed(&large);
+        assert!(
+            large_time <= small_time * 8,
+            "{small_time:?} -> {large_time:?}"
+        );
+    }
 }

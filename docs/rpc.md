@@ -67,8 +67,9 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
   input starts with empty data, then each server credit requests the next
   exact `min(49152, remaining)` chunk at that offset. Encoded arguments
   are at most 64 MiB, additionally bounded by each domain operation.
-  Retained invoke input has a process-wide 128 MiB budget held through
-  domain completion; cancel/disconnect/timeout releases it.
+  Chunked invoke input has a 64 MiB budget per account and a process-wide
+  128 MiB budget, held through domain completion. Inline input does not
+  spend these budgets. Cancel/disconnect/timeout releases both reservations.
 - `RpcReply` has numeric domain `status`, `etag`, `browser`, `mime`, native
   `cookie`, total `size`, `offset` and `data`. `browser` reports default
   browser availability for `NodesList`. Structured data is encoded
@@ -89,6 +90,12 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
   chat-file retry policies retain their original total deadline.
 
 ## Typed actions, files, log and media
+
+Chat-file uploads share six permits per account and twelve per process,
+held through validation and commit; cancel/disconnect/timeout releases them.
+Revoking a device, including signing it out, also invalidates the account's
+unredeemed device/node pairing links and member invitations. Issue fresh
+links from a remaining device when needed.
 
 | Request/message                     | Reply or effect                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

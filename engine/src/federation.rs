@@ -17,7 +17,9 @@ pub(crate) mod settings;
 mod signals;
 mod transfers;
 
+use std::collections::{HashMap, hash_map::Entry};
 use std::convert::Infallible;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::db::PgPool;
@@ -30,7 +32,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::Acquire;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{self, MissedTickBehavior};
 use url::Url;
 
@@ -52,9 +54,62 @@ const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(12);
 /// First wait after a failed exchange, in seconds.
 const BACK_OFF: f64 = 2.0;
-static IN_FLIGHT: Semaphore = Semaphore::const_new(32);
+static IN_FLIGHT: LazyLock<Slots> = LazyLock::new(|| Slots::new(32, 16));
 // Leave room to serve proofs even if every active callback is waiting.
-static CALLBACKS: Semaphore = Semaphore::const_new(8);
+static CALLBACKS: LazyLock<Slots> = LazyLock::new(|| Slots::new(8, 4));
+
+struct Slots {
+    total: Semaphore,
+    per_source: usize,
+    sources: Mutex<HashMap<[u8; 16], usize>>,
+}
+
+impl Slots {
+    fn new(total: usize, per_source: usize) -> Self {
+        Self {
+            total: Semaphore::new(total),
+            per_source,
+            sources: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn acquire(&self, source: [u8; 16]) -> Result<Slot<'_>, Fault> {
+        let permit = self.total.try_acquire().map_err(|_| Fault::Limited)?;
+        let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = sources.entry(source).or_default();
+        if *count >= self.per_source {
+            return Err(Fault::Limited);
+        }
+        *count += 1;
+        Ok(Slot {
+            slots: self,
+            source,
+            _permit: permit,
+        })
+    }
+}
+
+struct Slot<'a> {
+    slots: &'a Slots,
+    source: [u8; 16],
+    _permit: SemaphorePermit<'a>,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut sources = self
+            .slots
+            .sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Entry::Occupied(mut count) = sources.entry(self.source) {
+            *count.get_mut() -= 1;
+            if *count.get() == 0 {
+                count.remove();
+            }
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,7 +321,8 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
         Ok(origin) => origin,
         Err(fault) => return http::fault(fault),
     };
-    let Ok(_permit) = IN_FLIGHT.try_acquire() else {
+    let source = auth::source(client.ip());
+    let Ok(_permit) = IN_FLIGHT.acquire(source) else {
         return http::fault(Fault::Limited);
     };
     let pool = state.accounts.control();
@@ -277,7 +333,7 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
-    match handle(pool, &state.links, &origin, &bytes).await {
+    match handle(pool, &state.links, &origin, source, &bytes).await {
         Ok(response) => response,
         Err(fault) => http::fault(fault),
     }
@@ -287,6 +343,7 @@ async fn handle(
     pool: &PgPool,
     links: &link::Links,
     origin: &Url,
+    source: [u8; 16],
     bytes: &[u8],
 ) -> Result<Response, Fault> {
     let exchange: Exchange = serde_json::from_slice(bytes).map_err(|_| Fault::Invalid)?;
@@ -320,7 +377,7 @@ async fn handle(
             event.check()?;
             // Hash the original bytes, not a reserialization of a JSONB value.
             let key = auth::digest(bytes);
-            authenticate(pool, &event.from, &event.to, &key).await?;
+            authenticate(pool, &event.from, &event.to, &key, source).await?;
             let accepted = receive(pool, event).await?;
             Ok(api::respond(StatusCode::OK, &Receipt::new(&key, accepted)))
         }
@@ -328,8 +385,14 @@ async fn handle(
 }
 
 /// Whether the server at `peer` really sent the bytes with the digest `key`.
-async fn authenticate(pool: &PgPool, peer: &str, own: &str, key: &[u8]) -> Result<(), Fault> {
-    let _permit = CALLBACKS.try_acquire().map_err(|_| Fault::Limited)?;
+async fn authenticate(
+    pool: &PgPool,
+    peer: &str,
+    own: &str,
+    key: &[u8],
+    source: [u8; 16],
+) -> Result<(), Fault> {
+    let _permit = CALLBACKS.acquire(source)?;
     let challenge = auth::secret()?;
     let query = Exchange::Verify(Challenge {
         from: own.to_owned(),
@@ -507,6 +570,27 @@ async fn poll(state: &AppState) -> Infallible {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_slots_release_the_budget_and_remove_finished_sources() {
+        let slots = Slots::new(3, 2);
+        let one = slots.acquire([1; 16]).expect("first caller");
+        let two = slots.acquire([1; 16]).expect("second caller");
+        assert!(matches!(slots.acquire([1; 16]), Err(Fault::Limited)));
+        let other = slots.acquire([2; 16]).expect("another source");
+        assert!(matches!(slots.acquire([3; 16]), Err(Fault::Limited)));
+        drop(one);
+        let again = slots.acquire([1; 16]).expect("released source slot");
+        drop((two, other, again));
+        assert!(
+            slots
+                .sources
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+        );
+        assert_eq!(slots.total.available_permits(), 3);
+    }
 
     #[test]
     fn callbacks_bind_the_exact_attempt_and_cannot_authorize_other_messages() {

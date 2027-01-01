@@ -24,7 +24,7 @@ use url::Url;
 
 use crate::Fault;
 
-/// Largest provider response body, WebSocket message, or frame.
+/// Default provider response cap; largest WebSocket message or frame.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Time to establish a TCP and TLS connection or a WebSocket handshake.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -87,15 +87,55 @@ pub async fn composed(request: reqwest::RequestBuilder) -> Result<serde_json::Va
     exchange(request, Fault::Invalid).await
 }
 
+/// A bounded JSON request's failure, with body overflow kept distinct.
+#[derive(Debug)]
+pub enum JsonError {
+    Fault(Fault),
+    TooLarge,
+}
+
+impl From<Fault> for JsonError {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl From<JsonError> for Fault {
+    fn from(error: JsonError) -> Self {
+        match error {
+            JsonError::Fault(fault) => fault,
+            JsonError::TooLarge => Self::Unavailable,
+        }
+    }
+}
+
+/// As [`json`], with a caller-selected body cap and a distinct overflow error.
+pub async fn json_bounded(
+    request: reqwest::RequestBuilder,
+    max: usize,
+) -> Result<serde_json::Value, JsonError> {
+    bounded_exchange(request, Fault::Unavailable, max).await
+}
+
 /// Sends `request` for [`json`]; status 400 becomes `refused`.
 async fn exchange(
     request: reqwest::RequestBuilder,
     refused: Fault,
 ) -> Result<serde_json::Value, Fault> {
+    bounded_exchange(request, refused, MAX_BODY_BYTES)
+        .await
+        .map_err(Fault::from)
+}
+
+async fn bounded_exchange(
+    request: reqwest::RequestBuilder,
+    refused: Fault,
+    max: usize,
+) -> Result<serde_json::Value, JsonError> {
     let (client, request) = request.build_split();
     let mut request = request.map_err(|_| Fault::Invalid)?;
     if !allowed(request.url(), "https", "http") || !guard_credentials(request.headers_mut()) {
-        return Err(Fault::Invalid);
+        return Err(Fault::Invalid.into());
     }
     let mut response = client
         .execute(request)
@@ -103,28 +143,28 @@ async fn exchange(
         .map_err(|_| Fault::Unavailable)?;
     match response.status() {
         status if status.is_success() => {}
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Fault::Unauthorized),
-        StatusCode::TOO_MANY_REQUESTS => return Err(Fault::Limited),
-        StatusCode::BAD_REQUEST => return Err(refused),
-        _ => return Err(Fault::Unavailable),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Fault::Unauthorized.into()),
+        StatusCode::TOO_MANY_REQUESTS => return Err(Fault::Limited.into()),
+        StatusCode::BAD_REQUEST => return Err(refused.into()),
+        _ => return Err(Fault::Unavailable.into()),
     }
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_BODY_BYTES as u64)
+        .is_some_and(|length| length > max as u64)
     {
-        return Err(Fault::Unavailable);
+        return Err(JsonError::TooLarge);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Fault::Unavailable)? {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return Err(Fault::Unavailable);
+        if chunk.len() > max - body.len() {
+            return Err(JsonError::TooLarge);
         }
         body.extend_from_slice(&chunk);
     }
     if body.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    serde_json::from_slice(&body).map_err(|_| Fault::Unavailable)
+    serde_json::from_slice(&body).map_err(|_| Fault::Unavailable.into())
 }
 
 /// Opens a WebSocket to `url`, `wss` or loopback `ws` only, within

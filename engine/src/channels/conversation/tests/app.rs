@@ -745,9 +745,8 @@ async fn an_automatic_reply_reads_guides_without_a_permission_or_an_approval() {
     }
 }
 
-/// `/history` recall looks through the bot's private chats and notes, and
-/// `/manage` lists and reads chats without a card, so these are only for a
-/// sender the connection shares both MEMORY and USER with.
+/// Private chat history and lists, including notification destinations, are
+/// only for a sender the connection shares both MEMORY and USER with.
 #[tokio::test]
 async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
     let mut live = Live::with(
@@ -760,9 +759,18 @@ async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
         }),
     )
     .await;
+    sqlx::query(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title) \
+         VALUES ($1, false, 'Private destination')",
+    )
+    .bind(live.c.config.owner)
+    .execute(&live.db.pool)
+    .await
+    .expect("private chat");
     live.look_up(&[
         r#"/manage {"op":"history","body":{"session_id":1,"before":1}}"#,
         r#"/manage {"op":"chats"}"#,
+        r#"/notify {"op":"list"}"#,
         r#"/history {"op":"recall","q":"apollo"}"#,
     ]);
     let all = live.c.config.rules.clone();
@@ -777,7 +785,7 @@ async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
             .expect("a refused recall does not fail the answer");
         let replies = live.replies();
         let refused = Err("forbidden".to_owned());
-        assert_eq!(replies[replies.len() - 3..], vec![refused; 3], "{id}");
+        assert_eq!(replies[replies.len() - 4..], vec![refused; 4], "{id}");
     }
     live.c.config.rules = all;
     live.process(&live.state, &connect_request("610"))
@@ -787,6 +795,16 @@ async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
     let found = replies.pop().expect("a reply").expect("a recall");
     let found: Value = serde_json::from_str(&found).expect("JSON");
     assert_eq!(found["results"], json!([]));
+    let destinations = replies.pop().expect("a reply").expect("notification chats");
+    let destinations: Value = serde_json::from_str(&destinations).expect("JSON");
+    assert!(
+        destinations["chats"]
+            .as_array()
+            .expect("notification chats")
+            .iter()
+            .any(|chat| chat["title"] == "Private destination"),
+        "{destinations}"
+    );
     let chats = replies.pop().expect("a reply").expect("the chats");
     let chats: Value = serde_json::from_str(&chats).expect("JSON");
     assert!(chats["chats"].is_array(), "{chats}");

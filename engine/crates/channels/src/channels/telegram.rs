@@ -24,9 +24,10 @@ const POLL_SECONDS: u64 = 30;
 /// Deadline for one long poll, including a stalled peer.
 const POLL_TIMEOUT: Duration = Duration::from_secs(POLL_SECONDS + 10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
-/// Updates per poll; keeps the worst-case escaped JSON body under the 1 MiB
-/// response cap of [`outbound::json`].
+/// Updates per poll, reduced when the response exceeds the polling cap.
 const BATCH: u64 = 20;
+/// Room for one update's text, entities, replied-to message and quote.
+const POLL_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Telegram's message length limit, in UTF-16 code units.
 const MAX_TEXT: usize = 4096;
 const MAX_TOKEN: usize = 128;
@@ -144,17 +145,23 @@ impl Telegram {
 
     /// Calls a Bot API method with a JSON body and returns its `result`.
     /// Anything but `{"ok": true, "result": ...}` is a failure.
-    async fn call(&self, method: &str, body: &Value, timeout: Duration) -> Result<Value, Fault> {
+    async fn call(
+        &self,
+        method: &str,
+        body: &Value,
+        timeout: Duration,
+        max: usize,
+    ) -> Result<Value, outbound::JsonError> {
         let url = Zeroizing::new(format!("{}/bot{}/{method}", self.base, self.token.as_str()));
         let request = self.client.post(url.as_str()).json(body).timeout(timeout);
-        let mut reply = outbound::json(request).await?;
+        let mut reply = outbound::json_bounded(request, max).await?;
         if reply.get("ok") != Some(&Value::Bool(true)) {
-            return Err(Fault::Unavailable);
+            return Err(Fault::Unavailable.into());
         }
         reply
             .get_mut("result")
             .map(Value::take)
-            .ok_or(Fault::Unavailable)
+            .ok_or_else(|| Fault::Unavailable.into())
     }
 
     /// The message an update carries for the sink, or `None` when it is
@@ -204,16 +211,30 @@ impl Adapter for Telegram {
             ),
             None => None,
         };
+        let mut limit = BATCH;
         loop {
             let mut body = json!({
                 "timeout": POLL_SECONDS,
-                "limit": BATCH,
+                "limit": limit,
                 "allowed_updates": ["message"],
             });
             if let Some(offset) = offset {
                 body["offset"] = offset.into();
             }
-            let updates = self.call("getUpdates", &body, POLL_TIMEOUT).await?;
+            let updates = match self
+                .call("getUpdates", &body, POLL_TIMEOUT, POLL_BODY_BYTES)
+                .await
+            {
+                Ok(updates) => {
+                    limit = BATCH;
+                    updates
+                }
+                Err(outbound::JsonError::TooLarge) if limit > 1 => {
+                    limit = (limit / 2).max(1);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             for update in updates.as_array().ok_or(Fault::Unavailable)? {
                 let id = update
                     .get("update_id")
@@ -259,7 +280,10 @@ impl Adapter for Telegram {
                 ("setMessageReaction", body)
             }
         };
-        self.call(method, &body, SEND_TIMEOUT).await.map(drop)
+        self.call(method, &body, SEND_TIMEOUT, outbound::MAX_BODY_BYTES)
+            .await
+            .map(drop)
+            .map_err(Fault::from)
     }
 }
 
@@ -477,6 +501,52 @@ mod tests {
             })
             .collect();
         assert_eq!(offsets, [json!(41), json!(48), json!(49)]);
+    }
+
+    #[tokio::test]
+    async fn oversized_batches_do_not_prevent_cursor_progress() {
+        let (telegram, mock) = bot().await;
+        let text = "x".repeat(MAX_TEXT);
+        let entities: Vec<_> = (0..100)
+            .map(|offset| {
+                json!({
+                    "type": "text_link", "offset": offset, "length": 1,
+                    "url": format!("https://example.com/{}", "x".repeat(1024)),
+                })
+            })
+            .collect();
+        let updates: Vec<_> = (41..41 + BATCH as i64)
+            .map(|id| {
+                let mut update = message(id, CHAT, id, &text);
+                update["message"]["entities"] = json!(entities);
+                update["message"]["reply_to_message"] = json!({
+                    "message_id": 1, "chat": {"id": CHAT, "type": "supergroup"},
+                    "from": {"id": 7, "is_bot": false, "first_name": "Member"},
+                    "date": 1, "text": text, "entities": entities,
+                });
+                update["message"]["date"] = json!(2);
+                update
+            })
+            .collect();
+        let oversized = ok(json!(updates));
+        assert!(oversized.1.to_string().len() > POLL_BODY_BYTES);
+        mock.queue([oversized, ok(json!([message(41, CHAT, 41, "first")]))]);
+        let sink = Recorder::at("41");
+
+        assert!(receive(&telegram, &sink).await.is_err());
+
+        assert_eq!(sink.stored().as_deref(), Some("42"));
+        assert_eq!(
+            sink.accepted(),
+            [(Some(("41".into(), "first".into())), Some("42".into()))]
+        );
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].1["limit"], BATCH);
+        assert_eq!(requests[1].1["limit"], BATCH / 2);
+        assert_eq!(requests[1].1["offset"], 41);
+        assert_eq!(requests[2].1["limit"], BATCH);
+        assert_eq!(requests[2].1["offset"], 42);
     }
 
     #[tokio::test]

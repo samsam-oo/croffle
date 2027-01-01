@@ -122,6 +122,24 @@ describe("Markdown while revealed", () => {
   });
 });
 
+describe("Markdown nested too deep to show", () => {
+  it.each<readonly [string, string]>([
+    ["quotes", `${">".repeat(4095)}x`],
+    ["lists", `${"- ".repeat(1000)}x`],
+    ["emphasis", `${"*".repeat(2047)}x${"*".repeat(2047)}`],
+  ])("shows %s as written", (_name, text) => {
+    const { container } = render(<Markdown text={text} />);
+    expect(container.textContent).toBe(text);
+    expect(container.querySelector("blockquote, li, strong, em")).toBeNull();
+  });
+
+  it("still shows what is nested as deep as people write", () => {
+    const { container } = render(<Markdown text={`${"> ".repeat(20)}x`} />);
+    expect(container.querySelectorAll("blockquote")).toHaveLength(20);
+    expect(container.textContent).toBe("x");
+  });
+});
+
 describe("the copy button of a code block", () => {
   const button = () => screen.queryByRole("button", { name: "Copy code" });
 
