@@ -120,6 +120,40 @@ async fn speaks(pool: &PgPool, peer: &str, room: &str, author: &str) -> Result<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
+
+    #[tokio::test]
+    async fn bot_progress_never_has_peer_destinations_or_reaches_pages_from_a_peer() {
+        // Even if the live bus misroutes a signal, there must be no peer
+        // lookup or delivery, regardless of the room's membership.
+        let pool = crate::db::connect_lazy(Default::default());
+        pool.close().await;
+        let live = Live::default();
+        let mut pages = live.subscribe();
+        let mut shown = Shown::default();
+        for mut frame in [
+            serde_json::json!({"kind":"part", "at":0, "text":"Not finished"}),
+            serde_json::json!({"kind":"work", "call":1, "tool":"/doc", "status":"running"}),
+            serde_json::json!({"kind":"gone"}),
+        ] {
+            frame["room"] = "ab".repeat(16).into();
+            frame["question"] = "cd".repeat(16).into();
+            frame["author"] = "ef".repeat(16).into();
+            frame["bot"] = 1.into();
+            let signal = Signal::deserialize(&frame).expect("valid signal");
+            assert!(
+                audience(&pool, &signal)
+                    .await
+                    .expect("destinations")
+                    .is_empty()
+            );
+            shown
+                .take(&pool, &live, "peer.example.com", frame)
+                .await
+                .expect("link remains open");
+        }
+        assert!(pages.try_recv().is_err());
+    }
 
     #[test]
     fn one_link_brings_a_bounded_number_of_signals() {
