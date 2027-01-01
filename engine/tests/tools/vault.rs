@@ -2,7 +2,6 @@
 //! default browser's service socket. Only the browser may see the inputs.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use croffle_engine::{ai, secrets};
@@ -123,8 +122,7 @@ async fn isolated_with(test: &str, env: &[(&str, &str)], run: impl AsyncFnOnce(&
     }
     let temp = tempfile::tempdir().expect("private engine directory");
     let program = temp.path().join("op");
-    fs::write(&program, "#!/bin/sh\n: > \"$0.called\"\nexit 1\n").expect("write provider probe");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("executable probe");
+    croffle_engine_core::testing::program(&program, "#!/bin/sh\n: > \"$0.called\"\nexit 1\n");
     let (_, module) = module_path!().split_once("::").expect("crate prefix");
     let name = format!("{module}::{test}");
     let mut command = tokio::process::Command::new(std::env::current_exe().expect("test binary"));

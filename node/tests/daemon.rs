@@ -14,6 +14,9 @@ use std::process::{Child, Command, Output, Stdio};
 use croffle_node::client::{Engine, State};
 use serde_json::{Value, json};
 
+#[path = "../provider/src/test_program.rs"]
+mod test_program;
+
 const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const KEY: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const SECRET: &str = "hush-hush";
@@ -41,14 +44,12 @@ impl Home {
         for name in ["systemctl", "loginctl"] {
             let program = home.path("bin").join(name);
             let root = home.dir.path().display();
-            fs::write(
+            test_program::program(
                 &program,
-                format!(
+                &format!(
                     "#!/bin/sh\necho \"{name} $*\" >> '{root}/calls'\n. '{root}/{name}.then'\n"
                 ),
-            )
-            .expect("stand-in");
-            private(&program);
+            );
             home.then(name, "exit 0");
         }
         home

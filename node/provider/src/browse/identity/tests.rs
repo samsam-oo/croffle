@@ -371,8 +371,6 @@ fn bulk_is_batched_and_never_selects_inactive_or_unversioned_items() {
 #[cfg(unix)]
 #[tokio::test]
 async fn later_logins_still_get_names_when_an_earlier_batch_fails() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let mut rows = Vec::new();
     for number in 0..BATCH_SIZE {
         let mut row = login();
@@ -389,8 +387,7 @@ async fn later_logins_still_get_names_when_an_earlier_batch_fails() {
     let selector = json!([{"id":ITEM,"vault":{"id":VAULT}}]);
     let script =
         format!("#!/bin/sh\n[ \"$(cat)\" = '{selector}' ] || exit 1\nprintf '%s' '{details}'\n");
-    std::fs::write(&program, script).expect("write fixture");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    crate::test_program::program(&program, &script);
     let config = Config::from([("token".into(), "fixture".into())]);
     pending
         .enrich(&program, &config, &mut list)

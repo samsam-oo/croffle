@@ -1818,8 +1818,6 @@ mod tests {
 
     #[cfg(unix)]
     pub(super) mod commands {
-        use std::os::unix::fs::PermissionsExt;
-
         use tempfile::TempDir;
 
         use super::*;
@@ -1842,23 +1840,12 @@ mod tests {
                 let dir = tempfile::tempdir().expect("temporary directory");
                 let program = dir.path().join("agent-browser");
                 let script = format!(
-                    "#!/bin/sh\n[ $# -gt 0 ] || exit 0\nprintf 'x' >> \"$HOME/starts\"\n\
+                    "#!/bin/sh\nprintf 'x' >> \"$HOME/starts\"\n\
                      n=$(wc -c < \"$HOME/starts\" | tr -d ' ')\n\
                      printf '%s\\n' \"$*\" > \"$HOME/args\"\nenv > \"$HOME/env\"\n\
                      cat > \"$HOME/input$n\"\n{body}\ncat \"$HOME/answer$n\"\n"
                 );
-                std::fs::write(&program, script).expect("script");
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))
-                    .expect("permissions");
-                // A process another test started just now may have inherited
-                // the file while it was written, and nobody can run it until
-                // that one has become its own program.
-                while std::process::Command::new(&program)
-                    .status()
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::ExecutableFileBusy)
-                {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                crate::test_program::program(&program, &script);
                 for (n, answer) in answers.iter().enumerate() {
                     std::fs::write(dir.path().join(format!("answer{}", n + 1)), answer)
                         .expect("answer");

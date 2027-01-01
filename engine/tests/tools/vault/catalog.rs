@@ -90,16 +90,14 @@ impl Catalog {
     async fn start() -> Self {
         let dir = tempfile::tempdir().expect("provider directory");
         let op = dir.path().join("op");
-        fs::write(&op, OP).expect("fake op");
-        fs::set_permissions(&op, fs::Permissions::from_mode(0o700)).expect("executable");
+        croffle_engine_core::testing::program(&op, OP);
         let mut providers = vec![
             json!({"kind":"op","program":op}),
             json!({"kind":"bws","program":op}),
         ];
         if HAS_DCLI {
             let dcli = dir.path().join("dcli");
-            fs::write(&dcli, dashlane::DCLI).expect("fake dcli");
-            fs::set_permissions(&dcli, fs::Permissions::from_mode(0o700)).expect("executable");
+            croffle_engine_core::testing::program(&dcli, dashlane::DCLI);
             providers.push(json!({"kind":"dcli","program":dcli}));
         }
         let providers = Value::Array(providers).to_string();

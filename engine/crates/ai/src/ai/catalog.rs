@@ -1310,17 +1310,13 @@ mod tests {
 
     #[tokio::test]
     async fn overlapping_refreshes_share_a_probe_but_not_another_profiles_answer() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("temporary directory");
         let cli = dir.path().join("claude");
         let answer = initialized(json!([{"value": "new"}]), "oauth");
         // A second invocation fails, making a duplicate probe observable.
         let script =
             format!("#!/bin/sh\nread -r line\nmkdir \"$HOME/probed\" || exit 1\necho '{answer}'\n");
-        fs::write(&cli, script).expect("write fake");
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("executable");
+        croffle_engine_core::testing::program(&cli, &script);
         let ai = Ai::new(dir.path().join("ai")).with_bins(cli.clone(), cli);
         let mut profile = Profile {
             id: 1,
