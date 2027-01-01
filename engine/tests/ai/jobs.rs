@@ -340,3 +340,31 @@ async fn deleting_the_bot_lets_its_commands_be_stopped() {
     assert_eq!(told, [(env.session, bot, "stopping".to_owned())]);
     env.finish().await;
 }
+
+/// A bot need not say anything to what only woke it: the end of a command, or
+/// a scheduled prompt.
+#[tokio::test]
+async fn an_automatic_turn_may_end_in_silence() {
+    let env = Env::start().await;
+    let node = env.node().await;
+    let turn = env.turn().await;
+    env.fakes.plan("codex", TOKEN_A, "deltas");
+    env.fakes.deltas(&["NO_REPLY"]);
+    let id = env.ended(turn, node, "succeeded", None).await;
+    let mark = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    let events = env.after(mark).await;
+    assert_eq!(kinds(&events), ["job_done", "ai_started", "assistant"]);
+    assert_eq!(events[2].text, "");
+    assert_eq!(env.settled(id).await, (true, Some(events[1].cursor)));
+
+    let prompt = "Tell me only if a build broke.";
+    env.add("prompt", prompt, -1, "once", None).await;
+    let mark = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    let events = env.after(mark).await;
+    assert_eq!(kinds(&events), ["scheduled", "ai_started", "assistant"]);
+    assert_eq!(events[2].text, "");
+    assert_eq!(env.pass().await, 0);
+    env.finish().await;
+}

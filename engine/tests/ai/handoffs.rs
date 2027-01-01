@@ -1221,3 +1221,40 @@ async fn a_member_asked_by_the_lead_sets_a_reminder_that_wakes_it() {
     assert!(prompt.contains(&format!("\n> {request}")), "{prompt}");
     env.finish().await;
 }
+
+/// A target that ends in silence has done its work: the source chat gets the
+/// report at once, and may take it in silence too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_target_is_done_and_reported() {
+    let env = Env::start().await;
+    let ((scout, scout_session), _) = crew(&env).await;
+    let delegate = json!({"op": "delegate", "jobs": [{"target": scout, "text": SCOUT_BRIEF}]});
+    let (_, _, answers) = approved(&env, "Ask Scout.", &[bots(&delegate)]).await;
+    let id = ok_json(&answers[0])["id"].as_i64().expect("handoff ID");
+
+    for token in [TOKEN_A, TOKEN_B] {
+        env.fakes.plan("codex", token, "deltas");
+    }
+    env.fakes.deltas(&["NO_REPLY"]);
+    let mark = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    let work = events_in(&env, scout_session, mark).await;
+    assert_eq!(kinds(&work), ["assignment", "ai_started", "assistant"]);
+    assert_eq!(work[2].text, "");
+
+    let mark = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    let events = env.after(mark).await;
+    let (report, _) = automatic(&env, &events, "report", env.bot);
+    assert_eq!(
+        report.text,
+        format!(
+            "Results of the work delegated to 1 bot:\n\n1. Scout (#{scout}): done\n(no reply text)"
+        )
+    );
+    assert_eq!(kinds(&events), ["report", "ai_started", "assistant"]);
+    assert_eq!(events[2].text, "");
+    assert_eq!(handoff(&env, id).await.0, "done");
+    assert_eq!(env.pass().await, 0);
+    env.finish().await;
+}

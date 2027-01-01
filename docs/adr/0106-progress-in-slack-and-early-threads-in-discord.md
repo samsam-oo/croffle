@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-22
 - Deciders: project owner
+- Amended in part by [0395](0395-turns-that-end-without-a-reply.md) (proposed; owner decision, 2026-12-31): a new Discord thread opens only once something is posted in it, and typing shows in the channel until then.
 - Owner direction, 2026-12-22 (summarized from Korean):
   - use Slack's agent features, so that people see what is happening while
     the bot works and uses a tool;

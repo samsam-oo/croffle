@@ -11,12 +11,15 @@
 //!
 //! `typing`, `stop_typing`, and the drafts serve a running answer only: the
 //! agent's commands do not offer them. Neither do they offer
-//! [`prepare_thread`], which opens the Discord thread of an automatic answer
-//! before there is one.
+//! [`NewThread`], which opens the Discord thread of an automatic answer once
+//! there is one.
+
+use std::sync::Arc;
 
 use crate::db::PgPool;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::OnceCell;
 
 use super::policy::Incoming;
 use super::registry::{self, Connection};
@@ -49,7 +52,7 @@ pub struct Operation {
     #[serde(skip)]
     pub dm: bool,
     /// The Discord thread of `message` that this `reply` goes to was opened
-    /// by [`prepare_thread`], so it is not started again. Only the engine
+    /// as [`NewThread`], so it is not started again. Only the engine
     /// sets this.
     #[serde(skip)]
     pub prepared: bool,
@@ -163,39 +166,55 @@ pub async fn deliver(pool: &PgPool, c: &Connection, op: &Operation) -> Result<St
     }
 }
 
-/// Whether the answer to `m` in `thread` opens a Discord thread of its own,
-/// which [`prepare_thread`] does.
-pub fn opens_thread(c: &Connection, m: &Incoming, thread: Option<&str>) -> bool {
-    c.config.provider == "discord" && !m.dm && m.thread.is_none() && thread == Some(m.id.as_str())
+/// The Discord thread of its own that an answer goes to. It is opened only once
+/// something is posted there, so that an answer that never comes leaves none.
+pub struct NewThread {
+    room: String,
+    message: String,
+    /// What the message says, which names the thread.
+    text: String,
+    open: OnceCell<()>,
 }
 
-/// Opens the Discord thread on `m` that its answer goes to in `thread`, or
-/// finds it if another answer already did, before anything is written there.
-/// `false`, without any request, where the answer opens no thread: on other
-/// platforms, in direct messages, in existing threads, and in the room.
-/// After an error nothing may be posted; fails as [`deliver`] does.
-pub async fn prepare_thread(
-    pool: &PgPool,
-    c: &Connection,
-    m: &Incoming,
-    thread: Option<&str>,
-) -> Result<bool, Fault> {
-    if !opens_thread(c, m, thread) {
-        return Ok(false);
+impl NewThread {
+    /// The one that the answer to `m` in `thread` opens. `None` on other
+    /// platforms, in direct messages, in existing threads, and in the room.
+    pub fn of(c: &Connection, m: &Incoming, thread: Option<&str>) -> Option<Arc<Self>> {
+        let new = c.config.provider == "discord"
+            && !m.dm
+            && m.thread.is_none()
+            && thread == Some(m.id.as_str());
+        new.then(|| {
+            Arc::new(Self {
+                room: m.room.clone(),
+                message: m.id.clone(),
+                text: m.text.clone(),
+                open: OnceCell::new(),
+            })
+        })
     }
-    if !c.config.allows_room(&m.room) {
-        return Err(Fault::Forbidden);
+
+    /// Opens the thread, unless it did, or finds it if another answer already
+    /// did. After an error nothing may be posted; fails as [`deliver`] does.
+    pub async fn open(&self, pool: &PgPool, c: &Connection) -> Result<(), Fault> {
+        self.open
+            .get_or_try_init(async || {
+                if !c.config.allows_room(&self.room) {
+                    return Err(Fault::Forbidden);
+                }
+                registry::current(pool, c).await?;
+                let secrets = registry::secrets(pool, c)?;
+                discord::prepare(c, &secrets, &self.room, &self.message, &self.text).await
+            })
+            .await
+            .copied()
     }
-    registry::current(pool, c).await?;
-    let secrets = registry::secrets(pool, c)?;
-    discord::prepare(c, &secrets, &m.room, &m.id, &m.text).await?;
-    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use axum::Router;
     use axum::body::Bytes;
@@ -209,6 +228,19 @@ mod tests {
     use crate::channels::registry::Secrets;
     use crate::ingress::IngressPolicy;
     use croffle_engine_core::testing::Database;
+
+    /// Whether the answer to `m` in `thread` opened a thread of its own.
+    async fn prepare_thread(
+        pool: &PgPool,
+        c: &Connection,
+        m: &Incoming,
+        thread: Option<&str>,
+    ) -> Result<bool, Fault> {
+        match NewThread::of(c, m, thread) {
+            Some(thread) => thread.open(pool, c).await.map(|()| true),
+            None => Ok(false),
+        }
+    }
 
     /// A Discord with the room 100, which knows the threads started there.
     #[derive(Default)]

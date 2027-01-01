@@ -40,6 +40,7 @@ use crate::ingress::ClientAddr;
 use crate::settings::present;
 use crate::{Fault, api, guard};
 
+pub(crate) use crate::events::posts::NO_REPLY;
 use crate::events::posts::RoomFile;
 use files::Uploads;
 use heads::Head;

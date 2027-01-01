@@ -90,8 +90,16 @@ pub(super) async fn stamp(state: &AppState, in_log: bool) -> Result<Vec<u8>, Fau
 // their unread posts, so an ordinary message is nothing for the Inbox.
 // An offer is done once its card is answered, and is found where that shows.
 // An edited post is told with its latest text. A deleted one has no pointer.
+// A bot's reply that stands for none (`$4`) is no activity.
 const POSTS: &str = "\
-    WITH candidates AS ( \
+    WITH silent AS MATERIALIZED ( \
+        SELECT i.room, m.msg->>'id' AS target \
+        FROM (SELECT room, min(pos) AS pos FROM croffle.inbox_posts WHERE kind = 'reply' \
+                AND received_at >= now() - interval '168 hours' GROUP BY room) i \
+        JOIN croffle.people_rooms r ON r.id = i.room \
+        CROSS JOIN LATERAL croffle.room_messages(r.timeline, r.past, r.past_count, i.pos) m \
+        WHERE m.msg->>'kind' = 'reply' AND m.msg->>'text' = $4 \
+    ), candidates AS ( \
         SELECT i.room, i.target, i.pos, i.received_at, s.id IS NOT NULL AS logged, \
             CASE WHEN $2 = ANY(i.mentions) THEN 'mention' ELSE i.kind END AS activity \
         FROM croffle.inbox_posts i \
@@ -99,11 +107,12 @@ const POSTS: &str = "\
         LEFT JOIN LATERAL (SELECT p.post->>'step' AS step FROM croffle.chat_events p \
             WHERE p.session_id = s.id AND p.room_seq > 0 AND p.room_seq > i.pos AND p.of_seq = 0 \
             ORDER BY p.room_seq LIMIT 1) e ON true \
-        WHERE i.kind = 'request' OR (i.kind = 'offer' AND NOT EXISTS ( \
+        WHERE (i.kind = 'request' OR (i.kind = 'offer' AND NOT EXISTS ( \
                 SELECT 1 FROM croffle.asking q WHERE q.room = i.room AND q.offer = i.target \
                     AND q.status <> 'pending')) OR (i.received_at >= now() - interval '168 hours' \
             AND ($2 = ANY(i.mentions) \
-                OR (i.kind = 'reply' AND e.step IS DISTINCT FROM 'message'))) \
+                OR (i.kind = 'reply' AND e.step IS DISTINCT FROM 'message')))) \
+          AND (i.room, i.target) NOT IN (SELECT room, target FROM silent) \
     ), marked AS ( \
         SELECT c.*, max(c.pos) FILTER (WHERE v.id IS NOT NULL) OVER (PARTITION BY c.room, c.activity, \
             CASE WHEN c.activity IN ('request', 'offer') THEN c.target END) AS seen \
@@ -196,6 +205,7 @@ pub(super) async fn items(
         .bind(viewer.id)
         .bind(viewer.username)
         .bind(in_log)
+        .bind(people::NO_REPLY)
         .fetch_all(&state.pool)
         .await?;
     let mut items = Vec::with_capacity(friends.len() + posts.len());

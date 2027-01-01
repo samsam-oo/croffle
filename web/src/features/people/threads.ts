@@ -10,6 +10,7 @@ import { searchKey } from "../roster/TreeDialogModel";
 import { handle } from "./address";
 import { rosterBot, shownText } from "./roomLog";
 import { chatParticipants, roomBotLabel } from "./roomMentions";
+import { isSilent } from "./roomRows";
 import {
   isDirectReview,
   memberLabel,
@@ -196,8 +197,11 @@ function thread(
   }
   const directOwner = direct ? (peerLabel ?? names[0]) : undefined;
   const message = room.messages.findLast(
-    ({ kind, deleted }) =>
-      kind !== "change" && kind !== "note" && deleted !== true,
+    (post) =>
+      post.kind !== "change" &&
+      post.kind !== "note" &&
+      post.deleted !== true &&
+      !isSilent(post),
   );
   const speaker =
     message === undefined ||
@@ -347,7 +351,8 @@ export function useThreads(
         message.kind === "change" ||
         message.kind === "note" ||
         message.deleted === true ||
-        (message.author === local.me && !message.via_bot)
+        (message.author === local.me && !message.via_bot) ||
+        isSilent(message)
       )
         continue;
       // A multi-address question is appended atomically in adjacent rows.

@@ -205,18 +205,27 @@ function hasChanges(kind: string, post: Post): boolean {
 }
 
 /**
+ * What a bot that chose to say nothing replies with, as between engines, where
+ * it ends the question (`posts::NO_REPLY` in the engine). It never shows.
+ */
+export const NO_REPLY = "(no reply)";
+
+/**
  * Whether `event` is a post that shows in a friend or group chat. What the
- * asker answered to an offer is there for the engines alone, and an edit, a
- * new name of the chat or the place of a deleted post is no message.
+ * asker answered to an offer and a bot's choice to say nothing are there for
+ * the engines alone, and an edit, a new name of the chat or the place of a
+ * deleted post is no message.
  */
 export function isShownPost({
   kind,
+  text,
   post,
-}: Pick<Event, "kind" | "post">): boolean {
+}: Pick<Event, "kind" | "text" | "post">): boolean {
   return (
     kind === "post" &&
     post?.step !== "confirm" &&
     post?.step !== "cancel" &&
+    !(post?.step === "reply" && text === NO_REPLY) &&
     post?.deleted !== true
   );
 }

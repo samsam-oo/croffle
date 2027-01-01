@@ -95,6 +95,7 @@ import {
 import { RoomNote } from "./RoomNote";
 import {
   isLine,
+  isSilent,
   liveRows,
   roomRows,
   type KnownPosts,
@@ -1008,7 +1009,8 @@ function RoomLog({
         (message) =>
           message.via_bot &&
           message.kind === "reply" &&
-          message.deleted !== true,
+          message.deleted !== true &&
+          !isSilent(message),
       ),
     [local],
   );

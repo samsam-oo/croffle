@@ -1330,6 +1330,7 @@ mod tests {
                         }
                         Err(lost) => format!("drawn:{id}:{}", lost.why.code()),
                     }),
+                    Piece::Ended => seen.push("|".to_owned()),
                     Piece::Fallback(next) => seen.push(format!("fallback:{next}")),
                     Piece::Steered(steered) => {
                         seen.push(format!("steered:{}", steered.user()));
@@ -1468,6 +1469,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                     Piece::Web { label, .. } => seen.push(label),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
+                    Piece::Ended => seen.push("|".to_owned()),
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Steered(steered) => {
                         seen.push(steered.user().to_string());
@@ -1689,6 +1691,7 @@ read -r l
                     }
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
+                    Piece::Ended => seen.push("|".to_owned()),
                     Piece::Fallback(next) => seen.push(format!("fallback:{next}")),
                 }
             }

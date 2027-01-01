@@ -826,6 +826,42 @@ async fn search_names_who_wrote_in_a_room_and_finds_nothing_only_servers_need() 
     setup.finish().await;
 }
 
+/// What stands for no reply ends the question on every server and is nothing to
+/// read on this one.
+#[tokio::test]
+async fn a_bot_that_says_nothing_is_no_news_in_a_room_of_the_log() {
+    let setup = Setup::start().await;
+    let (alice, bob, room) = (&setup.alice, &setup.bob, &setup.room);
+    setup.say(bob, "Thanks!").await;
+    setup.synced().await;
+    setup.switch_on().await;
+    let mut app = page(alice).await;
+    let before = tree(&mut app).await;
+    let mut silence = message(7, bob, "reply", "(no reply)");
+    silence["via_bot"] = json!(true);
+    inject(&setup.harness, room, &json!([silence])).await;
+    setup.synced().await;
+    let stored = cursor(&setup.pool(alice), room, 2).await;
+    let after = tree(&mut app).await;
+    let [before, after] = [&before, &after].map(|tree| entry(tree, room).expect("listed"));
+    for field in ["activity", "last_message"] {
+        assert_eq!(after[field], before[field], "{field}");
+        assert_ne!(after["activity"], stored);
+    }
+    let found = post(&mut app, SEARCH, &json!({"q":"no reply"})).await;
+    assert_eq!(found["results"], json!([]));
+
+    // A person may write just that.
+    setup.say(bob, "(no reply)").await;
+    setup.synced().await;
+    let found = post(&mut app, SEARCH, &json!({"q":"no reply"})).await;
+    assert_eq!(found["results"].as_array().expect("results").len(), 1);
+    let listed = tree(&mut app).await;
+    let listed = entry(&listed, room).expect("listed");
+    assert_eq!(listed["last_message"]["text"], "(no reply)");
+    setup.finish().await;
+}
+
 fn room_message<'a>(view: &'a Value, id: &Value, index: usize) -> &'a Value {
     &room(view, id)["messages"][index]
 }

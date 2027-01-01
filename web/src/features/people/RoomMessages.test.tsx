@@ -149,6 +149,25 @@ describe("what is written in a chat between people", () => {
     ).toHaveLength(2);
   });
 
+  it("shows nothing for a bot that gave no reply, nor that one is awaited", () => {
+    const question = post("lea", "Thanks!", { target: "kai", target_bot: 1 });
+    const silence = post("kai", "(no reply)", {
+      kind: "reply",
+      via_bot: true,
+      author_bot: 1,
+      reply_to: question.id,
+    });
+    const { log, show } = open([question]);
+    expect(log).toHaveTextContent("Waiting");
+    show([question, silence]);
+    expect(within(log).getAllByRole("article")).toHaveLength(1);
+    expect(log).not.toHaveTextContent("Waiting");
+    expect(log).not.toHaveTextContent("(no reply)");
+    // A person may write just that.
+    show([question, silence, post("kai", "(no reply)")]);
+    expect(log).toHaveTextContent("(no reply)");
+  });
+
   it("draws a finished mermaid block, and leaves one without its end as code", async () => {
     vi.stubGlobal("Worker", Worker);
     vi.stubGlobal(

@@ -46,6 +46,18 @@ fn recovery_keeps_the_gap_and_six_exchanges_not_six_event_rows() {
     }
 }
 
+/// A question left without a reply does not read as one still open.
+#[test]
+fn a_silent_reply_is_told_as_a_choice() {
+    let messages = [message(1, "assistant", ""), message(1, "user", "ok thanks")];
+    let block = continuation("", &messages, &[], 4096);
+    assert!(
+        block.contains(r#"{"assistant":"(chose to give no reply)"}"#),
+        "{block}"
+    );
+    assert!(!block.contains("NO_REPLY"), "{block}");
+}
+
 /// As once every exchange after the checkpoint was taken back.
 #[test]
 fn a_checkpoint_without_later_exchanges_still_leads_the_next_turn() {

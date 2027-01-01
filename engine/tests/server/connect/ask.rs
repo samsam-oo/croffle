@@ -1109,3 +1109,24 @@ async fn chatting_needs_a_consent_of_its_own() {
     env.denied(&reader.access, "ask", text, "forbidden").await;
     env.finish(&[&app.access, &reader.access]).await;
 }
+
+/// An app whose message needs no answer is told so, and does not wait or fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_is_told_that_the_bot_gave_no_reply() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.fakes.plan("claude", TOKEN_A, "deltas");
+    env.fakes.deltas(&["NO_REPLY"]);
+    let client = env.connect(env.alpha, &CHAT).await;
+    let answer = env.try_ask(&client.access, "Thanks!").await.expect("done");
+    assert_eq!(
+        answer,
+        json!({
+            "id": answer["id"], "answer": "", "session_id": answer["session_id"],
+            "status": "no_reply",
+        })
+    );
+    let session = answer["session_id"].as_i64().expect("chat ID");
+    assert_eq!(ending(&env.log(session).await), ("assistant", ""));
+    env.finish(&[&client.access, TOKEN_A]).await;
+}

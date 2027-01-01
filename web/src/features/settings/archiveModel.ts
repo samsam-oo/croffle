@@ -1,6 +1,7 @@
 import type { t as Translate } from "../../i18n";
 import type { Bot, ChatRoom, ChatTree, TreeChange } from "../connection";
 import { botLabels, shownTitle } from "../labels";
+import { isSilent } from "../people/roomRows";
 import type { SharedThread } from "../people/threads";
 import {
   archiveIndex,
@@ -197,6 +198,7 @@ export function archiveItems(
       const message = messages[at];
       if (
         message === undefined ||
+        isSilent(message) ||
         (message.kind !== "message" && message.kind !== "reply")
       )
         continue;

@@ -204,10 +204,11 @@ describe("useUnread", () => {
     const post = (
       cursor: number,
       author: string,
-      { authorBot = 0n, step = "message", batch = "" } = {},
+      { authorBot = 0n, step = "message", batch = "", text = "Hello" } = {},
     ) =>
       event(cursor, step === "note" ? "post_note" : "post", {
         botId: 0n,
+        text,
         post: create(PostSchema, {
           id: String(cursor),
           author,
@@ -227,6 +228,8 @@ describe("useUnread", () => {
       post(6, "kai", { batch: "both" }),
       post(7, "kai", { step: "confirm" }),
       post(8, "kai", { step: "note" }),
+      // The bot chose to say nothing.
+      post(9, "kai", { authorBot: 1n, step: "reply", text: "(no reply)" }),
     );
     expect(counts()).toEqual({});
     // The first was there before the user.

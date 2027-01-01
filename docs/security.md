@@ -7440,9 +7440,9 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
   as a stop: the answer is then posted once as a normal message, if the
   connection is unchanged. So a bystander cannot suppress an answer this
   way. If the event of a real stop is lost, the answer is posted too.
-- **A new Discord thread is named after the message** and opened before the
-  answer exists. Whoever can see the channel can read the name, as they can
-  the message. It stays when the message is deleted or no answer follows. A
+- **A new Discord thread is named after the message** and opened once
+  something is posted in it. Whoever can see the channel can read the name, as
+  they can the message. It stays when the message is deleted. A
   message that looks like it holds a credential gives the fixed name "대화"
   instead; the check is the heuristic one and can miss something.
 - **New Discord and Slack connections are open**

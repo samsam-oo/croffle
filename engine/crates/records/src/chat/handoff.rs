@@ -117,6 +117,7 @@ use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
 use super::{INTERRUPTED, chain, hidden, tree};
 use crate::Fault;
+use crate::events::posts::NO_REPLY;
 
 /// How a question to a friend's bot ended, for the turn that tells its asker.
 pub struct Outcome {
@@ -1455,6 +1456,12 @@ async fn claim_answer(
     } = outcome(tx, &room, &question, answer.as_deref()).await?;
     let mut text = String::from(if resumed { RESUMED } else { "" });
     match answer {
+        Some((answer, true)) if answer == NO_REPLY => {
+            let _ = write!(
+                text,
+                "No answer from {owner}’s bot {asked}:\n\nIt chose to say nothing."
+            );
+        }
         Some((answer, by_bot)) => {
             let _ = if by_bot {
                 write!(text, "Answer from {owner}’s bot {asked}:\n\n")

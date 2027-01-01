@@ -399,8 +399,8 @@ async fn a_call_that_is_not_allowed_is_refused_with_its_reason() {
     env.finish().await;
 }
 
-/// A caller whose reply is empty, fails, or is stopped, or whose device is
-/// revoked, brings in nobody.
+/// A caller whose reply fails or is stopped, or whose device is revoked,
+/// brings in nobody.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_without_a_stored_reply_brings_in_nobody() {
     let env = Env::start().await;
@@ -409,15 +409,11 @@ async fn a_caller_without_a_stored_reply_brings_in_nobody() {
     let room = env.group(lead, &[lead, bea], "Pair").await;
     let call = call(&[bea]);
     env.fakes.plan("claude", TOKEN_A, "deltas");
-    for (reply, ended) in [(None, "assistant"), (Some(SHAPED), "ai_failed")] {
-        let mut pieces = vec![call.as_str()];
-        pieces.extend(reply);
-        env.fakes.deltas_for(TOKEN_A, &pieces);
-        let turns = env.say(room, "누가 할래?").await;
-        assert_eq!(ending(&turns), ended, "{turns:?}");
-        assert_eq!(starts(&turns), [(lead, String::new())], "{turns:?}");
-        assert_eq!(env.answers("alpha"), [called(&[(bea, "Bea")])]);
-    }
+    env.fakes.deltas_for(TOKEN_A, &[&call, SHAPED]);
+    let turns = env.say(room, "누가 할래?").await;
+    assert_eq!(ending(&turns), "ai_failed", "{turns:?}");
+    assert_eq!(starts(&turns), [(lead, String::new())], "{turns:?}");
+    assert_eq!(env.answers("alpha"), [called(&[(bea, "Bea")])]);
 
     // The call is made; the next one waits for a decision.
     crate::support::approvals::store_approvals(&env.pool, env.device, lead, &["commands"]).await;
@@ -629,5 +625,56 @@ async fn the_next_run_waits_for_the_members_of_the_last_one() {
         .map(|(bot, _)| bot)
         .collect();
     assert_eq!(answering, [lead, bea, lead, bea]);
+    env.finish().await;
+}
+
+/// A bot that has nothing to say leaves the answers of the others alone,
+/// whether they were asked with it or called by it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_member_does_not_silence_the_others() {
+    let env = Env::start().await;
+    let lead = env.bot;
+    let (bea, _) = env.bot_with("Bea", TOKEN_B).await;
+    let room = env.group(lead, &[lead, bea], "Pair").await;
+    for token in [TOKEN_A, TOKEN_B] {
+        env.fakes.plan("claude", token, "deltas");
+    }
+    env.fakes.deltas_for(TOKEN_A, &["NO_REPLY"]);
+    env.fakes.deltas_for(TOKEN_B, &["바닷가가 좋아."]);
+    let turns = env.say(room, "@all 어디가 좋을까?").await;
+    let log = log(&turns);
+    assert!(log.contains(&entry("assistant", lead, "")), "{log:?}");
+    assert!(
+        log.contains(&entry("assistant", bea, "바닷가가 좋아.")),
+        "{log:?}"
+    );
+
+    let called = call(&[bea]);
+    for pieces in [&[called.as_str(), "NO_REPLY"][..], &[called.as_str()]] {
+        env.fakes.deltas_for(TOKEN_A, pieces);
+        let turns = env.say(room, "숙소는?").await;
+        let user = user_cursor(&turns).to_string();
+        assert_eq!(
+            self::log(&turns),
+            [
+                entry("user", lead, "숙소는?"),
+                entry("ai_started", lead, ""),
+                entry("assistant", lead, ""),
+                entry("ai_started", bea, &user),
+                entry("assistant", bea, "바닷가가 좋아."),
+            ]
+        );
+    }
+
+    // All of them may be silent, the called one too.
+    env.fakes.deltas_for(TOKEN_B, &["NO_REPLY"]);
+    let turns = env.say(room, "ㅇㅋ").await;
+    assert!(
+        turns
+            .iter()
+            .filter(|event| event.kind == "assistant")
+            .all(|event| event.text.is_empty())
+    );
+    assert!(turns.iter().all(|event| !event.text.contains("NO_REPLY")));
     env.finish().await;
 }

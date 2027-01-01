@@ -1,5 +1,5 @@
 import { dayStarts } from "../chat/days";
-import type { Attachments } from "../connection";
+import { NO_REPLY, type Attachments } from "../connection";
 import type { LiveAnswer } from "./live";
 import { isMine, newName, rosterBot } from "./roomLog";
 import type { Action, Local, Member, Message, PendingPost } from "./types";
@@ -22,6 +22,11 @@ function knownQuestion(known: KnownPosts, id: string): Message | undefined {
     at = post.reply_to;
   }
   return undefined;
+}
+
+/** Whether `message` stands for no reply. */
+export function isSilent({ kind, text, via_bot: viaBot }: Message): boolean {
+  return viaBot && kind === "reply" && text === NO_REPLY;
 }
 
 /** Each chain has one question. Follow immutable reply links, not the latest offer. */
@@ -314,7 +319,9 @@ export function roomRows(
         : [],
     ),
   );
-  const shown = messages.filter((message) => !isHidden(message));
+  const shown = messages.filter(
+    (message) => !isHidden(message) && !isSilent(message),
+  );
   const days = dayStarts(
     shown.map(({ id }) => ({ key: id, time: times.get(id) })),
     !older,

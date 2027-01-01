@@ -343,6 +343,9 @@ pub enum Piece {
     /// Pictures the model itself produced, 1 to [`MAX_IMAGES`] in order,
     /// shown as one gallery.
     Images(Vec<Picture>),
+    /// The message so far is a whole answer, and another one follows in the
+    /// same turn, as once a call in the background is done.
+    Ended,
     /// The CLI began to make a picture of its own, which it calls `id`. A
     /// [`Piece::Drawn`] of the same `id` follows unless the turn ends first.
     Drawing { id: String },
@@ -1666,6 +1669,14 @@ impl<'a> Turn<'a> {
     pub async fn another(&self) -> Result<(), Fault> {
         self.tx
             .send(Piece::Another)
+            .await
+            .map_err(|_| Fault::Unavailable)
+    }
+
+    /// Tells that the message so far is complete and the turn goes on.
+    pub async fn ended(&self) -> Result<(), Fault> {
+        self.tx
+            .send(Piece::Ended)
             .await
             .map_err(|_| Fault::Unavailable)
     }

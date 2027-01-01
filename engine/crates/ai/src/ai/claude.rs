@@ -363,6 +363,10 @@ pub(super) async fn run_child(
                 if offered.is_none() && background.is_empty() {
                     break;
                 }
+                // Steering marks where the next message begins itself.
+                if offered.is_none() {
+                    turn.ended().await?;
+                }
             }
             _ => {}
         }
@@ -1103,6 +1107,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_i
                         }));
                     }
                     Piece::Text(text) => seen.push(text),
+                    Piece::Ended => seen.push("|".to_owned()),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
@@ -1459,6 +1464,7 @@ echo '{"type":"result","subtype":"error_during_execution","is_error":true,"termi
                             let _sent = reply.send(Ok("listing".to_owned().into()));
                         }
                     }
+                    Piece::Ended => seen.push("|".to_owned()),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
                     Piece::Another | Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
@@ -1637,7 +1643,7 @@ done_
         )
         .await;
         assert_eq!(steered.session, Ok(SESSION.to_owned()));
-        assert_eq!(steered.seen, ["/run ls", "^7", "redirected", " done"]);
+        assert_eq!(steered.seen, ["/run ls", "^7", "redirected", "|", " done"]);
         assert_eq!(steered.outcome, Some(Ok(true)));
     }
 

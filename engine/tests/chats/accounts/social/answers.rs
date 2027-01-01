@@ -511,3 +511,46 @@ async fn delegation_and_one_time_consent_follow_the_exact_bots_without_legacy_ru
     drop(state);
     finish(harness).await;
 }
+
+/// A bot that chose to say nothing ends the question. The room gets an
+/// ordinary reply, which every engine takes, and its asker no news of it.
+#[tokio::test]
+async fn a_silent_answer_ends_the_question_and_is_no_news() {
+    let (harness, fakes, state) = with_worker().await;
+    let (alice, bob, _) = trio(&harness).await;
+    let [scout] = bots(&alice, ["Scout"]).await;
+    configure(&alice, &[&scout], &harness.pool, &fakes, "", TOKEN_A).await;
+    alice.post(SOCIAL, &grant(&bob, &[&scout])).await;
+    let mut chat = dm(&alice);
+    chat["fresh"] = json!(true);
+    chat["members"][0]["bot_id"] = scout.clone();
+    let id = &bob.post(SOCIAL, &chat).await["room"];
+    let mut ask = send(id, Some(&alice), "Thanks, that is all!", false);
+    bob.post(PEOPLE, &ask).await;
+    fakes.review(&json!({"kind":"silent"}).to_string());
+    for _ in 0..2 {
+        people::tick(&state).await.expect("answer once");
+    }
+    let snapshot = bob.get(PEOPLE).await;
+    let [question, reply] = messages(&snapshot) else {
+        panic!("one question and its end: {snapshot}")
+    };
+    assert_eq!(reply["reply_to"], question["id"]);
+    assert_eq!(reply["kind"], "reply");
+    assert_eq!(reply["text"], "(no reply)");
+    assert_eq!(fakes.lines(RECORD).len(), 1);
+    assert_eq!(bob.get("/api/inbox").await["items"], json!([]));
+
+    // The next answer is news as ever.
+    ask["text"] = json!("And when do we meet?");
+    bob.post(PEOPLE, &ask).await;
+    fakes.review(&json!({"kind":"reply","text":"At noon."}).to_string());
+    people::tick(&state).await.expect("answer");
+    let feed = bob.get("/api/inbox").await;
+    let items = feed["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{feed}");
+    assert_eq!(items[0]["body"], "At noon.");
+    assert_eq!(items[0]["count"], 1);
+    drop(state);
+    finish(harness).await;
+}

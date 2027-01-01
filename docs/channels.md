@@ -501,6 +501,11 @@ keep it on but silent, turn off **Answer automatically** on the
 **Answers** tab: the bot then answers nobody. Messages that would start an
 answer are still stored on the engine, for good, without using its AI.
 
+A bot may also leave a single message without an answer when none is needed,
+or when its instructions say so. Nothing is posted then; the typing sign and
+the processing reaction go, and no thread is opened
+([ADR 0395](adr/0395-turns-that-end-without-a-reply.md), proposed).
+
 The one-time upgrade opens the 12 memory, context, and app-tools defaults for
 existing managed Discord and Slack connections and channel overrides, without
 changing enabled state, access lists, grants, or triggers. There is no Apply
@@ -978,7 +983,7 @@ it then stays off.
 
 | Where the answer goes | What people see |
 |---|---|
-| Discord | Discord's typing indicator there. A new thread is [opened first](#new-threads-on-discord) |
+| Discord | Discord's typing indicator there, or in the channel while a [new thread](#new-threads-on-discord) is not open yet |
 | Slack, in a thread | That the bot is working and, if it takes longer, [its steps](#progress-and-stop-in-slack). Where Slack does not allow that, the status "입력 중…" |
 | Slack, not in a thread | A message "입력 중…" that turns into the answer |
 
@@ -1064,9 +1069,10 @@ such second look.
 
 ### New threads on Discord
 
-If the answer belongs in a new thread, the bot opens the thread as soon as
-it accepts the message. Typing and answer appear there, not in the channel.
-This is also so with **Show the bot typing** off.
+If the answer belongs in a new thread, the bot opens the thread once it has
+something to post there: the answer, a file, or the notice that an approval
+is waiting. Until then typing shows in the channel
+([ADR 0395](adr/0395-turns-that-end-without-a-reply.md), proposed).
 
 - The thread is named after the message: its first line with text, up to 80
   characters, without mentions. If nothing is left, or it looks like it
@@ -1074,9 +1080,9 @@ This is also so with **Show the bot typing** off.
 - If the thread cannot be opened, there is no answer, and none in the
   channel either, only the "Reaction when it failed" if you set one. Check
   the permission **Create Public Threads**.
-- If the answer fails or is held back afterwards, the thread stays without
-  one. croffle does not remove it; you can delete it in Discord.
-- Messages the bot does not answer open no thread.
+- Without an answer there is no thread: when it fails or is held back, or
+  the bot gives none. Only if posting fails right after the thread was opened
+  does it stay empty; you can delete it in Discord.
 
 ### What the app shows
 

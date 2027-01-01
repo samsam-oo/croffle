@@ -7,8 +7,8 @@
 //! subscribed. Everyone else gets what there was before.
 //!
 //! What a person sees as a message there is a post that is no answer to a
-//! bot's offer to ask its owner ([`shown`]): such an answer is for the servers
-//! alone. Notes and what later changes a post are no messages either. One
+//! bot's offer to ask its owner and no bot's choice to say nothing ([`shown`]):
+//! those are for the servers alone. Notes and what later changes a post are no messages either. One
 //! message to several bots is an entry for each ([`repeated`]).
 //!
 //! An edit is an entry with the new text, and the post keeps its own. Everyone
@@ -27,6 +27,19 @@ use crate::settings::{self, ROOMS_IN_LOG};
 use crate::state::Base;
 use crate::{Fault, guard};
 
+/// [`NO_REPLY`], for queries.
+#[macro_export]
+macro_rules! no_reply {
+    () => {
+        "(no reply)"
+    };
+}
+
+/// The text of a `reply` by a bot that chose to say nothing. It is an ordinary
+/// reply between engines: one from before it could be silent takes it, knows
+/// that the question is done, and shows these words. Any other shows nothing.
+pub const NO_REPLY: &str = no_reply!();
+
 /// Whether event `$e` of `croffle.chat_events` is a post people see.
 #[macro_export]
 macro_rules! shown {
@@ -36,7 +49,13 @@ macro_rules! shown {
             $e,
             ".kind = 'post' AND ",
             $e,
-            ".post->>'step' NOT IN ('confirm', 'cancel'))"
+            ".post->>'step' NOT IN ('confirm', 'cancel') AND NOT (",
+            $e,
+            ".post->>'step' = 'reply' AND ",
+            $e,
+            ".text = '",
+            $crate::no_reply!(),
+            "'))"
         )
     };
 }

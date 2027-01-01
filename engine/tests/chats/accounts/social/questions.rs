@@ -553,6 +553,15 @@ async fn an_answer_starts_one_turn_of_the_chat_that_asked() {
         ]
     );
 
+    // That the bot chose to say nothing is a result too.
+    let room = setup.ask("Thanks!").await;
+    setup.answer(&room, "reply", "(no reply)", true).await;
+    assert_eq!(asker.pass().await, 1);
+    assert_eq!(
+        asker.texts(setup.session, "friend_result").await[2],
+        "No answer from bob’s bot Guide:\n\nIt chose to say nothing."
+    );
+
     // While the message is taken back the result waits.
     let taken = setup.new_chat("Taken").await;
     let turn = asker.begin(taken, setup.scout, "Ask Guide.").await;
@@ -602,7 +611,7 @@ async fn an_answer_starts_one_turn_of_the_chat_that_asked() {
     asker.tick().await;
     assert_eq!(asker.pass().await, 1);
     assert_eq!(
-        asker.texts(setup.session, "friend_result").await[2],
+        asker.texts(setup.session, "friend_result").await[3],
         "No answer from bob’s bot Guide:\n\nThe chat with it was closed first."
     );
     let body = json!({"op":"ask", "target":setup.target(&setup.maps), "text":"Which map?"});

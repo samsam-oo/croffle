@@ -334,6 +334,9 @@ async fn discord_reads_the_room_the_thread_or_the_direct_message() {
         let old = json!([posted_in(room, "150", GUILD_USER, text)]);
         live.recall(&path, Duration::ZERO, old);
     }
+    // Another answer opened it before.
+    let threads = &live.fake.threads;
+    threads.lock().expect("threads").insert("204".to_owned());
     let question = |id: &str| Incoming {
         room: GUILD_ROOM.to_owned(),
         ..message(id, GUILD_USER, "what broke?")
@@ -374,6 +377,41 @@ async fn discord_reads_the_room_the_thread_or_the_direct_message() {
         assert_eq!(names(&live.reads()), expected, "case {at}");
         let refused = &live.replies()[first + 2..first + 4];
         assert!(refused.iter().all(Result::is_err), "case {at}");
+    }
+    live.db.drop().await;
+}
+
+/// The thread that the answer is about to open has no messages yet, which is
+/// not the same as one that cannot be read.
+#[tokio::test]
+async fn a_discord_thread_that_is_not_open_yet_is_empty() {
+    let read = [r#"/discord {"op":"thread"}"#];
+    let live = reader("discord", "thread", &read).await;
+    let path = format!("channels/{GUILD_ROOM}/messages");
+    for (at, (id, thread, empty)) in [
+        ("207", Value::Null, true),
+        (
+            "208",
+            json!({ "id": "208", "type": 11, "parent_id": GUILD_ROOM }),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut root = posted_in(GUILD_ROOM, id, GUILD_USER, "what broke?");
+        root["thread"] = thread;
+        live.recall(&path, Duration::ZERO, json!([root]));
+        let m = Incoming {
+            room: GUILD_ROOM.to_owned(),
+            ..message(id, GUILD_USER, "what broke?")
+        };
+        assert_eq!(live.process(&live.state, &m).await, Ok(()), "{id}");
+        if empty {
+            assert!(live.found(at).0.is_empty(), "{id}");
+        } else {
+            assert!(live.replies()[at].is_err(), "{id}");
+        }
     }
     live.db.drop().await;
 }

@@ -118,7 +118,8 @@ const TOOLS: &[Tool] = &[
                       still finishes, so do not send the same request again. Returns the \
                       message ID, the whole answer, and the chat's session_id. With status \
                       approval_pending, a command waits for the owner's approval in Croffle and \
-                      has not run.",
+                      has not run. With status no_reply, the bot finished without saying \
+                      anything, which is no failure.",
     },
     Tool {
         op: Op::GetInbox,
@@ -559,6 +560,8 @@ async fn ask(
     if let Some(approval) = reply.approval_id {
         result["status"] = "approval_pending".into();
         result["approval_id"] = approval.into();
+    } else if reply.silent {
+        result["status"] = "no_reply".into();
     }
     Ok(result)
 }

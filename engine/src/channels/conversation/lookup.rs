@@ -168,7 +168,12 @@ impl Lookups {
         let query = history::parse_action(platform, action)?;
         let target = target(source, &query.op)?;
         typing.step(Step::Lookup);
-        let read = history::read(source.pool, source.c, target, &query).await;
+        let read = match history::read(source.pool, source.c, target, &query).await {
+            Err(_) if query.op == "thread" && unopened(source, target).await => Ok(json!({
+                "messages": [], "next_cursor": null, "partial": false, "direction": "older",
+            })),
+            read => read,
+        };
         let read = read.and_then(|page| untrusted(&page));
         if read.is_err() {
             typing.step(Step::LookupFailed);
@@ -184,6 +189,29 @@ async fn still(source: &Source<'_>) -> Result<(), Fault> {
         Err(Fault::Unavailable) => Ok(()),
         current => current,
     }
+}
+
+/// Whether the thread below the message of `source` is not there because the
+/// answer has yet to open it. Discord answers a read of it like an outage, so
+/// the message itself has to tell.
+async fn unopened(source: &Source<'_>, target: Target<'_>) -> bool {
+    if source.opens.is_none() {
+        return false;
+    }
+    let id = source.m.id.as_str();
+    let room = Target {
+        thread: None,
+        ..target
+    };
+    let fields = json!({ "message": id });
+    let Ok(query) = history::parse(&source.c.config.provider, "message", fields) else {
+        return false;
+    };
+    history::read(source.pool, source.c, room, &query)
+        .await
+        .is_ok_and(|page| {
+            page["messages"][0]["id"] == id && page["messages"][0]["thread"].is_null()
+        })
 }
 
 /// Whether the answer of `source` is seen in `thread` alone.

@@ -439,14 +439,14 @@ async fn an_automatic_reply_uploads_to_its_bound_destination() {
         .expect("platform result JSON");
     assert_eq!(result["message"], GUILD_POSTED);
     assert!(replies[1].is_err(), "a repeated upload must not run again");
-    let posted = live.calls();
     assert_eq!(
-        posted
-            .iter()
-            .filter(|(method, _)| method == "channels/600/messages")
-            .count(),
-        2,
-        "the file and the final answer both go to the current channel"
+        names(&live.calls()),
+        [
+            "channels/100/messages/600/threads",
+            "channels/600/messages",
+            "channels/600/messages"
+        ],
+        "the file opens the thread, and the final answer follows it there"
     );
     live.db.drop().await;
 }

@@ -43,7 +43,7 @@ use serde_json::{Map, Value, json};
 
 use super::parse;
 use crate::auth::Auth;
-use crate::channels::commands::{self, Operation};
+use crate::channels::commands::{self, NewThread, Operation};
 use crate::channels::registry::{self, Connection, Grant};
 use crate::channels::{directory, history, kept};
 use crate::guides::{answering, any, holds};
@@ -316,6 +316,8 @@ pub struct PlatformDestination {
     pub incoming_thread: Option<String>,
     pub message: String,
     pub dm: bool,
+    /// `thread`, if the answer has yet to open it.
+    pub opens: Option<Arc<NewThread>>,
 }
 
 /// Executes an extended platform action at `destination`, returning `None`

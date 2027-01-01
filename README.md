@@ -2011,6 +2011,11 @@ keeps your draft; without a keyboard, clear the draft to get the Stop
 button back (proposed
 [ADR 0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md)).
 
+A bot can also give no reply when none is needed, such as to a closing "ok",
+or when you ask it to stay quiet unless there is news. The chat then shows no
+message and you get no alert; what it did, approvals and failures still show
+([ADR 0395](docs/adr/0395-turns-that-end-without-a-reply.md), proposed).
+
 In a private group of your own bots, just write: the lead answers at once. When
 another participant suits part of your message better, or you ask for
 several views or speak to everyone, the lead can bring others in; they
@@ -5423,7 +5428,8 @@ and recall for it, or make a bot for
 the app. Every bot shares your user profile.
 
 An app waits for the bot's answer, and for your approval where the bot
-asks for one. If the app gives up first, the bot goes on, and the answer
+asks for one. A bot that has nothing to say ends without a reply, and the app
+is told so. If the app gives up first, the bot goes on, and the answer
 is in the chat; asking again sends a second message. Messages use the
 bot's AI account like your own, without a limit per app.
 

@@ -44,6 +44,7 @@ mod asking;
 mod compact;
 mod parallel;
 mod runaway;
+mod silence;
 mod steering;
 mod usage;
 

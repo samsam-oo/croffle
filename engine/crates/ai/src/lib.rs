@@ -21,6 +21,7 @@ pub mod ai {
     pub mod login;
     pub mod lookup;
     pub mod review;
+    pub mod silence;
     pub mod state;
     pub mod steer;
     pub mod warm;
