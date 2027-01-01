@@ -5,16 +5,17 @@ use super::super::super::rejoin::close;
 use super::rejoin::acquaint;
 use super::*;
 
-/// The whole ordered document of `node`.
+/// The whole ordered document of `node`, or null before the room arrives there.
 async fn messages(node: &Node, room: &Value) -> Value {
     sqlx::query_scalar(
         "SELECT croffle.room_document(timeline, past)->'messages' \
          FROM croffle.local_rooms WHERE id = $1",
     )
     .bind(room.as_str())
-    .fetch_one(&node.engine.harness.pool)
+    .fetch_optional(&node.engine.harness.pool)
     .await
     .expect("the document")
+    .unwrap_or_default()
 }
 
 /// Both have the same `count` messages in the same places.
