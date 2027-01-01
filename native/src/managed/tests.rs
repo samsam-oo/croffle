@@ -236,10 +236,12 @@ cat >/dev/null
     fn serve(stream: TcpStream, world: &Lock<World>) {
         crate::rpc::testing::serve(stream, |request| {
             assert_eq!(request.key, "ab".repeat(32));
-            assert_eq!(request.meta.scopes, ALL);
             assert_eq!(request.meta.port, 0);
             assert!(request.meta.cookie.is_empty());
             let method = RpcMethod::try_from(request.meta.method).expect("method");
+            // A real engine refuses scopes where they mean nothing.
+            let negotiates = matches!(method, RpcMethod::NodesList | RpcMethod::NodeSetScopes);
+            assert_eq!(request.meta.scopes, if negotiates { ALL } else { 0 });
             let body = String::from_utf8(request.body).expect("JSON domain value");
             let mut world = lock(world);
             if world.offline {

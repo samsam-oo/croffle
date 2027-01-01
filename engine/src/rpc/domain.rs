@@ -133,7 +133,9 @@ fn validate(method: RpcMethod, meta: &RpcInvoke, size: usize) -> Result<(), Faul
     }
     if (method != ImageDownload && meta.index != 0)
         || (method == ImageDownload && meta.index as usize >= images::MAX_IMAGES)
-        || (meta.scopes != 0 && !matches!(method, NodesList | NodeSetScopes | NodeSetName))
+        || (meta.scopes != 0
+            && !matches!(method, NodesList | NodeSetScopes | NodeSetName)
+            && !from_installed_app(method, meta.scopes))
         || meta.scopes & !crate::node_wire::ALL != 0
         || (!meta.etag.is_empty()
             && !matches!(
@@ -154,6 +156,17 @@ fn validate(method: RpcMethod, meta: &RpcInvoke, size: usize) -> Result<(), Faul
         return Err(Fault::Invalid);
     }
     Ok(())
+}
+
+/// The desktop app up to 1.0.4 sends every scope with all it asks about its
+/// own node. Here they mean nothing: [`headers`] drops them.
+fn from_installed_app(method: RpcMethod, scopes: u32) -> bool {
+    use RpcMethod::*;
+    scopes == crate::node_wire::ALL
+        && matches!(
+            method,
+            LinkedNodeGet | LinkedNodeInvite | BotsList | DeviceRevoke
+        )
 }
 
 /// Preserve only trusted handshake context; the argument cannot introduce

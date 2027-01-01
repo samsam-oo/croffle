@@ -64,7 +64,7 @@ fn unrelated_metadata_and_unexpected_arguments_are_invalid() {
             ..invocation(RpcMethod::BotsList)
         },
         RpcInvoke {
-            scopes: 31,
+            scopes: 1,
             ..invocation(RpcMethod::BotsList)
         },
         RpcInvoke {
@@ -111,6 +111,42 @@ fn unrelated_metadata_and_unexpected_arguments_are_invalid() {
         validate(RpcMethod::Unspecified, &RpcInvoke::default(), 0),
         Err(Fault::Invalid)
     );
+}
+
+#[test]
+fn scopes_of_installed_desktop_apps_are_accepted_and_dropped() {
+    let origin = origin(HeaderMap::new());
+    for (method, target) in [
+        (RpcMethod::LinkedNodeGet, 0),
+        (RpcMethod::LinkedNodeInvite, 0),
+        (RpcMethod::BotsList, 0),
+        (RpcMethod::DeviceRevoke, 7),
+    ] {
+        let sent = |scopes| RpcInvoke {
+            target,
+            scopes,
+            ..invocation(method)
+        };
+        assert_eq!(validate(method, &sent(31), 0), Ok(()), "{method:?}");
+        let adapted = headers(&origin, method, &sent(31)).expect("headers");
+        assert!(!adapted.contains_key(nodes::SCOPES_HEADER), "{method:?}");
+        for scopes in [1, 30, 32, 63, u32::MAX] {
+            let refused = validate(method, &sent(scopes), 0);
+            assert_eq!(refused, Err(Fault::Invalid), "{method:?} {scopes}");
+        }
+    }
+    // The app never calls these.
+    for method in [
+        RpcMethod::NodeInvite,
+        RpcMethod::DevicesList,
+        RpcMethod::BotCreate,
+    ] {
+        let meta = RpcInvoke {
+            scopes: 31,
+            ..invocation(method)
+        };
+        assert_eq!(validate(method, &meta, 0), Err(Fault::Invalid));
+    }
 }
 
 #[test]

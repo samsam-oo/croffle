@@ -1314,6 +1314,123 @@ async fn a_device_pairs_only_one_linked_node() {
     harness.finish().await;
 }
 
+/// One call as the desktop app 1.0.3 and 1.0.4 sends it: with every scope,
+/// whatever the method.
+async fn from_installed_app(
+    addr: SocketAddr,
+    key: &str,
+    method: v1::RpcMethod,
+    target: i64,
+    body: Option<&Value>,
+) -> RawResponse {
+    with_scopes(addr, key, method, target, body, 31).await
+}
+
+async fn with_scopes(
+    addr: SocketAddr,
+    key: &str,
+    method: v1::RpcMethod,
+    target: i64,
+    body: Option<&Value>,
+    scopes: u32,
+) -> RawResponse {
+    let input = body.map_or_else(Vec::new, |body| {
+        croffle_proto::encode_value(body.to_string().as_bytes()).expect("body")
+    });
+    let meta = v1::RpcInvoke {
+        method: method as i32,
+        target,
+        scopes,
+        ..Default::default()
+    };
+    support::domain::invoke(addr, key, meta, &input).await
+}
+
+/// Status, invite, bots, list, set scopes, and revoke, in the app's order.
+#[tokio::test]
+async fn installed_desktop_apps_can_set_up_this_computer_as_a_node() {
+    use v1::RpcMethod::{
+        BotsList, DeviceRevoke, LinkedNodeGet, LinkedNodeInvite, NodeSetScopes, NodesList,
+    };
+
+    let harness = Harness::start().await;
+    let addr = harness.addr();
+    let (device_id, key) = pair(&harness, Kind::Device).await;
+    let call = async |method, target, body: Option<Value>| {
+        from_installed_app(addr, &key, method, target, body.as_ref()).await
+    };
+    let linked = async |node: Option<i64>| {
+        let response = call(LinkedNodeGet, 0, None).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        assert_eq!(
+            parse(&response),
+            json!({"device_id": device_id, "node_id": node})
+        );
+    };
+    post(
+        addr,
+        "/api/bots",
+        &[JSON, &bearer(&key)],
+        r#"{"name":"Helper"}"#,
+    )
+    .await;
+
+    linked(None).await;
+    let bots = call(BotsList, 0, None).await;
+    assert_eq!(bots.status, 200, "{bots:?}");
+    let bot = parse(&bots)[0]["id"].as_i64().expect("bot ID");
+
+    let invite = call(LinkedNodeInvite, 0, Some(json!({}))).await;
+    assert_eq!(invite.status, 200, "{invite:?}");
+    let token = parse(&invite)["token"].as_str().expect("token").to_owned();
+    let (node, node_key) = paired_node(addr, &token).await;
+    linked(Some(node)).await;
+
+    // The scopes sent along grant nothing; only the body of a grant does.
+    let granted = async |scopes: u32, bot_ids: Value| {
+        let response = call(NodesList, 0, None).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        let nodes = parse(&response);
+        assert_eq!(nodes[0]["id"], node);
+        assert_eq!(nodes[0]["scopes"], scopes);
+        assert_eq!(nodes[0]["bot_ids"], bot_ids);
+        assert_eq!(nodes[0]["effective"], 0);
+        assert_eq!(nodes[0]["online"], false);
+    };
+    granted(0, Value::Null).await;
+    let setup = json!({"scopes": 31, "bot_ids": null});
+    let set = call(NodeSetScopes, node, Some(setup)).await;
+    assert_eq!(set.status, 200, "{set:?}");
+    granted(31, Value::Null).await;
+    let edit = json!({
+        "scopes": 2, "bot_ids": [bot], "expected": {"scopes": 31, "bot_ids": null},
+    });
+    let set = call(NodeSetScopes, node, Some(edit.clone())).await;
+    assert_eq!(set.status, 200, "{set:?}");
+    granted(2, json!([bot])).await;
+    call(NodeSetScopes, node, Some(edit))
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+
+    // The node itself still may not do any of this.
+    for (method, target, body) in [
+        (LinkedNodeGet, 0, None),
+        (BotsList, 0, None),
+        (LinkedNodeInvite, 0, Some(json!({}))),
+        (DeviceRevoke, node, Some(json!({}))),
+    ] {
+        let refused = from_installed_app(addr, &node_key, method, target, body.as_ref()).await;
+        assert_eq!(refused.status, 403, "{method:?} {refused:?}");
+    }
+
+    let revoked = call(DeviceRevoke, node, Some(json!({}))).await;
+    assert_eq!(revoked.status, 200, "{revoked:?}");
+    linked(None).await;
+    let again = call(LinkedNodeInvite, 0, Some(json!({}))).await;
+    assert_eq!(again.status, 200, "{again:?}");
+    harness.finish().await;
+}
+
 /// An older or expired invite pairs nothing, also after the linked node was
 /// removed, and removing the node leaves its device paired.
 #[tokio::test]
