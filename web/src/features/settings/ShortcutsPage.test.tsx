@@ -292,6 +292,52 @@ it("clears one, resets one, and resets all after a question", async () => {
   expect(shortcutLabel("newChat")).toBe("Ctrl+N / Ctrl+Shift+O");
 });
 
+describe("the keys of a message field", () => {
+  const rows = async () => {
+    const [first] = within(await showPage()).getAllByRole("region");
+    if (first === undefined) throw new Error("The page lists no keys.");
+    return within(first);
+  };
+
+  it("come first, and cannot be changed", async () => {
+    const keys = await rows();
+    expect(keys.getByRole("heading")).toHaveTextContent("Message field");
+    expect(keys.getByText("Shift + Enter")).toBeVisible();
+    expect(keys.queryByRole("button")).toBeNull();
+  });
+
+  it("are the other way round on an iPad, where Enter adds a line", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      configurable: true,
+      value: 5,
+    });
+    try {
+      const keys = await rows();
+      expect(keys.getByText("⌘Enter")).toBeVisible();
+      expect(
+        keys.getByText("Enter", { selector: "[aria-hidden]" }),
+      ).toBeVisible();
+    } finally {
+      Reflect.deleteProperty(navigator, "maxTouchPoints");
+    }
+  });
+
+  it("are found by a search", async () => {
+    const user = userEvent.setup();
+    await showPage();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search shortcuts" }),
+      "new line",
+    );
+    expect(screen.getByText("Shift + Enter")).toBeVisible();
+    expect(screen.queryByText("Send")).toBeNull();
+    expect(screen.queryByText("No matching shortcuts")).toBeNull();
+  });
+});
+
 describe("search and changed shortcuts", () => {
   it("searches command names and current keys, ignoring case and key spacing", async () => {
     const user = userEvent.setup();

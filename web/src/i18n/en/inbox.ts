@@ -4,6 +4,8 @@ export default {
   "inbox.accept": "Accept",
   "inbox.alerts.chat": "Chat notifications",
   "inbox.alerts.important": "Important activity",
+  "inbox.alerts.important.hint":
+    "Approval requests, questions, and work that failed.",
   "inbox.alerts.loadFailed": "Could not load notification settings.",
   "inbox.alerts.loading": "Loading notification settings…",
   "inbox.alerts.mode.always": "Always",
@@ -16,9 +18,11 @@ export default {
     other: "{count} minutes",
   },
   "inbox.alerts.replies": "Replies",
+  "inbox.alerts.replies.hint": "When a bot has replied.",
   "inbox.alerts.saveFailed":
     "Could not save this change. Check your connection and try again.",
   "inbox.alerts.scheduled": "Scheduled replies",
+  "inbox.alerts.scheduled.hint": "Reminders and the results of scheduled work.",
   "inbox.answer.failed": "Could not send your answer.",
   "inbox.answer.send": "Send answer",
   "inbox.answer.sending": "Sending…",

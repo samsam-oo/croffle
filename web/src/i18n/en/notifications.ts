@@ -10,6 +10,8 @@ export default {
   "notifications.security": "Security · key-read alerts",
   "notifications.security.hint":
     "Notify you when a bot reads a key from the Vault.",
+  "notifications.test": "Test notification",
+  "notifications.test.hint": "Check that notifications reach this device.",
   "notifications.test.action": "Send a test notification",
   "notifications.test.body":
     "This is a test. This device can get notifications.",
@@ -52,6 +54,9 @@ export default {
   "notifications.test.failed":
     "Could not confirm that the test was sent. If none arrived, try again.",
   "notifications.notify": "Notify this device",
+  "notifications.notify.hint": "Also while the app is closed.",
+  "notifications.notify.hint.windows":
+    "Also while the window is closed, as long as the app is running.",
   "notifications.checking": "Checking",
   "notifications.unknown": "Not known right now.",
   "notifications.offline": "Connect to the engine to see this.",

@@ -5,6 +5,10 @@ export default {
   "shortcuts.group.chats": "채팅 목록",
   "shortcuts.group.chat": "열린 채팅",
   "shortcuts.group.writing": "글쓰기",
+  "shortcuts.message": "메시지 입력",
+  "shortcuts.message.send": "보내기",
+  "shortcuts.message.send.hint": "한글을 조합하는 중에는 보내지 않아요.",
+  "shortcuts.message.newLine": "줄 바꾸기",
   "shortcuts.newChat": "새 채팅",
   "shortcuts.quickChat": "빠른 채팅",
   "shortcuts.quickChat.refused":

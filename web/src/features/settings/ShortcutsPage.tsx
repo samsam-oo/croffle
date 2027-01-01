@@ -10,8 +10,8 @@ import {
   type RefObject,
 } from "react";
 
-import { onComputer } from "../../computer";
-import { formatNumber, listFormat, useT } from "../../i18n";
+import { onAppleTouch, onComputer } from "../../computer";
+import { formatNumber, listFormat, useT, type PlainKey } from "../../i18n";
 import {
   apple,
   bindingLabel,
@@ -25,6 +25,7 @@ import {
   resetShortcuts,
   SettingsGroup,
   SettingsPage,
+  SettingsRow,
   SettingsSection,
   SHORTCUT_GROUPS,
   shortcutAvailable,
@@ -169,20 +170,77 @@ function BindingKeys({ name }: { readonly name: Shortcut }) {
   return bindings.map((binding) => {
     const label = bindingLabel(binding, digits);
     return (
-      <kbd
-        key={label}
-        className="
-          rounded-sm border border-border bg-background px-2 py-1 font-sans
-          text-xs font-medium whitespace-nowrap text-foreground
-        "
-      >
-        <span aria-hidden="true">
-          {apple() ? label : label.replaceAll("+", " + ")}
-        </span>
-        <span className="sr-only">{spoken(binding, digits)}</span>
-      </kbd>
+      <Key key={label} spoken={spoken(binding, digits)}>
+        {apple() ? label : label.replaceAll("+", " + ")}
+      </Key>
     );
   });
+}
+
+function Key({
+  spoken: name,
+  children,
+}: {
+  readonly spoken: string;
+  readonly children: string;
+}) {
+  return (
+    <kbd
+      className="
+        rounded-sm border border-border bg-background px-2 py-1 font-sans
+        text-xs font-medium whitespace-nowrap text-foreground
+      "
+    >
+      <span aria-hidden="true">{children}</span>
+      <span className="sr-only">{name}</span>
+    </kbd>
+  );
+}
+
+interface MessageKey {
+  readonly title: PlainKey;
+  readonly hint?: PlainKey;
+  readonly keys: string;
+  readonly spoken: string;
+}
+
+/**
+ * The keys of a message field, which are not to change: what Enter does
+ * depends on the device (see `useMessageField`).
+ */
+function messageKeys(): readonly MessageKey[] {
+  const breaksLines = onAppleTouch();
+  return [
+    {
+      title: "shortcuts.message.send",
+      hint: "shortcuts.message.send.hint",
+      keys: breaksLines ? "⌘Enter" : "Enter",
+      spoken: breaksLines ? "Command Enter" : "Enter",
+    },
+    {
+      title: "shortcuts.message.newLine",
+      keys: breaksLines ? "Enter" : "Shift + Enter",
+      spoken: breaksLines ? "Enter" : "Shift Enter",
+    },
+  ];
+}
+
+function MessageKeys({ rows }: { readonly rows: readonly MessageKey[] }) {
+  const t = useT();
+  return (
+    <SettingsSection title={t("shortcuts.message")}>
+      <SettingsGroup>
+        {rows.map(({ title, hint, keys, spoken: name }) => (
+          <SettingsRow
+            key={title}
+            label={t(title)}
+            description={hint === undefined ? undefined : t(hint)}
+            control={<Key spoken={name}>{keys}</Key>}
+          />
+        ))}
+      </SettingsGroup>
+    </SettingsSection>
+  );
 }
 
 function RefusalText({ refusal }: { readonly refusal: Refusal }) {
@@ -568,6 +626,13 @@ export function ShortcutsPage() {
     ].join(" ");
     return needle === "" || searchText(text).includes(needle);
   });
+  const messages = onlyChanged
+    ? []
+    : messageKeys().filter(({ title, keys }) =>
+        searchText(`${t("shortcuts.message")} ${t(title)} ${keys}`).includes(
+          needle,
+        ),
+      );
 
   const save = (
     name: Shortcut,
@@ -682,7 +747,7 @@ export function ShortcutsPage() {
           }}
         />
       </SettingsSection>
-      {visible.length === 0 ? (
+      {visible.length === 0 && messages.length === 0 ? (
         <SettingsSection>
           <ShortcutEmpty
             onClear={() => {
@@ -693,6 +758,7 @@ export function ShortcutsPage() {
           />
         </SettingsSection>
       ) : null}
+      {messages.length === 0 ? null : <MessageKeys rows={messages} />}
       {SHORTCUT_GROUPS.map((group) => {
         const commands = visible.filter(
           (name) => shortcutCommand(name).group === group.id,
