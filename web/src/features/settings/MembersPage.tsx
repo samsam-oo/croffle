@@ -8,7 +8,7 @@ import {
   SettingsPage,
   SettingsRow,
   SettingsSection,
-  DetailDialog,
+  DetailPage,
 } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { canManage, MemberAccess, roles } from "../people/MemberAccess";
@@ -130,9 +130,9 @@ export function MembersPage({
               {notice}
             </PairingDialog>
           ) : (
-            <DetailDialog
+            <DetailPage
+              local
               title={t("settings.members.access")}
-              description={t("settings.members.access.hint")}
               returnFocus={returnFocus}
               onClose={close}
             >
@@ -147,7 +147,7 @@ export function MembersPage({
                   done={close}
                 />
               )}
-            </DetailDialog>
+            </DetailPage>
           )}
         </DialogExit>
       </SettingsSection>

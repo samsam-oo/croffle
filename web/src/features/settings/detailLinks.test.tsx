@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { NO_NOTIFICATIONS } from "../../test/notifications";
+import { findPage, pageBack, queryPage } from "../../test/settings";
 import type { Bot, Device } from "../connection";
 import type { Computer } from "../shell/computer";
 import { navigate } from "../shell/navigation";
@@ -194,6 +195,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     case "/api/ai/learning":
     case "/api/ai/permissions":
       return json(200, { bots: [] });
+    case "/api/ai/asking/answers":
+      return json(200, { answers: [], total: 0, next: null });
     case "/api/ai/helper":
       return json(200, { account_id: null, model: "" });
     default:
@@ -485,9 +488,7 @@ describe("channel links", () => {
     stubPhone();
     const user = userEvent.setup();
     openAt(`${list}/new/slack`);
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Add channel" }),
-    );
+    const dialog = within(await findPage("Add channel"));
     const kind = (name: string) => dialog.getByRole("button", { name });
     expect(kind("Slack")).toHaveAttribute("aria-pressed", "true");
 
@@ -496,31 +497,38 @@ describe("channel links", () => {
     await user.click(dialog.getByLabelText("Bot token"));
     await user.paste("fake-discord-token");
     await travel(-1);
-    expect(address()).toBe(`${list}/new/slack`);
+    expect(address()).toBe(`${list}/new/discord`);
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(address()).toBe(`${list}/new/slack`);
+    });
     expect(kind("Slack")).toHaveAttribute("aria-pressed", "true");
     expect(dialog.getByLabelText("Bot token")).toHaveValue("");
     expect(dialog.getByLabelText("App-level token")).toHaveValue("");
 
     await user.click(dialog.getByLabelText("Bot token"));
     await user.paste("fake-slack-token");
-    await travel(1);
+    await user.click(kind("Discord"));
     expect(address()).toBe(`${list}/new/discord`);
     expect(kind("Discord")).toHaveAttribute("aria-pressed", "true");
     // Neither Slack's token nor the one typed here before comes back.
     expect(dialog.getByLabelText("Bot token")).toHaveValue("");
 
-    // A press outside does not lose what is typed; the sheet has no Cancel.
     await user.click(dialog.getByLabelText("Bot token"));
     await user.paste("fake-discord-token");
-    fireEvent.pointerDown(document.body);
+    await user.click(pageBack());
+    await user.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
     expect(dialog.getByLabelText("Bot token")).toHaveValue(
       "fake-discord-token",
     );
-    await user.click(dialog.getByRole("button", { name: "Close" }));
-    expect(
-      screen.queryByRole("dialog", { name: "Add channel" }),
-    ).not.toBeInTheDocument();
-    expect(address()).toBe(list);
+    await user.click(pageBack());
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(queryPage("Add channel")).toBeNull();
+      expect(address()).toBe(list);
+    });
     expect(engine.changes).toEqual([]);
   });
 
@@ -598,7 +606,7 @@ describe("links to other details", () => {
       root: "mcp",
       detail: "new",
       opener: "Add server",
-      shown: { role: "dialog", name: "Add MCP server" },
+      shown: { role: "region", name: "Add MCP server" },
     },
     {
       root: "integrations",
@@ -949,8 +957,8 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
 });
 
 describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
-  // A sheet has no Cancel.
-  it.each(["Escape", "Close", ...(kind === "phone" ? [] : ["Cancel"])])(
+  // The page of a phone has no Cancel.
+  it.each(["Escape", "its way back", ...(kind === "phone" ? [] : ["Cancel"])])(
     "closes with %s into the list, and Back leaves the list",
     async (how) => {
       if (kind === "phone") stubPhone();
@@ -968,28 +976,26 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
         expect(add).toBeEnabled();
       });
       await user.click(add);
-      const dialog = await screen.findByRole("dialog", {
-        name: "Add MCP server",
-      });
+      const page = await findPage("Add MCP server");
       expect(address()).toBe("/settings/mcp/new");
 
       if (how === "Escape") await user.keyboard("{Escape}");
-      else await user.click(within(dialog).getByRole("button", { name: how }));
+      else if (how === "Cancel") {
+        await user.click(within(page).getByRole("button", { name: how }));
+      } else await user.click(pageBack());
       await waitFor(() => {
-        expect(dialog).not.toBeInTheDocument();
+        expect(page).not.toBeInTheDocument();
         expect(address()).toBe(list);
         expect(add).toHaveFocus();
       });
       expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
 
-      // Nothing the dialog added is left behind the list.
+      // Nothing the page added is left behind the list.
       await travel(-1);
       expect(address()).toBe(kind === "phone" ? "/settings" : "/chats/20");
       await travel(1);
       expect(address()).toBe(kind === "phone" ? list : "/chats/21");
-      expect(
-        screen.queryByRole("dialog", { name: "Add MCP server" }),
-      ).not.toBeInTheDocument();
+      expect(queryPage("Add MCP server")).toBeNull();
       expect(engine.changes).toEqual([]);
     },
   );
@@ -1015,7 +1021,7 @@ describe.each([
     next: `${APP_ID}/edit`,
   },
 ])(
-  "the dialog of /settings/$root on a $kind",
+  "the page of /settings/$root on a $kind",
   ({ kind, root, name, detail, section, next }) => {
     const title = "Integrations";
     const sharedPage = "/settings/integrations";
@@ -1030,18 +1036,18 @@ describe.each([
       });
     }
 
-    async function inDialog() {
-      return within(await screen.findByRole("dialog", { name }));
+    async function inPage() {
+      return within(await findPage(name));
     }
 
-    function expectNoDialog() {
-      expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+    function expectNoPage() {
+      expect(queryPage(name)).toBeNull();
     }
 
-    /** Waits until the dialog alone has closed, back to the row it is of. */
+    /** Waits until the page alone has closed, back to the row it is of. */
     async function expectList(path = list) {
       await waitFor(() => {
-        expectNoDialog();
+        expectNoPage();
         expect(address()).toBe(path);
       });
       expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
@@ -1060,46 +1066,44 @@ describe.each([
       const page = openAt(list);
       await user.click(await row());
       expect(
-        (await inDialog()).getByRole("button", { name: "Bot access" }),
+        (await inPage()).getByRole("button", { name: "Bot access" }),
       ).toHaveAttribute("aria-pressed", "true");
       expect(address()).toBe(`${list}/${detail}`);
-      await user.click(
-        (await inDialog()).getByRole("button", { name: section }),
-      );
+      await user.click((await inPage()).getByRole("button", { name: section }));
       expect(address()).toBe(`${list}/${next}`);
 
       if (kind === "phone") {
         // Phone sections share one entry: Back returns to the list.
         await travel(-1);
         expect(address()).toBe(list);
-        expectNoDialog();
+        expectNoPage();
         expect(await row()).toBeVisible();
         await travel(1);
       } else {
-        await user.click(
-          (await inDialog()).getByRole("button", { name: "Close" }),
-        );
+        await findPage(name);
+        await user.click(pageBack());
         await expectList();
         await user.click(await row());
         await user.click(
-          (await inDialog()).getByRole("button", { name: section }),
+          (await inPage()).getByRole("button", { name: section }),
         );
       }
       expect(address()).toBe(`${list}/${next}`);
       expect(
-        (await inDialog()).getByRole("button", { name: section }),
+        (await inPage()).getByRole("button", { name: section }),
       ).toHaveAttribute("aria-pressed", "true");
 
       page.unmount();
       render(<Harness />);
       expect(
-        (await inDialog()).getByRole("button", { name: section }),
+        (await inPage()).getByRole("button", { name: section }),
       ).toHaveAttribute("aria-pressed", "true");
       expect(address()).toBe(`${list}/${next}`);
 
-      // Escape closes the dialog, not Settings below it, once it has the focus.
+      // Escape closes the page, not Settings below it, once it has the focus.
+      const open = await findPage(name);
       await waitFor(() => {
-        expect(screen.getByRole("dialog", { name })).toHaveFocus();
+        expect(open).toContainElement(document.activeElement as HTMLElement);
       });
       await user.keyboard("{Escape}");
       await expectList();
@@ -1114,24 +1118,21 @@ describe.each([
       await user.click(await screen.findByRole("button", { name: title }));
       expect(address()).toBe(sharedPage);
       await user.click(await row());
-      await user.click(
-        (await inDialog()).getByRole("button", { name: section }),
-      );
+      await user.click((await inPage()).getByRole("button", { name: section }));
       expect(address()).toBe(`${list}/${next}`);
-      await user.click(
-        (await inDialog()).getByRole("button", { name: "Close" }),
-      );
+      await findPage(name);
+      await user.click(pageBack());
       await expectList(sharedPage);
 
       await travel(-1);
       expect(address()).toBe(start);
-      expectNoDialog();
+      expectNoPage();
       if (kind === "phone") {
         expect(screen.getByRole("button", { name: title })).toBeVisible();
       }
       await travel(1);
       expect(address()).toBe(kind === "phone" ? sharedPage : "/");
-      expectNoDialog();
+      expectNoPage();
     });
 
     it("goes back once when closed twice before the browser answers", async () => {
@@ -1142,7 +1143,8 @@ describe.each([
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: title }));
       await user.click(await row());
-      const close = (await inDialog()).getByRole("button", { name: "Close" });
+      await findPage(name);
+      const close = pageBack();
       fireEvent.click(close);
       fireEvent.click(close);
       await expectList(sharedPage);
@@ -1152,7 +1154,7 @@ describe.each([
       expect(address()).toBe(kind === "phone" ? start : "/chats/20");
       await travel(1);
       expect(address()).toBe(kind === "phone" ? sharedPage : "/chats/21");
-      expectNoDialog();
+      expectNoPage();
     });
 
     it("closes a direct link into the list, not off the page", async () => {
@@ -1160,22 +1162,19 @@ describe.each([
       window.history.replaceState(null, "", "/chats/21");
       window.history.pushState(null, "", `${list}/${detail}`);
       render(<Harness />);
-      await user.click(
-        (await inDialog()).getByRole("button", { name: section }),
-      );
+      await user.click((await inPage()).getByRole("button", { name: section }));
       expect(address()).toBe(`${list}/${next}`);
-      await user.click(
-        (await inDialog()).getByRole("button", { name: "Close" }),
-      );
+      await findPage(name);
+      await user.click(pageBack());
       await expectList();
 
-      // The list took the link's place, so neither way leads to the dialog.
+      // The list took the link's place, so neither way leads to the page.
       await travel(-1);
       expect(address()).toBe("/chats/21");
-      expectNoDialog();
+      expectNoPage();
       await travel(1);
       expect(address()).toBe(kind === "phone" ? list : "/");
-      expectNoDialog();
+      expectNoPage();
     });
 
     it("closes into the list in place after a reload", async () => {
@@ -1189,20 +1188,19 @@ describe.each([
 
       page.unmount();
       render(<Harness />);
-      await user.click(
-        (await inDialog()).getByRole("button", { name: "Close" }),
-      );
+      await findPage(name);
+      await user.click(pageBack());
       await expectList();
 
       // The list the dialog was opened from is still behind the one that
       // took the dialog's place: closing went nowhere.
       await travel(-1);
       expect(address()).toBe(kind === "phone" ? sharedPage : start);
-      expectNoDialog();
+      expectNoPage();
       if (kind === "phone") {
         await travel(-1);
         expect(address()).toBe(start);
-        expectNoDialog();
+        expectNoPage();
       }
     });
   },

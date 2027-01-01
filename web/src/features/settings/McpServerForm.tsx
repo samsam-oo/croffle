@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type SubmitEvent,
 } from "react";
 
@@ -11,19 +12,17 @@ import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Checkbox,
+  DetailPage,
   DialogBody,
   DialogCancel,
-  DialogContent,
   DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
-  SettingsSelect,
-  Textarea,
-  useUnsaved,
   type InputProps,
+  SettingsSelect,
   type SettingsSelectProps,
+  Textarea,
   type TextareaProps,
+  useUnsaved,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
 import { displayLabels } from "../labels";
@@ -839,6 +838,8 @@ interface AddServerProps extends Pick<ServerFormProps, "nodes" | "servers"> {
   readonly adding: boolean;
   /** Why the engine refused the registration, if it did. */
   readonly failure: string | null;
+  readonly returnFocus: RefObject<HTMLElement | null>;
+  readonly onClose: () => void;
   readonly onAdd: (
     name: string,
     target: api.Target,
@@ -848,27 +849,20 @@ interface AddServerProps extends Pick<ServerFormProps, "nodes" | "servers"> {
 }
 
 /**
- * The panel of the "Add MCP server" dialog; its parent owns the `Dialog`,
- * which Cancel closes at once and anything else only asks to, once something
- * was entered. Every opening starts with an empty form. React bubbles its
- * keys through the portal to the Settings window, whose shortcuts
- * (Ctrl/Cmd+F) would leave the page under the dialog, so they stop here;
- * Radix hears Escape on the document first.
+ * The page that adds an MCP server. Cancel closes it at once and anything else
+ * only asks to, once something was entered. Every opening starts with an empty
+ * form.
  */
-export function AddServer(props: AddServerProps) {
+export function AddServer({ returnFocus, onClose, ...props }: AddServerProps) {
   return (
-    <DialogContent
-      aria-describedby={undefined}
-      aria-busy={props.adding || undefined}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-      }}
+    <DetailPage
+      title={t("mcp.form.title")}
+      busy={props.adding}
+      returnFocus={returnFocus}
+      onClose={onClose}
     >
-      <DialogHeader>
-        <DialogTitle>{t("mcp.form.title")}</DialogTitle>
-      </DialogHeader>
       <AddServerForm {...props} />
-    </DialogContent>
+    </DetailPage>
   );
 }
 
@@ -887,7 +881,7 @@ function AddServerForm({
   adding,
   failure,
   onAdd,
-}: AddServerProps) {
+}: Omit<AddServerProps, "returnFocus" | "onClose">) {
   const [name, setName] = useState("");
   const [connection, setConnection] = useState(NO_CONNECTION);
   const [suggested] = useState<api.Access>(() =>
@@ -896,10 +890,11 @@ function AddServerForm({
   const [access, setAccess] = useState(suggested);
   const { blocked } = standing(nodes, undefined, connection);
   useUnsaved(
-    name.trim() !== "" ||
-      connection.nodeId !== undefined ||
-      connection.url.trim() !== "" ||
-      access?.join() !== suggested?.join(),
+    !busy &&
+      (name.trim() !== "" ||
+        connection.nodeId !== undefined ||
+        connection.url.trim() !== "" ||
+        access?.join() !== suggested?.join()),
   );
 
   return (

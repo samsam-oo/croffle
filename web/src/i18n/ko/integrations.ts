@@ -22,7 +22,6 @@ export default {
   "integrations.account": "계정",
   "integrations.account.named": "계정 {name}",
   "integrations.account.via": "제공자: {provider}",
-  "integrations.account.sheet": "봇, 이름, 로그인",
   "integrations.account.held":
     "Composio에는 아직 연결되어 있어요. 봇은 사용할 수 없어요.",
   "integrations.account.broken":

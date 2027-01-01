@@ -3,7 +3,6 @@ import type { Area } from "../messages";
 export default {
   "mcp.title": "MCP servers",
   "mcp.list": "Servers",
-  "mcp.server": "MCP server",
   "mcp.serverOf": "Server {name}",
   "mcp.engine": "Engine",
   "mcp.empty": "No MCP servers yet.",

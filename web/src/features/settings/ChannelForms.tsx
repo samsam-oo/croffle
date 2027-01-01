@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type SubmitEvent,
 } from "react";
 
@@ -13,16 +14,15 @@ import {
   Button,
   buttonVariants,
   Checkbox,
-  CopyButton,
   cn,
+  CopyButton,
+  DetailPage,
   DialogBody,
   DialogCancel,
-  DialogContent,
   DialogFooter,
-  DialogHeader,
-  DialogTitle,
   SettingsRow,
   SettingsSelect,
+  useUnsaved,
 } from "../../ui";
 import { Disclosure } from "../chat/Disclosure";
 import type { Bot } from "../connection";
@@ -602,28 +602,27 @@ interface AddChannelProps {
   ) => Promise<string | null>;
   /** Called with that ID, unless the form that sent it was left meanwhile. */
   readonly onAdded: (id: string | null) => void;
+  readonly returnFocus: RefObject<HTMLElement | null>;
+  readonly onClose: () => void;
 }
 
-/**
- * The panel of the "Add channel" dialog; its parent owns the `Dialog`. Keys
- * stop here, so the Settings window's shortcuts never act under it. A press
- * outside does not lose a credential typed in it.
- */
-export function AddChannel({ held, ...props }: AddChannelProps) {
+/** The page that adds a channel. Leaving it asks first once it has a text. */
+export function AddChannel({
+  held,
+  returnFocus,
+  onClose,
+  ...props
+}: AddChannelProps) {
   return (
-    <DialogContent
+    <DetailPage
+      title={t("channels.add")}
       dismiss="buttons"
-      aria-describedby={undefined}
-      aria-busy={held || undefined}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-      }}
+      busy={held}
+      returnFocus={returnFocus}
+      onClose={onClose}
     >
-      <DialogHeader>
-        <DialogTitle>{t("channels.add")}</DialogTitle>
-      </DialogHeader>
       <AddChannelForm {...props} />
-    </DialogContent>
+    </DetailPage>
   );
 }
 
@@ -637,7 +636,7 @@ function AddChannelForm({
   onBusy,
   onAdd,
   onAdded,
-}: Omit<AddChannelProps, "held">) {
+}: Omit<AddChannelProps, "held" | "returnFocus" | "onClose">) {
   const ownerId = useId();
   const nameField = useRef<HTMLInputElement>(null);
   /** The request this form waits for; null again once its kind is left. */
@@ -669,6 +668,13 @@ function AddChannelForm({
   /** The error code of the last try. */
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The secret of a hook is made up here, so nothing typed goes with it.
+  useUnsaved(
+    !busy &&
+      (name.trim() !== "" ||
+        secrets.app_token !== "" ||
+        (provider !== "incoming" && secrets.token !== "")),
+  );
   const [seen, setSeen] = useState(provider);
   if (seen !== provider) {
     // A credential typed for one platform never goes to another.

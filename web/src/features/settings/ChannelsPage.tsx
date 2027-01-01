@@ -14,8 +14,6 @@ import { t } from "../../i18n";
 import {
   Badge,
   Button,
-  Dialog,
-  DialogTrigger,
   SettingsGroup,
   SettingsPage,
   SettingsSection,
@@ -33,7 +31,7 @@ import {
 import { AddChannel } from "./ChannelForms";
 import * as api from "./channels";
 import { ChannelStore } from "./channelStore";
-import { useSettingsDetail } from "./detailRoute";
+import { useSettingsSheet } from "./detailRoute";
 import { Announcer } from "./McpPage";
 import { Problem } from "./Problem";
 
@@ -154,8 +152,8 @@ export function ChannelsPage({
   );
   /** What the store held before this page loaded it, which may be old. */
   const [before] = useState(channels);
-  const { id: openId, view, show } = useSettingsDetail("channels");
-  /** The engine is asking the platform: the dialog stays. */
+  const { id: openId, view, show, close } = useSettingsSheet("channels");
+  /** The engine is asking the platform: the form stays. */
   const [held, setHeld] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const labels = useMemo(() => botLabels(bots), [bots]);
@@ -268,49 +266,44 @@ export function ChannelsPage({
     <SettingsPage
       title={t("channels.title")}
       action={
-        <Dialog
-          instant
-          open={adding}
-          onOpenChange={(next) => {
-            if (held) return;
+        <Button
+          ref={addButton}
+          size="sm"
+          disabled={channels === null || hint !== null}
+          aria-describedby={hint === null ? undefined : hintId}
+          onClick={() => {
             setNote(null);
-            if (next) show(NEW, kind);
-            else show(null);
+            show(NEW, kind);
           }}
         >
-          <DialogTrigger asChild>
-            <Button
-              ref={addButton}
-              size="sm"
-              disabled={channels === null || hint !== null}
-              aria-describedby={hint === null ? undefined : hintId}
-            >
-              <Plus aria-hidden="true" className="size-4" />
-              {t("channels.add")}
-            </Button>
-          </DialogTrigger>
-          {adding ? (
-            <AddChannel
-              provider={kind}
-              onProvider={(next) => {
-                show(NEW, next);
-              }}
-              bots={bots}
-              labels={labels}
-              botId={botId}
-              connections={connections}
-              held={held}
-              onBusy={setHeld}
-              onAdd={(config, secrets) => store.add(config, secrets)}
-              onAdded={(added) => {
-                // Back leads to the list, not to a form already sent.
-                show(added, null, "replace");
-              }}
-            />
-          ) : null}
-        </Dialog>
+          <Plus aria-hidden="true" className="size-4" />
+          {t("channels.add")}
+        </Button>
       }
     >
+      {adding ? (
+        <AddChannel
+          provider={kind}
+          onProvider={(next) => {
+            show(NEW, next);
+          }}
+          bots={bots}
+          labels={labels}
+          botId={botId}
+          connections={connections}
+          held={held}
+          onBusy={setHeld}
+          onAdd={(config, secrets) => store.add(config, secrets)}
+          onAdded={(added) => {
+            // Back leads to the list, not to a form already sent.
+            show(added, null, "replace");
+          }}
+          returnFocus={addButton}
+          onClose={() => {
+            close();
+          }}
+        />
+      ) : null}
       <Announcer note={note} />
       <SettingsSection
         id={CHANNELS_ID}

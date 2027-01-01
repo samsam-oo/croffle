@@ -12,7 +12,7 @@ import {
   Checkbox,
   ConfirmButton,
   ConfirmDialog,
-  DetailDialog,
+  DetailPage,
   DialogCancel,
   SettingsSelect,
 } from "../../ui";
@@ -160,6 +160,22 @@ export function VaultEditor({
     ),
   );
   const active = useRef<AbortController | null>(null);
+  // Typed secrets count too, but are kept nowhere else for it.
+  const choices = JSON.stringify([
+    name,
+    origin,
+    expiry,
+    source,
+    auto,
+    desktop,
+    selected,
+    itemType,
+    adapter,
+    replace,
+    rows.map(({ field }) => field),
+  ]);
+  const [opened] = useState(choices);
+  const dirty = choices !== opened || rows.some(({ value }) => value !== "");
   useLayoutEffect(
     () => () => {
       active.current?.abort();
@@ -302,9 +318,11 @@ export function VaultEditor({
     });
   };
   return (
-    <DetailDialog
+    <DetailPage
       instant
+      local
       dismiss="buttons"
+      dirty={!busy && dirty}
       title={title}
       description={t("vault.editor.hint")}
       action={
@@ -313,7 +331,6 @@ export function VaultEditor({
         </ConfirmButton>
       }
       onClose={onClose}
-      onEscape={undefined}
       returnFocus={returnFocus}
       footer={
         <>
@@ -616,7 +633,7 @@ export function VaultEditor({
           <FormProblem key={tries}>{problem && t(problem)}</FormProblem>
         )}
       </form>
-    </DetailDialog>
+    </DetailPage>
   );
 }
 

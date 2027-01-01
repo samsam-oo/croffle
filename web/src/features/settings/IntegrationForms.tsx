@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type SubmitEvent,
 } from "react";
 
@@ -12,9 +13,9 @@ import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
+  DetailPage,
   DialogBody,
   DialogCancel,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -798,9 +799,10 @@ function AccountForm({
   const [userMissing, setUserMissing] = useState(false);
   const needsUserId = existing?.needsUserId === true;
   useUnsaved(
-    label.trim() !== unnamed ||
-      userId.trim() !== "" ||
-      access?.join() !== suggested?.join(),
+    !busy &&
+      (label.trim() !== unnamed ||
+        userId.trim() !== "" ||
+        access?.join() !== suggested?.join()),
   );
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -954,9 +956,12 @@ export function ConnectApp({
   profileId,
   reconnect,
   full,
+  busy,
+  returnFocus,
   onAddProfile,
   onBusy,
   onDone,
+  onClose,
 }: {
   readonly engineKey: string;
   readonly profiles: readonly api.Profile[];
@@ -969,11 +974,15 @@ export function ConnectApp({
   readonly reconnect: api.Account | null;
   /** The engine stores no further account. */
   readonly full: boolean;
+  /** A request of it runs, so it stays. */
+  readonly busy: boolean;
+  readonly returnFocus: RefObject<HTMLElement | null>;
   /** Goes to the form for a new profile instead. */
   readonly onAddProfile: () => void;
   readonly onBusy: (busy: boolean) => void;
   /** It is stored; `oldKept` if the provider still holds the old sign-in. */
   readonly onDone: (done: Done, oldKept: boolean) => void;
+  readonly onClose: () => void;
 }) {
   const profileField = useId();
   /** The newest sign-in asked for; answers to older ones are dropped. */
@@ -1219,7 +1228,7 @@ export function ConnectApp({
   const failureNote = failure === null ? null : failureText(failure);
 
   let title = t("integrations.new.title");
-  let description: string | null = null;
+  let description: string | undefined;
   if (reconnect !== null) {
     title = t("integrations.reconnect.named", {
       name: api.accountName(reconnect),
@@ -1236,14 +1245,14 @@ export function ConnectApp({
   }
 
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{title}</DialogTitle>
-        {description === null ? null : (
-          <DialogDescription>{description}</DialogDescription>
-        )}
-      </DialogHeader>
-
+    <DetailPage
+      local
+      title={title}
+      description={description}
+      busy={busy}
+      returnFocus={returnFocus}
+      onClose={onClose}
+    >
       {step.kind === "choose" ? (
         <DialogBody>
           {gone ? (
@@ -1495,6 +1504,6 @@ export function ConnectApp({
           </AccountForm>
         )
       ) : null}
-    </>
+    </DetailPage>
   );
 }
