@@ -160,7 +160,7 @@ impl AppState {
         &self.ai
     }
 
-    /// The chat's drain gate, closed by a development reload.
+    /// The installation-wide admission and reconnect gate.
     pub fn drain(&self) -> &crate::chat::Drain {
         self.chat.drain()
     }
@@ -191,7 +191,9 @@ impl AppState {
         accounts: Accounts,
         drain: chat::Drain,
     ) -> Self {
-        let base = Base::new(pool, accounts);
+        let mut base = Base::new(pool, accounts);
+        base.drain = drain.clone();
+        let nodes = nodes.with_drain(drain.clone());
         let chat = Chat::new(
             base.pool.clone(),
             base.events.clone(),
@@ -343,6 +345,16 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Candidate readiness without app routes, recovery, or background workers.
+pub(crate) fn readiness_router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz).fallback(method_not_allowed))
+        .fallback(not_found)
+        .layer(middleware::from_fn(harden))
+        .layer(middleware::from_fn(access_log))
+        .with_state(state)
+}
+
 /// Checks shared by bootstrap, external protocols and RPC: no query, and
 /// [`origin_guard`].
 async fn guard(request: Request, next: Next) -> Response {
@@ -389,6 +401,12 @@ async fn app_versions() -> Response {
 async fn healthz(State(state): State<AppState>, uri: Uri) -> Response {
     if uri.query().is_some() {
         return json(StatusCode::BAD_REQUEST, r#"{"error":"bad_request"}"#);
+    }
+    if state.drain().stopping() {
+        return json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"status":"unavailable"}"#,
+        );
     }
     match db::ping(&state.pool, HEALTH_DB_TIMEOUT).await {
         Ok(()) => json(StatusCode::OK, r#"{"status":"ok"}"#),

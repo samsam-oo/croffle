@@ -185,8 +185,8 @@ list, closed until the user opens it,
 below a line that tells how many calls there were in a row, and live
 reply text revealed
 smoothly, and development reloads that let running replies finish (a turn
-cut by an engine stop fails as `interrupted`; work between bots then
-starts once more), several tool calls of one reply at the same time when
+cut by an engine stop ends as `interrupted`; only eligible work
+[starts again](adr/0419-engine-updates.md)), several tool calls of one reply at the same time when
 they cannot affect each other, an agent-only `/job` tool for commands that
 go on in the background on a node (neither tried with a real AI CLI), and a
 built-in

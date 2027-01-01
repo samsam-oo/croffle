@@ -11,7 +11,8 @@
 //! message is dropped (refused, failed, or panicked): the messages behind
 //! it then still wait for every entry before it, so nothing overtakes and
 //! a dropped message never blocks or lingers. Nothing here is stored:
-//! messages still queued are lost when the engine stops. Taking messages back
+//! ordinary accepted direct messages have separate durable recovery metadata,
+//! while unaccepted typed actions are lost when the engine stops. Taking messages back
 //! ([`Queue::cut_in`]) goes before all that wait.
 //!
 //! A socket message first in line may [`Slot::open`] a running turn of its

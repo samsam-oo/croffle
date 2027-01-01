@@ -13,6 +13,9 @@ use crate::support::engine::{
 };
 use crate::support::{self, FAKE_PASSWORD, TestDb, TestServer};
 
+#[cfg(unix)]
+mod drain;
+
 /// The engine's key variable.
 const SECRET_KEY: &str = "CROFFLE_SECRET_KEY";
 
@@ -40,6 +43,7 @@ async fn unknown_arguments_are_usage_errors() {
         &["serve"][..],
         &["--help"][..],
         &["healthcheck", "extra"][..],
+        &["upgrade-check", "extra"][..],
         &["HEALTHCHECK"][..],
         &["pair"][..],
         &["pair", "admin"][..],

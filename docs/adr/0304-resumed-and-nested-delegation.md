@@ -1,6 +1,8 @@
 # 0304 — Resumed and nested delegation
 
 - Status: proposed
+- Amended in part by [0419](0419-engine-updates.md) (proposed):
+  tighter safety checks before restarting a job or report.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 3, other automatic turns may hand on work too, within
   limits.

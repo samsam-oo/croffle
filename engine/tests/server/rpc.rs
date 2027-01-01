@@ -40,6 +40,7 @@ static ARGUMENT_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(()
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 mod acp;
+mod drain;
 mod reactions;
 
 struct Env {

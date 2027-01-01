@@ -397,7 +397,7 @@ async fn stop_ends_every_running_call_and_none_logs_an_outcome_after() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_late_answer_allows_retry_of_a_failed_command_but_not_a_successful_one() {
+async fn a_late_answer_cannot_repeat_successful_or_partially_failed_commands() {
     let mut setup = Setup::start("claude", ApprovalMode::Auto, 1, |_| Vec::new()).await;
     let env = &setup.env;
     let (node, worker) = &mut setup.nodes[0];
@@ -437,12 +437,18 @@ async fn a_late_answer_allows_retry_of_a_failed_command_but_not_a_successful_one
     env.fakes.actions(&[first, retry]);
     let chat = env.chat.clone();
     let pass = tokio::spawn(async move { schedule::pass(&chat, &Channels::default()).await });
-    let (id, command) = tokio::time::timeout(WAIT, task(worker))
-        .await
-        .expect("retry");
-    assert_eq!(command, "make publish");
-    worker.answer(id, "[exit status 0]", false).await;
-    assert_eq!(pass.await.expect("pass"), Ok(1));
+    tokio::select! {
+        next = task(worker) => panic!("repeated command: {}", next.1),
+        result = pass => assert_eq!(result.expect("pass"), Ok(1)),
+    }
+    let replies = answers(env, "claude");
+    assert_eq!(replies.len(), 5);
+    assert!(
+        replies[3..]
+            .iter()
+            .all(|(_, text)| text.contains("conflict")),
+        "{replies:?}"
+    );
     setup.finish().await;
 }
 

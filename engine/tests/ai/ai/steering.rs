@@ -324,6 +324,18 @@ async fn unknown_steering_is_reported_and_never_replayed() {
     assert_eq!(stored.texts("user"), ["first", "second", "third"]);
     assert_eq!(stored.texts("ai_started"), ["", third.as_str()]);
     assert!(stored.texts("ai_steered").is_empty());
+    croffle_engine::chat::recover(&env.pool)
+        .await
+        .expect("restart after uncertain steering");
+    assert_eq!(
+        croffle_engine::chat::schedule::pass(
+            &env.chat,
+            &croffle_engine::channels::Channels::default()
+        )
+        .await,
+        Ok(0),
+        "neither the uncertain steering nor answered messages are replayed",
+    );
     env.finish(&[]).await;
 }
 

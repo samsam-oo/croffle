@@ -263,7 +263,7 @@ async fn work_that_may_have_sent_something_is_not_repeated() {
         (r#"/mcp call {"service":"Gmail","tool":"SEND"}"#, true),
         ("/slack history", false),
         ("/mcp list", false),
-        ("/shell command", false),
+        ("/shell command", true),
     ] {
         let id = receipt(&asked(&env, &[delegate(scout, SCOUT_BRIEF)]).await[0]);
         env.fakes.plan("codex", TOKEN_B, "gate");
@@ -272,8 +272,14 @@ async fn work_that_may_have_sent_something_is_not_repeated() {
         chat::recover(&env.pool).await.expect("recover");
         if !sent {
             replies(&env, TOKEN_B).await;
+            replies(&env, TOKEN_A).await;
+        } else {
+            // The target gets a read-only unknown notice, not its job again.
+            env.fakes.plan("codex", TOKEN_B, "reply");
+            env.fakes.plan("codex", TOKEN_A, "reply");
+            pass(&env).await;
+            assert!(prompt_of(&env, "bravo").contains("interrupted-unknown"));
         }
-        replies(&env, TOKEN_A).await;
         let (state, _, _, fault) = job(&env, id, scout).await;
         let expected = if sent {
             ("failed", Some(chat::INTERRUPTED))
@@ -291,7 +297,9 @@ async fn work_that_may_have_sent_something_is_not_repeated() {
     dropped(&env, env.session, TOKEN_A, 0).await;
     logged(&env, env.bot, env.session, "/slack send").await;
     chat::recover(&env.pool).await.expect("recover");
-    assert_eq!(pass(&env).await, 0);
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    pass(&env).await;
+    assert!(prompt_of(&env, "alpha").contains("interrupted-unknown"));
     assert_eq!(handoff(&env, id).await.0, "done");
     env.finish().await;
 }
@@ -326,7 +334,10 @@ async fn a_turn_that_started_others_is_not_repeated() {
     let id = receipt(&asked(&env, &[delegate(scout, SCOUT_BRIEF)]).await[0]);
     gives(scout_session, TOKEN_B, &note).await;
     env.fakes.plan("codex", TOKEN_A, "reply");
-    assert_eq!(pass(&env).await, 2, "Scribe's message and the report");
+    // Scribe's message, the report and an independent read-only unknown
+    // notice may share this pass; delivery count is not the work contract.
+    env.fakes.plan("codex", TOKEN_B, "reply");
+    pass(&env).await;
     let (failed, _, _, fault) = job(&env, id, scout).await;
     assert_eq!(
         (failed.as_str(), fault.as_deref()),
@@ -339,7 +350,8 @@ async fn a_turn_that_started_others_is_not_repeated() {
     replies(&env, TOKEN_B).await;
     gives(env.session, TOKEN_A, &delegate(scribe, SCRIBE_BRIEF)).await;
     assert_eq!(handoff(&env, id).await.0, "done");
-    replies(&env, TOKEN_A).await;
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    pass(&env).await;
     assert_eq!(texts(&env, scribe_session, "assignment").await.len(), 1);
     replies(&env, TOKEN_A).await;
     let reports = texts(&env, env.session, "report").await;
@@ -655,7 +667,9 @@ async fn a_restart_does_not_repeat_a_job_that_waits() {
     env.fakes.release_loop();
     chat::recover(&env.pool).await.expect("recover");
 
-    replies(&env, TOKEN_A).await;
+    env.fakes.plan("codex", TOKEN_B, "reply");
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    pass(&env).await;
     assert_eq!(state(&env, root, scout).await, "waiting");
     chat::recover(&env.pool).await.expect("recover");
     cut(&env, scout_session, TOKEN_B).await;

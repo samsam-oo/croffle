@@ -967,14 +967,13 @@ and history keep working, and starts no scheduled turn or work between
 bots until the new build runs. Once nothing is pending it exits and
 the newest successful build starts; a message sent in that moment is
 refused, so send it again after the reload. A drain has no limit of
-its own beyond each reply's 61-minute limit; Ctrl-C still stops at
-once.
+its own beyond each reply's 61-minute limit; Ctrl-C and `SIGTERM`
+switch to a bounded stop instead.
 On each restart open connections drop and the app reconnects on its
 own, without a page reload; anything else running in the engine at
 that moment, such as a sign-in, ends, and a reply cut by Ctrl-C or a
-crash fails as interrupted
-([ADR 0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
-proposed).
+crash ends as interrupted. Check the chat before resending:
+[eligible work can resume](docs/adr/0419-engine-updates.md).
 
 `pnpm dev` builds `croffle-engine:dev` locally (the `dev` target with
 Rust and Node 24) for both the engine and installer. It does not use the
@@ -1197,6 +1196,105 @@ backend-only work: no new card, photo-picker or enlarged-view controls ship
 here. Ordinary question requests retain their shape; photo cards use a
 separate additive `photo_requests` collection. Reload matching web assets
 and update clients when their photo UI is supplied.
+
+##### Checked Compose engine upgrade
+
+The owner accepts a short interruption, not overlapping engines. For an
+already migrated installation using `deploy/compose.yaml`, use the checked
+replacement below rather than an unattended `compose up` or scaled replicas.
+The target engine must support `upgrade-check`; the existing engine needs
+the graceful-drain implementation to checkpoint work on shutdown. The first
+upgrade from an older engine remains a maintenance restart, not a promise of
+safe recovery of its running work. See proposed
+[ADR 0419](docs/adr/0419-engine-updates.md). Migration `0215` adds turn
+checkpoint columns to existing `event_records`, no new table; take a backup
+before applying it. Existing work without a provably safe checkpoint is not
+replayed automatically.
+
+1. Keep the same Compose project, env file, ingress choice and **every**
+   unrelated override. Prepare the target image locally first (build or pull
+   it separately); the script never downloads or builds images. Keep the
+   previous image. Ensure PostgreSQL and Caddy are already running, profiles
+   and keys are mounted as before, and the installed vendor CLIs are ready.
+   PostgreSQL, browser or CLI pin changes are separate maintenance work;
+   the checked engine restart does not restart dependencies or run installers.
+2. Stop every other engine, development process and writer sharing these
+   databases/profiles. Do not scale the engine service. Take and verify the
+   complete matching database/profile/key backup described in
+   [offline workspace migration](#offline-workspace-migration), including
+   stored images. You may leave this project's engine stopped after backup.
+   Complete that offline importer first if any legacy member is still
+   unimported; the checked restart does not replace it. Do not select an old
+   image against a newer schema.
+3. Invoke the script with the new **local image reference** and the original
+   complete Compose options. For example, for an installation already using
+   public ingress and the browser override:
+
+   ```sh
+   bash scripts/upgrade-engine.sh croffle-engine:1.0.6 -- \
+     --env-file .env -p croffle \
+     -f deploy/compose.yaml \
+     -f deploy/compose.public.yaml \
+     -f deploy/compose.browser.yaml
+   ```
+
+   Adapt the file list to the installation; do not add public ingress just
+   for this command. The script accepts file, env-file, project-name,
+   project-directory and profile options as separate option/value pairs.
+   It requires a single existing engine container with `unless-stopped`
+   restart policy. The base Compose file gives SIGTERM 15 seconds before
+   Docker may kill the process; the application drain itself is bounded.
+4. The script locks the project in the Docker daemon, resolves the target
+   to an immutable local image ID, stops the old engine and verifies its
+   process exited. Only then does a private `upgrade-check` container apply
+   migrations and check runtime prerequisites, including sealed credential
+   file migrations. Those file writes are covered by the profile/key backup;
+   the check does not start AI CLI sessions or create their profiles.
+   It runs **no** recovery, channel connections, schedules or other
+   background workers. It has no
+   published ports and does not receive the `engine` network alias.
+   Its loopback health must pass **before** takeover. The script removes it
+   before starting the canonical `engine` with exactly the checked image
+   ID, then checks that engine's health too. Caddy keeps the canonical
+   upstream; clients and nodes reconnect through the short interruption.
+   Health probes start every second during startup. No CLI download is on
+   this path. `CROFFLE_UPGRADE_WAIT_SECONDS` sets each readiness deadline
+   (default 90 seconds, range 1–600); migrations or recovery may extend the
+   interruption beyond a few seconds.
+5. On success, persist the target reference in `CROFFLE_ENGINE_IMAGE` or your
+   original image override **before any later Compose operation**, and reload
+   the matching web client/update installed apps where required. The temporary
+   image pin is not a deployment-file editor. Confirm existing accounts,
+   nodes, scheduled work and channel connections before reopening access.
+
+**Failure and rollback:** failure before shutdown leaves the existing engine
+alone. After shutdown, a failed check never starts the serving replacement;
+a failed replacement health check stops it. SIGINT/SIGTERM also clean up
+the check container. The script never automatically restarts the old image:
+a failed migration/check can still leave committed migrations. Keep all
+writers stopped, inspect logs privately (they may contain sensitive data),
+fix the cause and retry with the same or a corrected compatible target.
+For an old-image rollback, restore the complete matching pre-upgrade backup
+and old configuration/images together; it discards newer writes. Do not
+try a schema downgrade or delete volumes. A failed Docker stop/removal must
+be resolved manually before retrying. An untrappable crash can leave the
+stopped `<project>-engine-upgrade-lock` marker or the worker-free
+`<project>-engine-upgrade-check` container. Inspect them, ensure no upgrade
+is still running, and remove only those two containers before retrying;
+never steal another live attempt's lock.
+
+The isolated orchestration regressions use strict Docker stand-ins, no
+daemon, services, network downloads or database:
+
+```sh
+bash deploy/test-upgrade-engine.sh
+```
+
+They cover health-before-takeover, stopped/offline starts, migration/readiness
+failure, timeout, image mismatch, interrupted/failed staging startup, failed
+canonical startup, concurrent/stale attempts and failed old-engine shutdown.
+They do not establish real Docker networking, production migration or backup
+restore behavior, client reconnect timing, or real-provider recovery.
 
 ##### App 1.0.3 coordinated upgrade
 

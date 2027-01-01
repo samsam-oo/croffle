@@ -47,17 +47,26 @@ const PING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Runs the live feed after the shared typed media opening.
 pub(crate) async fn stream(socket: WebSocket, state: AppState, device: i64, session: i64) {
+    let drain = state.drain().clone();
     let mut feed = Feed {
         socket,
         state,
         session,
     };
-    let shots = match feed.open().await {
+    let opened = tokio::select! {
+        () = drain.reconnecting() => return viewer::reconnect(&mut feed.socket).await,
+        opened = feed.open() => opened,
+    };
+    let shots = match opened {
         Ok(shots) => shots,
         Err(Stop::Close(fault)) => return viewer::refuse(&mut feed.socket, fault).await,
         Err(Stop::Gone) => return,
     };
-    let Err(stop) = feed.serve(device, shots).await;
+    let outcome = tokio::select! {
+        () = drain.reconnecting() => return viewer::reconnect(&mut feed.socket).await,
+        outcome = feed.serve(device, shots) => outcome,
+    };
+    let Err(stop) = outcome;
     if let Stop::Close(fault) = stop {
         tracing::debug!(fault = fault.code(), "screenshot stream closed");
         viewer::close(&mut feed.socket, viewer::code(fault)).await;

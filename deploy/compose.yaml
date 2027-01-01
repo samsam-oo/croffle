@@ -130,6 +130,16 @@ services:
     image: ${CROFFLE_ENGINE_IMAGE:-croffle-engine:local}
     pull_policy: never
     restart: unless-stopped
+    # SIGTERM has a bounded application drain; Docker must allow it to finish
+    # before SIGKILL. Checked upgrades never overlap serving engines.
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/croffle-engine", "healthcheck"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 15s
+      timeout: 3s
+      retries: 3
     depends_on:
       postgres:
         condition: service_healthy

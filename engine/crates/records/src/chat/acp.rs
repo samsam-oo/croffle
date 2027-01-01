@@ -147,6 +147,13 @@ pub async fn execute(
         return Err(Fault::Invalid);
     }
     let action: Action = serde_json::from_value(value).map_err(|_| Fault::Invalid)?;
+    // Development follow-ups may extend a reload; production stops refuse
+    // new coding work. Existing worker controls remain usable in either case.
+    let _admission = if matches!(action, Action::Start { .. } | Action::Instruct { .. }) {
+        Some(nodes.drain().interactive()?)
+    } else {
+        None
+    };
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT id FROM croffle.devices WHERE id=$1 AND kind='device' FOR SHARE")
         .bind(device)

@@ -112,6 +112,8 @@ pub(super) async fn claim(
         prompt,
         prior_calls,
         images,
+        restored: None,
+        read_only: false,
         cause: cursor,
         turn,
         lease,

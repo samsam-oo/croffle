@@ -64,6 +64,7 @@ impl Hub {
                 member_pool: Some(pool.clone()),
                 ..Shared::default()
             }),
+            ..Self::default()
         }
     }
 

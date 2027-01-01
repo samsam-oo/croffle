@@ -658,9 +658,9 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   running one included, and answers them one after another in the
   order sent, without stopping the running reply; a ninth is refused
   as `limited`. "Stop" stops only the running reply, and the next
-  message then starts. The waiting messages live in the engine's
-  memory: after an engine restart they are not answered, and you send
-  them again.
+  message then starts. After a restart, check the chat before sending
+  again. Eligible direct messages can [resume](adr/0419-engine-updates.md);
+  the engine never resends a typed node action on your behalf.
 - In a group chat, a message without a leading mention starts the
   lead's reply at once, like a direct chat's. The bot that alone answers
   a message, the lead or the one member mentioned, may bring in other
@@ -1942,7 +1942,7 @@ minutes, or ran for 1 hour), `interrupted` (the engine process stopped,
 crashed, or was killed during the turn; written when the next engine
 starts, without running any tool call again,
 [0048](adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
-proposed; bot work then starts once more in a new turn),
+proposed; only [eligible work](adr/0419-engine-updates.md) starts again),
 `unauthorized` (the bot is not connected, no signed-in account in the
 order, or the device was
 revoked), `limited` (every account rate limited or out of quota, or the

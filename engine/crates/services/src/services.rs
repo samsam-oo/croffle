@@ -24,6 +24,7 @@ pub struct Services {
 
 impl Services {
     pub fn new(base: Base, nodes: Hub) -> Self {
+        let nodes = nodes.with_drain(base.drain.clone());
         Self {
             base,
             nodes,

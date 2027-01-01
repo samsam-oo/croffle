@@ -55,9 +55,11 @@
 //! job as `failed` and leaves the report unanswered. Nothing is resumed
 //! that the user had asked to stop, or whose handoff was cancelled, nor a
 //! turn that may have sent something to a channel, a webhook, an MCP server,
-//! another bot, or another chat: starting over could send it twice. What a
-//! command, a browser, or a desktop did cannot be told from the log, so only
-//! the prompt warns.
+//! another bot, or another chat: starting over could send it twice. The
+//! durable pre-dispatch fence also covers commands, browser/desktop inputs,
+//! ACP and settings. Older logs fall back to known read labels only. An
+//! uncertain turn gets a separate read-only interrupted-unknown report from
+//! the engine, never its original work a second time.
 //!
 //! # Nested delegation
 //!
@@ -891,7 +893,9 @@ async fn stop_below(tx: &mut Transaction<'_, Postgres>, job: i64) -> Result<(), 
 macro_rules! sent {
     ($session:literal, $bot:literal, $turn:literal, $end:literal) => {
         concat!(
-            "(EXISTS (SELECT 1 FROM croffle.asking q WHERE q.turn = ",
+            "(EXISTS (SELECT 1 FROM croffle.event_records r WHERE r.cursor = ",
+            $turn,
+            " AND r.restart_blocked) OR EXISTS (SELECT 1 FROM croffle.asking q WHERE q.turn = ",
             $turn,
             " AND q.expires_at IS NULL) OR EXISTS (SELECT 1 FROM croffle.handoffs o WHERE o.source_turn = ",
             $turn,
@@ -909,9 +913,9 @@ macro_rules! sent {
             $end,
             " AND (x.kind = 'ai_tool' \
                       OR x.kind = 'approval_requested' AND a.state = 'approved') \
-                   AND (x.text ~ '^/(say|react|webhook send|mcp call)\\M' \
-                      OR x.text ~ '^/(discord|slack) (?!(connections|channels|recent|history\
-|thread|message|around|search|attachments|read_file|info|permissions)\\M)')))"
+                   AND (",
+            crate::restart_effect!(),
+            ")))"
         )
     };
 }

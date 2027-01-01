@@ -93,9 +93,10 @@
 //! of its batch, when its session starts the next turn. A turn left open
 //! because the engine stopped mid-turn is
 //! failed on the next startup by [`recover`] with [`INTERRUPTED`], so it is
-//! never mistaken for a provider failure; its tool calls are not repeated.
-//! Only bot work ([`handoff`]) starts once more after such a cut, in a new
-//! turn that is told so.
+//! never mistaken for a provider failure. An eligible direct request or safe
+//! bot work may resume once. The durable pre-dispatch fence prevents replay
+//! of a possible effect: its bot instead gets a read-only interrupted-unknown
+//! inspection/report turn (module `restart`).
 //! A development reload drains first (see [`Drain`]): replies, follow-ups,
 //! and approvals finish before the engine restarts, and no automatic turn
 //! starts meanwhile.
@@ -117,8 +118,9 @@
 //! that ends on the closed card would lose it. The device is checked
 //! again when the turn starts; a revoked device's queued message is dropped
 //! and its `user` stays unanswered. Cancelling stops only the running turn. The
-//! line lives in this process only: queued messages are lost, never
-//! repeated, when the engine stops. A message taken back while it waits
+//! line lives in this process only, but accepted ordinary direct messages
+//! have durable ordered recovery metadata. Unaccepted typed node actions
+//! are lost, never repeated, when the engine stops. A message taken back while it waits
 //! ([`rewind`]) is never answered.
 //!
 //! Such a stored message right behind the running one in line, with
@@ -336,6 +338,7 @@ pub(crate) mod fork;
 mod lifecycle;
 mod queue;
 pub(crate) mod read;
+mod restart;
 pub(crate) mod rewind;
 pub(crate) mod runaway;
 pub mod schedule;
@@ -677,7 +680,8 @@ impl Chat {
     /// else, channel commands included, is chat for the AI, whose channel
     /// tools address the rooms `channels` links. `model` replaces the
     /// model, effort, or Fast mode of the bot's first step for this turn
-    /// only, as the [`crate::ai`] module describes; it is never stored.
+    /// only, as the [`crate::ai`] module describes; recovery metadata retains
+    /// it only with that message, never as the chat's saved selection.
     ///
     /// The bots mentioned anywhere in group prose answer, or without one
     /// its lead; direct chats always answer with their own bot, exactly as it
@@ -698,6 +702,9 @@ impl Chat {
     ) -> Result<Option<Action>, Fault> {
         check_text(text)?;
         self.active(device).await?;
+        if recovery::waiting(&self.pool, session).await? {
+            return Err(Fault::Unavailable);
+        }
         let Responder {
             bots,
             command,
@@ -813,6 +820,9 @@ impl Chat {
         } = message;
         let text = message.checked()?;
         let session = ticket.session;
+        if recovery::waiting(&self.pool, session).await? {
+            return Err(Fault::Unavailable);
+        }
         let Responder {
             bots,
             command,
@@ -855,6 +865,11 @@ impl Chat {
                 }
                 Some(_) => None,
             };
+            if let Some(user) = user
+                && connection.is_none()
+            {
+                restart::accepted(&mut tx, user, model).await?;
+            }
             self.commit(tx).await?;
             if let (Some(user), true) = (user, unnamed) {
                 self.name_later(device, session, user, opening);
@@ -983,14 +998,36 @@ impl Chat {
             } = Attached::load(&self.pool, session, user, uploads, reply_to, Some(turn)).await?;
             steer::Input::with_images(user, &format!("{references}{reply}{files}{text}"), images)
         };
-        if ticket.offer(want, turn, input).is_err() {
-            return Ok(false);
-        }
-        match outcome.await {
-            Ok(answer) => answer,
+        // Persist uncertainty before delivery, not after the CLI acknowledges.
+        // An unacknowledged steering input must never become a fresh command.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE croffle.event_records SET restart_state = 'done' WHERE cursor = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE croffle.event_records SET restart_steering = true WHERE cursor = $1")
+            .bind(turn)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let answer = if ticket.offer(want, turn, input).is_err() {
+            Ok(false)
+        } else {
             // Dropped before it was written to the CLI.
-            Err(_) => Ok(false),
+            outcome.await.unwrap_or(Ok(false))
+        };
+        if matches!(answer, Ok(false)) {
+            let mut tx = self.pool.begin().await?;
+            restart::accepted(&mut tx, user, want.model).await?;
+            sqlx::query(
+                "UPDATE croffle.event_records SET restart_steering = false WHERE cursor = $1",
+            )
+            .bind(turn)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
         }
+        answer
     }
 
     /// Stores and answers one message under its session's lease; returns the
@@ -1063,6 +1100,12 @@ impl Chat {
             // Every turn of a batch names the message it answers.
             let cause = if bots.len() > 1 { Some(user) } else { asked };
             let turns = start_turns(&mut tx, device, &bots, session, cause).await?;
+            if connection.is_none() && bots.len() == 1 {
+                if asked.is_none() {
+                    restart::accepted(&mut tx, user, model).await?;
+                }
+                restart::started(&mut tx, user, turns[0]).await?;
+            }
             self.commit(tx).await?;
             if unnamed && asked.is_none() {
                 self.name_later(device, session, user, opening);
@@ -1081,6 +1124,7 @@ impl Chat {
                     turn,
                     prompt: prompt(text, uploads),
                     prior_calls: &[],
+                    read_only: false,
                     attached: attached.as_ref().map_err(|fault| *fault),
                     automatic: false,
                     kind: connection.map_or(ledger::Kind::Chat, |_| ledger::Kind::Connected),
@@ -1369,6 +1413,9 @@ impl Chat {
         // What the turn's calls saw; it ends with the turn.
         let mut focus = tools::Focus::guarding(self.repeat_stop.filter(|_| running.automatic));
         focus.resume_after(running.prior_calls);
+        if running.read_only {
+            focus.recovery_read_only();
+        }
         let mut limits = Limits::new(Instant::now());
         // Everything the turn awaits below while they run goes on beside them.
         let mut calls = Calls::default();
@@ -1916,6 +1963,7 @@ impl Chat {
                 .await?
                 .ok_or(Fault::Conflict)?;
         leave(&mut tx, running.session, running.turn).await?;
+        restart::ended(&mut tx, running.turn).await?;
         if cancelled {
             // The user stopped it; `expire` finds no card open any more.
             asking::end(&mut tx, running.session, running.turn, asking::CANCELLED).await?;
@@ -2109,8 +2157,9 @@ pub(crate) async fn cancel(State(state): State<AppState>, request: Request) -> R
 
 /// Fails every AI turn left open by an engine that stopped, every turn of
 /// a group batch included, with `ai_failed` [`INTERRUPTED`], and frees
-/// every session lease. Bot work of those turns is set to start once more
-/// in the same transaction ([`handoff`]). Call once on startup, before
+/// every session lease. Safe direct messages and bot work are checkpointed
+/// in the same transaction; uncertain effects get only a read-only report.
+/// Call once on startup, before
 /// serving: it assumes no other engine instance runs turns on the same database.
 pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
     acp::recover(pool).await?;
@@ -2121,9 +2170,11 @@ pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
     for session in open {
         let mut tx = pool.begin().await?;
         handoff::cut(&mut tx, session).await?;
+        restart::cut(&mut tx, session).await?;
         fail_open(&mut tx, session, INTERRUPTED).await?;
         tx.commit().await?;
     }
+    restart::queued(pool).await?;
     sqlx::query(
         "UPDATE croffle.sessions SET lease = NULL, lease_expires = NULL WHERE lease IS NOT NULL",
     )
@@ -2168,6 +2219,9 @@ async fn fail_open(
                 .bind(turn)
                 .fetch_one(&mut **tx)
                 .await?;
+        if code != INTERRUPTED {
+            restart::ended(tx, turn).await?;
+        }
         if stopped {
             asking::end(tx, session, turn, asking::CANCELLED).await?;
         }
@@ -2489,6 +2543,8 @@ struct Running<'a> {
     turn: i64,
     prompt: &'a str,
     prior_calls: &'a [u8],
+    /// Interrupted-unknown reports may inspect evidence, never act again.
+    read_only: bool,
     /// What came with the message it answers, or why that could not be read,
     /// which fails the turn.
     attached: Result<&'a Attached, Fault>,

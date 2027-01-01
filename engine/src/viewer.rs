@@ -72,7 +72,12 @@ pub(crate) async fn upgrade(
         .max_frame_size(MAX_MESSAGE)
         .max_write_buffer_size(MAX_WRITE_BUFFER)
         .on_upgrade(move |mut socket| async move {
-            let (device, stream) = match opening(&mut socket, &mut state).await {
+            let drain = state.drain().clone();
+            let opened = tokio::select! {
+                () = drain.reconnecting() => return reconnect(&mut socket).await,
+                opened = opening(&mut socket, &mut state) => opened,
+            };
+            let (device, stream) = match opened {
                 Ok(opened) => opened,
                 Err(Stop::Close(fault)) => return refuse(&mut socket, fault).await,
                 Err(Stop::Gone) => return,
@@ -84,8 +89,15 @@ pub(crate) async fn upgrade(
                         state,
                         node,
                     };
-                    let outcome = match viewer.open().await {
-                        Ok(stream) => viewer.relay(device, stream).await,
+                    let opened = tokio::select! {
+                        () = drain.reconnecting() => return reconnect(&mut viewer.socket).await,
+                        opened = viewer.open() => opened,
+                    };
+                    let outcome = match opened {
+                        Ok(stream) => tokio::select! {
+                            () = drain.reconnecting() => return reconnect(&mut viewer.socket).await,
+                            result = viewer.relay(device, stream) => result,
+                        },
                         Err(Stop::Close(fault)) => {
                             return refuse(&mut viewer.socket, fault).await;
                         }
@@ -217,6 +229,18 @@ pub(crate) async fn refuse(socket: &mut WebSocket, fault: Fault) {
     if send(socket, Message::Binary(bytes.into())).await.is_ok() {
         close(socket, code(fault)).await;
     }
+}
+
+/// RFC 6455 service restart: reconnect rather than treat this as a policy error.
+pub(crate) async fn reconnect(socket: &mut WebSocket) {
+    let _ = time::timeout(
+        croffle_engine_core::drain::CLOSE_GRACE,
+        socket.send(Message::Close(Some(CloseFrame {
+            code: 1012,
+            reason: "reconnect".into(),
+        }))),
+    )
+    .await;
 }
 
 pub(crate) async fn close(socket: &mut WebSocket, code: u16) {

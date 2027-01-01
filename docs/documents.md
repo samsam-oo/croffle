@@ -2861,11 +2861,11 @@ follow-up queue.
   `ai_cancelled` (a restart records `ai_failed`); the engine reads the
   event log, so a job's end is never lost to a crashed process.
 - A job, message, or report whose turn an engine restart cut
-  (`interrupted`) starts once more. Its event begins with
-  `Resumed after a restart.`, and the prompt says to check what already
-  took effect. A second cut ends a job as `failed`. Other failures, turns
-  the user had asked to stop, and turns that may have written to a channel,
-  a webhook, or an MCP server are not repeated.
+  (`interrupted`) can start once more under the
+  [restart safety rules](adr/0419-engine-updates.md). Its event begins
+  with `Resumed after a restart.` A second cut ends a job as `failed`.
+  Other failures, turns the user asked to stop and turns that may have
+  caused an external effect are not repeated.
 - A job whose turn ended while handoffs of its own are open is `waiting`
   and holds no turn or lease. The report turn on them becomes the job's
   turn, and its reply is the job's result. If they were all cancelled, the

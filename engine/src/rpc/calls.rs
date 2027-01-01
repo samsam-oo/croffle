@@ -40,7 +40,10 @@ pub(super) async fn run(
         // Reserve action order before any asynchronous authentication check;
         // the action runner rechecks authority before releasing domain work.
         if matches!(&payload, Payload::SendChat(_) | Payload::Decide(_)) {
-            let _delivery = state.chat.drain().interactive()?;
+            let _delivery = match &payload {
+                Payload::Decide(_) => state.chat.drain().continuation()?,
+                _ => state.chat.drain().interactive()?,
+            };
             let result = actions.run(&state, device, payload).await;
             let payload = match result {
                 Ok(()) => Payload::Ok(v1::RpcOk {}),

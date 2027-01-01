@@ -159,11 +159,12 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
 }
 
 /// Reviews due chats every minute until the engine stops.
-pub async fn worker(pool: PgPool, events: Events, ai: Ai) {
+pub async fn worker(pool: PgPool, events: Events, ai: Ai, drain: crate::chat::Drain) {
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
+        let Ok(_pass) = drain.automatic() else { return };
         if let Err(fault) = pass(&pool, &events, &ai, QUIET).await {
             tracing::warn!(skill.fault = fault.code(), "skill learning pass failed");
         }

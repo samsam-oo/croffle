@@ -80,6 +80,20 @@ impl Live {
             .ok_or(Fault::Unavailable)
     }
 
+    /// Snapshot already loaded workspaces; never start recovery or workers
+    /// while shutting down. Startup opens all provisioned workspaces first.
+    pub(crate) fn states(&self) -> Result<Vec<AppState>, Fault> {
+        let mut states = vec![self.primary()?];
+        states.extend(
+            self.workspaces
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .filter_map(|workspace| workspace.state.get().cloned()),
+        );
+        Ok(states)
+    }
+
     fn slot(&self, id: &str) -> Arc<Workspace> {
         let mut workspaces = self
             .workspaces
@@ -273,6 +287,21 @@ impl Workspaces for Accounts {
     }
 }
 
+/// Upgrade candidates check member bindings and sealed files without opening
+/// app runtimes, recovering turns, seeding providers, or launching workers.
+pub(crate) async fn check_workspaces(control: &crate::db::PgPool) -> Result<(), Fault> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM croffle.users WHERE provisioned AND NOT is_primary ORDER BY id",
+    )
+    .fetch_all(control)
+    .await?;
+    for id in ids {
+        let pool = database::open(control, &id, true).await?;
+        secrets::check_member(&pool).await?;
+    }
+    Ok(())
+}
+
 async fn start_workers(state: &AppState) -> Result<JoinSet<()>, Fault> {
     let mut tasks = JoinSet::new();
     state.notifications.workers(state, &mut tasks).await?;
@@ -295,16 +324,19 @@ async fn start_workers(state: &AppState) -> Result<JoinSet<()>, Fault> {
         state.pool.clone(),
         state.events.clone(),
         state.ai.clone(),
+        state.drain().clone(),
     ));
     tasks.spawn(documents::idle::dream::worker(
         state.pool.clone(),
         state.events.clone(),
         state.ai.clone(),
+        state.drain().clone(),
     ));
     tasks.spawn(learning::worker(
         state.pool.clone(),
         state.events.clone(),
         state.ai.clone(),
+        state.drain().clone(),
     ));
     Ok(tasks)
 }

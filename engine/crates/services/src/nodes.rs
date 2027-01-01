@@ -567,6 +567,7 @@ pub async fn set_name(
 #[derive(Clone, Default)]
 pub struct Hub {
     shared: Arc<Shared>,
+    drain: croffle_engine_core::drain::Drain,
 }
 
 #[derive(Default)]
@@ -840,6 +841,17 @@ enum Kick {
 }
 
 impl Hub {
+    /// Share the installation's admission gate with coding workers.
+    #[must_use]
+    pub fn with_drain(mut self, drain: croffle_engine_core::drain::Drain) -> Self {
+        self.drain = drain;
+        self
+    }
+
+    pub fn drain(&self) -> &croffle_engine_core::drain::Drain {
+        &self.drain
+    }
+
     fn table(&self) -> MutexGuard<'_, Table> {
         self.shared
             .table
@@ -2083,9 +2095,23 @@ struct Connection {
 
 impl Connection {
     async fn run(&mut self, state: impl Route) -> Stop {
-        match self.serve(state).await {
-            Ok(never) => match never {},
-            Err(stop) => stop,
+        let drain = state.services().drain.clone();
+        tokio::select! {
+            biased;
+            () = drain.reconnecting() => {
+                let _ = time::timeout(
+                    croffle_engine_core::drain::CLOSE_GRACE,
+                    self.socket.send(Message::Close(Some(CloseFrame {
+                        code: 1012,
+                        reason: "reconnect".into(),
+                    }))),
+                ).await;
+                Stop::Gone
+            }
+            result = self.serve(state) => match result {
+                Ok(never) => match never {},
+                Err(stop) => stop,
+            }
         }
     }
 

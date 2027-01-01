@@ -185,13 +185,22 @@ pub(crate) async fn stream(
     target: Target,
     bot: i64,
 ) {
-    let session = match open(&mut socket, state, device, target, bot).await {
+    let drain = state.drain().clone();
+    let opened = tokio::select! {
+        () = drain.reconnecting() => return viewer::reconnect(&mut socket).await,
+        opened = open(&mut socket, state, device, target, bot) => opened,
+    };
+    let session = match opened {
         Ok(session) => session,
         Err(Stop::Close(fault)) => return viewer::refuse(&mut socket, fault).await,
         Err(Stop::Gone) => return,
     };
     // Control is given back in here, before the closing handshake.
-    let (reason, close) = match serve(&mut socket, &session).await {
+    let ended = tokio::select! {
+        () = drain.reconnecting() => return viewer::reconnect(&mut socket).await,
+        ended = serve(&mut socket, &session) => ended,
+    };
+    let (reason, close) = match ended {
         End::Inactive => (IDLE, close_code::NORMAL),
         End::Stopped(Stop::Close(fault)) => (fault.code(), viewer::code(fault)),
         End::Stopped(Stop::Gone) => return,

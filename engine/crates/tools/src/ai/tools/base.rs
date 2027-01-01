@@ -508,27 +508,29 @@ pub async fn execute_classified(
     action: &str,
     effect: Option<Identity>,
 ) -> Result<ToolOutput, Fault> {
+    if !asking::recovery_allows(focus, action).await {
+        return Err(Fault::Conflict);
+    }
+    // Scheduling read hints are not evidence that an external program or
+    // server has no effects. Fence shell invocations and MCP discovery/calls
+    // even when they share a lane with reads.
+    let effect = effect.or_else(|| {
+        let (verb, body) = action.split_once(char::is_whitespace)?;
+        let external = verb == "/run"
+            || verb.starts_with("/run@")
+            || verb == "/mcp"
+                && serde_json::from_str::<Value>(body)
+                    .ok()
+                    .is_some_and(|value| matches!(value["op"].as_str(), Some("tools" | "call")));
+        external.then(|| identity(action))
+    });
     let Some(effect) = effect else {
         return perform(context, focus, action).await;
     };
     asking::before_effect(context, focus, effect).await?;
-    let outcome = perform(context, focus, action).await;
-    // A refusal or a command reporting a definite failure is retryable.
-    // An unanswered dispatch, timeout or truncated result is not proof.
-    let failed = match &outcome {
-        Err(fault) => *fault != Fault::Unavailable,
-        Ok(output) => match action.split_ascii_whitespace().next() {
-            Some(verb) if verb == "/run" || verb.starts_with("/run@") => {
-                shell::proves_failure(&output.text)
-            }
-            Some("/job") => output.text.starts_with("error: "),
-            _ => false,
-        },
-    };
-    if failed {
-        asking::failed_effect(context, focus, effect).await?;
-    }
-    outcome
+    // A returned fault, including a failed script or output validation,
+    // cannot prove that no external effect occurred. Keep the reservation.
+    perform(context, focus, action).await
 }
 
 async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<ToolOutput, Fault> {
