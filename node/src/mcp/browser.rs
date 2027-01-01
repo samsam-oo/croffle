@@ -17,7 +17,7 @@
 //!
 //! URLs must be `http` or `https` without credentials. Loopback, link-local,
 //! and unspecified addresses are refused, also when a page redirects there
-//! (see [`CHROME_ARGS`]): they lead only to the browser's own control ports
+//! (see [`BLOCKED`]): they lead only to the browser's own control ports
 //! and to cloud metadata services. Other private addresses are not blocked;
 //! limiting those is up to the network the node runs in.
 //!
@@ -31,6 +31,9 @@
 //! `observe` tells what an action did: only the changes when the caller has
 //! seen the page before, and else its first page. It gives the page a moment
 //! to react; `wait` is for anything slower. See the module [`observe`].
+//!
+//! A bot can have a proxy, which its next Chrome then uses for everything.
+//! See the module [`proxy`].
 //!
 //! `watch` is the live view: it answers as soon as the page looks different,
 //! also while another action runs, and can show another tab than the active
@@ -65,6 +68,7 @@ mod identity;
 mod observe;
 mod page;
 mod pins;
+mod proxy;
 mod wait;
 mod watch;
 mod zoom;
@@ -85,6 +89,7 @@ use tokio::time::timeout;
 use url::{Host, Url};
 
 use self::pins::{Pin, Room};
+use self::proxy::Proxy;
 use self::wait::Wait;
 use super::computer;
 
@@ -105,24 +110,27 @@ const FORWARDED: [&str; 6] = [
 ];
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
-/// For every Chrome. agent-browser separates arguments at a line break, and at
-/// a comma only before another `--`.
-///
 /// Refuses loopback, link-local, and unspecified hosts inside Chrome, which
-/// covers redirects and links that never pass through [`address`], and keeps
-/// `navigator.webdriver` false, as in a browser that a person started. That
-/// is Chromium's own switch; nothing is injected into pages.
+/// covers redirects and links that never pass through [`address`]. A Chrome
+/// with a [`proxy`] has stricter rules.
+const BLOCKED: &str = "MAP localhost ~NOTFOUND,\
+    MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
+    MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
+    MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND";
+
+/// For every Chrome, after the arguments about its network. agent-browser
+/// separates arguments at a line break, and at a comma only before another
+/// `--`.
+///
+/// Keeps `navigator.webdriver` false, as in a browser that a person started.
+/// That is Chromium's own switch; nothing is injected into pages.
 ///
 /// Chrome keeps session cookies over a restart only when it also restores the
 /// last session. [`forget_tabs`] leaves no tabs in that to restore.
 ///
 /// A headless Chrome's screen is 800x600, smaller than the window, whose size
 /// is [`zoom::WINDOW`].
-const CHROME_ARGS: &str = "--host-resolver-rules=MAP localhost ~NOTFOUND,\
-    MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
-    MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
-    MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND\n\
-    --disable-blink-features=AutomationControlled\n\
+const CHROME_ARGS: &str = "--disable-blink-features=AutomationControlled\n\
     --restore-last-session\n\
     --screen-info={1920x1080}\n\
     --window-size=1536,864";
@@ -314,6 +322,7 @@ struct Turn {
     state: tokio::sync::Mutex<State>,
     /// The live view, which waits for neither.
     cast: watch::Cast,
+    gate: proxy::Gate,
 }
 
 static TURNS: Mutex<BTreeMap<i64, Arc<Turn>>> = Mutex::new(BTreeMap::new());
@@ -323,18 +332,21 @@ pub(super) fn configured() -> bool {
     Browser::from_env().is_some()
 }
 
-/// Runs one action in the browser of bot `bot_id`, starting it if needed.
-/// Returns the text and, for `frame`, `screenshot`, `watch`, and `thumbnail`,
-/// a JPEG.
+/// Runs one action in the browser of bot `bot_id`, starting it if needed with
+/// `proxy`. Returns the text and, for `frame`, `screenshot`, `watch`, and
+/// `thumbnail`, a JPEG.
 pub(super) async fn run(
     bot_id: i64,
     action: &Value,
+    proxy: Option<&Value>,
     default_browser: bool,
 ) -> Result<(String, Vec<u8>), &'static str> {
+    let proxy = proxy.map(Proxy::parse).transpose()?;
     if let Some(look) = action.as_object().and_then(watch::request) {
         let look = look?;
         let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
         let turn = turn(bot_id);
+        turn.gate.want(proxy);
         return match look {
             watch::Look::Watch { seen, tab } => browser.watch(bot_id, seen, tab, &turn).await,
             watch::Look::Thumbnail(tab) => watch::thumbnail(tab, &turn).await,
@@ -343,6 +355,7 @@ pub(super) async fn run(
     let pin = Pin::parse(action)?;
     let action = Action::parse(action, default_browser)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
+    turn(bot_id).gate.want(proxy);
     browser.run(bot_id, &action, pin.as_ref(), LIMIT).await
 }
 
@@ -352,8 +365,10 @@ pub(super) async fn submit_secrets(
     arguments: &Map<String, Value>,
 ) -> Result<&'static str, &'static str> {
     let request = forms::submission(arguments)?;
+    let proxy = arguments.get("proxy").map(Proxy::parse).transpose()?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
     let turn = turn(request.bot);
+    turn.gate.want(proxy);
     let done = timeout(LIMIT, async {
         let _order = turn.order.lock().await;
         let mut state = turn.state.lock().await;
@@ -1131,12 +1146,14 @@ impl Browser {
         release(&profile);
         #[cfg(unix)]
         forget_tabs(&profile);
+        let network = turn(bot).gate.arguments(self, bot, &profile).await?;
 
         let mut child = self
             .command()
             .args(["batch", "--bail", "--json", "--omit-command"])
             .env("AGENT_BROWSER_SESSION", session(bot))
             .env("AGENT_BROWSER_PROFILE", &profile)
+            .env("AGENT_BROWSER_ARGS", format!("{network}\n{CHROME_ARGS}"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -1189,7 +1206,6 @@ impl Browser {
             .env("HOME", &self.profiles)
             .env("AGENT_BROWSER_SOCKET_DIR", &self.run_dir)
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_MS)
-            .env("AGENT_BROWSER_ARGS", CHROME_ARGS)
             .env("AGENT_BROWSER_SCREENSHOT_FORMAT", "jpeg")
             .env("AGENT_BROWSER_SCREENSHOT_QUALITY", QUALITY.to_string())
             .env("AGENT_BROWSER_NO_WEBMCP", "1")
@@ -1259,22 +1275,32 @@ fn release(profile: &Path) {
 /// Chrome holds the lock before it reads or writes them. The next Chrome would
 /// otherwise load all of them again, see [`CHROME_ARGS`].
 ///
-/// A killed Chrome leaves its lock. Only Linux has [`release`]d it by now, so
-/// the process counts too; one that got its number since keeps the tabs.
+/// A process that got the number of a killed Chrome keeps the tabs.
 #[cfg(unix)]
 fn forget_tabs(profile: &Path) {
-    use rustix::io::Errno;
-    use rustix::process::{Pid, test_kill_process};
-
-    let running = owner(profile).is_some_and(|process| {
-        process
-            .and_then(|process| Pid::from_raw(process.try_into().ok()?))
-            .is_some_and(|process| test_kill_process(process) != Err(Errno::SRCH))
-    });
-    if !running {
+    if !running(profile) {
         // Usually there are none. What cannot be removed only comes back.
         let _removed = std::fs::remove_dir_all(profile.join("Default/Sessions"));
     }
+}
+
+/// Whether a Chrome uses `profile`. A killed one leaves its lock. Only Linux
+/// has [`release`]d it by now, so the process counts too.
+#[cfg(unix)]
+fn running(profile: &Path) -> bool {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, test_kill_process};
+
+    owner(profile).is_some_and(|process| {
+        process
+            .and_then(|process| Pid::from_raw(process.try_into().ok()?))
+            .is_some_and(|process| test_kill_process(process) != Err(Errno::SRCH))
+    })
+}
+
+#[cfg(not(unix))]
+fn running(_profile: &Path) -> bool {
+    false
 }
 
 /// The commands that type `text` as key presses. agent-browser's own
@@ -1355,7 +1381,11 @@ fn explain(error: &str) -> &'static str {
 fn unreachable_page(reason: &str) -> &'static str {
     let name = reason.strip_prefix(": net::ERR_").unwrap_or_default();
     let is = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
-    if is(&["NAME_", "DNS_"]) {
+    if is(&["PROXY_", "TUNNEL_", "SOCKS_"]) {
+        proxy::PROXY_DOWN
+    } else if is(&["INVALID_AUTH_CREDENTIALS"]) {
+        proxy::NO_LOGIN
+    } else if is(&["NAME_", "DNS_"]) {
         NO_NAME
     } else if is(&["CERT_", "SSL_"]) {
         BAD_CERTIFICATE
@@ -1900,6 +1930,65 @@ mod tests {
                 })
             );
             assert!(image.is_empty());
+        }
+
+        #[tokio::test]
+        async fn each_bot_starts_with_its_own_proxy_and_keeps_it_while_it_runs() {
+            let answer = format!("[{TABS}]");
+            let fake = Fake::new("", &vec![answer; 8]);
+            let arguments = async |bot: i64| {
+                fake.run(bot, json!({"type": "tabs"})).await.expect("tabs");
+                let env = fake.read("env");
+                let (_, arguments) = env.split_once("AGENT_BROWSER_ARGS=").expect("arguments");
+                let (arguments, _) = arguments.split_once("\n--window-size=").expect("the last");
+                arguments.to_owned()
+            };
+            let want = |bot: i64, server: &str, password: Option<&str>| {
+                let mut value = json!({"server": server});
+                if let Some(password) = password {
+                    value["username"] = "user".into();
+                    value["password"] = password.into();
+                }
+                turn(bot)
+                    .gate
+                    .want(Some(Proxy::parse(&value).expect(server)));
+            };
+            want(121, "http://10.0.0.5:8080", None);
+            want(122, "socks5://10.0.0.6:1080", None);
+            want(123, "http://10.0.0.7:8080", Some("hunter2"));
+            let direct = arguments(120).await;
+            assert!(direct.starts_with("--host-resolver-rules=MAP localhost ~NOTFOUND,"));
+            assert!(!direct.contains("proxy") && !direct.contains("MAP * "));
+            let first = arguments(121).await;
+            assert!(first.contains("\n--proxy-server=http://10.0.0.5:8080\n"));
+            assert!(
+                first.starts_with("--host-resolver-rules=MAP 10.0.0.5 10.0.0.5,MAP * ~NOTFOUND\n")
+            );
+            let second = arguments(122).await;
+            assert!(second.contains("\n--proxy-server=socks5://10.0.0.6:1080\n"));
+            // Not even agent-browser learns a password.
+            let third = arguments(123).await;
+            assert!(third.contains("\n--proxy-server=http://croffle-proxy.invalid:"));
+            assert!(third.contains("=MAP croffle-proxy.invalid 127.0.0.1,MAP * ~NOTFOUND\n"));
+            let env = fake.read("env");
+            assert!(!env.contains("hunter2") && !env.contains("10.0.0.7"));
+
+            // A Chrome that runs on the profile of 121.
+            let profile = fake.dir.path().join("121/profile");
+            let mut chrome = std::process::Command::new("sh")
+                .args(["-c", "sleep 60; :"])
+                .arg(&profile)
+                .spawn()
+                .expect("process");
+            let lock = profile.join("SingletonLock");
+            std::os::unix::fs::symlink(format!("host-{}", chrome.id()), &lock).expect("lock");
+            want(121, "http://10.0.0.8:8080", None);
+            assert_eq!(arguments(121).await, first);
+            turn(121).gate.want(None);
+            assert_eq!(arguments(121).await, first);
+            chrome.kill().expect("end");
+            chrome.wait().expect("ended");
+            assert_eq!(arguments(121).await, direct);
         }
 
         #[tokio::test]

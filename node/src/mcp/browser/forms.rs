@@ -70,7 +70,7 @@ pub(super) fn submission(args: &Map<String, Value>) -> Result<Submission<'_>, &'
         Some(_) => return Err(FAILED),
     };
     let url = web_url(origin)?;
-    if args.len() != 4 + usize::from(submit)
+    if args.len() != 4 + usize::from(submit) + usize::from(args.contains_key("proxy"))
         || binding.len() != 32
         || !binding.bytes().all(|byte| byte.is_ascii_hexdigit())
         || bot <= 0

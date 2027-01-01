@@ -161,9 +161,9 @@ pub async fn handle_browser(request: &[u8]) -> Response {
 }
 
 /// Whether `request` is a viewer's look at a browser, which costs little but
-/// time. Every such request is short.
+/// time. Every such request is short, even with a proxy.
 pub(crate) fn watches(request: &str) -> bool {
-    request.len() <= 512
+    request.len() <= 16 * 1024
         && serde_json::from_str::<Value>(request).is_ok_and(|request| {
             let params = &request["params"];
             let kind = params["arguments"]["action"]["type"].as_str();
@@ -792,12 +792,13 @@ async fn call(
 
 /// Runs one call of the browser tool.
 async fn browse(arguments: &Map<String, Value>, default_browser: bool) -> Result<Answer, Fault> {
-    let (bot_id, action) = browser_arguments(arguments)?;
+    let (bot_id, action, proxy) = browser_arguments(arguments)?;
     let (kind, _) = computer::kind(action).map_err(Fault::Params)?;
     if !browser::configured() {
         return Ok(Answer::failure(NO_BROWSER));
     }
-    Ok(match browser::run(bot_id, action, default_browser).await {
+    let done = browser::run(bot_id, action, proxy, default_browser).await;
+    Ok(match done {
         Ok((text, image)) => Answer::browsed(kind, text, image),
         Err(message) => Answer::failure(message),
     })
@@ -813,11 +814,14 @@ fn action(arguments: &Map<String, Value>) -> Result<&Value, Fault> {
         .ok_or(Fault::Params("missing argument"))
 }
 
-/// The arguments of the browser tool: a positive `bot_id` and `action`.
-fn browser_arguments(arguments: &Map<String, Value>) -> Result<(i64, &Value), Fault> {
+/// The arguments of the browser tool: a positive `bot_id`, `action`, and the
+/// bot's `proxy` if it has one.
+fn browser_arguments(
+    arguments: &Map<String, Value>,
+) -> Result<(i64, &Value, Option<&Value>), Fault> {
     if arguments
         .keys()
-        .any(|key| !["bot_id", "action"].contains(&key.as_str()))
+        .any(|key| !["bot_id", "action", "proxy"].contains(&key.as_str()))
     {
         return Err(Fault::Params("unknown argument"));
     }
@@ -829,7 +833,7 @@ fn browser_arguments(arguments: &Map<String, Value>) -> Result<(i64, &Value), Fa
     let action = arguments
         .get("action")
         .ok_or(Fault::Params("missing argument"))?;
-    Ok((bot_id, action))
+    Ok((bot_id, action, arguments.get("proxy")))
 }
 
 /// The arguments of `shell_start`: `id`, `command`, and optionally `seconds`.
@@ -1457,6 +1461,10 @@ mod tests {
         };
         assert!(watches(&call("browser", "watch")));
         assert!(watches(&call("browser", "thumbnail")));
+        let proxy =
+            json!({"server": "http://proxy.example.com:8080", "password": "\"".repeat(1024)});
+        let arguments = json!({"bot_id": 1, "action": {"type": "watch"}, "proxy": proxy});
+        assert!(watches(&tools_call("browser", arguments).to_string()));
         for other in [
             call("browser", "frame"),
             call("computer", "watch"),
