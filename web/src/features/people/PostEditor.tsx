@@ -4,6 +4,13 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { t, useLocale } from "../../i18n";
 import { Button, ConfirmDialog } from "../../ui";
 import {
+  completeChat,
+  useChatSuggestions,
+  type LinkedChat,
+} from "../chat/chatLinks";
+import { withChatIds, withChosenChats } from "../chat/chatReferences";
+import { ChatSuggestions } from "../chat/MentionSuggestions";
+import {
   FieldBox,
   FieldHint,
   FieldInput,
@@ -23,11 +30,14 @@ import { bytes, MAX_POST_BYTES, type Message } from "./types";
  */
 export function PostEditor({
   post,
+  chat,
   busy,
   onCancel,
   onSave,
 }: {
   readonly post: Message;
+  /** The chat that has it, which the text cannot name. */
+  readonly chat: bigint | string;
   readonly busy: boolean;
   readonly onCancel: () => void;
   /** Rejects when it was not saved; the shell says why. */
@@ -37,35 +47,36 @@ export function PostEditor({
   const titleId = useId();
   const hintId = useId();
   const form = useRef<HTMLFormElement>(null);
-  const [text, setText] = useState(post.text);
+  const [text, setText] = useState(() => withChosenChats(post.text));
+  const message = withChatIds(text);
   const [saving, setSaving] = useState(false);
   const locked = busy || saving;
-  const long = bytes(text) > MAX_POST_BYTES;
+  const long = bytes(message) > MAX_POST_BYTES;
   const blank = text.trim() === "";
   const disabled = locked || long || (blank && post.attached === undefined);
   const save = () => {
     if (disabled) return;
-    if (text === post.text) {
+    if (message === post.text) {
       onCancel();
       return;
     }
     setSaving(true);
-    onSave(blank ? "" : text).then(onCancel, () => {
+    onSave(blank ? "" : message).then(onCancel, () => {
       setSaving(false);
     });
   };
-  const field = useMessageField<never>({
+  const suggestChats = useChatSuggestions(chat);
+  const field = useMessageField<LinkedChat>({
     chat: post.id,
     text,
     onText: setText,
     busy: locked,
-    suggest: () => null,
-    follows: () => false,
-    complete: () => ({ text, caret: text.length }),
-    nameOf: String,
+    suggest: (caret) => suggestChats(text, caret),
+    complete: (target, caret) => completeChat(text, caret, target),
+    nameOf: (target) => target.chat,
     onEnter: save,
   });
-  const { focus, input } = field;
+  const { focus, input, options } = field;
   // It opens to be written in, from its end on.
   const opened = useRef(false);
   useLayoutEffect(() => {
@@ -128,7 +139,6 @@ export function PostEditor({
             <FieldInput
               field={field}
               text={text}
-              mentions=""
               aria-label={t("chat.edit.field")}
               aria-describedby={hintId}
               aria-invalid={long}
@@ -153,6 +163,9 @@ export function PostEditor({
                 : "people.edit.hint",
           )}
         </FieldHint>
+        {options === null ? null : (
+          <ChatSuggestions {...field.listProps} options={options} />
+        )}
       </FieldOverlay>
     </form>
   );

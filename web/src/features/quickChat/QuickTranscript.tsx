@@ -7,12 +7,9 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { actorName } from "../chat/actors";
 import { Kept } from "../chat/kept";
 import { Markdown } from "../chat/Markdown";
-import {
-  mentionRanges,
-  participantsOf,
-  type Participant,
-} from "../chat/mention";
+import { participantsOf, type Participant } from "../chat/mention";
 import { MessageTime } from "../chat/MessageFoot";
+import { referencesIn } from "../chat/MessageText";
 import { usePacedLength } from "../chat/paced";
 import { NotSent, Sending } from "../chat/SendState";
 import { sentEvents } from "../chat/sentEvents";
@@ -178,10 +175,7 @@ const Words = memo(function Words({
 }) {
   useLocale();
   const mentions = useMemo(
-    () =>
-      participants === undefined
-        ? undefined
-        : mentionRanges(text, participants),
+    () => referencesIn(text, participants),
     [text, participants],
   );
   return (

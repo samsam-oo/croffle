@@ -5,7 +5,7 @@ import { useT } from "../../../i18n";
 import { Button, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import { canSkip } from "./answers";
-import { AnswerField } from "./FieldInputs";
+import { AnswerField } from "./AnswerText";
 import { QuestionInput } from "./QuestionInput";
 import { QuickOptions } from "./QuickOptions";
 import type { Answer, Presentation, Question } from "./types";
@@ -239,8 +239,8 @@ export function AskQuestion({
           }
           placeholder={t("chatAsking.question.otherField")}
           value={answer.other}
-          onChange={(event) => {
-            onChange({ state: "answered", other: event.target.value });
+          onValue={(other) => {
+            onChange({ state: "answered", other });
           }}
         />
       ) : null}

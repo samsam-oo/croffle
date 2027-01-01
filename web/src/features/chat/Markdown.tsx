@@ -13,10 +13,12 @@ import type {
 } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import {
+  createContext,
   Fragment,
   lazy,
   memo,
   Suspense,
+  useContext,
   useMemo,
   useState,
   type ReactElement,
@@ -25,7 +27,8 @@ import {
 
 import { useLocale, useT } from "../../i18n";
 import { cn, tableSource } from "../../ui";
-import { followOwn } from "../shell/navigation";
+import { chatHref, followOwn } from "../shell/navigation";
+import { ChatLinksContext } from "./chatLinks";
 import { CodeBlock, Writing } from "./CodeBlock";
 import { copyFormatted } from "../../copyText";
 import { sameElements } from "./kept";
@@ -44,6 +47,8 @@ interface Mention {
   readonly start: number;
   readonly end: number;
   readonly label: string;
+  /** The ID of the chat it opens, where it names one of the user's. */
+  readonly chat?: string;
 }
 
 /** What rendering one message needs besides the tree. */
@@ -149,10 +154,42 @@ function leaf(value: string, node: Nodes, context: Context): ReactNode {
     typeof piece === "string" ? (
       <PlainText key={index} text={piece} />
     ) : (
-      <span key={index} className="mention-highlight">
+      <ChatLink key={index} id={piece.chat}>
         <PlainText text={piece.label} />
-      </span>
+      </ChatLink>
     ),
+  );
+}
+
+/** Inside a link, which cannot hold another. */
+const InLink = createContext(false);
+
+/** A reference, highlighted, which opens the chat `id` if the user has it. */
+function ChatLink({
+  id,
+  children: name,
+}: {
+  readonly id: string | undefined;
+  readonly children: ReactNode;
+}) {
+  const links = useContext(ChatLinksContext);
+  const nested = useContext(InLink);
+  if (id === undefined || nested || links?.has(id) !== true) {
+    return <span className="mention-highlight">{name}</span>;
+  }
+  return (
+    <a
+      href={chatHref(Number(id))}
+      onClick={(event) => {
+        // A new tab on request, as for any link.
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        links.open(id);
+      }}
+      className="mention-highlight underline underline-offset-2"
+    >
+      {name}
+    </a>
   );
 }
 
@@ -241,7 +278,7 @@ function link(href: string, content: ReactNode): ReactNode {
       }}
       className="underline underline-offset-2"
     >
-      {content}
+      <InLink value>{content}</InLink>
     </a>
   );
 }
@@ -580,10 +617,10 @@ function parse(
   const text = source.slice(from);
   const own = mentions
     .filter((mention) => mention.start >= from)
-    .map(({ start, end, label }) => ({
-      start: start - from,
-      end: end - from,
-      label,
+    .map((mention) => ({
+      ...mention,
+      start: mention.start - from,
+      end: mention.end - from,
     }));
   let masked = "";
   let at = 0;

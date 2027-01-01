@@ -78,6 +78,10 @@ function failureOf({ action, outcome }: Tool, kind: ToolKind): string | null {
     return null;
   }
   const { text } = outcome;
+  // Of the steps in a friend or group chat no more is told.
+  if (outcome.kind === "error" && text === "") {
+    return "";
+  }
   // The provider never sends its page or search results to the chat log.
   if (action.startsWith("/web ")) {
     if (outcome.kind === "error") {

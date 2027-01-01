@@ -3,7 +3,7 @@
  * answers their bots are writing, and how far each person has read. In the
  * memory of this page only.
  */
-import type { RoomSignal } from "../connection";
+import type { RoomSignal, WorkStatus } from "../connection";
 import { bytes } from "./types";
 
 /** How long someone who stopped still shows as typing. */
@@ -13,7 +13,16 @@ export const TYPING_PACE_MS = 3000;
 /** Longest wait for the next part of an answer before what shows goes. */
 export const SILENT_MS = 15_000;
 
-/** The answer a bot is writing to the post `question`. */
+/** One thing the bot did or does for an answer, without what it was about. */
+export interface LiveStep {
+  /** Counts from 1 within the answer. */
+  readonly call: number;
+  /** The kind of tool, as in "/web". */
+  readonly tool: string;
+  readonly status: WorkStatus;
+}
+
+/** The answer a bot of the user here is writing to the post `question`. */
 export interface LiveAnswer {
   readonly question: string;
   /** Whose bot it is, and its number there. */
@@ -21,6 +30,8 @@ export interface LiveAnswer {
   readonly bot: number;
   /** All of it so far; null while only that it answers is known. */
   readonly text: string | null;
+  /** In the order they began; without those this page missed. */
+  readonly steps: readonly LiveStep[];
 }
 
 /** What goes on in one room. */
@@ -98,15 +109,28 @@ export class LiveRooms {
           before !== null && bytes(before) === at && at + text.length > 0
             ? before + text
             : null;
-        const answer = { question, author, bot, text: whole };
-        this.#expire(this.#nameOf(room, signal), SILENT_MS, () => {
-          this.#drop(room, signal);
+        this.#write(room, {
+          question,
+          author,
+          bot,
+          text: whole,
+          steps: known?.steps ?? [],
         });
-        this.#change(room, {
-          answers:
-            known === undefined
-              ? [...now.answers, answer]
-              : now.answers.map((other) => (other === known ? answer : other)),
+        return;
+      }
+      case "work": {
+        const { question, bot, call, tool, status } = signal;
+        const known = now.answers.find((answer) => sameAnswer(answer, signal));
+        const steps = known?.steps ?? [];
+        const step = { call, tool, status };
+        this.#write(room, {
+          question,
+          author,
+          bot,
+          text: known?.text ?? null,
+          steps: steps.some((other) => other.call === call)
+            ? steps.map((other) => (other.call === call ? step : other))
+            : [...steps, step],
         });
       }
     }
@@ -121,6 +145,18 @@ export class LiveRooms {
     for (const answer of this.of(room).answers) {
       if (answer.question === question) this.#drop(room, answer);
     }
+  }
+
+  /** What is known now of an answer, which goes unless more comes of it. */
+  #write(room: string, answer: LiveAnswer): void {
+    this.#expire(this.#nameOf(room, answer), SILENT_MS, () => {
+      this.#drop(room, answer);
+    });
+    const { answers } = this.of(room);
+    const at = answers.findIndex((other) => sameAnswer(other, answer));
+    this.#change(room, {
+      answers: at === -1 ? [...answers, answer] : answers.with(at, answer),
+    });
   }
 
   #nameOf(

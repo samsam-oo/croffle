@@ -1,7 +1,8 @@
-import { Users } from "lucide-react";
+import { MessagesSquare, Users } from "lucide-react";
 import {
   useLayoutEffect,
   useRef,
+  type ComponentProps,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -9,6 +10,8 @@ import {
 import { t } from "../../i18n";
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { ChatAvatar } from "../roster/ChatAvatar";
+import { isLinkedChat, type LinkedChat } from "./chatLinks";
 import { isGuest, type MentionTarget } from "./mention";
 
 interface SuggestionProps<T> {
@@ -73,20 +76,94 @@ export function MentionSuggestions({
       }
       iconOf={(target) =>
         target === "all" ? (
-          <span
-            aria-hidden="true"
-            className="
-              flex h-8 w-8 shrink-0 items-center justify-center rounded-full
-              bg-muted text-muted-foreground
-            "
-          >
+          <RoundIcon>
             <Users className="size-4" />
-          </span>
+          </RoundIcon>
         ) : (
           <BotAvatar
             name={target.name}
             botId={target.id > 0 ? target.id : target.botId}
           />
+        )
+      }
+    />
+  );
+}
+
+/** What stands for several people where a picture would. */
+function RoundIcon({ children }: { readonly children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="
+        flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted
+        text-muted-foreground
+      "
+    >
+      {children}
+    </span>
+  );
+}
+
+/** What a text can refer to: a bot with `@`, or a chat with `#`. */
+export type Reference = MentionTarget | LinkedChat;
+
+/** Tells a reference from the others that are offered. */
+export function referenceName(target: Reference): string {
+  return target === "all"
+    ? target
+    : isLinkedChat(target)
+      ? `chat-${target.chat}`
+      : String(target.id);
+}
+
+/** Those at the caret, which are all bots or all chats. */
+export function ReferenceSuggestions({
+  options,
+  labelOf,
+  name,
+  references,
+  ...props
+}: Omit<
+  ComponentProps<typeof MentionSuggestions>,
+  "options" | "optionId" | "onPick"
+> & {
+  readonly options: readonly Reference[];
+  readonly optionId: (target: Reference) => string;
+  readonly onPick: (target: Reference) => void;
+}) {
+  const chats = options.filter(isLinkedChat);
+  return chats.length > 0 ? (
+    <ChatSuggestions {...props} options={chats} />
+  ) : (
+    <MentionSuggestions
+      {...props}
+      {...(name === undefined ? {} : { name })}
+      {...(references === undefined ? {} : { references })}
+      options={options.filter(
+        (option): option is MentionTarget => !isLinkedChat(option),
+      )}
+      labelOf={labelOf}
+    />
+  );
+}
+
+/** Which chats # at the caret can name, each with the picture of its bots. */
+export function ChatSuggestions(
+  props: Omit<SuggestionProps<LinkedChat>, "labelOf">,
+) {
+  return (
+    <Suggestions
+      {...props}
+      name={t("composer.mention.chats")}
+      labelOf={({ title }) => title}
+      iconOf={({ names, botIds }) =>
+        names.length === 0 ? (
+          <RoundIcon>
+            <MessagesSquare className="size-4" />
+          </RoundIcon>
+        ) : (
+          <ChatAvatar names={names} botIds={botIds} large />
         )
       }
     />

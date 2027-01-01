@@ -4,12 +4,21 @@ import { useState } from "react";
 import { t } from "../../i18n";
 import { useChatModels } from "../ai/ChatAiModel";
 import { attachmentsOf } from "../chat/attachments";
+import { ChatLinksContext, useChatLinksOf } from "../chat/chatLinks";
 import { sameRecipients } from "../chat/recipients";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import type { Engine } from "../connection";
 import { QuickComposer } from "./QuickComposer";
 import { QuickFrame } from "./QuickFrame";
 import { QuickTranscript } from "./QuickTranscript";
+
+/** A chat that a message refers to, in the window that has the others. */
+const openInApp = (id: string) => {
+  void invoke("quick_chat_window", {
+    action: "open",
+    chatId: Number(id),
+  }).catch(() => undefined);
+};
 
 /** A quick conversation owns its draft and session, never the main route. */
 export function QuickChat({ engine }: { readonly engine: Engine }) {
@@ -120,18 +129,21 @@ function Conversation({ engine }: { readonly engine: Engine }) {
       )}
     </>
   );
+  const links = useChatLinksOf(engine, openInApp);
   return (
-    <QuickFrame
-      engine={engine}
-      to={to}
-      title={title}
-      chatId={chatId}
-      busy={busy}
-      onChoose={choose}
-      history={history}
-      onOpen={open}
-    >
-      {composer}
-    </QuickFrame>
+    <ChatLinksContext value={links}>
+      <QuickFrame
+        engine={engine}
+        to={to}
+        title={title}
+        chatId={chatId}
+        busy={busy}
+        onChoose={choose}
+        history={history}
+        onOpen={open}
+      >
+        {composer}
+      </QuickFrame>
+    </ChatLinksContext>
   );
 }

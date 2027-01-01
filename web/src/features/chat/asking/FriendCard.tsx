@@ -3,6 +3,7 @@ import { use, useId, useRef, useState } from "react";
 
 import { useT, type PlainKey } from "../../../i18n";
 import { cn } from "../../../ui";
+import { withChatTitles } from "../chatReferences";
 import { PlainText } from "../PlainText";
 import { AskingContext } from "./cards";
 import { QuickOptions } from "./QuickOptions";
@@ -121,7 +122,7 @@ export function FriendCard({
             whitespace-pre-wrap
           "
         >
-          <PlainText text={ask.question} />
+          <PlainText text={withChatTitles(ask.question)} />
         </blockquote>
       )}
       {problem === null ? null : (

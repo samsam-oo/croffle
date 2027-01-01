@@ -113,7 +113,7 @@ describe("what is written in a chat between people", () => {
     asked = [];
   });
 
-  it("shows as Markdown from a person, in a question, its answer and the quote of it", () => {
+  it("shows as Markdown from a person, in a question and its answer, and on one line without marks over that", () => {
     const question = post("lea", "Which **day**?\n\n- Friday\n- Monday", {
       target: "kai",
       target_bot: 1,
@@ -141,12 +141,12 @@ describe("what is written in a chat between people", () => {
     expect(
       within(answer).getByText("Monday", { selector: "del" }),
     ).toBeVisible();
-    const quote = answer.querySelector("blockquote");
-    expect(quote).toHaveTextContent(/^Lea \(you\) asked:\s*Which day\?/u);
-    expect(quote?.querySelectorAll("li")).toHaveLength(2);
     expect(
-      within(log).getAllByText("day", { selector: "strong" }),
-    ).toHaveLength(2);
+      within(answer).getByRole("button", {
+        name: /^Lea \(you\) asked: Which day\? .*Friday.*Monday$/u,
+      }),
+    ).toBeVisible();
+    expect(within(log).getByText("day", { selector: "strong" })).toBeVisible();
   });
 
   it("shows nothing for a bot that gave no reply, nor that one is awaited", () => {

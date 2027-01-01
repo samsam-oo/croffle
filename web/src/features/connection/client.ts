@@ -1365,6 +1365,12 @@ export class EngineClient {
   ): Promise<readonly Event[]> =>
     this.#branch((key) => api.loadPosts(key, sessionId, ids));
 
+  readonly adjacent = (
+    sessionId: bigint,
+    ids: readonly string[],
+  ): Promise<ReadonlySet<string>> =>
+    this.#branch((key) => api.loadAdjacent(key, sessionId, ids));
+
   readonly fork = async (
     sessionId: bigint,
     cursor: bigint,

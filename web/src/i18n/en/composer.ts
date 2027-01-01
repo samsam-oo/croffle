@@ -77,6 +77,7 @@ export default {
     "Start with @ and a bot's name, or @all to send.",
   "composer.hint.unpaired": "Pair this device to send messages.",
   "composer.mention": "Mention a participant",
+  "composer.mention.chats": "Chats",
   "composer.mention.bots": "Bots",
   "composer.mention.everyone": "Everyone (@all)",
   "composer.mention.guests": "Other bots · can read this chat",

@@ -9,6 +9,7 @@ import {
   ExactText,
   HIDDEN_CHARACTERS,
 } from "../chat/ApprovalFrame";
+import { withChatTitles } from "../chat/chatReferences";
 import { PlainText } from "../chat/PlainText";
 import { attachmentsLabel, reveal } from "../chat/text";
 import { Audience, Speaker } from "./Conversation";
@@ -176,7 +177,7 @@ function Question({
       <blockquote className="text-base wrap-anywhere whitespace-pre-wrap">
         <PlainText
           text={
-            item.question ||
+            withChatTitles(item.question) ||
             attachmentsLabel(
               item.attached?.images ?? 0,
               item.attached?.files.length ?? 0,

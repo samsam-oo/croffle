@@ -195,7 +195,6 @@ export default {
 
   "people.field.friendsBot": "친구 봇이 작업하면 친구가 내용을 알 수 있어요",
 
-  "people.answering": "{bot} 답장 중…",
   "people.typing": "{names} 님이 입력하고 있어요…",
   "people.typing.several": "여러 명이 입력하고 있어요…",
   "people.withheld": "비밀번호나 키가 들어 있는 것 같아 숨겼어요.",

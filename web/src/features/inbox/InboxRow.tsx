@@ -24,7 +24,9 @@ import {
   type QuickAction,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { startWithChatTitles } from "../chat/chatReferences";
 import { ActionDetails, actionWords } from "../chat/ApprovalCard";
+import { AnswerTo } from "../chat/asking/AnswerText";
 import type { AskingView } from "../chat/asking/useAsking";
 import { manageOp, manageText } from "../chat/manage";
 import { PlainText } from "../chat/PlainText";
@@ -478,7 +480,7 @@ export function InboxRow({
   const question = inlineQuestion(item, asking.requests);
   const { action } = item;
   const managed = action === null ? null : manageOp(action);
-  let line = item.body;
+  let line = startWithChatTitles(item.body);
   if (kind === "vault") line = item.title;
   else if (question !== null) line = question.body;
   else if (managed !== null) line = manageText(managed, null).label;
@@ -545,16 +547,28 @@ export function InboxRow({
     answers = null;
   } else if (question !== null) {
     answers = (
-      <QuickAnswer
+      <AnswerTo
         key={question.requestId}
-        requestId={question.requestId}
-        question={question.question}
-        labelId={labelId}
-        item={item}
-        state={state}
-        submit={asking.submit}
-        online={online}
-      />
+        chat={BigInt(item.session ?? 0)}
+        botId={question.botId}
+        group={
+          engine.tree?.chats.some(
+            ({ id, members }) =>
+              String(id) === item.session && members.length > 0,
+          ) === true
+        }
+        bots={engine.bots}
+      >
+        <QuickAnswer
+          requestId={question.requestId}
+          question={question.question}
+          labelId={labelId}
+          item={item}
+          state={state}
+          submit={asking.submit}
+          online={online}
+        />
+      </AnswerTo>
     );
   } else if (action !== null && managed === null && target !== null) {
     // A change of croffle itself is read and approved only on its card.

@@ -19,6 +19,7 @@ import type { FriendAsk } from "../chat/asking/types";
 import type { AskingView } from "../chat/asking/useAsking";
 import { ChatHistories } from "../chat/histories";
 import type { ChatEvent, Engine, RoomSignal } from "../connection";
+import { WithChatLinks } from "../../test/chatLinks";
 import { engineWith } from "../../test/engine";
 import { Conversation } from "./Conversation";
 import { RoomDrafts } from "./drafts";
@@ -170,20 +171,23 @@ function open(
       onLatest: vi.fn(),
     };
     return (
-      <AskingContext value={asking}>
-        <Conversation
-          local={local}
-          run={run}
-          busy={false}
-          pending={[]}
-          drafts={drafts}
-          stream={stream}
-        />
-      </AskingContext>
+      <WithChatLinks>
+        <AskingContext value={asking}>
+          <Conversation
+            local={local}
+            run={run}
+            busy={false}
+            pending={[]}
+            drafts={drafts}
+            stream={stream}
+          />
+        </AskingContext>
+      </WithChatLinks>
     );
   };
-  const { rerender } = render(view());
+  const { rerender, unmount } = render(view());
   return {
+    unmount,
     user: userEvent.setup(),
     run,
     onTyping,
@@ -871,28 +875,42 @@ describe("images and files", () => {
   });
 });
 
-describe("the answer of a bot while it is written", () => {
-  const asked = entry(1, "Lunch?", { id: "asked", author: "lea", to: "kai" });
-  const signal = { room: "room", question: "asked", author: "kai", bot: 9 };
+describe("the answer of the user's own bot while it is written", () => {
+  const asked = entry(1, "Lunch?", {
+    id: "asked",
+    author: "kai",
+    to: "lea",
+    toBot: 1,
+  });
+  const signal = { room: "room", question: "asked", author: "lea", bot: 1 };
+  const posted = (seq: number, text: string) =>
+    entry(seq, text, {
+      author: "lea",
+      authorBot: 1,
+      step: "reply",
+      answers: "asked",
+    });
+  const dots = () => document.querySelector('[data-slot="reply-waiting"]');
 
-  it("grows, and becomes its post", () => {
+  it("shows the dots of every chat, grows, and becomes its post", async () => {
     const { hear, log, show } = open([asked]);
     expect(log().getByText(/Waiting for/u)).toBeVisible();
     hear({ kind: "part", ...signal, at: 0, text: "" });
-    expect(log().getByText(/is answering…/u)).toHaveTextContent("Scout");
+    expect(dots()).toBeVisible();
+    expect(
+      log()
+        .getByText(/replying/u)
+        .closest("article"),
+    ).toHaveAccessibleName(/Echo/u);
     expect(log().queryByText(/Waiting for/u)).not.toBeInTheDocument();
     hear({ kind: "part", ...signal, at: 0, text: "At noon" });
-    const row = log().getByText("At noon").closest("li");
-    show([
-      asked,
-      entry(2, "At noon, by the river", {
-        authorBot: 9,
-        step: "reply",
-        answers: "asked",
-      }),
-    ]);
-    expect(log().getByText("At noon, by the river").closest("li")).toBe(row);
+    const row = (await log().findByText("At noon")).closest("li");
+    expect(dots()).toBeNull();
+    show([asked, posted(2, "At noon, by the river")]);
+    const whole = await log().findByText("At noon, by the river");
+    expect(whole.closest("li")).toBe(row);
     expect(log().queryByText("At noon")).not.toBeInTheDocument();
+    expect(log().queryByText(/replying/u)).not.toBeInTheDocument();
   });
 
   it("goes when nothing comes of it", () => {
@@ -901,5 +919,237 @@ describe("the answer of a bot while it is written", () => {
     hear({ kind: "gone", ...signal });
     expect(log().queryByText("At noon")).not.toBeInTheDocument();
     expect(log().getByText(/Waiting for/u)).toBeVisible();
+  });
+
+  it("lists what the bot did for it, until there is a post of it", async () => {
+    const { user, hear, log, show } = open([asked]);
+    const work = (
+      call: number,
+      tool: string,
+      status: "running" | "ok" | "error",
+    ) => {
+      hear({ kind: "work", ...signal, call, tool, status });
+    };
+    work(1, "/doc", "running");
+    expect(dots()).toBeVisible();
+    await user.click(log().getByTitle(/^1 tool call/u));
+    expect(log().getByText("Using documents…")).toBeVisible();
+    work(1, "/doc", "ok");
+    work(2, "/run", "error");
+    work(3, "/newer", "running");
+    expect(log().getByText("Used documents")).toBeVisible();
+    expect(log().getByText("Couldn't run a command")).toBeVisible();
+    expect(log().getByText("Running action…")).toBeVisible();
+    hear({ kind: "part", ...signal, at: 0, text: "At noon" });
+    expect(log().getByText("Used documents")).toBeVisible();
+    show([asked, posted(2, "At noon")]);
+    expect(await log().findByText("At noon")).toBeVisible();
+    expect(log().queryByTitle(/tool call/u)).not.toBeInTheDocument();
+  });
+
+  it("is never shown of a friend's bot, whose answer comes as a whole", () => {
+    const question = entry(1, "Lunch?", {
+      id: "asked",
+      author: "lea",
+      to: "kai",
+    });
+    const theirs = { ...signal, author: "kai", bot: 9 };
+    const { hear, log, show } = open([question]);
+    hear({ kind: "part", ...theirs, at: 0, text: "" });
+    hear({ kind: "work", ...theirs, call: 1, tool: "/web", status: "ok" });
+    hear({ kind: "part", ...theirs, at: 0, text: "At no" });
+    expect(dots()).toBeNull();
+    expect(log().queryByText("At no")).not.toBeInTheDocument();
+    expect(log().queryByTitle(/tool call/u)).not.toBeInTheDocument();
+    expect(log().getByText(/Waiting for/u)).toHaveTextContent("Scout");
+    show([
+      question,
+      entry(2, "At noon", { authorBot: 9, step: "reply", answers: "asked" }),
+    ]);
+    expect(log().getByText("At noon")).toBeVisible();
+  });
+});
+
+describe("the question over the answer of a bot", () => {
+  const long = "Where do we meet, and when is the best time for all?";
+  const ask = (seq: number, id: string, toBot: number, batch = "") =>
+    entry(seq, `**${long}**\n\nPlease`, {
+      id,
+      author: "kai",
+      to: "lea",
+      toBot,
+      batch,
+    });
+  const reply = (seq: number, answers: string, authorBot = 1) =>
+    entry(seq, `Answer ${String(seq)}`, {
+      author: "lea",
+      authorBot,
+      step: "reply",
+      answers,
+    });
+  const quotes = () => screen.queryAllByRole("button", { name: /asked:/u });
+
+  it("is left out right below it, and else is one line that leads to it", async () => {
+    const { user } = open([
+      ask(1, "q", 1),
+      reply(2, "q"),
+      ask(3, "later", 1),
+      entry(4, "I can drive", { author: "ben" }),
+      reply(5, "later"),
+    ]);
+    const [quote, ...others] = quotes();
+    expect(others).toHaveLength(0);
+    expect(quote).toHaveTextContent(`Kai asked: ${long} Please`);
+    expect(quote?.closest("article")).toHaveTextContent("Answer 5");
+    if (quote !== undefined) await user.click(quote);
+    expect(document.querySelector("[aria-current]")).toHaveTextContent(
+      "Where do we meet",
+    );
+  });
+
+  it("counts a question to several bots as one message", () => {
+    open([
+      ask(1, "a", 1, "a"),
+      ask(2, "b", 2, "a"),
+      reply(3, "a"),
+      reply(4, "b", 2),
+    ]);
+    expect(quotes()).toHaveLength(1);
+    expect(quotes()[0]?.closest("article")).toHaveTextContent("Answer 4");
+  });
+
+  it("is asked of the engine where what is above is not loaded", async () => {
+    const posts = vi.fn(() => Promise.resolve([ask(1, "q", 1)]));
+    const answer = reply(60, "q");
+    // The live log begins with the answer, and nothing else can be read.
+    const more = {
+      tail: 150n,
+      history: () => Promise.reject(new Error("offline")),
+    };
+    for (const below of [true, false]) {
+      const adjacent = vi.fn(() =>
+        Promise.resolve(new Set(below ? ["p60"] : [])),
+      );
+      const { unmount } = open([answer, entry(61, "Thanks")], {
+        posts,
+        also: { ...more, adjacent },
+      });
+      await waitFor(() => {
+        expect(adjacent).toHaveBeenCalledWith(BigInt(SESSION), ["p60"]);
+      });
+      await waitFor(() => {
+        expect(quotes()).toHaveLength(below ? 0 : 1);
+      });
+      unmount();
+    }
+  });
+
+  it("is left out once it is deleted", () => {
+    open([
+      entry(1, "", { id: "q", author: "kai", to: "lea", deleted: true }),
+      entry(2, "Hi", { author: "ben" }),
+      reply(3, "q"),
+    ]);
+    expect(quotes()).toHaveLength(0);
+  });
+});
+
+describe("naming one of the user's chats to friends", () => {
+  it("sends the title chosen with its ID, and nothing else of it", async () => {
+    const { user, field, run, log } = open([entry(1, "Hello")]);
+    await user.type(field(), "As in #launch");
+    expect(screen.getByRole("listbox", { name: "Chats" })).toHaveTextContent(
+      "Launch plan",
+    );
+    await user.keyboard("{Enter}");
+    expect(field()).toHaveValue("As in #Launch plan ");
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      target: null,
+      text: "As in #[43:Launch plan] ",
+      via_bot: false,
+    });
+    expect(log().getByRole("link", { name: "#Launch plan" })).toBeVisible();
+  });
+
+  it("asks a bot only where one is named, whatever a title holds", async () => {
+    const { user, field, run } = open([entry(1, "Hello")]);
+    await user.type(field(), "#food{Enter}{Enter}");
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target: null,
+        text: "#[45:Food %40Ada %5B50%25%5D %231] ",
+      }),
+    );
+  });
+
+  it("highlights nobody where no bot is, and a press on a chat asks none", async () => {
+    const alone = open([entry(1, "Hello")], {
+      members: [BEN, person("lea", "Lea")],
+    });
+    await alone.user.type(alone.field(), "@all see #launch{Enter}");
+    expect(
+      [...document.querySelectorAll(".mention-highlight")].map(
+        (mark) => mark.textContent,
+      ),
+    ).toEqual(["#Launch plan"]);
+    alone.unmount();
+
+    const { user, field } = open([entry(1, "Hello")]);
+    await user.type(field(), "@Scout see #launch{Enter}");
+    const marks = [...document.querySelectorAll(".mention-highlight")];
+    const at = (name: string) => {
+      for (const mark of marks) {
+        const rect =
+          mark.textContent === name
+            ? [{ left: 0, right: 9, top: 0, bottom: 9 }]
+            : [];
+        vi.spyOn(mark, "getClientRects").mockReturnValue(
+          rect as unknown as DOMRectList,
+        );
+      }
+      fireEvent.click(field(), { clientX: 5, clientY: 5 });
+    };
+    at("#Launch plan");
+    expect(screen.queryByRole("group", { name: /^Ask @/u })).toBeNull();
+    at("@Scout");
+    expect(screen.getByRole("group", { name: /^Ask @/u })).toBeVisible();
+  });
+
+  it("opens only chats that the user named, not by an ID of someone else", () => {
+    const text = "See #[43:Launch plan]";
+    const { log } = open([
+      entry(1, text),
+      entry(2, text, { author: "lea", authorBot: 1 }),
+      entry(3, text, { author: "lea" }),
+    ]);
+    expect(log().getAllByText("#Launch plan")).toHaveLength(3);
+    expect(log().getByRole("link").closest("article")).toHaveAccessibleName(
+      "You",
+    );
+  });
+
+  it("goes on with them as a post is edited", async () => {
+    const { user, run, log } = open(
+      [entry(1, "See #[43:Launch plan]", { author: "lea" })],
+      { log: { can: new Set(["room_log", "live", "edits"]) } },
+    );
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: log().getByText(/^See/u),
+    });
+    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    const editor = screen.getByRole("textbox");
+    expect(editor).toHaveValue("See #Launch plan");
+    await user.type(editor, " and #주말{Enter}{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "edit",
+      room: "room",
+      post: "p1",
+      text: "See #[43:Launch plan] and #[42:주말 여행] ",
+    });
   });
 });

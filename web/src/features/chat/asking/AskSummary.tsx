@@ -1,6 +1,7 @@
 import { MessageCircleQuestionMark } from "lucide-react";
 
 import { useT, type PlainKey } from "../../../i18n";
+import { withChatTitles } from "../chatReferences";
 import { PlainText } from "../PlainText";
 import type { Resolved } from "./resolved";
 
@@ -98,7 +99,7 @@ export function AskSummary({
           {summary.split("\n").map((line, index) => (
             // A closed summary never changes, and lines may repeat.
             <li key={index}>
-              <AnswerLine line={line} />
+              <AnswerLine line={withChatTitles(line)} />
             </li>
           ))}
         </ul>

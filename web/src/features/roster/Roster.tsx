@@ -26,6 +26,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { startWithChatTitles } from "../chat/chatReferences";
 import { Kept } from "../chat/kept";
 import { localError, useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
@@ -1810,7 +1811,7 @@ const RosterList = memo(function RosterList({
             : (names.get(hit.botId) ?? t("roster.unknownBot")),
       hidden: chat.hidden === true,
       createdAtMs: hit.createdAtMs,
-      snippet: hit.snippet,
+      snippet: startWithChatTitles(hit.snippet),
       open: () => {
         onSelectMessage(chat.id, hit.cursor);
       },

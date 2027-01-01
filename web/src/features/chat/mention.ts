@@ -1,5 +1,11 @@
 import { t } from "../../i18n";
 import { botLabels } from "../labels";
+import {
+  chosenChats,
+  withChatIds,
+  withChatTitles,
+  withChosenChats,
+} from "./chatReferences";
 import { leadFirst } from "./recipients";
 import { parseAction } from "./text";
 
@@ -338,18 +344,24 @@ function leadingMentions(
   return { tokens, end, valid: true };
 }
 
-/** All references, without a boundary requirement before @. */
+/**
+ * All references, without a boundary requirement before @. An `@` in the title
+ * of a chat that a draft names addresses no one; a stored title has none.
+ */
 function references(
   text: string,
   participants: readonly Participant[],
   read: Reader,
 ): readonly Token[] {
   const tokens: Token[] = [];
+  const chats = read === draftMentionAt ? chosenChats.in(text) : [];
   let at = text.indexOf("@");
   while (at !== -1) {
-    const token = read(text, at, participants);
+    const from = at;
+    const chat = chats.find(({ start, end }) => start < from && from < end);
+    const token = chat === undefined ? read(text, at, participants) : null;
     if (token !== null) tokens.push(token);
-    at = text.indexOf("@", token?.end ?? at + 1);
+    at = text.indexOf("@", chat?.end ?? token?.end ?? at + 1);
   }
   return tokens;
 }
@@ -361,16 +373,41 @@ function messageTokens(
   read: Reader,
 ): readonly Token[] {
   const leading = leadingMentions(text, participants, read);
-  const body =
-    leading.valid &&
-    leading.tokens.length > 0 &&
-    (!oneToOne(participants) ||
-      leading.tokens.every(({ target }) => target === participants[0]))
-      ? text.slice(leading.end)
-      : text;
-  return parseAction(body) === null
+  return parseAction(bodyOf(text, participants, leading)) === null
     ? references(text, participants, read)
     : leading.tokens;
+}
+
+/** What follows the addresses that `leading` found in `text`. */
+function bodyOf(
+  text: string,
+  participants: readonly Participant[],
+  { tokens, end, valid }: ReturnType<typeof leadingMentions>,
+): string {
+  return valid &&
+    tokens.length > 0 &&
+    (!oneToOne(participants) ||
+      tokens.every(({ target }) => target === participants[0]))
+    ? text.slice(end)
+    : text;
+}
+
+/** Whether a draft is a command, whose arguments name no chat. */
+export function isCommandDraft(
+  text: string,
+  participants: readonly Participant[] | undefined,
+): boolean {
+  return (
+    parseAction(
+      participants === undefined
+        ? text
+        : bodyOf(
+            text,
+            participants,
+            leadingMentions(text, participants, draftMentionAt),
+          ),
+    ) !== null
+  );
 }
 
 /** `text` with each of `tokens`, in order, written as `form` says. */
@@ -423,12 +460,8 @@ export function mentionRanges(
     });
 }
 
-/**
- * A stored message as people read it: its references by ID named as
- * a draft names them, everything else as written. All of it without
- * participants, where nothing is a mention.
- */
-export function shownMentions(
+/** `text` with the bots it names by ID named as a draft names them. */
+function withBotNames(
   text: string,
   participants: readonly Participant[] | undefined,
 ): string {
@@ -439,6 +472,26 @@ export function shownMentions(
         messageTokens(text, participants, mentionAt),
         (token, written) => shownAs(token, written, participants),
       );
+}
+
+/**
+ * A stored message as people read it: its references by ID named as
+ * a draft names them, chats by their title, everything else as written.
+ * Without participants no bot is a mention.
+ */
+export function shownMentions(
+  text: string,
+  participants: readonly Participant[] | undefined,
+): string {
+  return withChatTitles(withBotNames(text, participants));
+}
+
+/** A message as it was sent, as a draft to go on with; see `wireText`. */
+export function draftText(
+  text: string,
+  participants: readonly Participant[] | undefined,
+): string {
+  return withChosenChats(withBotNames(text, participants));
 }
 
 /** Read draft aliases directly when the destination travels separately from the text. */
@@ -458,34 +511,51 @@ export function draftReferences(
   return { ...leading, tokens: references(text, participants, draftMentionAt) };
 }
 
-/** Where a draft's references are, like `mentionRanges`. */
+/**
+ * Where a draft's references are, like `mentionRanges`, chats among them.
+ * Without participants nobody is one, nor everyone.
+ */
 export function draftMentions(
   text: string,
   participants: readonly Participant[],
   all = true,
+  chosen = chosenChats.forms(),
 ): readonly Span[] {
-  const tokens = messageTokens(text, participants, draftMentionAt);
-  return all ? tokens : tokens.filter(({ target }) => target !== "all");
+  const tokens =
+    participants.length === 0
+      ? []
+      : messageTokens(text, participants, draftMentionAt).filter(
+          ({ target }) => all || target !== "all",
+        );
+  const chats = isCommandDraft(text, participants)
+    ? []
+    : chosenChats.in(text, chosen);
+  return chats.length === 0
+    ? tokens
+    : [...tokens, ...chats].sort((a, b) => a.start - b.start);
 }
 
 /**
  * The message a draft sends: reference aliases the engine does not know
- * become `@#ID`; everything else goes as typed, including command arguments.
+ * become `@#ID`, and chats chosen for it `#[ID:Title]`; everything else goes
+ * as typed, including command arguments.
  */
 export function wireText(
   text: string,
   participants: readonly Participant[] | undefined,
 ): string {
-  return participants === undefined
-    ? text
-    : rewrite(
-        text,
-        messageTokens(text, participants, draftMentionAt),
-        ({ target, alias }, written) =>
-          alias === true && target !== "all"
-            ? `@#${target.id.toString()}`
-            : written,
-      );
+  const named =
+    participants === undefined
+      ? text
+      : rewrite(
+          text,
+          messageTokens(text, participants, draftMentionAt),
+          ({ target, alias }, written) =>
+            alias === true && target !== "all"
+              ? `@#${target.id.toString()}`
+              : written,
+        );
+  return isCommandDraft(text, participants) ? named : withChatIds(named);
 }
 
 /**
@@ -613,13 +683,11 @@ export function unmentioned(
   if (participants === undefined) {
     return text;
   }
-  const { tokens, end, valid } = leadingMentions(text, participants, mentionAt);
-  return valid &&
-    tokens.length > 0 &&
-    (!oneToOne(participants) ||
-      tokens.every(({ target }) => target === participants[0]))
-    ? text.slice(end)
-    : text;
+  return bodyOf(
+    text,
+    participants,
+    leadingMentions(text, participants, mentionAt),
+  );
 }
 
 // How each final consonant of a Hangul syllable splits into the final it
@@ -693,13 +761,19 @@ function matches(
     return true;
   }
   // Its label, or its mention as a draft has it; no query has a line break.
-  const name = fold(
+  return namedBy(
     `${participant.label}\n${mentionOf(participant, participants).slice(1)}`,
+    query,
   );
+}
+
+/** Whether `name` holds `query`, also while an input method writes its end. */
+export function namedBy(name: string, query: string): boolean {
+  const letters = fold(name);
   const alternative = unfinished(query);
   return (
-    name.includes(fold(query)) ||
-    (alternative !== null && name.includes(fold(alternative)))
+    letters.includes(fold(query)) ||
+    (alternative !== null && letters.includes(fold(alternative)))
   );
 }
 
@@ -721,7 +795,11 @@ function typing(
   const tokens = references(text, participants, draftMentionAt);
   const held = tokens.find(({ start, end }) => start < caret && caret <= end);
   const at = held?.start ?? text.lastIndexOf("@", caret - 1);
-  if (at < 0 || caret <= at) {
+  if (
+    at < 0 ||
+    caret <= at ||
+    chosenChats.in(text).some(({ start, end }) => start < at && at < end)
+  ) {
     return null;
   }
   const token = held ?? draftMentionAt(text, at, participants);

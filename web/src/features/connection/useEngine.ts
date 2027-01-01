@@ -63,6 +63,7 @@ function forPairing(client: EngineClient, key: string): Actions {
     quotes: (...args) => (current() ? client.quotes(...args) : stale()),
     react: (...args) => (current() ? client.react(...args) : stale()),
     posts: (...args) => (current() ? client.posts(...args) : stale()),
+    adjacent: (...args) => (current() ? client.adjacent(...args) : stale()),
     branches: {
       fork: (...args) => (current() ? client.fork(...args) : stale()),
       rewind: (...args) => (current() ? client.rewind(...args) : stale()),

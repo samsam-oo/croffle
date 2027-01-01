@@ -674,6 +674,14 @@ export interface Engine {
     sessionId: bigint,
     ids: readonly string[],
   ) => Promise<readonly Event[]>;
+  /**
+   * Which of those posts, answers of bots there, stand right below their
+   * question. Rejects as `history` does.
+   */
+  readonly adjacent?: (
+    sessionId: bigint,
+    ids: readonly string[],
+  ) => Promise<ReadonlySet<string>>;
   /** What happens in friend and group chats and is not stored. */
   readonly roomSignals?: {
     readonly subscribe: (listener: RoomSignalListener) => () => void;

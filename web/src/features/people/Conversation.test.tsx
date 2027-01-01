@@ -1853,10 +1853,10 @@ describe("Shared conversation", () => {
       />,
     );
     expect(screen.getByText("Room closed.")).toHaveRole("status");
-    // Copying a post still works, also from the bar below the one pointed at.
-    expect(
-      screen.queryByRole("button", { name: /^(?!Copy$)/u }),
-    ).not.toBeInTheDocument();
+    // Copying a post still works, also from the bar below the one pointed at,
+    // and going to a question from its answer.
+    for (const button of screen.getAllByRole("button"))
+      expect(button).toHaveAccessibleName(/^Copy$| asked: /u);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(log).toHaveTextContent(question.text);
     expect(log).not.toHaveTextContent("Waiting for");

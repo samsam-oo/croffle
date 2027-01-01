@@ -250,8 +250,8 @@ invalidation is not a new user notification.
 ### Explicit chat mentions
 
 Proposed [ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md)
-adds no RPC method, protobuf field or migration. This scope is backend only;
-the `#` picker, highlighting and title-link navigation are client work.
+adds no RPC method, protobuf field or migration. How the app offers, writes
+and shows them is in [0444](adr/0444-choose-chats-with-a-number-sign.md).
 
 - **Stored text:** `#[42:선택한 제목]`, anywhere, without a left boundary.
   ID is canonical positive decimal `i64` (`[1-9][0-9]*`, at most

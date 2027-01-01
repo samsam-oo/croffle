@@ -4,94 +4,14 @@ import type { ReactNode } from "react";
 import { useT } from "../../i18n";
 import type { Bot, Engine } from "../connection";
 import { cn } from "../../ui";
-import { bubble } from "./bubble";
 import type { Participant } from "./mention";
 import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
-import { MessageText, type MessageMenuEvent } from "./MessageText";
-import { usePacedLength } from "./paced";
+import type { MessageMenuEvent } from "./MessageText";
+import { ReplyWords } from "./ReplyWords";
 import { RowAvatar, WithBotMenu } from "./RowAvatar";
 import { providerNames, replyErrorMessage } from "./text";
 import type { Reply as ReplyData } from "./timeline";
-
-/** A character that shows on its own, not as white space or a block mark. */
-const VISIBLE = /[^\s#>*+`~=_|-]/u;
-
-/**
- * The words of a reply as they flow in, or the dots before the first of them.
- * Apart from the rest of the reply, which no frame of that renders again.
- */
-function Words({
-  reply,
-  end,
-  participants,
-  live,
-  linked,
-  onQuickActions,
-}: {
-  readonly reply: ReplyData;
-  readonly end: boolean;
-  readonly participants: readonly Participant[] | undefined;
-  readonly live: boolean;
-  readonly linked: boolean;
-  readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
-}) {
-  const streaming = reply.state === "streaming";
-  const shown = usePacedLength(
-    reply.text,
-    (streaming || reply.state === "done") && !reply.beforeStep,
-    live && streaming,
-    !streaming,
-  );
-  // Until a character that is neither white space nor a block mark (a
-  // heading's `#`, a list's `-`, a fence) shows, the bubble would be empty.
-  // Marks alone wait while more may come, so the dots never return after a
-  // bubble, and show once the reply is complete.
-  const first = reply.text.search(VISIBLE);
-  const written = reply.text.trim() !== "";
-  const blank =
-    first === -1
-      ? streaming || !written || shown < reply.text.length
-      : shown <= first;
-  if (!blank) {
-    return (
-      <MessageText
-        text={reply.text}
-        length={shown}
-        writing={streaming}
-        participants={participants}
-        linked={linked}
-        onQuickActions={onQuickActions}
-        className={cn(bubble(false, end))}
-      />
-    );
-  }
-  // Still waiting for words, or for the first of them to show; an ended
-  // reply without any waits for nothing.
-  return streaming || written ? (
-    <span
-      data-slot="reply-waiting"
-      aria-hidden="true"
-      className={cn(
-        bubble(false, end),
-        `
-          flex h-10 items-center gap-1
-          lg:h-8
-        `,
-      )}
-    >
-      {[0, 1, 2].map((dot) => (
-        <span
-          key={dot}
-          className="
-            h-2 w-2 typing-dot rounded-full bg-muted-foreground
-            lg:h-1 lg:w-1
-          "
-        />
-      ))}
-    </span>
-  ) : null;
-}
 
 /**
  * One AI reply: the pieces streaming in while the turn is open, the complete
@@ -228,11 +148,13 @@ export function Reply({
           </p>
         );
       })}
-      <Words
-        reply={reply}
+      <ReplyWords
+        text={reply.text}
+        streaming={streaming}
+        paced={(streaming || reply.state === "done") && !reply.beforeStep}
+        fresh={live && streaming}
         end={end}
         participants={participants}
-        live={live}
         linked={linked}
         onQuickActions={onQuickActions}
       />

@@ -1,8 +1,9 @@
-import { useId, useState, type ComponentProps } from "react";
+import { useId, useState } from "react";
 
 import { t, useLocale, useT } from "../../../i18n";
-import { Button, Input, Slider, Textarea, cn } from "../../../ui";
+import { Button, Input, Slider } from "../../../ui";
 import { maxTextLength } from "./answers";
+import { AnswerField, AnswerLineField } from "./AnswerText";
 import type { Presentation, Question, QuestionType } from "./types";
 import { textAnswer, textOf, valueOf, type WidgetProps } from "./widget";
 
@@ -39,22 +40,6 @@ function lengthHint(text: string, question: Question): string | null {
   });
 }
 
-/** Native line breaks and IME behavior: typing never sends an answer. */
-export function AnswerField({
-  long = false,
-  ...props
-}: ComponentProps<typeof Textarea> & { readonly long?: boolean }) {
-  const t = useT();
-  return (
-    <Textarea
-      {...props}
-      className={cn("asking-text", long && "asking-text-long")}
-      aria-description={t("chatAsking.field.newline")}
-      enterKeyHint="enter"
-    />
-  );
-}
-
 /** Text in the user's own words, or a single-line place. */
 export function TextInput({
   question,
@@ -74,6 +59,9 @@ export function TextInput({
     placeholder:
       question.placeholder ?? (place ? t("chatAsking.field.place") : undefined),
     value: text,
+    onValue: (value: string) => {
+      onChange(textAnswer(value));
+    },
   };
   return (
     <div className="flex min-w-0 flex-col gap-1">
@@ -88,18 +76,9 @@ export function TextInput({
                 : 3
               : 1
           }
-          onChange={(event) => {
-            onChange(textAnswer(event.target.value));
-          }}
         />
       ) : (
-        <Input
-          {...shared}
-          autoComplete="street-address"
-          onChange={(event) => {
-            onChange(textAnswer(event.target.value));
-          }}
-        />
+        <AnswerLineField {...shared} autoComplete="street-address" />
       )}
       <Hint id={hintId}>{hint}</Hint>
     </div>

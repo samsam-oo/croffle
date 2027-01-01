@@ -58,6 +58,6 @@ export {
 } from "./tree";
 export { withChanges, type PostChanges } from "./postChanges";
 export { isPendingId, pendingId } from "./outbox";
-export type { RoomSignal } from "./roomSignals";
+export type { RoomSignal, WorkStatus } from "./roomSignals";
 export { readMark } from "./reads";
 export { useEngine, useLive } from "./useEngine";

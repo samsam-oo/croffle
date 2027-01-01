@@ -64,6 +64,7 @@ export function inlineQuestion(item: Item, requests: readonly AskRequest[]) {
   }
   return {
     requestId: request.request_id,
+    botId: Number(request.bot_id),
     question,
     body: title === question.title ? title : `${title} · ${question.title}`,
   };

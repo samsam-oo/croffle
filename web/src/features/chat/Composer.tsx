@@ -38,22 +38,27 @@ import {
   isLocalCommand,
   type Command,
 } from "./commands";
+import { completeChat, isLinkedChat, useChatSuggestions } from "./chatLinks";
 import {
   carryMentions,
   completeMention,
+  draftText,
   isGuest,
   membersOf,
   mentionSuggestions,
   oneToOne,
   participantLabel,
   recipientsOf,
-  shownMentions,
   unmentioned,
   wireText,
-  type MentionTarget,
   type Participant,
 } from "./mention";
-import { MentionSuggestions, Suggestions } from "./MentionSuggestions";
+import {
+  ReferenceSuggestions,
+  referenceName,
+  Suggestions,
+  type Reference,
+} from "./MentionSuggestions";
 import {
   FieldBox,
   FieldHint,
@@ -95,8 +100,10 @@ function blocker(status: Engine["status"]): PlainKey | null {
   }
 }
 
-/** Whether a suggestion is a command; the others are whom to mention. */
-function isCommand(option: MentionTarget | Command): option is Command {
+type Option = Reference | Command;
+
+/** Whether a suggestion is a command; the others are what to mention. */
+function isCommand(option: Option): option is Command {
   return typeof option === "string" && option !== "all";
 }
 
@@ -125,7 +132,7 @@ function textOf(
 ): string {
   return isWritten(draft, sessionId, sent)
     ? carryMentions(draft.text, draft.participants, participants)
-    : shownMentions(drafts?.get(sessionId) ?? "", participants);
+    : draftText(drafts?.get(sessionId) ?? "", participants);
 }
 
 /** A message that goes back into the draft. */
@@ -192,7 +199,9 @@ export interface ComposerHandle {
  * Typing or editing a leading `@`, also after earlier mentions, lists the
  * participants not mentioned yet that match it, then everyone, then the
  * guests. In a group, a mention of no one only keeps the message from being
- * sent; in a direct chat it is text, and lists nothing. A mention in the
+ * sent; in a direct chat it is text, and lists nothing. A `#` lists the
+ * user's other chats by title, and one chosen is highlighted as a mention is
+ * (chatLinks.ts). A mention in the
  * field never shows an ID; one the engine knows only by ID becomes that in
  * the message sent and in `drafts`.
  * A leading slash offers commands in the same list. Enter, Tab or a press
@@ -352,7 +361,7 @@ export function Composer({
   const [draft, setDraft] = useState<Draft>(() => ({
     sessionId: bot.sessionId,
     // Design preview only: the first bot starts with a multi-line draft.
-    text: shownMentions(
+    text: draftText(
       drafts?.get(bot.sessionId) ??
         (import.meta.env.DEV &&
         window.location.hash === "#design-preview-app" &&
@@ -474,7 +483,8 @@ export function Composer({
                 : blocked))));
   // About attachments, where focus need not be in the field it describes.
   const alerting = !invalid && attached.problem !== null;
-  const field = useMessageField<MentionTarget | Command>({
+  const suggestChats = useChatSuggestions(bot.sessionId);
+  const field = useMessageField<Option>({
     chat: bot.sessionId,
     text,
     onText: (next) => {
@@ -499,15 +509,12 @@ export function Composer({
           : null;
       return (
         commands ??
+        (action ? null : suggestChats(text, caret)) ??
         (participants === undefined
           ? null
           : mentionSuggestions(text, caret, participants))
       );
     },
-    // Commands stay leading-only; references follow the caret anywhere.
-    follows: (written, caret) =>
-      participants !== undefined ||
-      (caret === written.length && /^[ \t]*\//u.test(written)),
     initial: (options) => options.findIndex((option) => option !== "all"),
     tabPicks: isCommand,
     complete: (target, caret) => {
@@ -515,12 +522,13 @@ export function Composer({
         const next = completeCommand(text, target);
         return { text: next, caret: next.length };
       }
+      if (isLinkedChat(target)) return completeChat(text, caret, target);
       return participants === undefined
         ? { text, caret }
         : completeMention(text, caret, target, participants);
     },
     nameOf: (target) =>
-      typeof target === "string" ? target : target.id.toString(),
+      typeof target === "string" ? target : referenceName(target),
     onEnter: () => {
       send();
     },
@@ -543,7 +551,7 @@ export function Composer({
   const targets =
     options === null || commands !== null
       ? null
-      : options.filter((option): option is MentionTarget => !isCommand(option));
+      : options.filter((option): option is Reference => !isCommand(option));
   // Problems show. The keyboard hint, and waiting for the engine that the
   // connection strip at the top already shows, stay for assistive technology.
   const quiet =
@@ -584,7 +592,7 @@ export function Composer({
       replyTo: answered = 0n,
     }) {
       const restored = prepend(
-        shownMentions(returned, participants) +
+        draftText(returned, participants) +
           (returned === "" || text === "" ? "" : "\n\n"),
       );
       if (restored && pictures.length + originals.length > 0) {
@@ -599,7 +607,7 @@ export function Composer({
       return restored;
     },
     withdraw({ message, replyTo: before }) {
-      const given = shownMentions(message.text, participants);
+      const given = draftText(message.text, participants);
       const whole = text === given;
       if (
         busy ||
@@ -1017,7 +1025,7 @@ export function Composer({
             descriptionOf={(verb) => t(descriptions[verb])}
           />
         ) : targets !== null ? (
-          <MentionSuggestions
+          <ReferenceSuggestions
             references={participants !== undefined && oneToOne(participants)}
             {...field.listProps}
             name={t(

@@ -15,14 +15,23 @@ import { Button, cn } from "../../ui";
 import { AttachButton } from "../chat/AttachButton";
 import { AttachmentStrip } from "../chat/AttachmentStrip";
 import {
+  completeChat,
+  isLinkedChat,
+  useChatSuggestions,
+} from "../chat/chatLinks";
+import { withChatIds } from "../chat/chatReferences";
+import {
   carryMentions,
   completeMention,
   draftReferences,
   mentionOf,
   mentionSuggestions,
-  type MentionTarget,
 } from "../chat/mention";
-import { MentionSuggestions } from "../chat/MentionSuggestions";
+import {
+  ReferenceSuggestions,
+  referenceName,
+  type Reference,
+} from "../chat/MentionSuggestions";
 import {
   FieldBox,
   FieldHint,
@@ -49,6 +58,8 @@ function hitsMention(input: HTMLTextAreaElement, x: number, y: number) {
     input.parentElement?.querySelectorAll(".mention-highlight");
   if (!highlights || input.selectionStart !== input.selectionEnd) return false;
   for (const highlight of highlights) {
+    // A chat is named as well, and asked nothing.
+    if (highlight.textContent.startsWith("#")) continue;
     for (const rect of highlight.getClientRects()) {
       if (
         x >= rect.left &&
@@ -172,7 +183,10 @@ export function RoomField({
     blocked !== null && (refused || hasAttachments) ? blocked : null;
   const locked = busy || sending || attached.sending;
 
-  const long = bytes(text) > MAX_POST_BYTES;
+  // The chats it names go by their ID and the title chosen: nobody else can
+  // open them, and no more of them is told.
+  const body = withChatIds(text);
+  const long = bytes(body) > MAX_POST_BYTES;
   const question = bots ? roomQuestion(text, bots, mentions.single) : undefined;
   const single = mentions?.single === true;
   const multiple = single && (question?.targets.length ?? 0) > 1;
@@ -181,7 +195,6 @@ export function RoomField({
     (mentions?.direct === true && question?.targets.length === 0);
   const invalid =
     unknown || multiple || (mentions?.direct === true && bots?.length === 0);
-  const body = question?.text ?? text;
   const blank = body.trim() === "";
   const disabled =
     locked ||
@@ -238,7 +251,8 @@ export function RoomField({
     });
   }
 
-  const field = useMessageField<MentionTarget>({
+  const suggestChats = useChatSuggestions(chat);
+  const field = useMessageField<Reference>({
     chat: room,
     text,
     onText: (next) => {
@@ -250,16 +264,19 @@ export function RoomField({
     },
     busy: locked,
     suggest: (caret) => {
-      if (!bots || open) return null;
+      if (open) return null;
+      const chats = suggestChats(text, caret);
+      if (chats !== null || !bots) return chats;
       const found = mentionSuggestions(text, caret, bots);
       return single && found !== null
         ? found.filter((target) => target !== "all")
         : found;
     },
-    follows: () => bots !== undefined,
     complete: (target, caret) =>
-      completeMention(text, caret, target, bots ?? []),
-    nameOf: (target) => (target === "all" ? target : String(target.id)),
+      isLinkedChat(target)
+        ? completeChat(text, caret, target)
+        : completeMention(text, caret, target, bots ?? []),
+    nameOf: referenceName,
     onEnter: () => {
       void submit();
     },
@@ -408,8 +425,7 @@ export function RoomField({
           <FieldInput
             field={field}
             text={text}
-            mentions={question === undefined ? "" : text}
-            participants={bots}
+            participants={question === undefined ? undefined : bots}
             allMentions={!single}
             className={cn(
               hasAttachments
@@ -542,14 +558,16 @@ export function RoomField({
               </Button>
             ))}
           </div>
-        ) : options && mentions ? (
-          <MentionSuggestions
+        ) : options && (mentions || options.some(isLinkedChat)) ? (
+          <ReferenceSuggestions
             {...field.listProps}
             options={options}
             labelOf={(target) => {
               if (target === "all") return t("people.field.allBots");
-              const bot = mentions.bots.find((item) => item === target);
-              return bot ? mentions.title(bot) : t("people.speaker.unknownBot");
+              const bot = mentions?.bots.find((item) => item === target);
+              return bot === undefined
+                ? t("people.speaker.unknownBot")
+                : (mentions?.title(bot) ?? bot.label);
             }}
           />
         ) : null}
