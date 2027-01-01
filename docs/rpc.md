@@ -305,6 +305,76 @@ for `"test":true` in the answer of `NotificationsGet`.
 use `request_id`, not the chat or current turn, to submit `QuestionAnswer`.
 The separate `cards` collection for room offers is unchanged.
 
+#### Card pictures and photo answers
+
+Proposed [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md)
+records owner-approved H option A and the drafted backend contract. No
+photo picker, card picture layout or enlarged-view selection UI is added.
+
+- **Prompt pictures.** `questions[].images` is an array of
+  `{"image":0,"gallery":1}` references; `gallery` is optional and defaults
+  to 0. Options of `single_select`, `multi_select` and `image_select` accept
+  numeric `image` and optional numeric `gallery`. Both are zero-based
+  integers: `image` indexes within one gallery, `gallery:0` means the newest
+  eligible gallery, `1` the previous, and so on. Only visible chat galleries
+  sent by the same bot in the same chat and turn qualify, never channel-only
+  galleries. The engine supplies
+  `image_cursor` on each reference or image-bearing option, not the caller.
+  The legacy question-level `image_cursor` remains on `image_select` when
+  all image-bearing options share one gallery, regardless of the question's
+  header pictures. Several galleries can be referenced and the card is
+  not capped at six references; each gallery still has at most six images,
+  and the full prompt remains bounded by 256 KiB. Read each picture with
+  `ImageDownload`, `target` its resolved cursor and `index` its image.
+- **Discovery.** Prompts containing any `photo` question appear only in the
+  additive `QuestionsGet.photo_requests` array, with the same request
+  envelope and nullable deadline. Ordinary `requests` and room `cards`
+  retain their existing meaning. Older clients need not parse an unknown
+  question type; they do not gain photo-answer controls.
+- **Submit.** Photo questions remain allowed in channel-only sessions;
+  illustrative gallery references do not. A `photo` question takes
+  `{"state":"answered","image_ids":["<32 lowercase hex upload ID>",…]}`.
+  There must be 1–6 IDs per answered photo question, distinct across the
+  whole card, and at most six photos across all its questions.
+  `skipped` and `delegated` states retain their ordinary rules.
+  Use `ImageUpload` at submission time: raw PNG/JPEG, at most 4 MiB each
+  and 8 MiB total per card, fully decoded with the same 8000-pixel-side and
+  40-million-pixel limits as message images. IDs are valid for ten minutes,
+  one use and the uploading active device only.
+- **Commit/refuse.** Malformed or duplicate IDs, more than six photos and
+  invalid question or answer shapes return status 400 with
+  `{"error":"invalid"}`. Upload consumption, answer storage, card resolution
+  and association with the `ask_resolved` event are atomic. After valid
+  shape, missing, expired, already consumed or foreign uploads, or more than
+  8 MiB of combined bytes, return status 400 with
+  `{"error":"invalid_upload"}`. Both refusals leave the card open with no
+  partial consumption. An exact same-device retry of a
+  successful photo submission returns success, even after the full answer
+  has been cleaned up; a different device or payload conflicts. This is
+  safe deduplication, not permission to replay other uncertain writes.
+- **Normalize/deliver.** Stored and model-visible photo answers replace IDs
+  with `{"state":"answered","image_start":0,"image_count":2}`. Starts
+  index the flattened answer-photo list in prompt-question order, preserving
+  each answer's submitted image order and using contiguous ranges. Both
+  providers receive all those images, inline or in the existing late-answer
+  continuation, only to the originally asking bot. Prompt gallery images
+  are not returned to the model; answer photos do not enter live screenshot
+  or focus-capture streams.
+- **History.** The database event's `image_count` is the actual photo count.
+  On the wire and in history, top-level `Event.image_count` stays **0** for
+  `ask_resolved`; its existing JSON `text` gains `image_count:number` only
+  when answer photos exist. No new protobuf tag is added. This keeps older
+  clients from treating a resolution as a normal image message. Read the
+  retained photos with `ImageDownload`, `target` the resolution event
+  cursor and `index` 0 through count minus one, authorized by that
+  resolution's visibility. A visible question resolution from a hidden
+  session grants access to its answer photos, not the hidden session's
+  galleries. Bytes and upload IDs never enter the event text.
+
+Photo bytes stay with the chat, unlike transient full text/file answers;
+the count does not promise secret or metadata filtering. Read the
+[privacy limits](security.md#questions-to-the-user) before sending.
+
 Active paired devices only, just like `AiAskingSet` with `forget: true`:
 
 - `AiAskingAnswersList` takes `{bot_id, limit?, before?}` (numeric bot ID,

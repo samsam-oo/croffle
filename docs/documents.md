@@ -3667,6 +3667,15 @@ the answers. The only exception is a
 
 #### Request fields
 
+Picture references and the separate `photo` answer type follow proposed
+[ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md), after
+the durable-card work in 0431. The owner approved H option A for both
+designs; this scope supplies backend and model contracts, **not their UI**.
+Use pictures when the user must inspect a design, screenshot or visual
+comparison; use `photo` when actual pictures are needed as the answer,
+not for credentials or when text would suffice. Keep all answering
+context in the card. Prompt JSON remains at most 256 KiB.
+
 | Field | Meaning |
 |---|---|
 | `title` | Required |
@@ -3682,9 +3691,10 @@ Each question:
 | `id`, `type`, `title` | Required; `id` is unique in the request |
 | `description`, `reason` | Background, and why the answer is needed |
 | `required` | `true` unless given; `false` lets the user skip |
-| `options` | 2 to 30, best 2 to 5, with different IDs and labels: `id`, `label`, optional `description`, `image` (`image_select` only), and `details` (up to 12 named rows, not for `ranking`). Not for `entity_select` |
+| `images` | Optional question pictures: `[{"image":0,"gallery":1},…]`; `gallery` defaults to 0. See [picture references](#pictures-in-a-question) |
+| `options` | 2 to 30, best 2 to 5, with different IDs and labels: `id`, `label`, optional `description`, `image` and `gallery` on `single_select`, `multi_select` or `image_select`, and `details` (up to 12 named rows, not for `ranking`). Not for `entity_select` |
 | `recommended`, `recommendation_reason` | An option's ID, except for `ranking`, and why. The reason also works with a `default` alone |
-| `default` | A value filled in at first, never for `file`. It counts only once the user sends it |
+| `default` | A value filled in at first, never for `file` or `photo`. It counts only once the user sends it |
 | `placeholder` | A hint in the field of `text`, `textarea`, `location`, and `number` |
 | `unit` | Such as "GB", for `number` and `slider` |
 | `allow_other` | The user may write something else instead of choosing, several lines and at most 500 characters; not for `ranking` |
@@ -3700,7 +3710,7 @@ Each question:
 |---|---|
 | `single_select` | `option` |
 | `multi_select` | `options` |
-| `image_select` | `option`; each option names by `image` (from 0) a picture of the bot's latest gallery in this chat |
+| `image_select` | `option`; each option names an `image` (from 0) and optionally a `gallery` (0/newest by default) |
 | `entity_select` | `option`, a real bot's or node's ID; the engine makes the list, of nodes only approved ones that this bot may use. With none or over 100 the request fails |
 | `ranking` | `options`, every ID once, in order |
 | `boolean` | `value`, `true` or `false` |
@@ -3712,6 +3722,7 @@ Each question:
 | `date_range` | `value`, `{"start","end"}` |
 | `color` | `value`, such as `#1a2b3c` |
 | `file` | `value`, `{"name","content"}`: the text of one file, at most 16 KiB ([below](#files-in-an-answer)) |
+| `photo` | `image_ids`, 1–6 existing image-upload IDs; at most six photos over the whole card. Stored/model-visible answers instead use `image_start` and `image_count` ([below](#photos-in-an-answer)) |
 
 Text, textarea and free "other" answers use growing multiline fields.
 In every free-input question card in the app, including Inbox and all card
@@ -3728,10 +3739,9 @@ hidden/reordering characters (proposed
 [ADR 0377](adr/0377-mentions-anywhere-and-multiline-answers.md)).
 
 A field that does not fit the type, an unknown one, or a duplicate key makes the
-request `invalid`. So do hidden or reordering characters, and a request for a
-credential, such as "API key" or "비밀번호를 입력하세요", where the user can type
-or upload an answer: in a `text`, `textarea`, `location`, `number`, or `file`
-question, in a choice with `allow_other`, or in the card's title or
+request `invalid`. So do hidden or reordering characters, and a request for a credential, such as "API key" or "비밀번호를 입력하세요", where the user can type
+or upload an answer: in a `text`, `textarea`, `location`, `number`, `file`, or
+`photo` question, in a choice with `allow_other`, or in the card's title or
 description. That check knows English and Korean names only, and lets through
 other uses of the words, such as "design token", "Never enter your password",
 or "비밀번호 재설정 안내 문구". It also lets through a question for a one-time
@@ -3742,9 +3752,76 @@ for 인증번호, 인증코드, 확인코드, 로그인코드 or 일회용코드
 All text on a card is plain text. Addresses and HTML have no field and are
 never loaded or run.
 
+#### Pictures in a question
+
+A question may refer to visible chat pictures already sent by this bot in
+the same chat and turn, never channel-only galleries. `images` holds
+references with numeric `image` and optional `gallery`, for example
+`{"image":0,"gallery":1}`. Options of
+`single_select`, `multi_select` and `image_select` use those same fields
+directly on the option. `gallery:0` (the default) is the newest eligible
+gallery, `1` the one before it, and so on; `image` is the zero-based index
+within that gallery. Out-of-range or foreign-turn/chat/bot references are
+refused. The engine resolves each referenced object to an `image_cursor`;
+do not supply a cursor yourself. For legacy `image_select` cards it also
+keeps the question-level cursor when all image-bearing options share one
+gallery, irrespective of which galleries the question's header images use.
+
+Send galleries first with [`/images`](#agent-tool-images), then reference
+them. A card may compare more than six pictures by using several galleries;
+the six-image gallery limit is not a six-reference card limit. The whole
+prompt still has to fit 256 KiB. References do not copy picture bytes into
+the card. These pictures are context for the person answering; selecting
+an option returns the usual answer, **not the prompt pictures**.
+
+#### Photos in an answer
+
+`photo` is separate from text and `file`: it asks for actual image input.
+Photo questions remain allowed in channel-only sessions, even though
+illustrative gallery references are refused there.
+The app RPC submission is `{"state":"answered","image_ids":[…]}`, with
+1–6 distinct 32-lowercase-hex upload IDs for that question and no duplicates
+anywhere on the card. All photo questions together accept at most six
+pictures, PNG/JPEG only, at most 4 MiB each and 8 MiB together. Existing
+message-image uploads fully decode the picture and cap it at 8000 pixels
+per side and 40 million pixels total. Upload at submission time, not while
+the person is deciding: each ID belongs to the uploading device, expires
+after ten minutes and can be used only once.
+
+Malformed or duplicate IDs, more than six photos and invalid question or
+answer shapes yield `400 {"error":"invalid"}`. Once the shape is valid,
+all pictures attach to the resolution event or none do. A missing, expired,
+already used or foreign upload, or more than 8 MiB combined bytes, yields
+`400 {"error":"invalid_upload"}` and keeps the card open without partially
+consuming uploads. An exact same-device retry of a successful photo answer
+is safe even after transient answer cleanup; another payload or device
+conflicts. `skipped` and `delegated` keep their ordinary meaning.
+
+The engine replaces upload IDs in stored and model-visible answers with
+`{"state":"answered","image_start":0,"image_count":2}`. It flattens photos
+in prompt-question order, preserving submitted order within a question;
+each answered photo question gets a contiguous range in that list.
+The bot gets every answer photo as image input with the inline result, or
+with the late-answer continuation if the card outlived its turn, only to
+the originally asking bot. Both providers support the list; prompt pictures
+are never returned this way. Private answer photos are not screen
+observations and do not enter live screenshot or focus-capture streams.
+The JSON answer still fits the existing 32 KiB limit; image bytes are
+separate.
+
+Answer photos remain readable by devices allowed to read the resolution
+through `ImageDownload` using the `ask_resolved` cursor and a zero-based
+index. A visible question resolution from a hidden session permits these
+answer photos only, never that session's gallery events. The pictures stay
+in PostgreSQL and backups after transient answer cleanup.
+Images may reveal secrets, faces or location metadata; the text secret
+guard does not inspect or redact them. See
+[privacy limits](security.md#questions-to-the-user). The backend contract
+does not add a photo picker or answered-card thumbnails.
+
 #### Files in an answer
 
-The engine takes text only: UTF-8, at most 16 KiB, with a name of at most 128
+The `file` type takes text only: UTF-8, at most 16 KiB, with a name of at most 128
 characters. The app reads the chosen file in the page and shows the exact text
 under "Text the bot gets" before it is sent.
 
@@ -3770,7 +3847,8 @@ under "Text the bot gets" before it is sent.
 
 `answers` has one entry for each question that was visible. Its `state` is
 `answered` (with `option`, `options`, `value`, or `other` for the user's own
-words), `delegated` (the bot decides), or `skipped` (no information, and not
+words; normalized `image_start`/`image_count` for photos), `delegated`
+(the bot decides), or `skipped` (no information, and not
 permission to decide). All answers together have at most 32 KiB.
 
 `cancelled`, `expired`, and `interrupted` come without `answers`. None of them
@@ -3802,7 +3880,11 @@ is consent, a delegation, or a sign to take the recommendation or a default.
   the outcome, the title, and a short summary without file contents. Multiline
   answers keep their original line breaks for the bot; summaries collapse
   whitespace to one line per actual question, within 1024 bytes. `/ask`
-  writes no `ai_tool` or `result`. A [question to a friend](#questions-to-a-friend)
+  writes no `ai_tool` or `result`. A photo resolution additionally keeps the
+  pictures under its event cursor and a photo count in its JSON `text`;
+  top-level wire `image_count` remains zero, with no new protobuf field.
+  Upload IDs and image bytes are not in the event text.
+  A [question to a friend](#questions-to-a-friend)
   writes the same two events with bot 0 and an empty title and summary.
 
 #### How often a bot asks
@@ -3843,8 +3925,8 @@ use the returned `request_id` and the question ID (not the option ID):
 
 The engine takes the answer from the resolved card, not from the model.
 Success returns `{"ok":true}` without another card or event. The user does
-not tick a box. Skip one-off or sensitive answers. Files, answers over 2 KiB,
-and delegated or skipped questions cannot be saved. Saving the same question
+not tick a box. Skip one-off or sensitive answers. Files, photos, answers
+over 2 KiB, and delegated or skipped questions cannot be saved. Saving the same question
 again replaces its previous answer.
 
 Only that bot gets these preferences by itself, in every later turn of its

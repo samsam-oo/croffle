@@ -466,6 +466,39 @@ fn reused_event_text_bounds_apply_to_rpc() {
 }
 
 #[test]
+fn question_photo_counts_use_resolution_json_without_new_wire_fields() {
+    let text =
+        r#"{"request_id":"card","status":"answered","title":"","summary":"","image_count":6}"#;
+    let resolution = v1::Event {
+        kind: "ask_resolved".to_owned(),
+        ..event(301, text)
+    };
+    let replay = frame(1, 0, Payload::Event(resolution.clone()));
+    let encoded = encode_rpc(&replay).expect("legacy-compatible photo resolution");
+    assert_eq!(decode_rpc(&encoded), Ok(replay));
+
+    let envelope = v1::Envelope {
+        payload: Some(v1::envelope::Payload::Event(resolution.clone())),
+    };
+    let encoded = croffle_proto::encode_envelope(&envelope).expect("photo resolution envelope");
+    assert_eq!(croffle_proto::decode_envelope(&encoded), Ok(envelope));
+
+    for count in [1, 6, 7, u32::MAX] {
+        let invalid = frame(
+            1,
+            0,
+            Payload::Event(v1::Event {
+                image_count: count,
+                ..resolution.clone()
+            }),
+        );
+        let expected = WireError::InvalidField("image_count");
+        assert_eq!(encode_rpc(&invalid), Err(expected.clone()));
+        assert_eq!(decode_rpc(&invalid.encode_to_vec()), Err(expected));
+    }
+}
+
+#[test]
 fn codec_leaves_existing_file_and_read_semantics_to_handlers() {
     for payload in [
         Payload::MarkRead(v1::RpcMarkRead {

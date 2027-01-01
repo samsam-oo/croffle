@@ -1,5 +1,5 @@
 //! Prompts and answers without a running turn; only the nodes to choose from
-//! need a database. Bots and galleries are covered by the integration tests.
+//! need a database. Gallery lookup and bot scope are covered by integration tests.
 
 use serde_json::json;
 
@@ -14,6 +14,15 @@ const SECRET: &str = concat!("gh", "p_0123456789abcdefghijABCDEFGHIJ012345");
 /// The stored prompt of `body`, for one that needs nothing of the engine.
 fn stored(body: &Value) -> Result<Value, Fault> {
     Prompt::parse(decode(&body.to_string())?)?.finish()
+}
+
+/// Resolves real-gallery metadata without needing an active database turn.
+fn illustrated(body: Value, galleries: &[(i64, i32)]) -> Result<Value, Fault> {
+    let mut prompt = Prompt::parse(decode(&body.to_string())?)?;
+    for question in &mut prompt.questions {
+        question.galleries(galleries)?;
+    }
+    prompt.finish()
 }
 
 /// A prompt with these questions, each titled by its ID unless it has a
@@ -194,7 +203,7 @@ fn options_are_distinct_and_carry_only_what_their_question_shows() {
             json!([a, { "id": "b", "label": " Alpha " }]),
         ),
         (
-            "single_select",
+            "ranking",
             json!([a, { "id": "b", "label": "Beta", "image": 0 }]),
         ),
         (
@@ -319,6 +328,15 @@ fn only_a_question_its_titles_tell_in_full_is_answered_without_the_card() {
         ("number", json!({})),
         ("date", json!({})),
         ("file", json!({})),
+        ("photo", json!({})),
+        ("text", json!({ "images": [{ "image": 0 }] })),
+        (
+            "single_select",
+            json!({ "options": [
+                { "id": "a", "label": "Alpha", "image": 0 },
+                { "id": "b", "label": "Beta" },
+            ] }),
+        ),
         ("location", json!({})),
     ] {
         assert_eq!(alone(kind, extra.clone()), None, "{kind} {extra}");
@@ -629,6 +647,13 @@ fn a_default_is_a_possible_answer() {
     }
     let file = json!({ "default": { "name": "a.txt", "content": "a" } });
     assert_eq!(one(question("file", file)), Err(Fault::Invalid));
+    for extra in [
+        json!({ "default": ["00000000000000000000000000000000"] }),
+        json!({ "default": { "image_start": 0, "image_count": 1 } }),
+        json!({ "default": "A picture" }),
+    ] {
+        assert_eq!(one(question("photo", extra)), Err(Fault::Invalid));
+    }
 }
 
 #[test]
@@ -649,6 +674,7 @@ fn a_condition_names_an_earlier_question_and_an_answer_it_can_have() {
         ("boolean", json!("true")),
         ("ranking", json!("a")),
         ("file", json!("a.txt")),
+        ("photo", json!(1)),
     ] {
         let refused = of(question(kind, json!({})), equals.clone());
         assert_eq!(refused, Err(Fault::Invalid), "{kind}: {equals}");
@@ -978,10 +1004,272 @@ fn pictures_are_within_the_gallery_they_are_bound_to() {
         { "id": "a", "label": "Left", "image": 0 }, { "id": "b", "label": "Right", "image": 1 },
     ] }]));
     let mut prompt = Prompt::parse(decode(&prompt.to_string()).expect("fields")).expect("a prompt");
-    assert_eq!(prompt.questions[0].gallery(7, 1), Err(Fault::Invalid));
-    assert_eq!(prompt.questions[0].gallery(7, 2), Ok(()));
+    assert_eq!(
+        prompt.questions[0].galleries(&[(7, 1)]),
+        Err(Fault::Invalid)
+    );
+    assert_eq!(prompt.questions[0].galleries(&[(7, 2)]), Ok(()));
     let shown = prompt.finish().expect("a prompt");
     assert_eq!(shown["questions"][0]["image_cursor"], json!("7"));
+    assert_eq!(shown["questions"][0]["options"][0]["image_cursor"], "7");
+    assert_eq!(shown["questions"][0]["options"][1]["image_cursor"], "7");
+}
+
+#[test]
+fn questions_and_choices_show_pictures_from_several_galleries() {
+    let images: Vec<Value> = (0..7)
+        .map(|n| json!({ "image": n % 3, "gallery": n / 3 }))
+        .collect();
+    for kind in ["single_select", "multi_select"] {
+        let body = asking(json!([question(
+            kind,
+            json!({
+                "images": images,
+                "options": [
+                    { "id": "a", "label": "Newest", "image": 2 },
+                    { "id": "b", "label": "Previous", "image": 1, "gallery": 1 },
+                    { "id": "c", "label": "No picture" },
+                ],
+            })
+        )]));
+        let shown = illustrated(body, &[(90, 3), (70, 3), (50, 3)]).expect("galleries");
+        let q = &shown["questions"][0];
+        assert_eq!(q["images"][0]["image_cursor"], "90");
+        assert_eq!(q["images"][3]["image_cursor"], "70");
+        assert_eq!(q["images"][6]["image_cursor"], "50");
+        assert_eq!(q["options"][0]["image_cursor"], "90");
+        assert_eq!(q["options"][1]["image_cursor"], "70");
+        assert!(q["options"][2].get("image_cursor").is_none());
+        assert!(q.get("image_cursor").is_none());
+        let picked = if kind == "single_select" {
+            json!({ "state": "answered", "option": "b" })
+        } else {
+            json!({ "state": "answered", "options": ["b"] })
+        };
+        assert_eq!(
+            validate(&shown, &json!({ "q": picked })),
+            Ok("q: Previous".to_owned())
+        );
+    }
+}
+
+#[test]
+fn mixed_image_select_never_names_a_single_misleading_gallery() {
+    let body = |images: Value, previous: u32| {
+        asking(json!([{
+            "id": "q", "type": "image_select", "images": images,
+            "options": [
+                { "id": "a", "label": "First", "image": 0, "gallery": 1 },
+                { "id": "b", "label": "Second", "image": 1, "gallery": previous },
+            ],
+        }]))
+    };
+    let galleries = [(90, 2), (70, 2)];
+    let mixed = illustrated(body(json!([]), 0), &galleries).expect("mixed galleries");
+    let q = &mixed["questions"][0];
+    assert!(q.get("image_cursor").is_none());
+    assert_eq!(q["options"][0]["image_cursor"], "70");
+    assert_eq!(q["options"][1]["image_cursor"], "90");
+    let single = illustrated(body(json!([{ "image": 0, "gallery": 1 }]), 1), &galleries)
+        .expect("one previous gallery");
+    assert_eq!(single["questions"][0]["image_cursor"], "70");
+    let mixed = illustrated(body(json!([{ "image": 0 }]), 1), &galleries).expect("mixed header");
+    assert_eq!(mixed["questions"][0]["image_cursor"], "70");
+    assert_eq!(mixed["questions"][0]["images"][0]["image_cursor"], "90");
+}
+
+#[test]
+fn picture_fields_are_checked_and_cursors_cannot_be_supplied() {
+    for bad in [
+        question(
+            "text",
+            json!({ "images": [{ "image": 0, "image_cursor": "7" }] }),
+        ),
+        question("text", json!({ "images": [{ "image": -1 }] })),
+        question("text", json!({ "images": [{ "image": 0.5 }] })),
+        question("text", json!({ "images": [{ "image": 0, "gallery": -1 }] })),
+        question(
+            "text",
+            json!({ "images": [{ "image": 0, "gallery": "1" }] }),
+        ),
+        question(
+            "text",
+            json!({ "images": [{ "image": 0, "url": "https://example.com" }] }),
+        ),
+        question("text", json!({ "images": [{ "gallery": 1 }] })),
+        question("text", json!({ "images": [0] })),
+        question(
+            "single_select",
+            json!({ "options": [
+            { "id": "a", "label": "Alpha", "gallery": 1 },
+            { "id": "b", "label": "Beta" },
+        ] }),
+        ),
+        question(
+            "single_select",
+            json!({ "options": [
+            { "id": "a", "label": "Alpha", "image": 0, "image_cursor": "7" },
+            { "id": "b", "label": "Beta" },
+        ] }),
+        ),
+    ] {
+        assert_eq!(
+            stored(&asking(json!([bad.clone()]))),
+            Err(Fault::Invalid),
+            "{bad}"
+        );
+    }
+    for extra in [
+        json!({ "images": [{ "image": 2 }] }),
+        json!({ "images": [{ "image": 0, "gallery": 2 }] }),
+        json!({ "options": [
+            { "id": "a", "label": "Alpha", "image": 2 },
+            { "id": "b", "label": "Beta" },
+        ] }),
+        json!({ "options": [
+            { "id": "a", "label": "Alpha", "image": 0, "gallery": 2 },
+            { "id": "b", "label": "Beta" },
+        ] }),
+    ] {
+        let body = asking(json!([question("single_select", extra)]));
+        assert_eq!(illustrated(body, &[(90, 2), (70, 1)]), Err(Fault::Invalid));
+    }
+    let body = asking(json!([question(
+        "text",
+        json!({ "images": [{ "image": 0 }] })
+    )]));
+    assert_eq!(illustrated(body, &[]), Err(Fault::Invalid));
+}
+
+#[test]
+fn photo_questions_take_only_non_sensitive_photo_answers() {
+    for extra in [
+        json!({ "title": "Password" }),
+        json!({ "title": "복구 코드 입력" }),
+        json!({ "description": "Paste your API key here" }),
+        json!({ "allow_other": true }),
+        json!({ "placeholder": "Choose" }),
+        json!({ "validation": { "max_selected": 6 } }),
+        json!({ "recommended": "a" }),
+    ] {
+        assert_eq!(
+            one(question("photo", extra.clone())),
+            Err(Fault::Invalid),
+            "{extra}"
+        );
+    }
+    let mut card = asking(json!([question("photo", json!({}))]));
+    card["description"] = json!("Paste your API key here");
+    assert_eq!(stored(&card), Err(Fault::Invalid));
+    let photos = |ids: Value| json!({ "state": "answered", "image_ids": ids });
+    assert_eq!(
+        answer(
+            question("photo", json!({})),
+            photos(json!(["00000000000000000000000000000000"]))
+        ),
+        Ok("q: 1 photo".to_owned())
+    );
+    for bad in [
+        photos(json!([])),
+        photos(json!([
+            "00000000000000000000000000000000",
+            "00000000000000000000000000000000"
+        ])),
+        photos(json!(["ABCDEF00000000000000000000000000"])),
+        photos(json!(["0000000000000000000000000000000"])),
+        photos(json!(["0000000000000000000000000000000g"])),
+        photos(json!([0])),
+        photos(json!("00000000000000000000000000000000")),
+        value(json!(["00000000000000000000000000000000"])),
+        json!({ "state": "answered", "image_start": 0, "image_count": 1 }),
+        json!({ "state": "answered", "image_ids": ["00000000000000000000000000000000"], "value": "" }),
+        json!({ "state": "skipped", "image_ids": ["00000000000000000000000000000000"] }),
+    ] {
+        assert_eq!(
+            answer(question("photo", json!({})), bad.clone()),
+            Err(Fault::Invalid),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        answer(
+            question("text", json!({})),
+            photos(json!(["00000000000000000000000000000000"]))
+        ),
+        Err(Fault::Invalid)
+    );
+}
+
+#[test]
+fn photo_ranges_follow_prompt_order_and_leave_non_answers_unchanged() {
+    let prompt = stored(&asking(json!([
+        { "id": "z", "type": "photo" },
+        { "id": "a", "type": "photo" },
+        { "id": "skip", "type": "photo", "required": false },
+        { "id": "decide", "type": "photo", "allow_delegate": true },
+        { "id": "shown", "type": "boolean" },
+        { "id": "hidden", "type": "photo", "visible_when": { "question": "shown", "equals": true } },
+    ]))).expect("photo prompt");
+    let id = |n| format!("{n:032x}");
+    let mut answers = json!({
+        "a": { "state": "answered", "image_ids": [id(3), id(4), id(5), id(6)] },
+        "z": { "state": "answered", "image_ids": [id(1), id(2)] },
+        "skip": { "state": "skipped" },
+        "decide": { "state": "delegated" },
+        "shown": { "state": "answered", "value": false },
+    });
+    assert!(validate(&prompt, &answers).is_ok());
+    assert_eq!(
+        take_photos(&prompt, &mut answers),
+        Ok((1..=6).map(id).collect())
+    );
+    assert_eq!(
+        answers,
+        json!({
+            "z": { "state": "answered", "image_start": 0, "image_count": 2 },
+            "a": { "state": "answered", "image_start": 2, "image_count": 4 },
+            "skip": { "state": "skipped" },
+            "decide": { "state": "delegated" },
+            "shown": { "state": "answered", "value": false },
+        })
+    );
+}
+
+#[test]
+fn photo_upload_ids_are_distinct_and_limited_across_the_entire_card() {
+    let prompt = stored(&asking(json!([
+        { "id": "a", "type": "photo" }, { "id": "b", "type": "photo" },
+    ])))
+    .expect("photo prompt");
+    let ids = |first, last| {
+        (first..=last)
+            .map(|n| format!("{n:032x}"))
+            .collect::<Vec<_>>()
+    };
+    for (a, b) in [
+        (ids(1, 6), ids(7, 7)),
+        (ids(1, 2), ids(2, 3)),
+        (ids(1, 7), ids(8, 8)),
+    ] {
+        let mut answers = json!({
+            "a": { "state": "answered", "image_ids": a },
+            "b": { "state": "answered", "image_ids": b },
+        });
+        assert_eq!(validate(&prompt, &answers), Err(Fault::Invalid));
+        let unchanged = answers.clone();
+        assert_eq!(take_photos(&prompt, &mut answers), Err(Fault::Invalid));
+        assert_eq!(answers, unchanged);
+    }
+    let prompt = stored(&asking(json!([
+        { "id": "a", "type": "photo", "required": false },
+        { "id": "b", "type": "photo", "allow_delegate": true },
+    ])))
+    .expect("optional photos");
+    let mut answers = json!({ "a": { "state": "skipped" }, "b": { "state": "delegated" } });
+    let unchanged = answers.clone();
+    assert!(validate(&prompt, &answers).is_ok());
+    assert_eq!(take_photos(&prompt, &mut answers), Ok(Vec::new()));
+    assert_eq!(answers, unchanged);
 }
 
 #[test]

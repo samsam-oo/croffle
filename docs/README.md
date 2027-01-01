@@ -11,6 +11,23 @@ Wire defaults remain proposed and integrated/real-device verification is
 not claimed. Endpoint-shaped paired API references elsewhere in feature
 docs are retired interface/body-shape references, not active HTTP routes.
 
+Question cards gain a backend-only picture/photo contract in proposed
+[ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md), following
+[0431](adr/0431-questions-without-a-deadline.md). The owner chose H option A
+for both picture placement and a separate photo-answer question; the
+approved UI is not implemented in this scope. Cards can reference several
+visible chat galleries of the same bot, chat and turn. Answer photos use
+existing image uploads: six per card, 4 MiB each, 8 MiB total.
+`QuestionsGet` keeps photo
+cards in additive `photo_requests`, apart from ordinary `requests`.
+`ask_resolved` keeps wire `Event.image_count` zero and adds only a photo
+count to its existing JSON `text`; no new protobuf field is added.
+See [fields, refusals and retries](rpc.md#questions-and-saved-answers) and
+[privacy limits](security.md#questions-to-the-user). Back up the database
+with its image bytes before migration `0221`; see
+[upgrade and operation](../README.md#upgrade-and-operation). No new table,
+client controls, real-provider or device verification is claimed.
+
 Local accounts now share one PostgreSQL database with forced workspace row
 security, a non-owner runtime role and an offline import for existing member
 databases. Follow the [upgrade procedure](../README.md#offline-workspace-migration)
@@ -764,6 +781,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; extends 0403; no new UI |
 | [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |
 | [0431](adr/0431-questions-without-a-deadline.md) | Questions without a deadline | proposed; owner direction 2027-01-01; durable cards and late answers |
+| [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Backend/RPC/model contract only; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no new UI or verification claim |
 
 ## Adding an ADR
 

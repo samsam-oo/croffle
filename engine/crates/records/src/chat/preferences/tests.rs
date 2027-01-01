@@ -18,6 +18,7 @@ fn prompt() -> Value {
         {"id": "far", "type": "number", "unit": "km", "title": "How far?"},
         {"id": "note", "type": "text", "title": "Anything else?"},
         {"id": "data", "type": "file", "title": "Data?"},
+        {"id": "photos", "type": "photo", "title": "What does it look like?"},
     ]})
 }
 
@@ -54,7 +55,7 @@ fn an_answer_is_kept_in_words() {
 }
 
 #[test]
-fn only_a_given_answer_that_is_no_file_can_be_kept() {
+fn only_a_given_answer_that_is_no_file_or_photo_can_be_kept() {
     let file = json!({"name": "a.csv", "content": "a,b"});
     for (id, answer) in [
         ("format", json!({"state": "delegated"})),
@@ -63,6 +64,18 @@ fn only_a_given_answer_that_is_no_file_can_be_kept() {
         ("format", json!({"state": "answered"})),
         ("format", Value::Null),
         ("data", json!({"state": "answered", "value": file})),
+        (
+            "photos",
+            json!({"state": "answered", "image_ids": ["00000000000000000000000000000000"]}),
+        ),
+        (
+            "photos",
+            json!({"state": "answered", "image_start": 0, "image_count": 1}),
+        ),
+        (
+            "photos",
+            json!({"state": "answered", "value": "Not a preference"}),
+        ),
         (
             "note",
             json!({"state": "answered", "value": "x".repeat(MAX_ANSWER)}),

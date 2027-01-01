@@ -46,6 +46,7 @@ impl Question {
             || self.default.is_some()
             || self.screen.is_some()
             || self.take_control.is_some()
+            || self.images.is_some()
         {
             return None;
         }
@@ -64,9 +65,11 @@ impl Question {
                 // The listed options are not all there is with `allow_other`.
                 (self.allow_other.is_none()
                     && (2..=MAX_OPTIONS).contains(&options.len())
-                    && options
-                        .iter()
-                        .all(|option| option.description.is_none() && option.details.is_none()))
+                    && options.iter().all(|option| {
+                        option.description.is_none()
+                            && option.details.is_none()
+                            && option.image.is_none()
+                    }))
                 .then_some(Quick::Choice)
             }
             _ => None,

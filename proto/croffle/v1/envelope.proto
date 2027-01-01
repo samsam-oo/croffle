@@ -178,6 +178,11 @@ message Event {
   // "assistant_images" is a gallery the AI shows during its turn: it has
   // image_count images and an optional caption as its text, and is no part
   // of the reply's text.
+  // "ask_resolved" closes a question card. Its text is JSON with request_id,
+  // status, title and summary. For an answer with photos only, that JSON also
+  // has image_count, 1 to 6, read by ImageDownload at this event's cursor and
+  // indices 0 to image_count - 1. Upload IDs are never included. The Event's
+  // protobuf image_count remains 0, preserving older canonical decoders.
   // "ai_steered" marks where a running turn took in a later "user" message
   // of its session: its text is "<user cursor>:<offset>", both decimal, the
   // offset counted like "ai_boundary"'s. The turn goes on without a second
