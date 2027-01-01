@@ -716,6 +716,25 @@ async fn wrong_source_marker_aborts_without_cutover_and_pending_members_block_st
         pending_state,
         "dry-run must not publish pending workspaces"
     );
+    // Legacy sources cannot contain coding workers. An existing destination
+    // worker must still block the import, not get mixed into the old data.
+    let workspace = admin.workspace(&fixture.members[0].id);
+    sqlx::query(
+        "INSERT INTO croffle.acp_sessions
+         (id, bot_id, chat_id, turn, device_id, node_id, worker_key, title, folder, task, manual, state)
+         OVERRIDING SYSTEM VALUE VALUES (701,701,701,701,701,701,'fixture','Check','shop','Check',true,'starting')",
+    )
+    .execute(&workspace)
+    .await
+    .expect("seed a destination-only table");
+    let failure = db::importer::run(fixture.original.options(), true)
+        .await
+        .expect_err("do not overwrite a nonempty workspace");
+    assert_eq!(failure.kind(), "import_destination_not_empty");
+    sqlx::query("DELETE FROM croffle.acp_sessions WHERE id=701")
+        .execute(&workspace)
+        .await
+        .expect("remove the fixture worker");
     // A corrupt reference in a later member must roll back all destination
     // rows, not merely leave workspace_imported=false beside partial data.
     // NOT VALID lets this fixture model a restored, inconsistent old backup

@@ -38,6 +38,10 @@ struct Table {
     columns: Vec<Column>,
 }
 
+// Extend only for tables created after the last possible source version
+// (0189). Never filter the source: unexpected data must still fail closed.
+const POST_RLS_TABLES: &[&str] = &["acp_sessions", "acp_steps", "acp_links"];
+
 struct Sequence {
     name: String,
     columns: Vec<(String, String)>,
@@ -181,7 +185,10 @@ pub async fn run(options: PgConnectOptions, dry_run: bool) -> Result<()> {
         protect_sequences(&mut tx).await?;
     }
 
-    let destination_tables = tables(&mut tx).await?;
+    let (new_tables, destination_tables): (Vec<_>, Vec<_>) = tables(&mut tx)
+        .await?
+        .into_iter()
+        .partition(|table| POST_RLS_TABLES.contains(&table.name.as_str()));
     let triggers = disable_triggers(&mut tx).await?;
     let foreign_keys = defer_foreign_keys(&mut tx).await?;
     let mut high_water = sequences(&mut tx).await?;
@@ -235,6 +242,9 @@ pub async fn run(options: PgConnectOptions, dry_run: bool) -> Result<()> {
         let source_tables = tables(&mut source).await?;
         validate_tables(&destination_tables, &source_tables)?;
         context(&mut tx, id).await?;
+        for table in &new_tables {
+            require_empty(&mut tx, &table_name(&table.name), id).await?;
+        }
         for (destination_table, source_table) in destination_tables.iter().zip(&source_tables) {
             copied_rows = copied_rows
                 .checked_add(
@@ -492,6 +502,20 @@ fn validate_tables(destination: &[Table], source: &[Table]) -> Result<()> {
     Ok(())
 }
 
+async fn require_empty(destination: &mut PgConnection, name: &str, workspace: &str) -> Result<()> {
+    let existing: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {name} WHERE workspace_id = $1)"
+    )))
+    .bind(workspace)
+    .fetch_one(destination)
+    .await
+    .map_err(sql)?;
+    if existing {
+        return Err(failure("import_destination_not_empty"));
+    }
+    Ok(())
+}
+
 async fn copy_table(
     source: &mut PgConnection,
     destination: &mut PgConnection,
@@ -500,16 +524,7 @@ async fn copy_table(
     workspace: &str,
 ) -> Result<u64> {
     let name = table_name(&source_table.name);
-    let existing: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT count(*) FROM {name} WHERE workspace_id = $1"
-    )))
-    .bind(workspace)
-    .fetch_one(&mut *destination)
-    .await
-    .map_err(sql)?;
-    if existing != 0 {
-        return Err(failure("import_destination_not_empty"));
-    }
+    require_empty(destination, &name, workspace).await?;
     let count: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {name}")))
         .fetch_one(&mut *source)
         .await
@@ -822,14 +837,20 @@ async fn raise_from_rows(
 }
 
 fn merge_sequences(destination: &mut [Sequence], source: &[Sequence]) -> Result<()> {
-    if destination.len() != source.len() {
-        return Err(failure("import_schema_sequences"));
-    }
-    for (destination, source) in destination.iter_mut().zip(source) {
+    let mut legacy = destination.iter_mut().filter(|sequence| {
+        !matches!(sequence.columns.as_slice(), [(table, column)] if POST_RLS_TABLES.contains(&table.as_str()) && column == "id")
+    });
+    for source in source {
+        let destination = legacy
+            .next()
+            .ok_or_else(|| failure("import_schema_sequences"))?;
         if destination.name != source.name || destination.columns != source.columns {
             return Err(failure("import_schema_sequences"));
         }
         destination.next = destination.next.max(source.next);
+    }
+    if legacy.next().is_some() {
+        return Err(failure("import_schema_sequences"));
     }
     Ok(())
 }
