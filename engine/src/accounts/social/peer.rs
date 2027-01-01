@@ -17,6 +17,7 @@ use profile::Profile;
 
 pub(super) use grants::publish;
 pub(crate) use profile::profiles;
+pub(super) use profile::prune;
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -403,6 +404,41 @@ pub(crate) async fn receive(
                 },
                 None => Event::Missing { ticket },
             };
+            // Use the same destination lock as the sender. Never change a
+            // leased envelope whose exact bytes may still be verified.
+            sqlx::query(
+                "INSERT INTO croffle.federation_sent AS s (domain, last_sent) VALUES ($1, 1) \
+                 ON CONFLICT (workspace_id, domain) DO UPDATE SET last_sent = s.last_sent",
+            )
+            .bind(domain)
+            .execute(&mut *db)
+            .await?;
+            if let Event::Resolved {
+                target, profile, ..
+            } = &answer
+            {
+                sqlx::query(
+                    "DELETE FROM croffle.federation_outbox \
+                     WHERE domain = $1 AND kind = 'social' AND body->>'op' = 'resolved' \
+                       AND body->>'target' = $2 AND body->'profile'->>'id' = $3 \
+                       AND proof IS NULL AND attempts = 0",
+                )
+                .bind(domain)
+                .bind(target)
+                .bind(&profile.id)
+                .execute(&mut *db)
+                .await?;
+            }
+            let replies: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM croffle.federation_outbox WHERE domain = $1 \
+                 AND kind = 'social' AND body->>'op' IN ('missing', 'resolved')",
+            )
+            .bind(domain)
+            .fetch_one(&mut *db)
+            .await?;
+            if replies >= 64 {
+                return Err(Fault::Limited);
+            }
             answer.send(db, domain).await
         }
         Event::Missing { ticket } => forget(db, domain, &ticket).await,
@@ -446,7 +482,8 @@ pub(crate) async fn receive(
                 authorize(db, domain, &ticket, &actor, &target).await?;
                 sqlx::query("DELETE FROM croffle.friends WHERE left_id = $1 AND right_id = $2 AND remote_ticket = $3")
                     .bind(actor.as_str().min(&target)).bind(actor.as_str().max(&target))
-                    .bind(ticket).execute(db).await?;
+                    .bind(ticket).execute(&mut *db).await?;
+                prune(db, &actor).await?;
             }
             Ok(())
         }
@@ -470,12 +507,22 @@ pub(crate) async fn receive(
 /// edge closes its chats and withdraws its bots, as any removal does, but no
 /// event tells the peer: the name its ticket belongs to is gone.
 pub(crate) async fn sever(db: &mut PgConnection) -> Result<(), Fault> {
+    // The policy lock is already exclusive. Do not wait for an editor
+    // holding a profile while it waits to check that policy.
+    let unused: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM croffle.remote_people ORDER BY id FOR UPDATE SKIP LOCKED",
+    )
+    .fetch_all(&mut *db)
+    .await?;
     for sql in [
         "DELETE FROM croffle.friends WHERE remote_ticket IS NOT NULL",
         "DELETE FROM croffle.social_requests",
         "DELETE FROM croffle.social_updates",
     ] {
         sqlx::query(sql).execute(&mut *db).await?;
+    }
+    for id in unused {
+        prune(db, &id).await?;
     }
     Ok(())
 }
