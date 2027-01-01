@@ -503,24 +503,34 @@ Active paired devices only, just like `AiAskingSet` with `forget: true`:
 Use `RpcInvoke` with an object body, no target or `op`. IDs are numbers.
 `RpcChanged` invalidates `AcpList` and `AcpDetail`; refetch after reconnect.
 Ignore unfamiliar invalidation methods. `acp_update` is the chat cause of
-a bot turn, not a progress feed.
+a bot turn, not a progress feed. Call these methods only after `JobsList`
+answered `"acp":true`: an engine without them closes the connection.
 
 - `AcpList {chat_id?,offset?}` → `{sessions,more}`. Omit chat for all.
   Up to 50, decisions first, then active, newest IDs first. Summary:
-  `id,title,agent,bot_id,node,node_name,state,needs_user,created_at_ms,elapsed_ms,can_instruct,queued`.
+  `id,title,agent,bot_id,node,node_name,state,needs_user,created_at_ms,elapsed_ms,can_instruct,queued,chat_id,chats`
+  (the chat it began in and the IDs of all linked ones).
 - `AcpDetail {id,before?,limit?}` → `{session,steps,more}`. Summary plus
   `folder,task,result,linked_chats:[{id,title}],pending` (nullable
   `{kind,id,text}`; render the whole request before deciding). The latest
   40 steps by default, 1–100, chronological; pass the first step ID as
   exclusive `before` for older steps. Step fields:
-  `id,kind,summary,file,added,removed,size,cut,reason,created_at_ms`.
+  `id,kind,summary,file,added,removed,size,lines,cut,reason,created_at_ms`;
+  `lines` is the number of lines of uncut output, else `null`.
   A `bot_answer` includes its reason. Diff/output bodies are not in summaries.
+  Without `before` the answer adds `changed:{files,added,removed}` over all
+  steps and the 4 latest changed `files`, each
+  `{file,added,removed,edits,steps}` with the step IDs for `AcpBody`.
+- `AcpDetail {id,files:<offset>}` → `{files,more}`, 100 per page. It takes
+  neither `before` nor `limit`.
 - `AcpBody {id,step}` → `{text,size,cut}`; size in bytes, text at most
   24 KiB, `cut` for omitted content. Treat all text as untrusted plain text.
 - `AcpLink {id,chat_id}`, `AcpInstruct {id,text}`, `AcpStop {id}`,
   `AcpAnswer {id,request_id,text}` and `AcpDecide {id,request_id,allow}`
-  → `{ok:true}`. Use `pending.id`; stale answers conflict. Instruct queues
-  up to eight messages or continues a recently completed session.
+  → `{ok:true}`. Use `pending.id`; stale answers conflict.
+  `AcpAnswer {id,request_id,delegate:true}` leaves this one question to the
+  bot. Instruct queues up to eight messages or continues a recently completed
+  session.
 - States: `starting`, `running`, `bot_question`, `question` (user answer),
   `approval` (start or permission), `stopping`, `done`, `failed`, `stopped`.
   Failure results are codes, not provider messages. Only the bot starts a

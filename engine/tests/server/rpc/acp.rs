@@ -42,16 +42,39 @@ async fn acp_app_links_filter_lists_and_binds_answers_to_the_pending_step() {
     live.close().await;
     let list = value(&client.invoke(3, AcpList, Some(&filter)).await);
     assert_eq!(list["sessions"][0]["needs_user"], true);
+    assert_eq!(list["sessions"][0]["chat_id"], chat);
+    assert_eq!(list["sessions"][0]["chats"], json!([other]));
     assert!(!list.to_string().contains("Which color?"));
     let detail = value(&client.invoke(4, AcpDetail, Some(&json!({"id":id}))).await);
     assert_eq!(detail["session"]["linked_chats"][0]["id"], other);
     assert_eq!(detail["session"]["pending"]["text"], "Which color?");
+    // An app asks for none of this before it has read that the engine has it.
+    let jobs = value(&client.invoke(8, JobsList, Some(&json!({}))).await);
+    assert_eq!(jobs["acp"], true);
+    let delegate = json!({"id":id,"request_id":12,"delegate":true});
+    assert_eq!(
+        client.invoke(9, AcpAnswer, Some(&delegate)).await.status,
+        200
+    );
+    let detail = value(&client.invoke(10, AcpDetail, Some(&json!({"id":id}))).await);
+    assert_eq!(detail["session"]["state"], "bot_question");
+    sqlx::query("UPDATE croffle.acp_sessions SET state='question' WHERE id=$1")
+        .bind(id)
+        .execute(&env.harness.pool)
+        .await
+        .expect("back to the user");
     let answer = json!({"id":id,"request_id":12,"text":"blue"});
-    assert_eq!(client.invoke(5, AcpAnswer, Some(&answer)).await.status, 200);
-    assert_eq!(client.invoke(6, AcpAnswer, Some(&answer)).await.status, 409);
+    assert_eq!(
+        client.invoke(11, AcpAnswer, Some(&answer)).await.status,
+        200
+    );
+    assert_eq!(
+        client.invoke(12, AcpAnswer, Some(&answer)).await.status,
+        409
+    );
     assert_eq!(
         client
-            .invoke(7, AcpStop, Some(&json!({"id":id})))
+            .invoke(13, AcpStop, Some(&json!({"id":id})))
             .await
             .status,
         200

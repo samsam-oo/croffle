@@ -6,7 +6,7 @@
 //! bot, whatever that bot may still use, but never those of a chat that only
 //! a channel uses, and none that the node has not confirmed yet.
 //!
-//! - `GET /api/jobs` answers `{"cursor":n,"jobs":[Job]}`, the commands that
+//! - `GET /api/jobs` answers `{"cursor":n,"jobs":[Job],"acp":true}`, the commands that
 //!   run or are being stopped, and with the query `session_id=n` the newest
 //!   [`MAX_LISTED`] of that chat in any state, oldest first. The answer is at
 //!   least as new as the log position `cursor`: a `job_state` event with a
@@ -85,6 +85,9 @@ impl From<Stored> for Job {
 pub struct Listing {
     cursor: i64,
     jobs: Vec<Job>,
+    /// This engine has coding workers. An app must not call their methods
+    /// without it: an older engine closes the connection over them.
+    acp: bool,
 }
 
 /// Answer of [`log`].
@@ -165,6 +168,7 @@ pub async fn list(pool: &PgPool, events: &Events, session: Option<i64>) -> Resul
     Ok(Listing {
         cursor,
         jobs: rows.into_iter().map(Job::from).collect(),
+        acp: true,
     })
 }
 
