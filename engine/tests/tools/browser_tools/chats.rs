@@ -125,6 +125,8 @@ async fn a_waiting_action_ends_with_its_turn_its_time_or_the_users_control() {
     let running = service_call(&service, bot).await;
 
     // The call logs its start just before it queues behind the running one.
+    // The closure hands the queued call back still running, for the caller to end.
+    #[allow(clippy::async_yields_async)]
     let queued = async |session, turn| {
         let after = setup.events.latest().await.expect("latest cursor");
         let mut changes = setup.events.subscribe();
