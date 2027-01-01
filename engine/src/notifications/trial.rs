@@ -40,10 +40,14 @@ struct Transport {
     web: bool,
 }
 
+/// How long a phone can still ask what became of its last test: it has to
+/// leave the app to see one, which ends the request that would answer.
+const KEPT: Duration = Duration::from_secs(10 * 60);
+
 /// Never says that the device showed it, which nothing here can know.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
-enum Outcome {
+pub(super) enum Outcome {
     /// `generic` when the device cannot show the text of the test.
     Sent {
         generic: bool,
@@ -75,20 +79,36 @@ impl Outcome {
     }
 }
 
-/// When each device last had a test sent, in this process only.
+/// When each device last had a test sent and how it went, `None` while it is
+/// on its way. In this process only.
 #[derive(Default)]
-pub(super) struct Trials(Mutex<HashMap<i64, Instant>>);
+pub(super) struct Trials(Mutex<HashMap<i64, (Instant, Option<Outcome>)>>);
 
 impl Trials {
     /// Takes the device's turn, or answers how long until its next one.
     fn reserve(&self, device: i64, interval: Duration) -> Option<Duration> {
         let mut sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        sent.retain(|_, at| at.elapsed() < interval);
-        if let Some(at) = sent.get(&device) {
+        sent.retain(|_, (at, _)| at.elapsed() < interval.max(KEPT));
+        if let Some((at, _)) = sent.get(&device)
+            && at.elapsed() < interval
+        {
             return Some(interval.saturating_sub(at.elapsed()));
         }
-        sent.insert(device, Instant::now());
+        sent.insert(device, (Instant::now(), None));
         None
+    }
+
+    fn settle(&self, device: i64, outcome: Outcome) {
+        let mut sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, kept)) = sent.get_mut(&device) {
+            *kept = Some(outcome);
+        }
+    }
+
+    pub(super) fn last(&self, device: i64) -> Option<Outcome> {
+        let sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (at, outcome) = sent.get(&device)?;
+        outcome.filter(|_| at.elapsed() < KEPT)
     }
 }
 
@@ -115,6 +135,22 @@ impl Service {
         .bind(self.scope(web))
         .fetch_optional(pool)
         .await?)
+    }
+
+    /// Sends one unless it is too soon, and keeps what became of it.
+    async fn test(&self, pool: &PgPool, device: i64, web: bool) -> Result<Outcome, Fault> {
+        let Some(due) = self.registration(pool, device, web).await? else {
+            return Ok(Outcome::NotEnabled);
+        };
+        if let Some(wait) = self.trials.reserve(device, self.timing.trial_every) {
+            return Ok(Outcome::TooSoon {
+                retry_after: wait.as_secs() + 1,
+            });
+        }
+        let outcome = self.trial(pool, &due).await;
+        self.trials
+            .settle(device, outcome.unwrap_or(Outcome::Unavailable));
+        outcome
     }
 
     async fn trial(&self, pool: &PgPool, due: &Due) -> Result<Outcome, Fault> {
@@ -171,18 +207,10 @@ pub(crate) async fn send(
         else {
             return Ok(Outcome::NotConfigured);
         };
-        let Some(due) = service.registration(&state.pool, device, web).await? else {
-            return Ok(Outcome::NotEnabled);
-        };
-        if let Some(wait) = service.trials.reserve(device, service.timing.trial_every) {
-            return Ok(Outcome::TooSoon {
-                retry_after: wait.as_secs() + 1,
-            });
-        }
-        // A phone that leaves the app may drop the connection, and with it
-        // this request, before anything is sent.
+        // A phone that leaves the app drops the connection, and with it this
+        // request, at any point from here on.
         let (service, pool) = (Arc::clone(service), state.pool.clone());
-        tokio::spawn(async move { service.trial(&pool, &due).await })
+        tokio::spawn(async move { service.test(&pool, device, web).await })
             .await
             .map_err(|_| Fault::Unavailable)?
     };
@@ -240,6 +268,20 @@ mod tests {
                 "binding": binding, "title": "Croffle", "body": Language::Ko.texts().test_alert,
             })
         );
+    }
+
+    #[test]
+    fn the_last_result_is_known_once_there_is_one_until_the_next_test() {
+        let trials = Trials::default();
+        trials.settle(1, Outcome::Refused);
+        assert_eq!(trials.last(1), None, "nothing was sent");
+        assert_eq!(trials.reserve(1, Duration::ZERO), None);
+        assert_eq!(trials.last(1), None, "on its way");
+        trials.settle(1, Outcome::Refused);
+        assert_eq!(trials.last(1), Some(Outcome::Refused));
+        assert_eq!(trials.last(2), None);
+        assert_eq!(trials.reserve(1, Duration::ZERO), None);
+        assert_eq!(trials.last(1), None, "the next one is on its way");
     }
 
     #[test]

@@ -155,6 +155,13 @@ fn valid_view(key: &str) -> bool {
     key == "inbox" || valid_chat(key)
 }
 
+/// How long a view counts without another report.
+macro_rules! lease {
+    () => {
+        "interval '45 seconds'"
+    };
+}
+
 async fn foreground(
     pool: &PgPool,
     device: i64,
@@ -168,14 +175,16 @@ async fn foreground(
         return Err(Fault::Invalid);
     }
     if let Some(view) = view {
-        sqlx::query(
+        sqlx::query(concat!(
             "WITH expired AS (DELETE FROM croffle.alert_views \
                  WHERE device_id = $1 AND tab <> $2 AND expires_at <= now()) \
              INSERT INTO croffle.alert_views (device_id, tab, view, expires_at) \
-             SELECT id, $2, $3, now() + interval '45 seconds' FROM croffle.devices WHERE id = $1 \
+             SELECT id, $2, $3, now() + ",
+            lease!(),
+            " FROM croffle.devices WHERE id = $1 \
              ON CONFLICT (workspace_id, device_id, tab) DO UPDATE \
              SET view = EXCLUDED.view, expires_at = EXCLUDED.expires_at",
-        )
+        ))
         .bind(device)
         .bind(tab)
         .bind(view)
@@ -188,6 +197,26 @@ async fn foreground(
             .execute(pool)
             .await?;
     }
+    Ok(())
+}
+
+/// Ends what phones showed when their last connection closed, `ago` ms before
+/// now. An app that goes to the background closes it at once, but is suspended
+/// before it can say that nobody looks at the chat any more.
+pub(super) async fn left(pool: &PgPool, devices: &[i64], ago: &[i64]) -> Result<(), Fault> {
+    sqlx::query(concat!(
+        "DELETE FROM croffle.alert_views v \
+         USING unnest($1::bigint[], $2::bigint[]) AS s (device, ago) \
+         WHERE v.device_id = s.device \
+             AND v.expires_at <= now() - ago * interval '1 millisecond' + ",
+        lease!(),
+        " AND EXISTS (SELECT FROM croffle.notifications n \
+             WHERE n.device_id = v.device_id AND n.push_only)"
+    ))
+    .bind(devices)
+    .bind(ago)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

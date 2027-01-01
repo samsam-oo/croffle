@@ -32,7 +32,8 @@
 //! Routes, for active devices only and about the calling device alone (see
 //! [`crate::api`] for the shared body and error rules):
 //!
-//! - `GET /api/notifications` answers `{"gateway":"…"|null,"enabled":bool}`;
+//! - `GET /api/notifications` answers `{"gateway":"…"|null,"enabled":bool}`
+//!   and, for a while after a test push, `tested` with its result;
 //! - `POST /api/notifications` `{"send_token":"…"|null}`, at most
 //!   [`MAX_NOTIFICATIONS_BYTES`], answers the same status. A token is `s1.`
 //!   and 64 to 6144 characters of unpadded base64url, which mean nothing to
@@ -414,6 +415,10 @@ struct Status<'a> {
     /// Always true. An engine without `NotificationTest` closes the
     /// connection of a page that calls it, so the page looks here first.
     test: bool,
+    /// What became of this device's last test, for a phone that had to leave
+    /// the app before it was told. Absent while it is on its way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tested: Option<trial::Outcome>,
 }
 
 #[derive(Deserialize)]
@@ -599,7 +604,26 @@ impl Notifications {
             gateway,
             enabled: enabled(pool, device, false, gateway).await?,
             test: true,
+            tested: self
+                .service
+                .as_ref()
+                .and_then(|service| service.trials.last(device)),
         })
+    }
+
+    /// Whether the system shows `device` its pushes while the app is open.
+    async fn pushed_while_open(&self, pool: &PgPool, device: i64) -> Result<bool, Fault> {
+        let Some(gateway) = self.gateway() else {
+            return Ok(false);
+        };
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM croffle.notifications \
+                 WHERE device_id = $1 AND NOT web_push AND scope = $2 AND NOT push_only)",
+        )
+        .bind(device)
+        .bind(&gateway.origin)
+        .fetch_one(pool)
+        .await?)
     }
 }
 

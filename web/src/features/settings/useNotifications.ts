@@ -33,6 +33,10 @@ import {
 
 const TOKEN_CHANGED = "croffle-push-token-changed";
 
+/** How often, and how many times, a phone asks how its test went. */
+const TESTED_MS = 3_000;
+const TESTED_TRIES = 10;
+
 /**
  * What did not work, as far as the user can tell: reading the state
  * (`check`), registering this device again (`renew`), turning notifications
@@ -125,6 +129,10 @@ class DeviceNotifications {
   // Cursors and Inbox occurrence IDs have no common ordering.
   #order = 0;
   #latest = 0;
+  /** Whether the engine can send a test, once known. */
+  #offersTest = false;
+  /** Leaving the app ended the request that tells how the test went. */
+  #testLeft = false;
   /** The banner has a draft in it, so a later alert waits in `#waiting`. */
   #held = false;
   #waiting: { alert: NotificationAlert; chat: string } | null = null;
@@ -149,6 +157,8 @@ class DeviceNotifications {
       ++this.#revision;
       this.#checkWaits = "";
       this.#browserReady = false;
+      this.#offersTest = false;
+      this.#testLeft = false;
       this.#set(UNKNOWN);
       if (key === "") return;
       if (this.platform === "tab") {
@@ -167,6 +177,10 @@ class DeviceNotifications {
       (this.platform !== "tab" || tabNotificationChoice() === "legacy")
     ) {
       this.check();
+    }
+    if (online && this.#testLeft) {
+      this.#testLeft = false;
+      void this.#test(key, () => this.#outcome(key));
     }
   }
 
@@ -232,40 +246,73 @@ class DeviceNotifications {
     if (this.#key === "" || this.#state.test?.result === "sending") return;
     const key = this.#key;
     this.#apply(key, { test: { result: "sending" } });
-    void this.#test(key)
-      .catch((): TestNotification => ({ result: "failed" }))
-      .then((test) => {
-        this.#apply(key, { test });
-        // The engine dropped the registration: get this device a new one.
-        if (test.result === "gone" && key === this.#key) this.check();
-      });
+    void this.#test(key, () => this.#sendTest(key));
   };
 
-  async #test(key: string): Promise<TestNotification> {
+  async #test(
+    key: string,
+    attempt: () => Promise<TestNotification>,
+  ): Promise<void> {
+    let test: TestNotification;
+    try {
+      test = await attempt();
+    } catch (error) {
+      if (
+        this.#onPhone &&
+        error instanceof api.ServiceError &&
+        error.code === "disconnected"
+      ) {
+        // As it asked for: the user went to the home screen. The engine
+        // still sends it, and tells how that went once the app is back.
+        if (key === this.#key) this.#testLeft = true;
+        return;
+      }
+      test = { result: "failed" };
+    }
+    this.#apply(key, { test });
+    // The engine dropped the registration: get this device a new one.
+    if (test.result === "gone" && key === this.#key) this.check();
+  }
+
+  /** What became of the test that the engine sent, or is about to send. */
+  async #outcome(key: string): Promise<TestNotification> {
+    for (let tries = 0; tries < TESTED_TRIES; tries += 1) {
+      const { tested } = await api.getNotifications(key);
+      if (tested !== null) return tested;
+      await new Promise((resolve) => setTimeout(resolve, TESTED_MS));
+    }
+    return { result: "failed" };
+  }
+
+  get #onPhone(): boolean {
+    return this.platform === "ios" || this.platform === "android";
+  }
+
+  async #sendTest(key: string): Promise<TestNotification> {
     const { platform } = this;
     const { on, problem } = this.#state;
     if (problem === "unsupported" || problem === "mismatch")
       return { result: "unsupported" };
     if (problem === "denied") return { result: "denied" };
     if (!this.#online) return { result: "offline" };
-    if (platform === "ios" || platform === "android" || platform === "web") {
-      const { test } = await api.getNotifications(key);
-      return test
-        ? api.testNotification(key, platform === "web")
-        : { result: "old" };
+    if (this.#onPhone || platform === "web") {
+      // Asked only if no check told: the user may leave the app at once.
+      if (!this.#offersTest && !(await api.getNotifications(key)).test)
+        return { result: "old" };
+      const test = await api.testNotification(key, platform === "web");
+      // The app is still open, so the system dropped the push.
+      if (
+        this.#onPhone &&
+        (test.result === "sent" || test.result === "generic")
+      )
+        await this.#presentTest(key).catch(() => undefined);
+      return test;
     }
     // An open Mac app shows no push, and the others have none. Like real
     // alerts while they run, it goes straight to what they show those with.
     if (on === false) return { result: "not_enabled" };
     if (on === null) return { result: "failed" };
-    const alert: NotificationAlert = {
-      binding: await api.notificationBinding(key),
-      // A fixed destination that every app with notifications opens.
-      session_id: "inbox",
-      kind: "answer_needed",
-      title: "Croffle",
-      body: t("notifications.test.body"),
-    };
+    const alert = await this.#testAlert(key);
     if (key !== this.#key) return { result: "failed" };
     if (platform === "tab") {
       this.#latest = ++this.#order;
@@ -277,7 +324,25 @@ class DeviceNotifications {
     return { result: fault === "denied" ? "denied" : "failed" };
   }
 
-  /** Shows it in the tab, unless the user is writing in another alert. */
+  async #testAlert(key: string): Promise<NotificationAlert> {
+    return {
+      binding: await api.notificationBinding(key),
+      // A fixed destination that every app with notifications opens.
+      session_id: "inbox",
+      kind: "answer_needed",
+      title: "Croffle",
+      body: t("notifications.test.body"),
+    };
+  }
+
+  async #presentTest(key: string): Promise<void> {
+    const alert = await this.#testAlert(key);
+    if (key !== this.#key || document.hidden) return;
+    this.#latest = ++this.#order;
+    this.#present(alert, "inbox");
+  }
+
+  /** Shows it in the page, unless the user is writing in another alert. */
   #present(alert: NotificationAlert, chat: string): void {
     if (this.#held) this.#waiting = { alert, chat };
     else this.#showBanner(alert);
@@ -418,11 +483,13 @@ class DeviceNotifications {
       this.#listeners.size === 0 ||
       alert === null ||
       (this.platform === "windows" && alert.binding !== this.#windowsBinding) ||
-      suppressAlert(key, chat ?? `chat:${alert.session_id}`)
+      suppressAlert(key, chat ?? `chat:${alert.session_id}`) ||
+      // The push shows once the user has left the app.
+      (this.#onPhone && document.hidden)
     ) {
       return;
     }
-    if (this.platform === "tab") {
+    if (this.platform === "tab" || this.#onPhone) {
       if (order < this.#latest) return;
       this.#latest = order;
       this.#present(alert, chat ?? `chat:${alert.session_id}`);
@@ -518,6 +585,7 @@ class DeviceNotifications {
     }
     if (key !== this.#key) return;
     const { gateway, enabled } = known;
+    this.#offersTest = known.test;
     if (gateway === null && this.platform !== "mac") {
       this.#apply(key, { gateway, on: false, problem: null });
       return;
@@ -686,9 +754,11 @@ export function useNotifications(key: string, online: boolean): Notifications {
     return undefined;
   }, [enabled, key, online]);
 
+  // An open phone app drops its pushes, so the page shows those alerts.
+  const inPage =
+    platform === "tab" || platform === "ios" || platform === "android";
   const live =
-    enabled &&
-    (platform === "mac" || platform === "windows" || platform === "tab");
+    enabled && (inPage || platform === "mac" || platform === "windows");
   useEffect(() => {
     if (live) return subscribeLiveNotifications(device.alertLive);
     return undefined;
@@ -697,11 +767,11 @@ export function useNotifications(key: string, online: boolean): Notifications {
   // A registered Mac gets these by push: unlike cursors they have no socket
   // receipt to prevent duplicates. A local-only Mac uses the feed like HTTP.
   useEffect(() => {
-    if (live && (platform === "tab" || state.local)) {
+    if (live && (inPage || state.local)) {
       return subscribeInboxNotifications(device.alertInbox);
     }
     return undefined;
-  }, [device, live, platform, state.local]);
+  }, [device, live, inPage, state.local]);
 
   return useMemo(
     () => ({

@@ -1278,8 +1278,53 @@ async fn mobile_push_obeys_policy_not_socket_receipts_and_rechecks_during_retrie
             fx.reply().await;
             let failed = fx.call().await;
             assert_eq!(failed.token, token('a'));
+            let _open = fx.connect(&phone).await;
             fx.alerts(&phone, json!({"tab":"one","view":"inbox"})).await;
             fx.no_retry(&failed).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+/// An app that goes to the background closes its connection and is suspended
+/// before it can withdraw the chat it showed, which must not keep the reply
+/// quiet that the user left for.
+#[tokio::test]
+async fn a_phone_that_left_its_chat_is_alerted_without_waiting_for_the_lease() {
+    isolated(
+        "a_phone_that_left_its_chat_is_alerted_without_waiting_for_the_lease",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.phone(&token('a')).await;
+            let computer = fx.register(&token('b')).await;
+            let chat = format!("chat:{}", fx.session);
+            fx.watch().await;
+            let first = fx.connect(&phone).await;
+            let second = fx.connect(&phone).await;
+            for device in [&phone, &computer] {
+                fx.alerts(device, json!({"tab":"one","view":chat})).await;
+            }
+            fx.reply().await;
+            fx.no_call(QUIET).await;
+            drop(first);
+            fx.reply().await;
+            fx.no_call(QUIET).await;
+
+            drop(second);
+            fx.reply().await;
+            assert_eq!(fx.call().await.token, token('a'));
+            // A computer's tab keeps its lease through a reload.
+            drop(fx.connect(&computer).await);
+            fx.reply().await;
+            assert_eq!(fx.call().await.token, token('a'));
+            fx.no_call(QUIET).await;
+
+            // Back in the chat, it is seen there again.
+            let _back = fx.connect(&phone).await;
+            fx.alerts(&phone, json!({"tab":"one","view":chat})).await;
+            fx.reply().await;
+            fx.no_call(QUIET).await;
             fx.finish().await;
         },
     )
@@ -1315,6 +1360,14 @@ async fn inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items() 
             assert_eq!(first.decrypt(&PREVIEW_KEY), expected);
             let item = json!({"item":id});
             assert_eq!(fx.post_to(&phone, PREVIEW, &item).await.status, 400);
+            // An open phone app drops its pushes and shows these itself.
+            let mobile = fx.phone(&token('b')).await;
+            let in_app = live_alert(fx.post_to(&mobile, PREVIEW, &item).await);
+            assert_eq!(in_app["session_id"], "inbox");
+            Auth::new(fx.pool.clone())
+                .revoke(mobile.id)
+                .await
+                .expect("revoke");
             let mut preview = live_alert(fx.post_to(&tab, PREVIEW, &item).await);
             assert_eq!(preview["binding"], fx.binding(&tab).await);
             preview["binding"] = expected["binding"].clone();
@@ -3413,6 +3466,8 @@ async fn a_test_push_goes_to_the_calling_device_alone_whatever_holds_real_alerts
             let other = fx.phone(&token('b')).await;
             let off = pair(&fx.pool, Kind::Device).await;
             fx.alerts(&phone, json!({"important":false})).await;
+            // The app is open, so its view counts.
+            let _open = fx.connect(&phone).await;
             fx.post_to(&phone, ALERTS, &json!({"tab":"a","view":"inbox"}))
                 .await
                 .assert_json(200, r#"{"ok":true}"#);
@@ -3493,7 +3548,14 @@ async fn a_test_push_tells_why_it_was_not_sent_and_is_not_repeated() {
                 fx.trial(&device).await.assert_json(200, outcome);
                 let call = fx.call().await;
                 assert_eq!((call.token, call.sealed), (token('c'), None));
-                fx.get(&device).await.assert_json(200, &fx.status(enabled));
+                // A phone that left the app before the answer asks here.
+                let mut known = live_alert(fx.get(&device).await);
+                let tested = known["tested"].take();
+                assert_eq!(
+                    tested,
+                    serde_json::from_str::<Value>(outcome).expect("outcome")
+                );
+                assert_eq!(known["enabled"], enabled);
             }
             fx.no_call(NO_RETRY).await;
             fx.finish().await;
@@ -3516,6 +3578,17 @@ async fn a_test_push_outlives_the_connection_of_a_phone_but_not_its_registration
                 _ = fx.trial(&phone) => {}
             }
             assert_eq!(fx.call().await.token, token('a'));
+            // The phone still learns how it went once it is back.
+            let deadline = tokio::time::Instant::now() + CALL_WAIT;
+            loop {
+                let known = live_alert(fx.get(&phone).await);
+                if known["tested"] == json!({"result":"sent","generic":false}) {
+                    break;
+                }
+                assert_eq!(known["tested"], Value::Null, "on its way");
+                assert!(tokio::time::Instant::now() < deadline, "no result");
+                tokio::time::sleep(TIMING.poll).await;
+            }
 
             let phone = fx.phone(&token('b')).await;
             tokio::select! {

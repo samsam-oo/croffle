@@ -73,12 +73,12 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
             }
             Preview::Item(id) => {
                 // A Mac with push gets these from the gateway even while
-                // running: unlike a cursor, there is no WebSocket receipt.
+                // running: unlike a cursor, there is no WebSocket receipt. An
+                // open phone app drops its pushes and shows them itself.
                 if state
                     .notifications
-                    .status(&state.pool, device)
+                    .pushed_while_open(&state.pool, device)
                     .await?
-                    .enabled
                     || !extras::current(&state, device, &id).await?
                 {
                     return Err(Fault::Invalid);
