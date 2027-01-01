@@ -199,6 +199,15 @@ impl Links {
         self.0.rescan.notify_one();
     }
 
+    /// Anything may have been queued, for any destination.
+    fn wake_all(&self) {
+        for to in lock(&self.0.destinations).values() {
+            to.wake.notify_one();
+        }
+        self.0.exchange.notify_one();
+        self.0.rescan.notify_one();
+    }
+
     fn prove(&self, from: &str, to: &str, key: [u8; 32]) -> Proven {
         let commitment = hex::encode(auth::digest(&key));
         let proof = Proof {
@@ -290,7 +299,8 @@ impl Drop for Seat {
 }
 
 /// Hears every commit that queues a delivery, over a connection of its own.
-/// What is missed while it is down waits for the next look.
+/// An open link looks only when woken, so each new connection wakes them all
+/// for what was missed without one.
 pub(super) async fn listen(state: &AppState) -> Infallible {
     let options = state.accounts.control().connect_options();
     let pool = PgPoolOptions::new()
@@ -310,8 +320,11 @@ async fn hear(pool: &sqlx::PgPool, links: &Links) -> Result<Infallible, sqlx::Er
     let mut listener = PgListener::connect_with(pool).await?;
     listener.listen(outbox::CHANNEL).await?;
     loop {
-        let note = listener.recv().await?;
-        links.wake(note.payload());
+        links.wake_all();
+        // None once it has lost its connection and has a new one.
+        while let Some(note) = listener.try_recv().await? {
+            links.wake(note.payload());
+        }
     }
 }
 

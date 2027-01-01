@@ -459,6 +459,56 @@ async fn posts_arrive_once_and_in_one_order_however_the_link_breaks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_link_delivers_what_was_queued_while_no_wake_up_could_arrive() {
+    let (mut a, b) = pair().await;
+    let room = shared(&a, &b).await;
+    a.run();
+    until("open link", async || a.features(&b).await.is_some()).await;
+    a.say(&room, "Hello").await;
+    until("delivered", async || b.texts(&room).await.len() == 1).await;
+    until("receipt", async || a.queued().await == 0).await;
+
+    // The database ends the connection for wake-ups and takes no new one.
+    let admin = a.engine.harness.db.pool().await;
+    let limit = async |most: i32| {
+        let name: String = sqlx::query_scalar("SELECT format('%I', current_database())")
+            .fetch_one(admin.raw())
+            .await
+            .expect("name");
+        let alter = format!("ALTER DATABASE {name} CONNECTION LIMIT {most}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(alter))
+            .execute(admin.raw())
+            .await
+            .expect("limit");
+    };
+    limit(0).await;
+    let ended: i64 = sqlx::query_scalar(
+        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+         WHERE datname = current_database() AND query LIKE 'LISTEN \"croffle_federation\"%'",
+    )
+    .fetch_one(admin.raw())
+    .await
+    .expect("the listener");
+    assert_eq!(ended, 1);
+    a.say(&room, "Unheard").await;
+    limit(-1).await;
+    until("delivered without another wake-up", async || {
+        b.texts(&room).await.len() == 2
+    })
+    .await;
+    assert!(
+        b.gate.delivered.lock().expect("record").iter().all(|d| {
+            let body = d["body"].to_string();
+            !body.contains("Hello") && !body.contains("Unheard")
+        }),
+        "the open link carries both"
+    );
+    admin.close().await;
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_exchange_repeats_a_number_the_link_already_delivered() {
     let (mut a, b) = pair().await;
     let room = shared(&a, &b).await;

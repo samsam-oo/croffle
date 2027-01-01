@@ -6180,7 +6180,8 @@ TLS checks of the exchange.
 - **Deliveries** are the same numbered rows with the same receipts, so what
   arrives over both the link and the exchange is applied once. A commit wakes
   the sender through a database notification that contains only the
-  destination's domain. Two missed pings, 15 seconds apart, end a link;
+  destination's domain. After losing the connection for these, the sender
+  looks at every destination again. Two missed pings, 15 seconds apart, end a link;
   reconnecting waits 1 to 60 seconds.
 - **Signals** are typing, parts of an answer and read marks. They are no
   deliveries and are lost while the link is down, except for the latest mark since
