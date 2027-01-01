@@ -12,8 +12,6 @@ use crate::support::{self, RawResponse};
 
 const ASKING: &str = "/api/asking";
 const MODES: &str = "/api/ai/asking";
-/// How long a card waits unless it says otherwise, in milliseconds.
-const DEFAULT_WAIT: i64 = 60 * 60 * 1000;
 /// Slack between the clocks of two database statements, in milliseconds.
 const SLACK: i64 = 1000;
 
@@ -317,14 +315,8 @@ async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
     assert_eq!(shown["bot_id"], json!(setup.bot.to_string()));
     assert_eq!(shown["turn"], json!(setup.turn.to_string()));
     assert!(shown.get("can_remember").is_none());
-    let started: i64 =
-        sqlx::query_scalar("SELECT created_at_ms FROM croffle.events WHERE cursor = $1")
-            .bind(setup.turn)
-            .fetch_one(setup.pool())
-            .await
-            .expect("start of the turn");
-    let expires = shown["expires_at_ms"].as_i64().expect("expiry");
-    assert_eq!(expires, started + DEFAULT_WAIT);
+    assert_eq!(shown.get("expires_at_ms"), Some(&Value::Null));
+    assert!(shown["prompt"].get("timeout_seconds").is_none());
     assert_eq!(shown["prompt"]["title"], "Plan the launch");
     let asked: Vec<&Value> = shown["prompt"]["questions"]
         .as_array()
@@ -604,7 +596,7 @@ async fn a_waiting_card_holds_up_no_other_call_but_a_second_card() {
 }
 
 #[tokio::test]
-async fn a_card_dies_with_its_turn_and_not_with_another() {
+async fn stop_cancels_a_card_and_recovery_preserves_the_next_one() {
     let setup = Setup::start().await;
     let device = &setup.other.key;
 
@@ -632,7 +624,8 @@ async fn a_card_dies_with_its_turn_and_not_with_another() {
     assert_eq!(late.status, 409, "{late:?}");
     assert!(!next.call.is_finished());
 
-    // The engine stopped while it waited; recovery closes it once.
+    // The engine stopped while it waited. A late answer survives even
+    // another restart, and two devices cannot both submit it.
     let id = next.id.clone();
     let answer = next.answer(&picked("daily"));
     next.call.abort();
@@ -642,10 +635,19 @@ async fn a_card_dies_with_its_turn_and_not_with_another() {
             .await
             .expect("recover");
     }
-    assert_eq!(stored(&setup, &id).await, ("interrupted".to_owned(), None));
-    assert_eq!(resolved(&setup, &id).await["status"], "interrupted");
-    let late = post(&setup, device, &answer).await;
-    assert_eq!(late.status, 409, "{late:?}");
+    assert_eq!(open(&setup).await[0]["request_id"], id);
+    let (a, b) = tokio::join!(
+        post(&setup, device, &answer),
+        post(&setup, &setup.device.key, &answer)
+    );
+    let mut statuses = [a.status, b.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    croffle_engine::chat::recover(setup.pool())
+        .await
+        .expect("recover");
+    assert_eq!(resolved(&setup, &id).await["status"], "answered");
+    assert!(stored(&setup, &id).await.1.is_some());
     assert!(open(&setup).await.is_empty());
     setup.harness.finish().await;
 }
@@ -766,9 +768,9 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
         .await
         .expect("expire");
     tx.commit().await.expect("commit");
-    assert_eq!(stored(&setup, &id).await.0, "interrupted");
+    assert_eq!(stored(&setup, &id).await.0, "pending");
     let late = post(&setup, device, &late).await;
-    assert_eq!(late.status, 409, "{late:?}");
+    assert_eq!(late.status, 200, "{late:?}");
     for waiting in [&by_member, &alone] {
         assert_eq!(stored(&setup, &waiting.id).await.0, "pending");
         assert!(!waiting.call.is_finished());
@@ -920,29 +922,37 @@ async fn any_turn_can_ask() {
         "{log:?}"
     );
 
-    // It ends with its turn like any other.
+    // The owner still sees only channel approvals after the turn ends.
     let card = Card::of(&setup, (setup.bot, hidden, turn), &pick()).await;
     let (id, late) = (card.id.clone(), card.answer(&picked("daily")));
     card.call.abort();
     let mut tx = setup.pool().begin().await.expect("begin");
     tools::expire(&mut tx, hidden, turn).await.expect("expire");
     tx.commit().await.expect("commit");
-    assert_eq!(resolved(&setup, &id).await["status"], "interrupted");
+    croffle_engine::chat::recover(setup.pool())
+        .await
+        .expect("recover");
+    let pending = open(&setup).await;
+    assert_eq!(pending[0]["session_id"], "0");
     let late = post(&setup, &setup.other.key, &late).await;
-    assert_eq!(late.status, 409, "{late:?}");
+    assert_eq!(late.status, 200, "{late:?}");
+    assert_eq!(resolved(&setup, &id).await["status"], "answered");
+    Auth::new(setup.pool().clone())
+        .revoke(setup.other.id)
+        .await
+        .expect("revoke the submitting device before delivery");
+    assert_eq!(stored(&setup, &id).await.1, None);
     setup.harness.finish().await;
 }
 
-/// A card has no deadline before that of its turn, which it never outlives
-/// either; a shorter wait stays as it was asked for.
 #[tokio::test]
-async fn a_card_waits_no_longer_than_its_turn_may_run() {
+async fn only_explicit_deadlines_are_capped_by_the_turn() {
     let setup = Setup::start().await;
     let mut brief = pick();
     brief["timeout_seconds"] = json!(60);
     for (age, prompt, left) in [
-        (0, pick(), 60 * 60),
-        (50 * 60, pick(), 10 * 60),
+        (0, pick(), 0),
+        (50 * 60, pick(), 0),
         (50 * 60, brief.clone(), 60),
         (3590, brief, 10),
     ] {
@@ -962,14 +972,16 @@ async fn a_card_waits_no_longer_than_its_turn_may_run() {
         setup.update(turn, false, HOUR).await;
         let now = support::database_millis(setup.pool()).await;
         let card = Card::of(&setup, (setup.bot, setup.session, turn), &prompt).await;
-        let expires = open(&setup).await[0]["expires_at_ms"]
-            .as_i64()
-            .expect("expiry");
-        let wait = expires - now;
-        assert!(
-            (left * 1000 - 5 * SLACK..=left * 1000 + 5 * SLACK).contains(&wait),
-            "{wait} ms left of a turn {age} s old"
-        );
+        let shown = open(&setup).await;
+        if left == 0 {
+            assert_eq!(shown[0]["expires_at_ms"], Value::Null);
+        } else {
+            let wait = shown[0]["expires_at_ms"].as_i64().expect("expiry") - now;
+            assert!(
+                (left * 1000 - 5 * SLACK..=left * 1000 + 5 * SLACK).contains(&wait),
+                "{wait} ms left of a turn {age} s old"
+            );
+        }
         let cancel = card.cancel();
         assert_eq!(card.settle(&setup, &cancel).await, cancel);
     }
@@ -1114,6 +1126,111 @@ async fn pictures_and_bots_to_choose_from_are_real() {
     assert_eq!(refused.status, 400, "{refused:?}");
     let answer = card.answer(&answers(other.to_string()));
     assert_eq!(card.settle(&setup, &answer).await, answer);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn remembered_answers_page_by_save_and_delete_only_that_version() {
+    use v1::RpcMethod::{AiAskingAnswerDelete as Delete, AiAskingAnswersList as List};
+    let setup = Setup::start().await;
+    let rpc = async |method: v1::RpcMethod, key: &str, body: Value| {
+        support::domain::invoke(
+            setup.harness.addr(),
+            key,
+            v1::RpcInvoke {
+                method: method.into(),
+                ..Default::default()
+            },
+            &croffle_proto::encode_value(body.to_string().as_bytes()).expect("arguments"),
+        )
+        .await
+    };
+    let list = async |body| {
+        let response = rpc(List, &setup.other.key, body).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        serde_json::from_str::<Value>(&response.body).expect("page")
+    };
+    let bot = setup.bot;
+    let card = Card::new(&setup, &form()).await;
+    let answer = card.answer(&filled());
+    let result = card.settle(&setup, &answer).await;
+    let request = result["request_id"].as_str().expect("request");
+    setup
+        .execute(&remember(request, &["rhythm", "budget"]))
+        .await
+        .expect("saved");
+    let first = list(json!({"bot_id":bot, "limit":1})).await;
+    assert_eq!(first["total"], 2);
+    let item = &first["answers"][0];
+    assert_eq!(item["session_id"], setup.session);
+    assert_eq!(item["answer"], "120 EUR");
+    assert!(item["saved_at_ms"].as_i64().expect("when") > 0);
+    assert_eq!(item["id"], first["next"]);
+    let second = list(json!({"bot_id":bot, "before":first["next"]})).await;
+    assert!(second["next"].is_null());
+    assert_eq!(second["answers"][0]["answer"], "Once a week");
+    let remove = json!({"bot_id":bot, "id":second["answers"][0]["id"]});
+    assert_eq!(
+        rpc(Delete, &setup.node.key, remove.clone()).await.status,
+        403
+    );
+    assert_eq!(
+        rpc(List, &setup.node.key, json!({"bot_id":bot}))
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        rpc(List, &setup.other.key, json!({"bot_id":bot,"limit":33}))
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        rpc(List, &setup.other.key, json!({"bot_id":bot,"before":"bad"}))
+            .await
+            .status,
+        400
+    );
+    let (other, ..) = setup.chat_of("Other").await;
+    rpc(
+        Delete,
+        &setup.other.key,
+        json!({"bot_id":other,"id":remove["id"]}),
+    )
+    .await
+    .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(remembered(&setup).await.len(), 2);
+    for _ in 0..2 {
+        rpc(Delete, &setup.other.key, remove.clone())
+            .await
+            .assert_json(200, r#"{"ok":true}"#);
+    }
+    let given = croffle_engine::chat::preferences::load(setup.pool(), bot, setup.session)
+        .await
+        .expect("turn");
+    assert!(given.contains("120 EUR") && !given.contains("Once a week"));
+    setup
+        .execute(&remember(request, &["budget"]))
+        .await
+        .expect("replacement");
+    rpc(
+        Delete,
+        &setup.other.key,
+        json!({"bot_id":bot,"id":item["id"]}),
+    )
+    .await
+    .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(remembered(&setup).await.len(), 1);
+    sqlx::query(
+        "UPDATE croffle.asking_preferences SET question = 'Verification code', session_id = NULL",
+    )
+    .execute(setup.pool())
+    .await
+    .expect("legacy code");
+    let masked = list(json!({"bot_id":bot})).await;
+    assert!(masked["answers"][0]["session_id"].is_null());
+    assert!(!masked.to_string().contains("120 EUR"));
     setup.harness.finish().await;
 }
 

@@ -119,7 +119,8 @@ export interface AskRequest {
   readonly session_id: string;
   readonly bot_id: string;
   readonly turn: string;
-  readonly expires_at_ms: number;
+  /** When the engine closes it, or null when it waits for as long as it takes. */
+  readonly expires_at_ms: number | null;
   readonly prompt: Prompt;
 }
 

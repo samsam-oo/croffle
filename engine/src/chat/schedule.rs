@@ -151,6 +151,8 @@ use crate::http::AppState;
 use crate::inbox;
 use crate::people::questions;
 
+mod answers;
+
 /// Interval between passes of [`worker`].
 pub const POLL: Duration = Duration::from_secs(5);
 /// Most automatic AI turns (scheduled prompts, waking reminders, bot work,
@@ -238,6 +240,7 @@ enum Job {
     Notice(notice::Pending),
     /// The end of a background command.
     Command(job::Pending),
+    Answer(answers::Pending),
 }
 
 impl Job {
@@ -247,6 +250,7 @@ impl Job {
             Self::Work(pending) => pending.session,
             Self::Notice(pending) => pending.session,
             Self::Command(pending) => pending.session,
+            Self::Answer(pending) => pending.session,
         }
     }
 
@@ -256,6 +260,7 @@ impl Job {
             Self::Work(pending) => Label::Work(pending.work, pending.session),
             Self::Notice(pending) => Label::Notice(pending.id, pending.session),
             Self::Command(pending) => Label::Command(pending.id, pending.session),
+            Self::Answer(pending) => Label::Answer(pending.cursor, pending.session),
         }
     }
 }
@@ -271,6 +276,7 @@ enum Label {
     Notice(i64, i64),
     /// Background command and session.
     Command(i64, i64),
+    Answer(i64, i64),
 }
 
 impl Label {
@@ -291,6 +297,12 @@ impl Label {
             ),
             Self::Notice(id, session) => tracing::warn!(
                 notice.id = id,
+                session,
+                schedule.fault = fault.code(),
+                "{what}"
+            ),
+            Self::Answer(cursor, session) => tracing::warn!(
+                answer.cursor = cursor,
                 session,
                 schedule.fault = fault.code(),
                 "{what}"
@@ -357,8 +369,15 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
     let work = handoff::pending(&chat.pool).await?;
     let notices = notice::pending(&chat.pool).await?;
     let ended = job::pending(&chat.pool).await?;
-    let mut due: Vec<(i64, Due)> =
-        Vec::with_capacity(schedules.len() + work.len() + notices.len() + ended.len());
+    let answers = answers::pending(chat).await?;
+    let mut due: Vec<(i64, Due)> = Vec::with_capacity(
+        schedules.len() + work.len() + notices.len() + ended.len() + answers.len(),
+    );
+    due.extend(
+        answers
+            .into_iter()
+            .map(|(since, pending)| (since, Due::Turn(Job::Answer(pending)))),
+    );
     due.extend(
         schedules
             .into_iter()
@@ -389,7 +408,7 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
             .into_iter()
             .map(|pending| (pending.since, Due::Turn(Job::Command(pending)))),
     );
-    // Stable: equal times keep schedules first, each list in its order.
+    // Stable: each list keeps its order at equal times.
     due.sort_by_key(|(since, _)| *since);
     let mut delivered = 0;
     for (_, item) in due {
@@ -518,7 +537,10 @@ async fn record_run(
 /// An automatic turn as stored, to run under its lease in the lease's
 /// session.
 struct Begun {
-    start: Start,
+    device: i64,
+    bot: i64,
+    prompt: String,
+    prior_calls: Vec<u8>,
     /// The event it answers.
     cause: i64,
     turn: i64,
@@ -560,7 +582,10 @@ async fn launch(
         _ => begin(chat, job).await?,
     };
     let Some(Begun {
-        start,
+        device,
+        bot,
+        prompt,
+        prior_calls,
         cause,
         turn,
         lease,
@@ -571,24 +596,29 @@ async fn launch(
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
     let kind = match job {
         Job::Schedule { .. } => Kind::Scheduled,
+        Job::Answer(answer) if answer.hidden => Kind::Channel,
         _ => Kind::Automatic,
     };
+    // A follow-up member would receive the same prompt, including private
+    // answers. A continuation belongs to its original bot alone.
+    let follow = !matches!(job, Job::Answer(_));
     turns.spawn(async move {
         let _pass = pass;
         let attached = Attached::default();
         let calls = tools::Calls::default();
         let running = Running {
-            device: start.device,
+            device,
             session: lease.session,
-            bot: start.bot,
+            bot,
             turn,
-            prompt: &start.prompt,
+            prompt: &prompt,
+            prior_calls: &prior_calls,
             attached: Ok(&attached),
             automatic: true,
             kind,
             model: None,
             channels: &channels,
-            calls: Some(&calls),
+            calls: follow.then_some(&calls),
             connection: None,
         };
         let ended = chat.reply_alone(&running, None, cause, lease.token).await;
@@ -638,6 +668,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
             }
         }
         Job::Command(pending) => claim_command(&mut tx, pending, lease.token).await?,
+        Job::Answer(answer) => return answers::claim(chat, tx, answer, lease).await,
     };
     let Some(start) = claimed else {
         drop(tx);
@@ -656,11 +687,15 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         Job::Work(pending) => handoff::mark_started(&mut tx, pending, turn).await?,
         Job::Notice(pending) => notice::mark_started(&mut tx, pending, turn).await?,
         Job::Command(pending) => job::mark_started(&mut tx, pending, turn).await?,
+        Job::Answer(_) => unreachable!("answers reuse their resolution event"),
     }
     chat.commit(tx).await?;
     drop(recorded);
     Ok(Some(Begun {
-        start,
+        device: start.device,
+        bot: start.bot,
+        prompt: start.prompt,
+        prior_calls: Vec::new(),
         cause,
         turn,
         lease,
@@ -698,7 +733,10 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
     chat.commit(tx).await?;
     drop(recorded);
     Ok(Apart::Begun(Begun {
-        start,
+        device: start.device,
+        bot: start.bot,
+        prompt: start.prompt,
+        prior_calls: Vec::new(),
         cause,
         turn,
         lease,

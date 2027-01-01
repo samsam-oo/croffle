@@ -74,14 +74,9 @@ fn a_prompt_is_stored_with_its_defaults() {
         ],
     }))
     .expect("a prompt");
-    assert_eq!(
-        (
-            &prompt["title"],
-            &prompt["presentation"],
-            &prompt["timeout_seconds"]
-        ),
-        (&json!("Setup"), &json!("form"), &json!(3600))
-    );
+    assert_eq!(prompt["title"], "Setup");
+    assert_eq!(prompt["presentation"], "form");
+    assert!(prompt.get("timeout_seconds").is_none());
     assert!(prompt.get("description").is_none());
     let questions = &prompt["questions"];
     assert_eq!(

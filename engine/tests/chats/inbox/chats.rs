@@ -258,6 +258,26 @@ async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_pol
     h.finish().await;
 }
 
+#[tokio::test]
+async fn a_question_without_a_deadline_stays_in_inbox_after_its_turn() {
+    let h = Harness::start().await;
+    let d = Device::owner(&h).await;
+    let (session, bot) = create_chat(&d, "Scout").await;
+    let start = event(&h, &d, session, bot, "ai_started", "").await;
+    let id = "e".repeat(32);
+    ask(&h, &d, (session, bot), start, &id).await;
+    sqlx::query("UPDATE croffle.asking SET expires_at = NULL WHERE request_id = $1")
+        .bind(&id)
+        .execute(&h.pool)
+        .await
+        .expect("untimed card");
+    event(&h, &d, session, bot, "assistant", "").await;
+    let question = only(&d.read(INBOX).await);
+    assert_eq!(question["target"], id);
+    assert_eq!(question["pending"], true);
+    h.finish().await;
+}
+
 /// Work for another bot shows nothing here but what waits for the user.
 #[tokio::test]
 async fn a_question_of_any_turn_is_listed() {

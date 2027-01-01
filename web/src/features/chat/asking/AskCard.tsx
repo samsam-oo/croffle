@@ -220,7 +220,8 @@ export function AskCard({
     : t("chatAsking.card.sendAll");
   // A quick reply sends itself, except an answer in the user's own words.
   const sends = !quick || draft.size > 0;
-  let status: ReactNode = <TimeLeft until={request.expires_at_ms} />;
+  const until = request.expires_at_ms;
+  let status: ReactNode = until === null ? null : <TimeLeft until={until} />;
   if (phase === "sending") status = t("chatAsking.card.sending");
   else if (phase === "answered") status = t("chatAsking.card.answered");
   else if (phase === "cancelled") status = t("chatAsking.card.closed");

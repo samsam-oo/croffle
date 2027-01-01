@@ -102,7 +102,8 @@ function askRequest(value: unknown): AskRequest {
   matching(entry["session_id"], SESSION);
   matching(entry["bot_id"], DECIMAL);
   matching(entry["turn"], DECIMAL);
-  if (typeof entry["expires_at_ms"] !== "number") {
+  const expires = entry["expires_at_ms"];
+  if (expires !== null && typeof expires !== "number") {
     throw invalid();
   }
   const prompt = fields(entry["prompt"]);

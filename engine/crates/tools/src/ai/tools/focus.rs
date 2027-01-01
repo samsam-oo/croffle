@@ -7,7 +7,9 @@
 //! process, window, and tab numbers, times, that one image and the latest
 //! secure form's origin, field metadata and one-shot binding, never a page
 //! title, action URL or typed text; of a page's address only a hash that
-//! tells another one. Nothing of it is logged or stored.
+//! tells another one. None of this observation state is logged or stored.
+//! An untimed question separately checkpoints the identities of actions
+//! that might have changed something, not their inputs or outputs.
 //! Beside that it holds the MCP tools the turn already searched
 //! ([`Catalogs`]) and, in a turn nobody watches, the count of commands that
 //! keep failing the same way ([`Streak`]).
@@ -83,6 +85,7 @@ pub struct Focus {
     pub state: Mutex<State>,
     pub catalogs: Catalogs,
     pub streak: Streak,
+    pub(super) effects: tokio::sync::Mutex<super::asking::Effects>,
     /// The browsers the turn uses, until it ends.
     working: Mutex<HashMap<Target, Working>>,
     /// At most one external question for review, even on denial or a lost reply.

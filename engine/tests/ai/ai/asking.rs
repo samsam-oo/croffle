@@ -1,7 +1,7 @@
 //! `/ask` over both fake CLIs: the running CLI turn, new or resumed, gets
 //! the user's answer as the result of its call and goes on, with no message
 //! or turn of its own; meanwhile other calls finish; a message sent instead,
-//! Stop and an engine that stopped close the card; and remembered answers
+//! Stop closes the card, a restart preserves it; and remembered answers
 //! and the asking mode reach only the chats they are for. What each request
 //! may hold is tested at the tool call in `ask_tools.rs`.
 
@@ -332,14 +332,53 @@ async fn stop_cancels_a_waiting_card() {
     }
 }
 
-/// An engine that stopped while a card waited closes it when it starts
-/// again: an answer from before is stale, and the question is not asked or
-/// answered again by itself.
+/// A default card releases the CLI without another action. A user message
+/// sent even after that point dismisses every waiting card in this chat.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restart_interrupts_a_waiting_card() {
+async fn a_pending_card_releases_the_turn_and_a_message_dismisses_it() {
     let env = env_on("claude").await;
     env.fakes.plan("claude", TOKEN_A, "tools");
     env.fakes.actions(&[ask()]);
+    let before = env.events.latest().await.expect("cursor");
+    let task = env.spawn("Ask before continuing");
+    let waiting = card(&env, env.session, before).await;
+    sqlx::query("UPDATE croffle.asking SET created_at = now() - interval '2 days'")
+        .execute(&env.pool)
+        .await
+        .expect("still waiting");
+    done(task).await.expect("turn released");
+    let result: Value = serde_json::from_str(&results(&env, "claude")[0]).expect("result");
+    assert_eq!(result["status"], "pending");
+    assert_eq!(result["request_id"], waiting["request_id"]);
+    assert_eq!(cards(&env).await, std::slice::from_ref(&waiting));
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    let next = env.say("Do something else").await;
+    assert_eq!(closed(&next.events), [json!("cancelled")]);
+    assert_eq!(next.texts("user"), ["Do something else"]);
+    assert_eq!(next.terminal(), ("assistant", "Hello from alpha"));
+    assert!(cards(&env).await.is_empty());
+    assert_eq!(respond(&env, &answered(&waiting)).await.status, 409);
+    assert_eq!(
+        chat::schedule::pass(&env.chat, &Channels::default()).await,
+        Ok(0)
+    );
+    env.finish(&[]).await;
+}
+
+/// A late answer survives two restarts, resumes the existing provider
+/// session and can be remembered only by that one continuation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_preserves_a_waiting_card_and_resumes_once() {
+    let env = env_on("claude").await;
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    env.say("Prepare the report")
+        .await
+        .assert_reply("Hello from alpha");
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[
+        r#"/task {"op":"create","title":"Previous step"}"#.to_owned(),
+        ask(),
+    ]);
     let before = env.events.latest().await.expect("latest cursor");
     let task = env.spawn("Set up the report");
     let card = card(&env, env.session, before).await;
@@ -365,15 +404,60 @@ async fn a_restart_interrupts_a_waiting_card() {
 
     let log = Turn::after(&env.events, before, env.session).await;
     assert_eq!(log.terminal(), ("ai_failed", chat::INTERRUPTED));
-    assert_eq!(closed(&log.events), [json!("interrupted")]);
-    assert!(cards(&env).await.is_empty());
-    let late = respond(&env, &answered(&card)).await;
-    assert_eq!(late.status, 409, "{late:?}");
-
-    env.fakes.plan("claude", TOKEN_A, "reply");
-    let next = env.say("Are you back?").await;
-    next.assert_reply("Hello from alpha");
-    assert!(closed(&next.events).is_empty());
+    assert!(closed(&log.events).is_empty());
+    assert_eq!(cards(&env).await, std::slice::from_ref(&card));
+    assert_eq!(card.get("expires_at_ms"), Some(&Value::Null));
+    take(&env, &answered(&card)).await;
+    assert_eq!(respond(&env, &answered(&card)).await.status, 409);
+    chat::recover(&env.pool)
+        .await
+        .expect("restart after submission");
+    let before = env.events.latest().await.expect("resolution");
+    let save = json!({"op":"remember","request_id":card["request_id"],"questions":["rhythm"]});
+    env.fakes.actions(&[
+        r#"/task {"title":"Previous step","op":"create"}"#.to_owned(),
+        format!("/ask {save}"),
+    ]);
+    let channels = Channels::default();
+    let (a, b) = tokio::join!(
+        chat::schedule::pass(&env.chat, &channels),
+        chat::schedule::pass(&env.chat, &channels)
+    );
+    assert_eq!(a.expect("pass") + b.expect("competing pass"), 1);
+    let next = Turn::after(&env.events, before, env.session).await;
+    assert_eq!(next.terminal(), ("assistant", "tools done"));
+    assert_eq!(next.texts("ai_started").len(), 1);
+    assert!(next.texts("user").is_empty());
+    assert!(next.texts("ask_requested").is_empty());
+    let prompt = given(&env);
+    assert!(prompt.contains("weekly") && prompt.contains("delegated"));
+    assert!(prompt.contains("Set up the report"));
+    assert!(
+        results(&env, "claude")
+            .iter()
+            .any(|result| result.contains("conflict"))
+    );
+    assert!(next.texts("ai_tool").is_empty());
+    assert!(prompt.contains(card["request_id"].as_str().expect("id")));
+    assert!(
+        env.fakes
+            .lines("threads-claude")
+            .last()
+            .expect("thread")
+            .starts_with("alpha resume ")
+    );
+    let saved = chat::preferences::load(&env.pool, env.bot, env.session)
+        .await
+        .expect("saved");
+    assert!(saved.contains(LABEL), "{saved}");
+    assert_eq!(chat::schedule::pass(&env.chat, &channels).await, Ok(0));
+    let erased: bool =
+        sqlx::query_scalar("SELECT answers IS NULL FROM croffle.asking WHERE request_id = $1")
+            .bind(card["request_id"].as_str())
+            .fetch_one(&env.pool)
+            .await
+            .expect("cleanup");
+    assert!(erased);
     env.finish(&[]).await;
 }
 

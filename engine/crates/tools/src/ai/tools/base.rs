@@ -491,6 +491,47 @@ pub async fn execute(
     focus: &Focus,
     action: &str,
 ) -> Result<ToolOutput, Fault> {
+    let effect = if asking::split(action).is_none() {
+        let access = Access::of(action, focus);
+        access.exclusive().then(|| identity(action))
+    } else {
+        None
+    };
+    execute_classified(context, focus, action, effect).await
+}
+
+/// The parallel chat scheduler has already classified the call and computed
+/// its identity. An exclusive lane means this call might change something.
+pub async fn execute_classified(
+    context: &Context<'_>,
+    focus: &Focus,
+    action: &str,
+    effect: Option<Identity>,
+) -> Result<ToolOutput, Fault> {
+    let Some(effect) = effect else {
+        return perform(context, focus, action).await;
+    };
+    asking::before_effect(context, focus, effect).await?;
+    let outcome = perform(context, focus, action).await;
+    // A refusal or a command reporting a definite failure is retryable.
+    // An unanswered dispatch, timeout or truncated result is not proof.
+    let failed = match &outcome {
+        Err(fault) => *fault != Fault::Unavailable,
+        Ok(output) => match action.split_ascii_whitespace().next() {
+            Some(verb) if verb == "/run" || verb.starts_with("/run@") => {
+                shell::proves_failure(&output.text)
+            }
+            Some("/job") => output.text.starts_with("error: "),
+            _ => false,
+        },
+    };
+    if failed {
+        asking::failed_effect(context, focus, effect).await?;
+    }
+    outcome
+}
+
+async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
         | "/nodes" | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord"
@@ -510,7 +551,7 @@ pub async fn execute(
             .map(Into::into);
     }
     if let Some(body) = asking::split(action) {
-        return asking::execute(context, body).await.map(Into::into);
+        return asking::execute(context, focus, body).await.map(Into::into);
     }
     if let Some(body) = images::split(action) {
         // It may hold a whole run of another AI.
@@ -1424,7 +1465,7 @@ pub async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Res
 /// device, with an `approval_denied` event whose text is [`EXPIRED`]. A
 /// sibling of a concurrent batch that still runs (the session's `ai_turn`
 /// or one of its `parallel_turns`, other than `turn`) keeps its approvals.
-/// Question cards of the same turns close as [`asking::INTERRUPTED`].
+/// Timed question cards close; untimed ones can resume after this turn.
 /// Call in the transaction that ends the turn, or that recovers an
 /// interrupted one, and notify after commit.
 pub async fn expire(

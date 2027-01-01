@@ -29,13 +29,13 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Postgres, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 
 use crate::Fault;
 use crate::api::{device, read_json, respond};
-use crate::http;
 use crate::services::Services;
 use crate::settings::{self, Asking, present};
+use crate::{guard, http};
 
 /// Longest answer that can be remembered, in bytes of its compact JSON as
 /// submitted.
@@ -98,7 +98,7 @@ pub async fn set(State(state): State<Services>, request: Request) -> Response {
     };
     let changed = match (change.mode, change.forget) {
         (Some(mode), None) => store(&state, device, change.bot_id, mode).await,
-        (None, Some(true)) => forget(&state.pool, change.bot_id).await,
+        (None, Some(true)) => forget(&state.pool, change.bot_id, None).await,
         _ => Err(Fault::Invalid),
     };
     match changed {
@@ -116,8 +116,143 @@ async fn store(state: &Services, device: i64, bot: i64, mode: Asking) -> Result<
     Ok(())
 }
 
-/// Deletes every answer `bot` remembers; `Invalid` for an unknown bot.
-async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
+// A cursor names a particular save, not just the question. A stale delete
+// cannot erase a replacement. The fixed-width UTC prefix sorts newest first.
+macro_rules! answer_id {
+    () => {
+        "(to_char(saved_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSUS') || encode(key, 'hex')) COLLATE \"C\""
+    };
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 84 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    bot_id: i64,
+    limit: Option<u8>,
+    before: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delete {
+    bot_id: i64,
+    id: String,
+}
+
+pub async fn list(State(state): State<Services>, request: Request) -> Response {
+    if let Err(fault) = device(&state, request.headers()).await {
+        return http::fault(fault);
+    }
+    let page = match read_json(request).await {
+        Ok(page) => page,
+        Err(response) => return response,
+    };
+    match answers(&state.pool, page).await {
+        Ok(body) => respond(StatusCode::OK, &body),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+async fn answers(pool: &PgPool, page: Page) -> Result<Value, Fault> {
+    let limit = page.limit.unwrap_or(20);
+    if !(1..=32).contains(&limit) || page.before.as_deref().is_some_and(|id| !valid_id(id)) {
+        return Err(Fault::Invalid);
+    }
+    exists(pool, page.bot_id).await?;
+    let rows = sqlx::query(concat!(
+        "WITH saved AS (SELECT p.*, ", answer_id!(), " AS id \
+         FROM croffle.asking_preferences p WHERE p.bot_id = $1) \
+         SELECT p.id, p.topic, p.question, p.answer, n.total, \
+             floor(extract(epoch FROM p.saved_at) * 1000)::bigint AS saved_at_ms, s.id AS session_id \
+         FROM (SELECT count(*) AS total FROM saved) n \
+         LEFT JOIN saved p ON $2::text IS NULL OR p.id < $2 \
+         LEFT JOIN croffle.sessions s ON s.id = p.session_id AND NOT s.channel_only \
+         ORDER BY p.id DESC LIMIT $3"
+    ))
+    .bind(page.bot_id)
+    .bind(page.before)
+    .bind(i64::from(limit) + 1)
+    .fetch_all(pool)
+    .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    let more = rows.len() > usize::from(limit);
+    let mut total = 0_i64;
+    for row in rows.into_iter().take(usize::from(limit)) {
+        total = row.try_get("total")?;
+        let Some(id) = row.try_get::<Option<String>, _>("id")? else {
+            break;
+        };
+        let topic: String = row.try_get("topic")?;
+        let question: String = row.try_get("question")?;
+        let mut answer: Value = row.try_get("answer")?;
+        if sensitive(&topic, &question, &answer) {
+            answer = Value::from(guard::WITHHELD);
+        }
+        items.push(json!({
+            "id": id,
+            "topic": guard::withhold(topic),
+            "question": guard::withhold(question),
+            "answer": answer,
+            "saved_at_ms": row.try_get::<i64, _>("saved_at_ms")?,
+            "session_id": row.try_get::<Option<i64>, _>("session_id")?,
+        }));
+    }
+    let next = items.last().filter(|_| more).map(|item| &item["id"]);
+    let mut response = json!({"next":next, "total":total});
+    response["answers"] = Value::Array(items);
+    Ok(response)
+}
+
+// Older cards may have asked for a one-time sign-in code. It is valid
+// input to a live card, not a lasting preference.
+fn sensitive(topic: &str, question: &str, answer: &Value) -> bool {
+    let mut label = format!("{topic} {question}").to_lowercase();
+    if label
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "otp")
+    {
+        return true;
+    }
+    label.retain(|c| c.is_alphanumeric());
+    [
+        "verificationcode",
+        "onetimecode",
+        "logincode",
+        "signincode",
+        "2fa",
+        "인증번호",
+        "인증코드",
+        "일회용",
+        "로그인코드",
+    ]
+    .iter()
+    .any(|word| label.contains(word))
+        || guard::check_shown(&answer.to_string()).is_err()
+        || guard::check_shown(&format!("{question}: {answer}")).is_err()
+}
+
+pub async fn delete(State(state): State<Services>, request: Request) -> Response {
+    if let Err(fault) = device(&state, request.headers()).await {
+        return http::fault(fault);
+    }
+    let change: Delete = match read_json(request).await {
+        Ok(change) => change,
+        Err(response) => return response,
+    };
+    if !valid_id(&change.id) {
+        return http::fault(Fault::Invalid);
+    }
+    match forget(&state.pool, change.bot_id, Some(&change.id)).await {
+        Ok(()) => respond(StatusCode::OK, &json!({"ok":true})),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+async fn exists(pool: &PgPool, bot: i64) -> Result<(), Fault> {
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.bots WHERE id = $1)")
             .bind(bot)
@@ -126,10 +261,21 @@ async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
     if !exists {
         return Err(Fault::Invalid);
     }
-    sqlx::query("DELETE FROM croffle.asking_preferences WHERE bot_id = $1")
-        .bind(bot)
-        .execute(pool)
-        .await?;
+    Ok(())
+}
+
+async fn forget(pool: &PgPool, bot: i64, id: Option<&str>) -> Result<(), Fault> {
+    exists(pool, bot).await?;
+    sqlx::query(concat!(
+        "DELETE FROM croffle.asking_preferences WHERE bot_id = $1 \
+        AND ($2::text IS NULL OR ",
+        answer_id!(),
+        " = $2)"
+    ))
+    .bind(bot)
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -142,6 +288,7 @@ async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
 pub async fn remember(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
+    session: i64,
     prompt: &Value,
     answers: &Value,
     ids: &[String],
@@ -158,19 +305,23 @@ pub async fn remember(
             .ok_or(Fault::Invalid)?;
         let title = question["title"].as_str().ok_or(Fault::Invalid)?;
         let answer = words(question, &answers[id.as_str()])?;
+        if sensitive(topic, title, &answer) {
+            return Err(Fault::Invalid);
+        }
         let key: [u8; 32] = Sha256::digest(format!("{}\0{}", folded(topic), folded(title))).into();
         sqlx::query(
-            "INSERT INTO croffle.asking_preferences (bot_id, key, topic, question, answer) \
-             VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO croffle.asking_preferences (bot_id, key, topic, question, answer, session_id) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (workspace_id, bot_id, key) DO UPDATE \
              SET topic = EXCLUDED.topic, question = EXCLUDED.question, \
-                 answer = EXCLUDED.answer, saved_at = clock_timestamp()",
+                 answer = EXCLUDED.answer, session_id = EXCLUDED.session_id, saved_at = clock_timestamp()",
         )
         .bind(bot)
         .bind(key.as_slice())
         .bind(topic)
         .bind(title)
         .bind(&answer)
+        .bind(session)
         .execute(&mut **tx)
         .await?;
     }
@@ -256,6 +407,9 @@ pub async fn load(pool: &PgPool, bot: i64, session: i64) -> Result<String, Fault
 fn line(rows: Vec<(String, String, Value)>) -> String {
     let mut line = String::new();
     for (topic, question, answer) in rows {
+        if sensitive(&topic, &question, &answer) {
+            continue;
+        }
         // Only JSON strings can hold `<`, where `\u003c` reads the same.
         let entry = json!({"topic": topic, "question": question, "answer": answer})
             .to_string()

@@ -1035,6 +1035,7 @@ impl Chat {
         }
         if connection.is_none() && asked.is_none() {
             hidden::show(&mut tx, session, device).await?;
+            asking::dismiss(&mut tx, device, session).await?;
         }
         hold_guests(&mut tx, &guests).await?;
         let approval_id = if risky {
@@ -1079,6 +1080,7 @@ impl Chat {
                     bot,
                     turn,
                     prompt: prompt(text, uploads),
+                    prior_calls: &[],
                     attached: attached.as_ref().map_err(|fault| *fault),
                     automatic: false,
                     kind: connection.map_or(ledger::Kind::Chat, |_| ledger::Kind::Connected),
@@ -1365,7 +1367,8 @@ impl Chat {
         // Each step with the reply offset at which it came.
         let mut steps: VecDeque<(Step, usize)> = VecDeque::new();
         // What the turn's calls saw; it ends with the turn.
-        let focus = tools::Focus::guarding(self.repeat_stop.filter(|_| running.automatic));
+        let mut focus = tools::Focus::guarding(self.repeat_stop.filter(|_| running.automatic));
+        focus.resume_after(running.prior_calls);
         let mut limits = Limits::new(Instant::now());
         // Everything the turn awaits below while they run goes on beside them.
         let mut calls = Calls::default();
@@ -1409,7 +1412,12 @@ impl Chat {
                         let call = tools::Call::default();
                         let logged = call.logged();
                         let identity = tools::identity(&action);
-                        let tool = self.tool(running, &focus, call, action, question_cursor);
+                        let effect = access
+                            .as_ref()
+                            .is_some_and(Access::exclusive)
+                            .then_some(identity);
+                        let tool =
+                            self.tool(running, &focus, call, action, question_cursor, effect);
                         calls.start(tool, access, logged, identity, answer);
                     }
                     Step::Web { label, failed } => {
@@ -1636,6 +1644,7 @@ impl Chat {
         call: tools::Call,
         action: String,
         question_cursor: Option<i64>,
+        effect: Option<tools::Identity>,
     ) -> ToolCall<'a> {
         Box::pin(async move {
             if running.connection.is_some() && self.check(running).await?.is_some() {
@@ -1657,7 +1666,7 @@ impl Chat {
                 reaction_room: None,
                 call: Some(&call),
             };
-            tools::execute(&context, focus, &action).await
+            tools::execute_classified(&context, focus, &action, effect).await
         })
     }
 
@@ -2135,13 +2144,13 @@ async fn fail_open(
     session: i64,
     code: &str,
 ) -> Result<(), Fault> {
-    let open: Option<(Option<i64>, Vec<i64>)> = sqlx::query_as(
-        "SELECT ai_turn, parallel_turns FROM croffle.sessions WHERE id = $1 FOR UPDATE",
+    let open: Option<(Option<i64>, Vec<i64>, bool)> = sqlx::query_as(
+        "SELECT ai_turn, parallel_turns, cancel_requested FROM croffle.sessions WHERE id = $1 FOR UPDATE",
     )
     .bind(session)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((Some(first), parallel)) = open else {
+    let Some((Some(first), parallel, stopped)) = open else {
         return Ok(());
     };
     sqlx::query(
@@ -2158,6 +2167,9 @@ async fn fail_open(
                 .bind(turn)
                 .fetch_one(&mut **tx)
                 .await?;
+        if stopped {
+            asking::end(tx, session, turn, asking::CANCELLED).await?;
+        }
         tools::expire(tx, session, turn).await?;
         let failed = event("ai_failed", bot, session, 0, code);
         events::append_in(tx, actor, failed).await?;
@@ -2475,6 +2487,7 @@ struct Running<'a> {
     bot: i64,
     turn: i64,
     prompt: &'a str,
+    prior_calls: &'a [u8],
     /// What came with the message it answers, or why that could not be read,
     /// which fails the turn.
     attached: Result<&'a Attached, Fault>,

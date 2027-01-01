@@ -1,8 +1,8 @@
 //! `/ask`: a question card the AI shows the user in the middle of its turn,
-//! and whose answer comes back as the result of that one tool call.
+//! answered inline or in a single continuation.
 //!
 //! Any running turn may ask, whatever started it. An answer is data for the
-//! AI, never an approval, and it reaches only the call that asked. A card of
+//! AI, never an approval, and reaches only the asking bot. A card of
 //! a hidden channel session is shown and answered among the app's channel
 //! approvals: for devices its `session_id` is `0`, as in its events (see
 //! [`crate::events`]).
@@ -17,11 +17,9 @@
 //!   device;
 //! - `cancelled` when a device sends a message to the chat instead
 //!   ([`dismiss`]);
-//! - `expired` after the prompt's `timeout_seconds`. Without it a card has no
-//!   deadline of its own, like an approval: it waits until the turn has to
-//!   end, at most [`ai::MAX`] after its start;
-//! - `cancelled` when the user stops the turn, and `interrupted` when the
-//!   turn ends any other way, an engine restart included ([`end`]).
+//! - `expired` after an explicit `timeout_seconds` or `interrupted` if that
+//!   timed turn ends first. Untimed cards survive the turn and a restart;
+//! - `cancelled` when the user stops the turn ([`end`]).
 //!
 //! The engine itself asks one thing this way, whether to ask a friend whose
 //! bot offered to (`people/questions.rs`). Such a card has a room and an
@@ -29,25 +27,25 @@
 //! and neither [`dismiss`] nor [`end`] closes it. Its events hold only its ID
 //! and status.
 //!
-//! The answers stay in the row until the turn ends: they may hold a file.
-//! Events carry only the summary. The same turn may then use
+//! Answers stay until their consuming turn ends. The original call claims
+//! them inline, or the automatic worker claims them with a new turn after
+//! the original ends. Events carry only the summary. The consuming turn may use
 //! `/ask {"op":"remember","request_id":…,"questions":[…]}` to
 //! keep selected answers as preferences, without showing another card.
 //!
 //! - `GET /api/asking` answers `{"requests":[{"request_id","session_id",
-//!   "bot_id","turn","expires_at_ms","prompt"}]}`, the open cards of
-//!   running turns, oldest first, IDs as strings; `expires_at_ms` is no
-//!   later than the turn has to end. The engine's own cards are beside them
+//!   "bot_id","turn","expires_at_ms","prompt"}]}`, the open cards,
+//!   oldest first, IDs as strings; `expires_at_ms` is null for no
+//!   deadline. The engine's own cards are beside them
 //!   in `cards`, those that closed lately included.
 //! - `POST /api/asking` takes `{"request_id","status":"answered",
 //!   "answers":{…}}` or
 //!   `{"request_id","status":"cancelled"}` and answers `{"ok":true}`. An
 //!   unknown ID or a malformed response is `invalid` and leaves the card
-//!   open; a card that closed or whose turn ended is `conflict`.
+//!   open; a card that closed is `conflict`.
 //!
 //! Both need `Authorization: Bearer <key>` of any active device.
 
-use crate::chat::turn_runs;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -58,7 +56,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, MissedTickBehavior};
 
-use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running};
+use super::{Context, DECISION_POLL, Focus, Identity, MAX_JSON_ACTION, running};
 use crate::Fault;
 use crate::ai;
 use crate::api::{device, read_json_bytes, respond};
@@ -99,6 +97,79 @@ pub fn split(action: &str) -> Option<&str> {
     (verb == "/ask").then_some(body)
 }
 
+// Fingerprint before dispatch, including calls with an uncertain outcome.
+// Only a continuation refuses a repeat; reads and intentional repetitions
+// within one turn keep their usual behavior.
+#[derive(Default)]
+pub(super) struct Effects {
+    calls: Vec<u8>,
+    inherited: usize,
+    waiting: bool,
+}
+
+impl Focus {
+    pub fn resume_after(&mut self, calls: &[u8]) {
+        let effects = self.effects.get_mut();
+        effects.calls.extend_from_slice(calls);
+        effects.inherited = calls.len();
+    }
+}
+
+impl Effects {
+    // Serialize snapshots with the card insert and with each other, but
+    // never hold the lock while the tool actually runs.
+    async fn checkpoint(&self, context: &Context<'_>) -> Result<(), Fault> {
+        if self.waiting {
+            sqlx::query(
+                "UPDATE croffle.asking SET prior_calls = $2 \
+                 WHERE turn = $1 AND expires_at IS NULL AND resume_turn IS NULL \
+                   AND (status = 'pending' OR answers IS NOT NULL)",
+            )
+            .bind(context.turn)
+            .bind(&self.calls)
+            .execute(context.pool)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn before_effect(
+    context: &Context<'_>,
+    focus: &Focus,
+    id: Identity,
+) -> Result<(), Fault> {
+    let mut effects = focus.effects.lock().await;
+    if effects.calls[..effects.inherited]
+        .chunks_exact(id.len())
+        .any(|old| old == id)
+    {
+        return Err(Fault::Conflict);
+    }
+    effects.calls.extend_from_slice(&id);
+    effects.checkpoint(context).await
+}
+
+/// Undo exactly one reservation. A separate successful call with the
+/// same identity must continue to prevent replay.
+pub(super) async fn failed_effect(
+    context: &Context<'_>,
+    focus: &Focus,
+    id: Identity,
+) -> Result<(), Fault> {
+    let mut effects = focus.effects.lock().await;
+    if let Some(index) = effects
+        .calls
+        .chunks_exact(id.len())
+        .rposition(|old| old == id)
+    {
+        let start = index * id.len();
+        effects.calls.drain(start..start + id.len());
+        effects.checkpoint(context).await?;
+    }
+    Ok(())
+}
+
 /// Remembers selected answers to an earlier card and answers `{"ok":true}`, or
 /// shows the card of `body` in the turn's chat and waits until it closes;
 /// answers `{"request_id","status"}`, with `answers` once answered, or a
@@ -107,7 +178,11 @@ pub fn split(action: &str) -> Option<&str> {
 /// Faults: `Invalid` for a malformed or credential-shaped request or an
 /// ineligible answer, `Limited` for a request too large, `Conflict` once the
 /// turn is no longer running, and `Unauthorized` for a revoked device.
-pub async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault> {
+pub(super) async fn execute(
+    context: &Context<'_>,
+    focus: &Focus,
+    body: &str,
+) -> Result<String, Fault> {
     if body.len() > MAX_JSON_ACTION || body.contains('\0') {
         return Err(Fault::Invalid);
     }
@@ -133,22 +208,44 @@ pub async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault>
     // Subscribe before asking so that no answer is missed.
     let mut wakes = context.events.subscribe();
     let mut subscribed = true;
-    let Some(request) = request(context, &prompt).await? else {
+    let Some(request) = request(context, focus, &prompt).await? else {
         return Ok(OCCUPIED.to_owned());
     };
+    // Keep quick answers in the calling CLI. A person away from the app
+    // must not tie up a provider process or an automatic-work slot.
     let mut poll = time::interval(DECISION_POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let (status, answers, due): (String, Option<String>, bool) = sqlx::query_as(
-            "SELECT status, answers, expires_at <= now() \
+        let (status, answers, due, waited): (String, Option<String>, Option<bool>, bool) = sqlx::query_as(
+            "SELECT status, answers, expires_at <= now(), created_at <= now() - interval '60 seconds' \
              FROM croffle.asking WHERE request_id = $1",
         )
         .bind(&request)
         .fetch_one(context.pool)
         .await?;
         match (status.as_str(), answers) {
+            ("pending", _) if due.is_none() && waited => {
+                return Ok(json!({
+                    "request_id": request, "status": "pending",
+                    "instruction": "End this turn now. The answer will resume your work. Do not repeat actions."
+                }).to_string());
+            }
             ("pending", _) => {}
             (ANSWERED, Some(answers)) => {
+                let mut tx = context.pool.begin().await?;
+                running(&mut *tx, context).await?;
+                let claim = sqlx::query(
+                    "UPDATE croffle.asking SET resume_turn = turn, prior_calls = '' \
+                     WHERE request_id = $1 AND resume_turn IS NULL AND answers IS NOT NULL",
+                )
+                .bind(&request)
+                .execute(&mut *tx)
+                .await?;
+                if claim.rows_affected() != 1 {
+                    return Err(Fault::Conflict);
+                }
+                tx.commit().await?;
+                focus.effects.lock().await.waiting = false;
                 // Both parts are JSON already.
                 return Ok(format!(
                     r#"{{"request_id":"{request}","status":"{ANSWERED}","answers":{answers}}}"#
@@ -160,7 +257,7 @@ pub async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault>
                 return Ok(json!({ "request_id": request, "status": closed }).to_string());
             }
         }
-        if due {
+        if due == Some(true) {
             // Reads the row again: an answer may have come first.
             expire(context, &request).await?;
             continue;
@@ -177,7 +274,7 @@ pub async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault>
     }
 }
 
-/// Only the requesting turn may select answers, and only from the validated
+/// Only the consuming turn may select answers, and only from the validated
 /// submission still held for that turn. Never take answer content from the AI.
 async fn remember(context: &Context<'_>, request: &str, questions: &[String]) -> Result<(), Fault> {
     let mut tx = context.pool.begin().await?;
@@ -188,7 +285,8 @@ async fn remember(context: &Context<'_>, request: &str, questions: &[String]) ->
         "SELECT a.prompt, a.answers FROM croffle.asking a \
          JOIN croffle.bots b ON b.id = a.bot_id \
          WHERE a.request_id = $1 AND a.session_id = $2 AND a.bot_id = $3 \
-           AND a.turn = $4 AND a.requested_by = $5 \
+           AND a.resume_turn = $4 AND EXISTS (SELECT 1 FROM croffle.events t \
+               WHERE t.cursor = $4 AND t.actor_id = $5) \
            AND a.status = 'answered' AND a.answers IS NOT NULL \
          FOR NO KEY UPDATE OF b",
     )
@@ -202,15 +300,28 @@ async fn remember(context: &Context<'_>, request: &str, questions: &[String]) ->
     .ok_or(Fault::Invalid)?;
     let prompt = serde_json::from_str(&prompt).map_err(|_| Fault::Unavailable)?;
     let answers = serde_json::from_str(&answers).map_err(|_| Fault::Unavailable)?;
-    preferences::remember(&mut tx, context.bot, &prompt, &answers, questions).await?;
+    preferences::remember(
+        &mut tx,
+        context.bot,
+        context.session,
+        &prompt,
+        &answers,
+        questions,
+    )
+    .await?;
     tx.commit().await?;
+    context.events.notify_of("answer_saved");
     Ok(())
 }
 
 /// Stores the card of `prompt` with its `ask_requested` event and answers
 /// its ID; `None` while another card of the turn is open.
-async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>, Fault> {
-    let seconds = prompt["timeout_seconds"].as_i64().ok_or(Fault::Invalid)?;
+async fn request(
+    context: &Context<'_>,
+    focus: &Focus,
+    prompt: &Value,
+) -> Result<Option<String>, Fault> {
+    let seconds = prompt["timeout_seconds"].as_i64();
     let title = prompt["title"]
         .as_str()
         .filter(|title| !title.contains('\0'))
@@ -222,15 +333,23 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     let mut random = [0u8; ID_BYTES];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
     let request = hex::encode(random);
+    let checkpoint = if seconds.is_none() {
+        Some(focus.effects.lock().await)
+    } else {
+        None
+    };
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
+    let prior = checkpoint
+        .as_ref()
+        .map_or(&[][..], |effects| effects.calls.as_slice());
     // No later than the turn itself has to end. One that got more time, as
     // another account took over, is past that: then only the wait counts.
     let stored = sqlx::query(
         "INSERT INTO croffle.asking \
-         (request_id, session_id, bot_id, turn, requested_by, title, prompt, expires_at) \
-         SELECT $1, $2, $3, $4, $5, $6, $7, least(now() + $8 * interval '1 second', \
-             CASE WHEN t.ends > now() THEN t.ends END) \
+         (request_id, session_id, bot_id, turn, requested_by, title, prompt, prior_calls, expires_at) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $10, CASE WHEN $8::bigint IS NOT NULL \
+             THEN least(now() + $8 * interval '1 second', CASE WHEN t.ends > now() THEN t.ends END) END \
          FROM (SELECT to_timestamp(created_at_ms / 1000.0) + $9 * interval '1 second' AS ends \
                FROM croffle.events WHERE cursor = $4) t \
          ON CONFLICT (workspace_id, turn) WHERE status = 'pending' DO NOTHING",
@@ -244,6 +363,7 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     .bind(text)
     .bind(seconds)
     .bind(ai::MAX.as_secs() as i64)
+    .bind(prior)
     .execute(&mut *tx)
     .await?;
     if stored.rows_affected() == 0 {
@@ -252,6 +372,10 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     let event = context.event("ask_requested", 0, &request);
     events::append_in(&mut tx, context.device, event).await?;
     tx.commit().await?;
+    // The scheduler starts the next call only after began().
+    if let Some(mut effects) = checkpoint {
+        effects.waiting = true;
+    }
     context.events.notify();
     context.began(0);
     Ok(Some(request))
@@ -291,9 +415,9 @@ pub async fn dismiss(
 ) -> Result<(), Fault> {
     // One past its deadline is left to expire.
     let closed: Vec<(String, i64, String)> = sqlx::query_as(
-        "UPDATE croffle.asking SET status = $2, closed_at = now() \
+        "UPDATE croffle.asking SET status = $2, closed_at = now(), prior_calls = '' \
          WHERE session_id = $1 AND turn IS NOT NULL AND status = 'pending' \
-             AND expires_at > now() \
+             AND (expires_at IS NULL OR expires_at > now()) \
          RETURNING request_id, bot_id, title",
     )
     .bind(session)
@@ -307,11 +431,9 @@ pub async fn dismiss(
     Ok(())
 }
 
-/// Closes the open card of the ending `turn` of `session` as `status`, and
-/// those of its earlier turns that no longer run, and forgets the answers
-/// of all of them; a sibling of a concurrent batch that still runs keeps
-/// its own. Call in the transaction that ends the turn, which holds the
-/// session row, and notify after commit. A second call closes nothing more.
+/// Stop closes this turn's card; ordinary endings close timed cards only.
+/// Never sweep an older untimed card or an answer still awaiting delivery.
+/// The caller holds the session row and notifies after commit.
 pub async fn end(
     tx: &mut Transaction<'_, Postgres>,
     session: i64,
@@ -319,12 +441,12 @@ pub async fn end(
     status: &str,
 ) -> Result<(), Fault> {
     let closed: Vec<(String, i64, i64, String)> = sqlx::query_as(
-        "UPDATE croffle.asking a SET status = $3, closed_at = now() \
+        "UPDATE croffle.asking a SET status = $3, closed_at = now(), prior_calls = '' \
          FROM croffle.sessions s \
          WHERE a.session_id = $1 AND a.status = 'pending' AND s.id = a.session_id \
-           AND (a.turn = $2 OR (a.turn < $2 \
-               AND a.turn IS DISTINCT FROM s.ai_turn \
-               AND NOT a.turn = ANY (s.parallel_turns))) \
+           AND ((a.turn = $2 AND ($3 = 'cancelled' OR s.cancel_requested)) \
+               OR (a.expires_at IS NOT NULL AND (a.turn = $2 OR (a.turn < $2 \
+                   AND a.turn IS DISTINCT FROM s.ai_turn AND NOT a.turn = ANY (s.parallel_turns))))) \
          RETURNING a.request_id, a.bot_id, a.requested_by, a.title",
     )
     .bind(session)
@@ -333,15 +455,14 @@ pub async fn end(
     .fetch_all(&mut **tx)
     .await?;
     sqlx::query(
-        "UPDATE croffle.asking a SET answers = NULL \
-         FROM croffle.sessions s \
-         WHERE a.session_id = $1 AND a.answers IS NOT NULL AND s.id = a.session_id \
-           AND (a.turn = $2 OR (a.turn < $2 \
-               AND a.turn IS DISTINCT FROM s.ai_turn \
-               AND NOT a.turn = ANY (s.parallel_turns)))",
+        "UPDATE croffle.asking SET answers = NULL, prior_calls = '' \
+         WHERE session_id = $1 AND answers IS NOT NULL \
+           AND (resume_turn = $2 OR (turn = $2 AND resume_turn IS NULL \
+                AND (expires_at IS NOT NULL OR $3 = 'cancelled')))",
     )
     .bind(session)
     .bind(turn)
+    .bind(status)
     .execute(&mut **tx)
     .await?;
     for (request, bot, device, title) in closed {
@@ -434,7 +555,7 @@ struct View {
     session_id: String,
     bot_id: String,
     turn: String,
-    expires_at_ms: i64,
+    expires_at_ms: Option<i64>,
     prompt: Value,
 }
 
@@ -450,17 +571,19 @@ pub async fn get(State(state): State<Services>, headers: HeaderMap) -> Response 
     }
 }
 
-/// The open cards of every running turn. One of a hidden session does not
+/// All open bot cards. One of a hidden session does not
 /// name it.
 async fn overview(state: &Services) -> Result<Overview, Fault> {
-    let rows: Vec<(String, i64, i64, i64, i64, String)> = sqlx::query_as(
+    type Open = (String, i64, i64, i64, Option<i64>, String);
+    let rows: Vec<Open> = sqlx::query_as(
         "SELECT a.request_id, CASE WHEN s.channel_only THEN 0 ELSE a.session_id END, \
              a.bot_id, a.turn, \
              floor(extract(epoch FROM a.expires_at) * 1000)::bigint, a.prompt \
          FROM croffle.asking a JOIN croffle.sessions s ON s.id = a.session_id \
-         WHERE a.status = 'pending' AND a.expires_at > now() \
-           AND (a.turn = s.ai_turn OR a.turn = ANY (s.parallel_turns)) \
-           AND NOT s.cancel_requested AND s.lease_expires > now() \
+         WHERE a.status = 'pending' AND a.turn IS NOT NULL \
+           AND NOT (s.cancel_requested AND (a.turn IS NOT DISTINCT FROM s.ai_turn OR a.turn = ANY(s.parallel_turns))) \
+           AND (a.expires_at IS NULL OR (a.expires_at > now() AND s.lease_expires > now() \
+               AND (a.turn = s.ai_turn OR a.turn = ANY(s.parallel_turns)))) \
          ORDER BY a.created_at, a.request_id",
     )
     .fetch_all(&state.pool)
@@ -575,9 +698,8 @@ pub async fn post(State(state): State<Services>, request: Request) -> Response {
     }
 }
 
-/// Closes the card of `submission` for `device` while the turn that asked
-/// runs, or the chat of the engine's own card is open; the first valid response
-/// wins.
+/// Serialize with Stop, dismissal, turn cleanup and recovery in session →
+/// card order. The first valid response, including a late one, wins.
 async fn settle(state: &Services, device: i64, submission: Submission) -> Result<(), Fault> {
     let Submission { request, answers } = submission;
     let pool = &state.pool;
@@ -596,12 +718,24 @@ async fn settle(state: &Services, device: i64, submission: Submission) -> Result
     };
     let mut tx = pool.begin().await?;
     lock_devices(&mut tx, &[device]).await?;
-    turn_runs(&mut *tx, session, bot, turn).await?;
+    let live: bool = sqlx::query_scalar(
+        "SELECT (ai_turn IS NOT DISTINCT FROM $2 OR $2 = ANY(parallel_turns)) \
+             AND coalesce(lease_expires > now(), false) FROM croffle.sessions \
+         WHERE id = $1 AND NOT (cancel_requested AND \
+              (ai_turn IS NOT DISTINCT FROM $2 OR $2 = ANY(parallel_turns))) FOR SHARE",
+    )
+    .bind(session)
+    .bind(turn)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Fault::Conflict)?;
     let (title, prompt): (String, String) = sqlx::query_as(
         "SELECT title, prompt FROM croffle.asking \
-         WHERE request_id = $1 AND status = 'pending' AND expires_at > now() FOR UPDATE",
+         WHERE request_id = $1 AND status = 'pending' \
+           AND (expires_at IS NULL OR ($2 AND expires_at > now())) FOR UPDATE",
     )
     .bind(&request)
+    .bind(live)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Conflict)?;
@@ -613,17 +747,19 @@ async fn settle(state: &Services, device: i64, submission: Submission) -> Result
             (ANSWERED, summary, Some(text))
         }
     };
+    let event = resolved(session, bot, resolution(&request, status, &title, &summary));
+    let event = events::append_in(&mut tx, device, event).await?;
     sqlx::query(
-        "UPDATE croffle.asking SET status = $2, answers = $3, closed_at = now() \
+        "UPDATE croffle.asking SET status = $2, answers = $3, closed_at = now(), answer_cursor = $4, \
+             prior_calls = CASE WHEN $3 IS NULL THEN '' ELSE prior_calls END \
          WHERE request_id = $1",
     )
     .bind(&request)
     .bind(status)
-    .bind(text)
+    .bind(&text)
+    .bind(text.is_some().then_some(event.cursor))
     .execute(&mut *tx)
     .await?;
-    let event = resolved(session, bot, resolution(&request, status, &title, &summary));
-    events::append_in(&mut tx, device, event).await?;
     tx.commit().await?;
     Ok(())
 }

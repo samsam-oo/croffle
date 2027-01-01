@@ -1177,6 +1177,11 @@ reinstatement reload the app. Closed shared chats stay closed.
 
 #### Upgrade and operation
 
+For question cards, run the normal engine migration (`0220`) and update the
+app together: a client expecting a numeric deadline cannot read untimed
+cards. Existing timed cards keep their deadline. Earlier saved preferences
+have no link back to a chat.
+
 ##### App 1.0.3 coordinated upgrade
 
 On **2026-12-31**, the owner directed a single engine/web/native switch
@@ -2388,9 +2393,10 @@ with one simple choice, a tap on an option sends it at once. You can also ask
 for a card: "Ask me before you choose the colors."
 
 - **Nothing is chosen for you.** A recommendation or a value already filled in
-  counts only when you send it. The question waits as long as the reply can run,
-  at most an hour, unless the bot set a shorter time. Then it closes without an
-  answer.
+  counts only when you send it. By default a question waits even after the
+  reply ends or the engine restarts. A late answer lets the bot pick up the
+  work in a new reply. If the bot sets a time limit, the card closes at that
+  limit or the end of the reply, whichever comes first.
 - **Other ways to answer,** where the card offers them: "Something else" takes
   your own words, "Let … decide" lets the bot choose, and "Skip" only means
   that you do not say. "Don't answer" closes the whole card without an answer.
@@ -2410,8 +2416,7 @@ for a card: "Ask me before you choose the colors."
 - **Any device.** The card is on all your paired devices, and the chat list
   marks the chat. The first answer counts, and the card closes everywhere. In a
   group chat the answer goes only to the bot that asked.
-- **Stop** ends the question with the reply. So does a restart of the engine;
-  ask the bot again then.
+- **Stop** cancels the question of the reply you stop.
 - **It is not an approval.** Your answer never allows an action.
   [Approvals](docs/security.md#approval-mode) stay separate.
 - **Never enter a password, API key, token, recovery code or card security code
@@ -2429,8 +2434,8 @@ for a card: "Ask me before you choose the colors."
   remember a lasting preference for later direct chats with it, without asking
   you to confirm. It is told not to save sensitive or one-time answers.
   "Forget remembered answers" in the bot's "Asking" settings clears all its
-  saved preferences, not the chat summaries. You cannot list them or delete
-  just one.
+  saved preferences, not the chat summaries. Listing them and forgetting
+  one at a time are available through [RPC](docs/rpc.md).
 
 How often a bot asks is set under Settings → Bots → the bot →
 "Asking": "Autonomous", "Balanced" (the default), or "Collaborative".

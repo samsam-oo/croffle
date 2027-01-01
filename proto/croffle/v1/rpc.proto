@@ -243,6 +243,8 @@ enum RpcMethod {
   RPC_METHOD_SECURITY_NOTIFICATIONS_SET = 107;
   // One test push to the calling device: {"web":bool} -> {"result":...}.
   RPC_METHOD_NOTIFICATION_TEST = 108;
+  RPC_METHOD_AI_ASKING_ANSWERS_LIST = 129;
+  RPC_METHOD_AI_ASKING_ANSWER_DELETE = 130;
   // Private reaction: {session_id:int64,cursor:int64,emoji:string,on:bool}
   // -> {ok:true}. Ordered updates arrive as chat_react events.
   RPC_METHOD_CHAT_REACT = 200;

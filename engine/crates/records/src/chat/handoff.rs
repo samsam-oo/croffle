@@ -891,7 +891,9 @@ async fn stop_below(tx: &mut Transaction<'_, Postgres>, job: i64) -> Result<(), 
 macro_rules! sent {
     ($session:literal, $bot:literal, $turn:literal, $end:literal) => {
         concat!(
-            "(EXISTS (SELECT 1 FROM croffle.handoffs o WHERE o.source_turn = ",
+            "(EXISTS (SELECT 1 FROM croffle.asking q WHERE q.turn = ",
+            $turn,
+            " AND q.expires_at IS NULL) OR EXISTS (SELECT 1 FROM croffle.handoffs o WHERE o.source_turn = ",
             $turn,
             ") OR EXISTS (SELECT 1 FROM croffle.notices o WHERE o.wake AND o.source_turn = ",
             $turn,

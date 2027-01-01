@@ -78,6 +78,7 @@ impl Changes {
                 &[ChatTreeGet, ChatHistory, ChatContext, BotWaitsList]
             }
             "bots_changed" => &[BotsList, ChatTreeGet],
+            "answer_saved" => &[AiAskingAnswersList],
             "ai_settings_changed" => &[AiGet, BotsList],
             "chat_read" => &[InboxGet],
             _ => &[],
@@ -164,7 +165,8 @@ fn affected(method: RpcMethod) -> &'static [RpcMethod] {
         AiLearningSet => &[AiLearningGet],
         AiDreamsChange => &[AiDreamsGet, Documents],
         AiPermissionsSet => &[AiPermissionsGet],
-        AiAskingSet => &[AiAskingGet],
+        AiAskingSet => &[AiAskingGet, AiAskingAnswersList],
+        AiAskingAnswerDelete | AiAskingAnswersList => &[AiAskingAnswersList],
         TurnCancel => &[ChatContext, BotWaitsList, JobsList, UsageGet],
         JobStop => &[JobsList, JobGet],
         SchedulesChange => &[SchedulesGet, ChatTreeGet],
@@ -267,6 +269,21 @@ mod tests {
         assert_eq!(first.try_recv(), Ok(RpcMethod::NodesList));
         assert_eq!(second.try_recv(), Ok(RpcMethod::NodesList));
         assert_eq!(unrelated.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn remembered_answers_refresh_on_save_delete_and_forget_all() {
+        use RpcMethod::*;
+        let changes = Changes::default();
+        let mut receiver = changes.subscribe();
+        changes.event("answer_saved");
+        assert_eq!(receiver.try_recv(), Ok(AiAskingAnswersList));
+        changes.publish(AiAskingAnswerDelete);
+        assert_eq!(receiver.try_recv(), Ok(AiAskingAnswersList));
+        changes.publish(AiAskingSet);
+        assert_eq!(receiver.try_recv(), Ok(AiAskingGet));
+        assert_eq!(receiver.try_recv(), Ok(AiAskingAnswersList));
+        assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]

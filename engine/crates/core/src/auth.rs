@@ -705,6 +705,15 @@ impl Auth {
         .bind(device_id)
         .fetch_one(&mut *tx)
         .await?;
+        // A late answer cannot start work sponsored by a revoked device.
+        sqlx::query(
+            "UPDATE croffle.asking a SET answers = NULL, prior_calls = '' FROM croffle.event_records e \
+             WHERE a.answer_cursor = e.cursor AND e.actor_id = $1 AND a.answers IS NOT NULL \
+               AND a.resume_turn IS NULL AND a.expires_at IS NULL",
+        )
+        .bind(device_id)
+        .execute(&mut *tx)
+        .await?;
         if scheduled {
             events::append_in(&mut tx, device_id, events::schedules_changed()).await?;
         }

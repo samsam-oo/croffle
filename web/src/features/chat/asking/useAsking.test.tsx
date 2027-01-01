@@ -340,6 +340,13 @@ describe("a bot's open questions", () => {
     await noCard("Where to?");
   });
 
+  it("show no remaining time when nothing closes them", async () => {
+    server.requests = [ask(FIRST, "Where to?", { expires_at_ms: null })];
+    render(<Chat engine={engineWith(started)} />);
+    const question = await card("Where to?");
+    expect(within(question).queryByText(/min(ute)? left|Time is/u)).toBeNull();
+  });
+
   it("load with limits that are fractions", async () => {
     server.requests = [
       ask(FIRST, "How much?", {

@@ -1949,7 +1949,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   turn shows in the app under "Channel approvals", and people there are asked in
   plain text. An
   answer is never an approval. A person can leave a question to the bot, or
-  skip it; Stop, the end of the turn, at most an hour, and a restart yield none. The
+  skip it. Stop cancels the turn's card. By default it survives a turn ending
+  or an engine restart; a late answer starts one continuation for that bot.
+  An explicit timeout remains limited by the turn (owner direction 2027-01-01;
+  [0431](docs/adr/0431-questions-without-a-deadline.md), proposed). The
   first valid answer of any device wins. A chat message sent instead closes
   the chat's waiting cards without an answer (owner direction, 2026-12-29;
   [0271](docs/adr/0271-a-message-closes-a-waiting-question.md), proposed).
@@ -1964,10 +1967,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   up to 1000; textarea 4000 by default, up to 8000; other 500; all answers
   together 32 KiB. Defaults use the same validation as submitted answers.
   Bots are told to use cards even for one question. In a private direct chat,
-  the bot can remember selected preferences during the same turn without a
+  the bot can remember selected preferences in the turn receiving them without a
   checkbox ([0178](docs/adr/0178-question-cards-and-remembered-preferences.md),
   proposed). Each bot has an **asking mode**, "Balanced" by default. Routes
-  `GET`/`POST /api/asking` and `/api/ai/asking`, migrations `0065` and `0066`.
+  `GET`/`POST /api/asking` and `/api/ai/asking`, migrations `0065`, `0066`
+  and `0220`. Paired devices can list a bot's saved answers and forget one
+  by [RPC](docs/rpc.md) (owner direction 2027-01-01;
+  [0429](docs/adr/0429-individual-remembered-answers.md), proposed).
+  The list and hiding the timer on untimed cards are separate client work.
   Not run with a real AI CLI.
 - Screen with the open conversation (after the owner questioned the
   Screen entry in the bot list, 2026-12-20; defaults in the proposed
@@ -5214,8 +5221,8 @@ These items are not decided. Do not treat any of them as a requirement.
   one login revision on one exact origin that differs from the
   login's website. Not a bot grant or a change to the login.
 - **asking**: A bot putting questions to the user on a card in the chat with
-  `/ask` and waiting for the answer within its turn
-  ([0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md), proposed). Not an
+  `/ask` and receiving the answer inline or in a continuation
+  ([0431](docs/adr/0431-questions-without-a-deadline.md), proposed). Not an
   **approval**: an answer is information and allows nothing. Not the
   permission `questions:ask` of connected apps, which lets an app write to a
   bot.

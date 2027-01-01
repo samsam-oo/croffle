@@ -42,15 +42,17 @@ macro_rules! running {
 // cards, not all the events in the window.
 const STAMP: &str = concat!(
     "WITH live AS ( \
-        SELECT q.session_id, q.turn FROM croffle.asking q \
-        WHERE q.status = 'pending' AND q.expires_at > now() \
-        UNION ALL SELECT a.session_id, a.ai_turn FROM croffle.approvals a \
+        SELECT q.session_id, q.turn, q.expires_at IS NULL AS untimed FROM croffle.asking q \
+        WHERE q.status = 'pending' AND q.turn IS NOT NULL AND (q.expires_at IS NULL OR q.expires_at > now()) \
+        UNION ALL SELECT a.session_id, a.ai_turn, false FROM croffle.approvals a \
         WHERE a.state = 'pending' AND a.ai_turn IS NOT NULL \
     ), active AS ( \
         SELECT count(*) AS cards FROM live l \
         JOIN croffle.sessions s ON s.id = l.session_id WHERE ",
     running!("l.turn"),
-    " ), oldest AS ( \
+    " OR (l.untimed AND NOT (s.cancel_requested AND \
+        (l.turn IS NOT DISTINCT FROM s.ai_turn OR l.turn = ANY(s.parallel_turns)))) \
+      ), oldest AS ( \
         SELECT first.created_at_ms FROM (VALUES ('assistant'), ('reminder'), ('ai_failed'), \
             ('approval_requested'), ('ask_requested')) k(kind) \
         CROSS JOIN LATERAL ( \
@@ -277,8 +279,8 @@ async fn replies(
 // An approval can outlive the window when typed directly. Auto approvals
 // have no request event. Expiration is not a user's denial. A hidden
 // channel request can only be opened while it is still in Channel approvals,
-// and brings neither its action nor its question. Questions end with their
-// turn. Only a pending request of a visible chat brings its action: the
+// and brings neither its action nor its question. Untimed questions can
+// outlive the window. Only a pending request of a visible chat brings its action: the
 // event's text, as on its card.
 const REQUESTS: &str = concat!(
     "WITH approvals AS ( \
@@ -310,9 +312,11 @@ const REQUESTS: &str = concat!(
         FROM croffle.events e JOIN croffle.asking q ON q.request_id = e.text \
             AND q.session_id = e.session_id AND q.bot_id = e.bot_id \
         JOIN croffle.sessions s ON s.id = q.session_id \
-        WHERE e.kind = 'ask_requested' AND e.origin = 0 AND e.created_at_ms >= ",
+        WHERE e.kind = 'ask_requested' AND e.origin = 0 AND ( \
+            (q.status = 'answered' AND NOT s.channel_only AND e.created_at_ms >= ",
     cutoff!(),
-    " AND ((q.status = 'answered' AND NOT s.channel_only) \
+    ") OR (q.status = 'pending' AND q.expires_at IS NULL AND NOT (s.cancel_requested AND \
+                (q.turn IS NOT DISTINCT FROM s.ai_turn OR q.turn = ANY(s.parallel_turns)))) \
             OR (q.status = 'pending' AND q.expires_at > now() AND ",
     running!("q.turn"),
     ")) \

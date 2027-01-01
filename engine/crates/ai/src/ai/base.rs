@@ -760,6 +760,13 @@ impl Ai {
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
+        // An owner answering an old channel/room card does not turn the
+        // hidden session into a direct chat with private memory and recall.
+        if stream.kind == Kind::Channel {
+            self.run_channel(pool, bot, session, prompt, stream.approvals, stream.tx)
+                .await?;
+            return Ok(None);
+        }
         // A group turn answers as one of its participants and a guest's as
         // none, in a provider session of its own. Read once, so every attempt
         // of the turn gets the same revision.

@@ -1015,6 +1015,11 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
             ('3', "single_select", "choice"),
         ] {
             let cursor = fx.ask_with(digit, "pending", 15, &card(kind, "Which city?")).await;
+            if digit == '1' {
+                sqlx::query("UPDATE croffle.asking SET expires_at = NULL WHERE request_id = $1")
+                    .bind(question_id(digit)).execute(&fx.pool).await.expect("untimed card");
+                fx.event("assistant", "").await;
+            }
             assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
                 "kind":"answer_needed", "session_id":fx.session.to_string(), "binding":binding,
                 "title":format!("{bot} · Answer needed"), "body":"Trip · Which city?",
