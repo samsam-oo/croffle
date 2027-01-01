@@ -30,7 +30,7 @@ pub(super) struct Parser {
     has_data: bool,
     /// Whether the current event has a type other than `message`.
     foreign: bool,
-    /// The last event ID buffer.
+    /// The pending event ID, moved to `last` at the next dispatch.
     id: Option<String>,
     /// The stream's last event ID as of its last finished event.
     last: Option<String>,
@@ -152,7 +152,9 @@ impl Parser {
     }
 
     fn dispatch(&mut self, out: &mut Vec<String>) {
-        self.last.clone_from(&self.id);
+        if let Some(id) = self.id.take() {
+            self.last = Some(id);
+        }
         if self.has_data && !self.foreign && !self.data.is_empty() {
             out.push(std::mem::take(&mut self.data));
         }
@@ -207,6 +209,31 @@ mod tests {
         assert_eq!(parser.last_id(), Some("2"));
         parser.feed(b"id\n\n", &mut out).expect("id reset");
         assert_eq!(parser.last_id(), None);
+    }
+
+    #[test]
+    fn finished_event_ids_do_not_retain_a_second_payload() {
+        let mut parser = Parser::new(1024);
+        let mut out = Vec::new();
+        let id = "a".repeat(1024);
+        parser
+            .feed(format!("id: {id}\n\n").as_bytes(), &mut out)
+            .expect("ID event");
+
+        assert_eq!(parser.last_id(), Some(id.as_str()));
+        assert!(
+            parser.id.is_none(),
+            "a finished ID belongs only to the resume state"
+        );
+        parser
+            .feed(&vec![b'\n'; 4096], &mut out)
+            .expect("empty events");
+        assert_eq!(parser.last_id(), Some(id.as_str()));
+        assert!(out.is_empty());
+
+        parser.feed(b"id\n\n\n", &mut out).expect("ID reset");
+        assert_eq!(parser.last_id(), None);
+        assert!(parser.id.is_none());
     }
 
     #[test]
