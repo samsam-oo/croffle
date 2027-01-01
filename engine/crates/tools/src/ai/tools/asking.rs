@@ -109,12 +109,28 @@ pub(super) struct Effects {
 
 impl Focus {
     pub fn resume_after(&mut self, calls: &[u8]) {
-        let effects = self
-            .effects
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let effects = self.effects.get_mut();
         effects.calls.extend_from_slice(calls);
         effects.inherited = calls.len();
+    }
+}
+
+impl Effects {
+    // Serialize snapshots with the card insert and with each other, but
+    // never hold the lock while the tool actually runs.
+    async fn checkpoint(&self, context: &Context<'_>) -> Result<(), Fault> {
+        if self.waiting {
+            sqlx::query(
+                "UPDATE croffle.asking SET prior_calls = $2 \
+                 WHERE turn = $1 AND expires_at IS NULL AND resume_turn IS NULL \
+                   AND (status = 'pending' OR answers IS NOT NULL)",
+            )
+            .bind(context.turn)
+            .bind(&self.calls)
+            .execute(context.pool)
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -123,32 +139,33 @@ pub(super) async fn before_effect(
     focus: &Focus,
     id: Identity,
 ) -> Result<(), Fault> {
-    let waiting = {
-        let mut effects = focus
-            .effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if effects.calls[..effects.inherited]
-            .chunks_exact(id.len())
-            .any(|old| old == id)
-        {
-            return Err(Fault::Conflict);
-        }
-        effects.calls.extend_from_slice(&id);
-        effects.waiting
-    };
-    if waiting {
-        // Independent work can run beside an open card. Commit the digest
-        // first so a crash after dispatch cannot lose it.
-        sqlx::query(
-            "UPDATE croffle.asking SET prior_calls = prior_calls || $2::bytea \
-             WHERE turn = $1 AND expires_at IS NULL AND resume_turn IS NULL \
-               AND (status = 'pending' OR answers IS NOT NULL)",
-        )
-        .bind(context.turn)
-        .bind(id.as_slice())
-        .execute(context.pool)
-        .await?;
+    let mut effects = focus.effects.lock().await;
+    if effects.calls[..effects.inherited]
+        .chunks_exact(id.len())
+        .any(|old| old == id)
+    {
+        return Err(Fault::Conflict);
+    }
+    effects.calls.extend_from_slice(&id);
+    effects.checkpoint(context).await
+}
+
+/// Undo exactly one reservation. A separate successful call with the
+/// same identity must continue to prevent replay.
+pub(super) async fn failed_effect(
+    context: &Context<'_>,
+    focus: &Focus,
+    id: Identity,
+) -> Result<(), Fault> {
+    let mut effects = focus.effects.lock().await;
+    if let Some(index) = effects
+        .calls
+        .chunks_exact(id.len())
+        .rposition(|old| old == id)
+    {
+        let start = index * id.len();
+        effects.calls.drain(start..start + id.len());
+        effects.checkpoint(context).await?;
     }
     Ok(())
 }
@@ -228,11 +245,7 @@ pub(super) async fn execute(
                     return Err(Fault::Conflict);
                 }
                 tx.commit().await?;
-                focus
-                    .effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .waiting = false;
+                focus.effects.lock().await.waiting = false;
                 // Both parts are JSON already.
                 return Ok(format!(
                     r#"{{"request_id":"{request}","status":"{ANSWERED}","answers":{answers}}}"#
@@ -320,18 +333,16 @@ async fn request(
     let mut random = [0u8; ID_BYTES];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
     let request = hex::encode(random);
+    let checkpoint = if seconds.is_none() {
+        Some(focus.effects.lock().await)
+    } else {
+        None
+    };
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
-    let prior = if seconds.is_none() {
-        focus
-            .effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .calls
-            .clone()
-    } else {
-        Vec::new()
-    };
+    let prior = checkpoint
+        .as_ref()
+        .map_or(&[][..], |effects| effects.calls.as_slice());
     // No later than the turn itself has to end. One that got more time, as
     // another account took over, is past that: then only the wait counts.
     let stored = sqlx::query(
@@ -362,12 +373,8 @@ async fn request(
     events::append_in(&mut tx, context.device, event).await?;
     tx.commit().await?;
     // The scheduler starts the next call only after began().
-    if seconds.is_none() {
-        focus
-            .effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .waiting = true;
+    if let Some(mut effects) = checkpoint {
+        effects.waiting = true;
     }
     context.events.notify();
     context.began(0);

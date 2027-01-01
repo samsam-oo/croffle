@@ -396,6 +396,56 @@ async fn stop_ends_every_running_call_and_none_logs_an_outcome_after() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_allows_retry_of_a_failed_command_but_not_a_successful_one() {
+    let mut setup = Setup::start("claude", ApprovalMode::Auto, 1, |_| Vec::new()).await;
+    let env = &setup.env;
+    let (node, worker) = &mut setup.nodes[0];
+    let first = format!("/run@{node} make prepare");
+    let retry = format!("/run@{node} make publish");
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[
+        first.clone(), retry.clone(),
+        r#"/ask {"title":"Publish","questions":[{"id":"again","type":"boolean","title":"Retry?"}]}"#.to_owned(),
+    ]);
+    let before = env.events.latest().await.expect("cursor");
+    let turn = env.spawn("Prepare and publish");
+    for (expected, result) in [
+        ("make prepare", "[exit status 0]"),
+        ("make publish", "[exit status 2]"),
+    ] {
+        let (id, command) = task(worker).await;
+        assert_eq!(command, expected);
+        worker.answer(id, result, false).await;
+    }
+    let request = env.wait_for(before, "ask_requested").await.text;
+    sqlx::query("UPDATE croffle.asking SET created_at = now() - interval '2 minutes'")
+        .execute(&env.pool)
+        .await
+        .expect("release tool");
+    done(turn).await;
+    let response = env
+        .post(
+            "/api/asking",
+            &json!({
+                "request_id":request, "status":"answered",
+                "answers":{"again":{"state":"answered","value":true}}
+            }),
+        )
+        .await;
+    assert_eq!(response.status, 200);
+    env.fakes.actions(&[first, retry]);
+    let chat = env.chat.clone();
+    let pass = tokio::spawn(async move { schedule::pass(&chat, &Channels::default()).await });
+    let (id, command) = tokio::time::timeout(WAIT, task(worker))
+        .await
+        .expect("retry");
+    assert_eq!(command, "make publish");
+    worker.answer(id, "[exit status 0]", false).await;
+    assert_eq!(pass.await.expect("pass"), Ok(1));
+    setup.finish().await;
+}
+
 /// The same command sent several times at once, which fails the same way
 /// each time, ends only a turn that nobody watches, and only once.
 #[tokio::test(flavor = "multi_thread")]

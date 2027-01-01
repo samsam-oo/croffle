@@ -494,9 +494,30 @@ pub async fn execute_classified(
     action: &str,
     effect: Option<Identity>,
 ) -> Result<ToolOutput, Fault> {
-    if let Some(effect) = effect {
-        asking::before_effect(context, focus, effect).await?;
+    let Some(effect) = effect else {
+        return perform(context, focus, action).await;
+    };
+    asking::before_effect(context, focus, effect).await?;
+    let outcome = perform(context, focus, action).await;
+    // A refusal or a command reporting a definite failure is retryable.
+    // An unanswered dispatch, timeout or truncated result is not proof.
+    let failed = match &outcome {
+        Err(fault) => *fault != Fault::Unavailable,
+        Ok(output) => match action.split_ascii_whitespace().next() {
+            Some(verb) if verb == "/run" || verb.starts_with("/run@") => {
+                shell::proves_failure(&output.text)
+            }
+            Some("/job") => output.text.starts_with("error: "),
+            _ => false,
+        },
+    };
+    if failed {
+        asking::failed_effect(context, focus, effect).await?;
     }
+    outcome
+}
+
+async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
         | "/nodes" | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord"

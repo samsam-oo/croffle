@@ -36,8 +36,10 @@ late answer and starting that turn commit together. A crash after claim does
 not retry that turn: a person may need to check its work. This prevents
 engine replay. The card also checkpoints digests of potentially mutating
 tool calls, including concurrent ones. The continuation refuses identical
-calls, even when their outcome was uncertain. A different action with the
-same external consequence cannot be identified reliably.
+successful calls or uncertain deliveries. A refusal or definite command
+failure allows another attempt under normal permissions. Check the result
+first: a failing script may have completed some steps, and a different
+action with the same external consequence cannot be identified reliably.
 Unclaimed full answers persist until delivery or cancellation. The
 [snapshot](../rpc.md) reports a null deadline; hiding the timer is client work.
 

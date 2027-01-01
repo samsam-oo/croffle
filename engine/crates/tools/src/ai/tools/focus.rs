@@ -85,7 +85,7 @@ pub struct Focus {
     pub state: Mutex<State>,
     pub catalogs: Catalogs,
     pub streak: Streak,
-    pub(super) effects: Mutex<super::asking::Effects>,
+    pub(super) effects: tokio::sync::Mutex<super::asking::Effects>,
     /// The browsers the turn uses, until it ends.
     working: Mutex<HashMap<Target, Working>>,
     /// At most one external question for review, even on denial or a lost reply.
