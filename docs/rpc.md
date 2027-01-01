@@ -101,7 +101,7 @@ links from a remaining device when needed.
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RpcSubscribe {after,recent,rooms}` | Visible durable event replay, then `RpcSubscribed {through,ready}` and live events on the subscription ID. With `after=0,recent=true`, start from the visible recent snapshot including pending approvals; without `recent`, 0 starts at the beginning. Resume after the last applied cursor. `rooms: true` also brings `post` and `post_note` events of friend and group chats, and `RoomSignal`. |
 | `RpcChanged {methods}`              | Live resource invalidation on the subscription ID; read-side method identifiers, no values. Refresh affected views. Reconnect resynchronizes all watched resources; invalidations are not durable events. No second always-on log.                                                                                                                                                                 |
-| `RoomSignal {json}`                 | On a subscription with `rooms: true`: who types, parts of a bot's answer, and how far someone has read in a friend or group chat. Never stored or repeated, so forget unfinished ones on reconnect.                                                                                                                                                                                                |
+| `RoomSignal {json}` | With `rooms: true`: typing and read marks, plus local owner-only bot progress. Forget unfinished signals on reconnect. |
 | `SendChat`, `Decide`                | Existing typed chat send/approval decision, answered by `RpcOk` or `Error`; no automatic replay.                                                                                                                                                                                                                                                                                                   |
 | `RpcMarkRead`                       | Existing typed chat/room mark; monotone and idempotent, future positions conflict.                                                                                                                                                                                                                                                                                                                 |
 | `RpcUpload` / `RpcChunk`            | Existing credited chat-file upload; `RpcCredit`, then `RpcUploaded`. Device-scoped durable token deduplication remains.                                                                                                                                                                                                                                                                            |
@@ -143,6 +143,29 @@ eligibility, helper disclosure and upgrade limits.
 
 `ChatQuotes` takes up to 40 post IDs of one friend or group chat as `posts`
 instead of `cursors`; posts that are not in the chat are left out.
+
+Alternatively use `{"session_id":123,"replies":["<ANSWER_POST_ID>"]}` with
+1–40 distinct bot answer IDs. The result is `{"replies":[{"id":"<ANSWER_POST_ID>",
+"reply_to":"<QUESTION_POST_ID>","adjacent":true,"excerpt":"Which trail?"}]}` in
+room order. Only visible `reply` and `offer` posts with a surviving question
+are returned. Suppress the quote if adjacent (a batch is one message);
+otherwise use one line. `excerpt` is the latest question, whitespace
+collapsed, at most 80 Unicode scalars. Refresh after edits and deletions.
+
+For an active shared room the bot owner's `RoomSignal.json` adds these kinds.
+All carry `room`, `author` (owner account ID), `question` (post ID) and `bot`
+(owner-local number). Group by these four fields.
+
+- `kind:"part"`: `at` is the UTF-8 byte offset and `text` the next fragment.
+  Empty text starts or keeps alive the answering indicator. Discard a gapped
+  stream; wait for the post. Expire after 15 seconds without a part.
+- `kind:"work"`: `call` counts from 1 within the answer, `tool` is a fixed
+  category such as `/doc`, `/web`, `/images` or `/tool`, and `status` is
+  `running`, `ok` or `error`. No arguments or output.
+- `kind:"gone"`: discard progress. On success the stored `post` whose
+  `answers` names the question replaces all progress instead, including on
+  a silent response. Neither other participants nor private Ask get these
+  three kinds.
 
 Friend and group chats are among the chats of `ChatTreeGet`, `ChatArchived` and
 `ChatSearch` only on a connection whose last `RpcSubscribe` had `rooms: true`,

@@ -63,10 +63,6 @@ impl Asking {
         sent
     }
 
-    fn guide_says(&self, answer: &Value) {
-        self.b.engine.fakes.review(&answer.to_string());
-    }
-
     async fn kinds(&self, node: &Node, room: &Value) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT m->>'kind' FROM croffle.local_rooms r, \
@@ -87,7 +83,7 @@ impl Asking {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_server_has_one_private_chat_and_takes_the_yes_it_knows() {
     let mut asking = Asking::start().await;
-    asking.guide_says(&json!({"kind":"offer", "language":"en", "draft":""}));
+    asking.b.engine.fakes.ask_owner("");
     let first = asking.ask("Is Bob home?", Some("new")).await;
     assert_eq!(first["continued"], false);
     let room = first["chat"].clone();
@@ -116,7 +112,12 @@ async fn an_older_server_has_one_private_chat_and_takes_the_yes_it_knows() {
     );
 
     // Another private chat would close there, so there is none.
-    asking.guide_says(&json!({"kind":"reply", "text":"At noon."}));
+    asking.b.engine.fakes.people(&[]);
+    asking
+        .b
+        .engine
+        .fakes
+        .review(r#"{"kind":"reply","text":"At noon."}"#);
     let second = asking.ask("When is lunch?", Some("new")).await;
     assert_eq!(
         second,
@@ -175,7 +176,7 @@ async fn an_older_server_has_one_private_chat_and_takes_the_yes_it_knows() {
 async fn a_lost_yes_is_repeated_and_the_button_of_an_older_page_still_works() {
     let asking = Asking::start().await;
     let (alice, bob) = (asking.a.owner(), asking.b.owner());
-    asking.guide_says(&json!({"kind":"offer", "language":"en", "draft":""}));
+    asking.b.engine.fakes.ask_owner("");
     let mut chat = fresh(alice);
     chat["bot_id"] = asking.guide.clone();
     let room = bob.post(SOCIAL, &chat).await["room"].clone();

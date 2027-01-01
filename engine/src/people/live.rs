@@ -27,8 +27,18 @@ const TYPING_PACE: Duration = Duration::from_millis(2500);
 pub enum Origin {
     /// This engine: its pages and the linked servers.
     Here,
+    /// A local bot's work and partial answer. Never forward to a link.
+    Owner,
     /// Another server: only the pages of this one, never another link.
     Peer,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkStatus {
+    Running,
+    Ok,
+    Error,
 }
 
 /// `room`, `author` and `question` are room, account and post IDs. `bot` is
@@ -49,6 +59,17 @@ pub enum Signal {
         bot: i64,
         at: i64,
         text: String,
+    },
+    /// Local owner only. A call number within this answer and a tool category,
+    /// never arguments, results or model notes.
+    Work {
+        room: String,
+        question: String,
+        author: String,
+        bot: i64,
+        call: u32,
+        tool: String,
+        status: WorkStatus,
     },
     /// Nothing more comes, and every part shown disappears.
     Gone {
@@ -84,10 +105,13 @@ impl Default for Live {
 }
 
 impl Live {
-    /// A signal of this engine, for its pages and the linked servers.
+    /// Only typing and read marks can go on to a linked server.
     pub fn publish(&self, signal: Signal) {
-        // Nobody listening is normal.
-        let _ = self.sender.send((Origin::Here, signal));
+        let origin = match signal {
+            Signal::Read { .. } | Signal::Typing { .. } => Origin::Here,
+            Signal::Part { .. } | Signal::Work { .. } | Signal::Gone { .. } => Origin::Owner,
+        };
+        let _ = self.sender.send((origin, signal));
     }
 
     /// Tells that `author` of this engine types in `room`, unless that was

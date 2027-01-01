@@ -22,14 +22,16 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::time::Duration;
 
-use crate::ai::review::{Attached, PeopleTurn};
+use crate::ai::review::{Attached, Continuation, PeopleTurn};
 use crate::db::PgPool;
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 use tokio::sync::mpsc;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use super::parts::{PACE, Parts};
-use super::{Local, Timeline, ai};
+use super::{Local, Timeline, ai, edits};
 use crate::Fault;
 use crate::ai::tools::Loss;
 use crate::ai::{Piece, tools};
@@ -73,8 +75,69 @@ pub(super) async fn admit(tx: &mut Transaction<'_, Postgres>, room: &str) -> Res
 /// why a picture its model made, or tried to make, itself is not there.
 pub(super) type Said = (String, Option<Loss>);
 
-/// Runs `prompt` with what is `attached` as a turn of `bot` in its hidden chat
-/// for the room `local`, which sees `parts` of it meanwhile.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    provider: Continuation,
+    question: String,
+    scope: [u8; 32],
+}
+
+fn scope(local: &Local) -> Result<[u8; 32], Fault> {
+    // Edits and deletions are append-only, including those for old batches.
+    let change = local
+        .room
+        .messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.kind.as_str(), edits::EDIT | edits::DELETE))
+        .map(|m| &m.id);
+    let bytes = serde_json::to_vec(&(
+        local.revision,
+        local.local_policy,
+        &local.me,
+        local.room.direct,
+        &local.room.members,
+        &local.room.title,
+        change,
+    ))
+    .map_err(|_| Fault::Invalid)?;
+    Ok(crate::auth::digest(&bytes))
+}
+
+// Consume before the CLI can append anything, even if it never returns.
+// A cancelled turn, malformed answer or private proposal must not become
+// model history on a later question.
+async fn take(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    local: &Local,
+    scope: [u8; 32],
+) -> Result<Option<Continuation>, Fault> {
+    let saved: Option<Json<Saved>> = sqlx::query_scalar(
+        "SELECT continuation FROM croffle.people_sessions \
+         WHERE session_id = $1 FOR UPDATE",
+    )
+    .bind(session)
+    .fetch_one(&mut **tx)
+    .await?;
+    let Some(Json(saved)) = saved else {
+        return Ok(None);
+    };
+    sqlx::query("UPDATE croffle.people_sessions SET continuation = NULL WHERE session_id = $1")
+        .bind(session)
+        .execute(&mut **tx)
+        .await?;
+    let posted = saved.scope == scope
+        && local.room.messages.iter().rev().any(|m| {
+            m.kind == "reply"
+                && m.via_bot
+                && m.author == local.me
+                && m.reply_to.as_ref() == Some(&saved.question)
+        });
+    Ok(posted.then_some(saved.provider))
+}
+
+/// Runs `prompt` with what is `attached` as a turn of `bot` in its hidden chat.
 pub(super) async fn run(
     state: &AppState,
     local: &Local,
@@ -82,7 +145,7 @@ pub(super) async fn run(
     question: &str,
     (prompt, attached): (&str, Attached),
     parts: &mut Parts,
-) -> Result<Said, Fault> {
+) -> Result<ai::Answer, Fault> {
     let device = device(&state.pool).await?;
     let session = session(&state.pool, &local.room, bot).await?;
     let turn = begin(state, device, bot, session).await?;
@@ -90,11 +153,31 @@ pub(super) async fn run(
         let mut tx = state.pool.begin().await?;
         let id = turn.context(&tools::Call::default()).turn;
         chain::started(&mut tx, id, None, chain::Step::Next).await?;
+        let scope = scope(local)?;
+        let previous = take(&mut tx, session, local, scope).await?;
         tx.commit().await?;
-        let asked = (prompt, attached);
-        time::timeout(MAX_TURN, drive(state, &turn, asked, local, question, parts))
-            .await
-            .map_err(|_| Fault::Unavailable)?
+        let asked = (prompt, attached, previous);
+        let (answer, next) =
+            time::timeout(MAX_TURN, drive(state, &turn, asked, local, question, parts))
+                .await
+                .map_err(|_| Fault::Unavailable)??;
+        if let Some(provider) = next {
+            sqlx::query(
+                "UPDATE croffle.people_sessions SET continuation = $3 \
+                 WHERE session_id = $1 AND EXISTS (SELECT FROM croffle.sessions \
+                     WHERE id = $1 AND ai_turn = $2 AND NOT cancel_requested)",
+            )
+            .bind(session)
+            .bind(id)
+            .bind(Json(Saved {
+                provider,
+                question: question.to_owned(),
+                scope,
+            }))
+            .execute(&state.pool)
+            .await?;
+        }
+        Ok(answer)
     }
     .await;
     turn.finish(result.as_ref().map(|_| ()).map_err(|fault| *fault))
@@ -180,11 +263,11 @@ async fn begin(state: &AppState, device: i64, bot: i64, session: i64) -> Result<
 async fn drive(
     state: &AppState,
     turn: &Turn,
-    (prompt, attached): (&str, Attached),
+    (prompt, attached, previous): (&str, Attached, Option<Continuation>),
     local: &Local,
     question: &str,
     parts: &mut Parts,
-) -> Result<Said, Fault> {
+) -> Result<(ai::Answer, Option<Continuation>), Fault> {
     let call = tools::Call::default();
     let context = turn.context(&call);
     let (pieces, mut rx) = mpsc::channel(1);
@@ -194,11 +277,13 @@ async fn drive(
         session: context.session,
         turn: context.turn,
         approval_mode: context.approval_mode,
+        previous,
     };
     let live = parts.streams();
     let ai = &state.ai;
     let private = local.room.direct;
-    let mut run = pin!(ai.run_people(&people, prompt, attached, private, live, pieces));
+    parts.show(state, local, "").await?;
+    let mut run = pin!(ai.run_people(people, prompt, attached, private, live, pieces));
     let focus = tools::Focus::guarding(tools::repeat_stop());
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();
@@ -240,6 +325,16 @@ async fn drive(
                         }
                         Verdict::End => return Err(turn.overrun(&limits)),
                     }
+                    // Stop the provider here: no later text can echo a private draft.
+                    if let Some(args) = action.trim().strip_prefix("/ask_owner")
+                        && (args.is_empty() || args.starts_with(char::is_whitespace))
+                    {
+                        turn.check().await?;
+                        super::transport::authorize_audience(state, local, context.bot).await?;
+                        return ai::ask_owner(args.trim()).map(|answer| (answer, None));
+                    }
+                    let tool = category(&action);
+                    let step = parts.start(tool);
                     let result = {
                         let room = tools::reactions::Room { id: &local.room.id, question };
                         let mut call = pin!(execute((state, local), turn, room, &focus, &mut limits, &action));
@@ -250,6 +345,7 @@ async fn drive(
                             }
                         }
                     };
+                    parts.finish(step, tool, result.is_ok());
                     if limits.repeated(focus.repeated()) {
                         return Err(turn.overrun(&limits));
                     }
@@ -262,18 +358,21 @@ async fn drive(
                     }
                     let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
                     turn.web(&label, outcome).await?;
+                    let step = parts.start("/web");
+                    parts.finish(step, "/web", !failed);
                 }
                 Some(Piece::Drawing { id }) => {
                     text.clear();
-                    drawings.insert(id, turn.drawing().await?);
+                    drawings.insert(id, (turn.drawing().await?, parts.start("/images")));
                 }
                 Some(Piece::Drawn { id, made }) => {
                     text.clear();
-                    let drawing = match drawings.remove(&id) {
+                    let (drawing, step) = match drawings.remove(&id) {
                         Some(drawing) => drawing,
-                        None => turn.drawing().await?,
+                        None => (turn.drawing().await?, parts.start("/images")),
                     };
                     turn.drawn(&drawing, &made).await?;
+                    parts.finish(step, "/images", made.is_ok());
                     lost = Some(match made {
                         Ok(_) => Loss::Nowhere,
                         Err(unmade) => Loss::Unmade(unmade.why),
@@ -284,16 +383,30 @@ async fn drive(
                 // Nothing steers this turn.
                 Some(Piece::Steered(_)) => return Err(Fault::Forbidden),
                 None => {
-                    match finished {
+                    let next = match finished {
                         Some(result) => result?,
                         None => run.await?,
-                    }
-                    return Ok((text.trim().to_owned(), lost));
+                    };
+                    return Ok((ai::parse(&(text, lost))?, next));
                 }
             },
             _ = pace.tick() => parts.show(state, local, &text).await?,
             _ = poll.tick() => turn.check().await?,
         }
+    }
+}
+
+/// Only fixed tool names leave the hidden chat. Even a malformed verb or
+/// node selector may contain private input.
+fn category(action: &str) -> &str {
+    let verb = action.split_whitespace().next().unwrap_or_default();
+    match verb.split('@').next().unwrap_or_default() {
+        name @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
+        | "/nodes" | "/job" | "/acp" | "/bots" | "/notify" | "/friends" | "/mcp"
+        | "/discord" | "/slack" | "/webhook" | "/manage" | "/reaction" | "/secrets"
+        | "/ask" | "/images" | "/browser" | "/room" | "/computer" | "/run" | "/read"
+        | "/write" | "/say" | "/react" | "/recent") => name,
+        _ => "/tool",
     }
 }
 

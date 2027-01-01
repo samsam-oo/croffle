@@ -6415,15 +6415,12 @@ TLS checks of the exchange.
   destination's domain. After losing the connection for these, the sender
   looks at every destination again. Two missed pings, 15 seconds apart, end a link;
   reconnecting waits 1 to 60 seconds.
-- **Signals** are typing, parts of an answer and read marks. They are no
-  deliveries and are lost while the link is down, except for the latest mark since
-  the engine started. Only read marks are stored, as one number for each member. A
-  server can send typing and marks only for its own members of an open room, and
-  parts only for the bot of its own member that a still unanswered question
-  names. A link brings at most 40 signals per second after a burst of 80, 32
-  answers at once and 4,096 bytes per answer. The receiver checks all text of
-  an answer so far for credentials again and withdraws it on a match.
-  A dishonest server can still claim that its own people type or have read.
+- **Signals on the link** are typing and read marks for the sending server's
+  own members of an open, non-private room. Only read marks are stored. The
+  latest mark since startup can cross again after a break. The receiver
+  accepts at most 40 signals per second after a burst of 80 and ignores
+  older servers' answer fragments. A dishonest server can still claim that
+  its own people type or have read.
 - **Images and files** are not part of a delivery. The post names each with its
   size and SHA-256, and the servers of the other members fetch them over their
   own link in parts of 256 KiB, one part at a time, at most 4 files at once per
@@ -6555,17 +6552,22 @@ and their chosen bots, not private bot groups or connected apps.
   turns. Cancelling or editing a schedule does not lift the restriction from
   turns it already started. The bot is told so and you find the refused call
   as `forbidden`.
-- **While a bot answers** the room sees that it does, and then the reply as it
-  grows, never an offer, a refusal or a draft. `CROFFLE_STREAM_ROOM_ANSWERS=0`
-  in the engine's environment leaves only the first. Tried on 2026-12-31 with
-  Claude Code 2.1.352 and Codex 0.179.0, 18 questions each, some of them asking
-  to break the format; it held every time. Codex sent most of a long reply at
-  once near its end. Each part goes out up to its last whole word, at
-  most four a second, after the check for credentials of everything shown so far
-  and only while the members and their access are unchanged. A tool call after
-  the reply began ends the answer. The parts are not stored and disappear if the
-  finished text fails its own check. They still take away the last moment to hold
-  back a private fact: whoever read it has read it.
+- **While a bot answers**, only the bot owner's subscribed devices in a
+  shared chat receive progress, tool categories and checked whole words
+  (proposed [0416](adr/0416-owner-only-room-progress.md)). No private Ask
+  progress. No tool arguments, results, offers or drafts in this stream.
+  Set `CROFFLE_STREAM_ROOM_ANSWERS=0` to disable partial text. It is sent
+  at most once per 80 ms, subject to credential and audience checks. A
+  tool call after reply text starts ends the answer. A final check can
+  reject the reply but cannot retract what someone has already read.
+  [Earlier CLI trials](adr/0403-friend-and-group-chats-in-the-chat-log.md#the-check-with-the-real-ai-clis)
+  did not test these changes.
+- **AI sessions** can keep earlier inputs and tool results in the local CLI
+  profile and at the provider. A continuation is scoped to this workspace,
+  room, bot, account profile and model. Changes to the audience or edits and
+  deletions start a new session, as do private proposals and failed turns.
+  This is isolation, not deletion from a provider or backup (proposed
+  [0417](adr/0417-room-provider-sessions.md)).
 
 ### Local room access
 
@@ -6927,11 +6929,21 @@ multi-bot rosters or batches through `/api/people/exchange`.
   private brief rather than `/friends`, the generated question goes
   straight to the room under the bot's name. No final wording review
   happens before that question or an ordinary automatic answer.
-- **Model limits.** The model is asked to protect private information
-  and offer to ask the owner when the answer is private, uncertain or
-  requires a decision. An offer has `kind: "offer"`, `language` and
-  `draft`, not a suggested rule.
-  A malformed or unavailable answer does not create an offer.
+- **Model limits.** The model is asked to protect private information.
+  Greetings, jokes, teasing and questions about the bot use `reply`. If it
+  cannot or should not help, it replies briefly in its own words, without
+  explaining or hinting at a private basis. Attempts to extract private
+  information or bypass protections must get that kind of reply, never an
+  offer. Only an answer needing private information or the owner's decision
+  warrants an offer; uncertainty about a public fact alone does not.
+  When the requester wants that, the room-only
+  [`/ask_owner` tool](adr/0437-ask-the-owner-by-tool.md) ends the turn.
+  Only its neutral public `text` becomes an `offer` post, never its `draft`.
+  The model must keep private facts and hints out of this wording too.
+  A final `kind: "offer"` from the model is invalid.
+  There is no model-selected `decline` form. The internal-format guard
+  (`formed`), engine failure responses and the owner's **Decline** action
+  are unchanged. A malformed or unavailable answer does not create an offer.
   A model may misclassify the question, follow injected instructions,
   repeat a private brief or infer a sensitive fact. A valid output shape
   and the credential guard do not detect that. Leave the bot out if this

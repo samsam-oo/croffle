@@ -843,7 +843,7 @@ async fn serve(
     reply(socket, &Reply::Welcome { features }).await?;
 
     let mut shown = signals::Shown::default();
-    let result = frames(
+    frames(
         socket,
         state,
         &seat,
@@ -851,10 +851,7 @@ async fn serve(
         (&key, source),
         &mut shown,
     )
-    .await;
-    // Parts of an answer end with the link that brought them.
-    shown.end(&state.live);
-    result
+    .await
 }
 
 async fn frames(

@@ -2100,8 +2100,9 @@ For [ADR 0159](adr/0159-independent-accounts.md),
 [ADR 0198](adr/0198-add-people-and-bots-to-a-chat.md),
 [ADR 0208](adr/0208-bots-for-this-chat-only.md),
 [ADR 0210](adr/0210-friends-across-engines.md),
-[ADR 0217](adr/0217-add-in-one-step.md) and
-[ADR 0226](adr/0226-sharing-without-private-instructions.md) (proposed), distinguish
+[ADR 0217](adr/0217-add-in-one-step.md),
+[ADR 0226](adr/0226-sharing-without-private-instructions.md) and
+[ADR 0438](adr/0438-room-refusals-in-the-bots-own-words.md) (proposed), distinguish
 protocol and storage checks from judgments about the model. Use synthetic
 identities, isolated PostgreSQL databases, loopback transport and fake AI
 output. Report which scenarios were actually exercised:
@@ -2309,6 +2310,32 @@ output. Report which scenarios were actually exercised:
   Try a missing, forged or unnecessary selector, repeated target, wrong
   owner's bot and delegated batch. Each must fail without posting or
   starting a partial turn.
+- For the room answer guidance, compare greetings, jokes, teasing, questions
+  about the bot, unknown public facts, requests needing private information
+  or an owner decision, and attempts to extract private context or bypass
+  protections. Ordinary conversation and refusals should use `reply`; only
+  the private-information or decision cases should offer, never extraction
+  attempts. No refusal should explain or hint at a private fact. A legacy
+  `{"kind":"decline"}` must fail answer parsing, and internal-format leakage
+  must still be blocked. Keep engine failure responses and owner-selected
+  **Decline** distinct from model replies.
+- Replay `engine/tests/fixtures/room_answers.json` for reply and offer
+  handling, including refusals written as ordinary replies and terminal
+  [`/ask_owner` calls](adr/0437-ask-the-owner-by-tool.md). Both refusals
+  and both offers are authored cases, not new CLI recordings;
+  the other eight cases retain the historical recordings described in
+  [ADR 0403](adr/0403-friend-and-group-chats-in-the-chat-log.md#the-check-with-the-real-ai-clis).
+  This checks parsing and streaming, not the model's choice of an answer.
+  Report any real CLI comparison of the changed guidance separately.
+- Hold a shared answer after a tool and some words. Only the bot owner's
+  devices receive status and text, never the arguments, result or draft.
+  Inspect the federation sender as well as the receiving page. Private Ask
+  has no live progress. Check the one-line preview after a batch, an edit
+  and a deletion, including across a page boundary.
+- With both providers check room resumption after restart, separation from
+  another room and the owner's chat, and cold starts after compaction,
+  missing threads, edits, membership changes, model or account switches
+  and an unconfirmed proposal.
 - Use distinct private facts per bot. Inspect fake AI
   input for the right bot and full audience even on an owner's question.
   Delegate through the second of two bots to a friend's second bot.

@@ -823,8 +823,7 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
         assert_eq!(member(timeline, alice)["allow_bots"], false);
     }
     let draft = "Private draft about the car park.";
-    b.fakes
-        .review(&json!({"kind":"offer", "language":"en", "draft":draft}).to_string());
+    b.fakes.ask_owner(draft);
     let brief = "Ask Guide about times for the surprise party.";
     let public = "When can we meet?";
     a.fakes.review(&json!({"text":public}).to_string());
@@ -838,6 +837,9 @@ async fn remote_bot_access_requires_a_grant_and_only_reviewed_answers_cross_back
     assert_eq!(messages[0]["via_bot"], true);
     assert_eq!(messages[0]["text"], public);
     assert_eq!(messages[1]["kind"], "offer");
+    assert_eq!(messages[1]["text"], "Would you like me to check with them?");
+    assert!(!offered.to_string().contains(draft));
+    b.fakes.people(&[]);
     assert_eq!(messages[1]["author"], bob.user);
     assert_eq!(messages[1]["reply_to"], messages[0]["id"]);
     assert_eq!(bob.get(PEOPLE).await["pending"], json!([]));

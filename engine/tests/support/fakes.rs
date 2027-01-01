@@ -637,6 +637,7 @@ tools|people)
       case "$piece" in
       @hold) held review ;;
       @pause) sleep 0.05 ;;
+      @compact) say "{\"method\":\"thread/compacted\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\"}}" ;;
       @message) message=m3 ;;
       /*)
         n=$((n + 1))
@@ -976,6 +977,7 @@ people)
       case "$piece" in
       @hold) held review ;;
       @pause) sleep 0.05 ;;
+      @compact) say "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"session_id\":\"$session\",\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":122000}}" ;;
       @message) begin; answer= ;;
       /*) use "$piece" ;;
       *) delta "$piece"; answer="$answer$piece" ;;
@@ -1626,6 +1628,11 @@ impl Fakes {
             .map(|action| escaped(action) + "\n")
             .collect();
         fs::write(self.rec().join("people-actions"), lines).expect("write people actions");
+    }
+
+    pub fn ask_owner(&self, draft: &str) {
+        let args = json!({"text":"Would you like me to check with them?", "draft":draft});
+        self.people(&[format!("/ask_owner {args}")]);
     }
 
     /// What every later turn that answers a friend or a shared room writes

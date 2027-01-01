@@ -1,6 +1,10 @@
 # 0159 — Independent accounts and shared rooms
 
 - Status: proposed
+- Item 5 would be amended in part by
+  [0438](0438-room-refusals-in-the-bots-own-words.md) (proposed): offers only
+  for private information or owner decisions, and refusals as ordinary replies.
+  The original wording below is retained as history.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 5, a bot asked in a room has its owner's croffle tools.
 - Private rules, previews and standing approvals in items 5, 7 and 8

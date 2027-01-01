@@ -505,7 +505,7 @@ async fn private_batch_needs_a_separate_confirmation_and_decision_for_each_bot()
     bob.deny(PEOPLE, &all).await;
     all["via_bot"] = json!(false);
     bob.post(PEOPLE, &all).await;
-    fakes.review(&json!({"kind":"offer","language":"en","draft":private}).to_string());
+    fakes.ask_owner(private);
     for _ in 0..2 {
         people::tick(&state).await.expect("offer");
     }
@@ -695,7 +695,7 @@ async fn only_the_confirmed_question_reaches_the_owner_until_resolved() {
     let question = "When is the workshop?";
     bob.post(PEOPLE, &send(id, Some(&owner), question, false))
         .await;
-    fakes.review(&json!({"kind":"offer","language":"en","draft":private}).to_string());
+    fakes.ask_owner(private);
     people::tick(&state).await.expect("offer");
     let view = bob.get(PEOPLE).await;
     let offer = &room(&view, id)["messages"][3];

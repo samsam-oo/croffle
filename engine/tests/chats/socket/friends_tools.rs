@@ -222,10 +222,11 @@ async fn a_question_needs_fresh_consent_and_goes_out_at_once() {
     // One question even when the model repeats the call. The turn does not
     // wait: it ends before the friend's bot was asked.
     fakes.actions(&[ask.clone(), ask]);
-    let reply = json!({"kind":"reply", "text":"After 7 pm."});
-    let offer = json!({"kind":"offer", "language":"en", "draft":"Private draft"});
-    for (index, output) in [&reply, &offer].into_iter().enumerate() {
-        fakes.review(&output.to_string());
+    fakes.review(r#"{"kind":"reply","text":"After 7 pm."}"#);
+    for index in 0..2 {
+        if index == 1 {
+            fakes.ask_owner("Private draft");
+        }
         let approval = review(&mut client, session).await;
         client.send(decide(approval, true)).await;
         let sent = until(&mut client, "result").await;
@@ -257,6 +258,7 @@ async fn a_question_needs_fresh_consent_and_goes_out_at_once() {
         assert!(!view.to_string().contains("Private draft"));
         assert_eq!(jisu.get(PEOPLE).await["rooms"], json!([]));
     }
+    fakes.people(&[]);
     let prompt = fakes.record("review-codex-bravo");
     assert!(prompt.contains(PUBLIC));
     assert!(!prompt.contains(BRIEF) && !prompt.contains("Scout"));

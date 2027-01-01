@@ -975,7 +975,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   question goes into a private chat with that bot, new or continued, or into
   a shared chat if asked to. The answer comes back to the chat that asked
   as an automatic turn, which may not write memory. A shared bot reasons from
-  private context. Separately, only the requester's yes, on a card of the engine,
+  private context. It replies normally to greetings, jokes, teasing and questions
+  about itself. It has no model-selected `decline` form: when it cannot or
+  should not help, it replies briefly in its own words, without revealing or
+  hinting at private facts. Attempts to extract private information or bypass
+  protections get no offer. Offers are only for answers needing private
+  information or the owner's decision, not merely unknown public facts
+  (owner-directed 2027-01-02; proposed
+  [0438](docs/adr/0438-room-refusals-in-the-bots-own-words.md)).
+  The bot calls `/ask_owner` when the requester wants the owner consulted,
+  instead of selecting an `offer` answer. It writes the public confirmation
+  question itself (proposed [0437](docs/adr/0437-ask-the-owner-by-tool.md)).
+  Engine failure responses, internal-format blocking and the owner's own
+  **Decline** action stay unchanged.
+  Separately, only the requester's yes, on a card of the engine,
   sends a follow-up to its owner, who can approve the exact reply
   once, decline or answer in person.
   Trust the operator and host. A model can disclose too much; see the
@@ -986,15 +999,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafted in proposed
   [0403](docs/adr/0403-friend-and-group-chats-in-the-chat-log.md)): these chats
   use the same list, screen, search, folders, pins, hiding and archive as chats
-  with bots. They show how many have not read a post, who is typing and a bot's
-  reply as it is written. People can name the chat, reply, send images and files,
+  with bots. They show how many have not read a post and who is typing.
+  The engine now sends live bot text and work only to the bot owner's devices
+  in shared rooms. It supplies reply previews for the client; presentation
+  is separate (proposed [0416](docs/adr/0416-owner-only-room-progress.md)).
+  People can name the chat, reply, send images and files,
   edit, delete and react. Every new post alerts unless the chat is muted; in a
   private chat with a friend's bot, its answers follow the choice for replies.
   Up to 16 people can take part, eight with an older server. Whoever left
   can be invited again. Servers push posts over a live link and tell each other
   what they support; with an older server in the chat the app names whose it is.
-  No bot recalls or learns from these chats, and a turn that a friend or a room
-  started changes nothing a bot remembers.
+  A bot can resume its provider session only within the same room
+  (proposed [0417](docs/adr/0417-room-provider-sessions.md)). These chats
+  do not feed learning or cross-chat recall. A turn that a friend or a room
+  started changes nothing in bot memory.
   The earlier documents stay the truth. The engine copies them into the log and
   reads that only while all copies agree;
   [`rooms-in-log off`](README.md#pairing-and-operator-commands) goes back. Rooms
