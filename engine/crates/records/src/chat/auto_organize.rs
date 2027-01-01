@@ -1,6 +1,6 @@
 //! Account-wide automatic first-message titles and filing (default on).
-//! The title helper picks the folder too, in the same model run, and never
-//! reorganizes any other chat.
+//! The same title helper may file related eligible chats into an existing
+//! folder or a new root. It never sorts; every move has a separate undo.
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};

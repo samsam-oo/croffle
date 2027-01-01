@@ -50,7 +50,8 @@
 //!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n,
 //!   "file_count":n}}],
 //!   "rooms":[{"id":n,"room_id":"…","folder_id":n}],
-//!   "order":[{"kind":"chat"|"folder"|"room","id":n}]}`, folders
+//!   "order":[{"kind":"chat"|"folder"|"room","id":n}],
+//!   "auto_organize_undo_ids":[n]}`, folders
 //!   and chats oldest first. `rooms` maps local order IDs to the room IDs
 //!   of `/api/people`, excluding closed rooms and private worker copies.
 //!   A room at the root omits `folder_id`; `rooms` is absent when empty.
@@ -73,6 +74,10 @@
 //!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`
 //!   message with text instead, so the title follows that message without a
 //!   write. Imported titles are always literal, even [`NEW_CHAT`].
+//!   `auto_organize_undo_ids`, omitted when empty, lists unexpired automatic
+//!   filing undo IDs newest first. Each can be passed to `undo_organize`;
+//!   protected or changed results conflict without hiding older records.
+//!   These records survive later automatic and manual Organize runs.
 //!   `order` lists each chat, folder and room once, including nested and
 //!   archived items: those not yet placed first, the newest leading, then
 //!   the others as placed.
@@ -97,9 +102,11 @@
 //!   - `{"op":"fold","id":n,"closed":bool}` closes or opens a folder;
 //!   - `{"op":"hide","id":n,"hidden":bool}` hides a chat or shows it again;
 //!     hiding an archived chat takes it out of the archive;
-//!   - `{"op":"organize"}` files loose chats and puts folders first at
-//!     each level. It answers the undo ID, or 0 when it changed nothing;
-//!     `{"op":"undo_organize","id":n}` undoes it (`tree::organize`).
+//!   - `{"op":"organize"}` files eligible private chats, including those
+//!     previously filed automatically, and puts folders first at each level.
+//!     It answers the undo ID, or 0 when it changed nothing;
+//!     `{"op":"undo_organize","id":n}` undoes the latest manual Organize or
+//!     an independent automatic filing within one hour (`tree::organize`).
 //!
 //!   Each change commits with a `chat_tree` event (bot, session, and
 //!   approval 0, empty text) that tells devices to read the tree again.
@@ -279,6 +286,8 @@ struct Tree {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rooms: Vec<Room>,
     order: Vec<Entry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    auto_organize_undo_ids: Vec<i64>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -528,12 +537,19 @@ pub async fn load(state: &Services, friends: bool) -> Result<impl Serialize, Fau
         .fetch_all(&mut *tx)
         .await?;
     let order = entries(&mut tx, friends).await?;
+    let auto_organize_undo_ids = sqlx::query_scalar(
+        "SELECT id FROM croffle.chat_organized \
+         WHERE automatic AND created_at > now() - interval '1 hour' ORDER BY id DESC",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Tree {
         folders,
         chats,
         rooms,
         order,
+        auto_organize_undo_ids,
     })
 }
 
