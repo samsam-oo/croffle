@@ -40,7 +40,7 @@ export default {
   "policies.asking.missing": "이 봇의 되묻는 빈도를 아직 쓸 수 없어요.",
   "policies.asking.autonomous": "적게",
   "policies.asking.autonomous.hint":
-    "꼭 필요할 때만 물어요. 나머지는 되돌릴 수 있는 쪽으로 정하고 무엇을 정했는지 알려 줘요.",
+    "답 없이는 진행하기 어렵거나, 잘못 짐작하면 손해가 크거나 되돌리기 어려울 때만 물어요. 나머지는 되돌릴 수 있는 쪽으로 정하고 무엇을 정했는지 알려 줘요.",
   "policies.asking.balanced": "보통",
   "policies.asking.balanced.hint":
     "직접 알아낼 수 없고 답에 따라 결과가 크게 달라질 때 물어요.",

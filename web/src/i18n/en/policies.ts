@@ -45,7 +45,7 @@ export default {
     "How often this bot asks back is not available yet.",
   "policies.asking.autonomous": "Rarely",
   "policies.asking.autonomous.hint":
-    "Asks only when it must. Otherwise it picks something that can be undone and tells you what it assumed.",
+    "Asks only when it cannot go on properly without an answer, or when a wrong guess would cost a lot or be hard to undo. Otherwise it picks something that can be undone and tells you what it assumed.",
   "policies.asking.balanced": "Normally",
   "policies.asking.balanced.hint":
     "Asks when it cannot find out by itself and the answer changes the result a lot.",
