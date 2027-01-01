@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -280,6 +280,19 @@ describe("the avatar of a direct chat's row", () => {
     log(event("ai_delta", "More"));
     log(event("ai_delta", "And more"));
     expect(drawn).not.toHaveBeenCalled();
+  });
+});
+
+describe("a bot at work", () => {
+  it("is the ring on the avatar, and only what waits or ended stands at the end", () => {
+    const { log } = open(direct, [user(), started()]);
+    const plans = row(/^Plans/u);
+    expect(rings(plans)).toBe(1);
+    expect(plans).toHaveAccessibleName(/Replying/u);
+    expect(within(plans).getAllByTitle("Replying")).toHaveLength(1);
+    log(event("approval_requested", "/run ls"));
+    expect(rings(plans)).toBe(0);
+    expect(within(plans).getByTitle("Needs approval")).toBeVisible();
   });
 });
 

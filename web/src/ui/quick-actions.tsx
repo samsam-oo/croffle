@@ -90,6 +90,12 @@ const SETTLE_MS = 500;
 /** How far a finger may wander before the press counts as a scroll. */
 const SLOP_PX = 8;
 
+/** Where the menu of a `trigger` goes that a finger rests on. */
+function besideFinger(trigger: HTMLElement): Anchor {
+  const { left, right, top, bottom } = visiblePart(trigger);
+  return { left, right, top: top - TOUCH_GAP, bottom: bottom + TOUCH_GAP };
+}
+
 /**
  * Follows the finger of a `touchstart` on a trigger until it lifts, and calls
  * `show`, which returns whether the menu opened, once it has rested there: not
@@ -604,6 +610,7 @@ function Popup({
  */
 export function useMenu(): {
   readonly show: (session: Session) => void;
+  readonly close: () => void;
   readonly notify: (text: PlainKey) => void;
   readonly menu: ReactNode;
 } {
@@ -677,7 +684,7 @@ export function useMenu(): {
     </>
   );
 
-  return { show, notify: setNotice, menu };
+  return { show, close, notify: setNotice, menu };
 }
 
 /**
@@ -730,6 +737,10 @@ export function useLongPress(): (
  * returns to the trigger
  * before an action runs. Copy actions report "Copied." or "Copy failed." in a
  * status message.
+ * Where a long press may go on to something else, as to drag the row, `hold`
+ * opens the same menu by the trigger the finger rests on. It returns what closes
+ * the menu again, or null if there is nothing in it, and leaves the touch to the
+ * caller.
  */
 export function useQuickActions(): {
   open: (
@@ -737,9 +748,14 @@ export function useQuickActions(): {
     getActions: (beside: boolean) => readonly QuickAction[],
     options?: QuickActionsOptions,
   ) => void;
+  hold: (
+    trigger: HTMLElement,
+    getActions: () => readonly QuickAction[],
+    lift: QuickActionsOptions["lift"],
+  ) => (() => void) | null;
   menu: ReactNode;
 } {
-  const { show, menu } = useMenu();
+  const { show, close, menu } = useMenu();
   const followTouch = useLongPress();
 
   const open = useCallback(
@@ -793,11 +809,7 @@ export function useQuickActions(): {
       if ("touches" in event) {
         notePress({ pointerType: "touch", button: 0, ctrlKey: false });
         followTouch(event, () => {
-          const { left, right, top, bottom } = visiblePart(trigger);
-          return offer(
-            { left, right, top: top - TOUCH_GAP, bottom: bottom + TOUCH_GAP },
-            "touch",
-          );
+          return offer(besideFinger(trigger), "touch");
         });
         return;
       }
@@ -849,5 +861,29 @@ export function useQuickActions(): {
     [show, followTouch],
   );
 
-  return { open, menu };
+  const hold = useCallback(
+    (
+      trigger: HTMLElement,
+      getActions: () => readonly QuickAction[],
+      lift: QuickActionsOptions["lift"],
+    ) => {
+      const actions = getActions();
+      if (actions.length === 0) {
+        return null;
+      }
+      show({
+        actions,
+        trigger,
+        layer: dialogAt(trigger) ?? document.body,
+        anchor: besideFinger(trigger),
+        by: "touch",
+        lift,
+      });
+      haptic("selection");
+      return close;
+    },
+    [show, close],
+  );
+
+  return { open, hold, menu };
 }

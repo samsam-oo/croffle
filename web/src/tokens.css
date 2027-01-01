@@ -3719,8 +3719,9 @@
     -webkit-touch-callout: none;
   }
 
-  /* Its copy stands over the page meanwhile (ui/lift.ts). */
-  [data-lifted] {
+  /* Its copy stands over the page meanwhile (ui/lift.ts). The card of a
+   * dragged row has the attribute too, but a value. */
+  [data-lifted=""] {
     opacity: 0;
   }
 

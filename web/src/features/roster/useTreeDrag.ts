@@ -24,7 +24,7 @@ import {
   type Section,
 } from "./explorer";
 
-/** How long a finger rests on a row before it picks the row up. */
+/** How long a finger rests on a row before its menu opens. */
 const LONG_PRESS_MS = 400;
 /** Movement that starts a pointer drag, or gives a short touch to scrolling. */
 const SLOP_PX = 8;
@@ -378,6 +378,8 @@ function placeOf(items: readonly ChatRoot[], item: ChatRoot): number {
 /**
  * Moves chats, folders and rooms by dragging: a mouse or pen after a
  * small movement, a finger after a long press (a quick swipe still scrolls).
+ * The long press opens the row's menu (`hold`), which closes again as the finger
+ * moves on with the row; a row without one is picked up at once.
  * A drop lands above or below the row it rests on, in that row's section,
  * or in a folder on its middle third. On an area marked by
  * `bindPin` a chat is only pinned or unpinned. An item resting on a
@@ -396,6 +398,7 @@ export function useTreeDrag({
   closed,
   expand,
   apply,
+  hold,
 }: {
   /** What holds every row, there from the first render on. */
   readonly list: RefObject<HTMLElement | null>;
@@ -407,6 +410,8 @@ export function useTreeDrag({
   readonly closed: ReadonlySet<number>;
   readonly expand: (folderId: number) => void;
   readonly apply: (changes: readonly TreeChange[]) => void;
+  /** Opens the menu of `item` by its row; returns what closes it, if any. */
+  readonly hold: (item: ChatRoot, row: HTMLElement) => (() => void) | null;
 }): TreeDrag {
   const [moving, setMoving] = useState<{
     readonly held: ChatRoot;
@@ -420,7 +425,7 @@ export function useTreeDrag({
   const announce = useCallback((say: () => string) => {
     setAnnounced({ say });
   }, []);
-  const current = { explorer, canChange, closed, expand, apply };
+  const current = { explorer, canChange, closed, expand, apply, hold };
   const latest = useRef(current);
   const pending = useRef<Pending>({
     press: null,
@@ -595,6 +600,8 @@ export function useTreeDrag({
     let y = startY;
     let active = false;
     let carried = false;
+    /** Closes the menu the press opened, until it turns into a drag. */
+    let shut: (() => void) | null = null;
     let timer: number | undefined;
     let frame = 0;
     let scroller: HTMLElement | null = null;
@@ -658,6 +665,11 @@ export function useTreeDrag({
       setMoving({ held, by: "drag" });
       setSpot(null);
     };
+    const pickUp = () => {
+      lift();
+      if ("vibrate" in navigator) navigator.vibrate(10);
+      haptic("lift");
+    };
     const edgeScroll = () => {
       frame = 0;
       if (scroller === null) return;
@@ -681,7 +693,12 @@ export function useTreeDrag({
       y = clientY;
       if (!carried) {
         const away = Math.hypot(x - startX, y - startY) >= SLOP_PX;
-        if (!active) {
+        if (shut !== null && away) {
+          shut();
+          shut = null;
+          pickUp();
+        }
+        if (!active && shut === null) {
           if (!away) return;
           if (touch) {
             // A swipe before the long press scrolls instead.
@@ -700,7 +717,7 @@ export function useTreeDrag({
       }
     };
     const drop = (ended: Event) => {
-      if (active && ended.cancelable) ended.preventDefault();
+      if ((active || shut !== null) && ended.cancelable) ended.preventDefault();
       if (carried) {
         // Recheck the release point after scroll, expansion or a tree change.
         const target = hitTest();
@@ -715,9 +732,9 @@ export function useTreeDrag({
     window.addEventListener("blur", stop, { signal });
     if (touch) {
       timer = window.setTimeout(() => {
-        lift();
-        if ("vibrate" in navigator) navigator.vibrate(10);
-        haptic("lift");
+        shut = latest.current.hold(held, row);
+        if (shut === null) pickUp();
+        else box.suppressClick = true;
       }, LONG_PRESS_MS);
       // A touch stays with its original element even if a render removes it.
       const target = event.target as HTMLElement;
