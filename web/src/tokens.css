@@ -313,6 +313,80 @@
     contain: layout style;
     border-top: --spacing(1) solid transparent;
   }
+
+  /* Rows of activity in a row stand as close as their line runs through. */
+  & > [data-above] {
+    border-top-width: 0;
+  }
+}
+
+/*
+ * A box whose first line, 32px high, starts with an icon of a run of activity
+ * (ActivityRow), in a column as wide as that of the avatars. A thin line joins
+ * the icons without touching them: with `data-above` this box draws the part
+ * down to its icon, with `data-below` the one from there to its own end, also
+ * past what is opened in it. `data-dot` is for a dot in place of the icon.
+ */
+@utility activity-node {
+  --mark: 1rem;
+  --from-icon: calc(1rem - var(--mark) / 2 - 3px);
+
+  position: relative;
+
+  &[data-dot] {
+    --mark: 0.3125rem;
+  }
+
+  &[data-above]::before,
+  &[data-below]::after {
+    content: "";
+    position: absolute;
+    left: calc(1rem - 0.5px);
+    width: 1px;
+    background-color: --alpha(var(--color-muted-foreground) / 50%);
+    pointer-events: none;
+
+    @media (width >= 64rem) {
+      left: calc(0.75rem - 0.5px);
+    }
+  }
+
+  &[data-above]::before {
+    top: 0;
+    height: var(--from-icon);
+  }
+
+  &[data-below]::after {
+    top: calc(2rem - var(--from-icon));
+    bottom: 0;
+  }
+}
+
+/* The dot of a step that is done, as wide as `activity-node` has it. */
+@utility activity-dot {
+  width: 0.3125rem;
+  height: 0.3125rem;
+  border-radius: 9999px;
+  background-color: var(--color-muted-foreground);
+}
+
+/* What is opened in a row of activity stands below the words of its line. */
+@utility activity-body {
+  padding-left: 2.75rem;
+
+  @media (width >= 64rem) {
+    padding-left: 2rem;
+  }
+}
+
+/*
+ * A button that is a whole row of activity. It is as low as every other row
+ * for a finger too (owner's choice), across the full width of the log.
+ */
+@utility activity-control {
+  &[data-slot="button"] {
+    min-height: 2rem;
+  }
 }
 
 /*
@@ -438,6 +512,52 @@
   translate: 0 1px;
 }
 
+/* The menu of a long press: wide, with tall rows, over a page that shows
+ * through. */
+@utility touch-menu {
+  min-width: 15.625rem;
+  background-color: color-mix(in oklab, var(--popover) 88%, transparent);
+  backdrop-filter: blur(1.5rem);
+
+  & [role="menuitem"] {
+    min-height: 2.875rem;
+    outline-offset: -2px;
+  }
+
+  @media (forced-colors: active) {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
+/* What dims and blurs the page under a lifted message (ui/lift.ts). */
+@utility lift-scrim {
+  background-color: var(--overlay);
+  backdrop-filter: blur(0.5rem);
+  animation: fade-in 200ms var(--ease-enter);
+}
+
+/* The lifted message comes a little closer, and up if its menu needs room. */
+@utility lift-card {
+  scale: var(--lift-scale);
+  translate: 0 var(--lift-y);
+  transform-origin: var(--lift-origin);
+  animation: lift-in 200ms var(--ease-standard);
+
+  /* What is in the copy has arrived. */
+  & * {
+    animation: none;
+  }
+}
+
+@keyframes lift-in {
+  from {
+    scale: 1;
+    translate: 0 0;
+    box-shadow: none;
+  }
+}
+
 /*
  * The name of the chat list's Organize button slides open to its own width,
  * nothing else. Its one child clips the text and has no padding of its own.
@@ -536,7 +656,7 @@
 
   /* On a wide Mac window also the strip above the rail's row. */
   [data-slot="window-workspace"] > & {
-    --side: 6rem;
+    --side: max(6rem, 6rem / var(--app-zoom, 1));
     min-height: 4.5rem;
 
     /* Tauri checks the hit element, not its ancestors. Let the whole banner
@@ -601,12 +721,70 @@
     calc(var(--spacing) * 2) 0;
 }
 
+/* On the line of a chat's floating header below lg, beside Back. */
+@utility header-line {
+  top: 0.5rem;
+  height: 2.75rem;
+}
+
 /* Room for Back and Forward, which float at the wide pane's top left. */
 @utility pane-lead {
   padding-left: 5rem;
 
   @media (pointer: coarse) {
     padding-left: 7rem;
+  }
+}
+
+/*
+ * Below lg, what a chat's header has over its log: the heading and, in
+ * `floating-buttons`, the round buttons beside it, whichever page draws them.
+ * Almost opaque instead of a blur of the log behind, which would be drawn
+ * again for each frame of a scroll.
+ */
+@utility floating-chip {
+  min-height: 2.75rem;
+  color: var(--foreground);
+  background-color: color-mix(in srgb, var(--input) 92%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--foreground) 7%, transparent),
+    var(--elevation-sm);
+
+  &:is(button):active {
+    background-color: var(--secondary);
+  }
+
+  @media (hover: hover) {
+    &:is(button):hover {
+      background-color: var(--secondary);
+    }
+  }
+}
+
+@utility floating-buttons {
+  & > button,
+  & .screen-trigger {
+    width: 2.75rem;
+    height: 2.75rem;
+    margin: 0;
+
+    &:not([aria-pressed="true"]) {
+      @apply floating-chip;
+    }
+  }
+}
+
+/* The bot's name or the status after the title, which keeps the larger part
+ * of the pill. */
+@utility pill-aside {
+  flex-shrink: 0;
+  max-width: clamp(4rem, 45vw - 5rem, 8rem);
+}
+
+/* The smallest phones, where the title needs the room of the bot's name. */
+@custom-variant phone-small {
+  @media (width < 22.5rem) {
+    @slot;
   }
 }
 
@@ -666,11 +844,25 @@
 }
 
 /*
- * A toast's distance above the bottom edge: 6rem over the visible
- * viewport's bottom, so an open keyboard never covers it.
+ * A toast's distance above the bottom edge: at least 6rem over the visible
+ * viewport's bottom, so an open keyboard never covers it, and clear of the
+ * message field, however tall, and of the phone's tabs. A browser that cannot
+ * tell where those are leaves room for a phone's field with one line.
  */
 @utility toast-offset {
   bottom: calc(6rem + var(--keyboard-inset));
+
+  @media (width < 64rem) {
+    bottom: calc(10.25rem + var(--bottom-gap) + var(--keyboard-inset));
+  }
+
+  @supports (bottom: anchor(--message-field top, 0px)) {
+    bottom: max(
+      6rem + var(--keyboard-inset),
+      anchor(--message-field top, 0px) + 0.75rem,
+      anchor(--workspace-tabs top, 0px) + 0.75rem
+    );
+  }
 }
 
 /* Use on the last row or fixed controls, not their containing pane. */
@@ -685,18 +877,6 @@
   scroll-padding-bottom: var(--bottom-gap);
 }
 
-@utility sheet-footer-inset {
-  &::after {
-    position: absolute;
-    top: 100%;
-    inset-inline: 0;
-    height: var(--bottom-gap);
-    background-color: inherit;
-    pointer-events: none;
-    content: "";
-  }
-}
-
 /* The bottom bar's targets already have equal padding above and below.
  * Reserve just the part of the home indicator not covered by the keyboard. */
 @utility nav-bottom {
@@ -707,6 +887,7 @@
  * outer edge, even when the tabs no longer contribute any height. */
 @utility workspace-tabs {
   display: grid;
+  anchor-name: --workspace-tabs;
 
   html[data-keyboard-open] & {
     display: none;
@@ -766,7 +947,13 @@
 /* Around the message field and its buttons. From `lg` up, one line of text
  * and the buttons beside it make a 42px pill. */
 @utility composer-box {
+  anchor-name: --message-field;
   padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+
+  /* That of a new chat is far up its page: a toast goes below it. */
+  .new-chat-compose & {
+    anchor-name: none;
+  }
 
   @media (pointer: coarse) {
     padding-block: 0.25rem;
@@ -811,10 +998,11 @@
 /*
  * The chat's message field: at most 6rem tall, as any field, but on a very
  * short visible viewport (a phone on its side, over its keyboard) never so
- * tall that the thread above it gets less than 2.5rem. Around the field go
- * the chat header (3.5rem on such a screen), the composer's padding and
- * model row (4.5rem), and what `composer-stacked`, `composer-images` and
- * `composer-quoted` add.
+ * tall that the thread above it shows less than 4.75rem: a line of the last
+ * message, its time and the room under it. Around the field go what the chat header
+ * covers of the thread (`--log-head`, 3.75rem on such a screen), the
+ * composer's padding and model row (4.5rem), and what `composer-stacked`,
+ * `composer-images` and `composer-quoted` add.
  * Never under a touch target (2.75rem); the field scrolls beyond. Beside a
  * mouse one line is as tall as the buttons, in the size of the messages.
  * Bound to the element, so it outweighs the field's own `max-h-24` in any
@@ -824,7 +1012,7 @@
   &:is(textarea) {
     max-height: clamp(
       2.75rem,
-      var(--viewport-height) - 10.5rem - var(--composer-row, 0rem) -
+      var(--viewport-height) - 13rem - var(--composer-row, 0rem) -
         var(--composer-images, 0rem) - var(--composer-quote, 0rem),
       var(--composer-most, 6rem)
     );
@@ -930,14 +1118,14 @@
 /*
  * A composer with images. Their strip has a line of its own over the message
  * field (3.75rem) while the chat header, the strip, and a one-line composer
- * (15.5rem, and `composer-stacked`) fit the visible viewport; else it moves
+ * (15.75rem, and `composer-stacked`) fit the visible viewport; else it moves
  * beside the field, where it adds 0.75rem at most and scrolls sideways.
  * `--composer-spare` is the switch: far more than any length here while they
  * fit, else negative, so a `clamp()` around it takes one end or the other.
  */
 @utility composer-images {
   --composer-spare: calc(
-    (var(--viewport-height) - 15.5rem - var(--composer-row, 0rem)) * 1000
+    (var(--viewport-height) - 15.75rem - var(--composer-row, 0rem)) * 1000
   );
   --composer-images: clamp(0.75rem, var(--composer-spare), 3.75rem);
 }
@@ -985,6 +1173,9 @@
  */
 @utility chat-pane {
   @media (width < 64rem) {
+    /* What the floating header takes of the log, with the fade under it;
+     * less on a short screen, down to 0.5rem below the header. */
+    --log-head: clamp(3.75rem, var(--viewport-height) / 8, 5rem);
     contain: size style;
   }
 
@@ -1119,6 +1310,69 @@
       max-height: 100%;
     }
 
+    /* Attachments have no line of their own: they go beside the field. */
+    :where([data-pane-room~="cramped"])
+      &
+      [data-slot="composer-content"]:where(:has(> ul)) {
+      flex-flow: row wrap;
+      align-items: flex-end;
+
+      & > ul {
+        width: max(6.5rem, 33%);
+        margin-bottom: 0;
+      }
+
+      & > [data-slot="message-field"] {
+        flex: 1 1 0;
+
+        &::before {
+          height: 2.75rem;
+        }
+      }
+
+      & > [data-slot="composer-actions"] {
+        flex-basis: 100%;
+      }
+
+      & textarea {
+        max-height: clamp(
+          2.75rem,
+          var(--viewport-height) - var(--edge-top) - 14.5rem,
+          22rem
+        );
+      }
+    }
+
+    /* Nor do the buttons over the lowest keyboards: one line, one row. */
+    :where([data-pane-room~="shallow"]) & [data-slot="composer-content"] {
+      flex-flow: row nowrap;
+      align-items: flex-end;
+
+      & > [data-slot="message-field"] {
+        flex: 1 1 0;
+
+        &::before {
+          height: 2.75rem;
+        }
+      }
+
+      & > [data-slot="composer-actions"] {
+        flex-basis: auto;
+      }
+
+      & textarea {
+        max-height: 2.75rem;
+      }
+    }
+
+    /* The model beside that row takes no more than its own width. */
+    :where([data-pane-room~="flat"][data-pane-room~="shallow"])
+      &
+      > [data-slot="composer-model"] {
+      flex-basis: auto;
+      max-width: 50%;
+    }
+
     /* The model can now sit near the top before text grows. Its menus
      * still open upward, so use that starting room, not the whole screen. */
     & .composer-menu {
@@ -1235,22 +1489,24 @@
 }
 
 /*
- * A detail sheet (DetailSheet) is as tall as its content, up to 1.5rem under
+ * A dialog on a phone is a sheet as tall as its content, up to 1.5rem under
  * the top of the visible viewport, so some scrim stays to press. Where that
  * leaves less than 20rem, such as over the keyboard on a phone on its side,
  * it takes the whole height. The part of the sheet behind the keyboard comes
  * on top. Bound to the sheet, so it outweighs the sheet's own `max-h-full` in
  * any order.
  */
-@utility detail-sheet-height {
+@utility dialog-sheet-height {
   &:is([data-variant="bottom-sheet"]) {
     max-height: min(100%, max(100% - 1.5rem, 20rem + var(--keyboard-inset)));
   }
 }
 
-/* Its title scrolls beyond a fifth of the visible viewport. */
-@utility detail-sheet-title {
+/* A very long title scrolls beyond a fifth of the visible viewport. */
+@utility dialog-title-scroll {
   max-height: clamp(1.5rem, var(--viewport-height) * 0.2, 6rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* At enlarged text sizes even the decorative icons can crowd out a name. */
@@ -1615,11 +1871,14 @@
 }
 
 /*
- * From `lg` up a chat's header floats over its log. The first message starts
- * below it, and what the browser or a link scrolls to stays clear of it and
+ * A chat's header floats over its log. The first message starts below it, and
+ * what the browser or a link scrolls to stays clear of it and, from `lg` up,
  * of the fade over the composer. useMessageLog reads the same scroll padding.
  */
 @utility log-clear {
+  --log-top: var(--log-head, 5rem);
+  scroll-padding-block: var(--log-top) 0.75rem;
+
   @media (width >= 64rem) {
     --log-top: 5rem;
     scroll-padding-block: var(--log-top) 2rem;
@@ -1636,15 +1895,26 @@
 }
 
 @utility log-clear-start {
-  @media (width >= 64rem) {
-    padding-top: var(--log-top);
+  padding-top: var(--log-top);
+}
+
+/* The fade over the start of a log, as tall as what the header takes. */
+@utility log-head {
+  height: var(--log-head, 5rem);
+}
+
+/* Something stands between the header and the log, so on a phone, with its
+ * little room, the log need not clear the header too. */
+@utility log-below {
+  @media (width < 64rem) {
+    --log-head: 1rem;
   }
 }
 
 /* What scrolls melts into the pane under the floating header
  * controls and just above the composer, without a hard edge. */
 @utility floating-fade {
-  --from: var(--background);
+  --from: var(--fade, var(--background));
   background-image: linear-gradient(
     to bottom,
     var(--from) 38%,
@@ -1653,6 +1923,10 @@
     color-mix(in srgb, var(--from) 18%, transparent) 88%,
     transparent
   );
+}
+
+@utility fade-sidebar {
+  --fade: var(--sidebar);
 }
 
 /* The front avatar of a pair is set off by the color behind it,
@@ -2132,12 +2406,13 @@
   }
 
   /* Above the rail's first row: a gap, or on a wide Mac window a strip beside
-   * the window buttons and what remains of the gap. */
+   * the window buttons and what remains of the gap. Zoomed out (`--app-zoom`)
+   * it still clears the buttons, which keep their size. */
   --rail-strip: 0px;
   --rail-gap: 1rem;
 
   [data-slot="window-workspace"] > & {
-    --rail-strip: 2rem;
+    --rail-strip: max(2rem, 2rem / var(--app-zoom, 1));
     --rail-gap: 0.25rem;
   }
 
@@ -2161,7 +2436,7 @@
 
 @utility rail-strip {
   height: var(--rail-strip);
-  padding-left: 5rem;
+  padding-left: calc(5rem / var(--app-zoom, 1));
 }
 
 @utility rail-gap {
@@ -2574,9 +2849,28 @@
   width: 10rem;
 }
 
-/* Leave room for the first row's focus outline below search. */
+/* Leave room for the first row's focus outline below search. A drag past
+ * either end stays in the list, except where the rail around it may have to
+ * scroll too: on a short screen, or over a phone's keyboard. */
 @utility roster-scroll {
   scroll-padding-top: 0.25rem;
+  overscroll-behavior-y: contain;
+
+  @media (width < 64rem) and (height < 32rem) {
+    overscroll-behavior-y: auto;
+  }
+
+  @media (width < 64rem) {
+    html[data-keyboard-open] & {
+      overscroll-behavior-y: auto;
+    }
+  }
+}
+
+/* Creating a bot: a focused field stops above the buttons at the bottom, with
+ * their padding, the home indicator and the field's focus outline. */
+@utility create-bot-scroll {
+  scroll-padding-bottom: calc(5rem + var(--bottom-gap));
 }
 
 /* Readable width of the pairing screen. */
@@ -2728,24 +3022,19 @@
 }
 
 /*
- * The dialogs that add an MCP server or an integration: 448px wide, or the
- * width a narrow screen leaves. Bound to the panel, so it outweighs the
- * panel's own responsive widths in any order.
+ * The widths of a centered dialog: 400px for a question, 448px for a form or
+ * details, 672px for a page, or what a narrow window leaves.
  */
-@utility mcp-dialog-width {
-  &:is([data-slot="dialog-content"]) {
-    width: min(28rem, 100%);
-  }
+@utility dialog-confirm-width {
+  width: min(25rem, 100%);
 }
 
-/*
- * The dialog about the node on this computer: 672px wide, or the width a
- * narrow window leaves. Bound to the panel, as `mcp-dialog-width` is.
- */
-@utility node-dialog-width {
-  &:is([data-slot="dialog-content"]) {
-    width: min(42rem, 100%);
-  }
+@utility dialog-form-width {
+  width: min(28rem, 100%);
+}
+
+@utility dialog-wide-width {
+  width: min(42rem, 100%);
 }
 
 /*
@@ -3209,7 +3498,8 @@
    * in the macOS app (marked by native/) the 28px title bar, which shows
    * only its window buttons, over the page. `--titlebar-height` is that
    * title bar alone, 0 everywhere else. `--edge-top` is what `edge-top`
-   * keeps clear: `--safe-top`, or 0 below something else at the top.
+   * keeps clear: `--safe-top`, or 0 below something else at the top. The
+   * buttons keep their size when the app zooms the page, by `--app-zoom`.
    */
   :root {
     --titlebar-height: 0px;
@@ -3218,7 +3508,7 @@
   }
 
   html[data-croffle-mac="true"] {
-    --titlebar-height: 1.75rem;
+    --titlebar-height: calc(1.75rem / var(--app-zoom, 1));
     --safe-top: var(--titlebar-height);
   }
 
@@ -3327,9 +3617,13 @@
   [data-slot="quick-actions"],
   [data-slot="format-tools"],
   [data-slot="viewer-options"],
-  [data-slot="settings-select-list"] {
+  [data-slot="settings-select-list"],
+  [data-slot="tooltip"] {
     top: var(--popup-y, 0px);
     left: var(--popup-x, 0px);
+    /* What place() keeps clear of, resolved to px for it. */
+    scroll-margin: var(--safe-top) env(safe-area-inset-right) var(--home-inset)
+      env(safe-area-inset-left);
   }
 
   /*
@@ -3341,13 +3635,9 @@
     /* Undo a popover's own `inset: 0`. */
     right: auto;
     bottom: auto;
-    max-height: calc(var(--viewport-height) - 1rem);
-  }
-
-  /* The auto edges undo a popover's own `inset: 0`. */
-  [data-slot="viewer-options"] {
-    right: auto;
-    bottom: auto;
+    max-height: calc(
+      var(--viewport-height) - var(--safe-top) - var(--home-inset) - 1rem
+    );
   }
 
   /*
@@ -3356,6 +3646,11 @@
    */
   [data-held] {
     -webkit-touch-callout: none;
+  }
+
+  /* Its copy stands over the page meanwhile (ui/lift.ts). */
+  [data-lifted] {
+    opacity: 0;
   }
 
   /*

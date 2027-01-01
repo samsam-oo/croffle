@@ -75,7 +75,8 @@ export function PersonRow({
         aria-label={profile ? t("people.profile.edit") : undefined}
         aria-describedby={profile ? identity : undefined}
         className="
-          min-w-0 flex-1 gap-3 rounded-xl px-0 py-2 text-left text-foreground
+          -mx-3 min-w-0 flex-1 gap-3 rounded-xl px-3 py-2 text-left
+          text-foreground
           data-held:select-none
           max-lg:text-base
         "

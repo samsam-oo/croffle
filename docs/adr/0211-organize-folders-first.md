@@ -3,6 +3,7 @@
 - Status: proposed
 - Date: 2026-12-27
 - Deciders: project owner
+- 2026-12-31: amended by proposed [0391](0391-strict-filing-and-a-folder-with-the-title.md).
 - Supersedes only the one-level folder restriction of
   [0074](0074-flat-chats-folders-and-a-helper-model.md).
 

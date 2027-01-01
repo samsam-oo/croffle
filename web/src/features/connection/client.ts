@@ -80,6 +80,8 @@ import {
   NEW_CHAT_TITLE,
   type Placement,
   checkChange,
+  keepById,
+  keepTree,
   isPlacement,
   place,
   validFolderMoves,
@@ -241,7 +243,7 @@ export interface Snapshot {
 type Resource = "bots" | "nodes" | "devices" | "tree";
 type Blocked = "unsupported" | "failed" | null;
 
-/** A step of a move, shown until the engine's tree tells its outcome. */
+/** A step of a placement, shown until the engine's tree tells its outcome. */
 interface Move {
   readonly change: Placement;
   /**
@@ -457,6 +459,14 @@ export class EngineClient {
     devices: 0,
     tree: 0,
   };
+  /**
+   * The newest read of each resource while it is under way, and whether
+   * something changed since that asks for one more.
+   */
+  readonly #reading = new Map<
+    Resource,
+    { readonly request: number; again: boolean }
+  >();
   /** Resources whose newest read failed; the next invalidation retries them. */
   readonly #unread = new Set<Resource>();
 
@@ -891,7 +901,8 @@ export class EngineClient {
             ? device
             : { ...device, name: node.name };
         });
-        this.#fetch("devices");
+        // Replaces a list from before the ack that is still in flight.
+        this.#fetch("devices", true);
       },
       inWords(showFailure),
     );
@@ -925,7 +936,7 @@ export class EngineClient {
         ) {
           this.#nodes = this.#nodes.filter(left);
           // Replaces a node list from before the ack that is still in flight.
-          this.#fetch("nodes");
+          this.#fetch("nodes", true);
         }
       },
     );
@@ -959,8 +970,8 @@ export class EngineClient {
     const result = this.#act(
       (key) => api.createBot(key, checked, ai, imported),
       (sessionId) => {
-        this.#fetch("bots");
-        this.#fetch("tree");
+        this.#fetch("bots", true);
+        this.#fetch("tree", true);
         onCreated(sessionId);
       },
       imported === undefined ? undefined : showImportFailure,
@@ -1170,11 +1181,12 @@ export class EngineClient {
   }
 
   /**
-   * Reloads the tree; resolves once this read or a newer one settled, to
-   * whether it was read.
+   * Reloads the tree after a change, without waiting for a read from before
+   * it; resolves once this read or a newer one settled, to whether it was
+   * read.
    */
   #reloadTree(): Promise<boolean> {
-    this.#fetch("tree");
+    this.#fetch("tree", true);
     if (this.#key === "") {
       return Promise.resolve(false);
     }
@@ -1511,6 +1523,19 @@ export class EngineClient {
       this.#trailing ??= window.setTimeout(() => {
         this.#emit(!this.#unsettled);
       }, left);
+    }
+  }
+
+  /** Publishes what a read brought, if anything: most find all as it was. */
+  #emitRead(): void {
+    const now = this.#snapshot;
+    const next = this.#build();
+    if (
+      (Object.keys(next) as (keyof Snapshot)[]).some(
+        (field) => next[field] !== now[field],
+      )
+    ) {
+      this.#emit();
     }
   }
 
@@ -1887,6 +1912,7 @@ export class EngineClient {
     this.#moved = null;
     this.#sending = Promise.resolve();
     this.#unread.clear();
+    this.#reading.clear();
     this.#events = [];
     this.#open.clear();
     this.#published = [];
@@ -2402,7 +2428,7 @@ export class EngineClient {
   #applyBots(bots: readonly Bot[]): void {
     const tree = this.#tree;
     const previous = this.#bots;
-    this.#bots = bots;
+    this.#bots = keepById(previous, bots);
     this.#botsRead = true;
     if (tree === null || previous.length === 0) return;
 
@@ -2457,10 +2483,10 @@ export class EngineClient {
     this.#moves = this.#moves.filter(
       ({ settled }) => settled === null || settled >= request,
     );
-    this.#tree = {
+    this.#tree = keepTree(this.#tree, {
       ...tree,
       chats: tree.chats.map((chat) => this.#withSeen(chat)),
-    };
+    });
   }
 
   /**
@@ -2588,21 +2614,37 @@ export class EngineClient {
   }
 
   /**
-   * Reloads one resource; only the newest response is applied. While online,
-   * a read that gets no answer is told until every failed read succeeded;
-   * once the connection is lost too, it is that one problem.
+   * Reloads one resource; only the newest response is applied. While a read
+   * is under way, all that changes meanwhile is read once more after it,
+   * unless `now` replaces it at once. While online, a read that gets no
+   * answer is told until every failed read succeeded; once the connection is
+   * lost too, it is that one problem.
    */
-  #fetch(resource: Resource): void {
+  #fetch(resource: Resource, now = false): void {
     const key = this.#key;
     if (key === "") {
       return;
     }
+    const before = this.#reading.get(resource);
+    // A read that a change made here outdated says nothing more.
+    if (!now && before?.request === this.#requests[resource]) {
+      before.again = true;
+      return;
+    }
     this.#requests[resource] += 1;
     const request = this.#requests[resource];
+    const read = { request, again: false };
+    this.#reading.set(resource, read);
     const fresh = () =>
       key === this.#key && request === this.#requests[resource];
+    const ended = () => {
+      if (this.#reading.get(resource) !== read) return;
+      this.#reading.delete(resource);
+      if (read.again) this.#fetch(resource);
+    };
     const failed = (error: unknown) => {
-      if (fresh()) {
+      // The read that follows tells whether it still fails.
+      if (fresh() && !read.again) {
         this.#unread.add(resource);
         if (error instanceof api.RequestError) {
           if (resource === "devices" && error.status === 403) {
@@ -2620,6 +2662,7 @@ export class EngineClient {
           this.#release(request, false);
         }
       }
+      ended();
     };
     const succeeded = () => {
       this.#unread.delete(resource);
@@ -2633,9 +2676,10 @@ export class EngineClient {
           if (fresh()) {
             succeeded();
             this.#applyTree(tree, request);
-            this.#emit();
+            this.#emitRead();
             this.#release(request, true);
           }
+          ended();
         }, failed);
         return;
       case "bots":
@@ -2643,27 +2687,30 @@ export class EngineClient {
           if (fresh()) {
             succeeded();
             this.#applyBots(bots);
-            this.#emit();
+            this.#emitRead();
           }
+          ended();
         }, failed);
         return;
       case "nodes":
         api.listNodes(key).then(({ nodes, defaultBrowser }) => {
           if (fresh()) {
             succeeded();
-            this.#nodes = nodes;
+            this.#nodes = keepById(this.#nodes, nodes);
             this.#defaultBrowser = defaultBrowser;
-            this.#emit();
+            this.#emitRead();
           }
+          ended();
         }, failed);
         return;
       case "devices":
         api.listDevices(key).then((devices) => {
           if (fresh()) {
             succeeded();
-            this.#devices = devices;
-            this.#emit();
+            this.#devices = keepById(this.#devices, devices);
+            this.#emitRead();
           }
+          ended();
         }, failed);
         return;
     }

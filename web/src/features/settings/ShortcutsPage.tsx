@@ -1,11 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import {
-  Keyboard,
-  RotateCcw,
-  Search,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
+import { RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -24,15 +18,8 @@ import {
   Button,
   changeShortcuts,
   composes,
+  ConfirmDialog,
   defaultBindings,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
   isShortcutChanged,
   LiveSearchInput,
   resetShortcuts,
@@ -49,6 +36,7 @@ import {
   type Binding,
   type Shortcut,
 } from "../../ui";
+import { zoomsPage } from "../../zoom";
 import { useQuickChatShortcutError } from "./useQuickChatShortcut";
 import {
   bindingsLeft,
@@ -426,9 +414,12 @@ function ResetAll({
   readonly onReturnFocus: () => void;
 }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
   return (
-    <Dialog>
-      <DialogTrigger asChild>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
         <Button
           variant="outline"
           size="sm"
@@ -437,35 +428,25 @@ function ResetAll({
           <RotateCcw aria-hidden="true" className="size-4" />
           {t("shortcuts.resetAll")}
         </Button>
-      </DialogTrigger>
-      <DialogContent
-        closeLabel={t("common.close")}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-        onCloseAutoFocus={(event) => {
-          // The button that opened it has nothing left to do.
-          if (SHORTCUTS.some(isShortcutChanged)) return;
-          event.preventDefault();
-          onReturnFocus();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{t("shortcuts.resetAll.title")}</DialogTitle>
-          <DialogDescription>{t("shortcuts.resetAll.hint")}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("shortcuts.cancel")}</Button>
-          </DialogClose>
-          <DialogClose asChild>
-            <Button variant="destructive" onClick={onReset}>
-              {t("shortcuts.resetAll")}
-            </Button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={t("shortcuts.resetAll.title")}
+      description={t("shortcuts.resetAll.hint")}
+      confirm={t("shortcuts.resetAll")}
+      destructive
+      onConfirm={() => {
+        setOpen(false);
+        onReset();
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+      onCloseAutoFocus={(event) => {
+        // The button that opened it has nothing left to do.
+        if (SHORTCUTS.some(isShortcutChanged)) return;
+        event.preventDefault();
+        onReturnFocus();
+      }}
+    />
   );
 }
 
@@ -486,47 +467,41 @@ function ShortcutFilters({
 }) {
   const t = useT();
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div
+    <div className="flex flex-wrap items-center gap-2">
+      <div
+        className="
+          relative min-w-0 flex-1
+          max-lg:basis-full
+        "
+      >
+        <Search
+          aria-hidden="true"
           className="
-            relative min-w-0 flex-1
-            max-lg:basis-full
+            pointer-events-none absolute inset-y-0 left-3 my-auto size-4
+            text-muted-foreground
           "
-        >
-          <Search
-            aria-hidden="true"
-            className="
-              pointer-events-none absolute inset-y-0 left-3 my-auto size-4
-              text-muted-foreground
-            "
-          />
-          <LiveSearchInput
-            ref={search}
-            aria-label={t("shortcuts.search")}
-            placeholder={t("shortcuts.search.placeholder")}
-            value={query}
-            onChange={(event) => {
-              onQuery(event.target.value);
-            }}
-            className="rounded-full pl-10"
-          />
-        </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          aria-pressed={onlyChanged}
-          onClick={onFilter}
-          className="gap-2 rounded-full"
-        >
-          <SlidersHorizontal aria-hidden="true" className="size-4" />
-          {t("shortcuts.onlyChanged")} <span>{formatNumber(count)}</span>
-        </Button>
+        />
+        <LiveSearchInput
+          ref={search}
+          aria-label={t("shortcuts.search")}
+          placeholder={t("shortcuts.search.placeholder")}
+          value={query}
+          onChange={(event) => {
+            onQuery(event.target.value);
+          }}
+          className="rounded-full pl-10"
+        />
       </div>
-      <p className="flex items-start gap-2 text-xs text-muted-foreground">
-        <Keyboard aria-hidden="true" className="size-4 shrink-0" />
-        {t("shortcuts.deviceHint")}
-      </p>
+      <Button
+        variant="secondary"
+        size="sm"
+        aria-pressed={onlyChanged}
+        onClick={onFilter}
+        className="gap-2 rounded-full"
+      >
+        <SlidersHorizontal aria-hidden="true" className="size-4" />
+        {t("shortcuts.onlyChanged")} <span>{formatNumber(count)}</span>
+      </Button>
     </div>
   );
 }
@@ -549,11 +524,17 @@ function ShortcutEmpty({ onClear }: { readonly onClear: () => void }) {
 
 function ShortcutFootnote() {
   const t = useT();
-  return (
+  const zoomKeys = (key: string, code: string) =>
+    bindingLabel({ key, code, mod: true });
+  return zoomsPage() ? (
     <p className="text-xs leading-normal text-muted-foreground">
-      {t("shortcuts.keyboardHint")}
+      {t("shortcuts.zoomHint", {
+        larger: zoomKeys("+", "Equal"),
+        smaller: zoomKeys("-", "Minus"),
+        reset: zoomKeys("0", "Digit0"),
+      })}
     </p>
-  );
+  ) : null;
 }
 
 /**
@@ -642,6 +623,7 @@ export function ShortcutsPage() {
             {
               apple: apple(),
               app: isTauri(),
+              zooms: zoomsPage(),
               global: recording === "quickChat",
             },
             digits,

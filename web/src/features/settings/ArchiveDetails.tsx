@@ -83,9 +83,7 @@ export function ArchiveDetails({
   onBack,
   onRestore,
   onHistory,
-  busy,
   canRestore,
-  problem,
 }: {
   readonly item: ArchiveItem | undefined;
   readonly term: string;
@@ -94,9 +92,7 @@ export function ArchiveDetails({
   readonly onBack: () => void;
   readonly onRestore: () => void;
   readonly onHistory: () => void;
-  readonly busy: boolean;
   readonly canRestore: boolean;
-  readonly problem: string | undefined;
 }) {
   const t = useT();
   const kind =
@@ -140,11 +136,7 @@ export function ArchiveDetails({
         <ArrowLeft className="size-4" aria-hidden="true" />
         {t("roster.archiveUi.back")}
       </Button>
-      {item === undefined ? (
-        <p className="py-20 text-center text-sm text-muted-foreground">
-          {t("roster.archiveUi.select")}
-        </p>
-      ) : (
+      {item === undefined ? null : (
         <>
           <div className="flex items-center justify-between gap-3">
             <ArchiveMark item={item} />
@@ -155,18 +147,9 @@ export function ArchiveDetails({
               {kind}
             </Badge>
           </div>
-          <div className="flex flex-col gap-2">
-            <p className="text-xl font-semibold tracking-tight text-foreground">
-              <ArchiveText text={item.title} term={term} />
-            </p>
-            <p className="text-xs leading-normal text-muted-foreground">
-              {item.kind === "closed"
-                ? t("roster.archiveUi.closedHelp")
-                : item.kind === "folder"
-                  ? t("roster.archiveUi.folderHelp", { count: item.returning })
-                  : t("roster.archiveUi.chatHelp")}
-            </p>
-          </div>
+          <p className="text-xl font-semibold tracking-tight text-foreground">
+            <ArchiveText text={item.title} term={term} />
+          </p>
           <dl
             className="
               grid grid-cols-3 gap-x-3 gap-y-4 rounded-xl bg-background p-4
@@ -275,20 +258,21 @@ export function ArchiveDetails({
               </Button>
             ) : (
               <Button
-                disabled={!canRestore || busy}
+                disabled={!canRestore}
                 onClick={onRestore}
-                aria-label={t("settings.archived.restoreOf", {
-                  title: item.title,
-                })}
+                aria-label={t(
+                  item.kind === "folder"
+                    ? "settings.archived.restoreFolderOf"
+                    : "settings.archived.restoreChatOf",
+                  { title: item.title },
+                )}
                 aria-description={item.detail}
                 className="w-full rounded-full"
               >
                 <ArchiveRestore className="size-4" aria-hidden="true" />
-                {busy
-                  ? t("settings.archived.restoring")
-                  : item.kind === "folder"
-                    ? t("roster.archiveUi.restoreFolder")
-                    : t("roster.archiveUi.restoreChat")}
+                {item.kind === "folder"
+                  ? t("roster.archiveUi.restoreFolder")
+                  : t("roster.archiveUi.restoreChat")}
               </Button>
             )}
             <p
@@ -302,11 +286,6 @@ export function ArchiveDetails({
                   ? t("roster.archiveUi.folderExclusions")
                   : t("roster.archiveUi.restoreFirst")}
             </p>
-            {problem === undefined ? null : (
-              <p role="alert" className="text-xs text-destructive">
-                {problem}
-              </p>
-            )}
           </div>
         </>
       )}

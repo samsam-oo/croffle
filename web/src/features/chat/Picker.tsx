@@ -367,9 +367,9 @@ export function PickerFrame({
           moveInList(event, list.current);
         }}
         className="
-          min-h-12 flex-1 overflow-y-auto px-2 py-1
-          lg:overscroll-contain
-          recipient-short:max-lg:min-h-8 recipient-short:max-lg:py-0
+          min-h-12 flex-1 overflow-y-auto overscroll-contain px-2 py-1
+          recipient-short:max-lg:min-h-8 recipient-short:max-lg:overscroll-auto
+          recipient-short:max-lg:py-0
         "
       >
         {rows}
@@ -428,9 +428,7 @@ export function PickerFrame({
       }
     },
     onEscapeKeyDown: escape,
-    onInteractOutside(event) {
-      if (disabled) event.preventDefault();
-    },
+    "aria-busy": disabled || undefined,
   } satisfies DialogContentProps;
   const sizing = {
     "data-rows": rowCount <= 4 ? Math.max(1, rowCount) : undefined,
@@ -438,27 +436,17 @@ export function PickerFrame({
     "data-share": onAddressKey ? undefined : true,
   };
   return wide ? (
-    <DialogContent
-      {...content}
-      className="
-        recipient-panel gap-0 overflow-hidden rounded-xl p-0 shadow-md
-        lg:w-full
-        xl:w-full
-      "
-      {...sizing}
-    >
+    <DialogContent {...content} className="recipient-panel" {...sizing}>
       {panel}
     </DialogContent>
   ) : (
     <BottomSheetContent
       {...content}
       className="
-        recipient-panel detail-sheet-height safe-bottom
+        recipient-panel dialog-sheet-height safe-bottom
         focus:outline-none
       "
       {...sizing}
-      aria-busy={disabled}
-      onDismiss={onBack}
     >
       {panel}
     </BottomSheetContent>

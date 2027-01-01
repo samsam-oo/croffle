@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, LockKeyhole, LogOut } from "lucide-react";
+import { ChevronDown, LockKeyhole, LogOut } from "lucide-react";
 import { useId, useRef, type ReactNode } from "react";
 
 import { t, tx } from "../../i18n";
@@ -293,10 +293,14 @@ export function Room({
   const listing = useChatListing(engine, listed, (hidden) => {
     if (listed !== undefined) onListed?.(listed.id, hidden);
   });
+  // Below lg the notifications go in the menu of the title.
+  const alerts = useRef<(() => void) | null>(null);
   const menu = useChatMenu({
     engine,
     room: listed,
     name: thread.title,
+    friends: true,
+    alerts: !wide && Boolean(notifications) ? alerts : null,
     listing: details.open ? { ...listing, problem: null } : listing,
     onAbout: details.show,
     onFork: () => undefined,
@@ -337,11 +341,6 @@ export function Room({
       {room.direct || bots > 0 ? t("people.chat.bots", { count: bots }) : null}
     </>
   );
-  const name = (
-    <bdi id={titleId} className="truncate text-lg font-semibold">
-      <PlainText text={thread.title} strict />
-    </bdi>
-  );
   // A one-to-one chat with a title says whom it is with, not how many.
   const aside =
     thread.aside === undefined ? null : (
@@ -350,86 +349,43 @@ export function Room({
       </bdi>
     );
   const detail = aside ?? (room.status !== "open" && counts ? summary : null);
-  const subtitle = detail && (
-    <span className="truncate text-xs font-normal text-muted-foreground">
-      {detail}
-    </span>
-  );
+  const between =
+    (Boolean(notice) && !details.open) ||
+    (room.status !== "open" && requests > 0);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col chat-container">
       <div
         ref={pane}
-        className="contents"
+        className={cn("contents", between && "log-below")}
         aria-hidden={details.open || undefined}
       >
-        <ChatHeader navigation={navigation} actions={notifications}>
+        <ChatHeader
+          navigation={navigation}
+          actions={notifications}
+          alerts={wide ? null : alerts}
+        >
           <h2
             aria-labelledby={aside ? `${titleId} ${asideId}` : titleId}
-            className="
-              min-w-0
-              max-lg:flex-1
-              lg:pointer-events-auto lg:flex
-            "
+            className="pointer-events-auto flex min-w-0"
           >
-            {wide ? (
-              <HeadingPill
-                ref={title}
-                avatar={<ThreadAvatar thread={thread} />}
-                title={
-                  <span id={titleId}>
-                    <PlainText text={thread.title} strict />
-                  </span>
-                }
-                detail={detail}
-                opens={t(
-                  menu.open === undefined
-                    ? "people.chat.details"
-                    : "chat.menu.open",
-                )}
-                menu={menu.open}
-                onClick={room.status === "open" ? undefined : details.show}
-              />
-            ) : room.status === "open" ? (
-              <span className="flex min-h-10 items-center gap-2">
-                <ThreadAvatar thread={thread} large />
-                <span className="flex min-w-0 flex-col">
-                  {name}
-                  {subtitle}
+            <HeadingPill
+              ref={title}
+              avatar={<ThreadAvatar thread={thread} large={!wide} />}
+              title={
+                <span id={titleId}>
+                  <PlainText text={thread.title} strict />
                 </span>
-              </span>
-            ) : (
-              <Button
-                ref={title}
-                variant="ghost"
-                aria-haspopup={menu.open === undefined ? undefined : "menu"}
-                className="
-                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
-                  text-foreground cut-background
-                  sm:gap-3
-                "
-                onClick={menu.open ?? details.show}
-              >
-                <ThreadAvatar thread={thread} large />
-                <span className="flex min-w-0 flex-col">
-                  <span className="flex items-center gap-1">
-                    {name}
-                    <ChevronRight
-                      aria-hidden="true"
-                      className="size-4 shrink-0 text-muted-foreground"
-                    />
-                  </span>{" "}
-                  {subtitle}
-                </span>{" "}
-                <span className="sr-only">
-                  {t(
-                    menu.open === undefined
-                      ? "people.chat.details"
-                      : "chat.menu.open",
-                  )}
-                </span>
-              </Button>
-            )}
+              }
+              detail={detail}
+              opens={t(
+                menu.open === undefined
+                  ? "people.chat.details"
+                  : "chat.menu.open",
+              )}
+              menu={menu.open}
+              onClick={room.status === "open" ? undefined : details.show}
+            />
           </h2>
         </ChatHeader>
         {menu.overlays}
@@ -438,6 +394,7 @@ export function Room({
         <div
           className="
             shrink-0
+            not-empty:pt-16
             lg:not-empty:pt-12
           "
         >
@@ -483,9 +440,8 @@ export function Room({
           >
             <div
               className="
-                mx-auto flex w-full thread-width flex-col gap-6 px-4 pt-4
+                mx-auto flex w-full thread-width flex-col gap-6 px-4 pt-16
                 safe-bottom
-                lg:pt-16
               "
             >
               <Lobby {...controls} {...profiles} />

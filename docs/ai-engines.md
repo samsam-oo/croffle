@@ -412,7 +412,7 @@ There is no automatic switch between them.
   into the next launch.
 - Once the CLI reports starting web work, a failure cannot send the
   request to the next account. Reported operations have already run and
-  count only toward the reply's [total of 200 calls](#limits).
+  count only toward the reply's [total of 1000 calls](#limits).
   A completed operation gives an `ai_tool` step followed by `result`
   `ok` or `error` `unavailable`. `ok` means no failure was reported.
   Codex has no reliable success indicator. Only an explicit failure
@@ -584,30 +584,29 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   that is no number means 8,000
   ([reference](documents.md#results-that-are-cut),
   [ADR 0315](adr/0315-bounded-mcp-results-with-queries.md), proposed).
-- **Too many tool calls.** A reply starts with room for 8 `croffle` calls
-  across all tools and regains one every 2 seconds, up to 8.
-  An excess `croffle` call does not run or leave a tool event; the CLI
-  is told to stop and answer with what
-  it has. Even a useful batch can hit this limit. The third refusal in the
-  reply, fourth consecutive fault or 201st attempt (including refusals)
-  ends the reply with `ai_failed` `runaway`. A denied or forbidden call
-  counts toward the call limits but neither adds to nor breaks a fault
-  streak. Any answer breaks it, even a nonzero exit status.
-  A [provider web operation](#provider-web-search) has already run when
-  reported and cannot be refused. It counts only toward the 200 attempts,
-  not toward the room for 8, the refusals or the fault streak, so a quick
-  batch of searches does not end the reply. A 201st attempt that is a web
-  operation leaves no step
-  ([ADR 0283](adr/0283-native-web-operations-outside-the-burst-limit.md),
-  proposed). When a reply ends this way, the engine
+- **Many tool calls.** 20 `croffle` calls of a reply may start at once, across
+  all tools, and one more every second, up to 20. Further calls wait in order
+  and then run; meanwhile the text, the calls that run, approvals and "Stop" go
+  on. When calls keep failing, every fourth failure in a row tells the CLI to try
+  another way or to say what is in the way; the reply goes on. A denied or
+  forbidden call neither adds to nor breaks that row. Any answer breaks it,
+  even a nonzero exit status.
+- **Endless loops.** A reply stops running calls once the identical call has
+  failed 20 times in a row, or after 1000 calls. The CLI is then told
+  to answer with what it has. The reply ends with `ai_failed` `runaway` only if
+  the calls go on after 5 such chances, where refusals within 2 seconds are one,
+  or after 200 refusals. A refused call leaves no tool event. A
+  [provider web operation](#provider-web-search) has already run when reported
+  and can neither wait nor be refused. It counts only toward the 1000 and, past
+  them, toward the chances. When a reply ends this way, the engine
   stops the CLI as "Stop" does, drops the calls running or still waiting, keeps the
   text written so far, tries no other account, and answers your next
   message. The app says "The reply was stopped because it called tools too
   many times." Each reply counts for itself, also in a group, a schedule,
   work for another bot, and Discord or Slack answers with app tools, which
   then post nothing
-  ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
-  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md), proposed).
+  ([ADR 0397](adr/0397-tool-calls-wait-instead-of-being-refused.md),
+  proposed).
 - **The same command failing again and again.** Only in replies nobody waits
   for: scheduled prompts, check-backs, work for another bot and its report,
   notices, and the automatic turn after a background command. When the same
@@ -763,7 +762,10 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   choose again. Each run is one-shot, without tools, SOUL, MEMORY, or a
   stored session, at most 80 seconds with waiting, and at most three run
   at once. One new chat makes one run with its opening message (at most
-  4000 bytes, never a node action). Organize makes at most one run for
+  4000 bytes, never a node action) and the paths of up to 100 existing
+  folders (at most 4 KiB). It answers the title and, only when one clearly
+  fits, a folder
+  ([ADR 0391](adr/0391-strict-filing-and-a-folder-with-the-title.md), proposed). Organize makes at most one run for
   up to 150 loose chats ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md)
   and [ADR 0176](adr/0176-organize-by-chat-and-folder-topics.md), proposed).
   It sends each chat's saved title, up to 3 bot names, the start of the
@@ -1491,17 +1493,16 @@ when you press Enter or leave it
    CLI reports one (Claude Code on sign-in or check, Codex only after its
    first chat run; cleared on sign-out). A signed-out account is
    skipped.
-5. **Choose per bot.** Under **Bots** in Settings, choose a bot by
-   name. Up to six appear first based on recent and frequent chats;
-   "Show more" reveals the rest (proposed
-   [ADR 0168](adr/0168-settings-navigation.md)). Each bot has four tabs: "General"
+5. **Choose per bot.** Settings → **Bot settings** lists your bots with the
+   first account that answers each; choose one
+   ([0400](adr/0400-choose-the-bot-first-and-quieter-settings.md)). Each bot has four tabs: "General"
    ("Model order", "Image generation" ([who makes its
    pictures](#image-generation)), "Asking" (step 7), and "Automatic
    learning" (step 8)),
    "Access" (approvals and "Manage Croffle", step 6), "Channels" (what the
    bot may do on a Discord or Slack connection, step 6), and "Apps"
-   (connected accounts, connected apps, and the app inbox). On a phone "Back
-   to settings" returns to the page list. Searching Settings for "Model order",
+   (connected accounts, connected apps, and the app inbox). "All bots"
+   returns to the list. Searching Settings for "Model order",
    "Image generation", "Approvals", "Asking", or "Automatic learning" opens the
    open chat's bot (else the first) at that section, on its tab. "Model
    order" applies to that bot only and is tried top to bottom
@@ -1906,7 +1907,8 @@ proposed; bot work then starts once more in a new turn),
 order, or the device was
 revoked), `limited` (every account rate limited or out of quota, or the
 4 MiB reply budget was reached), `runaway` (it made
-[too many tool calls](#limits), or repeated one failing command with nobody
+[too many tool calls](#limits) or repeated one failing call and did
+not stop when told so, or repeated one failing command with nobody
 waiting); `invalid`, `forbidden`, and `conflict`
 are rare.
 

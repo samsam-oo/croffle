@@ -504,9 +504,6 @@ export function Contacts({
                 domain={domain}
                 api={api}
                 online={online}
-                close={() => {
-                  setRequest(null);
-                }}
                 sent={(address) => {
                   setQuery("");
                   setRequest(null);

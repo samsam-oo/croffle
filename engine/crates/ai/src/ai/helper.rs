@@ -263,7 +263,11 @@ impl Active {
             return Err(Fault::Invalid);
         }
         // Only channel actions come here, which never answer an image.
-        turn.tool(&action).await.map(|output| output.text)
+        // Its client prints no text of the engine but the code.
+        let outcome = turn.tool(&action).await;
+        outcome
+            .map(|output| output.text)
+            .map_err(|failure| failure.fault)
     }
 }
 

@@ -257,10 +257,7 @@ export function HiddenPage({
   );
 
   return (
-    <SettingsPage
-      title={t("settings.page.hidden")}
-      description={t("bots.hidden.description")}
-    >
+    <SettingsPage title={t("settings.page.hidden")}>
       <HiddenByDefault
         engineKey={engineKey}
         online={online}

@@ -2,7 +2,6 @@ import type { Area } from "../messages";
 
 export default {
   "usage.period": "기간",
-  "usage.description": "봇이 사용한 토큰과 정가 기준 예상 비용을 확인해요.",
   "usage.period.today": "오늘",
   "usage.period.week": "7일",
   "usage.period.month": "30일",

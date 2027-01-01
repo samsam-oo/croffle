@@ -34,11 +34,16 @@ fn login() -> Values {
 }
 
 #[test]
-fn only_canonical_https_origins_can_be_granted() {
-    assert!(validate_origin(ORIGIN).is_ok());
+fn only_canonical_web_origins_can_be_granted() {
+    for origin in [ORIGIN, "http://example.com", "http://192.168.0.10:8080"] {
+        assert!(validate_origin(origin).is_ok());
+    }
     for origin in [
         "",
-        "http://example.com",
+        "example.com",
+        "ftp://example.com",
+        "http://example.com:80",
+        "http://example.com/",
         "https://EXAMPLE.com",
         "https://example.com:443",
         "https://example.com/",
@@ -49,6 +54,13 @@ fn only_canonical_https_origins_can_be_granted() {
     ] {
         assert_eq!(validate_origin(origin), Err(Fault::Invalid));
     }
+    // The same host over HTTP is another site, both ways.
+    let http = "http://example.com:8443";
+    assert!(access::granted(item(), None, 3, http, 99).is_none());
+    let mut plain = item();
+    plain.origin = http.into();
+    assert!(access::granted(plain.clone(), None, 3, ORIGIN, 99).is_none());
+    assert!(access::granted(plain, None, 3, http, 99).is_some());
     let mut storage = item();
     storage.origin.clear();
     for bots in [Some(vec![3]), None] {
@@ -202,7 +214,7 @@ fn desktop_typing_is_off_for_old_items_and_needs_an_automatic_grant() {
         Err(Fault::Invalid)
     );
     assert_eq!(
-        validate_item(&entry(true, "auto", &[3], "http://example.com")),
+        validate_item(&entry(true, "auto", &[3], "ftp://example.com")),
         Err(Fault::Invalid)
     );
 }
@@ -245,7 +257,7 @@ fn a_desktop_grant_needs_no_origin_and_never_reaches_a_website() {
 }
 
 #[test]
-fn other_sites_require_an_existing_compatible_grant_at_a_different_https_origin() {
+fn other_sites_require_an_existing_compatible_grant_at_a_different_origin() {
     let fields = [field("pass", "password")];
     let destination = "https://example.com";
     let (mut linked, mut provider) = linked_item("op");
@@ -259,7 +271,7 @@ fn other_sites_require_an_existing_compatible_grant_at_a_different_https_origin(
     for source in [
         "",
         destination,
-        "http://example.com",
+        "ftp://example.com",
         "https://example.com/path",
     ] {
         linked.origin = source.into();

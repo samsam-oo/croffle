@@ -136,9 +136,6 @@ export default {
   "profile.stale":
     "다른 곳에서 프로필이 바뀌었어요. 편집한 내용은 저장되지 않았어요.",
   "profile.stale.reload": "버리고 새로고침",
-  "profile.discard": "변경 사항 버리기",
-  "profile.discard.question": "변경 사항을 버릴까요?",
-  "profile.discard.keep": "계속 편집",
   "profile.cancel": "취소",
   "profile.save": "변경 사항 저장",
   "profile.saving": "저장 중…",

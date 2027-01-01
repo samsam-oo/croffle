@@ -5,13 +5,7 @@ import { listFormat, t, useT, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  ConfirmDialog,
   Input,
   SettingsGroup,
   SettingsPage,
@@ -98,40 +92,23 @@ function ConfirmDomain({
 }) {
   const t = useT();
   return (
-    <Dialog
+    <ConfirmDialog
       open={ends !== null}
       onOpenChange={() => {
         if (!saving) onCancel();
       }}
-    >
-      <DialogContent
-        aria-busy={saving}
-        closeDisabled={saving}
-        closeLabel={t("common.close")}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{t("settings.federation.change.question")}</DialogTitle>
-          <DialogDescription>{ends && lost(ends)}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={saving}>
-              {t("settings.cancel")}
-            </Button>
-          </DialogClose>
-          <Button variant="destructive" disabled={saving} onClick={onConfirm}>
-            {t(
-              saving
-                ? "settings.federation.changing"
-                : "settings.federation.change",
-            )}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      title={t("settings.federation.change.question")}
+      description={ends && lost(ends)}
+      confirm={t(
+        saving ? "settings.federation.changing" : "settings.federation.change",
+      )}
+      destructive
+      busy={saving}
+      onConfirm={onConfirm}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+    />
   );
 }
 
@@ -281,7 +258,6 @@ function Policy({
   return (
     <SettingsPage
       title={t("settings.page.federation")}
-      description={t("people.federation.description")}
       action={
         changed ? (
           <Button
@@ -351,7 +327,7 @@ function Policy({
               aria-expanded={expanded}
               aria-controls={expanded ? accessId : undefined}
               className="
-                w-full justify-start gap-2 rounded-xl px-3 text-left
+                w-full justify-start gap-2 rounded-2xl px-3 text-left
                 whitespace-normal text-foreground
                 hover:bg-secondary
               "
@@ -441,10 +417,7 @@ export function FederationPage({ engineKey }: { readonly engineKey: string }) {
   return initial !== null ? (
     <Policy initial={initial} engineKey={engineKey} />
   ) : (
-    <SettingsPage
-      title={t("settings.page.federation")}
-      description={t("people.federation.description")}
-    >
+    <SettingsPage title={t("settings.page.federation")}>
       <SettingsSection
         busy={!failed}
         description={failed ? undefined : t("settings.federation.loading")}

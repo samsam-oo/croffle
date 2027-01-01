@@ -7,7 +7,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, {
+  PointerEventsCheckLevel,
+} from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
@@ -345,6 +347,23 @@ describe("private secure forms", () => {
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(
       "not-a-real-password",
     );
+  });
+
+  it("stays open with its input on a press outside", async () => {
+    const { posts } = serve(request);
+    render(<SecretRequest {...chat} />);
+    const { user, panel } = await review();
+    const input = panel.getByLabelText(field.label);
+    await user.type(input, "not-a-real-password");
+    const layer = document.querySelector('[data-slot="dialog-overlay"]');
+    if (layer === null) throw new Error("no layer");
+    // Its own style, which jsdom lacks, takes the press back from the body.
+    await userEvent
+      .setup({ pointerEventsCheck: PointerEventsCheckLevel.Never })
+      .click(layer);
+    expect(input).toBeVisible();
+    expect(input).toHaveValue("not-a-real-password");
+    expect(posts).toEqual([]);
   });
 
   it.each(["submitted", "dismissed"])(
@@ -1352,7 +1371,7 @@ describe("private secure forms", () => {
             login,
             item,
             { ...saved, origin: "" },
-            { ...saved, origin: "http://example.com" },
+            { ...saved, origin: "http://example.com/path" },
             { ...saved, bots: [] },
             { ...alternate, fields: [] },
           ],
@@ -2158,18 +2177,19 @@ describe("private secure forms", () => {
     ]);
   });
 
-  it("never offers an HTTP login destination on an HTTP engine", async () => {
+  it("offers an HTTP login destination, but none that isn't an exact site", async () => {
     openOverHttp();
-    const pending = { ...request, origin: "http://accounts.example.com" };
+    const pending = { ...request, origin: "http://accounts.example.com/" };
     const { posts } = serve(pending);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     render(<SecretRequest {...chat} />);
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
-    pending.origin = request.origin;
+    pending.origin = "http://accounts.example.com";
     await nextChange();
     expect(screen.getByLabelText(field.label)).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveTextContent(pending.origin);
     expect(posts).toEqual([]);
   });
 

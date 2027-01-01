@@ -2,6 +2,7 @@ import { t, useLocale } from "../../i18n";
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -111,7 +112,7 @@ export function ReadBy({
             <PlainText text={quoteText(post.text)} strict />
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+        <DialogBody>
           <People title={t("people.read.unread")} people={unread} {...of} />
           <People title={t("people.read.read")} people={read} {...of} />
           {untold.length === 0 ? null : (
@@ -126,7 +127,7 @@ export function ReadBy({
               />
             </p>
           )}
-        </div>
+        </DialogBody>
       </DialogContent>
     </Dialog>
   );

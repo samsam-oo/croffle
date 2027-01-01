@@ -3,6 +3,8 @@
  * actions of the browser socket in `session.ts` (ADR 0079).
  */
 
+import type { KeyPress, ZoomStep } from "../../zoom";
+
 /** One change the user makes in the browser while in control. */
 export type BrowserAction =
   | {
@@ -34,8 +36,8 @@ export const MAX_ADDRESS = 4096;
 
 /** Page zooms in percent, the only ones that the engine takes. */
 const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
-/** Page pixels across the picture of a page at 100 %. */
-const FULL_WIDTH = 1280;
+/** Page pixels across the picture of a page at 100 %, unless it says others. */
+export const FULL_WIDTH = 1280;
 
 /** Keys sent by name; every other one types its text or stays local. */
 const NAMED: Readonly<Record<string, true>> = {
@@ -59,12 +61,6 @@ const encoder = new TextEncoder();
 export function byteLength(text: string): number {
   return encoder.encode(text).length;
 }
-
-/** The held keys of a key event that `pageKey` reads. */
-export type KeyPress = Pick<
-  KeyboardEvent,
-  "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"
->;
 
 /**
  * The `press` key of a key event, or null for one whose text arrives as
@@ -91,56 +87,12 @@ export function pageKey(event: KeyPress): string | null {
     : prefix(event.shiftKey) + letter;
 }
 
-/** One zoom further out or in, or back to 100 %. */
-export type ZoomStep = -1 | 0 | 1;
-
 /**
- * The zoom step of a key event, or null for any other key: Command or Control
- * with plus (also unshifted, as `=`), minus, or zero, on the number pad too.
+ * The zoom of a page whose picture is `width` pixels wide, and `full` at
+ * 100 %, or the nearest.
  */
-export function zoomKey(event: KeyPress): ZoomStep | null {
-  // With both held, AltGr is writing a character.
-  if (!(event.ctrlKey || event.metaKey) || event.altKey) {
-    return null;
-  }
-  switch (event.key) {
-    case "+":
-    case "=":
-      return 1;
-    case "-":
-    case "_":
-      return -1;
-    case "0":
-      return 0;
-  }
-  // Some layouts write a zero only with Shift.
-  if (event.code === "Digit0" && !event.shiftKey) {
-    return 0;
-  }
-  // Another script's layout, or an input method that keeps the key to itself,
-  // still means the sign on the key. An accented letter there does not.
-  if (
-    event.key === "Process" ||
-    /^(?!\p{Script=Latin})[\p{L}\p{M}]$/u.test(event.key)
-  ) {
-    switch (event.code) {
-      case "Equal":
-      case "NumpadAdd":
-        return 1;
-      case "Minus":
-      case "NumpadSubtract":
-        return -1;
-      case "Numpad0":
-        return 0;
-    }
-  }
-  return null;
-}
-
-/** The zoom of a page whose picture is `width` pixels wide, or the nearest. */
-export function pictureZoom(width: number): number {
-  const off = (percent: number) =>
-    Math.abs((FULL_WIDTH * 100) / percent - width);
+export function pictureZoom(width: number, full = FULL_WIDTH): number {
+  const off = (percent: number) => Math.abs((full * 100) / percent - width);
   return ZOOMS.reduce<number>(
     (best, percent) => (off(percent) < off(best) ? percent : best),
     100,

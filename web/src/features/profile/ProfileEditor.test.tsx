@@ -255,7 +255,7 @@ it("asks before discarding a change to the look alone", async () => {
   await user.click(choice("Head", "Cap"));
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.getByRole("dialog", { name: "Discard changes?" }),
+    screen.getByRole("dialog", { name: "Discard your changes?" }),
   ).toBeInTheDocument();
 });
 

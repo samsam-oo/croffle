@@ -1,6 +1,6 @@
 //! Account-wide automatic first-message titles and filing (default on).
-//! The title helper is unchanged; filing matches saved titles locally, never
-//! starts another model run, and never reorganizes any other chat.
+//! The title helper picks the folder too, in the same model run, and never
+//! reorganizes any other chat.
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};

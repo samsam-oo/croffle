@@ -125,7 +125,7 @@ fn validate_rpc(frame: &v1::RpcFrame) -> Result<(), WireError> {
         Payload::RoomSignal(signal) => check(!signal.json.is_empty(), "json"),
         Payload::Changed(changed) => {
             check(
-                changed.methods.len() <= v1::RpcMethod::SecurityNotificationsSet as usize,
+                changed.methods.len() <= v1::RpcMethod::NotificationTest as usize,
                 "methods",
             )?;
             for (index, &value) in changed.methods.iter().enumerate() {

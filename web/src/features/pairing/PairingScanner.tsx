@@ -5,7 +5,8 @@ import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -13,6 +14,7 @@ import {
   DialogTitle,
   DialogTrigger,
   Input,
+  usePhoneLayout,
 } from "../../ui";
 import { Problem } from "../settings/Problem";
 import { readQrPhoto, scanQr } from "./scan";
@@ -37,6 +39,7 @@ export function PairingScanner({
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const errorId = useId();
+  const phone = usePhoneLayout();
 
   useEffect(() => {
     if (scan === null) return;
@@ -134,7 +137,8 @@ export function PairingScanner({
       {scan !== null ? (
         <DialogContent
           {...(scan.step === "camera" ? { "aria-describedby": undefined } : {})}
-          className="pairing-width gap-4"
+          size={scan.step === "confirm" ? "confirm" : "form"}
+          dismiss="buttons"
         >
           <DialogHeader>
             <DialogTitle>
@@ -151,31 +155,34 @@ export function PairingScanner({
             )}
           </DialogHeader>
           {scan.step === "camera" ? (
-            <video
-              ref={setVideo}
-              muted
-              playsInline
-              aria-label={t("pairing.scan.camera")}
-              className="
-                aspect-square w-full rounded-xl bg-surface-sunken object-cover
-              "
-            />
+            <DialogBody>
+              <video
+                ref={setVideo}
+                muted
+                playsInline
+                aria-label={t("pairing.scan.camera")}
+                className="
+                  aspect-square w-full rounded-xl bg-surface-sunken object-cover
+                "
+              />
+            </DialogBody>
           ) : null}
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline">{t("pairing.cancel")}</Button>
-            </DialogClose>
-            {scan.step === "confirm" ? (
-              <Button
-                onClick={() => {
-                  setScan(null);
-                  onPair(scan.link);
-                }}
-              >
-                {t("pairing.pair")}
-              </Button>
-            ) : null}
-          </DialogFooter>
+          {/* A sheet that only cancels has its Close for that. */}
+          {phone && scan.step !== "confirm" ? null : (
+            <DialogFooter>
+              <DialogCancel />
+              {scan.step === "confirm" ? (
+                <Button
+                  onClick={() => {
+                    setScan(null);
+                    onPair(scan.link);
+                  }}
+                >
+                  {t("pairing.pair")}
+                </Button>
+              ) : null}
+            </DialogFooter>
+          )}
         </DialogContent>
       ) : null}
     </Dialog>

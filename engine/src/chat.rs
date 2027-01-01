@@ -307,7 +307,7 @@ use crate::ai::compact::Completion;
 use crate::ai::data::{self, BotModel};
 use crate::ai::draw::Drawn;
 use crate::ai::tools::{self, Access, Context, Drawing, asking};
-use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, steer};
+use crate::ai::{Ai, CallFault, ModelOverride, Piece, Steered, ledger, steer};
 use crate::api;
 use crate::auth::{Auth, Kind, lock_devices};
 use crate::channels::Channels;
@@ -1278,10 +1278,11 @@ impl Chat {
 
     /// Runs the adapter for `running`, storing its streamed text in `reply`
     /// and as `ai_delta` events, starting its tool calls in order, each as
-    /// soon as those before it let it ([`Calls`]), and storing its images,
-    /// those it makes included, and web operations in order with them, each after its `ai_boundary`,
-    /// and marking each message it took from `inbox` with `ai_steered`,
-    /// until it finishes or the turn has to stop.
+    /// soon as those before it ([`Calls`]) and the pace ([`Limits::room`])
+    /// let it, and storing its images, those it makes included, and web
+    /// operations in order with them, each after its `ai_boundary`, and
+    /// marking each message it took from `inbox` with `ai_steered`, until it
+    /// finishes or the turn has to stop.
     async fn drive(
         &self,
         running: &Running<'_>,
@@ -1369,10 +1370,12 @@ impl Chat {
             }
             while calls.settled()
                 && steps.front().is_some_and(|(step, _)| match step {
-                    Step::Tool {
-                        access: Some(access),
-                        ..
-                    } => outcome.is_some() || calls.admits(access),
+                    Step::Tool { access, .. } => {
+                        outcome.is_some()
+                            || limits.stuck()
+                            || (limits.room() <= Instant::now()
+                                && access.as_ref().is_none_or(|access| calls.admits(access)))
+                    }
                     _ => true,
                 })
                 && let Some((step, at)) = steps.pop_front()
@@ -1380,6 +1383,9 @@ impl Chat {
                 match step {
                     // Nobody waits for it once the adapter returned.
                     Step::Tool { .. } if outcome.is_some() => {}
+                    Step::Tool { answer, .. } if limits.stuck() => {
+                        let _ = answer.send(Err(Fault::Runaway.into()));
+                    }
                     Step::Tool {
                         action,
                         access,
@@ -1388,10 +1394,12 @@ impl Chat {
                         if let Err(fault) = calls.beside(self.boundary(running, reply, at)).await {
                             return End::Failed(fault);
                         }
+                        limits.started(Instant::now());
                         let call = tools::Call::default();
                         let logged = call.logged();
+                        let identity = tools::identity(&action);
                         let tool = self.tool(running, &focus, call, action);
-                        calls.start(tool, access, logged, answer);
+                        calls.start(tool, access, logged, identity, answer);
                     }
                     Step::Web { label, failed } => {
                         let result = (!failed).then_some(()).ok_or(Fault::Unavailable);
@@ -1442,6 +1450,14 @@ impl Chat {
                     End::Done
                 });
             }
+            // The next call waits for nothing but the pace; the turn goes on.
+            let paced = calls.settled()
+                && steps.front().is_some_and(|(step, _)| match step {
+                    Step::Tool { access, .. } => {
+                        access.as_ref().is_none_or(|access| calls.admits(access))
+                    }
+                    _ => false,
+                });
             tokio::select! {
                 biased;
                 () = &mut deadline => return End::Failed(Fault::Unavailable),
@@ -1502,7 +1518,7 @@ impl Chat {
                                     calls.beside(self.flush(running, reply)).await
                                 }
                                 Verdict::Refuse => {
-                                    let _ = answer.send(Err(Fault::Runaway));
+                                    let _ = answer.send(Err(Fault::Runaway.into()));
                                     Ok(())
                                 }
                                 Verdict::End => {
@@ -1514,7 +1530,7 @@ impl Chat {
                         Some(Piece::Web { label, failed }) => {
                             // It has already run, so it cannot be refused
                             // and counts only toward the turn's total.
-                            if limits.web_ran() {
+                            if limits.web_ran(Instant::now()) {
                                 calls.clear();
                                 return End::Failed(self.overrun(running, reply, &limits).await);
                             }
@@ -1549,7 +1565,7 @@ impl Chat {
                     }
                 }
                 ended = calls.next(), if !calls.is_empty() => {
-                    let Some((done, answer)) = ended else {
+                    let Some((done, call, answer)) = ended else {
                         // The step after the call that began may be next.
                         continue;
                     };
@@ -1560,12 +1576,12 @@ impl Chat {
                     {
                         return end;
                     }
-                    if limits.finished(&done) || limits.repeated(focus.repeated()) {
+                    if limits.repeated(focus.repeated()) {
                         calls.clear();
                         return End::Failed(self.overrun(running, reply, &limits).await);
                     }
                     // The adapter may have stopped waiting for it.
-                    let _ = answer.send(done);
+                    let _ = answer.send(limits.finished(call, done));
                 }
                 done = &mut run, if outcome.is_none() => outcome = Some(done),
                 () = time::sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => {
@@ -1574,6 +1590,7 @@ impl Chat {
                         return End::Failed(fault);
                     }
                 }
+                () = time::sleep_until(limits.room()), if paced => {}
             }
         }
     }
@@ -2460,7 +2477,7 @@ impl Running<'_> {
 }
 
 /// Where a tool call's output goes back to the adapter.
-type Answer = oneshot::Sender<Result<ToolOutput, Fault>>;
+type Answer = oneshot::Sender<Result<ToolOutput, CallFault>>;
 
 /// What a turn does in the order the adapter sent it.
 enum Step {

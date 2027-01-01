@@ -3,19 +3,11 @@ import type { Area } from "../messages";
 export default {
   "nodes.title": "Nodes",
   "nodes.connected": "Connected computers",
-  "nodes.description":
-    "Manage the computers your bots can use and their access.",
-  "nodes.devices.description":
-    "Review the devices that can access your workspace.",
   "nodes.devices.connected": "Connected devices",
-  "nodes.devices.explanation":
-    "Revoking a device ends its access to this workspace. Manage the computers your bots use in Nodes.",
-  "nodes.server.description": "Manage the Croffle server this app connects to.",
   "nodes.offline": "Connect to the engine to change nodes.",
   "nodes.loading": "The node list is loading.",
   "nodes.empty": "No nodes yet",
   "nodes.empty.paired": "No paired nodes",
-  "nodes.cancel": "Cancel",
 
   "nodes.details": "Details",
   "nodes.details.open": "Node details",

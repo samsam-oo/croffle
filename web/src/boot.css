@@ -141,7 +141,7 @@ html[data-croffle-mac="true"] .boot-drag {
   position: fixed;
   inset: 0 0 auto;
   display: block;
-  height: 1.75rem;
+  height: calc(1.75rem / var(--app-zoom, 1));
 }
 
 /* Timed here so the reload link appears even if no script arrives. */

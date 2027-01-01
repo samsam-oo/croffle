@@ -118,6 +118,19 @@ describe("refusalOf", () => {
     },
   );
 
+  it.each([
+    ["Mod+Equal", "fixed"],
+    ["Mod+Shift+Equal", "fixed"],
+    ["Mod+Minus", "fixed"],
+    ["Mod+Digit0", "fixed"],
+    ["Mod+Alt+Minus", null],
+    ["Mod+Digit9", null],
+  ])("keeps the keys of an app that zooms the page: %s", (text, refusal) => {
+    const app = PLATFORMS["Mac app"];
+    expect(refusalOf(binding(text), { ...app, zooms: true })).toBe(refusal);
+    expect(refusalOf(binding(text), app)).toBeNull();
+  });
+
   it("looks at each of the nine digits", () => {
     const digits = binding("Mod+Shift+Digit1");
     expect(refusalOf(digits, PLATFORMS["Mac app"], true)).toBe("system");

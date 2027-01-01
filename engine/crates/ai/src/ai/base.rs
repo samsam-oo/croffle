@@ -335,7 +335,7 @@ pub enum Piece {
     /// back through `reply`.
     Tool {
         action: String,
-        reply: oneshot::Sender<Result<ToolOutput, Fault>>,
+        reply: oneshot::Sender<Result<ToolOutput, CallFault>>,
     },
     /// A provider-native web operation, already performed. Only the safe
     /// event label and outcome reach the receiver.
@@ -353,6 +353,20 @@ pub enum Piece {
     /// The CLI took this user message into the running turn (module
     /// `steer`): the reply goes on after it.
     Steered(Steered),
+}
+
+/// Why a `croffle` call failed, as the CLI is [`told`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallFault {
+    pub fault: Fault,
+    /// What the engine adds for the model, for no event and no log.
+    pub note: Option<&'static str>,
+}
+
+impl From<Fault> for CallFault {
+    fn from(fault: Fault) -> Self {
+        Self { fault, note: None }
+    }
 }
 
 /// A user message the CLI took into the running turn, handed on with
@@ -1815,15 +1829,15 @@ impl<'a> Turn<'a> {
     /// Runs an action through the engine's gate. The CLI gets a tool error
     /// on failure unless the turn's limits end the turn instead. A one-shot
     /// run never reaches the gate: it has no tool, or only its [`Lookup`].
-    pub async fn tool(&self, action: &str) -> Result<ToolOutput, Fault> {
+    pub async fn tool(&self, action: &str) -> Result<ToolOutput, CallFault> {
         if self.isolated && self.lookup.is_none() {
-            return Err(Fault::Forbidden);
+            return Err(Fault::Forbidden.into());
         }
         self.acted.store(true, Ordering::Relaxed);
         self.meter.bill.tool();
         if let Some(lookup) = &self.lookup {
             let _waiting = self.waiting();
-            return lookup.read(action).await.map(ToolOutput::from);
+            return Ok(lookup.read(action).await?.into());
         }
         let outcome = self.request(action).await;
         if matches!(&outcome, Ok(output) if output.image.is_some()) {
@@ -1836,20 +1850,24 @@ impl<'a> Turn<'a> {
     /// toward the calls of a [`Lookup`], or, while the CLI's turn is
     /// `running`, of the chat, which gets it as an empty action and runs
     /// nothing.
-    pub async fn malformed(&self, running: bool) -> Fault {
+    pub async fn malformed(&self, running: bool) -> CallFault {
+        let mut failure = CallFault::from(Fault::Invalid);
         if let Some(lookup) = &self.lookup {
             lookup.count();
         } else if running
             && !self.isolated
-            && let Err(Fault::Runaway) = self.request("").await
+            && let Err(counted) = self.request("").await
         {
-            return Fault::Runaway;
+            if counted.fault == Fault::Runaway {
+                return counted;
+            }
+            failure.note = counted.note;
         }
-        Fault::Invalid
+        failure
     }
 
     /// Hands `action` to the receiver of the turn and waits for its result.
-    pub async fn request(&self, action: &str) -> Result<ToolOutput, Fault> {
+    pub async fn request(&self, action: &str) -> Result<ToolOutput, CallFault> {
         let _waiting = self.waiting();
         let (reply, result) = oneshot::channel();
         self.tx
@@ -1859,7 +1877,7 @@ impl<'a> Turn<'a> {
             })
             .await
             .map_err(|_| Fault::Unavailable)?;
-        result.await.unwrap_or(Err(Fault::Unavailable))
+        result.await.unwrap_or(Err(Fault::Unavailable.into()))
     }
 
     /// Reads the next non-empty JSON line, within the idle limit and
@@ -1930,16 +1948,23 @@ impl<'a> Turn<'a> {
     }
 }
 
-/// What a CLI is told of a tool call that failed with `fault`: its code,
-/// and for a call refused as one too many also what to do about it.
-pub fn told(fault: Fault) -> &'static str {
-    match fault {
-        Fault::Runaway => {
-            "runaway: too many tool calls, so this one did not run. Stop every loop or script \
+/// What a CLI is told of a tool call that failed: the code of its fault with
+/// the engine's note, and for a call refused as one too many also what to do
+/// about it.
+pub fn told(failure: CallFault) -> Cow<'static, str> {
+    match failure {
+        CallFault {
+            fault: Fault::Runaway,
+            ..
+        } => "runaway: too many tool calls, so this one did not run. Stop every loop or script \
 that calls this tool, do not try again, and finish your reply now with what you have. The reply is \
 ended if the calls go on."
-        }
-        fault => fault.code(),
+            .into(),
+        CallFault { fault, note: None } => fault.code().into(),
+        CallFault {
+            fault,
+            note: Some(note),
+        } => format!("{}{note}", fault.code()).into(),
     }
 }
 

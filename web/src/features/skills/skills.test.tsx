@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,11 +37,20 @@ type Fields = Partial<Kept> & {
   readonly op: string;
   readonly q?: string;
   readonly include_private?: boolean;
+  readonly sort?: string;
+  readonly offset?: number;
+  readonly limit?: number;
+  readonly action?: string;
+  readonly skills?: readonly {
+    readonly id: number;
+    readonly version: number;
+  }[];
 };
 
-/** The engine's skills, what it was asked to change, and its next refusal. */
+/** The engine's skills, what it was asked, and its next refusal. */
 const engine = {
   skills: [] as Kept[],
+  lists: [] as Fields[],
   writes: [] as Fields[],
   refuse: null as (() => Response) | null,
 };
@@ -103,24 +112,36 @@ function profile(body: Fields & { readonly section?: string }): Response {
 
 function answer(body: Fields): Response {
   if (body.op === "list") {
+    engine.lists.push(body);
     const query = body.q?.toLocaleLowerCase() ?? "";
-    return page(
-      engine.skills.filter(
-        (kept) =>
-          ((body.include_private ?? false) || kept.shared) &&
-          [
-            kept.title,
-            kept.summary,
-            kept.content,
-            ...BOTS.filter(
-              (bot) =>
-                kept.visibility === "all" ||
-                bot.id === kept.bot_id ||
-                kept.bot_ids?.includes(bot.id),
-            ).map((bot) => bot.name),
-          ].some((text) => text.toLocaleLowerCase().includes(query)),
-      ),
+    const usable = (kept: Kept, id: number) =>
+      kept.visibility === "all" ||
+      id === kept.bot_id ||
+      kept.bot_ids?.includes(id) === true;
+    const matching = engine.skills.filter(
+      (kept) =>
+        ((body.include_private ?? false) || kept.shared) &&
+        (body.visibility === undefined ||
+          kept.visibility === body.visibility) &&
+        (typeof body.bot_id !== "number" || usable(kept, body.bot_id)) &&
+        [
+          kept.title,
+          kept.summary,
+          kept.content,
+          ...BOTS.filter((bot) => usable(kept, bot.id)).map((bot) => bot.name),
+        ].some((text) => text.toLocaleLowerCase().includes(query)),
     );
+    const found = matching.filter(
+      ({ enabled }) => body.enabled === undefined || enabled === body.enabled,
+    );
+    const { offset = 0, limit = 50 } = body;
+    const enabled = matching.filter((kept) => kept.enabled).length;
+    return Response.json({
+      total: found.length,
+      enabled,
+      disabled: matching.length - enabled,
+      items: found.slice(offset, offset + limit),
+    });
   }
   if (body.op === "history") {
     const found = engine.skills.find(({ id }) => id === body.id);
@@ -139,9 +160,32 @@ function answer(body: Fields): Response {
         });
   }
   engine.writes.push(body);
-  const refused = engine.refuse?.();
+  const { refuse } = engine;
   engine.refuse = null;
+  const refused = refuse?.();
   if (refused !== undefined) return refused;
+  if (body.op === "batch") return batch(body);
+  return change(body);
+}
+
+/** Each as the engine does it alone. */
+function batch({ action = "", skills = [], ...rest }: Fields): Response {
+  const items: Kept[] = [];
+  const failed: object[] = [];
+  for (const { id, version } of skills) {
+    const kept = engine.skills.find((other) => other.id === id);
+    if (change({ ...rest, op: action, id, version }).ok) {
+      const now = engine.skills.find((other) => other.id === id);
+      if (now !== undefined) items.push(now);
+    } else {
+      failed.push({ id, error: kept === undefined ? "invalid" : "conflict" });
+    }
+  }
+  return Response.json({ items, failed });
+}
+
+function change(body: Fields): Response {
+  const found = engine.skills.find(({ id }) => id === body.id);
   const { op, ...fields } = body;
   if (op === "create") {
     const made = skill({
@@ -184,7 +228,12 @@ function answer(body: Fields): Response {
 }
 
 beforeEach(() => {
-  Object.assign(engine, { skills: [skill()], writes: [], refuse: null });
+  Object.assign(engine, {
+    skills: [skill()],
+    lists: [],
+    writes: [],
+    refuse: null,
+  });
   window.history.replaceState(null, "", "/settings/skills");
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
     const body = JSON.parse(init.body as string) as Fields;
@@ -426,6 +475,24 @@ describe("the skills in Settings", () => {
   const changed = (cursor: bigint, botId: bigint) =>
     create(EventSchema, { cursor, botId, kind: "document_changed" });
 
+  it("asks before closing drops an edit, unless it was taken back", async () => {
+    engine.skills = [skill()];
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await button(/^Backup check/));
+    await user.click(await button("Edit"));
+    const title = await screen.findByRole("textbox", { name: "Title" });
+    await user.type(title, "!");
+    await user.keyboard("{Escape}");
+    await user.click(await button("Keep editing"));
+    expect(title).toHaveValue("Backup check!");
+    await user.type(title, "{Backspace}{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    });
+    expect(engine.writes).toEqual([]);
+  });
+
   it("keeps what was typed when the name is taken", async () => {
     engine.skills = [skill({ shared: true })];
     const user = userEvent.setup();
@@ -544,5 +611,272 @@ describe("the skills in Settings", () => {
       expect(window.location.pathname).toBe("/settings/skills");
     });
     expect(engine.writes).toEqual([{ op: "delete", id: 7, version: 3 }]);
+  });
+
+  /** `count` skills named Skill 1, Skill 2 and so on, with these IDs. */
+  const many = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      skill({ id: index + 1, title: `Skill ${String(index + 1)}` }),
+    );
+  const box = (name: string) => screen.findByRole("checkbox", { name });
+  const bar = () =>
+    screen.findByRole("group", { name: "Manage the selected skills" });
+  const picked = async () =>
+    within(await bar()).getByText(/selected$/).textContent;
+
+  it("asks the engine for each filter and starts over at the first page without a selection", async () => {
+    engine.skills = [
+      ...many(60),
+      skill({ id: 99, title: "Off", enabled: false, bot_id: 2 }),
+    ];
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await box("Select Skill 1"));
+    await user.click(await button("Next"));
+    await button(/^Skill 60/);
+    expect(engine.lists.at(-1)).toMatchObject({ offset: 50, sort: "updated" });
+    expect(await picked()).toBe("1 selected");
+
+    await user.click(await button("Disabled 1"));
+    await button(/^Off/);
+    expect(screen.queryByRole("button", { name: /^Skill/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: /^Manage/ })).toBeNull();
+    expect(engine.lists.at(-1)).toMatchObject({ offset: 0, enabled: false });
+    expect(await button("All 61")).toBeVisible();
+
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Bot" }),
+      "Second",
+    );
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Scope" }),
+      "All bots",
+    );
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Sort" }),
+      "Title",
+    );
+    expect(await screen.findByText("No matching skills.")).toBeVisible();
+    await waitFor(() => {
+      expect(engine.lists.at(-1)).toEqual({
+        op: "list",
+        include_private: true,
+        enabled: false,
+        visibility: "all",
+        bot_id: 2,
+        sort: "title",
+        offset: 0,
+        limit: 50,
+      });
+    });
+  });
+
+  it("turns off what was chosen on several pages, at the versions last seen", async () => {
+    engine.skills = many(60);
+    const user = userEvent.setup();
+    const view = render(settings());
+    await user.click(await box("Select Skill 2"));
+    await user.click(await button("Next"));
+    await user.click(await box("Select Skill 60"));
+    engine.skills = engine.skills.map((kept) =>
+      kept.id === 60 ? { ...kept, version: 4, title: "Skill sixty" } : kept,
+    );
+    view.rerender(settings([changed(5n, 1n)]));
+    expect(await box("Select Skill sixty")).toBeChecked();
+    await user.click(await button("Previous"));
+    expect(await box("Select Skill 2")).toBeChecked();
+    expect(await box("Select all skills on this page")).toHaveAttribute(
+      "aria-checked",
+      "mixed",
+    );
+    await user.click(await button("Turn off"));
+    expect(await screen.findByText("2 skills changed.")).toBeVisible();
+    expect(engine.writes).toEqual([
+      {
+        op: "batch",
+        action: "disable",
+        skills: [
+          { id: 2, version: 3 },
+          { id: 60, version: 4 },
+        ],
+      },
+    ]);
+    expect(screen.queryByRole("group", { name: /^Manage/ })).toBeNull();
+    expect(
+      await screen.findByRole("switch", { name: "Enable Skill 2" }),
+    ).not.toBeChecked();
+  });
+
+  it("keeps only those chosen that could not be changed, and says why", async () => {
+    engine.skills = many(3);
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await box("Select all skills on this page"));
+    expect(await picked()).toBe("3 selected");
+    engine.skills = engine.skills.map((kept) =>
+      kept.id === 2 ? { ...kept, version: 9 } : kept,
+    );
+    await user.click(await button("Turn off"));
+    expect(await screen.findByText(/^2 skills changed\. 1 not/)).toBeVisible();
+    expect(await picked()).toBe("1 selected");
+    expect(await box("Select Skill 2")).toBeChecked();
+    // Its new version was read since, so the same can be tried again.
+    await user.click(await button("Turn off"));
+    expect(await screen.findByText("1 skill changed.")).toBeVisible();
+    expect(engine.writes.at(-1)).toMatchObject({
+      skills: [{ id: 2, version: 9 }],
+    });
+  });
+
+  it("sends at most 100 at once and keeps the rest chosen when that stops", async () => {
+    engine.skills = many(120);
+    const user = userEvent.setup();
+    render(settings());
+    for (const turn of [true, true, false]) {
+      await user.click(await box("Select all skills on this page"));
+      if (turn) {
+        await user.click(await button("Next"));
+        await waitFor(async () => {
+          expect(await box("Select all skills on this page")).not.toBeChecked();
+        });
+      }
+    }
+    expect(await picked()).toBe("120 selected");
+    // The first hundred go through, and then the engine is gone.
+    engine.refuse = () => {
+      engine.refuse = () =>
+        Response.json({ error: "unavailable" }, { status: 503 });
+      return batch(engine.writes[0] ?? { op: "batch" });
+    };
+    await user.click(await button("Turn off"));
+    expect(await screen.findByText("100 skills changed.")).toBeVisible();
+    expect(screen.getByText(/did not confirm this/)).toBeVisible();
+    expect(await picked()).toBe("20 selected");
+    expect(engine.writes.map((write) => write.skills?.length)).toEqual([
+      100, 20,
+    ]);
+  });
+
+  it("deletes the chosen skills only once that is confirmed", async () => {
+    engine.skills = many(3);
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await box("Select Skill 1"));
+    await user.click(await box("Select Skill 3"));
+    await user.click(await button("Delete"));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Delete 2 skills?",
+    });
+    expect(engine.writes).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Skill 1/ })).toBeNull();
+    });
+    expect(await button(/^Skill 2/)).toBeVisible();
+    expect(engine.writes).toEqual([
+      {
+        op: "batch",
+        action: "delete",
+        skills: [
+          { id: 1, version: 3 },
+          { id: 3, version: 3 },
+        ],
+      },
+    ]);
+  });
+
+  it("gives the chosen skills to other bots only as explicitly applied", async () => {
+    engine.skills = many(2);
+    const user = userEvent.setup();
+    render(settings());
+    await user.click(await box("Select all skills on this page"));
+    await user.click(await button("Change bots"));
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Change bots" }),
+    );
+    for (const radio of dialog.getAllByRole("radio"))
+      expect(radio).not.toBeChecked();
+    expect(dialog.getByRole("button", { name: "Apply" })).toBeDisabled();
+    await user.click(dialog.getByRole("radio", { name: "Selected bots" }));
+    const helper = dialog.getByRole("checkbox", { name: "Helper" });
+    expect(helper).toBeEnabled();
+    expect(helper).not.toBeChecked();
+    await user.click(dialog.getByRole("checkbox", { name: "Second" }));
+    expect(engine.writes).toEqual([]);
+    await user.click(dialog.getByRole("button", { name: "Apply" }));
+    await waitFor(() => {
+      expect(engine.writes).toEqual([
+        {
+          op: "batch",
+          action: "visibility",
+          visibility: "selected",
+          bot_ids: [2],
+          skills: [
+            { id: 1, version: 3 },
+            { id: 2, version: 3 },
+          ],
+        },
+      ]);
+    });
+  });
+
+  it("opens a skill over the table and returns to it as it was", async () => {
+    engine.skills = many(2);
+    const user = userEvent.setup();
+    render(settings());
+    await button(/^Skill 1/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(await box("Select Skill 1"));
+    await user.click(await button(/^Skill 2/));
+    expect(
+      await screen.findByRole("dialog", { name: "Skill 2" }),
+    ).toBeVisible();
+    expect(window.location.pathname).toBe("/settings/skills/2");
+    await user.click(await button("Close"));
+    await waitFor(async () => {
+      expect(await button(/^Skill 2/)).toHaveFocus();
+    });
+    expect(await box("Select Skill 1")).toBeChecked();
+  });
+
+  it("drops a chosen skill that is gone, and changes nothing while offline", async () => {
+    engine.skills = many(2);
+    const user = userEvent.setup();
+    const view = render(settings());
+    await user.click(await box("Select all skills on this page"));
+    engine.skills = engine.skills.slice(1);
+    view.rerender(settings([changed(5n, 1n)]));
+    await waitFor(async () => {
+      expect(await picked()).toBe("1 selected");
+    });
+    view.rerender(
+      <SkillsPage
+        engineKey={KEY}
+        online={false}
+        events={[changed(5n, 1n)]}
+        bots={BOTS}
+        botId={undefined}
+      />,
+    );
+    expect(await button("Turn off")).toBeDisabled();
+    expect(await button("Delete")).toBeDisabled();
+    expect(
+      screen.getByRole("switch", { name: "Enable Skill 2" }),
+    ).toBeDisabled();
+  });
+
+  it("says why a switch in the table did not turn", async () => {
+    const user = userEvent.setup();
+    render(settings());
+    engine.refuse = () => Response.json({ error: "limited" }, { status: 429 });
+    const enabled = await screen.findByRole("switch", {
+      name: "Enable Backup check",
+    });
+    await user.click(enabled);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/too long/);
+    expect(enabled).toBeChecked();
   });
 });

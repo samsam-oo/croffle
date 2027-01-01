@@ -3,11 +3,12 @@ import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { particle, tx, useT } from "../../i18n";
 import {
-  BottomSheetContent,
   Button,
   cn,
   detailContentProps,
   Dialog,
+  DialogBody,
+  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
@@ -115,34 +116,21 @@ function JobSheet({
   const t = useT();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <BottomSheetContent
-        className="
-          detail-sheet-height
-          focus:outline-none
-        "
-        onDismiss={() => {
-          onOpenChange(false);
-        }}
-        {...detailContentProps(opener, undefined)}
-      >
-        <div
-          className="
-            min-h-0 scroll-bottom overflow-y-auto overscroll-contain px-4 pt-2
-          "
-        >
-          <DialogHeader>
-            <DialogTitle>{t("jobs.title")}</DialogTitle>
-            <DialogDescription>
-              {bot === null
-                ? t("jobs.keepTalkingGroup")
-                : tx("jobs.keepTalking", {
-                    name: <PlainText text={particle(bot, "과", "와")} />,
-                  })}
-            </DialogDescription>
-          </DialogHeader>
-          <ul className="flex flex-col pt-3">{children}</ul>
-        </div>
-      </BottomSheetContent>
+      <DialogContent {...detailContentProps(opener, undefined)}>
+        <DialogHeader>
+          <DialogTitle>{t("jobs.title")}</DialogTitle>
+          <DialogDescription>
+            {bot === null
+              ? t("jobs.keepTalkingGroup")
+              : tx("jobs.keepTalking", {
+                  name: <PlainText text={particle(bot, "과", "와")} />,
+                })}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogBody>
+          <ul className="flex flex-col">{children}</ul>
+        </DialogBody>
+      </DialogContent>
     </Dialog>
   );
 }

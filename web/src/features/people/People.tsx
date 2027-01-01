@@ -778,7 +778,11 @@ export function PeoplePane({
               <h2 className="text-lg font-semibold">{t("people.chat")}</h2>
             </header>
             {people.notice}
-            <div className="min-h-0 scroll-bottom overflow-y-auto px-4">
+            <div
+              className="
+                min-h-0 scroll-bottom overflow-y-auto overscroll-contain px-4
+              "
+            >
               {data === null ? loading : <p>{t("people.chat.unavailable")}</p>}
             </div>
           </>

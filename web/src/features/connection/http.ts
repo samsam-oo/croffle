@@ -413,6 +413,10 @@ function folder(value: Json): ChatFolder {
       : { parentId: id(fields["parent_id"]) }),
     title: text(fields["title"]),
     archived: flag(fields["archived"]),
+    // Absent from older engines.
+    ...(fields["closed"] === undefined
+      ? {}
+      : { closed: flag(fields["closed"]) }),
   };
 }
 

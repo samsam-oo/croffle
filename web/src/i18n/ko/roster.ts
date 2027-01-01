@@ -19,7 +19,6 @@ export default {
     "엔진이 받아 주지 않았어요. 이름에 키나 비밀번호가 있으면 빼 주세요.",
   "roster.change.unsupported": "이 엔진에서는 채팅을 바꿀 수 없어요.",
   "roster.chats": "채팅",
-  "roster.dialog.cancel": "취소",
   "roster.dialog.close": "닫기",
   "roster.dialog.createFolder": "폴더 만들기",
   "roster.dialog.goneChat": "더 이상 없는 채팅이에요.",
@@ -150,8 +149,6 @@ export default {
   "roster.with": "함께하는 봇: {bots}",
   "roster.yesterday": "어제",
   "roster.you": "나",
-  "roster.archiveUi.description":
-    "대화나 폴더를 복원하면 원래 위치로 돌아가요.",
   "roster.archiveUi.search": "보관한 채팅 검색",
   "roster.archiveUi.placeholder": "제목, 폴더, 봇으로 검색",
   "roster.archiveUi.placeholderBody": "제목, 폴더, 봇, 메시지 검색",
@@ -172,8 +169,6 @@ export default {
   "roster.archiveUi.scopeDefault": "제목, 폴더, 봇",
   "roster.archiveUi.scopeBody": "제목, 폴더, 봇, 메시지",
   "roster.archiveUi.includeBody": "메시지 내용 포함",
-  "roster.archiveUi.scopeHelp":
-    "일치하는 짧은 문장만 표시해요. 전체 대화는 복원 후 볼 수 있어요.",
   "roster.archiveUi.queryLength":
     "메시지는 2~256자, 최대 8단어로 검색해 주세요.",
   "roster.archiveUi.failed":
@@ -188,16 +183,11 @@ export default {
   "roster.archiveUi.titleSort": "이름순",
   "roster.archiveUi.details": "보관 항목 상세 정보",
   "roster.archiveUi.back": "목록으로",
-  "roster.archiveUi.select": "보관한 항목의 자세한 정보가 여기에 표시돼요.",
   "roster.archiveUi.none":
     "찾는 항목이 없어요. 다른 검색어나 필터로 찾아보세요.",
   "roster.archiveUi.range": "{from}–{to} / {count}개",
   "roster.archiveUi.previous": "이전 결과",
   "roster.archiveUi.next": "다음 결과",
-  "roster.archiveUi.chatHelp": "필요할 때 원래 자리로 다시 가져오세요.",
-  "roster.archiveUi.folderHelp":
-    "폴더와 함께 채팅 {count}개를 다시 가져올 수 있어요.",
-  "roster.archiveUi.closedHelp": "종료된 대화의 기록은 그대로 남아 있어요.",
   "roster.archiveUi.bots": "함께한 봇",
   "roster.archiveUi.people": "참여자",
   "roster.archiveUi.location": "복원 위치",

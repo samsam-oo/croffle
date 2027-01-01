@@ -1186,9 +1186,7 @@ async fn organize_files_a_single_chat_into_an_existing_folder() {
     let before = env.tree().await;
     let events = env.tree_events().await;
 
-    let id = env
-        .organized(json!([{"title": "travel", "chats": [1]}]))
-        .await;
+    let id = env.organized(json!([{"folder": 1, "chats": [1]}])).await;
     let sent = env.sent();
     assert_eq!(
         sent.folders,
@@ -1288,37 +1286,67 @@ async fn organize_files_into_the_selected_eighth_level_folder_and_undoes_it() {
     assert_eq!(after["rooms"], before["rooms"]);
     assert_eq!(env.undo(id).await.status, 200);
     assert_eq!(env.tree().await, before);
-
-    // A title alone cannot choose between the two. A matching root wins
-    // once one exists.
-    env.fakes.review(r#"{"folders":[]}"#);
-    assert_eq!(env.organize().await.status, 200, "sort first");
-    let reply = json!([{"title": "travel", "chats": [1]}]);
-    env.fakes.review(&json!({"folders": reply}).to_string());
-    env.organize().await.assert_json(503, UNAVAILABLE);
-    assert_eq!(env.folders_of([flight]).await, [None]);
-    let root = env.folder("Travel").await;
-    env.organized(reply).await;
-    assert_eq!(env.folders_of([flight]).await, [Some(root)]);
     env.finish().await;
 }
 
+/// Neither a title from the helper nor words that chats share choose a
+/// folder that is there: those chats stay loose. Only its number does.
 #[tokio::test]
-async fn organize_reuses_a_unique_nested_topic_without_a_helper() {
+async fn organize_fills_an_existing_folder_only_by_its_number() {
     let env = Env::start().await;
     let work = env.folder("Work").await;
     let travel = env.subfolder("Travel", work).await;
+    env.folder("Trips").await;
     let hotel = env.chat("Travel lodging", None).await;
     let flight = env.chat("Travel flights", None).await;
-    let before = env.tree().await;
-    env.signed_in(false).await;
+    let before = env.tree().await["folders"].clone();
 
-    let id = env.change(json!({"op": "organize"})).await;
+    env.signed_in(false).await;
+    env.organize().await;
     assert!(env.prompts().is_empty());
-    assert_eq!(env.folders_of([hotel, flight]).await, [Some(travel); 2]);
-    assert_eq!(env.tree().await["folders"], before["folders"]);
-    assert_eq!(env.undo(id).await.status, 200);
-    assert_eq!(env.tree().await, before);
+    assert_eq!(env.folders_of([hotel, flight]).await, [None; 2]);
+    env.signed_in(true).await;
+    for title in ["travel", "TRIPS"] {
+        let reply = json!({"folders": [{"title": title, "chats": [1, 2]}]});
+        env.fakes.review(&reply.to_string());
+        assert_eq!(env.organize().await.status, 200, "{title}");
+        assert_eq!(env.folders_of([hotel, flight]).await, [None; 2], "{title}");
+    }
+    // A root made meanwhile is no folder for them either.
+    env.fakes
+        .review(r#"{"folders":[{"title":"Holidays","chats":[1,2]}]}"#);
+    let asked = env.prompts().len();
+    env.fakes.hold_review();
+    let (_, holidays) = tokio::join!(env.organize(), async {
+        while env.prompts().len() == asked {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let holidays = env.folder("holidays").await;
+        env.fakes.release_review();
+        holidays
+    });
+    assert_eq!(env.folders_of([hotel, flight]).await, [None; 2]);
+    env.change(json!({"op": "archive", "kind": "folder", "id": holidays, "archived": true}))
+        .await;
+    assert_eq!(
+        env.titles().await.len(),
+        before.as_array().expect("folders").len() + 1
+    );
+
+    env.fakes.review(r#"{"folders":[]}"#);
+    env.organize().await;
+    let sent = env.sent().folders;
+    let number = sent
+        .as_array()
+        .expect("folders")
+        .iter()
+        .find(|folder| folder["path"] == json!(["Work", "Travel"]))
+        .expect("the nested folder is offered")["folder"]
+        .clone();
+    env.organized(json!([{"folder": number, "chats": [1]}]))
+        .await;
+    let filed = env.folders_of([hotel, flight]).await;
+    assert_eq!(filed.iter().flatten().collect::<Vec<_>>(), [&travel]);
     env.finish().await;
 }
 
@@ -1372,8 +1400,8 @@ async fn organize_leaves_a_single_chat_whose_folder_is_gone() {
     let renamed = env.folder("Cooking").await;
     env.fakes.review(
         &json!({"folders": [
-            {"title": "Travel", "chats": [1]},
-            {"title": "Cooking", "chats": [2]},
+            {"folder": 2, "chats": [1]},
+            {"folder": 1, "chats": [2]},
         ]})
         .to_string(),
     );
@@ -1665,13 +1693,11 @@ async fn undo_refuses_once_the_result_was_changed() {
     env.place(two, made).await;
     env.undo_refused(id).await;
 
-    // A folder of the same title is used again, and only the last Organize
-    // can be undone, leaving that folder.
+    // The folder can take more chats, and only the last Organize can be
+    // undone, leaving that folder.
     let one = env.chat("Invoice E", None).await;
     let two = env.chat("Invoice F", None).await;
-    let last = env
-        .organized(json!([{"title": "INVOICES", "chats": [1, 2]}]))
-        .await;
+    let last = env.organized(json!([{"folder": 1, "chats": [1, 2]}])).await;
     assert_eq!(env.folders_of([one, two]).await, [made, made]);
     env.undo_refused(id).await;
     assert_eq!(env.undo(last).await.status, 200);

@@ -6,7 +6,9 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, {
+  PointerEventsCheckLevel,
+} from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
@@ -282,6 +284,21 @@ describe("Vault", () => {
     ).rejects.toMatchObject({ message: "Vault request failed", status: 502 });
   });
 
+  it("keeps an editor and what was typed on a press outside", async () => {
+    const { user } = openVault({ ...data, items: [] });
+    await user.click(await screen.findByRole("button", { name: "Add item" }));
+    const name = screen.getByLabelText("Name");
+    await user.type(name, "Example");
+    const layer = document.querySelector('[data-slot="dialog-overlay"]');
+    if (layer === null) throw new Error("no layer");
+    // Its own style, which jsdom lacks, takes the press back from the body.
+    await userEvent
+      .setup({ pointerEventsCheck: PointerEventsCheckLevel.Never })
+      .click(layer);
+    expect(name).toBeVisible();
+    expect(name).toHaveValue("Example");
+  });
+
   it("starts an empty Vault with login fields and discards them when changing item type", async () => {
     const { user } = openVault({
       ...data,
@@ -466,14 +483,16 @@ describe("Vault", () => {
       items: [],
       available: [{ kind: "op", node: null, fields: [] }, dashlane],
     });
-    const connect = await screen.findByRole("button", {
-      name: "Connect Dashlane",
-    });
     expect(
-      screen.getByRole("button", { name: "Connect 1Password" }),
+      await screen.findByRole("button", { name: "Connect 1Password" }),
     ).toBeVisible();
-    await user.click(connect);
+    expect(
+      screen.queryByRole("button", { name: "Connect Dashlane" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Add provider" }));
     const editor = within(screen.getByRole("dialog"));
+    await user.click(editor.getByLabelText("Provider and location"));
+    await user.click(editor.getByRole("option", { name: "Dashlane · Engine" }));
     expect(editor.getByLabelText("Provider and location")).toHaveTextContent(
       "Dashlane · Engine",
     );
@@ -509,9 +528,9 @@ describe("Vault", () => {
       available: [dashlane],
     });
     expect(
-      await screen.findByRole("button", { name: "Connect Dashlane" }),
+      await screen.findByRole("button", { name: "Add provider" }),
     ).toBeVisible();
-    expect(screen.queryByText(/1Password/)).toBeNull();
+    expect(screen.queryByText(/Connect Dashlane|1Password/)).toBeNull();
     setOverview({ ...mixed, providers: [team], available: [dashlane] });
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     const test = await screen.findByRole("button", { name: "Test connection" });
@@ -813,6 +832,23 @@ describe("Vault", () => {
     expect(password).toHaveValue("");
     expect(pin).toHaveValue("");
   });
+
+  it.each([
+    ["http://192.168.0.10:8080/login", true],
+    ["ftp://example.com", false],
+    ["example.com", false],
+    ["http://user@example.com", false],
+  ])(
+    "saves the primary website %s only if it is a web address",
+    async (website, accepted) => {
+      const { user, confirm, save, changes } = await editProviderItem();
+      await user.type(screen.getByLabelText("New primary website"), website);
+      await user.click(confirm);
+      await user.click(save);
+      expect(changes).toHaveLength(accepted ? 1 : 0);
+      if (accepted) expect(changes[0]).toMatchObject({ edit: { website } });
+    },
+  );
 
   it("discards a cancelled draft and requires fresh verification even for the same item", async () => {
     const { user, password, confirm, changes } = await editProviderItem({
@@ -1321,13 +1357,12 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "exact HTTPS origin",
+      /exact .*origin/,
     );
     expect(changes).toEqual([]);
   });
 
-  it("rejects an HTTP login site even when Vault itself is on HTTP", async () => {
-    openOverHttp();
+  it("saves an HTTP login site as it is, never as HTTPS", async () => {
     const { user, changes } = openVault();
     await user.click(await screen.findByRole("button", { name: "Add item" }));
     await user.type(screen.getByLabelText("Name"), "Example");
@@ -1339,8 +1374,7 @@ describe("Vault", () => {
     await user.type(screen.getByLabelText("Password"), "sample");
     const editor = within(screen.getByRole("dialog"));
     await user.click(editor.getByRole("button", { name: "Add item" }));
-    expect(editor.getByRole("alert")).toHaveTextContent("exact HTTPS origin");
-    expect(changes).toEqual([]);
+    expect(changes).toMatchObject([{ item: { origin: "http://example.com" } }]);
   });
 
   it("saves an explicitly selected automatic grant with a confirmed replacement", async () => {

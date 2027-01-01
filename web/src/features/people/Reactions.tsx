@@ -5,6 +5,7 @@ import {
   Button,
   cn,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -147,41 +148,43 @@ export function ReactionPicker({
             <PlainText text={quoteText(post.text)} strict />
           </DialogDescription>
         </DialogHeader>
-        <div
-          role="group"
-          aria-label={t("people.react")}
-          className="grid grid-cols-4 gap-2"
-        >
-          {REACTIONS.map(({ emoji, name }) => {
-            const own =
-              post.reactions
-                ?.find((reaction) => reaction.emoji === emoji)
-                ?.by.includes(me) === true;
-            return (
-              <Button
-                key={emoji}
-                variant="secondary"
-                aria-label={t(name)}
-                aria-pressed={own}
-                className={cn(
-                  `
-                    border text-xl
-                    aria-pressed:bg-accent
-                    aria-pressed:hover:bg-accent
-                    aria-pressed:active:bg-accent
-                  `,
-                  own ? "border-primary" : "border-transparent",
-                )}
-                onClick={() => {
-                  onReact(emoji, !own);
-                  onClose();
-                }}
-              >
-                <span aria-hidden="true">{emoji}</span>
-              </Button>
-            );
-          })}
-        </div>
+        <DialogBody>
+          <div
+            role="group"
+            aria-label={t("people.react")}
+            className="grid grid-cols-4 gap-2"
+          >
+            {REACTIONS.map(({ emoji, name }) => {
+              const own =
+                post.reactions
+                  ?.find((reaction) => reaction.emoji === emoji)
+                  ?.by.includes(me) === true;
+              return (
+                <Button
+                  key={emoji}
+                  variant="secondary"
+                  aria-label={t(name)}
+                  aria-pressed={own}
+                  className={cn(
+                    `
+                      border text-xl
+                      aria-pressed:bg-accent
+                      aria-pressed:hover:bg-accent
+                      aria-pressed:active:bg-accent
+                    `,
+                    own ? "border-primary" : "border-transparent",
+                  )}
+                  onClick={() => {
+                    onReact(emoji, !own);
+                    onClose();
+                  }}
+                >
+                  <span aria-hidden="true">{emoji}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </DialogBody>
       </DialogContent>
     </Dialog>
   );
@@ -213,19 +216,21 @@ export function ReactedBy({
             <PlainText text={quoteText(post.text)} strict />
           </DialogDescription>
         </DialogHeader>
-        <dl className="flex min-h-0 flex-col gap-3 overflow-y-auto">
-          {(post.reactions ?? []).map(({ emoji, by }) => (
-            <div key={emoji} className="flex items-baseline gap-3">
-              <dt className="shrink-0 text-lg">
-                <span aria-hidden="true">{emoji}</span>
-                <span className="sr-only">{nameOf(emoji)}</span>
-              </dt>
-              <dd className="min-w-0 text-base wrap-anywhere">
-                <PlainText text={andList(peopleOf(by, me, members))} strict />
-              </dd>
-            </div>
-          ))}
-        </dl>
+        <DialogBody>
+          <dl className="flex flex-col gap-3">
+            {(post.reactions ?? []).map(({ emoji, by }) => (
+              <div key={emoji} className="flex items-baseline gap-3">
+                <dt className="shrink-0 text-lg">
+                  <span aria-hidden="true">{emoji}</span>
+                  <span className="sr-only">{nameOf(emoji)}</span>
+                </dt>
+                <dd className="min-w-0 text-base wrap-anywhere">
+                  <PlainText text={andList(peopleOf(by, me, members))} strict />
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </DialogBody>
       </DialogContent>
     </Dialog>
   );

@@ -1,9 +1,12 @@
-//! Replies that run away with tool calls, with fake CLIs of both providers:
-//! a loop that ignores its refused calls, and retries against a node that
-//! is not there, end the turn with `ai_failed` `runaway` and stop the CLI,
-//! without a fallback, and the next queued message is answered. A loop that
-//! stops when told so, an ordinary turn of several calls, and a quick batch
-//! of native web searches finish.
+//! Replies that call tools very often, with fake CLIs of both providers. A
+//! quick batch waits for its pace and runs, beside the streamed text and until
+//! Stop; different failures go on with a note to the model. A loop of the
+//! identical failing call, and calls past the total, are refused so that the
+//! model answers. One that goes on regardless ends with `ai_failed` `runaway`
+//! and a stopped CLI, without a fallback, and the next queued message is
+//! answered.
+
+use std::time::Duration;
 
 use croffle_engine::Fault;
 use croffle_engine::ai::ModelOverride;
@@ -17,9 +20,21 @@ use crate::fakes::{TOKEN_A, TOKEN_B, escaped};
 /// A call that is always answered, no node needed.
 const LISTS: &str = r#"/nodes {"op":"list"}"#;
 
-/// Allow only the extra calls that could have grown back on a slow runner.
-fn burst_since(start: Instant) -> usize {
-    8 + (start.elapsed().as_secs() / 2) as usize
+/// The calls that start at once, before one more each second.
+const BURST: usize = 20;
+/// How often the identical call may fail in a row.
+const MAX_ALIKE: usize = 20;
+
+/// What the CLI of `provider` was told of its calls so far.
+fn told(env: &Env, provider: &str) -> Vec<String> {
+    env.fakes.lines(&format!("tool-{provider}-alpha"))
+}
+
+fn count(answers: &[String], what: &str) -> usize {
+    answers
+        .iter()
+        .filter(|answer| answer.contains(what))
+        .count()
 }
 
 /// The events of the first bot's chat after `after`, once `done` holds.
@@ -54,7 +69,7 @@ fn queue(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_endless_loop_is_ended_and_the_next_message_answered() {
     let env = Env::start().await;
-    env.fakes.action(&escaped(LISTS));
+    env.fakes.action("/run ls");
     for provider in ["codex", "claude"] {
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         let (bravo, _) = env.signed_in(provider, "Bravo", TOKEN_B).await;
@@ -63,7 +78,6 @@ async fn an_endless_loop_is_ended_and_the_next_message_answered() {
         env.fakes.plan(provider, TOKEN_A, "loop");
         env.fakes.hold_loop();
         let before = env.events.latest().await.expect("latest cursor");
-        let start = Instant::now();
         let looping = queue(&env, "copy it", None);
         until(&env, before, |turn| !turn.texts("ai_tool").is_empty()).await;
         env.fakes.plan(provider, TOKEN_A, "reply");
@@ -84,14 +98,13 @@ async fn an_endless_loop_is_ended_and_the_next_message_answered() {
         );
 
         let events = Turn::after(&env.events, before, env.session).await;
-        // The burst, and what grew back while it ran: far from every call.
-        let calls = events.texts("ai_tool").len();
-        assert!(
-            (8..=burst_since(start)).contains(&calls),
-            "{provider}: {calls} calls"
+        assert_eq!(events.texts("ai_tool").len(), MAX_ALIKE, "{provider}");
+        assert_eq!(
+            events.texts("error"),
+            ["unavailable"; MAX_ALIKE],
+            "{provider}: refusals write no event"
         );
         assert_eq!(events.texts("ai_failed"), ["runaway"], "{provider}");
-        assert!(events.texts("error").is_empty(), "refusals write no event");
         assert!(
             events.fallbacks().is_empty(),
             "{provider}: no other account"
@@ -106,80 +119,108 @@ async fn an_endless_loop_is_ended_and_the_next_message_answered() {
             "{provider}: nothing runs after the end: {kinds:?}"
         );
 
-        // The CLI was told so for each refused call but the last.
-        let answers = env.fakes.lines(&format!("tool-{provider}-alpha"));
-        let refused = answers
-            .iter()
-            .filter(|answer| answer.contains("runaway: too many tool calls"))
-            .count();
-        assert_eq!(refused, 2, "{provider}");
-        assert_eq!(answers.len(), calls + 2, "{provider}");
+        // It was told of the failures first, then to answer, several times.
+        let answers = told(&env, provider);
+        let refused = count(&answers, "runaway: too many tool calls");
+        assert!((5..=200).contains(&refused), "{provider}: {refused}");
+        assert_eq!(answers.len(), MAX_ALIKE + refused, "{provider}");
+        assert_eq!(count(&answers, "Engine note"), MAX_ALIKE / 4, "{provider}");
         assert_eq!(env.ai_turn().await, None);
     }
     env.finish(&[]).await;
 }
 
-/// All calls sent at once never wait in line past the limits.
+/// More calls than may start at once wait and then run, all of them.
 #[tokio::test(flavor = "multi_thread")]
-async fn calls_sent_at_once_are_dropped_with_the_turn() {
+async fn a_batch_beyond_the_burst_waits_and_runs() {
     let env = Env::start().await;
-    let (alpha, _) = env.signed_in("claude", "Alpha", TOKEN_A).await;
-    env.choose(env.bot, &[("claude", alpha, "")]).await;
-    env.fakes.actions(&vec![LISTS.to_owned(); 138]);
-    env.fakes.plan("claude", TOKEN_A, "parallel");
-    let start = Instant::now();
-    let turn = env.say("copy it").await;
-    turn.assert_failed("runaway");
-    let calls = turn.texts("ai_tool").len();
-    assert!(calls <= burst_since(start), "{calls} calls ran");
-    env.fakes.assert_stopped("claude", "alpha").await;
-    env.finish(&[]).await;
-}
-
-/// A script cannot get another burst by changing the tool or its arguments.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_fast_batch_of_different_successful_reads_is_stopped() {
-    let env = Env::start().await;
-    let (alpha, _) = env.signed_in("codex", "Alpha", TOKEN_A).await;
-    env.choose(env.bot, &[("codex", alpha, "")]).await;
-    let actions: Vec<String> = (0..20)
-        .map(|n| {
-            if n % 2 == 0 {
-                format!(r#"/nodes {{"op":"list","offset":{n}}}"#)
-            } else {
-                format!(r#"/history {{"op":"search","q":"page {n}"}}"#)
-            }
-        })
-        .collect();
-    env.fakes.actions(&actions);
-    env.fakes.plan("codex", TOKEN_A, "tools");
-    let start = Instant::now();
-    let turn = env.say("check the pages").await;
-    turn.assert_failed("runaway");
-    let calls = turn.texts("ai_tool").len();
-    assert!((8..=burst_since(start)).contains(&calls), "{calls} calls");
-    assert_eq!(turn.texts("result"), vec!["ok"; calls]);
-    assert!(turn.texts("error").is_empty());
-    env.fakes.assert_stopped("codex", "alpha").await;
-    env.finish(&[]).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn retries_against_an_offline_node_end_the_turn() {
-    let env = Env::start().await;
-    env.fakes.action("/run ls");
+    env.fakes.actions(&vec![LISTS.to_owned(); BURST + 4]);
     for provider in ["codex", "claude"] {
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
-        env.fakes.plan(provider, TOKEN_A, "loop");
-        let turn = env.say("list the files").await;
-        turn.assert_failed("runaway");
-        assert_eq!(turn.texts("error"), ["unavailable"; 4], "{provider}");
-        assert_eq!(turn.texts("ai_tool").len(), 4, "{provider}");
-        env.fakes.assert_stopped(provider, "alpha").await;
+        env.fakes.plan(provider, TOKEN_A, "parallel");
+        let start = Instant::now();
+        let turn = env.say("list them all").await;
+        turn.assert_reply("tools done");
+        assert!(start.elapsed() >= Duration::from_secs(4), "{provider}");
+        assert_eq!(turn.texts("result"), ["ok"; BURST + 4], "{provider}");
+        assert!(turn.texts("error").is_empty(), "{provider}");
+        assert_eq!(told(&env, provider).len(), BURST + 4, "{provider}");
+    }
+    env.finish(&[]).await;
+}
 
-        env.fakes.plan(provider, TOKEN_A, "reply");
-        assert_eq!(env.say("still there?").await.terminal().0, "assistant");
+/// Calls that wait hold up neither the text of the reply nor Stop, and never
+/// run after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_and_stop_get_past_calls_that_wait() {
+    // The CLI is silent for far longer than it may be: its calls wait.
+    let env = Env::with_limits(Duration::from_secs(3), croffle_engine::ai::MAX).await;
+    env.fakes.actions(&vec![LISTS.to_owned(); 100]);
+    for provider in ["codex", "claude"] {
+        let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, alpha, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "parallel");
+        let before = env.events.latest().await.expect("latest cursor");
+        let turn = queue(&env, "list them all", None);
+        until(&env, before, |turn| turn.texts("result").len() > BURST).await;
+        // The last word of a stream is held back until more follows.
+        let first = queue(&env, "are you there?", None);
+        until(&env, before, |turn| turn.texts("ai_steered").len() == 1).await;
+        let second = queue(&env, "hurry", None);
+        let log = until(&env, before, |turn| {
+            turn.texts("ai_steered").len() == 2
+                && turn.texts("ai_delta").concat().contains("steered")
+        })
+        .await;
+        let ran = log.texts("ai_tool").len();
+        assert!(ran < 60, "{provider}: {ran} of 100 calls ran before it");
+        until(&env, before, |turn| turn.texts("result").len() > BURST + 4).await;
+        let started = env.wait_for(before, "ai_started").await.cursor;
+        env.chat
+            .cancel(env.device, env.session, started)
+            .await
+            .expect("stop the turn");
+        for task in [turn, first, second] {
+            let done = tokio::time::timeout(WAIT, task).await.expect("in time");
+            assert_eq!(done.expect("send task joined"), Ok(()), "{provider}");
+        }
+        env.fakes.assert_stopped(provider, "alpha").await;
+        let ran = Turn::after(&env.events, before, env.session).await;
+        assert_eq!(ran.texts("ai_cancelled"), [""], "{provider}");
+        assert!(ran.texts("ai_tool").len() < 70, "{provider}");
+        // Longer than the next call would have waited.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let later = Turn::after(&env.events, before, env.session).await;
+        assert_eq!(later.kinds(), ran.kinds(), "{provider}");
+    }
+    env.finish(&[]).await;
+}
+
+/// A node that is offline fails every call, which the model may work around
+/// for as long as it tries something else.
+#[tokio::test(flavor = "multi_thread")]
+async fn different_failures_in_a_row_go_on_with_a_note() {
+    let env = Env::start().await;
+    let actions: Vec<String> = (0..BURST + 4).map(|n| format!("/run ls {n}")).collect();
+    env.fakes.actions(&actions);
+    for provider in ["codex", "claude"] {
+        let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, alpha, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "tools");
+        let turn = env.say("look around").await;
+        turn.assert_reply("tools done");
+        assert_eq!(turn.texts("error"), ["unavailable"; BURST + 4]);
+        let answers = told(&env, provider);
+        for (n, answer) in (1..).zip(&answers) {
+            assert!(answer.contains("unavailable"), "{provider}: {answer}");
+            assert_eq!(
+                answer.contains("Engine note"),
+                n % 4 == 0,
+                "{provider}: {n}"
+            );
+        }
+        assert_eq!(answers.len(), actions.len(), "{provider}");
     }
     env.finish(&[]).await;
 }
@@ -195,7 +236,9 @@ async fn malformed_calls_count_as_well() {
     let turn = env.say("list the files").await;
     turn.assert_failed("runaway");
     assert!(turn.texts("ai_tool").is_empty(), "{:?}", turn.kinds());
-    assert_eq!(env.fakes.lines("tool-codex-alpha").len(), 3);
+    let answers = told(&env, "codex");
+    assert_eq!(count(&answers, "invalid"), MAX_ALIKE);
+    assert_eq!(count(&answers, "Engine note"), MAX_ALIKE / 4);
     env.fakes.assert_stopped("codex", "alpha").await;
     env.finish(&[]).await;
 }
@@ -206,16 +249,13 @@ async fn loops_that_stop_when_told_and_ordinary_turns_finish() {
     for provider in ["codex", "claude"] {
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
-        env.fakes.action(&escaped(LISTS));
+        env.fakes.action("/run ls");
         env.fakes.plan(provider, TOKEN_A, "heed");
-        let start = Instant::now();
         let turn = env.say("copy it").await;
         turn.assert_reply("Looping. Stopped.");
-        let calls = turn.texts("ai_tool").len();
-        assert!((8..=burst_since(start)).contains(&calls), "{provider}");
+        assert_eq!(turn.texts("ai_tool").len(), MAX_ALIKE, "{provider}");
 
-        // The middle lookup breaks the streak of offline calls. All eight
-        // calls fit in a fresh reply, even right after the earlier refusal.
+        // The next reply starts anew.
         let actions = [
             LISTS,
             "/run ls",
@@ -238,25 +278,37 @@ async fn loops_that_stop_when_told_and_ordinary_turns_finish() {
 }
 
 /// Native web searches have already run when they are reported: a quick batch
-/// finishes, failures in a row included, and only the total of 200 ends the
-/// turn.
+/// finishes, failures in a row included. They count toward the total of 1000,
+/// past which a call is refused and the model answers. Only going on for long
+/// ends the turn.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fast_batch_of_web_searches_finishes_up_to_the_total() {
+async fn searches_count_toward_the_total_which_leaves_a_last_answer() {
     let env = Env::start().await;
+    env.fakes.action(&escaped(LISTS));
     for provider in ["codex", "claude"] {
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
         env.fakes.plan(provider, TOKEN_A, "searches");
-        env.fakes.searches(20);
+        env.fakes.searches(30);
         let turn = env.say("research it").await;
         turn.assert_reply("searches done");
-        assert_eq!(turn.texts("ai_tool").len(), 20, "{provider}");
+        assert_eq!(turn.texts("ai_tool").len(), 30, "{provider}");
         assert_eq!(turn.texts("error"), ["unavailable"; 5], "{provider}");
+        assert!(told(&env, provider).is_empty());
 
-        env.fakes.searches(201);
+        env.fakes.plan(provider, TOKEN_A, "spent");
+        env.fakes.searches(1000);
         let turn = env.say("research everything").await;
+        turn.assert_reply("searches done");
+        assert_eq!(turn.texts("ai_tool").len(), 1000, "{provider}");
+        let answers = told(&env, provider);
+        assert_eq!(count(&answers, "runaway: too many tool calls"), 1);
+        assert_eq!(answers.len(), 1, "{provider}");
+
+        env.fakes.searches(1201);
+        let turn = env.say("and all the rest").await;
         turn.assert_failed("runaway");
-        assert_eq!(turn.texts("ai_tool").len(), 200, "{provider}");
+        assert!(turn.texts("ai_tool").len() <= 1200, "{provider}");
         env.fakes.assert_stopped(provider, "alpha").await;
     }
     env.finish(&[]).await;

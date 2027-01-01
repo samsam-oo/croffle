@@ -68,8 +68,11 @@ feedback. Physical feedback is unverified.
 Below 64rem, **New chat** floats at the bottom right above the tab bar.
 **Organize**, **New bot** (icon only), **New folder** and **Chat list
 options** sit beside the **Chats** heading, with search below.
-Like the **New chat** picker, **New bot** and **New folder** open as bottom
-sheets on mobile. At 64rem and up, both open in centered dialogs.
+Every dialog, such as **New folder**, opens as a bottom sheet below 48rem
+and in the center otherwise; press above a sheet or swipe down to close it.
+With unsaved changes the app asks first. Dialogs for secrets, codes and
+approvals close by their buttons only
+([0404](../docs/adr/0404-one-dialog-and-one-bottom-sheet.md), proposed).
 On phones, **Unread only** sits beside the **Inbox** title. Back from a
 conversation opened there restores the Inbox view and filter
 ([ADR 0204](../docs/adr/0204-mobile-conversation-details.md), proposed).

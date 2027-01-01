@@ -3,14 +3,7 @@ import { useState } from "react";
 import { t } from "../../i18n";
 import {
   Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
+  ConfirmDialog,
   SettingsGroup,
   SettingsSection,
   type MenuEvent,
@@ -42,8 +35,10 @@ function StopSharing({ api, contact, bot }: Props & { readonly bot: Choice }) {
     }
   }
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
         <Button
           variant="outline"
           size="sm"
@@ -52,33 +47,19 @@ function StopSharing({ api, contact, bot }: Props & { readonly bot: Choice }) {
         >
           {t("people.unshare")}
         </Button>
-      </DialogTrigger>
-      <DialogContent className="wrap-anywhere">
-        <DialogHeader>
-          <DialogTitle>
-            {t("people.unshare.title", {
-              bot: bot.label,
-              person: handle(contact.username),
-            })}
-          </DialogTitle>
-          <DialogDescription>{t("people.unshare.note")}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary">{t("people.cancel")}</Button>
-          </DialogClose>
-          <Button
-            variant="destructive"
-            disabled={api.busy}
-            onClick={() => {
-              void revoke();
-            }}
-          >
-            {t("people.unshare")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={t("people.unshare.title", {
+        bot: bot.label,
+        person: handle(contact.username),
+      })}
+      description={t("people.unshare.note")}
+      confirm={t("people.unshare")}
+      destructive
+      disabled={api.busy}
+      onConfirm={() => {
+        void revoke();
+      }}
+    />
   );
 }
 

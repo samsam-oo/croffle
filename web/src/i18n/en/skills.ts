@@ -8,33 +8,15 @@ export default {
   "skills.thisBot": "This bot only",
   "skills.selectedBots": "Selected bots",
   "skills.selectedBots.hint": "Choose bots",
-  "skills.selectedBots.detail":
-    "Selected bots share the same content and activation. The original bot keeps access.",
+  "skills.selectedBots.detail": "The original bot keeps access.",
   "skills.activation.selected": {
     one: "{count} selected bot can use this skill.",
     other: "{count} selected bots can use this skill.",
   },
-  "skills.selectedBots.count": {
-    one: "{count} selected bot",
-    other: "{count} selected bots",
-  },
   "skills.sharing.question": "Which bots should use it?",
   "skills.ownerRemoved": "Original bot removed",
-  "skills.owner": "Made by {bot}",
-  "skills.security":
-    "Skills guide how bots work. They do not change a bot’s permissions.",
   "skills.search": "Search skill titles, content and bots",
   "skills.search.empty": "No matching skills.",
-  "skills.list.count": {
-    one: "All skills · {count}",
-    other: "All skills · {count}",
-  },
-  "skills.list.columns": "Scope · Status",
-  "skills.list.hint":
-    "Skills you create and skills learned by bots appear together.",
-  "skills.status.enabled": "• Enabled",
-  "skills.status.disabled": "• Disabled",
-  "skills.back": "All skills",
   "skills.empty": "No skills yet.",
   "skills.enabled": "Enabled",
   "skills.disabled": "Disabled",
@@ -50,7 +32,6 @@ export default {
     "Before it can be enabled or used for all bots, it needs both when to use it and the steps.",
   "skills.views": "Skill views",
   "skills.offline": "Connect to the engine to change skills.",
-  "skills.cancel": "Cancel",
 
   "skills.new": "New skill",
   "skills.edit": "Edit skill",
@@ -111,13 +92,60 @@ export default {
   "skills.problem.unconfirmed":
     "The engine did not confirm this. Check the skill, then try again.",
 
-  "skills.page.description": "Choose which bots use each skill.",
   "skills.page.empty": "No skills yet.",
   "skills.page.empty.hint": "Create a skill here or let a bot learn one.",
   "skills.loading": "Loading the skills…",
   "skills.created": "Skill created.",
   "skills.demoted": "The skill is now one bot’s own. It is in its profile.",
   "skills.deleted": "Skill deleted.",
+
+  "skills.eachBot": "Original bot only",
+  "skills.eachBot.hint": "Differs by skill.",
+  "skills.bots.count": { one: "{count} bot", other: "{count} bots" },
+  "skills.column.bots": "Used by",
+  "skills.column.updated": "Changed",
+  "skills.select": "Select {title}",
+  "skills.select.page": "Select all skills on this page",
+  "skills.filter.state": "State",
+  "skills.filter.all": "All",
+  "skills.filter.bot.any": "Bot: any",
+  "skills.filter.scope": "Scope",
+  "skills.filter.scope.any": "Scope: any",
+  "skills.filter.scope.one": "One bot",
+  "skills.filter.more": "Scope and sorting",
+  "skills.sort": "Sort",
+  "skills.sort.updated": "Last changed",
+  "skills.sort.title": "Title",
+  "skills.bulk": "Manage the selected skills",
+  "skills.bulk.count": { one: "{count} selected", other: "{count} selected" },
+  "skills.bulk.enable": "Turn on",
+  "skills.bulk.disable": "Turn off",
+  "skills.bulk.bots": "Change bots",
+  "skills.bulk.bots.short": "Bots",
+  "skills.bulk.bots.detail": {
+    one: "Applies to {count} skill.",
+    other: "Applies to {count} skills.",
+  },
+  "skills.bulk.bots.apply": "Apply",
+  "skills.bulk.delete.question": {
+    one: "Delete {count} skill?",
+    other: "Delete {count} skills?",
+  },
+  "skills.bulk.delete.detail": "No bot can use a deleted skill.",
+  "skills.bulk.clear": "Clear selection",
+  "skills.bulk.changed": {
+    one: "{count} skill changed.",
+    other: "{count} skills changed.",
+  },
+  "skills.bulk.deleted": {
+    one: "{count} skill deleted.",
+    other: "{count} skills deleted.",
+  },
+  "skills.bulk.failed.unfit": "{count} not changed: too long or incomplete.",
+  "skills.bulk.failed.conflict":
+    "{count} not changed: changed elsewhere or the title is taken.",
+  "skills.bulk.failed.gone":
+    "{count} not changed: the skill or its original bot is gone.",
 
   "skills.approvals": "Enable skills or share them with all bots.",
 } as const satisfies Area<"skills">;

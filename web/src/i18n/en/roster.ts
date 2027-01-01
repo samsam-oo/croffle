@@ -18,7 +18,6 @@ export default {
     "The engine refused this. Remove any keys or passwords from the name.",
   "roster.change.unsupported": "This engine cannot change chats.",
   "roster.chats": "Chats",
-  "roster.dialog.cancel": "Cancel",
   "roster.dialog.close": "Close",
   "roster.dialog.createFolder": "Create folder",
   "roster.dialog.goneChat": "This chat is no longer available.",
@@ -148,8 +147,6 @@ export default {
   "roster.with": "With {bots}",
   "roster.yesterday": "Yesterday",
   "roster.you": "You",
-  "roster.archiveUi.description":
-    "Restore a chat or folder to its original location.",
   "roster.archiveUi.search": "Search archived chats",
   "roster.archiveUi.placeholder": "Search titles, folders and bots",
   "roster.archiveUi.placeholderBody":
@@ -171,8 +168,6 @@ export default {
   "roster.archiveUi.scopeDefault": "Titles, folders, bots",
   "roster.archiveUi.scopeBody": "Titles, folders, bots, messages",
   "roster.archiveUi.includeBody": "Include message contents",
-  "roster.archiveUi.scopeHelp":
-    "Only a short matching excerpt is shown. Restore a chat to read it in full.",
   "roster.archiveUi.queryLength":
     "Message search needs 2–256 characters and at most 8 words.",
   "roster.archiveUi.failed":
@@ -190,19 +185,10 @@ export default {
   "roster.archiveUi.titleSort": "By name",
   "roster.archiveUi.details": "Archived item details",
   "roster.archiveUi.back": "Back to list",
-  "roster.archiveUi.select": "Select an archived item to see its details.",
   "roster.archiveUi.none": "No matching items. Try another search or filter.",
   "roster.archiveUi.range": "{from}–{to} / {count}",
   "roster.archiveUi.previous": "Previous results",
   "roster.archiveUi.next": "Next results",
-  "roster.archiveUi.chatHelp":
-    "Bring this chat back to its original location when you need it.",
-  "roster.archiveUi.folderHelp": {
-    one: "Restore this folder with {count} chat.",
-    other: "Restore this folder with {count} chats.",
-  },
-  "roster.archiveUi.closedHelp":
-    "The history of this closed chat is still available.",
   "roster.archiveUi.bots": "Bots",
   "roster.archiveUi.people": "Participants",
   "roster.archiveUi.location": "Restore location",

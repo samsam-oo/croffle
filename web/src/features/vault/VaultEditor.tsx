@@ -1,12 +1,24 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 import { t, tx, type PlainKey } from "../../i18n";
-import { Button, Checkbox, SettingsSelect } from "../../ui";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
+import {
+  Button,
+  Checkbox,
+  ConfirmDialog,
+  DetailDialog,
+  DialogCancel,
+  SettingsSelect,
+} from "../../ui";
+import { FormProblem } from "../settings/FormProblem";
 import { HttpNote } from "../settings/HttpNote";
 import type { Access } from "../settings/mcp";
 import { AccessFields, Field as TextField } from "../settings/McpServerForm";
-import { Problem } from "../settings/Problem";
 import {
   commonAccess,
   VaultError,
@@ -93,6 +105,7 @@ export function VaultEditor({
   onLock: () => void;
   onSave: (change: Change, signal: AbortSignal) => Promise<void>;
 }) {
+  const form = useId();
   const { entry, type } = subject;
   const item = subject.type === "item" ? subject.entry : undefined;
   const connection = subject.type === "provider" ? subject.entry : undefined;
@@ -155,6 +168,8 @@ export function VaultEditor({
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  /** Counts the tries, so that the same problem shows anew. */
+  const [tries, setTries] = useState(0);
   const [problem, setProblem] = useState<PlainKey | null>(null);
   const title = t(texts[type][entry ? "edit" : "add"]);
   const change = async (payload: Change) => {
@@ -186,6 +201,7 @@ export function VaultEditor({
     }
   };
   const submit = () => {
+    setTries((current) => current + 1);
     const fields = rows.map(({ field }) => field);
     if (
       !name.trim() ||
@@ -285,8 +301,9 @@ export function VaultEditor({
     });
   };
   return (
-    <ConnectionDialog
+    <DetailDialog
       instant
+      dismiss="buttons"
       title={title}
       description={t("vault.editor.hint")}
       action={
@@ -295,31 +312,58 @@ export function VaultEditor({
         </Button>
       }
       onClose={onClose}
-      onEscape={
-        deleting
-          ? () => {
-              setDeleting(false);
-            }
-          : undefined
-      }
+      onEscape={undefined}
       returnFocus={returnFocus}
+      footer={
+        <>
+          {entry && !inUse && (
+            <ConfirmDialog
+              open={deleting}
+              onOpenChange={(open) => {
+                setDeleting(open);
+                setProblem(null);
+              }}
+              trigger={
+                <Button
+                  className="
+                    text-destructive
+                    md:mr-auto
+                  "
+                  variant="ghost"
+                  disabled={busy}
+                >
+                  {t("vault.delete")}
+                </Button>
+              }
+              title={t(texts[type].question, { name: entry.name })}
+              problem={problem && t(problem)}
+              cancel={t("vault.keep")}
+              confirm={t(texts[type].delete)}
+              destructive
+              busy={busy}
+              onConfirm={() => {
+                void change({ op: `delete_${type}`, id: entry.id });
+              }}
+            />
+          )}
+          <DialogCancel disabled={busy} />
+          <Button type="submit" form={form} disabled={busy}>
+            {entry ? t("vault.editor.save") : title}
+          </Button>
+        </>
+      }
     >
       <form
+        id={form}
         autoComplete="off"
         aria-busy={busy}
-        className="flex min-w-0 flex-col gap-3 vault-fields"
+        className="flex min-w-0 flex-col gap-4 vault-fields"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy && !deleting) submit();
+          if (!busy) submit();
         }}
       >
-        <fieldset
-          disabled={busy || deleting}
-          className="
-            flex min-w-0 flex-col gap-3
-            phone-stage:**:scroll-mb-16
-          "
-        >
+        <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4">
           <TextField
             label={t("vault.editor.name")}
             problem={null}
@@ -490,7 +534,7 @@ export function VaultEditor({
                 access={access}
                 bots={Array.from(bots, ([id, name]) => ({ id, name }))}
                 labels={bots}
-                disabled={busy || deleting}
+                disabled={busy}
                 allowed={provider?.bots}
                 onChange={(next) => {
                   setSelected(next);
@@ -567,75 +611,11 @@ export function VaultEditor({
             </>
           )}
         </fieldset>
-        {/* The sheet scroller reserves its bottom inset below sticky content. */}
-        <div
-          className="
-            sticky bottom-0 z-sticky flex flex-col gap-2 bg-surface-raised py-2
-            phone-stage:sheet-footer-inset
-          "
-        >
-          <Problem>{problem && t(problem)}</Problem>
-          {deleting && entry ? (
-            <>
-              <p role="alert" className="text-sm wrap-anywhere">
-                {t(texts[type].question, { name: entry.name })}
-              </p>
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    setDeleting(false);
-                    setProblem(null);
-                  }}
-                >
-                  {t("vault.keep")}
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    void change({ op: `delete_${type}`, id: entry.id });
-                  }}
-                >
-                  {t(texts[type].delete)}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {entry && !inUse && (
-                <Button
-                  size="sm"
-                  className="mr-auto text-destructive"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    setDeleting(true);
-                    setProblem(null);
-                  }}
-                >
-                  {t("vault.delete")}
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={onClose}
-              >
-                {t("vault.cancel")}
-              </Button>
-              <Button size="sm" type="submit" disabled={busy}>
-                {entry ? t("vault.editor.save") : title}
-              </Button>
-            </div>
-          )}
-        </div>
+        {deleting ? null : (
+          <FormProblem key={tries}>{problem && t(problem)}</FormProblem>
+        )}
       </form>
-    </ConnectionDialog>
+    </DetailDialog>
   );
 }
 

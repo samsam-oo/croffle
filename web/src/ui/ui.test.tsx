@@ -1,4 +1,5 @@
 import {
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -20,6 +21,8 @@ import {
   Checkbox,
   cn,
   Dialog,
+  DialogBody,
+  DialogCancel,
   DialogClose,
   DialogContent,
   DialogDescription,
@@ -386,8 +389,8 @@ describe("Dialog", () => {
 describe("Bottom sheet swipe", () => {
   function sheet(onDismiss: () => void, open = true, busy = false) {
     return (
-      <Dialog open={open}>
-        <BottomSheetContent onDismiss={onDismiss} aria-busy={busy}>
+      <Dialog open={open} onOpenChange={onDismiss}>
+        <BottomSheetContent aria-busy={busy}>
           <DialogTitle>Recipients</DialogTitle>
           <DialogDescription>Choose friends.</DialogDescription>
         </BottomSheetContent>
@@ -414,7 +417,8 @@ describe("Bottom sheet swipe", () => {
     const dismiss = vi.fn();
     render(sheet(dismiss));
     const panel = screen.getByRole("dialog");
-    fireEvent.pointerUp(pull(55), at(55));
+    // Too short to count as a flick, however fast.
+    fireEvent.pointerUp(pull(15), at(15));
     expect(panel.style.translate).toBe("");
     fireEvent.pointerCancel(pull(70), at(70));
     fireEvent.lostPointerCapture(pull(70), at(70));
@@ -439,6 +443,174 @@ describe("Bottom sheet swipe", () => {
 
     expect(panel.style.translate).toBe("");
     expect(dismiss).not.toHaveBeenCalled();
+  });
+});
+
+describe("Closing a dialog", () => {
+  function phone() {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+  }
+
+  function EditName({ dismiss }: { dismiss?: "free" | "buttons" }) {
+    const [name, setName] = useState("");
+    return (
+      <Dialog defaultOpen>
+        <DialogContent
+          aria-describedby={undefined}
+          dirty={name !== ""}
+          {...(dismiss && { dismiss })}
+        >
+          <DialogHeader>
+            <DialogTitle>Rename</DialogTitle>
+          </DialogHeader>
+          <DialogBody data-testid="body">
+            <Input
+              aria-label="Name"
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+              }}
+            />
+            <p>Shown to friends.</p>
+          </DialogBody>
+          <DialogFooter>
+            <DialogCancel />
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  const form = () => screen.queryByRole("dialog", { name: "Rename" });
+  const question = () =>
+    screen.queryByRole("dialog", { name: "Discard your changes?" });
+  const type = (name: string) => {
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: name },
+    });
+  };
+  const escape = () => {
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+  };
+
+  /** One finger, straight down by `distance` in `ms`, from `target` on. */
+  function drag(target: Element, distance: number, ms = 1000) {
+    const touch = (
+      kind: "touchStart" | "touchMove" | "touchEnd",
+      y: number,
+      at: number,
+    ) => {
+      const finger = { clientX: 100, clientY: y };
+      const event = createEvent[kind](target, {
+        touches: kind === "touchEnd" ? [] : [finger],
+        changedTouches: [finger],
+      });
+      Object.defineProperty(event, "timeStamp", { value: 5000 + at });
+      fireEvent(target, event);
+    };
+    touch("touchStart", 100, 0);
+    touch("touchMove", 100 + distance, ms);
+    touch("touchEnd", 100 + distance, ms);
+  }
+
+  it("tells a flick from a slow pull of the same length", () => {
+    phone();
+    render(<EditName />);
+    const text = screen.getByText("Shown to friends.");
+    drag(text, 45, 300);
+    expect(form()).toBeInTheDocument();
+    drag(text, 45, 60);
+    expect(form()).toBeNull();
+  });
+
+  it("asks when a flick would drop changes", () => {
+    phone();
+    render(<EditName />);
+    type("Mocha");
+    drag(screen.getByText("Shown to friends."), 45, 60);
+    expect(question()).toBeInTheDocument();
+  });
+
+  it("asks before it drops changes, and keeps them if told to", async () => {
+    const user = userEvent.setup();
+    render(<EditName />);
+    type("Mocha");
+
+    escape();
+    expect(question()).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(question()).toBeNull();
+    expect(screen.getByLabelText("Name")).toHaveValue("Mocha");
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("closes without a question when nothing changed, or on Cancel", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<EditName />);
+    type("Mocha");
+    type("");
+    escape();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    unmount();
+
+    render(<EditName />);
+    type("Mocha");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("follows a finger down from its text, but not from scrolled text", () => {
+    phone();
+    render(<EditName />);
+    const body = screen.getByTestId("body");
+    const text = screen.getByText("Shown to friends.");
+
+    body.scrollTop = 40;
+    drag(text, 200);
+    expect(form()).toBeInTheDocument();
+
+    body.scrollTop = 0;
+    drag(text, -200);
+    expect(form()).toBeInTheDocument();
+    drag(text, 200);
+    expect(form()).toBeNull();
+  });
+
+  it("asks when a swipe would drop changes", () => {
+    phone();
+    render(<EditName />);
+    type("Mocha");
+    drag(screen.getByText("Shown to friends."), 200);
+    expect(question()).toBeInTheDocument();
+  });
+
+  it("closes by its buttons only, if so set", async () => {
+    phone();
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    render(<EditName dismiss="buttons" />);
+    drag(screen.getByText("Shown to friends."), 200);
+    const layer = form()?.parentElement;
+    if (!layer) throw new Error("the dialog has no layer");
+    await user.click(layer);
+    expect(form()).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(form()).toBeNull();
   });
 });
 
@@ -707,7 +879,7 @@ describe("Leaving dialogs", () => {
       };
       return (
         <Dialog open={open} onOpenChange={close}>
-          <BottomSheetContent onDismiss={close}>
+          <BottomSheetContent>
             <DialogTitle>Recipients</DialogTitle>
             <DialogDescription>Choose friends.</DialogDescription>
           </BottomSheetContent>

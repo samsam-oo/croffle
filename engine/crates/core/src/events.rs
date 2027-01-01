@@ -410,8 +410,7 @@ impl Events {
         let mut tx = self.pool.begin().await?;
         let event = append_in(&mut tx, actor_id, event).await?;
         tx.commit().await?;
-        self.wake.send(()).ok();
-        self.changes.event(&event.kind);
+        self.notify_of(&event.kind);
         Ok(event)
     }
 
@@ -576,6 +575,13 @@ impl Events {
     pub fn notify(&self) {
         self.wake();
         self.changes.committed();
+    }
+
+    /// As [`Events::notify`], when all that was committed is an event of
+    /// `kind` and what it tells: only what depends on that is read again.
+    pub fn notify_of(&self, kind: &str) {
+        self.wake();
+        self.changes.event(kind);
     }
 
     /// A streaming log append needs no resource refresh: the subscription

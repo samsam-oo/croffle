@@ -267,7 +267,6 @@ export function ChannelsPage({
   return (
     <SettingsPage
       title={t("channels.title")}
-      description={t("channels.description")}
       action={
         <Dialog
           instant
@@ -300,6 +299,7 @@ export function ChannelsPage({
               labels={labels}
               botId={botId}
               connections={connections}
+              held={held}
               onBusy={setHeld}
               onAdd={(config, secrets) => store.add(config, secrets)}
               onAdded={(added) => {

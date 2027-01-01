@@ -2,16 +2,7 @@ import { Pencil, X } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { t, useLocale } from "../../i18n";
-import {
-  Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "../../ui";
+import { Button, ConfirmDialog } from "../../ui";
 import {
   FieldBox,
   FieldHint,
@@ -176,38 +167,27 @@ export function DeletePost({
   const restore = useOpener();
   const [deleting, setDeleting] = useState(false);
   return (
-    <Dialog
+    <ConfirmDialog
       open
       onOpenChange={(open) => {
         if (!open && !deleting) onClose();
       }}
-    >
-      <DialogContent onCloseAutoFocus={restore} closeDisabled={deleting}>
-        <DialogHeader>
-          <DialogTitle>{t("people.delete.title")}</DialogTitle>
-          <DialogDescription>
-            {t("people.delete.everyone")} {t("people.delete.copies")}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={deleting}>
-              {t("chat.edit.cancel")}
-            </Button>
-          </DialogClose>
-          <Button
-            variant="destructive"
-            disabled={busy || deleting}
-            aria-busy={deleting || undefined}
-            onClick={() => {
-              setDeleting(true);
-              onDelete().then(onClose, onClose);
-            }}
-          >
-            {t("people.delete.confirm")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      onCloseAutoFocus={restore}
+      title={t("people.delete.title")}
+      description={
+        <>
+          {t("people.delete.everyone")} {t("people.delete.copies")}
+        </>
+      }
+      cancel={t("chat.edit.cancel")}
+      confirm={t("people.delete.confirm")}
+      destructive
+      busy={deleting}
+      disabled={busy}
+      onConfirm={() => {
+        setDeleting(true);
+        onDelete().then(onClose, onClose);
+      }}
+    />
   );
 }

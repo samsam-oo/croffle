@@ -11,6 +11,8 @@ export const NO_NOTIFICATIONS: Notifications = {
   hold: () => undefined,
   switching: null,
   problem: null,
+  test: null,
   choose: () => undefined,
+  sendTest: () => undefined,
   refresh: () => undefined,
 };

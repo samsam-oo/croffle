@@ -2,7 +2,6 @@ import type { Area } from "../messages";
 
 export default {
   "channels.title": "Channels",
-  "channels.description": "Connect your bots to Discord, Slack and webhooks.",
   "channels.connected": "Connected channels",
   "channels.access.note":
     "People you allow can request work with this bot's permissions. Review its channel scope, memory and tools together.",

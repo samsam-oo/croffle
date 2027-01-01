@@ -39,6 +39,7 @@ import type {
   MessageHit,
   TreeChange,
 } from "../connection";
+import { isPlacement } from "../connection/tree";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import { renameBlocked } from "../people/roomLog";
 import { postSpeaker, type SharedThread } from "../people/threads";
@@ -141,6 +142,7 @@ type Asking = ReadonlyMap<number, ReadonlySet<number>>;
 
 const NO_ASKING: Asking = new Map();
 const NO_FOLDERS: ReadonlySet<number> = new Set();
+const NO_FOLDS: ReadonlyMap<number, boolean> = new Map();
 
 const NO_THREADS: readonly SharedThread[] = [];
 
@@ -223,7 +225,7 @@ function rowsIn(list: HTMLElement): HTMLElement[] {
 /** Moves focus between rows the way a file tree does. */
 function treeKeys(
   event: KeyboardEvent<HTMLElement>,
-  toggle: (folderId: number, open: boolean) => void,
+  fold: (folderId: number, open: boolean) => void,
 ) {
   // A key the row already used, such as a reorder, moves no focus, nor does
   // one of a shortcut.
@@ -258,7 +260,7 @@ function treeKeys(
       next = rows.at(-1);
       break;
     case "ArrowRight":
-      if (expanded === "false" && item !== null) toggle(item.id, true);
+      if (expanded === "false" && item !== null) fold(item.id, true);
       else if (
         expanded === "true" &&
         rows[index + 1]?.dataset["treeParent"] === row.dataset["treeRow"]
@@ -266,7 +268,7 @@ function treeKeys(
         next = rows[index + 1];
       break;
     case "ArrowLeft":
-      if (expanded === "true" && item !== null) toggle(item.id, false);
+      if (expanded === "true" && item !== null) fold(item.id, false);
       else {
         next = rows.find(
           (other) => other.dataset["treeRow"] === row.dataset["treeParent"],
@@ -402,7 +404,8 @@ function Slot({ name }: { readonly name: keyof Slots }) {
  * below it or on the free space under the list unpinned, and neither moves
  * otherwise. With nothing pinned, the heading and line show only during a
  * chat's drag, over the search field so that no row shifts under the
- * pointer. Which folders are collapsed lives in this page only.
+ * pointer. Which folders are closed is the same on all of the account's
+ * devices, but one that opens to show a chat in it does so here only.
  *
  * A direct chat goes by its own title, then by whom it is with; without one,
  * by that name alone.
@@ -802,7 +805,29 @@ const RosterList = memo(function RosterList({
   const noticePaused =
     outcome !== null &&
     (hoveredNotice === outcome || focusedNotice === outcome || undoing);
-  const [closed, setClosed] = useState<ReadonlySet<number>>(() => new Set());
+  /**
+   * Folders this device alone shows closed (`true`) or open, whatever the
+   * account has: opened to show what is in them, folded by a bot in this app,
+   * or pressed while the engine cannot keep it.
+   */
+  const [here, setHere] = useState(NO_FOLDS);
+  // Once the account agrees, what it changes to later shows here too.
+  if (tree.folders.some(({ id, closed = false }) => here.get(id) === closed)) {
+    const left = new Map(here);
+    for (const { id, closed = false } of tree.folders) {
+      if (left.get(id) === closed) left.delete(id);
+    }
+    setHere(left);
+  }
+  const closed = useMemo<ReadonlySet<number>>(
+    () =>
+      new Set(
+        tree.folders.flatMap(({ id, closed = false }) =>
+          (here.get(id) ?? closed) ? id : [],
+        ),
+      ),
+    [tree.folders, here],
+  );
 
   const notify = (next: Outcome) => {
     setOutcome(next);
@@ -911,18 +936,27 @@ const RosterList = memo(function RosterList({
     }
   }
 
-  const toggle = (folderId: number, open: boolean) => {
-    setClosed((now) => {
-      if (!open) return now.has(folderId) ? now : new Set(now).add(folderId);
-      if (now.size === 0) return now;
-      let next: Set<number> | undefined;
-      for (const { id } of folderChain(explorer.folders, folderId)) {
-        if (!now.has(id)) continue;
-        next ??= new Set(now);
-        next.delete(id);
-      }
-      return next ?? now;
+  /** Folder `folderId` with those around it, as far as they are closed. */
+  const closedAround = (folderId: number) =>
+    Array.from(folderChain(explorer.folders, folderId)).filter(({ id }) =>
+      closed.has(id),
+    );
+
+  /** Opens the way to what is in a folder, on this device alone. */
+  const reveal = (folderId: number) => {
+    const shut = closedAround(folderId);
+    if (shut.length === 0) return;
+    setHere((now) => {
+      const next = new Map(now);
+      for (const { id } of shut) next.set(id, false);
+      return next;
     });
+  };
+
+  /** Opens or closes a folder on this device alone. */
+  const foldHere = (folderId: number, open: boolean) => {
+    if (open) reveal(folderId);
+    else setHere((now) => new Map(now).set(folderId, true));
   };
 
   const searchFor = (text: string) => {
@@ -942,7 +976,7 @@ const RosterList = memo(function RosterList({
     if (!explorer.folders.has(action.folder_id)) {
       throw localError("roster.folder.gone");
     }
-    toggle(action.folder_id, action.open);
+    foldHere(action.folder_id, action.open);
     onReveal?.();
   });
 
@@ -960,7 +994,8 @@ const RosterList = memo(function RosterList({
   };
 
   // Reveal the whole path, including when a room's mapping arrives after
-  // the user has opened it. Closing a folder by hand still sticks.
+  // the user has opened it. Closing a folder by hand still sticks, and one
+  // around the chat the page starts with stays closed.
   const selected = shared?.selected ?? selectedId;
   const section =
     typeof selected === "string"
@@ -972,15 +1007,26 @@ const RosterList = memo(function RosterList({
   const around = new Set<number>();
   if (typeof section === "number")
     for (const { id } of folderChain(explorer.folders, section)) around.add(id);
-  const [revealed, setRevealed] = useState({ selected, section });
-  if (revealed.selected !== selected || revealed.section !== section) {
-    setRevealed({ selected, section });
-    if (typeof section === "number") toggle(section, true);
+  const [revealed, setRevealed] = useState({
+    selected,
+    section,
+    loaded,
+    opened: false,
+  });
+  if (
+    revealed.selected !== selected ||
+    revealed.section !== section ||
+    revealed.loaded !== loaded
+  ) {
+    const opened =
+      revealed.opened || (revealed.loaded && revealed.selected !== selected);
+    setRevealed({ selected, section, loaded, opened });
+    if (opened && typeof section === "number") reveal(section);
   }
 
   const openRoom = (id: string, focusComposer = false) => {
     if (shared === undefined) return;
-    if (selected === id && typeof section === "number") toggle(section, true);
+    if (selected === id && typeof section === "number") reveal(section);
     if (focusComposer) shared.open(id, true);
     else shared.open(id);
   };
@@ -1017,19 +1063,55 @@ const RosterList = memo(function RosterList({
     rows.find((row) => row.dataset["treeRow"] === gone.next)?.focus();
   }, [explorer]);
 
-  /** Makes `changes`; `then` is what to say once all of them are made. */
-  const run = (changes: readonly TreeChange[], then?: Outcome) => {
+  /**
+   * Makes `changes`; `then` is what to say once the list shows all of them,
+   * which it does at once for placements. When these fail after all, the
+   * notice `before` stands again in place of `then`.
+   */
+  const run = (
+    changes: readonly TreeChange[],
+    then?: Outcome,
+    before: Outcome | null = null,
+  ) => {
     const [first, ...rest] = changes;
     if (changeTree === undefined || first === undefined) return;
     setProblem(null);
+    const placed = changes.every(isPlacement);
+    if (placed && then !== undefined) notify(then);
     void changeTree(first, ...rest).then(
       () => {
-        if (then !== undefined) notify(then);
+        if (!placed && then !== undefined) notify(then);
       },
       (error: unknown) => {
         leaving.current = null;
+        // Not the notice of a later change.
+        setOutcome((now) => (now === then ? before : now));
         setProblem({ error, explain: changeProblem });
       },
+    );
+  };
+
+  /** Opens or closes a folder on all of the account's devices. */
+  const fold = (folderId: number, open: boolean) => {
+    const folder = explorer.folders.get(folderId);
+    if (folder === undefined || (!open && closed.has(folderId))) return;
+    if (!canChange || folder.closed === undefined) {
+      foldHere(folderId, open);
+      return;
+    }
+    const pressed = open ? closedAround(folderId) : [folder];
+    setHere((now) => {
+      const next = new Map(now);
+      for (const { id } of pressed) next.delete(id);
+      return next;
+    });
+    // One that only shows otherwise here is so for the account already.
+    run(
+      pressed.flatMap((each) =>
+        each.closed === open
+          ? { op: "fold" as const, id: each.id, closed: !open }
+          : [],
+      ),
     );
   };
 
@@ -1068,6 +1150,11 @@ const RosterList = memo(function RosterList({
     problem: explain,
   }: NonNullable<Outcome["undo"]>) => {
     if (changeTree === undefined || undoing) return;
+    // Also before the change itself was answered: they are sent in order.
+    if (isPlacement(change)) {
+      run([change], { text: done }, outcome);
+      return;
+    }
     setUndoing(true);
     setProblem(null);
     void changeTree(change).then(
@@ -1175,9 +1262,14 @@ const RosterList = memo(function RosterList({
       });
   };
 
-  // Only the chat on screen, and none without a row.
+  // Only the chat on screen.
+  const reading =
+    canChange && readingId !== null
+      ? tree.chats.find(({ id }) => id === readingId)
+      : undefined;
+  // A pin would show nowhere on one without a row.
   const changing =
-    canChange && readingId !== null ? explorer.chats.get(readingId) : undefined;
+    reading === undefined ? undefined : explorer.chats.get(reading.id);
   useWorkspaceShortcut(
     "pinChat",
     changing === undefined
@@ -1188,10 +1280,10 @@ const RosterList = memo(function RosterList({
   );
   useWorkspaceShortcut(
     "archiveChat",
-    changing === undefined
+    reading === undefined
       ? null
       : () => {
-          archiveChat(changing, chatKey(changing.id));
+          archiveChat(reading, chatKey(reading.id));
           // The focus was not on its row and does not go to the next, which
           // the keys for the next chat would then move.
           if (scroller.current?.contains(document.activeElement) !== true) {
@@ -1265,9 +1357,7 @@ const RosterList = memo(function RosterList({
     explorer,
     canChange: canChange && results === null,
     closed,
-    expand: (folderId) => {
-      toggle(folderId, true);
-    },
+    expand: reveal,
     apply: run,
   });
   /** A list row's drag state and props. */
@@ -1297,7 +1387,7 @@ const RosterList = memo(function RosterList({
         chat.folderId !== null &&
         explorer.folders.has(chat.folderId)
       )
-        toggle(chat.folderId, true);
+        reveal(chat.folderId);
       if (mouseClick) onSelect(chat.id, true);
       else onSelect(chat.id);
     },
@@ -1492,7 +1582,7 @@ const RosterList = memo(function RosterList({
         actions={folderActions(folder)}
         groupLabel={t("roster.folder.contents", { folder: folder.title })}
         onActivate={() => {
-          toggle(folder.id, !open);
+          fold(folder.id, !open);
         }}
         onQuick={openQuick}
         onRename={
@@ -1638,7 +1728,7 @@ const RosterList = memo(function RosterList({
         hidden: chat.hidden === true,
         open: (mouseClick) => {
           if (chat.id === selectedId && folder !== undefined && !chat.pinned)
-            toggle(folder.id, true);
+            reveal(folder.id);
           onSelect(chat.id, mouseClick);
         },
       });
@@ -2074,7 +2164,7 @@ const RosterList = memo(function RosterList({
             results !== null && "pb-3",
           )}
           onKeyDown={(event) => {
-            treeKeys(event, toggle);
+            treeKeys(event, fold);
           }}
         >
           {results !== null ? (

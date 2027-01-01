@@ -1,7 +1,6 @@
 import type { Area } from "../messages";
 
 export default {
-  "integrations.cancel": "취소",
   "integrations.back": "뒤로",
   "integrations.edit": "편집",
   "integrations.keep": "유지",
@@ -9,7 +8,6 @@ export default {
   "integrations.saved": "저장했어요.",
 
   "integrations.title": "앱",
-  "integrations.description": "봇이 사용할 앱 계정과 외부 도구를 연결해요.",
   "integrations.connect": "앱 연결",
   "integrations.full":
     "앱 계정 {max}개를 모두 쓰고 있어요. 추가하려면 하나의 연결을 끊어 주세요.",

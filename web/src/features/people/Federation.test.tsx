@@ -219,6 +219,7 @@ describe("Friend addresses", () => {
     expect(screen.queryByRole("button", { name: /room/iu })).toBeNull();
     await user.type(dialog.getByRole("textbox", { name: "Username" }), "river");
     await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes).toEqual([]);
     await user.click(add);
@@ -498,6 +499,15 @@ describe("Friends snapshots", () => {
     rerender(picker(""));
     expect(within(owner).queryByAltText("")).toBeNull();
     expect(owner).toBeChecked();
+
+    // It cannot be closed until the engine answers.
+    api.social = vi.fn().mockReturnValue(new Promise(() => undefined));
+    rerender(picker(""));
+    await user.click(screen.getByRole("button", { name: "Start new chat" }));
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByRole("dialog", { name: "Add people or bots" }),
+    ).toHaveAttribute("aria-busy", "true");
   });
 
   it("admits remote contacts beyond the local member count but never as a login identity", async () => {

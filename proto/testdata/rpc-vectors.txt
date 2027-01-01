@@ -35,6 +35,7 @@ valid subscribed-snapshot 0801520c08ae021207080510ae022001
 valid invoke 0807108827aa01020807
 valid invoke-body 0807108827aa01080808480252020801
 valid invoke-credited 0807108827aa0106080948818003
+valid invoke-notification-test 0807108827aa0113086c480d520d420b0a090a0377656212021001
 valid reply 0807b2010908c801300242020801
 valid send-chat 0808108827ba0106080212026869
 valid decide 0809108827c2010408031001
@@ -67,7 +68,7 @@ invalid ready-zero-device 2200
 invalid request-zero-id 108827aa01020807
 invalid request-zero-timeout 0807aa01020807
 invalid reply-timeout 08071001b2010308c801
-invalid invoke-unknown-method 0807108827aa0102086c
+invalid invoke-unknown-method 0807108827aa0102086d
 invalid invoke-short-inline 0807108827aa010408084802
 invalid reply-short-data 0807b2010508c8013002
 invalid changed-duplicate 0801ca01040a020707

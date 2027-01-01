@@ -971,6 +971,7 @@ export function Composer({
       {large ? problem : null}
       {wide ? null : modelShown ? (
         <div
+          data-slot="composer-model"
           className={cn(
             `
               relative -mt-1 flex min-h-12 min-w-0 items-center

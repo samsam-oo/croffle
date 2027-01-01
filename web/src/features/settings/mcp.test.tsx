@@ -1914,7 +1914,13 @@ describe("editing an MCP server", () => {
     expect(changes()).toEqual([]);
 
     // Its own name is no conflict.
-    await retype(user, name, " DOCS {Enter}");
+    await retype(user, name, " DOCS ");
+    // As Enter does in a browser, for a button outside the form.
+    const { form } = name as HTMLInputElement;
+    expect(saveButton(dialog)).toHaveAttribute("form", form?.id);
+    act(() => {
+      form?.requestSubmit();
+    });
     expect(await dialog.findByText("Saved.")).toBeInTheDocument();
     expect(changes()).toEqual([
       { op: "update", id: idOf(0), name: "DOCS", url: DOCS_URL },
@@ -1927,6 +1933,13 @@ describe("editing an MCP server", () => {
 
     await user.type(name, "2");
     expect(dialog.queryByText("Saved.")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(name).toHaveValue("DOCS2");
+    // Nothing is lost anymore.
+    await user.type(name, "{Backspace}");
     await closeDialog(user, "DOCS");
     expect(await rowButton("DOCS", "Signed in")).toBeInTheDocument();
   });
@@ -1956,7 +1969,8 @@ describe("editing an MCP server", () => {
     );
     expect(changes()).toEqual([]);
 
-    await retype(user, url, `${DOCS_URL}/v2{Enter}`);
+    await retype(user, url, `${DOCS_URL}/v2`);
+    await user.click(saveButton(dialog));
     expect(await dialog.findByText("Saved.")).toBeInTheDocument();
     expect(changes()).toEqual([
       { op: "update", id: idOf(0), name: "Docs", url: `${DOCS_URL}/v2` },
@@ -2040,7 +2054,8 @@ describe("editing an MCP server", () => {
       render(<Page nodes={nodes} />);
       const dialog = await openEdit(user, "Files");
       expect(dialog.queryByRole("alert")).toBeNull();
-      await retype(user, field(dialog, "Server name"), "Papers{Enter}");
+      await retype(user, field(dialog, "Server name"), "Papers");
+      await user.click(saveButton(dialog));
       await dialog.findByText("Saved.");
       const renamed = {
         op: "update",
@@ -2051,7 +2066,8 @@ describe("editing an MCP server", () => {
       };
       expect(changes()).toEqual([renamed]);
 
-      await retype(user, field(dialog, "Command"), "uvx{Enter}");
+      await retype(user, field(dialog, "Command"), "uvx");
+      await user.click(saveButton(dialog));
       expect(dialog.getByRole("alert")).toHaveTextContent(/node/iu);
       expect(changes()).toEqual([renamed]);
     },
@@ -2064,7 +2080,8 @@ describe("editing an MCP server", () => {
     const user = userEvent.setup();
     render(<Page nodes={[STUDIO]} />);
     const dialog = await openEdit(user, "Notes");
-    await retype(user, field(dialog, "Server name"), "Diary{Enter}");
+    await retype(user, field(dialog, "Server name"), "Diary");
+    await user.click(saveButton(dialog));
     await dialog.findByText("Saved.");
     const renamed = {
       op: "update",
@@ -2075,7 +2092,8 @@ describe("editing an MCP server", () => {
     };
     expect(changes()).toEqual([renamed]);
 
-    await user.type(field(dialog, "Endpoint URL"), "2{Enter}");
+    await user.type(field(dialog, "Endpoint URL"), "2");
+    await user.click(saveButton(dialog));
     expect(dialog.getByRole("alert")).toHaveTextContent(
       "Start the URL with http:// or https://.",
     );
@@ -2146,7 +2164,8 @@ describe("editing an MCP server", () => {
     const dialog = await openEdit(user, "Docs");
     const answer = held();
     engine.hold = answer.promise;
-    await retype(user, field(dialog, "Server name"), "Manual{Enter}");
+    await retype(user, field(dialog, "Server name"), "Manual");
+    await user.click(saveButton(dialog));
     expect(dialog.getByText("Saving…")).toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "Bot access" }));
     await user.click(dialog.getByRole("checkbox", { name: "Second" }));
@@ -3652,7 +3671,12 @@ describe("MCP servers in Settings", () => {
 
     const add = within(dialog).getByRole("button", { name: "Add server" });
     for (const dismiss of [
-      () => user.keyboard("{Escape}"),
+      async () => {
+        await user.keyboard("{Escape}");
+        await user.click(
+          await screen.findByRole("button", { name: "Discard" }),
+        );
+      },
       () => user.click(screen.getByRole("button", { name: "Cancel" })),
     ]) {
       await user.click(add);

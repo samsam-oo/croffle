@@ -445,9 +445,10 @@ web|webfail)
   item completed w3 "$bad,\"status\":\"failed\",\"error\":\"web-error-marker\""
   delta m2 'Done.'
   finish ;;
-searches)
+searches|spent)
   # As many searches as `$REC/searches` says, all reported at once; the
-  # first five fail.
+  # first five fail. `spent` then makes the croffle call of `$REC/action`,
+  # whose answer is appended to the record.
   n=0
   while [ "$n" -lt "$(cat "$REC/searches")" ]; do
     n=$((n + 1))
@@ -455,6 +456,11 @@ searches)
     [ "$n" -gt 5 ] || state=failed
     say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"webSearch\",\"id\":\"w$n\",\"query\":\"page $n\",\"action\":{\"type\":\"search\",\"query\":\"page $n\"},\"status\":\"$state\"}}}"
   done
+  if [ "$plan" = spent ]; then
+    say "{\"id\":\"t1\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c1\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$(cat "$REC/action")\"}}}"
+    take
+    printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
+  fi
   delta m1 'searches done'
   finish ;;
 measured|auto-native|auto-native-many|native-broken|native-hang)
@@ -649,8 +655,8 @@ tools|people)
   finish ;;
 loop|heed)
   # The croffle call of `$REC/action` over and over, each answer appended to
-  # the record: `loop` whatever it is answered, `heed` until a call fails,
-  # which ends the reply.
+  # the record: `loop` whatever it is answered, `heed` until a call is
+  # refused, which ends the reply.
   action=$(cat "$REC/action")
   delta m1 'Looping. '
   n=0
@@ -659,7 +665,7 @@ loop|heed)
     say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
     take
     printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
-    case "$plan $line" in 'heed '*'"success":false'*) break ;; esac
+    case "$plan $line" in 'heed '*'runaway: '*) break ;; esac
     [ "$n" -ne 1 ] || held loop
   done
   delta m1 'Stopped.'
@@ -976,9 +982,10 @@ web|webfail)
   result toolu_3 true web-error-marker null
   delta '\n\nDone.'
   finish 'Done.' ;;
-searches)
+searches|spent)
   # As many searches as `$REC/searches` says, all reported at once; the
-  # first five fail.
+  # first five fail. `spent` then makes the croffle call of `$REC/action`,
+  # whose answer is appended to the record.
   n=0
   while [ "$n" -lt "$(cat "$REC/searches")" ]; do
     n=$((n + 1))
@@ -987,6 +994,10 @@ searches)
     say "{\"type\":\"assistant\",\"session_id\":\"$session\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"assistant\",\"model\":\"fake\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_$n\",\"name\":\"WebSearch\",\"input\":{\"query\":\"page $n\"}}]}}"
     say "{\"type\":\"user\",\"session_id\":\"$session\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_$n\",\"is_error\":$failed,\"content\":\"found\"}]}}"
   done
+  if [ "$plan" = spent ]; then
+    mcp 0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d6001 "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$(cat "$REC/action")\"}},\"jsonrpc\":\"2.0\",\"id\":2}"
+    printf '%s\n' "$line" >> "$REC/tool-claude-$tag"
+  fi
   delta 'searches done'
   finish 'searches done' ;;
 hot)
@@ -1156,8 +1167,8 @@ tools)
   finish 'tools done' ;;
 loop|heed)
   # The croffle call of `$REC/action` over and over, each answer appended to
-  # the record: `loop` whatever it is answered, `heed` until a call fails,
-  # which ends the reply.
+  # the record: `loop` whatever it is answered, `heed` until a call is
+  # refused, which ends the reply.
   action=$(cat "$REC/action")
   delta 'Looping. '
   n=0
@@ -1165,7 +1176,7 @@ loop|heed)
     n=$((n + 1))
     mcp "0b8e6f0e-1f4a-4c1e-9a55-2f0e1c3d8$(printf '%03d' "$n")" "{\"method\":\"tools/call\",\"params\":{\"name\":\"croffle\",\"arguments\":{\"action\":\"$action\"}},\"jsonrpc\":\"2.0\",\"id\":$((n + 1))}"
     printf '%s\n' "$line" >> "$REC/tool-claude-$tag"
-    case "$plan $line" in 'heed '*'"isError":true'*) break ;; esac
+    case "$plan $line" in 'heed '*'runaway: '*) break ;; esac
     [ "$n" -ne 1 ] || held loop
   done
   delta 'Stopped.'
@@ -1331,10 +1342,11 @@ impl Fakes {
     /// [`Fakes::action`], then fails as `limit`), `tools` (runs
     /// [`Fakes::actions`]), `parallel` (runs [`Fakes::actions`] all at
     /// once, taking steering meanwhile), `loop` (runs [`Fakes::action`] over
-    /// and over without end), `heed` (the same until a call fails, then
-    /// ends the reply), `pictures` (answers [`Fakes::pictures`]), `web`
+    /// and over without end), `heed` (the same until a call is refused,
+    /// then ends the reply), `pictures` (answers [`Fakes::pictures`]), `web`
     /// (search, read, failed search), `webfail` (limit after search starts),
-    /// `searches` (as many as [`Fakes::searches`] says),
+    /// `searches` (as many as [`Fakes::searches`] says), `spent` (the same,
+    /// then runs [`Fakes::action`]),
     /// `helper` (runs [`Fakes::helper`]), `deltas`
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). `overflow` exceeds a resumed

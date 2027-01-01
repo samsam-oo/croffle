@@ -1,9 +1,17 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { engineWith } from "../../test/engine";
+import { ChatNotifications } from "../inbox/preferences";
 import { currentRoute, navigate } from "../shell/navigation";
 import { AskingContext } from "../chat/asking/cards";
 import type { FriendAsk } from "../chat/asking/types";
@@ -1557,6 +1565,71 @@ describe("Shared conversation", () => {
       [{ op: "start", room: "room" }],
       [{ op: "close", room: "room" }],
     ]);
+  });
+
+  it("has the details and the notifications of a chat behind its title on a phone", async () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      media,
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const { props, user } = setup();
+    const show = (notifications: ReactNode) => (
+      <Room
+        engine={engineWith()}
+        {...props}
+        api={null}
+        bots={[]}
+        local={group}
+        thread={{
+          id: group.room.id,
+          title: group.room.title,
+          avatar: "",
+          search: "",
+          summary: "",
+          pending: false,
+          unread: 0,
+        }}
+        inbox={false}
+        pending={[]}
+        onReview={vi.fn()}
+        submit={vi.fn()}
+        notifications={notifications}
+      />
+    );
+    const { rerender } = render(
+      show(<ChatNotifications engineKey="key" chat="room:room" />),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Chat notifications" }),
+    ).toBeNull();
+    const title = screen.getByRole("button", { name: /Weekend/u });
+    await user.click(title);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Chat notifications" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Chat notifications" }),
+    ).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(title).toHaveFocus();
+    });
+    await user.click(title);
+    await user.click(screen.getByRole("menuitem", { name: "Chat details" }));
+    expect(
+      screen.getByRole("region", { name: "Chat details" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to chat" }));
+
+    // With the details alone, as in a closed chat, there is no menu.
+    rerender(show(null));
+    await user.click(screen.getByRole("button", { name: /Weekend/u }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Chat details" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps the draft when viewing members and leaves only on an explicit tap", async () => {

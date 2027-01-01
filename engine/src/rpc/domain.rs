@@ -383,6 +383,7 @@ fn time_limit(method: RpcMethod) -> Duration {
         VaultRequestsChange => http::SECRET_REQUESTS_TIMEOUT,
         VaultChange => http::VAULT_TIMEOUT,
         ImageUpload => http::IMAGE_TIMEOUT,
+        NotificationTest => notifications::trial::TIMEOUT,
         _ => http::REQUEST_TIMEOUT,
     }
 }
@@ -400,6 +401,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
                 | ChatSearch
                 | ChatQuotes
                 | NotificationPreview
+                | NotificationTest
                 | AiModels
                 | NodeBotImport
                 | ChatArchived
@@ -410,7 +412,8 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
     }
     let field = match method {
         BotProfile | Skills | Documents | SchedulesChange | ChannelsChange | ConnectedApps
-        | ConnectedAppConsent | IntegrationsChange | VaultChange | PeopleChange => "op",
+        | ConnectedAppConsent | IntegrationsChange | VaultChange | PeopleChange
+        | ChatTreeChange => "op",
         Manage | AiLogin | VaultRequestsChange => "action",
         _ => return true,
     };
@@ -423,7 +426,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
             Skills,
             Some(
                 "create" | "update" | "enable" | "disable" | "promote" | "demote" | "delete"
-                | "visibility",
+                | "visibility" | "batch",
             ),
         )
         | (Documents, Some("create" | "edit" | "link"))
@@ -433,7 +436,9 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
         (BotProfile | Skills | Documents | Manage | ChannelsChange | ConnectedAppConsent, _) => {
             false
         }
-        (SchedulesChange, Some("list" | "now" | "runs"))
+        // The event it logs tells every device already.
+        (ChatTreeChange, Some("fold"))
+        | (SchedulesChange, Some("list" | "now" | "runs"))
         | (ConnectedApps, Some("get"))
         | (IntegrationsChange, Some("apps" | "existing" | "poll"))
         | (VaultChange, Some("browse_provider"))
@@ -539,6 +544,7 @@ fn dispatch(
         WebNotificationsSet => Box::pin(notifications::set_web(state, client, request)),
         NotificationBinding => Box::pin(notifications::live::binding(state, headers!())),
         NotificationPreview => Box::pin(notifications::live::preview(state, request)),
+        NotificationTest => Box::pin(notifications::trial::send(state, client, request)),
         AiGet => Box::pin(data::list(State(state.ai_state()), headers!())),
         AiAccountCreate => Box::pin(data::create(State(state.ai_state()), request)),
         AiAccountRename => Box::pin(data::rename(State(state.ai_state()), request)),

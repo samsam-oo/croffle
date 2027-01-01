@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-20
 - Deciders: project owner
+- Amended in part by [0400](0400-choose-the-bot-first-and-quieter-settings.md)
+  (proposed; owner decision 2026-12-31): the bots are listed on the Bot settings
+  page again, not in the sidebar.
 - Note: on 2026-12-20 the owner corrected, after seeing a screenshot of
   the bots as full cards in the right pane, where the bots of "Bot
   settings" belong (summarized, owner-directed, not drafted defaults):

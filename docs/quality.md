@@ -331,7 +331,7 @@ prints a summary of the gates that passed. Gates, in order:
 - **Parallel call tests.** `ai/parallel.rs` covers calls sent together by
   both fake CLIs against mock nodes that answer only when told: overlapping
   reads, a write between reads, writes on two nodes, more reads than a node
-  takes, an approval beside a read, Stop, and the runaway limit, with the
+  takes, an approval beside a read, Stop, and calls that fail together, with the
   `call_id` of the outcomes. It also covers one command that keeps failing
   the same way in a watched and in a scheduled turn.
 - **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
@@ -343,11 +343,10 @@ prints a summary of the gates that passed. Gates, in order:
   step's model, effort, and Fast mode reaching its CLI, a chat's
   override of model, effort, or Fast mode changing only the first step,
   and no further step after text or a tool call), idle
-  timeout, cancellation, tool calls, and replies ended for too many of them
-  ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
-  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md)),
-  while quick batches of the CLI's own web searches finish within the total
-  ([ADR 0283](adr/0283-native-web-operations-outside-the-burst-limit.md));
+  timeout, cancellation, tool calls, calls that wait for their pace beside
+  text and Stop, failures in a row that go on, and replies ended for an
+  endless loop, web searches included, after a chance to answer
+  ([ADR 0397](adr/0397-tool-calls-wait-instead-of-being-refused.md));
   since
   [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) also
   `POST /api/ai/models` against fake model lists (Codex `model/list`
@@ -506,6 +505,15 @@ prints a summary of the gates that passed. Gates, in order:
     delay other devices. Move times in the database instead of waiting.
     With real devices, check the Mac and Windows apps while working in
     another program, and a browser tab left open.
+  - For the test notification ([ADR 0393](adr/0393-send-a-real-test-notification.md),
+    proposed), check that only the calling device gets one, also with a
+    category off, Inbox open and a computer in use, and that withheld alerts
+    stay. Check each result, one try only, the interval per device, and that
+    the send outlives a lost connection but not a revoked device. In the page
+    check every result on a phone, Mac, Windows, HTTPS browser and tab, and
+    that an engine without the method is not called. The browser push services
+    are never contacted, so check their answers in the engine's unit tests.
+    With real devices, leave the phone app after pressing the button.
   - Check the Apple envelope with its preview, generic fallback for older
     payloads without text and keyless registrations, and that no key,
     plaintext excerpt, name or destination
@@ -1020,12 +1028,18 @@ No lint rule checks these:
 - **Exits.** Wrap a dialog in `DialogExit` if its caller stops rendering it.
   Menus have no exit.
 - **Secrets.** A dialog that shows or takes a secret must use `instant`, also
-  through `ConnectionDialog` or `DetailSheet`: keys, tokens, passwords, Vault
+  through `DetailDialog`: keys, tokens, passwords, Vault
   values, one-time links and the camera for scanning them. A Settings page
   that does so outside a dialog belongs in `SECRET_PAGES` in
   `SettingsDialog.tsx`, so that the window closes at once there. Test that
   the content is gone right after closing, with `stubExits` on. Without it
   jsdom removes every dialog at once and the test proves nothing.
+- **Dialogs.** Use `DialogContent` with `DialogHeader`, `DialogBody` and
+  `DialogFooter`, `ConfirmDialog` for a question and `DetailDialog` for
+  details, without a width or padding of your own. Set `dirty` for a form,
+  `aria-busy` for what must not be left halfway, and `dismiss="buttons"` for
+  a secret, a code or an approval
+  ([0404](adr/0404-one-dialog-and-one-bottom-sheet.md)).
 - **Chat entries.** Pass them only values that keep their identity between
   events. `ConversationRenders.test.tsx` counts what an event renders.
 - **Covered panes.** Use `useParked` for a pane under another. Don't toggle
@@ -1910,6 +1924,14 @@ a group, pins, chats between folders and folders three levels deep.
 1. **Mac window.** Back and Forward stand clear of the window buttons. The strip
    above the list and the empty parts of the chat's top row drag the window and
    zoom it on a double-click. Every button in that row still takes clicks.
+   Settings keeps the same strip clear above its list and its page, and the
+   window drags by it there too.
+   Zoom the app to 50, 75, 150 and 200 % with ⌘ and `-` or `+`, also on the
+   number pad ([ADR 0392](adr/0392-zoom-the-desktop-app.md), proposed): the
+   buttons stay clear and the strip still drags, also in a narrow window. The
+   size is there after a restart, a reload and another server. In a bot's
+   browser under your control the keys zoom only its page. Quick chat stays at
+   100 %; check that on Windows too.
 2. **Safari and a real iPhone.** Look at the avatars, the fades above and below
    the thread, and the cards. Messages and links next to a fade must react.
 3. **Header.** Narrow the chat to its minimum width, then try a screen that

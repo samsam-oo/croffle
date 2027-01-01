@@ -13,6 +13,7 @@ import {
   RpcMethod,
   RpcUploadSchema,
 } from "../../generated/croffle/v1/rpc_pb";
+import { encodeValue } from "./domainRpc";
 import { closeRpc, RpcClient, RpcError, rpcFor, type RpcRequest } from "./rpc";
 import {
   decodeRpc,
@@ -1666,6 +1667,18 @@ const fixtureMessages: Record<string, Init> = {
     payload: {
       case: "invoke",
       value: { method: RpcMethod.BOT_IMPORT, size: 49_153 },
+    },
+  },
+  "invoke-notification-test": {
+    id: 7,
+    timeoutMs: 5_000,
+    payload: {
+      case: "invoke",
+      value: {
+        method: RpcMethod.NOTIFICATION_TEST,
+        size: 13,
+        data: encodeValue('{"web":true}'),
+      },
     },
   },
   reply: {

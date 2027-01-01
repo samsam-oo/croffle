@@ -2,17 +2,7 @@ import { Camera } from "lucide-react";
 import { useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  Input,
-  Textarea,
-  cn,
-} from "../../ui";
+import { Button, ConfirmDialog, Input, Textarea, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { byteLength } from "../chat/text";
 import { RequestError } from "../connection/http";
@@ -343,26 +333,16 @@ export function ProfileEditor({
           </Button>
         </div>
       </div>
-      <Dialog open={discard} onOpenChange={setDiscard}>
-        <DialogContent aria-describedby={undefined}>
-          <DialogHeader>
-            <DialogTitle>{t("profile.discard.question")}</DialogTitle>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setDiscard(false);
-              }}
-            >
-              {t("profile.discard.keep")}
-            </Button>
-            <Button variant="destructive" onClick={onCancel}>
-              {t("profile.discard")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ConfirmDialog
+        open={discard}
+        onOpenChange={setDiscard}
+        title={t("ui.discard.title")}
+        description={t("ui.discard.detail")}
+        cancel={t("ui.discard.keep")}
+        confirm={t("ui.discard.confirm")}
+        destructive
+        onConfirm={onCancel}
+      />
     </form>
   );
 }

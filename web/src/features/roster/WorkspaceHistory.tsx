@@ -174,7 +174,7 @@ export function WorkspaceHistory({
               <Button
                 variant="ghost"
                 size="icon"
-                className="in-window-strip:short-control"
+                className="in-window-strip:short-control in-window-strip:w-6"
                 aria-label={t("roster.page.back")}
                 title={t("roster.page.back")}
                 disabled={back === null}
@@ -185,7 +185,7 @@ export function WorkspaceHistory({
               <Button
                 variant="ghost"
                 size="icon"
-                className="in-window-strip:short-control"
+                className="in-window-strip:short-control in-window-strip:w-6"
                 aria-label={t("roster.page.forward")}
                 title={t("roster.page.forward")}
                 disabled={forward === null}

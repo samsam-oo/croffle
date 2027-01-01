@@ -115,6 +115,13 @@ async function closeDialog(user: UserEvent): Promise<void> {
   await listShown();
 }
 
+/** The same with choices in it that are not saved. */
+async function discardDialog(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  await listShown();
+}
+
 /** A phone-sized viewport: no `min-width` query matches. */
 function onPhone(): void {
   vi.stubGlobal("matchMedia", (media: string) => ({
@@ -323,12 +330,14 @@ describe("node grants", () => {
     const details = within(await openDialog(user, "Unnamed node", "Details"));
     await user.click(details.getByRole("button", { name: "Withdraw" }));
     expect(engine.grant).toHaveBeenCalledTimes(1);
-    await user.click(details.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(engine.grant).toHaveBeenCalledTimes(1);
     const withdraw = details.getByRole("button", { name: "Withdraw" });
-    expect(withdraw).toHaveFocus();
+    await waitFor(() => {
+      expect(withdraw).toHaveFocus();
+    });
     await user.click(withdraw);
-    await user.click(details.getByRole("button", { name: "Withdraw scopes" }));
+    await user.click(screen.getByRole("button", { name: "Withdraw scopes" }));
     expect(lastGrant(engine)).toEqual([3, 0, undefined]);
   });
 
@@ -600,6 +609,8 @@ describe("node bots", () => {
       await openDialog(user, "Studio", view);
       await user.click(view === "Details" ? button(first) : box(first));
       await user.click(button(second));
+      // The save goes on, so closing meanwhile has nothing to ask.
+      if (view === "Details") await user.click(button("Cancel"));
       await closeDialog(user);
       await act(async () => {
         expect(grant.mock.lastCall?.[3]?.(MESSAGES.requestFailed)).toBe(false);
@@ -707,7 +718,7 @@ describe("node links", () => {
     expect(engine.grant).not.toHaveBeenCalled();
 
     // It is a choice for that node only.
-    await closeDialog(user);
+    await discardDialog(user);
     await openDialog(user, "Attic", "Edit access");
     expect(screen.getByRole("checkbox", { name: "Files" })).toBeChecked();
   });
@@ -716,7 +727,6 @@ describe("node links", () => {
     ["Cancel", "a wide window"],
     ["Close", "a wide window"],
     ["Escape", "a wide window"],
-    ["Cancel", "a phone"],
     ["Close", "a phone"],
     ["Escape", "a phone"],
   ])("discards the choices with %s on %s", async (way, on) => {
@@ -732,6 +742,13 @@ describe("node links", () => {
     await user.click(edit.getByRole("checkbox", { name: "All" }));
     if (way === "Escape") await user.keyboard("{Escape}");
     else await user.click(edit.getByRole("button", { name: way }));
+    if (way !== "Cancel") {
+      // Only Cancel says that they go; the others ask first.
+      await user.click(screen.getByRole("button", { name: "Keep editing" }));
+      expect(edit.getByRole("checkbox", { name: "Files" })).not.toBeChecked();
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+    }
     await listShown();
     await waitFor(() => {
       expect(opener("Attic", "Edit access")).toHaveFocus();
@@ -754,7 +771,7 @@ describe("node links", () => {
       screen.queryByRole("button", { name: "Withdraw scopes" });
     await user.click(screen.getByRole("button", { name: "Withdraw" }));
     expect(confirmation()).toBeVisible();
-    // It takes the place of the button, and is not in the address.
+    // It covers the button, and is not in the address.
     expect(withdraw()).not.toBeInTheDocument();
     expect(window.location.pathname).toBe("/settings/nodes/3");
 
@@ -767,6 +784,7 @@ describe("node links", () => {
     expect(confirmation()).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Withdraw" }));
+    await user.keyboard("{Escape}");
     await closeDialog(user);
     await openDialog(user, "Studio", "Details");
     expect(withdraw()).toBeVisible();
@@ -809,7 +827,7 @@ describe("node links", () => {
     expect(files).toHaveFocus();
 
     // Nothing here opened it, so the list takes its place in the history.
-    await closeDialog(user);
+    await discardDialog(user);
     await waitFor(() => {
       expect(opener("Attic", "Edit access")).toHaveFocus();
     });
@@ -1228,7 +1246,7 @@ describe("node list", () => {
 
     const details = within(await openDialog(user, "Studio (1)", "Details"));
     await user.click(details.getByRole("button", { name: "Withdraw" }));
-    await user.click(details.getByRole("button", { name: "Withdraw scopes" }));
+    await user.click(screen.getByRole("button", { name: "Withdraw scopes" }));
     expect(lastGrant(engine)).toEqual([2, 0, undefined]);
 
     // The confirmation gives way to Revoke once the engine reports it.
@@ -1275,7 +1293,7 @@ describe("node list", () => {
 
     await user.click(details.getByRole("button", { name: "Withdraw" }));
     expect(document.body.innerHTML).not.toMatch(/9081[78]/);
-    await user.click(details.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
 
     await user.click(details.getByRole("button", { name: "Revoke" }));
     expect(

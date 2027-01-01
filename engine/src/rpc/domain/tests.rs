@@ -320,10 +320,19 @@ fn refresh_queries_do_not_invalidate_themselves() {
         (RpcMethod::Manage, br#"{"action":"review"}"#.as_slice()),
         (RpcMethod::ConnectedApps, br#"{"op":"get"}"#.as_slice()),
         (RpcMethod::ChannelsChange, br#"{"op":"test"}"#.as_slice()),
+        (
+            RpcMethod::ChatTreeChange,
+            br#"{"op":"fold","id":1,"closed":true}"#.as_slice(),
+        ),
     ] {
         assert!(!changes(method, body));
     }
     assert!(changes(RpcMethod::Skills, br#"{"op":"visibility"}"#));
+    assert!(changes(
+        RpcMethod::ChatTreeChange,
+        br#"{"op":"pin","id":1,"pinned":true}"#
+    ));
+    assert!(changes(RpcMethod::Skills, br#"{"op":"batch"}"#));
     assert!(changes(RpcMethod::Manage, br#"{"action":"approve"}"#));
 }
 

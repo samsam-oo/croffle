@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { place, type Anchor } from "./place";
+import { place, type Anchor, type Placement } from "./place";
 
 /** A popup measuring 200×150 px. */
 function popup() {
@@ -11,9 +11,9 @@ function popup() {
 }
 
 /** Where `place` puts a fresh popup, as numbers. */
-function placed(anchor: Anchor, above = false) {
+function placed(anchor: Anchor, placement?: Placement) {
   const element = popup();
-  place(element, anchor, above);
+  place(element, anchor, placement);
   return {
     x: parseFloat(element.style.getPropertyValue("--popup-x")),
     y: parseFloat(element.style.getPropertyValue("--popup-y")),
@@ -42,7 +42,10 @@ describe("place", () => {
   it("drops below an anchor near the top of the panned visible area", () => {
     keyboard();
     expect(
-      placed({ left: 300, top: 320, right: 340, bottom: 340 }, true),
+      placed(
+        { left: 300, top: 320, right: 340, bottom: 340 },
+        { side: "above", gap: 8 },
+      ),
     ).toEqual({ x: 140, y: 348 });
   });
 

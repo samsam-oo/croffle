@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 import { renderSVG } from "uqr";
 
@@ -79,17 +80,59 @@ function DevicePairingCode({ url }: { readonly url: string }) {
   );
 }
 
+/** What copies a one-use link, for beside or below its `PairingDetails`. */
+export function usePairingCopy(token: string | null) {
+  const field = useRef<HTMLInputElement>(null);
+  const [notice, setNotice] = useState<PlainKey | null>(null);
+  const manual = () => {
+    field.current?.select();
+    setNotice("people.pair.copyFailed");
+  };
+  return {
+    field,
+    button: token !== null && (
+      <Button
+        onClick={() => {
+          if ("clipboard" in navigator) {
+            navigator.clipboard.writeText(pairingUrl(token)).then(() => {
+              setNotice("people.pair.copied");
+            }, manual);
+          } else manual();
+        }}
+      >
+        <Copy aria-hidden="true" className="size-4" /> {t("people.pair.copy")}
+      </Button>
+    ),
+    status: token !== null && (
+      <p
+        role="status"
+        className="
+          text-sm text-muted-foreground
+          empty:sr-only
+        "
+      >
+        {notice && t(notice)}
+      </p>
+    ),
+  };
+}
+
+function pairingUrl(token: string): string {
+  return `${window.location.origin}/#pair=${token}`;
+}
+
 /** Keep the one-use credential only on this page. Never pair the issuer. */
-export function PairingLink({
+export function PairingDetails({
   token,
   username,
+  field,
   expire,
-  close,
 }: {
   readonly token: string | null;
+  /** Whose device it pairs; null for an invitation. */
   readonly username: string | null;
+  readonly field: RefObject<HTMLInputElement | null>;
   readonly expire: () => void;
-  readonly close: () => void;
 }) {
   const invitation = username === null;
   const onExpire = useEffectEvent(expire);
@@ -102,25 +145,14 @@ export function PairingLink({
       window.clearTimeout(timer);
     };
   }, [token]);
-  const field = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const limits = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     (heading.current ?? limits.current)?.focus();
   }, []);
-  const [notice, setNotice] = useState<PlainKey | null>(null);
-  const url = token === null ? "" : `${window.location.origin}/#pair=${token}`;
-  const manual = () => {
-    field.current?.select();
-    setNotice("people.pair.copyFailed");
-  };
+  const url = token === null ? "" : pairingUrl(token);
   return (
-    <div
-      className="
-        mx-auto flex w-full pairing-width flex-col items-start gap-3
-        wrap-anywhere
-      "
-    >
+    <>
       {!invitation && (
         <h3
           ref={heading}
@@ -163,36 +195,42 @@ export function PairingLink({
           />
         </>
       )}
+    </>
+  );
+}
+
+function PairingLink({
+  token,
+  username,
+  expire,
+  close,
+}: {
+  readonly token: string | null;
+  readonly username: string;
+  readonly expire: () => void;
+  readonly close: () => void;
+}) {
+  const { field, button, status } = usePairingCopy(token);
+  return (
+    <div
+      className="
+        mx-auto flex w-full pairing-width flex-col items-start gap-3
+        wrap-anywhere
+      "
+    >
+      <PairingDetails
+        token={token}
+        username={username}
+        field={field}
+        expire={expire}
+      />
       <div className="flex flex-wrap gap-2">
-        {token !== null && (
-          <Button
-            onClick={() => {
-              if ("clipboard" in navigator) {
-                navigator.clipboard.writeText(url).then(() => {
-                  setNotice("people.pair.copied");
-                }, manual);
-              } else manual();
-            }}
-          >
-            <Copy aria-hidden="true" className="size-4" />{" "}
-            {t("people.pair.copy")}
-          </Button>
-        )}
+        {button}
         <Button variant="secondary" onClick={close}>
           {t("people.pair.done")}
         </Button>
       </div>
-      {token !== null && (
-        <p
-          role="status"
-          className="
-            text-sm text-muted-foreground
-            empty:sr-only
-          "
-        >
-          {notice && t(notice)}
-        </p>
-      )}
+      {status}
     </div>
   );
 }

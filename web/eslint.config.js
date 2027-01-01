@@ -18,6 +18,8 @@ import {
   FEATURE_IMPORTS,
   FEATURE_RESTRICTIONS,
   FEATURE_SYNTAX,
+  ICON_RESTRICTION,
+  SMALL_ICON_RESTRICTION,
   TOKEN_RESTRICTIONS,
   UI_IMPORTS,
   UI_SYNTAX,
@@ -39,6 +41,9 @@ const PANE_COLUMNS = "src/features/shell/PaneColumns.tsx";
 
 /** The floating screen's frame, with its own inline style allowlist. */
 const VIEWER_FRAME = "src/features/screen/ViewerFrame.tsx";
+
+/** The buttons under a message, whose icons the owner chose at 14px. */
+const MESSAGE_FOOT = "src/features/chat/MessageFoot.tsx";
 
 /**
  * Inline style allowlist of PANE_COLUMNS alone (ADR 0013 item 4): a dynamic
@@ -201,6 +206,22 @@ export default defineConfig([
       "no-restricted-syntax": ["error", ...COMMON_SYNTAX, ...FEATURE_SYNTAX],
       "no-restricted-imports": ["error", FEATURE_IMPORTS],
       "croffle/settings-structure": "error",
+    },
+  },
+
+  // Its icons are 14px for a mouse (docs/adr/0398-chat-on-a-phone-and-quiet-activity.md, item 4).
+  {
+    files: [MESSAGE_FOOT],
+    rules: {
+      "better-tailwindcss/no-restricted-classes": [
+        "error",
+        {
+          restrict: [...TOKEN_RESTRICTIONS, ...FEATURE_RESTRICTIONS].map(
+            (entry) =>
+              entry === ICON_RESTRICTION ? SMALL_ICON_RESTRICTION : entry,
+          ),
+        },
+      ],
     },
   },
 

@@ -188,7 +188,7 @@ async fn record(state: &AppState, device: i64, seen: Seen) -> Result<(), Fault> 
             events::append_in(&mut tx, device, event).await?;
         }
         tx.commit().await?;
-        state.events.notify();
+        state.events.notify_of("chat_read");
     }
     if let (true, Some(room), Some(seq)) = (in_log, &reach.room, reach.seq) {
         reads::share(state, room, seq).await?;

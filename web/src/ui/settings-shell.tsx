@@ -3,10 +3,10 @@ import {
   ChevronRightIcon,
   SearchIcon,
   XIcon,
-  BotIcon,
   type LucideIcon,
 } from "lucide-react";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -25,9 +25,7 @@ import { flushSync } from "react-dom";
 import { t } from "../i18n";
 import { Button } from "./button";
 import { cn } from "./cn";
-import { SettingsSelect } from "./settings-select";
 import { Input } from "./input";
-import { menuTrigger, type MenuEvent } from "./menu-trigger";
 import {
   browserMoved,
   clearSlide,
@@ -56,25 +54,20 @@ export interface SettingsShellSubpage {
 }
 
 /**
- * A section with one page per thing, such as one per bot. Each page has
- * its own rail entry in place of the section's.
+ * A section with one page per thing, such as one per bot. The section's own
+ * page lists them; each opens over it and leads back to it.
  */
 export interface SettingsShellSubpages {
-  /** The accessible name of the list, such as "Bots". */
-  readonly label: string;
-  /** Shown in place of the list when there are no pages, and as the page. */
-  readonly empty: string;
+  /** Names the way back to the list, such as "All bots". */
+  readonly all: string;
   /** The page a setting result opens; the first when absent or missing. */
   readonly preferredId?: number | undefined;
   /**
-   * Whether `entries` and `preferredId` are still to come: until then a page
-   * not in the list is loading, not missing, and none is chosen for a place
-   * that names only the section.
+   * Whether `entries` are still to come: until then a page not in the list is
+   * loading, not missing.
    */
   readonly loading?: boolean | undefined;
   readonly entries: readonly SettingsShellSubpage[];
-  /** Opens the quick actions of the page `id`, from its rail entry. */
-  readonly onMenu?: ((event: MenuEvent, id: number) => void) | undefined;
 }
 
 /**
@@ -129,11 +122,15 @@ interface Entry {
 
 /**
  * Where focus goes once the next render has committed: the page, the
- * search, or a rail entry by key, either back from a page on a phone (the
- * rail stays scrolled where it was) or revealed by a search.
+ * search, a rail entry by key, either back from a page on a phone (the
+ * rail stays scrolled where it was) or revealed by a search, or what opened
+ * the page `subpage` in its section's list (`data-settings-subpage`).
  */
 type FocusRequest =
-  "page" | "search" | { readonly entry: string; readonly back: boolean };
+  | "page"
+  | "search"
+  | { readonly entry: string; readonly back: boolean }
+  | { readonly subpage: number };
 
 /** What the window shows for the place it was last given. */
 interface View {
@@ -163,7 +160,6 @@ const TARGET_WAIT_MS = 10_000;
 /** What a jump focuses; a link to the setting itself is not its control. */
 const FOCUSABLE =
   'button:not(:disabled), [href]:not([data-settings-link]), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
-const RECENT_PAGES = 4;
 
 /** Every rail button; each adds its gap, text size, and padding. */
 const ENTRY = `
@@ -271,7 +267,7 @@ function subpageEntry(
   };
 }
 
-/** The default page: the preferred one if it exists, else the first. */
+/** The page a setting opens on: the preferred one if it exists, else the first. */
 function preferred(subpages: SettingsShellSubpages): number | null {
   const { entries, preferredId } = subpages;
   return (
@@ -486,6 +482,49 @@ interface ShellOptions {
   readonly onExit?: (() => void) | undefined;
 }
 
+/** The bar above a page on phones: the way back and the page's name. */
+function PhoneBar({
+  title,
+  back,
+  label,
+  onBack,
+}: {
+  readonly title: string | undefined;
+  /** What the way back leads to, and its name where that says too little. */
+  readonly back: string;
+  readonly label?: string | undefined;
+  readonly onBack: () => void;
+}) {
+  return (
+    <div
+      className="
+        relative flex settings-bar shrink-0 items-center justify-between gap-2
+        px-4
+      "
+    >
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={label}
+        onClick={onBack}
+        className="gap-1 px-0 text-sm text-foreground"
+      >
+        <ChevronLeftIcon aria-hidden="true" className="size-4" />
+        {back}
+      </Button>
+      <div
+        aria-hidden="true"
+        className="
+          pointer-events-none absolute inset-x-20 flex justify-center text-sm
+          font-semibold
+        "
+      >
+        <span className="truncate">{title}</span>
+      </div>
+    </div>
+  );
+}
+
 /** Give a field its own Escape, otherwise commit its edit before leaving. */
 function leaveOnEscape(
   event: globalThis.KeyboardEvent,
@@ -535,11 +574,14 @@ function leaveOnEscape(
  * setting was jumped to, and name one the user opened there, with
  * `SettingsJumpContext`.
  *
- * A section with `subpages` has a chooser and four recent shortcuts.
- * `children(id, subpageId)` keeps the section's ID, so its page stays mounted
- * when the chosen bot changes. Search finds every bot by name; a setting or
- * section result opens the preferred bot. A removed chosen bot is never
- * silently replaced. Back and Forward travel locally within this opening.
+ * A section with `subpages` shows its own page first, `children(id)`, which
+ * lists them and opens one with `SettingsJumpContext`. `children(id,
+ * subpageId)` is one of them, over the list: from there "All bots", and on
+ * phones Back and the swipe, lead to the list, and from the list to Settings.
+ * It stays mounted when another is chosen. Search finds every bot by name and
+ * opens it at once, as a setting result does the preferred bot. A removed
+ * chosen bot is never silently replaced. Back and Forward travel locally
+ * within this opening.
  *
  * Elements that handle Escape themselves carry `data-settings-escape`, so
  * Escape there does not close the window; elsewhere Escape first blurs the
@@ -644,14 +686,7 @@ function SettingsBody({
     places: [
       place ??
         (wide && sections[0] !== undefined
-          ? {
-              section: sections[0].id,
-              subpage:
-                sections[0].subpages === undefined
-                  ? null
-                  : preferred(sections[0].subpages),
-              item: null,
-            }
+          ? { section: sections[0].id, subpage: null, item: null }
           : null),
     ],
     index: 0,
@@ -662,6 +697,10 @@ function SettingsBody({
   const listRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
+  /** The section's own page, and the one of its pages open over it. */
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const subpageRef = useRef<HTMLDivElement>(null);
+  /** Scrolls the page in use, whichever of the two that is. */
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusRequest = useRef<FocusRequest | null>(null);
   /** The view and the place whose focus was settled last. */
@@ -683,19 +722,16 @@ function SettingsBody({
   const shown =
     sections.find(({ id }) => id === view.page.section) ?? sections[0];
   const shownSection = shown?.id;
-  /** The chosen page of the shown section, if it has pages of its own. */
-  let subpage: number | null = null;
-  if (shown?.subpages !== undefined) {
-    subpage =
-      view.page.subpage ??
-      (shown.subpages.loading === true ? null : preferred(shown.subpages));
-  }
-  const shownIndex =
-    shown?.subpages?.entries.findIndex(({ id }) => id === subpage) ?? -1;
-  const shownSubpage = shown?.subpages?.entries[shownIndex];
+  /** The chosen page of the shown section, or null for the section's own. */
+  const subpage = shown?.subpages === undefined ? null : view.page.subpage;
+  const subpageOpen = subpage !== null;
+  const shownSubpage = shown?.subpages?.entries.find(
+    ({ id }) => id === subpage,
+  );
   /** The page chosen is still to come, or gone. */
-  const pageMissing =
-    shown?.subpages !== undefined && shownSubpage === undefined;
+  const pageMissing = subpageOpen && shownSubpage === undefined;
+  const listed = !wide && subpageOpen;
+  useParked(sectionRef, listed);
   const pageShown = wide || detailOpen;
   // Nothing of a page is needed for the list alone, which opens faster so.
   const [opened, setOpened] = useState(pageShown);
@@ -760,17 +796,8 @@ function SettingsBody({
       moved,
     });
     setTrail((current) => {
-      const previous = current.places[current.index] ?? null;
-      if (samePlace(previous, place)) return current;
-      if (
-        previous?.subpage === null &&
-        previous.section === place?.section &&
-        previous.item === place.item
-      ) {
-        const places = [...current.places];
-        places[current.index] = place;
-        return { places, index: current.index };
-      }
+      if (samePlace(current.places[current.index] ?? null, place))
+        return current;
       return {
         places: [...current.places.slice(0, current.index + 1), place],
         index: current.index + 1,
@@ -778,8 +805,7 @@ function SettingsBody({
     });
   }
 
-  // Name the page shown: the first one where no list shows by itself, or the
-  // one chosen for a section with pages of its own.
+  // Name the page shown: the first one where no list shows by itself.
   useEffect(() => {
     if (shownSection === undefined || (place === null && !wide)) {
       return;
@@ -817,11 +843,13 @@ function SettingsBody({
   const open = (entry: Entry) => {
     const { section, item } = entry;
     const { subpages } = section;
-    const chosen =
-      subpages === undefined ? null : (entry.subpage ?? preferred(subpages));
     const next = {
       section: section.id,
-      subpage: chosen,
+      // A setting of these pages is on each of them, not on their list.
+      subpage:
+        subpages === undefined || item === null
+          ? entry.subpage
+          : preferred(subpages),
       item: item?.id ?? null,
     };
     setView({
@@ -838,9 +866,9 @@ function SettingsBody({
   };
 
   /**
-   * What the page may do: show one of its settings like a search result, or
+   * What the page may do: show one of its settings like a search result,
    * only name one the user opened there, which leaves the scroll and the
-   * focus alone.
+   * focus alone, or open one of the pages it lists.
    */
   const jumps = useMemo(() => {
     const show = (shownTarget: SettingsTarget | null) => {
@@ -869,6 +897,19 @@ function SettingsBody({
       name: (id: string | null) => {
         show(id === null ? null : { id, by: "page" });
       },
+      openPage: (id: number) => {
+        if (shownSection === undefined) return;
+        const next = { section: shownSection, subpage: id, item: null };
+        focusRequest.current = "page";
+        setView({
+          place: next,
+          page: next,
+          entryKey: placeKey(next),
+          target: null,
+          moved: false,
+        });
+        navigate(next, "push");
+      },
     };
   }, [target, shownSection, subpage, navigate]);
 
@@ -886,6 +927,49 @@ function SettingsBody({
     );
   };
 
+  /** From one of a section's pages to the list of them. */
+  const showSubpages = () => {
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLElement &&
+      subpageRef.current?.contains(focused) === true
+    ) {
+      focused.blur();
+    }
+    const next = { section: view.page.section, subpage: null, item: null };
+    if (subpage !== null) focusRequest.current = { subpage };
+    setView({
+      place: next,
+      page: next,
+      entryKey: placeKey(next),
+      target: null,
+      moved: false,
+    });
+    navigate(next, "push");
+  };
+  const besideSubpage = () =>
+    [sectionRef.current].filter((pane) => pane !== null);
+  /** As after a swipe, the page leaves the address once it is off the screen. */
+  const leaveSubpage = () => {
+    const page = subpageRef.current;
+    if (wide || page === null || paneSlide(true) === null) {
+      showSubpages();
+      return;
+    }
+    startSlide(page, besideSubpage(), true, () => {
+      flushSync(showSubpages);
+      clearSlide(page);
+    });
+  };
+  useEdgeBack(
+    subpageRef,
+    covered && subpageOpen,
+    () => {
+      flushSync(showSubpages);
+    },
+    besideSubpage,
+  );
+
   // A page can uncover the list, but a tab never swipes to another tab.
   // The workspace tabs belong to the list, and go with it under a page.
   const beneath = () =>
@@ -897,7 +981,7 @@ function SettingsBody({
     ].filter((pane) => pane !== null);
   useEdgeBack(
     detailRef,
-    covered,
+    covered && !subpageOpen,
     () => {
       flushSync(() => {
         back(true);
@@ -933,6 +1017,28 @@ function SettingsBody({
       if (page !== null) clearSlide(page);
     };
   }, []);
+
+  // One of a section's pages comes in over the list it was opened from. Any
+  // other change ends a slide, so that a late one leads nowhere.
+  const slideIn = useEffectEvent((page: HTMLElement) => {
+    if ((view.moved && travelShown.current) || paneSlide(false) === null)
+      return;
+    startSlide(page, besideSubpage(), false, () => {
+      clearSlide(page);
+    });
+  });
+  const listShown = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const from = listShown.current;
+    listShown.current =
+      !wide && detailOpen && !subpageOpen ? (shownSection ?? null) : null;
+    const page = subpageRef.current;
+    if (page === null) return undefined;
+    if (covered && from !== null && from === shownSection) slideIn(page);
+    return () => {
+      clearSlide(page);
+    };
+  }, [wide, covered, detailOpen, subpageOpen, subpage, shownSection]);
 
   const focusSearch = () => {
     if (pageShown && !wide) {
@@ -982,6 +1088,14 @@ function SettingsBody({
       searchRef.current?.select();
       return;
     }
+    if ("subpage" in request) {
+      const scroller = scrollRef.current;
+      const opener = scroller?.querySelector<HTMLElement>(
+        `[data-settings-subpage="${String(request.subpage)}"]`,
+      );
+      (opener ?? scroller)?.focus({ preventScroll: !wide });
+      return;
+    }
     const entries = rail?.querySelectorAll<HTMLElement>(
       "[data-settings-entry]",
     );
@@ -1006,12 +1120,19 @@ function SettingsBody({
   // starts at the top. Only fade between pages in the split layout. On
   // phones the pane itself slides in and may be grabbed mid-entrance.
   const shownId =
-    shownSubpage === undefined
-      ? shown?.id
-      : `${shown?.id ?? ""}#${String(shownSubpage.id)}`;
+    shownSection === undefined
+      ? undefined
+      : pageKey({ section: shownSection, subpage });
+  const lastShownId = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
+    const last = lastShownId.current;
     if (scroller === null || !pageShown) {
+      return;
+    }
+    lastShownId.current = shownId;
+    // Back on a list that was only covered, it is where it was left.
+    if (!mediaMatches(WIDE, true) && last?.startsWith(`${shownId ?? ""}#`)) {
       return;
     }
     scroller.scrollTop = 0;
@@ -1176,6 +1297,24 @@ function SettingsBody({
         ? t("settings.search.empty")
         : t("settings.search.count", { count: results.length });
 
+  /** What scrolls: `current` is the page in use, not a list beneath it. */
+  const pageOf = (current: boolean, content: ReactNode) => (
+    <div
+      ref={current ? scrollRef : undefined}
+      data-slot="settings-scroll"
+      tabIndex={-1}
+      className="
+        min-h-0 flex-1 settings-scroll overflow-y-auto overscroll-contain px-4
+        pt-4
+        focus:outline-none
+        max-md:scroll-bottom
+        md:px-10 md:pb-12
+      "
+    >
+      <SettingsJumpContext value={jumps}>{content}</SettingsJumpContext>
+    </div>
+  );
+
   return (
     <div
       ref={panelRef}
@@ -1198,7 +1337,8 @@ function SettingsBody({
           leaveOnEscape(event.nativeEvent, event.currentTarget)
         ) {
           event.preventDefault();
-          if (!wide && detailOpen) back(false);
+          if (listed && detailOpen) leaveSubpage();
+          else if (!wide && detailOpen) back(false);
           else onExit?.();
         }
       }}
@@ -1379,15 +1519,7 @@ function SettingsBody({
             >
               {listHeader}
               {groupsOf(sections).map(([group, members]) => (
-                <RailGroup
-                  key={group}
-                  name={group}
-                  label={
-                    members.length === 1
-                      ? members[0]?.subpages?.label
-                      : undefined
-                  }
-                >
+                <RailGroup key={group} name={group}>
                   {members.map((section) => (
                     <li key={section.id}>
                       <RailEntry
@@ -1433,100 +1565,6 @@ function SettingsBody({
             </ul>
           )}
         </div>
-        {results === null && wide
-          ? sections.flatMap((section) =>
-              section.subpages === undefined ||
-              section.subpages.entries.length === 0
-                ? []
-                : [
-                    <div
-                      key={section.id}
-                      className="
-                        shrink-0 px-5 pt-3 pb-4
-                        max-md:hidden
-                      "
-                    >
-                      <div
-                        className="
-                          mb-2 flex items-center justify-between text-xs
-                          text-muted-foreground
-                        "
-                      >
-                        <span>{t("ui.settings.recentBots")}</span>
-                        <SettingsSelect
-                          aria-label={t("ui.settings.allBots")}
-                          value=""
-                          options={[
-                            {
-                              value: "",
-                              label: t("ui.settings.allBots"),
-                              disabled: true,
-                            },
-                            ...section.subpages.entries.map((page) => ({
-                              value: page.id,
-                              label: page.title,
-                            })),
-                          ]}
-                          onValueChange={(id) => {
-                            const page = section.subpages?.entries.find(
-                              (page) => String(page.id) === id,
-                            );
-                            if (page !== undefined)
-                              open(subpageEntry(section, page));
-                          }}
-                        />
-                      </div>
-                      <ul
-                        aria-label={t("ui.settings.recentBots")}
-                        className="flex justify-between gap-2"
-                      >
-                        {section.subpages.entries
-                          .slice(0, RECENT_PAGES)
-                          .map((page) => (
-                            <li key={page.id} className="min-w-0 flex-1">
-                              <button
-                                type="button"
-                                data-settings-entry={pageKey({
-                                  section: section.id,
-                                  subpage: page.id,
-                                })}
-                                aria-current={
-                                  pageShown &&
-                                  section.id === shown?.id &&
-                                  subpage === page.id
-                                    ? "page"
-                                    : undefined
-                                }
-                                onClick={() => {
-                                  open(subpageEntry(section, page));
-                                }}
-                                {...(section.subpages?.onMenu &&
-                                  menuTrigger((event) => {
-                                    section.subpages?.onMenu?.(event, page.id);
-                                  }))}
-                                className="
-                                  flex min-h-8 w-full cursor-pointer flex-col
-                                  items-center gap-1 rounded-lg p-1 text-xs
-                                  hover:bg-muted
-                                  focus-visible:outline-2
-                                  focus-visible:outline-ring
-                                  pointer-coarse:min-h-11
-                                "
-                              >
-                                <span aria-hidden="true">
-                                  {page.icon ?? <BotIcon className="size-6" />}
-                                </span>
-                                <span className="w-full truncate text-center">
-                                  {page.title}
-                                </span>
-                              </button>
-                            </li>
-                          ))}
-                      </ul>
-                    </div>,
-                  ],
-            )
-          : null}
       </div>
       <div
         ref={detailRef}
@@ -1544,167 +1582,148 @@ function SettingsBody({
           closed && "pane-away",
         )}
       >
-        <div
-          className="
-            relative flex settings-bar shrink-0 items-center justify-between
-            gap-2 px-4
-            md:px-5
-          "
-        >
+        {wide ? (
           <div
             className="
-              flex items-center gap-1
-              max-md:hidden
+              relative flex settings-bar shrink-0 items-center justify-between
+              gap-2 px-5
             "
           >
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("ui.settings.previous")}
-              disabled={trail.index === 0}
-              onClick={() => {
-                travel(-1);
-              }}
-            >
-              <ChevronLeftIcon aria-hidden="true" className="size-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("ui.settings.next")}
-              disabled={trail.index === trail.places.length - 1}
-              onClick={() => {
-                travel(1);
-              }}
-            >
-              <ChevronRightIcon aria-hidden="true" className="size-4" />
-            </Button>
-          </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={t("settings.back")}
-            onClick={() => {
-              back(false);
-            }}
-            className="
-              gap-1 px-0 text-sm text-foreground
-              md:hidden
-            "
-          >
-            <ChevronLeftIcon aria-hidden="true" className="size-4" />
-            {t("settings.title")}
-          </Button>
-          <div
-            aria-hidden="true"
-            className="
-              pointer-events-none absolute inset-x-16 flex justify-center
-            "
-          >
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t("ui.settings.previous")}
+                disabled={trail.index === 0}
+                onClick={() => {
+                  travel(-1);
+                }}
+              >
+                <ChevronLeftIcon aria-hidden="true" className="size-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t("ui.settings.next")}
+                disabled={trail.index === trail.places.length - 1}
+                onClick={() => {
+                  travel(1);
+                }}
+              >
+                <ChevronRightIcon aria-hidden="true" className="size-4" />
+              </Button>
+            </div>
             <div
+              aria-hidden="true"
               className="
-                flex min-w-0 items-center gap-3 rounded-full px-4 py-2 text-sm
-                font-semibold
-                md:bg-surface-raised md:text-xs md:font-normal
+                pointer-events-none absolute inset-x-24 flex justify-center
               "
             >
-              {shown?.group ? (
-                <>
-                  <span
-                    className="
-                      truncate text-muted-foreground
-                      max-md:hidden
-                    "
-                  >
-                    {shown.group}
-                  </span>
-                  <span
-                    className="
-                      text-muted-foreground
-                      max-md:hidden
-                    "
-                  >
-                    /
-                  </span>
-                </>
-              ) : null}
-              <span className="truncate">{shown?.title}</span>
+              <div
+                className="
+                  flex min-w-0 items-center gap-3 rounded-full bg-surface-raised
+                  px-4 py-2 text-xs text-muted-foreground
+                "
+              >
+                {[shown?.group, shown?.title, shownSubpage?.title]
+                  .filter((crumb) => crumb !== undefined && crumb !== "")
+                  .map((crumb, index, crumbs) => (
+                    <Fragment key={index}>
+                      {index === 0 ? null : <span>/</span>}
+                      <span
+                        className={cn(
+                          "truncate",
+                          index === crumbs.length - 1 && "text-foreground",
+                        )}
+                      >
+                        {crumb}
+                      </span>
+                    </Fragment>
+                  ))}
+              </div>
             </div>
-          </div>
-          {wide && !inline ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("common.close")}
-              onClick={onExit}
-            >
-              <XIcon aria-hidden="true" className="size-4" />
-            </Button>
-          ) : null}
-        </div>
-        {shown?.subpages !== undefined && shown.subpages.entries.length > 0 ? (
-          <div
-            className="
-              absolute top-24 right-4 z-sticky flex max-w-1/2 items-center gap-2
-              md:top-20 md:right-10
-            "
-          >
-            <span aria-hidden="true" className="flex shrink-0">
-              {shownSubpage?.icon}
-            </span>
-            <SettingsSelect
-              {...(shown.subpages.onMenu !== undefined &&
-                shownSubpage !== undefined &&
-                menuTrigger((event) => {
-                  shown.subpages?.onMenu?.(event, shownSubpage.id);
-                }))}
-              aria-label={t("ui.settings.chooseBot")}
-              value={subpage ?? ""}
-              onReselect={() => {
-                if (shownSubpage !== undefined)
-                  open(subpageEntry(shown, shownSubpage));
-              }}
-              options={shown.subpages.entries.map((page) => ({
-                value: page.id,
-                label: page.title,
-              }))}
-              onValueChange={(id) => {
-                const page = shown.subpages?.entries.find(
-                  (page) => String(page.id) === id,
-                );
-                if (page !== undefined) open(subpageEntry(shown, page));
-              }}
-            />
+            {inline ? null : (
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t("common.close")}
+                onClick={onExit}
+              >
+                <XIcon aria-hidden="true" className="size-4" />
+              </Button>
+            )}
           </div>
         ) : null}
-        {shown === undefined || !opened ? null : (
+        {/* On phones a section's list stays under the page opened from it. */}
+        <div
+          ref={sectionRef}
+          aria-hidden={listed || undefined}
+          className={cn(
+            `
+              flex min-h-0 min-w-0 flex-1 flex-col
+              max-md:pane-layer
+            `,
+            wide && subpageOpen && "hidden",
+          )}
+        >
+          {wide ? null : (
+            <PhoneBar
+              title={shown?.title}
+              back={t("settings.title")}
+              label={t("settings.back")}
+              onBack={() => {
+                back(false);
+              }}
+            />
+          )}
+          {shown === undefined || !opened || (wide && subpageOpen)
+            ? null
+            : pageOf(!subpageOpen, children(shown.id))}
+        </div>
+        {shown?.subpages === undefined || !opened || subpage === null ? null : (
           <div
-            ref={scrollRef}
-            data-slot="settings-scroll"
-            tabIndex={-1}
+            ref={subpageRef}
             className="
-              min-h-0 flex-1 settings-scroll overflow-y-auto overscroll-contain
-              px-4 pt-4
-              focus:outline-none
-              max-md:scroll-bottom
-              md:px-10 md:pb-12
+              edge-back-over flex min-h-0 min-w-0 flex-1 flex-col
+              data-edge-back:shadow-md
+              max-md:absolute max-md:inset-0 max-md:bg-background
+              max-md:pane-layer
             "
           >
-            <SettingsJumpContext value={jumps}>
-              {shown.subpages === undefined ? (
-                children(shown.id)
-              ) : shownSubpage === undefined ? (
-                <p className="py-10 text-center text-sm text-muted-foreground">
-                  {shown.subpages.loading === true
-                    ? t("common.loading")
-                    : shown.subpages.entries.length === 0
-                      ? shown.subpages.empty
+            {wide ? null : (
+              <PhoneBar
+                title={shownSubpage?.title}
+                back={shown.subpages.all}
+                onBack={leaveSubpage}
+              />
+            )}
+            {pageOf(
+              true,
+              <>
+                {wide ? (
+                  <div className="mx-auto mb-2 flex w-full settings-page">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="-ml-3"
+                      onClick={leaveSubpage}
+                    >
+                      <ChevronLeftIcon aria-hidden="true" className="size-4" />
+                      {shown.subpages.all}
+                    </Button>
+                  </div>
+                ) : null}
+                {shownSubpage === undefined ? (
+                  <p className="py-10 text-center text-sm text-muted-foreground">
+                    {shown.subpages.loading === true
+                      ? t("common.loading")
                       : t("settings.unavailable")}
-                </p>
-              ) : (
-                children(shown.id, shownSubpage.id)
-              )}
-            </SettingsJumpContext>
+                  </p>
+                ) : (
+                  children(shown.id, shownSubpage.id)
+                )}
+              </>,
+            )}
           </div>
         )}
       </div>
@@ -1714,11 +1733,9 @@ function SettingsBody({
 
 function RailGroup({
   name,
-  label,
   children,
 }: {
   readonly name: string;
-  readonly label: string | undefined;
   readonly children: ReactNode;
 }) {
   return (
@@ -1739,7 +1756,7 @@ function RailGroup({
         </h3>
       )}
       <ul
-        aria-label={label ?? (name === "" ? undefined : name)}
+        aria-label={name === "" ? undefined : name}
         className="
           flex flex-col gap-0.5
           max-md:gap-0 max-md:divide-y max-md:divide-border/30

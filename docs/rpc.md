@@ -168,28 +168,28 @@ Get/Change suffixes name methods, not HTTP verbs. Existing domain action
 unions and response shapes remain validated by their domain implementation;
 this inventory does not invent new operation variants or permissions.
 
-| Domain                                   | Active enum methods                                                                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Accounts, social, federation             | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange`                                                                                          |
-| Bots, people                             | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending`                                                                              |
-| Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                          |
-| Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                              |
-| Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                             |
-| Chat changes                             | `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                         |
-| Images                                   | `ImageUpload`, `ImageDownload`                                                                                                                                                             |
-| Archive and automatic filing             | `AutoOrganizeGet`, `AutoOrganizeSet`, `ChatArchived`                                                                                                                                       |
-| Bot waits and full replies               | `BotWaitsList`, `BotWaitReply`                                                                                                                                                             |
-| Telemetry                                | `TelemetryGet`, `TelemetrySet`, `TelemetryReport`                                                                                                                                          |
-| Inbox                                    | `InboxGet`, `InboxChange`, `AlertPolicyGet`, `AlertPolicySet`                                                                                                                              |
-| Notifications                            | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
-| AI accounts/settings                     | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin`                                                                                   |
-| AI helper/images                         | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet`                                                                                                                                 |
-| AI policy/learning                       | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet`                |
-| Turns/jobs/usage                         | `TurnCancel`, `JobsList`, `JobGet`, `JobStop`, `UsageGet`                                                                                                                                  |
-| Schedules, skills, management, documents | `SchedulesGet`, `SchedulesChange`, `Skills`, `Manage`, `Documents`                                                                                                                         |
-| MCP and sign-in                          | `McpGet`, `McpChange`, `McpOauthGet`, `McpOauthChange`, `McpOauthNativeComplete`                                                                                                           |
-| Integrations, Vault                      | `IntegrationsGet`, `IntegrationsChange`, `VaultGet`, `VaultChange`, `VaultRequestsGet`, `VaultRequestsChange`                                                                              |
-| Questions/channels/connected apps        | `QuestionsGet`, `QuestionAnswer`, `ChannelsGet`, `ChannelsChange`, `ConnectedApps`, `ConnectedAppConsent`                                                                                  |
+| Domain                                   | Active enum methods                                                                                                                                                                                            |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Accounts, social, federation             | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange`                                                                                                              |
+| Bots, people                             | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending`                                                                                                  |
+| Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                                              |
+| Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                                                  |
+| Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                                                 |
+| Chat changes                             | `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                                             |
+| Images                                   | `ImageUpload`, `ImageDownload`                                                                                                                                                                                 |
+| Archive and automatic filing             | `AutoOrganizeGet`, `AutoOrganizeSet`, `ChatArchived`                                                                                                                                                           |
+| Bot waits and full replies               | `BotWaitsList`, `BotWaitReply`                                                                                                                                                                                 |
+| Telemetry                                | `TelemetryGet`, `TelemetrySet`, `TelemetryReport`                                                                                                                                                              |
+| Inbox                                    | `InboxGet`, `InboxChange`, `AlertPolicyGet`, `AlertPolicySet`                                                                                                                                                  |
+| Notifications                            | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `NotificationTest`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
+| AI accounts/settings                     | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin`                                                                                                       |
+| AI helper/images                         | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet`                                                                                                                                                     |
+| AI policy/learning                       | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet`                                    |
+| Turns/jobs/usage                         | `TurnCancel`, `JobsList`, `JobGet`, `JobStop`, `UsageGet`                                                                                                                                                      |
+| Schedules, skills, management, documents | `SchedulesGet`, `SchedulesChange`, `Skills`, `Manage`, `Documents`                                                                                                                                             |
+| MCP and sign-in                          | `McpGet`, `McpChange`, `McpOauthGet`, `McpOauthChange`, `McpOauthNativeComplete`                                                                                                                               |
+| Integrations, Vault                      | `IntegrationsGet`, `IntegrationsChange`, `VaultGet`, `VaultChange`, `VaultRequestsGet`, `VaultRequestsChange`                                                                                                  |
+| Questions/channels/connected apps        | `QuestionsGet`, `QuestionAnswer`, `ChannelsGet`, `ChannelsChange`, `ConnectedApps`, `ConnectedAppConsent`                                                                                                      |
 
 `BotWaitsList`, `BotWaitReply`, `UsageGet` and `JobsList` use a `RpcValue`
 record mapping existing query names to strings, not a query string or URL.
@@ -199,6 +199,13 @@ that method requires one. Wait/reply access remains bound to the exact
 source chat, source/report visibility and UTF-8 page offsets. Reading a
 reply does not rerun delegation. `context_compacted` stays a durable log
 event, not a new call or a polling channel.
+
+`NotificationTest` takes `{"web":bool}`, sends one test push to the calling
+device and answers `{"result":…}` with status 200
+([ADR 0393](adr/0393-send-a-real-test-notification.md), proposed; values in
+[security.md](security.md#notifications)). It may take up to 25 seconds. An
+engine without a method closes the connection over it, so a client first looks
+for `"test":true` in the answer of `NotificationsGet`.
 
 ## Retained HTTP and independent protocols
 

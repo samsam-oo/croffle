@@ -13,6 +13,7 @@ import { locale, prepareLocale } from "./i18n";
 import { closeKeyboardByTouch } from "./ios";
 import { trackTouchFocus } from "./touchFocus";
 import { showVisibleArea } from "./viewport";
+import { zoomByKeys } from "./zoom";
 
 // Taken once, before anything waits or renders: the token leaves the address
 // bar and history immediately and is redeemed at most once, also under
@@ -35,6 +36,9 @@ trackTouchFocus();
 
 // The iOS app's keyboard has no Done button; does nothing anywhere else.
 closeKeyboardByTouch();
+
+// The apps for computers have no zoom keys of their own.
+zoomByKeys();
 
 const root = createRoot(container);
 

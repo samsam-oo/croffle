@@ -1,7 +1,6 @@
 import type { Area } from "../messages";
 
 export default {
-  "integrations.cancel": "Cancel",
   "integrations.back": "Back",
   "integrations.edit": "Edit",
   "integrations.keep": "Keep",
@@ -9,8 +8,6 @@ export default {
   "integrations.saved": "Saved.",
 
   "integrations.title": "Apps",
-  "integrations.description":
-    "Connect app accounts and external tools for your bots.",
   "integrations.connect": "Connect app",
   "integrations.full":
     "All {max} app accounts are in use. Disconnect one to add another.",

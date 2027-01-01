@@ -46,6 +46,7 @@ const ALERTS: &str = "/api/inbox/alerts";
 const WEB_ROUTE: &str = "/api/notifications/web";
 const BINDING: &str = "/api/notifications/binding";
 const PREVIEW: &str = "/api/notifications/preview";
+const TEST: &str = "/api/notifications/test";
 const PREVIEW_KEY: [u8; 32] = [0xbe; 32];
 const PRIVATE_REPLY: &str = "A private answer";
 const WEB_ENDPOINT: &str = "https://fcm.googleapis.com/fcm/send/croffle-test-endpoint";
@@ -63,6 +64,8 @@ const TIMING: Timing = Timing {
     poll: Duration::from_millis(50),
     grace: Duration::from_millis(500),
     retries: [Duration::from_secs(1); 3],
+    leave: Duration::from_secs(1),
+    trial_every: Duration::from_secs(60),
 };
 /// Longest wait for anything that must happen, on a busy machine too.
 const CALL_WAIT: Duration = Duration::from_secs(20);
@@ -266,12 +269,20 @@ impl Engine {
             .await
     }
 
+    /// Asks for a test push through the gateway.
+    async fn trial(&self, device: &Device) -> RawResponse {
+        self.post_to(device, TEST, &json!({"web":false})).await
+    }
+
     async fn alerts(&self, device: &Device, change: Value) -> Value {
         live_alert(self.post_to(device, ALERTS, &change).await)
     }
 
     fn status(&self, enabled: bool) -> String {
-        format!(r#"{{"gateway":"{}","enabled":{enabled}}}"#, self.origin)
+        format!(
+            r#"{{"gateway":"{}","enabled":{enabled},"test":true}}"#,
+            self.origin
+        )
     }
 
     /// A device opted into replies as well as important alerts.
@@ -711,7 +722,7 @@ async fn routes_need_an_active_device_and_strict_bodies() {
         // Without a gateway, turning them off still works.
         send(&[JSON, &bearer(&device.key)], body)
             .await
-            .assert_json(200, r#"{"gateway":null,"enabled":false}"#);
+            .assert_json(200, r#"{"gateway":null,"enabled":false,"test":true}"#);
     }
 
     let node_auth = bearer(&node.key);
@@ -757,8 +768,27 @@ async fn routes_need_an_active_device_and_strict_bodies() {
             .status,
             status
         );
+        for body in [r#"{"web":false}"#, r#"{"web":true}"#] {
+            assert_eq!(
+                support::request_with_body(engine.addr(), "POST", TEST, headers, body)
+                    .await
+                    .status,
+                status
+            );
+        }
     }
     let auth = bearer(&device.key);
+    // Without a gateway, and for Web Push over plain HTTP.
+    for body in [r#"{"web":false}"#, r#"{"web":true}"#] {
+        support::request_with_body(engine.addr(), "POST", TEST, &[JSON, &auth], body)
+            .await
+            .assert_json(200, r#"{"result":"not_configured"}"#);
+    }
+    for body in ["{}", r#"{"web":1}"#, r#"{"web":false,"device":1}"#] {
+        support::request_with_body(engine.addr(), "POST", TEST, &[JSON, &auth], body)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
     // The retired HTTP endpoint has no method dispatch, even for paired keys.
     assert_eq!(
         support::raw_request(engine.addr(), "POST", BINDING, &[&auth])
@@ -2100,7 +2130,7 @@ async fn web_push_is_https_only_and_sealed_without_an_apple_gateway() {
             let auth = bearer(&browser.key);
             support::request(addr, "GET", ROUTE, &[&auth])
                 .await
-                .assert_json(200, r#"{"gateway":null,"enabled":false}"#);
+                .assert_json(200, r#"{"gateway":null,"enabled":false,"test":true}"#);
             support::request(addr, "GET", WEB_ROUTE, &[&auth])
                 .await
                 .assert_json(200, r#"{"public_key":null,"enabled":false}"#);
@@ -2112,6 +2142,21 @@ async fn web_push_is_https_only_and_sealed_without_an_apple_gateway() {
             assert_eq!(bytes[0], 4);
             let status = |enabled| format!(r#"{{"public_key":"{key}","enabled":{enabled}}}"#);
             initial.assert_json(200, &status(false));
+            support::request_with_body(
+                addr,
+                "POST",
+                TEST,
+                &[
+                    JSON,
+                    &auth,
+                    &proof,
+                    "X-Forwarded-For: 127.0.0.1",
+                    "X-Forwarded-Proto: https",
+                ],
+                r#"{"web":true}"#,
+            )
+            .await
+            .assert_json(200, r#"{"result":"not_enabled"}"#);
 
             // The worker never runs here. Use the returned valid public point
             // as the browser key; the test never sends to a real push service.
@@ -2275,7 +2320,7 @@ async fn tokens_are_sealed_and_bound_to_their_device_and_gateway() {
                 .await
                 .assert_json(
                     200,
-                    r#"{"gateway":"https://gateway.example.com","enabled":false}"#,
+                    r#"{"gateway":"https://gateway.example.com","enabled":false,"test":true}"#,
                 );
             engine.stop().await;
 
@@ -2343,14 +2388,14 @@ async fn an_upgrade_drops_tokens_of_the_earlier_format() {
             .await
             .assert_json(
                 200,
-                r#"{"gateway":"https://gateway.example.com","enabled":false}"#,
+                r#"{"gateway":"https://gateway.example.com","enabled":false,"test":true}"#,
             );
         let body = json!({ "send_token": token('a') }).to_string();
         support::request_with_body(engine.addr(), "POST", ROUTE, &[JSON, &auth], &body)
             .await
             .assert_json(
                 200,
-                r#"{"gateway":"https://gateway.example.com","enabled":true}"#,
+                r#"{"gateway":"https://gateway.example.com","enabled":true,"test":true}"#,
             );
 
         engine.stop().await;
@@ -3311,6 +3356,136 @@ async fn web_push_to_a_phone_waits_too() {
         server.stop().await;
         fx.finish().await;
     })
+    .await;
+}
+
+#[tokio::test]
+async fn a_test_push_goes_to_the_calling_device_alone_whatever_holds_real_alerts() {
+    isolated(
+        "a_test_push_goes_to_the_calling_device_alone_whatever_holds_real_alerts",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.phone(&token('a')).await;
+            let other = fx.phone(&token('b')).await;
+            let off = pair(&fx.pool, Kind::Device).await;
+            fx.alerts(&phone, json!({"important":false})).await;
+            fx.post_to(&phone, ALERTS, &json!({"tab":"a","view":"inbox"}))
+                .await
+                .assert_json(200, r#"{"ok":true}"#);
+            fx.post_to(&phone, ALERTS, &json!({"language":"ko"}))
+                .await
+                .assert_json(200, r#"{"ok":true}"#);
+            // The other phone's reply waits for a computer that is in use.
+            fx.computer().await;
+            fx.watch().await;
+            fx.reply().await;
+            fx.held(1).await;
+
+            fx.trial(&off)
+                .await
+                .assert_json(200, r#"{"result":"not_enabled"}"#);
+            fx.trial(&phone)
+                .await
+                .assert_json(200, r#"{"result":"sent","generic":false}"#);
+            let call = fx.call().await;
+            assert_eq!(call.token, token('a'));
+            assert_eq!(call.kind, "answer_needed");
+            assert_eq!(
+                call.decrypt(&PREVIEW_KEY),
+                json!({
+                    "kind": "answer_needed",
+                    "session_id": "inbox",
+                    "binding": fx.binding(&phone).await,
+                    "title": "Croffle",
+                    "body": "테스트 알림이에요. 이 기기에서 알림을 받을 수 있어요.",
+                })
+            );
+
+            let again = fx.trial(&phone).await;
+            assert_eq!(again.status, 200);
+            let again: Value = serde_json::from_str(&again.body).expect("outcome");
+            assert_eq!(again["result"], "too_soon");
+            let wait = again["retry_after"].as_u64().expect("whole seconds");
+            assert!((1..=60).contains(&wait), "{wait}");
+            fx.no_call(NO_RETRY).await;
+            fx.held(1).await;
+
+            // The interval is each device's own.
+            fx.trial(&other)
+                .await
+                .assert_json(200, r#"{"result":"sent","generic":false}"#);
+            assert_eq!(fx.call().await.token, token('b'));
+            fx.held(1).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_test_push_tells_why_it_was_not_sent_and_is_not_repeated() {
+    isolated(
+        "a_test_push_tells_why_it_was_not_sent_and_is_not_repeated",
+        async {
+            let mut fx = Fixture::start().await;
+            for (status, outcome, enabled) in [
+                (
+                    StatusCode::NO_CONTENT,
+                    r#"{"result":"sent","generic":true}"#,
+                    true,
+                ),
+                (StatusCode::FORBIDDEN, r#"{"result":"refused"}"#, true),
+                (StatusCode::BAD_GATEWAY, r#"{"result":"unavailable"}"#, true),
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    r#"{"result":"unavailable"}"#,
+                    true,
+                ),
+                (StatusCode::GONE, r#"{"result":"gone"}"#, false),
+                (StatusCode::UNAUTHORIZED, r#"{"result":"gone"}"#, false),
+            ] {
+                let device = fx.register(&token('c')).await;
+                fx.answer_next(status);
+                fx.trial(&device).await.assert_json(200, outcome);
+                let call = fx.call().await;
+                assert_eq!((call.token, call.sealed), (token('c'), None));
+                fx.get(&device).await.assert_json(200, &fx.status(enabled));
+            }
+            fx.no_call(NO_RETRY).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_test_push_outlives_the_connection_of_a_phone_but_not_its_registration() {
+    isolated(
+        "a_test_push_outlives_the_connection_of_a_phone_but_not_its_registration",
+        async {
+            let mut fx = Fixture::start().await;
+            let phone = fx.phone(&token('a')).await;
+            // Whichever request comes second is refused at once, and the
+            // connection of the one that waits is dropped.
+            tokio::select! {
+                _ = fx.trial(&phone) => {}
+                _ = fx.trial(&phone) => {}
+            }
+            assert_eq!(fx.call().await.token, token('a'));
+
+            let phone = fx.phone(&token('b')).await;
+            tokio::select! {
+                _ = fx.trial(&phone) => {}
+                _ = fx.trial(&phone) => {}
+            }
+            Auth::new(fx.pool.clone())
+                .revoke(phone.id)
+                .await
+                .expect("revoke");
+            fx.no_call(NO_RETRY).await;
+            fx.finish().await;
+        },
+    )
     .await;
 }
 

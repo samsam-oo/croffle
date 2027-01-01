@@ -4,11 +4,10 @@ import { useRef, useState, type ComponentProps } from "react";
 import { useT } from "../../i18n";
 import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
 import { RequestError } from "../connection/http";
-import { PairingLink } from "../people/AccountForms";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
 import { navigate } from "../shell/navigation";
-import { ConnectionDialog } from "./ConnectionDialog";
+import { PairingDialog } from "./PairingDialog";
 import { Problem } from "./Problem";
 
 type Pairing = "pending" | "failed" | "limited" | { token: string | null };
@@ -34,9 +33,6 @@ export function DevicesPage({
       : undefined;
   const pending = pairing === "pending";
   const disabled = unavailable !== undefined || api?.busy === true || pending;
-  const close = () => {
-    setPairing(null);
-  };
   async function pair() {
     if (api === null) return;
     setPairing("pending");
@@ -51,7 +47,7 @@ export function DevicesPage({
   return (
     <SettingsPage
       title={t("settings.page.devices")}
-      description={unavailable ?? t("nodes.devices.description")}
+      description={unavailable ?? undefined}
       action={
         <Button
           ref={returnFocus}
@@ -95,24 +91,19 @@ export function DevicesPage({
         </SettingsGroup>
       </SettingsSection>
       {typeof pairing === "object" && pairing !== null && me !== undefined ? (
-        <ConnectionDialog
-          instant
+        <PairingDialog
           title={t("settings.devices.link")}
           description={t("settings.devices.link.hint")}
-          action={null}
-          onClose={close}
-          onEscape={undefined}
+          token={pairing.token}
+          username={me.username}
           returnFocus={returnFocus}
-        >
-          <PairingLink
-            token={pairing.token}
-            username={me.username}
-            expire={() => {
-              setPairing({ token: null });
-            }}
-            close={close}
-          />
-        </ConnectionDialog>
+          onExpire={() => {
+            setPairing({ token: null });
+          }}
+          onClose={() => {
+            setPairing(null);
+          }}
+        />
       ) : null}
     </SettingsPage>
   );

@@ -308,7 +308,7 @@ it("does not let an older opt-in response replace a later category change", asyn
   expect(screen.getByRole("switch", { name: "Replies" })).not.toBeChecked();
 });
 
-it("keeps security and category preferences independent of a denied device and previews locally", async () => {
+it("keeps security and category preferences independent of a denied device", async () => {
   const user = userEvent.setup();
   const choose = vi.fn();
   const notifications: Notifications = {
@@ -318,8 +318,10 @@ it("keeps security and category preferences independent of a denied device and p
     switching: null,
     problem: "denied",
     banner: null,
+    test: null,
     online: true,
     choose,
+    sendTest: vi.fn(),
     refresh: vi.fn(),
     dismiss: vi.fn(),
     hold: vi.fn(),
@@ -361,18 +363,9 @@ it("keeps security and category preferences independent of a denied device and p
     expect(security).toBeChecked();
   });
   expect(choose).not.toHaveBeenCalled();
-  const callsBeforePreview = fetch.mock.calls.length;
-  await user.click(
-    screen.getByRole("button", { name: "Notification preview" }),
-  );
-  expect(
-    screen.getByText("This is a local preview, not a delivered notification."),
-  ).toBeVisible();
   expect(
     screen.getByText(
       "Allow notifications for this site in your browser settings.",
     ),
   ).toBeVisible();
-  expect(fetch).toHaveBeenCalledTimes(callsBeforePreview);
-  expect(choose).not.toHaveBeenCalled();
 });

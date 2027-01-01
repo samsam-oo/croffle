@@ -147,8 +147,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   show one grouped wait below the requesting message and a separate full-reply
   reader for each truncated target result below the reporting message.
   Reading never sends or reruns work; snapshots refresh after chat events and
-  reconnect. A durable `context_compacted` event shows a divider only when
-  shorter context actually takes effect, leaving earlier history readable.
+  reconnect. A durable `context_compacted` event shows a quiet line only
+  when shorter context actually takes effect, leaving earlier history
+  readable. It joins the activity around it on one vertical line
+  ([0398](docs/adr/0398-chat-on-a-phone-and-quiet-activity.md)).
   Update the engine and web client together. Real AI, full app transport
   from pairing through a live job, native apps and real devices are unverified.
 
@@ -230,7 +232,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   device, and covers it where there is no room; on a phone every button is at
   the bottom and the tabs are cards. Looking at another tab does not move the
   bot. In control the window is tinted. The page is never resized for a phone,
-  since the bot shares it. Older browser services and nodes show other tabs only
+  since the bot shares it. A tab names the chat that has it and whether the bot
+  works there now, and the view shows the open chat's own tab first
+  (owner-chosen picture, 2026-12-31; details drafted in proposed
+  [0401](docs/adr/0401-browser-view-with-a-tab-per-chat.md)). The window, its
+  picture and the chat beside it change size together. Older browser services and nodes show other tabs only
   in control. Not verified on real phones or in the native apps.
 
 - **Shared skills** (owner direction in chat, 2026-12-30: skills for all bots,
@@ -250,7 +256,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   reads and changes, prompt indexes, profiles and learning. Legacy app saves
   do not widen chosen audiences; older engines see them as owner-only.
   Skill management lets the user choose recipients; selecting every current bot
-  still does not include future bots. Update the engine and web client together.
+  still does not include future bots. It is one dense table with filters and bulk
+  actions (alternative A chosen by the owner 2026-12-31; details drafted in
+  proposed [0402](docs/adr/0402-manage-many-skills.md)).
+  Update the engine and web client together.
   Not verified with real AI models.
 
 - **Background commands in the app** (owner-directed 2026-12-30 with an approved
@@ -304,10 +313,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   Vault and secure forms allow HTTP from local client addresses only.
   Use it only on trusted networks: the app warns at credential entry
   but sends secrets in clear. Public clients still need HTTPS. This
-  doesn't change the exact HTTPS origin required for website logins.
+  doesn't change the exact origin required for website logins.
+  Website logins work on HTTP pages as on HTTPS ones, without a separate
+  permission or warning (owner decision, 2026-12-31; details drafted in
+  proposed [0401](docs/adr/0401-browser-view-with-a-tab-per-chat.md)). Scheme,
+  host and port must all match, so a login for one is never used by itself
+  on the other. HTTP is [not encrypted](docs/security.md#sign-in-over-http).
   Secure forms need the original workspace's default browser. In private
   direct chat, `/secrets` can fill visible editable fields on the top
-  HTTPS page or in a single sign-in frame (proposed 0284, below),
+  page or in a single sign-in frame (proposed 0284, below),
   including JavaScript sign-in steps, or send a separate
   same-origin POST. Neither requires saving. `filled` doesn't mean
   `submitted`: page scripts can read values immediately, but the bot
@@ -355,7 +369,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   JSON editing can erase one the CLI can't see. An exact allowlist
   permits testing but not browsing or editing.
   In private direct chats, `search` also returns live login names from
-  both providers for the exact HTTPS origin. A secure form without a
+  both providers for the exact origin. A secure form without a
   specified item checks independently. With Computer use on Auto and a
   complete lookup, a single eligible match across saved and live items
   can fill or submit without asking. Existing connection grants permit
@@ -383,9 +397,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   1Password reader gets details only for logins that may match the search
   text. Not tried with a real 1Password account.
   Only a paired user can ask a pending form without a specified item
-  for other logins and confirm one fill or POST to the actual HTTPS
+  for other logins and confirm one fill or POST to the actual
   origin. This includes authorized live logins with no matching website
-  and compatible saved items for another HTTPS origin. They can also opt
+  and compatible saved items for another origin. They can also opt
   in to **trust this site for this login**, off by default and limited
   to that bot, exact origin and login revision. On Auto, later ordinary
   private requests can then use it without asking, including for passwords
@@ -396,7 +410,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [service device keys](docs/security.md#browsing-dashlane) contain its
   master password. `dcli` is no longer available as a custom reader kind.
   Review existing 1Password links: those with
-  an exact HTTPS origin inherit automatic grants for the connection's
+  an exact origin inherit automatic grants for the connection's
   current bots, even if previously set to Ask or fewer bots. See
   [limits](docs/security.md#vault-and-secure-forms); live providers and
   site sign-ins are unverified.
@@ -575,14 +589,15 @@ tied to a single bot: one node holds separate sessions for several bots.
 - **Secure fill in sign-in frames** (the owner reported in chat on 2026-12-29
   that a sign-in at Apple ends with `no_fields` and asked to fix it; details
   drafted in proposed [0284](docs/adr/0284-secure-fill-in-sign-in-frames.md)):
-  if the page itself has no sign-in fields and exactly one visible HTTPS frame
+  if the page itself has no sign-in fields and exactly one visible frame
   does, `login` and `request` fill that frame. Lookup, trust and the card go by
   the frame's origin, not the page's. A login saved for another host, such as
   `apple.com` against `idmsa.apple.com`, still needs the user to pick it once
-  or to trust it. Not filled are two sign-in frames on one page, frames that
-  aren't HTTPS and closed shadow roots. The separate POST still refuses pages
-  with frames. Needs a new engine and browser service image, which the Dokploy
-  template doesn't pin yet. Real Apple pages are not tested.
+  or to trust it. Not filled are two sign-in frames on one page, HTTP frames on
+  an HTTPS page or the reverse, and closed shadow roots. The separate POST
+  still refuses pages with frames. Needs a new engine and browser service
+  image, which the Dokploy template doesn't pin yet. Real Apple pages are not
+  tested.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots, and in
@@ -959,7 +974,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     owner-directed; not tried on a real device),
     plus dragging and
     zooming the window on macOS, where the page fills the window under the
-    system's window buttons (directed by the owner on 2026-12-22).
+    system's window buttons (directed by the owner on 2026-12-22), and on
+    computers one that makes the page a step larger or smaller
+    ([0392](docs/adr/0392-zoom-the-desktop-app.md), proposed).
     For notifications the shell offers `macos_notifications` and
     `macos_notify` on Mac, `ios_notifications` on iPhone,
     `android_notifications` on Android, and `notification_key`,
@@ -1072,11 +1089,12 @@ tied to a single bot: one node holds separate sessions for several bots.
     a 2-minute idle limit, 1 hour per account attempt, and 4 MiB per
     turn replace the 180 s and 16 KiB caps, with replies running
     concurrently across bots; a reply that runs away with tool calls is
-    ended (user direction, 2026-12-24; limits drafted in the proposed
-    [0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)
-    as amended by [0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md));
+    ended (user direction, 2026-12-24), but quick calls wait and failures in
+    a row only tell the model (owner decision, 2026-12-31; numbers drafted in
+    the proposed
+    [0397](docs/adr/0397-tool-calls-wait-instead-of-being-refused.md));
     the CLI's own web searches and reads have already run when reported, so
-    they count only toward the total of 200 calls (owner-approved,
+    they count only toward the total of 1000 calls (0397; owner-approved,
     2026-12-29; proposed
     [0283](docs/adr/0283-native-web-operations-outside-the-burst-limit.md));
     closed tool lists show the count and status without rendering the rows,
@@ -1263,6 +1281,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   on this device, with a visible reset beside changed bindings
   ([0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md),
   [0384](docs/adr/0384-settings-as-a-wide-screen.md), proposed).
+  In the desktop apps ⌘ or Ctrl with `+`, `-` or `0` zooms the app between
+  50 and 200 %, unless a bot's browser under the user's control takes the key
+  ([0392](docs/adr/0392-zoom-the-desktop-app.md), proposed); in a browser the
+  browser zooms.
   Escape stops a running reply (next item).
   Backspace outside a field focuses the open chat's message field, asked
   for by the user on 2026-12-29, and never goes back a page.
@@ -1302,7 +1324,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   naming/filing are recorded in proposed
   [0381](docs/adr/0381-skills-for-chosen-bots.md),
   [0382](docs/adr/0382-security-notifications.md) and
-  [0383](docs/adr/0383-first-message-title-and-filing.md). Update the engine
+  [0383](docs/adr/0383-first-message-title-and-filing.md). Bot settings
+  lists the bots first, with a search, and the sidebar has no shortcuts to
+  them; pages have no introductory sentences; the theme is chosen from
+  pictures of the app; and only 1Password has a connect button of its own in
+  the Vault (owner decisions, 2026-12-31;
+  [0400](docs/adr/0400-choose-the-bot-first-and-quieter-settings.md)). Update the engine
   and web client together for these features and archive metadata/search.
   Design confirmation is not a verification result.
 - Select menus in the web client (asked for by the user, 2026-12-22;
@@ -1312,6 +1339,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser's or system's menu, on phones too. Only choosing an option
   changes a setting; Escape closes just the list. Options, stored values,
   and saving are unchanged.
+- Dialogs in the web client (owner decisions, 2026-12-31; details drafted in
+  the proposed [0404](docs/adr/0404-one-dialog-and-one-bottom-sheet.md)): every dialog has one of
+  three widths, a title and buttons that stay in place, and on phones comes
+  from the bottom as a sheet. A press above it or a swipe down closes it. With
+  unsaved changes it first asks whether to discard them. Dialogs for secrets,
+  codes and approvals close by their buttons only.
 - Motion in the web client (smoother motion asked for by the user,
   2026-12-22): moving between views, opening menus, and interaction
   feedback use short transitions. They follow the device's reduced-motion
@@ -1351,6 +1384,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `/chats/<chat number>/messages/<cursor>` a chat at one message
   (see Message links below), `/chats` the chat list on a phone,
   `/settings/<page>` a Settings page,
+  `/settings/bot-settings` the list of bots,
   `/settings/bot-settings/<bot number>` one bot's page, and
   `/settings` the page list on a phone. Since a further request of the
   user that day, `/settings/<page>/<ID>` names the channel, node, device,
@@ -1684,11 +1718,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser opens on its own too, view-only. A view that opened on its own
   follows the AI between the two and closes 30 seconds after the work
   ends, counted anew when the bot goes on; a pinned or expanded one stays
-  as it is. "Screen" in the header is a toggle for that pin (also asked
-  for by the owner that day), the same one as "Pin screen": with nothing
-  open it pins and shows the view on standby, on a live view it only pins
-  or unpins, and unpinned means automatic again, also for a view the user
-  opened. Switching by hand pins. Stopping a view keeps the running turns that
+  as it is. With nothing open, "Screen" in the header pins and shows the view on
+  standby. On a live view it makes it large and pins it, and makes a large
+  one small again (owner-reported 2026-12-31; details drafted in proposed
+  [0401](docs/adr/0401-browser-view-with-a-tab-per-chat.md)). "Pin screen" in
+  the menu pins or unpins, and unpinned means automatic again, also for a
+  view the user opened. Switching by hand pins. Stopping a view keeps the running turns that
   used it from opening either source again. Only one source is connected
   at a time, and an unavailable one says why. When a node offers a browser
   too, "Browser to view" chooses between it and "Default browser" on
@@ -1917,9 +1952,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   uses a summary or excerpts, up to six recent completed exchanges in
   their original words as space allows, and open task references. This
   can use paid quota and is separate from learning. Real provider
-  compaction and cache behavior are unverified. The owner-confirmed divider
+  compaction and cache behavior are unverified. An activity line
   ([0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md),
-  proposed) marks a durable `context_compacted` event only when shortened
+  drawn as in [0398](docs/adr/0398-chat-on-a-phone-and-quiet-activity.md), proposed) marks a durable `context_compacted` event only when shortened
   context is actually applied, not when it is prepared; older messages remain
   readable.
 - **[Recall notes and other chats](docs/documents.md#recall-notes-and-other-chats)**
@@ -2231,7 +2266,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   alternative A places one quiet reply-wait line grouping targets under the
   requesting bot message; a separate full-reply action for each truncated job
   result under the reporting message opens it for reading only; applied
-  compaction has a divider in the log.
+  compaction has a line of its own in the log.
   The app needs an upgraded engine with the paired wait and reply APIs.
 - Notices between chats (owner direction, 2026-12-29: a chat's AI tells
   another chat a fact as agents do in Paseo, without being asked, also from
@@ -2343,12 +2378,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   `{"bots":[{"bot_id","approvals"}]}` lists every bot's effective
   policy in ID order; `POST /api/ai/approvals` `{"bot_id","approvals"}`
   → `{"ok":true}` saves a whole policy; `GET /api/ai` and
-  `POST /api/ai/settings` are unchanged. In the Settings sidebar,
-  Bots lists up to six bots directly, favoring recent and frequent
-  chats. "Show more" reveals the rest in place; "Show less" folds
-  them away (proposed [0168](docs/adr/0168-settings-navigation.md),
-  amending [0056](docs/adr/0056-bots-in-the-settings-sidebar.md)).
-  Choosing a bot opens its page directly, titled with its name. Since
+  `POST /api/ai/settings` are unchanged. Bot settings opens on a list of
+  every bot, and choosing one opens its page, titled with its name (owner
+  decision, 2026-12-31;
+  [0400](docs/adr/0400-choose-the-bot-first-and-quieter-settings.md)). Since
   2026-12-24 (the user asked for a simpler structure instead of more
   switches; the tabs are drafted in the proposed
   [0136](docs/adr/0136-bot-settings-by-task.md)) that page has four
@@ -2525,8 +2558,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   below unpins it, without changing its folder or order (asked for by the user,
   2026-12-22). A move, pin, or unpin shows at once, without waiting for
   the engine, and the rows glide to their new places, or jump there with
-  reduced motion (asked for by the user, 2026-12-22). Moves are sent in
-  the order made. When the engine refuses one, an error shows and the item
+  reduced motion (asked for by the user, 2026-12-22). So do archiving, its
+  Undo and restoring, for chats and folders (asked for by the user,
+  2026-12-31); an open chat that is archived is left at once. All of these
+  are sent in the order made. When the engine refuses one, an error shows and the item
   goes back; of a move with several steps, such as unpinning and then
   changing folder, the steps already accepted stay, and only the refused
   one and those after it are taken back. When no clear answer comes
@@ -2580,12 +2615,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   /api/chat/auto-organize` (`{"enabled":bool}`, setting
   `chats.auto_organize`). Off disables both, not manual Organize.
   The owner requested optional automatic topic filing on 2026-12-31;
-  the local matching rules and API are drafted in proposed
+  the API is drafted in proposed
   [0383](docs/adr/0383-first-message-title-and-filing.md).
-  Filing reuses fitting nested folders, creates a root only with two
-  recent saved titles as recurring-topic evidence, and moves no other
-  chat or user placement. It adds no helper run or disclosure. Ambiguous
-  or wordless matches stay loose. Settings → General exposes the combined
+  The request that names the chat also lists existing folder paths, and the
+  helper picks one only for the same project, product or topic, else none
+  ([0391](docs/adr/0391-strict-filing-and-a-folder-with-the-title.md),
+  proposed). It creates no folder, moves no other chat or user placement and
+  adds no helper run, but folder names now reach the helper's provider.
+  Settings → General exposes the combined
   naming-and-filing switch (0384). No real-model verification is recorded.
   The engine names each new chat, direct or group, in the background
   from its first message while that switch is on, once; a rename by hand always
@@ -2601,9 +2638,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)), reusing
   saved chat topics and considering the topics of chats already in folders
   ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), both proposed).
-  Organize can file into existing folders up to eight levels deep but
-  creates only top-level folders
-  ([0225](docs/adr/0225-organize-into-existing-subfolders.md), proposed).
+  Organize files into an existing folder, up to eight levels deep, only when
+  the project, product or topic is clearly the same; broader groups only make
+  new top-level folders
+  ([0225](docs/adr/0225-organize-into-existing-subfolders.md),
+  [0391](docs/adr/0391-strict-filing-and-a-folder-with-the-title.md), proposed).
   It also puts folders before
   chats once at every level, keeping pins separate. Folders keep their
   relative order. So do shared rooms and private chats together at each
@@ -2617,7 +2656,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   alone; one chat is enough for an existing folder, a new one needs two;
   the last Organize can be undone for an hour unless its result was
   changed by hand. Chats the helper leaves out are then grouped in the
-  engine by telling words their shown titles share, also when the helper is
+  engine into new folders by telling words their shown titles share, also when the helper is
   not connected, fails, or answers unusably; its error shows only when
   nothing changed (drafted, not owner-approved). The notice "No related
   chats found" goes away after three seconds (asked
@@ -2629,8 +2668,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Settings → General → Helper model (`GET`/`POST /api/ai/helper`, setting
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is
-  never replaced by another. So each new chat's opening message and, for
-  Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
+  never replaced by another. So each new chat's opening message with the paths of
+  existing folders and, for Organize, the titles, up to 3 bot names, and up to 3 excerpts of at most
   200 characters of each offered chat, and full paths of offered folders
   also go to the helper's account, which may be another provider than the
   bot's. Organize includes keywords from the user's messages across each
@@ -2728,6 +2767,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   Open and closed folders show the total unread messages in the chats
   listed inside, never how many chats they hold (owner direction,
   2026-12-29; proposed [0169](docs/adr/0169-unread-messages-on-folders.md)).
+  Closing or opening a folder applies at once on all of the account's
+  devices and is kept (owner direction, 2026-12-31). A folder that opens to
+  show the chat just opened does so on that device alone (drafted in the
+  proposed
+  [0399](docs/adr/0399-closed-folders-on-every-device.md)).
 - Chat explorer and group chats (owner direction, 2026-12-20: several
   chats per bot, bots in the sidebar opening their chats like folders,
   folders inside folders, group chats, a VS Code Explorer-like left
@@ -3801,6 +3845,14 @@ tied to a single bot: one node holds separate sessions for several bots.
     Migration `0177`. Settings → Notifications exposes this account-wide
     choice as the security-key-read alert (0384).
     Not verified with real AI models, providers, push services or devices.
+  - **Test notification** (owner decision, 2026-12-31; details drafted in
+    proposed [0393](docs/adr/0393-send-a-real-test-notification.md)):
+    Settings → Notifications sends one real push to the calling device through
+    its stored registration, whatever its alert choices, and says why one was
+    not sent. "Sent" means the push service took it, not that it was shown.
+    Phone apps show no push while open, so the engine waits 8 seconds. At most
+    one every 30 seconds per device. A Mac or Windows app and an HTTP tab show
+    the test themselves. Not tried on real devices.
   - **Phone after the computer** (owner direction, 2026-12-29; details
     drafted in proposed
     [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md)):
@@ -4064,7 +4116,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   Linux since the proposed [0297](docs/adr/0297-light-dark-and-system-on-every-device.md),
   the theme, Compact Mode, the chat list's width, the language and changed
   shortcuts survive a restart, per
-  server, in the app's own `preferences.json`; the webview stays private and
+  server, in the app's own `preferences.json`; on computers the page's zoom
+  does too, once for all servers
+  ([0392](docs/adr/0392-zoom-the-desktop-app.md), proposed);
+  the webview stays private and
   nothing else of the page is stored. Being built; not verified on real macOS
   or Windows.
 - In browsers and native apps, three dots appear on mobile during startup,
@@ -4547,7 +4602,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | One approval per sign-in and cached login names | proposed | Owner direction, 2026-12-29: look up and cache login names ahead of time, and don't ask again at the password or code step after an account was approved. [0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md) drafts names in memory reused for 5 minutes, a lookup that starts with the card, and an approval for the same chat, bot and exact site for 10 minutes. Not tried with a real 1Password account or site. Amends 0243, 0244, 0265 and 0269 in part; trusted sites (0260) unchanged. Open: whether both times suit real use. |
 | The default browser says Linux everywhere | proposed | The owner reported on 2026-12-29 that Cloudflare's check failed even when they did it themselves in a bot's browser. [0299](docs/adr/0299-the-default-browser-says-linux-everywhere.md) drafts `linux` as the default on Dokploy too, since a false Windows alone made the check fail, sans-serif fonts and a screen larger than the window in the browser image, and what a bot offers when a check still fails. No way around checks. The default needs only the setting; fonts and screen need a new browser image, the bot's wording a new engine. Supersedes 0262 item 2 in part. Open: whether `windows` and `macos` should go. |
 | Emails and names entered by the bot | proposed | Owner direction, 2026-12-29: values that are not passwords, such as an email, may be typed by the AI directly even when they are managed in Vault. [0292](docs/adr/0292-the-bot-enters-emails-and-names-itself.md) drafts `/secrets` `read` for email, text and URL fields of items for automatic use, its conditions and when a bot proposes an account. Amends 0237 and 0265 in part. Optional Inbox notices for reads are covered by [0382](docs/adr/0382-security-notifications.md); reading in Discord and Slack remains open. |
-| Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
+| Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. Reversed by the owner on 2026-12-31: Bot settings lists the bots on its page ([0400](docs/adr/0400-choose-the-bot-first-and-quieter-settings.md)) |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |
@@ -4696,9 +4751,10 @@ These items are not decided. Do not treat any of them as a requirement.
 | Several tool calls at once | proposed | Owner direction, 2026-12-29: run read-only tools in parallel and allow several `croffle` calls of one reply at once (OpenMausBot is a methodology reference only). [0302](docs/adr/0302-parallel-tool-calls.md) drafts, not owner-approved: lanes per node, screen, browser, platform and tool, at most 8 calls at once and 3 per node, and `call_id` on outcomes (migration `0132`). Every gate stays per call. In the app each step shows its own result and time in any order, and several show as running at once; outcomes without `call_id`, from older logs, are matched by order as before. Extends 0021, 0116 and 0158. Open: the numbers and lanes, Discord and Slack replies, and use with real CLIs. |
 | Background commands | proposed | Directed by the owner on 2026-12-29 ([0303](docs/adr/0303-background-commands.md)): a bot runs a command on a node while its turn goes on. Drafted, not owner-approved: the `/job` tool, 60 minutes per command (since 0353 up to 7 days), 4 at a time per bot and 8 per node, one automatic turn when a command ends unread, shown in the app as a one-line note, stopping when access is withdrawn, and the table `croffle.background_commands` (migration `0134`). Extends 0039 and 0045. Open: a list with Stop in the app, the limits, and channels. |
 | Resumed and nested delegation | proposed | Directed by the owner on 2026-12-29 ([0304](docs/adr/0304-resumed-and-nested-delegation.md)): delegated work resumes after an engine restart, and a bot that received delegated work may delegate again. Drafted, not owner-approved: one more start with a note, which the app shows too, at most 4 levels and 24 jobs per tree, no bot the work came through, the `waiting` state, the inherited sponsor, cancelling whole subtrees, and nested reports without notes, push or inbox (migration `0133`). Amends 0045 items 5 to 7. Open: the limits, and whether the app shows the tree. |
-| Stop replies that run away with tool calls | proposed | Directed by the user on 2026-12-24 ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)), after one reply made 138 `/run` calls in 24 seconds: stop runaway replies whatever the cause. Drafted: refuse excess calls without a tool event, end with `ai_failed` `runaway`, count refusals toward 200 attempts per reply, and exclude denials from faults. Limits and display timing superseded in part by 0158. Open: a way to continue a long reply that was ended. |
-| Tool call bursts and chat rendering | proposed | The user wants both excessive calls and chat stutter fixed ([0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md)). Drafted, not owner-approved: 8 calls at once across tools, one more every 2 seconds; end on the third refusal, fourth consecutive fault or 201st attempt. Render rows only in open lists and group consecutive live tool updates about every 200 ms without delaying urgent events. Superseded in part by 0283 for native web operations. Open: the timing and limits, especially for legitimate quick batches. |
-| Native web operations outside the burst limit | proposed | Approved by the owner on 2026-12-29 ([0283](docs/adr/0283-native-web-operations-outside-the-burst-limit.md)): searches and reads by the AI CLI's own web tools are exempt from the burst limit and stay in the total of 200 calls per reply, since they have already run when the engine sees them and the first excess ended legitimate research. Drafted, not confirmed separately: their outcomes neither add to nor break a row of faults. A runaway of web operations alone stops only after 200. |
+| Stop replies that run away with tool calls | proposed | Directed by the user on 2026-12-24 ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)), after one reply made 138 `/run` calls in 24 seconds: stop runaway replies whatever the cause. Drafted: refuse excess calls without a tool event, end with `ai_failed` `runaway`, count refusals toward 200 attempts per reply, and exclude denials from faults. Limits and display timing superseded in part by 0158. Limits superseded in part by 0397. Open: a way to continue a long reply that was ended. |
+| Tool call bursts and chat rendering | proposed | The user wants both excessive calls and chat stutter fixed ([0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md)). Drafted, not owner-approved: 8 calls at once across tools, one more every 2 seconds; end on the third refusal, fourth consecutive fault or 201st attempt. Render rows only in open lists and group consecutive live tool updates about every 200 ms without delaying urgent events. Superseded in part by 0283 for native web operations. Limits superseded in part by 0397. Open: the timing and limits, especially for legitimate quick batches. |
+| Native web operations outside the burst limit | proposed | Approved by the owner on 2026-12-29 ([0283](docs/adr/0283-native-web-operations-outside-the-burst-limit.md)): searches and reads by the AI CLI's own web tools are exempt from the burst limit and stay in the total of 200 calls per reply, since they have already run when the engine sees them and the first excess ended legitimate research. Drafted, not confirmed separately: their outcomes neither add to nor break a row of faults. A runaway of web operations alone stops only after 200. Limits superseded in part by 0397. |
+| Tool calls wait instead of being refused | proposed | Owner decision, 2026-12-31 ([0397](docs/adr/0397-tool-calls-wait-instead-of-being-refused.md)): calls beyond the pace wait and then run, failures in a row only tell the model, and only endless loops are ended, after a chance to answer. Drafted: 20 calls at once and one more every second, a note at every 4th fault, 20 identical failures, 1000 calls, 5 chances. Supersedes 0156, 0158 and 0283 in part. Open: the numbers, repeated nonzero exits in watched replies, and use with real CLIs. |
 | Show a screenshot the AI just took in the chat | proposed | Directed by the user on 2026-12-24 ([0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md)), after a bot made 138 `/run` calls in 24 seconds, apparently to copy a screenshot off a node: a direct way to show one in the chat, and storing one they asked for is fine. Drafted, not owner-approved: `{"screenshot":n}` as an entry of `/images` with the number of 0148, only the newest picture of the same reply, no approval beyond taking it, the faults, and the guidance never to rebuild a picture or move large files in pieces. Every other screenshot stays live only. Whatever is visible on a shown one stays in the database and backups. Open: deleting chat images. Amends 0113 items 8 and 10, 0086 item 10, and a rejected alternative of 0148. |
 | Tool steps with their target and time | proposed | Directed by the owner on 2026-12-22 as a direction ([0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)), after so much about tool calls was missing from the chat: compact rows that name the actual operation and target, a click for details with the time taken, and only a summary without original inputs and outputs in the shared log. Drafted, not owner-approved: the closed set of fields and their checks, the form of the label, `MCP tool failed` and `ok` as fixed results, the time as the difference of two event times, and nothing filled in for older calls. Open: whether site or service names can be kept out of the log, and a time for calls that waited for an approval. Supersedes 0062 item 8, 0067 item 5, 0079 item 6, 0081 items 1 to 3, and 0096 item 4 in part. Item 6 on shell commands superseded in part by 0285. |
 | Existing Composio connections | proposed | Directed by the owner on 2026-12-22 ([0091](docs/adr/0091-use-existing-composio-connections.md)): after a project key is entered, all of the project's existing connections show up by themselves, and the user picks one and gives it a label and bots without a new sign-in; a new connection is a separate action; several accounts are added one at a time; saved profiles get there as easily. Drafted, not owner-approved: the owner check with a "Composio User ID" asked for when needed, the reasons shown for connections that cannot be added, and no revoking, deleting, or reconnecting of such a connection by croffle. Amends 0070 items 6, 8, and 9. |
@@ -4732,6 +4788,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Finding service tools before the browser | proposed | Reported by the user on 2026-12-22 and approved as a fix ([0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md)): a bot asked for GitHub pull requests should use its service's tools first and not read page after page of them. Drafted, not approved one by one: service names in every normal turn, the exceptions for browser and screen, `query` with at most 5 matches, reading limits, a cache for one turn, an approval per page for a server entered as a command, and Composio's tool catalog with a few general words. Open: whether the limits fit real servers, whether the data notice should name the search words, and a cache for servers a node calls. Amends 0062 item 8, 0070 items 8 and 9, and 0100 item 1. |
 | The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included (exceptions in 0140, 0235, 0274 and 0331), credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. Amended by 0336: changes run at once on Auto. |
 | Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", originally off by default (changed by 0252); an approval for each request (exceptions in 0140, 0235, 0274 and 0331); only for the user's own messages in the app (and people in Discord or Slack, per 0279), never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. Every turn may use `/manage` since 0336; the switch stays. |
+| Chat on a phone and activity in the log | proposed | Owner direction, 2026-12-31 ([0398](docs/adr/0398-chat-on-a-phone-and-quiet-activity.md)): the phone chat header becomes floating parts with a pill in the middle, a long press lifts the message with its menu beside it, consecutive activity is joined by one vertical line without rules, the buttons under a message are smaller, and the Inbox tab no longer slides on a phone. Real devices are unverified |
 | One "All" checkbox for bot access | proposed | Directed by the user on 2026-12-24 ([0145](docs/adr/0145-one-all-checkbox-for-bot-access.md)): no confirmation when all bots get access, and checkboxes with one "All" instead of the buttons "Selected bots" and "All bots". Drafted, not agreed one by one: the same list for connected accounts and nodes, what clearing "All" or one bot does, every bot checked not being "All", and the way around the limit of 128 bots. Supersedes 0062 item 10, 0070 item 3, and 0117 item 6 in part. |
 | Details of integration providers | open | [0070](docs/adr/0070-optional-integration-providers.md) is accepted; its drafted details and open questions are not settled: an approval category of their own for integration calls, Manual by default for writes; an account chosen for a schedule; and what the check with real accounts shows. Importing accounts that already exist in a Composio project is drafted in [0091](docs/adr/0091-use-existing-composio-connections.md) (proposed). |
 | AI delta retention | open | Every coalesced `ai_delta` event stays in the append-only log; retention or compaction is not decided ([0003](docs/adr/0003-transport-and-wire-format.md), [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
@@ -4862,7 +4919,7 @@ These items are not decided. Do not treat any of them as a requirement.
   [0155](docs/adr/0155-organize-with-bounded-chat-context.md),
   [0176](docs/adr/0176-organize-by-chat-and-folder-topics.md), proposed).
 - **helper model**: The one account and model of the engine that names
-  new chats and runs Organize. It belongs to no bot, has no tools, and
+  new chats, picks their folder and runs Organize. It belongs to no bot, has no tools, and
   never answers in a chat (not the channel **helper** program `croffle`)
   ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed).
@@ -4941,13 +4998,13 @@ These items are not decided. Do not treat any of them as a requirement.
   shows a turn that called tools or took in steering as several
   messages with its tool steps or the steering message between them;
   it is still one turn.
-- **runaway**: How a turn ends that made too many tool calls: too many at
-  once and going on after refusals, too many failures in a row, or too many
-  in all ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)
-  and [0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md), proposed).
-  The CLI's own web searches and reads count only toward the last
-  ([0283](docs/adr/0283-native-web-operations-outside-the-burst-limit.md),
-  proposed).
+- **runaway**: How a turn ends that went on calling tools after it was told
+  several times to answer, because the identical call had failed 20 times in
+  a row or the turn had made 1000 calls
+  ([0397](docs/adr/0397-tool-calls-wait-instead-of-being-refused.md),
+  proposed), or because one command kept failing with nobody watching
+  ([0313](docs/adr/0313-repeated-command-failures-in-unattended-turns.md),
+  proposed). The CLI's own web searches and reads count only toward the 1000.
 - **AI boundary**: An `ai_boundary` event of a turn, written just
   before a tool call runs; its text is the decimal UTF-16 offset in the
   complete reply where the text after the call begins. It counts only
@@ -5052,7 +5109,7 @@ These items are not decided. Do not treat any of them as a requirement.
   screen when a bot asks for it by name. Allowed per item. Not a secure
   form: no website is checked and the screen isn't hidden.
 - **trusted site**: A paired user's standing consent for one bot to use
-  one login revision on one exact HTTPS origin that differs from the
+  one login revision on one exact origin that differs from the
   login's website. Not a bot grant or a change to the login.
 - **asking**: A bot putting questions to the user on a card in the chat with
   `/ask` and waiting for the answer within its turn

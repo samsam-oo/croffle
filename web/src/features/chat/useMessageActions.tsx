@@ -268,7 +268,13 @@ export function useMessageActions<T extends MessageTarget>({
       openActions(
         event,
         (beside) => actionsOf(target, held, beside).map(entryOf),
-        { heading: target.at === undefined ? undefined : exactTime(target.at) },
+        {
+          heading: target.at === undefined ? undefined : exactTime(target.at),
+          lift:
+            event.currentTarget.closest("li[data-mine]") === null
+              ? "start"
+              : "end",
+        },
       );
     },
     [openActions, actionsOf],

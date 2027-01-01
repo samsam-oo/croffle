@@ -162,9 +162,14 @@ fn locator<'a>(kind: &str, id: &'a str) -> Option<(&'a str, &'a str, NonZeroU64)
     Some((vault, item, version.parse().ok()?))
 }
 
+/// A website's scheme, as saved. HTTP and HTTPS are never the same site.
+pub(super) fn web(scheme: &str) -> bool {
+    scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+}
+
 fn site(origin: &str) -> bool {
     origin.len() <= 512
-        && origin.starts_with("https://")
+        && (origin.starts_with("https://") || origin.starts_with("http://"))
         && !origin.contains('*')
         && reqwest::Url::parse(origin)
             .is_ok_and(|url| url.origin().ascii_serialization() == *origin)
@@ -292,7 +297,7 @@ pub struct Choice {
         skip_serializing_if = "Option::is_none"
     )]
     pub website_editable: Option<bool>,
-    /// The HTTPS origins of a login's websites, never a path or a query.
+    /// The origins of a login's websites, never a path or a query.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sites: Vec<String>,
 }
@@ -517,7 +522,7 @@ impl Website {
         // treat backslashes as separators. Require an unambiguous authority.
         let (scheme, rest) = self.href.split_once("://")?;
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if !scheme.eq_ignore_ascii_case("https")
+        if !web(scheme)
             || authority.is_empty()
             || authority.contains(['@', '\\'])
             || self.href.chars().any(char::is_control)
@@ -527,9 +532,14 @@ impl Website {
         reqwest::Url::parse(&self.href).ok()
     }
 
+    /// A website saved without a scheme matches nothing. The port is `None`
+    /// for the scheme's own.
     fn matches(&self, origin: &reqwest::Url) -> bool {
-        self.url()
-            .is_some_and(|url| url.host_str() == origin.host_str() && url.port() == origin.port())
+        self.url().is_some_and(|url| {
+            url.scheme() == origin.scheme()
+                && url.host_str() == origin.host_str()
+                && url.port() == origin.port()
+        })
     }
 
     fn origin(&self) -> Option<String> {
@@ -732,10 +742,19 @@ mod tests {
     const ORIGIN: &str = "https://example.com";
 
     #[test]
-    fn logins_require_a_canonical_https_origin_and_no_other_selector() {
+    fn logins_require_a_canonical_web_origin_and_no_other_selector() {
+        for origin in ["http://example.com", "http://192.168.0.10:8080"] {
+            for action in ["logins", "other_logins"] {
+                let request = json!({"action":action,"origin":origin});
+                assert!(serde_json::from_value::<Browse>(request).is_ok());
+            }
+        }
         for origin in [
             "",
-            "http://example.com",
+            "example.com",
+            "ftp://example.com",
+            "http://example.com:80",
+            "http://example.com/",
             "https://EXAMPLE.com",
             "https://example.com:443",
             "https://example.com/",
@@ -921,6 +940,38 @@ mod tests {
     }
 
     #[test]
+    fn http_and_https_are_different_sites_on_any_port() {
+        let site = |href: &str| Website { href: href.into() };
+        for (href, origin, expected) in [
+            ("http://example.com/login", "http://example.com", true),
+            ("HTTP://EXAMPLE.com:80", "http://example.com", true),
+            ("http://nas.example:5000/a", "http://nas.example:5000", true),
+            ("https://example.com:443", "https://example.com", true),
+            ("http://example.com", "https://example.com", false),
+            ("https://example.com", "http://example.com", false),
+            ("http://example.com:443", "https://example.com", false),
+            ("https://example.com:80", "http://example.com", false),
+            ("http://example.com:8443", "https://example.com:8443", false),
+            ("https://example.com:8080", "http://example.com:8080", false),
+            ("http://example.com:8080", "http://example.com", false),
+            ("http://example.com", "http://example.com:8080", false),
+            ("example.com", "http://example.com", false),
+            ("example.com", "https://example.com", false),
+            ("example.com:8080", "http://example.com:8080", false),
+            ("//example.com", "http://example.com", false),
+            ("http://user@example.com", "http://example.com", false),
+        ] {
+            let page = reqwest::Url::parse(origin).expect("origin");
+            assert_eq!(site(href).matches(&page), expected, "{href} on {origin}");
+            assert_eq!(
+                site(href).origin().as_deref() == Some(origin),
+                expected,
+                "{href} listed for {origin}"
+            );
+        }
+    }
+
+    #[test]
     fn reject_ambiguous_cli_login_and_node_metadata() {
         let requests = [
             Browse::Logins {
@@ -1014,20 +1065,22 @@ mod tests {
     }
 
     #[test]
-    fn all_logins_have_only_plain_https_origins_and_usernames_only_what_was_asked() {
+    fn all_logins_have_only_plain_origins_and_usernames_only_what_was_asked() {
         let login = json!({
             "id":ITEM,"vault":{"id":VAULT},"version":7,"category":"LOGIN","title":"Example",
             "urls":[
                 {"href":"HTTPS://EXAMPLE.com:443/sign-in?key=private#secret"},
                 {"href":"https://example.com/again"},{"href":"https://user:private@example.com"},
-                {"href":"http://plain.example"},{"href":"https://example.com:8443"},{"href":"notes"}
+                {"href":"http://example.com:80/a?b"},{"href":"https://example.com:8443"},
+                {"href":"notes"},{"href":"ftp://example.com"}
             ]
         });
         let bytes = serde_json::to_vec(&[login]).expect("fixture");
         let (list, pending) = project(&Browse::AllLogins, &bytes).expect("logins");
         assert!(pending.is_empty(), "their usernames are asked for apart");
         let id = format!("{VAULT}/{ITEM}/7");
-        let row = json!({"id":id,"label":"Example","sites":[ORIGIN, "https://example.com:8443"]});
+        let row = json!({"id":id,"label":"Example",
+            "sites":[ORIGIN, "http://example.com", "https://example.com:8443"]});
         assert_eq!(json!(list), json!({"entries":[row]}));
 
         let accepts = |browse: &Browse, row: &serde_json::Value| {
@@ -1042,7 +1095,8 @@ mod tests {
         for sites in [
             json!([ORIGIN, ORIGIN]),
             json!(["https://example.com/path"]),
-            json!(["http://example.com"]),
+            json!(["http://example.com:80"]),
+            json!(["ftp://example.com"]),
             json!([""]),
         ] {
             let mut row = row.clone();

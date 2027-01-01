@@ -16,6 +16,8 @@
 - Extended by
   [0313](0313-repeated-command-failures-in-unattended-turns.md) (proposed):
   one more reason to end a turn nobody watches, in the way of item 2.
+- Superseded in part by
+  [0397](0397-tool-calls-wait-instead-of-being-refused.md) (proposed, 2026-12-31): item 1; calls wait instead of being refused.
 
 ## Context
 

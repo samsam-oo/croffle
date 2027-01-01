@@ -600,7 +600,7 @@ fn message_row(event: &v1::Event, text: &str) -> Value {
 
 /// A folder as the tree lists it.
 fn folder_row(id: i64, title: &str, archived: bool) -> Value {
-    json!({"id": id, "title": title, "archived": archived})
+    json!({"id": id, "title": title, "archived": archived, "closed": false})
 }
 
 /// The order of `tree` as `(kind, id)`.
@@ -1022,6 +1022,36 @@ async fn tree_changes_are_strict() {
     }
     assert_eq!(env.tree().await, before, "nothing refused changed the tree");
     assert_eq!(env.tree_events().await, events, "nor emitted an event");
+    env.finish().await;
+}
+
+/// A folder stays closed on every device, also as it is moved, until it is
+/// opened again; only the change itself is refused when malformed.
+#[tokio::test]
+async fn a_closed_folder_is_closed_for_the_whole_account() {
+    let env = Env::start().await;
+    let work = env.folder("Work").await;
+    let inner = env.folder("Inner").await;
+    let events = env.tree_events().await;
+    let fold = |id: i64, closed: bool| json!({"op": "fold", "id": id, "closed": closed});
+    assert_eq!(env.change(fold(inner, true)).await, inner);
+    env.change(json!({"op": "move", "kind": "folder", "id": inner, "folder_id": work}))
+        .await;
+    assert_eq!(env.tree_events().await, events + 2);
+    let seen = by_id(&env.reopened_tree().await["folders"]);
+    assert_eq!(seen[&work]["closed"], json!(false));
+    assert_eq!(seen[&inner]["closed"], json!(true));
+
+    for body in [
+        json!({"op": "fold", "id": work}),
+        json!({"op": "fold", "id": work, "closed": null}),
+        json!({"op": "fold", "kind": "folder", "id": work, "closed": true}),
+        fold(i64::from(i32::MAX), true),
+    ] {
+        env.refused(body).await;
+    }
+    env.change(fold(inner, false)).await;
+    assert_eq!(env.folders().await[&inner]["closed"], json!(false));
     env.finish().await;
 }
 

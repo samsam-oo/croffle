@@ -5,6 +5,7 @@ import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { dateFormat, t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
+  ConfirmDialog,
   DialogExit,
   SettingsGroup,
   SettingsPage,
@@ -18,7 +19,6 @@ import type { Bot, NodeInfo } from "../connection";
 import { watch } from "../connection/changes";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
 import type { Access } from "../settings/mcp";
 import { Problem } from "../settings/Problem";
 import {
@@ -497,31 +497,24 @@ export function VaultPage({
   };
   const search = query.trim().toLocaleLowerCase();
   const items = data.items.filter((item) => matches(item, category, search));
-  const connected = liveKinds.filter((kind) =>
-    data.providers.some((entry) => entry.kind === kind),
-  );
-  const hasLive = connected.length > 0;
+  const connected = new Set(data.providers.map(({ kind }) => kind));
+  const hasLive = liveKinds.some((kind) => connected.has(kind));
   const empty = !data.items.length && !hasLive;
-  const shortcuts =
-    !data.locked &&
-    liveKinds.map((kind) => {
-      if (connected.includes(kind)) return null;
-      const adapter = data.available.findIndex((entry) => entry.kind === kind);
-      if (adapter === -1) return null;
-      return (
-        <Button
-          key={kind}
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onClick={(event) => {
-            open({ type: "provider", adapter }, event.currentTarget);
-          }}
-        >
-          {t("vault.providers.connect", { provider: providerName(kind) })}
-        </Button>
-      );
-    });
+  // Every other provider is chosen under "Add provider".
+  const adapter = data.available.findIndex(({ kind }) => kind === "op");
+  const shortcut =
+    data.locked || adapter === -1 || connected.has("op") ? null : (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={(event) => {
+          open({ type: "provider", adapter }, event.currentTarget);
+        }}
+      >
+        {t("vault.providers.connect", { provider: providerName("op") })}
+      </Button>
+    );
   const security = (
     <SettingsSection
       title={t("vault.security")}
@@ -538,37 +531,36 @@ export function VaultPage({
       <SettingsGroup>
         <SettingsRow
           label={
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                {t(
-                  data.locked
-                    ? "vault.security.locked"
-                    : "vault.security.unlocked",
-                )}
-                {" · "}
-                {t("vault.security.key", { version: String(data.key_version) })}
-              </span>
-              {!review && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => {
-                    setReview(data.locked ? "unlock" : "rotate_key");
-                  }}
-                >
-                  {t(
-                    busy
-                      ? "vault.security.updating"
-                      : data.locked
-                        ? "vault.security.unlock"
-                        : "vault.security.rotate",
-                  )}
-                </Button>
+            <>
+              {t(
+                data.locked
+                  ? "vault.security.locked"
+                  : "vault.security.unlocked",
               )}
-            </div>
+              {" · "}
+              {t("vault.security.key", { version: String(data.key_version) })}
+            </>
           }
-          control={null}
+          control={
+            review ? null : (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setReview(data.locked ? "unlock" : "rotate_key");
+                }}
+              >
+                {t(
+                  busy
+                    ? "vault.security.updating"
+                    : data.locked
+                      ? "vault.security.unlock"
+                      : "vault.security.rotate",
+                )}
+              </Button>
+            )
+          }
         />
         {review && (
           <SettingsRow
@@ -621,7 +613,6 @@ export function VaultPage({
   return (
     <SettingsPage
       title={t("vault.title")}
-      description={t("vault.description")}
       action={data.locked ? null : emergency}
     >
       {data.locked && security}
@@ -674,14 +665,7 @@ export function VaultPage({
                     ? "vault.items.noneSaved"
                     : "vault.item.none",
               )}
-              control={
-                empty &&
-                !data.locked && (
-                  <div className="flex flex-wrap justify-end gap-2">
-                    {shortcuts}
-                  </div>
-                )
-              }
+              control={empty ? shortcut : null}
             />
           )}
           {items.map((item) => {
@@ -720,7 +704,7 @@ export function VaultPage({
           !data.locked &&
           data.available.length > 0 && (
             <div className="flex flex-wrap gap-2">
-              {!empty && shortcuts}
+              {!empty && shortcut}
               <Button
                 variant="outline"
                 size="sm"
@@ -811,7 +795,7 @@ export function VaultPage({
                     </p>
                     <div className="flex flex-wrap gap-x-3">
                       <span>
-                        {source.startsWith("https://")
+                        {/^https?:\/\//u.test(source)
                           ? tx("vault.trusted.savedFor", { site: from })
                           : tx("vault.trusted.from", { provider: from })}
                       </span>
@@ -903,59 +887,45 @@ export function VaultPage({
       </SettingsSection>
       <DialogExit>
         {subject && data.locked && subject.entry ? (
-          <ConnectionDialog
+          <ConfirmDialog
+            open
             title={t(
               subject.type === "item"
                 ? "vault.deleteItem.question"
                 : "vault.deleteProvider.question",
             )}
-            description={t("vault.delete.permanent")}
-            action={null}
-            onEscape={undefined}
-            returnFocus={opener}
-            onClose={() => {
-              if (!busy) setSubject(null);
+            description={t(
+              subject.type === "item"
+                ? "vault.deleteItem.detail"
+                : "vault.deleteProvider.detail",
+              { name: subject.entry.name },
+            )}
+            cancel={t("vault.keep")}
+            confirm={t(
+              subject.type === "item"
+                ? "vault.deleteItem"
+                : "vault.deleteProvider",
+            )}
+            destructive
+            busy={busy}
+            onOpenChange={() => {
+              setSubject(null);
             }}
-          >
-            <p className="text-sm wrap-anywhere">
-              {t(
-                subject.type === "item"
-                  ? "vault.deleteItem.detail"
-                  : "vault.deleteProvider.detail",
-                { name: subject.entry.name },
-              )}
-            </p>
-            <div className="flex justify-end gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => {
-                  setSubject(null);
-                }}
-              >
-                {t("vault.keep")}
-              </Button>
-              <Button
-                size="sm"
-                variant="destructive"
-                disabled={busy}
-                onClick={() => {
-                  if (subject.entry)
-                    void apply({
-                      op: `delete_${subject.type}`,
-                      id: subject.entry.id,
-                    });
-                }}
-              >
-                {t(
-                  subject.type === "item"
-                    ? "vault.deleteItem"
-                    : "vault.deleteProvider",
-                )}
-              </Button>
-            </div>
-          </ConnectionDialog>
+            onConfirm={() => {
+              if (subject.entry)
+                void apply({
+                  op: `delete_${subject.type}`,
+                  id: subject.entry.id,
+                });
+            }}
+            onKeyDown={(event) => {
+              event.stopPropagation();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              opener.current?.focus({ preventScroll: true });
+            }}
+          />
         ) : null}
       </DialogExit>
       {subject && !data.locked && (

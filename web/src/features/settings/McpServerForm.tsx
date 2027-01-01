@@ -11,7 +11,8 @@ import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Checkbox,
-  DialogClose,
+  DialogBody,
+  DialogCancel,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -19,6 +20,7 @@ import {
   Input,
   SettingsSelect,
   Textarea,
+  useUnsaved,
   type InputProps,
   type SettingsSelectProps,
   type TextareaProps,
@@ -26,9 +28,9 @@ import {
 import type { Bot, NodeInfo } from "../connection";
 import { displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
+import { FormProblem } from "./FormProblem";
 import * as api from "./mcp";
 import { nodeTrouble, shellTrouble } from "./mcpNodes";
-import { Problem } from "./Problem";
 
 interface Segment<T extends string> {
   readonly value: T;
@@ -389,7 +391,29 @@ function isStored(connection: Connection, server: api.McpServer): boolean {
   return api.isAt(server, targetIn(connection, server), connection.nodeId);
 }
 
+/**
+ * Whether a form with `connection` reaches another target or from another
+ * caller than the `stored` server, and whether the chosen node may not run
+ * the command it has: that node may lose Shell while the form is open.
+ */
+function standing(
+  nodes: readonly NodeInfo[],
+  stored: api.McpServer | undefined,
+  connection: Connection,
+) {
+  const { nodeId, transport } = connection;
+  const moved = stored === undefined || !isStored(connection, stored);
+  const blocked =
+    moved &&
+    nodeId !== undefined &&
+    transport === "stdio" &&
+    shellTrouble(nodes.find((node) => node.id === nodeId)) !== null;
+  return { moved, blocked };
+}
+
 interface ServerFormProps {
+  /** For a submit button outside the form. */
+  readonly id?: string;
   /** The paired nodes, any of which may call the server once it offers MCP. */
   readonly nodes: readonly NodeInfo[];
   readonly servers: readonly api.McpServer[];
@@ -410,15 +434,13 @@ interface ServerFormProps {
     target: api.Target,
     nodeId: number | undefined,
   ) => void;
+  /** What follows the fields. */
+  readonly children: ReactNode;
   /**
-   * What follows the fields, with the submit button. `blocked` tells that the
-   * chosen node may not run what was entered, `moved` that the target or the
-   * caller is not the `stored` one.
+   * The footer of the dialog that is this form; without it the form only is a
+   * part of a dialog's body.
    */
-  readonly children: (state: {
-    readonly blocked: boolean;
-    readonly moved: boolean;
-  }) => ReactNode;
+  readonly footer?: ReactNode;
 }
 
 /**
@@ -432,6 +454,7 @@ interface ServerFormProps {
  * it can be renamed whatever its node or the rules for a new one say.
  */
 function ServerForm({
+  id,
   nodes,
   servers,
   stored,
@@ -442,6 +465,7 @@ function ServerForm({
   onConnection,
   onSubmit,
   children,
+  footer,
 }: ServerFormProps) {
   const { nodeId, transport, url, command, args } = connection;
   const [problem, setProblem] = useState<{
@@ -459,15 +483,13 @@ function ServerForm({
   const missingNodes = [...new Set([stored?.nodeId, nodeId])]
     .filter((id) => id !== undefined)
     .filter((id) => nodes.every((node) => node.id !== id));
-  const moved = stored === undefined || !isStored(connection, stored);
+  const { moved, blocked } = standing(nodes, stored, connection);
   // The chosen node may go offline or lose MCP while the form is open.
   const nodeText =
     nodeId === undefined || !moved
       ? null
       : (nodeTrouble(chosenNode)?.text ?? null);
   const stdio = nodeId !== undefined && transport === "stdio";
-  // It may lose Shell too: a command typed before stays, but cannot be sent.
-  const blocked = stdio && moved && shellTrouble(chosenNode) !== null;
 
   const problemOf = (field: "name" | "url" | "command" | "args") =>
     problem?.field === field ? t(problem.key) : null;
@@ -495,7 +517,7 @@ function ServerForm({
       nameField.current?.focus();
       return;
     }
-    if (!moved) {
+    if (stored !== undefined && !moved) {
       onSubmit(trimmed, api.targetOf(stored), stored.nodeId);
       return;
     }
@@ -533,13 +555,8 @@ function ServerForm({
     onSubmit(trimmed, target, nodeId);
   };
 
-  return (
-    <form
-      noValidate
-      aria-busy={busy}
-      onSubmit={submit}
-      className="flex flex-col gap-3"
-    >
+  const fields = (
+    <>
       {/* Read-only, not disabled, while it runs: the focus stays put. */}
       <Field
         ref={nameField}
@@ -666,7 +683,26 @@ function ServerForm({
           }}
         />
       )}
-      {children({ blocked, moved })}
+      {children}
+    </>
+  );
+
+  return (
+    <form
+      id={id}
+      noValidate
+      aria-busy={busy}
+      onSubmit={submit}
+      className="contents"
+    >
+      {footer === undefined ? (
+        fields
+      ) : (
+        <>
+          <DialogBody>{fields}</DialogBody>
+          {footer}
+        </>
+      )}
     </form>
   );
 }
@@ -703,31 +739,50 @@ export function rebased(
   };
 }
 
+/** Whether `draft` changes `server`, and whether it cannot be sent now. */
+export function draftState(
+  nodes: readonly NodeInfo[],
+  server: api.McpServer,
+  { name, connection }: ServerDraft,
+) {
+  const { moved, blocked } = standing(
+    nodes,
+    server,
+    connection ?? connectionOf(server),
+  );
+  return {
+    moved,
+    blocked,
+    changed: moved || (name ?? server.name).trim() !== server.name,
+  };
+}
+
 /**
  * Changes a registered server's name, caller, and target; its bots have a
  * section of their own. What was typed is the parent's, so that it outlives a
- * refusal and a turned phone.
+ * refusal and a turned phone. The button that saves it is the parent's too,
+ * in the footer of its dialog.
  */
 export function EditServer({
+  id,
   nodes,
   servers,
   server,
   draft,
   signedIn,
-  locked,
   saving,
   saved,
   onDraft,
   onSave,
 }: {
+  /** Of the form, for the button that submits it. */
+  readonly id: string;
   readonly nodes: readonly NodeInfo[];
   readonly servers: readonly api.McpServer[];
   readonly server: api.McpServer;
   readonly draft: ServerDraft;
   /** A sign-in is stored or runs, which another target or caller ends. */
   readonly signedIn: boolean;
-  /** Another request runs: nothing can be saved now. */
-  readonly locked: boolean;
   /** This form is being saved. */
   readonly saving: boolean;
   /** The last change was saved. */
@@ -737,8 +792,13 @@ export function EditServer({
 }) {
   const name = draft.name ?? server.name;
   const connection = draft.connection ?? connectionOf(server);
+  const { changed, moved } = draftState(nodes, server, draft);
+  let status = "";
+  if (saving) status = t("mcp.saving");
+  else if (saved && !changed) status = t("mcp.saved");
   return (
     <ServerForm
+      id={id}
       nodes={nodes}
       servers={servers}
       stored={server}
@@ -753,48 +813,24 @@ export function EditServer({
       }}
       onSubmit={onSave}
     >
-      {({ blocked, moved }) => {
-        const changed = moved || name.trim() !== server.name;
-        let status = "";
-        if (saving) status = t("mcp.saving");
-        else if (saved && !changed) status = t("mcp.saved");
-        return (
-          <>
-            {signedIn && moved ? (
-              <p
-                role="status"
-                className="flex items-start gap-2 text-xs text-warning"
-              >
-                <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
-                <span>{t("mcp.form.endsSignIn")}</span>
-              </p>
-            ) : null}
-            <div
-              className="
-                flex flex-col gap-2
-                sm:flex-row sm:items-center
-              "
-            >
-              <Button
-                type="submit"
-                size="sm"
-                disabled={!changed || blocked || locked}
-              >
-                {t("mcp.save")}
-              </Button>
-              <p
-                role="status"
-                className="
-                  text-xs text-muted-foreground
-                  empty:-mt-2
-                "
-              >
-                {status}
-              </p>
-            </div>
-          </>
-        );
-      }}
+      {signedIn && moved ? (
+        <p
+          role="status"
+          className="flex items-start gap-2 text-xs text-warning"
+        >
+          <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
+          <span>{t("mcp.form.endsSignIn")}</span>
+        </p>
+      ) : null}
+      <p
+        role="status"
+        className="
+          text-xs text-muted-foreground
+          empty:-mt-4
+        "
+      >
+        {status}
+      </p>
     </ServerForm>
   );
 }
@@ -803,8 +839,10 @@ interface AddServerProps extends Pick<ServerFormProps, "nodes" | "servers"> {
   readonly bots: readonly Bot[];
   readonly labels: ReadonlyMap<number, string>;
   readonly botId: number | undefined;
-  /** The registration runs: the form waits. */
+  /** A request of the page runs: the form waits. */
   readonly busy: boolean;
+  /** That request is this form's: the dialog stays until it is answered. */
+  readonly adding: boolean;
   /** Why the engine refused the registration, if it did. */
   readonly failure: string | null;
   readonly onAdd: (
@@ -817,19 +855,20 @@ interface AddServerProps extends Pick<ServerFormProps, "nodes" | "servers"> {
 
 /**
  * The panel of the "Add MCP server" dialog; its parent owns the `Dialog`,
- * which Cancel, Escape and the close button dismiss. Every opening starts
- * with an empty form. React bubbles its keys through the portal to the
- * Settings window, whose shortcuts (Ctrl/Cmd+F) would leave the page under
- * the dialog, so they stop here; Radix hears Escape on the document first.
+ * which Cancel closes at once and anything else only asks to, once something
+ * was entered. Every opening starts with an empty form. React bubbles its
+ * keys through the portal to the Settings window, whose shortcuts
+ * (Ctrl/Cmd+F) would leave the page under the dialog, so they stop here;
+ * Radix hears Escape on the document first.
  */
 export function AddServer(props: AddServerProps) {
   return (
     <DialogContent
       aria-describedby={undefined}
+      aria-busy={props.adding || undefined}
       onKeyDown={(event) => {
         event.stopPropagation();
       }}
-      className="mcp-dialog-width gap-3 overflow-clip p-4"
     >
       <DialogHeader>
         <DialogTitle>{t("mcp.form.title")}</DialogTitle>
@@ -851,13 +890,22 @@ function AddServerForm({
   botId,
   servers,
   busy,
+  adding,
   failure,
   onAdd,
 }: AddServerProps) {
   const [name, setName] = useState("");
   const [connection, setConnection] = useState(NO_CONNECTION);
-  const [access, setAccess] = useState<api.Access>(() =>
+  const [suggested] = useState<api.Access>(() =>
     botId !== undefined && bots.some((bot) => bot.id === botId) ? [botId] : [],
+  );
+  const [access, setAccess] = useState(suggested);
+  const { blocked } = standing(nodes, undefined, connection);
+  useUnsaved(
+    name.trim() !== "" ||
+      connection.nodeId !== undefined ||
+      connection.url.trim() !== "" ||
+      access?.join() !== suggested?.join(),
   );
 
   return (
@@ -882,48 +930,30 @@ function AddServerForm({
           nodeId,
         );
       }}
+      footer={
+        <DialogFooter>
+          <DialogCancel disabled={adding} />
+          <Button type="submit" disabled={busy || blocked}>
+            {t("mcp.form.add")}
+          </Button>
+        </DialogFooter>
+      }
     >
-      {({ blocked }) => (
-        <>
-          <div className="flex flex-col gap-1">
-            <span className="text-sm font-medium text-foreground">
-              {t("mcp.access.title")}
-            </span>
-            <AccessFields
-              selectLabel={t("mcp.access")}
-              listLabel={t("mcp.bots")}
-              access={access}
-              bots={bots}
-              labels={labels}
-              disabled={busy}
-              onChange={setAccess}
-            />
-          </div>
-          {/* Stays in reach at the bottom while a long form scrolls. It stops at
-          the overlay's bottom padding, so its fill goes on below it, over
-          the form there; the dialog clips that at its own end. */}
-          <div
-            className="
-              sticky bottom-0 z-sticky -mx-4 -mb-4 flex flex-col gap-2
-              bg-surface-raised px-4 py-3
-              after:absolute after:inset-x-0 after:-bottom-10 after:h-10
-              after:bg-surface-raised
-            "
-          >
-            <Problem>{failure}</Problem>
-            <DialogFooter className="flex-row justify-end">
-              <DialogClose asChild>
-                <Button variant="secondary" size="sm">
-                  {t("mcp.cancel")}
-                </Button>
-              </DialogClose>
-              <Button type="submit" size="sm" disabled={busy || blocked}>
-                {t("mcp.form.add")}
-              </Button>
-            </DialogFooter>
-          </div>
-        </>
-      )}
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-foreground">
+          {t("mcp.access.title")}
+        </span>
+        <AccessFields
+          selectLabel={t("mcp.access")}
+          listLabel={t("mcp.bots")}
+          access={access}
+          bots={bots}
+          labels={labels}
+          disabled={busy}
+          onChange={setAccess}
+        />
+      </div>
+      <FormProblem>{failure}</FormProblem>
     </ServerForm>
   );
 }

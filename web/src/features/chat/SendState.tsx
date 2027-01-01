@@ -58,9 +58,11 @@ export function NotSent({
 }) {
   const t = useT();
   return (
+    // Last, so the bar opens beside it and never moves Retry off the pointer.
     <span
       className="
-        flex items-center px-2 text-xs whitespace-nowrap text-muted-foreground
+        order-last flex items-center px-2 text-xs whitespace-nowrap
+        text-muted-foreground
       "
     >
       <span role="alert" className="text-destructive">
@@ -70,15 +72,18 @@ export function NotSent({
       <span aria-hidden="true" className="pl-1">
         ·
       </span>{" "}
-      {/* As tall as a button for the pointer, in a line no taller than text. */}
+      {/* In a line no taller than text; for a mouse it clears the bubble. */}
       <Button
         variant="ghost"
         size="sm"
         disabled={!online}
         onClick={onRetry}
         className="
-          -my-2 -mr-1 px-1 font-semibold text-foreground
+          -my-1 -mr-1 px-1 font-semibold text-foreground
+          hover:bg-secondary
+          active:bg-accent
           pointer-coarse:-my-4
+          pointer-fine:short-control
         "
       >
         {t("chat.send.retry")}

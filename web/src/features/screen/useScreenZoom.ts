@@ -1,202 +1,263 @@
-import { type RefObject, useRef } from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+import { moveWindow } from "./dock";
+import {
+  carry,
+  castShadow,
+  comeLate,
+  moves,
+  roundOff,
+  samePlace,
+  setFor,
+  type Surface,
+  surfaceOf,
+  undoAll,
+  ZOOM,
+} from "./motion";
 
-/** The shape of the small view, taken for a picture without one of its own. */
-const ASPECT = 16 / 9;
-
-/** The curve is --ease-standard in tokens.css. */
-const TIMING = { duration: 300, easing: "cubic-bezier(0.2, 0, 0, 1)" };
-
-/** Fills what the new box leaves free of the old one, inside the clip. */
-const FILL = "0 0 0 100vmax var(--color-surface-raised)";
-
-/** A zoom on its way, by what it started from. */
-interface Zoom {
-  readonly box: Animation;
-  readonly content: Animation | null;
-  /** How much wider and taller the new box is than the old one showed. */
-  readonly width: number;
-  readonly height: number;
-  /** Size of the content as it started, by its size in the new box. */
-  readonly scale: number;
-  /** Lets the elements around the content clip it again. */
-  readonly restore: () => void;
+/** What moves; each stays one element in every layout. */
+interface Stage {
+  /** The window, and the page in it. */
+  readonly box: RefObject<HTMLElement | null>;
+  readonly page: RefObject<HTMLElement | null>;
+  /** Empty surfaces that stand in for those two on the way. */
+  readonly boxPlate: RefObject<HTMLElement | null>;
+  readonly pagePlate: RefObject<HTMLElement | null>;
+  /** What covers the rest of the page behind a large window; else hidden. */
+  readonly backdrop: RefObject<HTMLElement | null>;
 }
 
-/** Width by height of the picture in `canvas`, once it has a size. */
-function shapeOf(canvas: HTMLCanvasElement | null): number {
-  return canvas !== null && canvas.width > 0 && canvas.height > 0
-    ? canvas.width / canvas.height
-    : ASPECT;
+/** Where a picture is: the point of it that it keeps to, and its width. */
+interface Picture {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
 }
 
 /**
  * How far down its box the picture in `canvas` rests, as a part of the room it
  * leaves: at the top 0, in the middle 0.5.
  */
-function restOf(canvas: HTMLCanvasElement | null): number {
-  const y = canvas === null ? "" : getComputedStyle(canvas).objectPosition;
+function restOf(canvas: HTMLCanvasElement): number {
+  const y = getComputedStyle(canvas).objectPosition;
   const rest = Number.parseFloat(y.split(" ")[1] ?? "") / 100;
   return Number.isFinite(rest) ? rest : 0.5;
 }
 
-/**
- * The box of `element` by the point a picture in it keeps to (`rest`), its
- * corners, and the width of a picture of the shape `aspect` fitted into it.
- */
-function measure(element: HTMLElement, aspect: number, rest: number) {
-  const { left, top, width, height } = element.getBoundingClientRect();
+/** The picture of `canvas` shown whole in `room`. */
+function pictureIn(
+  { left, top, width, height }: Omit<Surface, "radius">,
+  canvas: HTMLCanvasElement,
+  rest: number,
+): Picture {
   return {
     x: left + width / 2,
     y: top + height * rest,
-    width,
-    height,
-    radius: getComputedStyle(element).borderTopLeftRadius,
-    fitted: Math.min(width, height * aspect),
+    width: Math.min(width, (height * canvas.width) / canvas.height),
   };
 }
 
-/** As `measure`, but with the sizes that `zoom`, if on its way, shows now. */
-function measureShown(
-  element: HTMLElement,
-  aspect: number,
-  keeps: number,
-  zoom: Zoom | null,
-) {
-  const rest = measure(element, aspect, keeps);
-  const progress = zoom?.box.effect?.getComputedTiming().progress ?? null;
-  if (zoom === null || progress === null) {
-    return rest;
-  }
-  const left = 1 - progress;
-  return {
-    ...rest,
-    width: rest.width - zoom.width * left,
-    height: rest.height - zoom.height * left,
-    fitted: rest.fitted * (1 + (zoom.scale - 1) * left),
-  };
-}
+const isShown = (element: HTMLElement) =>
+  getComputedStyle(element).display !== "none";
 
 /**
- * Lets `content` show beyond the elements between it and `box`, which would
- * clip it to the new size. Returns what undoes that.
+ * Sets the way from `canvas` out to `box` free of what would clip the picture
+ * to its new place or cover the plates, and has all that lies beside it come
+ * in late. Without a canvas, all that the page shows does.
  */
-function unclip(content: HTMLElement, box: HTMLElement): () => void {
-  const undo: (() => void)[] = [];
-  let around = content.parentElement;
-  while (around !== null && around !== box) {
-    const { style } = around;
-    const { overflow } = style;
-    style.overflow = "visible";
-    undo.push(() => {
-      style.overflow = overflow;
-    });
-    around = around.parentElement;
-  }
-  return () => {
-    for (const step of undo) {
-      step();
+function clearWay(
+  undo: (() => void)[],
+  canvas: HTMLCanvasElement | null,
+  page: HTMLElement,
+  box: HTMLElement,
+): void {
+  if (canvas === null) {
+    for (const element of page.children) {
+      comeLate(undo, element);
     }
-  };
+  }
+  let inner: Element = canvas ?? page;
+  while (inner !== box) {
+    const around = inner.parentElement;
+    if (around === null) {
+      return;
+    }
+    for (const element of around.children) {
+      if (element !== inner) {
+        comeLate(undo, element);
+      }
+    }
+    if (around !== box) {
+      setFor(undo, around, {
+        overflow: "visible",
+        "background-color": "transparent",
+      });
+    }
+    inner = around;
+  }
 }
 
 /**
- * Zooms `picture`, one element that stays mounted in every layout, from one
- * to the next. The returned function makes the `change` of layout and zooms
- * from where the picture showed just before, also in the middle of
- * another zoom or glide. Only a change made through it moves anything.
+ * Zooms the window with the page in it from one layout to the next. The
+ * returned function makes the `change` of layout and moves from what showed
+ * just before, also in the middle of another zoom or glide. Only a change made
+ * through it moves anything, and `onMove` hears of the start and the end.
  *
- * The new layout applies at once; the way there is made of Web Animations.
- * `picture` itself is only moved, and clipped to a box that goes from the old
- * one to the new one; the canvas in it, if any, is what is scaled. noVNC
- * measures the elements around its canvas as they show, so scaling those
- * would leave its picture, and the pointer on it, at the size of that moment.
- * The two boxes may differ in shape: what is fitted into them goes on from
- * its exact place. The window around the picture is left to useCorner. With
- * reduced motion the size just changes.
+ * The new layout applies at once and is laid out once; the way there is made
+ * of Web Animations that start and end together. The surfaces of the window
+ * and of the page are drawn by plates under them meanwhile, without a shadow,
+ * and stretched from the old box to the new one. The canvas in the page, if
+ * any, is moved and scaled to go on from its exact place in them, as the two
+ * boxes may differ in shape. Only the canvas is: noVNC measures the elements
+ * around it as they show, so scaling those would leave its picture, and the
+ * pointer on it, at the size of that moment. All else in the window has a new
+ * place and comes in at the end. The chat beside the window goes along
+ * (`moveWindow`). With reduced motion the size just changes.
  */
 export function useScreenZoom(
-  picture: RefObject<HTMLElement | null>,
+  { box, page, boxPlate, pagePlate, backdrop }: Stage,
+  onMove: (moving: boolean) => void,
 ): (change: () => void) => void {
-  const motion = useRef<Zoom | null>(null);
+  /** What ends the zoom on its way; null without one. */
+  const motion = useRef<(() => void)[] | null>(null);
+  const shadow = useRef<Animation | null>(null);
+
+  useLayoutEffect(
+    () => () => {
+      if (motion.current !== null) {
+        undoAll(motion.current);
+        motion.current = null;
+      }
+    },
+    [],
+  );
 
   return (change) => {
-    const element = picture.current;
+    const around = box.current;
+    const inside = page.current;
+    const under = boxPlate.current;
+    const beneath = pagePlate.current;
+    const behind = backdrop.current;
     if (
-      element === null ||
-      typeof element.animate !== "function" ||
-      !("matchMedia" in window) ||
-      window.matchMedia(REDUCED_MOTION).matches
+      around === null ||
+      inside === null ||
+      under === null ||
+      beneath === null ||
+      behind === null ||
+      !moves(around)
     ) {
       change();
       return;
     }
     // Read before React touches the page: the cleanup of a layout effect
     // here would already see the new size.
-    const canvas = element.querySelector("canvas");
-    const aspect = shapeOf(canvas);
+    const canvas = inside.querySelector("canvas");
+    const rest = canvas === null ? 0.5 : restOf(canvas);
     const last = motion.current;
-    const keeps = restOf(canvas);
-    const from = measureShown(element, aspect, keeps, last);
-    flushSync(change);
+    const fromBox = surfaceOf(last === null ? around : under);
+    const fromPage = surfaceOf(last === null ? inside : beneath);
+    const fromPicture =
+      canvas === null
+        ? null
+        : pictureIn(
+            last === null ? fromPage : canvas.getBoundingClientRect(),
+            canvas,
+            rest,
+          );
+    const corners = canvas === null ? 0 : surfaceOf(canvas).radius;
+    const covered = isShown(behind) ? getComputedStyle(behind).opacity : "0";
+
+    moveWindow(() => {
+      flushSync(change);
+    });
     if (last !== null) {
-      last.box.cancel();
-      last.content?.cancel();
-      last.restore();
+      undoAll(last);
       motion.current = null;
     }
-    const to = measure(element, aspect, keeps);
-    // Above an open keyboard the large view may leave the picture no height.
-    if (from.fitted <= 0 || to.fitted <= 0) {
+    const toBox = surfaceOf(around);
+    const toPage = surfaceOf(inside);
+    const covers = isShown(behind);
+    // Above an open keyboard the large view may leave the page no height.
+    if (
+      Math.min(fromBox.width, fromBox.height, toBox.width, toBox.height) <= 0 ||
+      Math.min(fromPage.width, fromPage.height) <= 0 ||
+      Math.min(toPage.width, toPage.height) <= 0 ||
+      samePlace(fromBox, toBox)
+    ) {
+      if (last !== null) {
+        onMove(false);
+      }
       return;
     }
-    const width = to.width - from.width;
-    const height = to.height - from.height;
-    const scale = from.fitted / to.fitted;
-    // Negative where the old box is the larger one.
-    const side = `${String(width / 2)}px`;
-    const inset = `${String(height * keeps)}px ${side} ${String(height * (1 - keeps))}px`;
-    const origin = `50% ${String(keeps * 100)}%`;
-    const box = element.animate(
-      {
-        translate: [
-          `${String(from.x - to.x)}px ${String(from.y - to.y)}px`,
-          "0px 0px",
-        ],
-        clipPath: [
-          `inset(${inset} round ${from.radius})`,
-          `inset(0px 0px round ${to.radius})`,
-        ],
-        boxShadow: [FILL, FILL],
-      },
-      TIMING,
-    );
-    const zoom: Zoom = {
-      box,
-      content:
-        canvas?.animate(
+
+    shadow.current?.cancel();
+    const undo: (() => void)[] = [];
+    const lead = carry(undo, under, fromBox, toBox);
+    carry(undo, beneath, fromPage, toPage);
+    setFor(undo, around, {
+      "background-color": "transparent",
+      "box-shadow": "none",
+      "outline-color": "transparent",
+    });
+    clearWay(undo, canvas, inside, around);
+    if (canvas !== null && fromPicture !== null) {
+      const to = pictureIn(toPage, canvas, rest);
+      const origin = `50% ${String(rest * 100)}%`;
+      const picture = canvas.animate(
+        {
+          translate: [
+            `${String(fromPicture.x - to.x)}px ${String(fromPicture.y - to.y)}px`,
+            "0px 0px",
+          ],
+          scale: [String(fromPicture.width / to.width), "1"],
+          transformOrigin: [origin, origin],
+        },
+        ZOOM,
+      );
+      undo.push(() => {
+        picture.cancel();
+      });
+      // The page rounds off what fills it, but only once that is in it.
+      const shape = canvas.height / canvas.width;
+      if (
+        Math.abs(to.width - toPage.width) < 1 &&
+        Math.abs(to.width * shape - toPage.height) < 1
+      ) {
+        const rounded = roundOff(
+          canvas,
           {
-            scale: [String(scale), "1"],
-            transformOrigin: [origin, origin],
+            ...fromPage,
+            width: fromPicture.width,
+            height: fromPicture.width * shape,
+            radius: corners,
           },
-          TIMING,
-        ) ?? null,
-      width,
-      height,
-      scale,
-      restore:
-        canvas !== null && scale > 1
-          ? unclip(canvas, element)
-          : () => undefined,
-    };
-    motion.current = zoom;
-    box.onfinish = () => {
+          toPage,
+        );
+        undo.push(() => {
+          rounded.cancel();
+        });
+      }
+    }
+    if (covered !== "0" || covers) {
+      setFor(undo, behind, { display: "block" });
+      const fade = behind.animate(
+        { opacity: [covered, covers ? "1" : "0"] },
+        ZOOM,
+      );
+      undo.push(() => {
+        fade.cancel();
+      });
+    }
+    motion.current = undo;
+    onMove(true);
+    lead.onfinish = () => {
       // The finish of a zoom that another one replaced comes too late.
-      if (motion.current === zoom) {
-        zoom.restore();
+      if (motion.current === undo) {
+        undoAll(undo);
         motion.current = null;
+        shadow.current = castShadow(around);
+        onMove(false);
       }
     };
   };

@@ -1875,8 +1875,9 @@ opens by itself, view-only, and follows the bot from one to the other. It
 closes 30 seconds after the work ends, and stays when the bot goes on
 within that time; shell and file work does not open it. While it is
 pinned or large it stays on what it shows. A view you open with
-"Open" or switch yourself is pinned; press "Screen", or "Pin screen" in the
-view's menu, again to let it follow the bot and close by itself.
+"Open" or switch yourself is pinned; press "Pin screen" in the view's menu to
+let it follow the bot and close by itself. While a view is open, "Screen"
+makes it large and pins it, and makes a large one small again.
 
 Drag the view anywhere you like: it stays exactly where you let go, also in
 the middle or at the very bottom over the message field, and always wholly
@@ -2310,7 +2311,14 @@ Public client addresses still require HTTPS, even with `CROFFLE_ALLOW_PUBLIC=1`.
 The engine uses the client address it sees through [ingress](docs/security.md#vault-and-secure-forms).
 A proxy or tunnel can make outside traffic look local. Never expose the
 HTTP port to the internet. This allowance is only for connecting to
-croffle. Site logins still require an exact HTTPS origin.
+croffle. Site logins still require the exact origin of the page.
+
+**Websites over HTTP work the same way**, such as a router or NAS on your
+network. Save the full address, e.g. `http://nas.example:5000`: a login for
+`https://` is never used by itself on `http://`, or the reverse. **HTTP isn't
+encrypted**, so anyone on that network can read the password or change the
+page ([limits](docs/security.md#sign-in-over-http)). Use a password you use
+nowhere else.
 
 **To sign in once, you don't need a Vault item.** In a direct chat or a
 private group, ask the bot to sign in to the site in its
@@ -2341,7 +2349,7 @@ go in chat or on a question card.
 
 - **Fill and sign in.** Fills the sign-in fields on the page and presses the
   form's button or Enter. Until croffle reports back, the browser's own form
-  handling can only send a POST to the same HTTPS site. **Scripts on the
+  handling can only send a POST to the same site. **Scripts on the
   page aren't limited**: they can read and send the values anywhere.
 - **Fill on the page** (`filled`). This works with visible, editable text
   fields in the main page or a [sign-in frame](#sign-in-frames),
@@ -2351,12 +2359,12 @@ go in chat or on a question card.
   The site may advance on its own, or the bot can choose Next or Sign in
   separately. Each new step needs a new request.
 - **Submit to the site** (`submitted`). For a supported form the browser
-  can instead send one HTTPS POST to the same origin without putting
+  can instead send one POST to the same origin without putting
   the values in the page. It doesn't follow redirects or show the reply.
 
 **When does it ask?** If the bot doesn't name a saved item, the form
 checks saved items and connected 1Password and Dashlane accounts for
-the exact HTTPS origin, even without a prior search. With Computer use
+the exact origin, even without a prior search. With Computer use
 on Auto, one eligible match across all sources can fill, submit or sign in
 without a prompt. A live login needs bot access and compatible site fields.
 A saved item needs automatic approval and matching input names. Sending a password
@@ -2368,7 +2376,7 @@ With Manual, an incomplete lookup, no match, multiple matches, no
 permission for automatic use or a request to choose, the form asks you:
 
 1. A new form opens automatically once while you're viewing that chat.
-   Opening it doesn't send anything. Check the bot, exact HTTPS origin
+   Opening it doesn't send anything. Check the bot, exact origin
    and which fields receive each value. For a direct fill, review the
    field type, position and name if shown. A text field can show a
    password in plain sight. The bot supplies the title and labels and
@@ -2450,7 +2458,7 @@ step. This hasn't been tried with a real 1Password account or site.
 the bot, for example: “Open the secure form and let me choose my Google
 login, even if the website doesn't match.” This asks for the picker even
 on Auto with one matching account or a trusted site. The destination
-stays the actual HTTPS page. Don't change a saved website just to make
+stays the actual page. Don't change a saved website just to make
 it match.
 
 On your paired device, select **Choose from other sites**, type part of a
@@ -2458,7 +2466,7 @@ name or email and search. An empty search lists up to 256 logins. If an email
 finds nothing, try the title. If a node reads your vault, **update it along
 with the engine**: searches find nothing through an older one. You
 can choose a 1Password or Dashlane login with a different or missing
-website, or a compatible Vault item saved for another HTTPS origin. The
+website, or a compatible Vault item saved for another origin. The
 bot must already have access. Check the account and exact
 destination before confirming separately. **A lookalike site could steal
 your password.** A POST sends it to that site; a direct fill also exposes
@@ -2476,7 +2484,7 @@ default and available for 1Password and Dashlane logins and saved items
 with automatic approval, not items set to ask each time.
 
 With Computer use on Auto, this bot can then use that login on that
-exact HTTPS origin without asking in your private direct chats, and for people
+exact origin without asking in your private direct chats, and for people
 it answers in Discord or Slack with app tools on. **This
 covers later steps too, including passwords and codes**, even if you
 only filled a username now. Trust the whole origin, not just this page.
@@ -2507,7 +2515,7 @@ supported. An unrelated frame doesn't prevent filling fields on the main page.
 <a id="sign-in-frames"></a>
 **Sign-in inside a frame.** Some pages show the sign-in of another address in
 a frame, as `www.icloud.com` does with `idmsa.apple.com`. If the page itself
-has no sign-in fields and exactly one visible HTTPS frame does, croffle fills
+has no sign-in fields and exactly one visible frame does, croffle fills
 that one (proposed
 [ADR 0284](docs/adr/0284-secure-fill-in-sign-in-frames.md)). The form then says
 `Sign in to idmsa.apple.com on www.icloud.com`. **Check the first name: that
@@ -2516,9 +2524,9 @@ site gets your password.**
 - **A login saved for another host isn't found by itself,** such as one for
   `apple.com`. Pick it with **Choose from other sites** on the form, once, or
   [trust it](#trusted-sites) for that site.
-- **Two sign-in frames** on one page aren't filled, nor are frames without
-  HTTPS and some fields that a site closes off from the outside. Take control
-  there.
+- **Two sign-in frames** on one page aren't filled, nor are HTTP frames on an
+  HTTPS page or the reverse, and some fields that a site closes off from the
+  outside. Take control there.
 - This needs a new engine and browser service image. The image pinned in the
   Dokploy template doesn't have it yet. Real Apple pages weren't tested.
 
@@ -2756,8 +2764,8 @@ personal account to make this work.
    beginning with `dls_` into **Service device keys**, not the command,
    quotes or a master password. Keep it out of chat, logs and `.env`.
 
-For a site match, save the full HTTPS website in Dashlane, not just a
-domain. Dashlane logins can't be saved as links.
+For a site match, save the full website with `https://` or `http://` in
+Dashlane, not just a domain. Dashlane logins can't be saved as links.
 
 **1Password.** Limit the [service account](https://www.1password.dev/service-accounts/get-started/)
 to the vaults you want to share. Use read-only access unless you want
@@ -2781,7 +2789,7 @@ never used. Keep secrets out of these fields.
 No password or other field value is shown.
 
 Before asking you to sign in, the bot can search for logins whose website
-matches the exact HTTPS origin. It sees names, not passwords or field
+matches the exact origin. It sees names, not passwords or field
 references. If a reader is unavailable, some accounts may be missing.
 An incomplete lookup prevents [automatic selection](#vault-and-secure-forms).
 
@@ -2795,7 +2803,7 @@ requires a new service account.
    passkey](docs/security.md#editing-1password-items) that croffle can't
    detect, even if you only change the title.
 2. In **View items**, open the item and choose **Edit** where available.
-   Enter only replacements: title, primary HTTPS website, username,
+   Enter only replacements: title, primary website, username,
    password or other supported fields. Leave an input blank to keep
    its current value. Other websites stay on the item. Check the new
    website carefully: it can change where bots can sign in automatically.
@@ -2813,7 +2821,7 @@ previously linked item with a website origin**, even those set to
 **Ask each time** or shared with fewer bots. Changing the connection's
 bots changes access immediately. Expiry still applies. Unattended
 submission still needs an explicit request for the current saved item,
-its exact HTTPS origin, matching form fields and **Computer use → Auto**.
+its exact origin, matching form fields and **Computer use → Auto**.
 Choose **Manual** to require review.
 
 **Other providers.** Choose the provider as the item's **Source** and
@@ -2941,7 +2949,8 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
   Appearance has the theme and the **Language** of this browser or app:
   System, English or 한국어. Automatic topic folders for new chats start on;
   they leave chats you moved yourself alone. This is separate from Organize.
-- **Notifications** has device opt-in, permission help and alert choices.
+- **Notifications** has device opt-in, a test notification, permission help
+  and alert choices.
   Security-key-read alerts start off, never include the key value, and do not
   affect access records or other alerts when disabled.
 - **Shortcuts** lists the [keyboard shortcuts](#keyboard-shortcuts) and changes
@@ -2952,8 +2961,8 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
 - **[Vault](#vault-and-secure-forms)** has items, providers,
   lock controls and recent activity. Edits take effect when you save them.
 - **[Schedules](#schedules)** lists everything your bots do at a set time.
-- **Bots** shows up to six bots based on recent and frequent chats.
-  "Show more" lists the rest in place; "Show less" hides them again.
+- **Bot settings** lists your bots, with a search. Choose one to open its
+  settings; "All bots" leads back to the list.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
 - **Administration** has [Members](#local-accounts) and
   [Federation](#hosting-a-shared-room) for the owner and admins only.
@@ -3098,6 +3107,7 @@ The usual keys are:
 | Open Settings | ⌘, | Ctrl+, |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
 | Show the shortcuts | ⌘/ | Ctrl+/ |
+| Make the desktop app larger, smaller, or 100% again | ⌘+, ⌘-, or ⌘0 | Ctrl++, Ctrl+-, or Ctrl+0 |
 | Previous or next chat in the list | ⌥↑ or ⌥↓ | Alt+↑ or Alt+↓ |
 | Next unread chat | ⌥⇧↓ | Alt+Shift+↓ |
 | First to ninth chat in the list | ⌃1 to ⌃9 | Alt+1 to Alt+9 |
@@ -3116,7 +3126,8 @@ The usual keys are:
 
 These always stay the same: Esc stops the reply, Tab or Shift+Tab chooses the
 next or previous bot in the message of a new chat, and Backspace (Delete, ⌫)
-goes to the message field.
+goes to the message field. The keys that zoom the desktop app do not change
+either.
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
@@ -3154,6 +3165,14 @@ app's global Quick chat shortcut.
   no shortcut acts; finish the text first.
 - While you control a bot's computer or browser, the keys go there. Press
   Shift+Esc to end control first.
+- The zoom keys work everywhere in the Mac, Windows and Linux apps, also in
+  Settings, dialogs and fields, between 50 and 200%. The app keeps the size
+  after a restart and for every server; its server setup screen and quick chat
+  stay at 100%. In the [live view](#browser-for-bots) of a
+  browser you control they zoom that page instead. In a web browser, the
+  browser zooms. Needs a current app and engine (proposed
+  [ADR 0392](docs/adr/0392-zoom-the-desktop-app.md)); not tried on a real Mac
+  or Windows.
 - In a browser, ⌘N or Ctrl+N may open a new browser window instead; use
   ⇧⌘O or Ctrl+Shift+O there.
 - Your browser or system may keep other combinations for itself too; choose
@@ -4064,6 +4083,8 @@ older iPhone or Linux app starts in the system's theme each time, and after its
 update you choose once more. An app from before the language setting starts in
 the system's language each time, and one from before the shortcuts with the
 usual ones, except on Android. "Disconnect" keeps them.
+On a computer the app also keeps how far you [zoomed](#keyboard-shortcuts) it,
+once for all servers.
 Nothing else of the page is stored, and no chat.
 
 ### Inbox
@@ -4084,6 +4105,9 @@ the title comes first. **Unread only**, beside the
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
+
+On a phone, **Inbox** opens at once, like the other tabs. A chat's
+notifications are in the menu under its title.
 
 On a wide screen, Inbox slides over the chat list from the left. Choose an item to
 open its chat beside it and write there right away; Inbox stays, so you can go
@@ -4285,6 +4309,17 @@ previews described below. Generic pushes do not count.
   alert looks and where its buttons are. This needs no permission beyond
   notifications. Update the engine and the Mac app, and open the app once;
   older versions only open the chat.
+
+**Check that alerts arrive** with **Send a test notification** at the top of
+**Settings → Notifications** (proposed
+[ADR 0393](docs/adr/0393-send-a-real-test-notification.md)). It goes only to
+the device you press it on, whatever its alert choices, and opens Inbox. In
+the iPhone and Android apps, go to the home screen right after you press it:
+an open app shows no alert, so the engine waits 8 seconds. The Mac and Windows
+apps and an HTTP tab show the test themselves; it does not check Apple push
+for a closed Mac app. If nothing was sent, the page says why. “Sent” means
+that the push service took it, not that your device showed it. You can send
+one push every 30 seconds.
 
 **If you said no**, allow notifications for Croffle in Settings →
 Notifications on iPhone, Settings → Apps → Croffle → Notifications on
@@ -6585,6 +6620,11 @@ bot's current step and then gives you the mouse and keyboard, while the
 bot's browser actions wait. The address field, new tabs, closing tabs, and "Open
 keyboard" for typing on a phone work then too; other tabs you can look at any
 time without moving the bot. The small view is only for watching.
+A tab that a chat uses shows the bot's face and the chat's title, with a dot
+while the bot works in it. The view shows the tab of the open chat first. If you
+choose another one, it stays there until you go back or make the view small.
+Chats with the same bot each work in a tab of their own and take turns. If one
+is busy for over 10 seconds, the bot in the other is told to try again.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 

@@ -14,6 +14,7 @@
   (the apps keep a fifth value) and
   [0079](0079-browser-for-bots-on-a-node.md) (a viewer in control may right
   click). Their texts are unchanged.
+- Amended in part by [0392](0392-zoom-the-desktop-app.md) (proposed, 2026-12-31): fixed zoom keys in the desktop apps.
 
 ## Context
 

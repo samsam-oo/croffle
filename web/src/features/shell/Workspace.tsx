@@ -26,6 +26,7 @@ import { AskingContext } from "../chat/asking/cards";
 import { useAsking } from "../chat/asking/useAsking";
 import { attachmentsOf } from "../chat/attachments";
 import { ChannelApprovals } from "../chat/ChannelApprovals";
+import { ChatHeader } from "../chat/ChatHeader";
 import { Conversation } from "../chat/Conversation";
 import { answering, ChatGuests } from "../chat/guests";
 import { ChatHistories } from "../chat/histories";
@@ -66,6 +67,7 @@ import { archiveIndex, chatTitle, isUnusedPrimary } from "../roster/explorer";
 import { Roster, type Relisted } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { useLeftViews } from "../screen/leftViews";
+import { raiseScreen } from "../screen/raise";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
@@ -167,10 +169,8 @@ interface Arrival {
   readonly inboxRail: boolean;
   /** On a narrow one, into or out of a detail. Tabs are peers. */
   readonly slide: PaneSlide | null;
-  /** The Inbox, over the chat list or another tab from the left, or off it. */
+  /** The Inbox on a wide one, over the chat list from the left or off it. */
   readonly sweep: PaneSlide | null;
-  /** That tab is Friends, which has to stay under the Inbox meanwhile. */
-  readonly overFriends: boolean;
 }
 
 /** How the page and the Inbox move from `last` to `next`. */
@@ -182,7 +182,7 @@ function arrive(
 ): Arrival {
   const { surface, wide, inboxRail } = next;
   const from = last.surface;
-  const still = { ...next, slide: null, sweep: null, overFriends: false };
+  const still = { ...next, slide: null, sweep: null };
   if (wide !== last.wide) return still;
   if (wide) {
     if (inboxRail === last.inboxRail) return { ...still, sweep: last.sweep };
@@ -192,31 +192,14 @@ function arrive(
     };
   }
   // Another page in the same pane doesn't stop the pane.
-  if (surface === from) {
-    const { slide, sweep, overFriends } = last;
-    return { ...next, slide, sweep, overFriends };
-  }
+  if (surface === from) return { ...still, slide: last.slide };
   // Settings lies over the other tabs, which stay as they are.
   if (surface === "settings" || from === "settings") return still;
-  if (surface === "chat" || from === "chat") {
-    // A contact is no step of the browser's.
-    if (pageShown && last.page !== next.page) return still;
-    return {
-      ...next,
-      slide: paneSlide(from === "chat"),
-      // On its way out it goes on. One coming in moves aside with the chat.
-      sweep: last.sweep?.leaves === true ? last.sweep : null,
-      overFriends: last.sweep !== null && last.overFriends,
-    };
-  }
-  if (pageShown) return still;
-  if (surface !== "inbox" && from !== "inbox")
-    return { ...still, sweep: last.sweep };
-  return {
-    ...still,
-    sweep: paneSlide(from === "inbox", "left"),
-    overFriends: from === "friends",
-  };
+  // The tabs take each other's place at once.
+  if (surface !== "chat" && from !== "chat") return still;
+  // A contact is no step of the browser's.
+  if (pageShown && last.page !== next.page) return still;
+  return { ...still, slide: paneSlide(from === "chat") };
 }
 
 /**
@@ -406,9 +389,9 @@ function AfterFirstFrame({
       onPointerCancel={() => {
         pressed.current = false;
       }}
-      className="flex shrink-0 items-center pane-header"
+      className="relative"
     >
-      {navigation}
+      <ChatHeader navigation={navigation}>{null}</ChatHeader>
     </div>
   );
 }
@@ -1228,7 +1211,6 @@ export function Workspace({
     inboxRail,
     slide: null,
     sweep: null,
-    overFriends: false,
   });
   // Decided before anything below that holds on to the page before it.
   let arrival = settledArrival;
@@ -1559,8 +1541,7 @@ export function Workspace({
           : null,
     entering,
   );
-  const friendsShown =
-    rootTab === "friends" || (arrival.overFriends && (sliding || sweeping));
+  const friendsShown = rootTab === "friends";
   const railCovered = !wide && focusView !== "list";
   const railHidden = railCovered || inboxRail || settingsOpen;
   /** The chat pane is off to the side, under no other. */
@@ -1574,22 +1555,16 @@ export function Workspace({
   const beneath = () =>
     (rootActive && !leaving
       ? [rail.current]
-      : [
-          rail.current,
-          tabs.current,
-          friendsPane.current,
-          inboxLeaving ? null : inboxPane.current,
-        ]
+      : [rail.current, tabs.current, friendsPane.current, inboxPane.current]
     ).filter((pane) => pane !== null);
   usePaneSlide(chatPane, beneath, arrival.slide, () => {
     setArrival((current) =>
       current.slide === null ? current : { ...current, slide: null },
     );
   });
-  // After the chat's, which takes over an Inbox it comes to lie on.
   usePaneSlide(
     inboxPane,
-    () => [rail.current, friendsPane.current].filter((pane) => pane !== null),
+    () => [rail.current].filter((pane) => pane !== null),
     arrival.sweep,
     () => {
       setArrival((current) =>
@@ -1617,7 +1592,6 @@ export function Workspace({
           inboxRail,
           slide: null,
           sweep: null,
-          overFriends: false,
         });
       });
     },
@@ -1850,13 +1824,10 @@ export function Workspace({
     ) {
       throw new Error(t("shell.act.noScreen"));
     }
-    showPage(
-      viewerPage(
-        BigInt(room.id),
-        { nodeId: action.node_id, botId: null },
-        leader.id,
-      ),
-    );
+    const sessionId = BigInt(room.id);
+    const target = { nodeId: action.node_id, botId: null };
+    raiseScreen(sessionId, target);
+    showPage(viewerPage(sessionId, target, leader.id));
   });
   useLocalAction("open_browser", (action) => {
     const { room, bot: leader } = showable(action.chat_id);
@@ -1883,6 +1854,7 @@ export function Workspace({
     if (node !== undefined && !openTo(node, botId)) {
       throw new Error(t("shell.act.botWithoutNode"));
     }
+    raiseScreen(sessionId, { nodeId, botId });
     showPage(viewerPage(sessionId, { nodeId, botId }, leader.id));
   });
   useLocalAction("new_chat", (action) => {
@@ -2245,8 +2217,8 @@ export function Workspace({
                   col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
                   focus-visible:outline-none
                   max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
-                  max-lg:edge-top max-lg:edge-right max-lg:edge-left
-                  max-lg:bg-sidebar max-lg:pane-layer
+                  max-lg:overscroll-contain max-lg:edge-top max-lg:edge-right
+                  max-lg:edge-left max-lg:bg-sidebar max-lg:pane-layer
                   lg:rail-list
                 `,
                 railCovered &&
@@ -2476,7 +2448,7 @@ export function Workspace({
               data-edge-back:shadow-md
             "
           >
-            <Hold still={entering || rootTab !== "friends"}>
+            <Hold still={entering}>
               <PaneContent>
                 <PeoplePane
                   people={{ ...people, contactPage: "home" }}
@@ -2487,7 +2459,7 @@ export function Workspace({
             </Hold>
           </div>
         ) : null}
-        {!wide && (rootTab === "inbox" || inboxLeaving) ? (
+        {rootTab === "inbox" ? (
           <div
             ref={inboxPane}
             role={inboxActive ? "main" : undefined}
@@ -2495,13 +2467,12 @@ export function Workspace({
             aria-hidden={!inboxActive || settingsOpen || undefined}
             tabIndex={-1}
             className="
-              inbox-over isolate col-start-1 row-start-1 flex min-h-0 min-w-0
-              flex-col edge-top edge-right edge-left bg-sidebar pane-layer
+              isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+              edge-top edge-right edge-left bg-sidebar pane-layer
               focus:outline-none
-              data-edge-back:shadow-md
             "
           >
-            <Hold still={entering || inboxLeaving}>
+            <Hold still={entering}>
               <PaneContent>{inboxContent}</PaneContent>
             </Hold>
           </div>
@@ -2689,7 +2660,16 @@ export function Workspace({
                 pane-leaves:grid-rows-subgrid
               `,
           )}
-        />
+        >
+          {/* Settings covers the strip above the rail, so it brings its own.
+              First by order: its page arrives through a portal. */}
+          {macWindow ? (
+            <div
+              data-tauri-drag-region=""
+              className="order-first rail-strip shrink-0"
+            />
+          ) : null}
+        </div>
       </PaneColumns>
       <ChannelApprovals
         engine={engine}

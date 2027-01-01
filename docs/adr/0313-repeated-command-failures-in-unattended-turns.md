@@ -16,6 +16,8 @@
   [0156](0156-stop-replies-that-run-away-with-tool-calls.md) and
   [0158](0158-tool-call-bursts-and-chat-rendering.md). Their limits stay as
   they are, and this is one more reason to end a reply in the same way.
+- Amended by
+  [0397](0397-tool-calls-wait-instead-of-being-refused.md) (proposed, 2026-12-31): other faults in a row no longer end a reply.
 - Unchanged: approvals, how many calls run at once
   ([0302](0302-parallel-tool-calls.md)), and how much of a command's output
   the bot gets.

@@ -1229,9 +1229,8 @@ function RoomLog({
       seeking === "missing" ? (
         <div
           className="
-            pointer-events-none absolute inset-x-0 top-2 z-sticky flex flex-wrap
-            justify-center gap-2 px-4
-            lg:top-16
+            pointer-events-none absolute inset-x-0 top-16 z-sticky flex
+            flex-wrap justify-center gap-2 px-4
             chat-narrow:top-24
           "
         >

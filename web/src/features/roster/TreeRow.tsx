@@ -636,7 +636,7 @@ export function TreeRow({
               folder &&
                 `
                   lg:pointer-fine:pointer-events-auto
-                  lg:pointer-fine:short-control
+                  lg:pointer-fine:short-control lg:pointer-fine:w-6
                 `,
             )}
           >

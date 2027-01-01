@@ -608,8 +608,11 @@ async function archivedChats(page) {
 }
 
 /** The button restoring the archived chat or folder `title`. */
-function restore(scope, title) {
-  return scope.getByRole("button", { name: `Restore ${title}`, exact: true });
+function restore(scope, title, kind = "chat") {
+  return scope.getByRole("button", {
+    name: `Restore ${kind}: ${title}`,
+    exact: true,
+  });
 }
 
 /**
@@ -1236,7 +1239,7 @@ export async function checkChatExplorer(page, kit) {
     return (await archived.items.count()) === 1;
   });
   await folderItem.getByRole("button", { name: /^Ideas Folder /u }).click();
-  await restore(archived.shown, "Ideas").click();
+  await restore(archived.shown, "Ideas", "folder").click();
   await visible(
     archived.shown.getByText("No archived chats.", { exact: true }),
   );
@@ -2292,7 +2295,7 @@ export async function checkChatExplorer(page, kit) {
       ...draftControls,
       "the account and model": chatPicker(page),
     });
-    await checkNewChatLayout(page);
+    await checkNewChatLayout(page, true);
     await screenshot(page, shots, "explorer-draft-short");
   } finally {
     await page.setViewportSize(NARROW);

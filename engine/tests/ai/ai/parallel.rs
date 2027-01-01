@@ -2,7 +2,7 @@
 //! nodes that answer only when told: calls that cannot affect each other run
 //! at the same time, shown by each reaching its node while the other still
 //! waits there; the others keep their order. Each outcome names its call, a
-//! Stop ends them all, and the limits on failing calls still hold.
+//! Stop ends them all, and calls that fail together leave the turn running.
 
 use std::time::Duration;
 
@@ -466,18 +466,23 @@ async fn a_repeated_command_failure_ends_only_an_unwatched_turn() {
     }
 }
 
+/// Each of them fails for itself: the model is told that calls keep failing,
+/// and the turn goes on.
 #[tokio::test(flavor = "multi_thread")]
-async fn failing_calls_sent_together_still_end_the_turn() {
+async fn failing_calls_sent_together_leave_the_turn_running() {
     for provider in ["codex", "claude"] {
         // No such node.
         let reads = |_: &[i64]| (0..8).map(|file| format!("/read@999 {file}")).collect();
         let setup = Setup::start(provider, ApprovalMode::Auto, 0, reads).await;
         let turn = setup.env.say("read them").await;
-        turn.assert_failed("runaway");
+        turn.assert_reply("tools done");
         let failed = turn.outcomes();
-        assert!((4..8).contains(&failed.len()), "{provider}: {failed:?}");
+        assert_eq!(failed.len(), 8, "{provider}: {failed:?}");
         assert!(failed.iter().all(|(_, fault)| *fault == "invalid"));
-        setup.env.fakes.assert_stopped(provider, "alpha").await;
+        let answers = answers(&setup.env, provider);
+        assert!(answers.iter().all(|(_, text)| text.starts_with("invalid")));
+        let noted = answers.iter().filter(|(_, text)| text != "invalid");
+        assert_eq!(noted.count(), 2, "{provider}: {answers:?}");
         setup.finish().await;
     }
 }

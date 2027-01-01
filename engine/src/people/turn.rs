@@ -233,26 +233,28 @@ async fn drive(
                     match limits.arrived(Instant::now()) {
                         Verdict::Run => {}
                         Verdict::Refuse => {
-                            let _ = reply.send(Err(Fault::Runaway));
+                            let _ = reply.send(Err(Fault::Runaway.into()));
                             continue;
                         }
                         Verdict::End => return Err(turn.overrun(&limits)),
                     }
-                    let mut call = pin!(execute(turn, &focus, &action));
-                    let result = loop {
-                        tokio::select! {
-                            result = &mut call => break result,
-                            _ = pace.tick() => parts.show(state, local, &text).await?,
+                    let result = {
+                        let mut call = pin!(execute(turn, &focus, &mut limits, &action));
+                        loop {
+                            tokio::select! {
+                                result = &mut call => break result,
+                                _ = pace.tick() => parts.show(state, local, &text).await?,
+                            }
                         }
                     };
-                    if limits.finished(&result) || limits.repeated(focus.repeated()) {
+                    if limits.repeated(focus.repeated()) {
                         return Err(turn.overrun(&limits));
                     }
-                    let _ = reply.send(result);
+                    let _ = reply.send(limits.finished(tools::identity(&action), result));
                 }
                 Some(Piece::Web { label, failed }) => {
                     text.clear();
-                    if limits.web_ran() {
+                    if limits.web_ran(Instant::now()) {
                         return Err(turn.overrun(&limits));
                     }
                     let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
@@ -292,13 +294,21 @@ async fn drive(
     }
 }
 
-/// Runs one tool call while the turn may go on, however long it waits for a
-/// device.
-async fn execute(turn: &Turn, focus: &tools::Focus, action: &str) -> Result<ToolOutput, Fault> {
+/// Runs one tool call while the turn may go on, however long it waits for its
+/// place in the pace of `limits` or for a device.
+async fn execute(
+    turn: &Turn,
+    focus: &tools::Focus,
+    limits: &mut Limits,
+    action: &str,
+) -> Result<ToolOutput, Fault> {
     turn.check().await?;
     let call = tools::Call::default();
     let context = turn.context(&call);
-    let mut execute = pin!(tools::execute(&context, focus, action));
+    let mut execute = pin!(async {
+        limits.paced().await;
+        tools::execute(&context, focus, action).await
+    });
     let mut poll = time::interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {

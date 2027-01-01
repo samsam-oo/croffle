@@ -13,6 +13,8 @@
 //!
 //! Folders hold any chats and nest up to eight deep. Each nested folder
 //! includes its `parent_id` in the response; roots omit it.
+//! `closed` is whether the user closed the folder, on whichever device; it
+//! hides nothing.
 //! `archived` marks only the item itself: clients hide what lies in an
 //! archived folder, and an archived chat stays usable. Nothing is deleted.
 //! `hidden` marks a chat that goes on out of the list (module
@@ -42,7 +44,7 @@
 //! them there.
 //!
 //! - `GET /api/chat/tree` answers `{"folders":[{"id":n,"title":"…",
-//!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
+//!   "archived":bool,"closed":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,"hidden":bool,
 //!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
 //!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n,
@@ -92,6 +94,7 @@
 //!   - `{"op":"pin","id":n,"pinned":bool}` pins a chat;
 //!   - `{"op":"archive","kind":"chat"|"folder","id":n,"archived":bool}`;
 //!     archiving a hidden chat ends its hiding;
+//!   - `{"op":"fold","id":n,"closed":bool}` closes or opens a folder;
 //!   - `{"op":"hide","id":n,"hidden":bool}` hides a chat or shows it again;
 //!     hiding an archived chat takes it out of the archive;
 //!   - `{"op":"organize"}` files loose chats and puts folders first at
@@ -227,7 +230,8 @@ const FRIENDS: &str = concat!(
      FROM croffle.chat_sessions s WHERE s.room IS NOT NULL AND NOT s.channel_only",
 );
 
-const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
+const FOLDERS: &str =
+    "SELECT id, title, archived, closed, parent_id FROM croffle.chat_folders ORDER BY id";
 
 /// With `$1`, only the rooms that are none of [`FRIENDS`].
 const ROOMS: &str = "\
@@ -290,6 +294,7 @@ struct Folder {
     id: i64,
     title: String,
     archived: bool,
+    closed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_id: Option<i64>,
 }
@@ -381,6 +386,10 @@ pub enum Change {
         id: i64,
         archived: bool,
     },
+    Fold {
+        id: i64,
+        closed: bool,
+    },
     Hide {
         id: i64,
         hidden: bool,
@@ -437,6 +446,7 @@ const MOVE_CHAT: &str = "UPDATE croffle.chat_sessions SET folder_id = $2, placed
 /// Updating the view excludes closed rooms and worker copies just as on read.
 const MOVE_ROOM: &str = "UPDATE croffle.roster_rooms SET folder_id = $2 WHERE roster_id = $1";
 const PIN: &str = "UPDATE croffle.chat_sessions SET pinned = $2 WHERE id = $1 AND NOT channel_only";
+const FOLD: &str = "UPDATE croffle.chat_folders SET closed = $2 WHERE id = $1";
 /// Shown again, a chat leaves an archived folder for the root, as
 /// [`UNARCHIVE`] does, or it would go from one hidden place to another.
 const HIDE: &str = "\
@@ -595,6 +605,7 @@ pub async fn apply(
             | Change::Archive { archived: true, .. }
             | Change::Hide { hidden: true, .. }
     );
+    let fold = matches!(change, Change::Fold { .. });
     let id = match change {
         Change::Chat {
             bot_id,
@@ -639,6 +650,7 @@ pub async fn apply(
         Change::Archive { kind, id, archived } => {
             update(&mut tx, kind.archive(), id, archived).await?
         }
+        Change::Fold { id, closed } => update(&mut tx, FOLD, id, closed).await?,
         Change::Hide { id, hidden } => update(&mut tx, HIDE, id, hidden).await?,
         // `post` runs these itself.
         Change::Organize {} | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
@@ -646,9 +658,14 @@ pub async fn apply(
     if hides {
         super::notice::drop_ineligible(&mut tx).await?;
     }
-    events::append_in(&mut tx, device, notice()).await?;
+    let event = events::append_in(&mut tx, device, notice()).await?;
     tx.commit().await?;
-    state.events.notify();
+    if fold {
+        // Its event alone has each device read the tree, and only once.
+        state.events.notify_of(&event.kind);
+    } else {
+        state.events.notify();
+    }
     Ok(id)
 }
 

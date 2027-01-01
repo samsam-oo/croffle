@@ -129,6 +129,41 @@ describe("HTTPS Web Push", () => {
     expect(enableBrowserPush).not.toHaveBeenCalled();
   });
 
+  it("sends a test by Web Push and explains a missing setup", async () => {
+    vi.mocked(checkBrowserPush).mockResolvedValue(true);
+    const outcomes: unknown[] = [
+      { result: "sent", generic: false },
+      { result: "not_configured" },
+    ];
+    const tests: unknown[] = [];
+    const settings = fetch;
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+      if (path === "/api/notifications")
+        return Promise.resolve(
+          Response.json({ gateway: null, enabled: false, test: true }),
+        );
+      if (path !== "/api/notifications/test") return settings(path, init);
+      tests.push(init.body);
+      return Promise.resolve(Response.json(outcomes.shift()));
+    });
+    render(<Page />);
+    expect(await screen.findByRole("switch", ALERTS)).toBeChecked();
+    const send = screen.getByRole("button", {
+      name: "Send a test notification",
+    });
+    fireEvent.click(send);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Test sent. If it does not appear soon",
+      );
+    });
+    fireEvent.click(send);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "only over HTTPS",
+    );
+    expect(tests).toEqual(['{"web":true}', '{"web":true}']);
+  });
+
   it("ends push for the old key when the device is revoked", () => {
     disconnectNotifications(KEY, true);
     expect(disableBrowserPush).toHaveBeenCalledExactlyOnceWith(KEY);

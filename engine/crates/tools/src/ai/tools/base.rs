@@ -309,7 +309,7 @@ pub use focus::Focus;
 pub use images::{Drawing, Loss, post as post_images};
 pub use room::Calls;
 pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
-pub use streak::stop_from_env as repeat_stop;
+pub use streak::{Identity, identity, stop_from_env as repeat_stop};
 
 /// Database poll while waiting for a decision, for decisions made on other
 /// engine instances and for cancellation of the turn.
@@ -1372,10 +1372,10 @@ pub async fn logged(context: &Context<'_>, action: &str) -> Result<i64, Fault> {
 pub async fn append(context: &Context<'_>, device: i64, event: v1::Event) -> Result<i64, Fault> {
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
-    let cursor = events::append_in(&mut tx, device, event).await?.cursor;
+    let event = events::append_in(&mut tx, device, event).await?;
     tx.commit().await?;
-    context.events.notify();
-    Ok(cursor)
+    context.events.notify_of(&event.kind);
+    Ok(event.cursor)
 }
 
 /// Closes every approval `turn` left pending, and any an earlier AI turn of

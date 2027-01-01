@@ -25,7 +25,9 @@ import {
 import {
   Button,
   Dialog,
+  DialogBody,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -360,6 +362,7 @@ export function ChatContext({
       ) : null}
       <DialogContent
         aria-describedby={undefined}
+        className="focus:outline-none"
         onOpenAutoFocus={(event) => {
           // Opening a status view must not put a paid action under Enter.
           if (event.currentTarget instanceof HTMLElement) {
@@ -371,128 +374,129 @@ export function ChatContext({
         <DialogHeader>
           <DialogTitle>{t("chat.context.title")}</DialogTitle>
         </DialogHeader>
-        {reading !== null && meter !== null ? (
-          <>
-            <div
-              className="
-                flex flex-col gap-2 rounded-xl bg-muted p-4 text-base
-                wrap-anywhere
-                lg:text-sm
-              "
-            >
+        <DialogBody>
+          {reading !== null && meter !== null ? (
+            <>
               <div
                 className="
-                  flex items-center gap-2 font-medium
-                  max-lg:text-lg
+                  flex flex-col gap-2 rounded-xl bg-muted p-4 text-base
+                  wrap-anywhere
+                  lg:text-sm
                 "
               >
-                <Meter reading={reading} fraction={meter.fraction} />
-                <span className="min-w-0">
-                  {name ??
-                    t(
-                      account === undefined
-                        ? "chat.context.chat"
-                        : "chat.context.account",
-                    )}
-                </span>
+                <div
+                  className="
+                    flex items-center gap-2 font-medium
+                    max-lg:text-lg
+                  "
+                >
+                  <Meter reading={reading} fraction={meter.fraction} />
+                  <span className="min-w-0">
+                    {name ??
+                      t(
+                        account === undefined
+                          ? "chat.context.chat"
+                          : "chat.context.account",
+                      )}
+                  </span>
+                </div>
+                <p className="tabular-nums">{meter.label}</p>
+                {reading.kind !== null ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t(methods[reading.kind])}
+                    {reading.at === null ? null : ` · ${dateTime(reading.at)}`}
+                    {reading.before === null
+                      ? null
+                      : ` · ${t("chat.context.before", { tokens: reading.before })}`}
+                    {` · ${t("chat.context.total", { times: reading.count })}`}
+                  </p>
+                ) : null}
+                <p role="status">{status}</p>
+                <Button
+                  className="
+                    self-start
+                    max-lg:text-base
+                  "
+                  disabled={
+                    locked ||
+                    replying ||
+                    !reading.canCompact ||
+                    name === undefined
+                  }
+                  onClick={() => {
+                    void update("compact");
+                  }}
+                >
+                  {t("chat.context.compact")}
+                </Button>
               </div>
-              <p className="tabular-nums">{meter.label}</p>
-              {reading.kind !== null ? (
-                <p className="text-xs text-muted-foreground">
-                  {t(methods[reading.kind])}
-                  {reading.at === null ? null : ` · ${dateTime(reading.at)}`}
-                  {reading.before === null
-                    ? null
-                    : ` · ${t("chat.context.before", { tokens: reading.before })}`}
-                  {` · ${t("chat.context.total", { times: reading.count })}`}
-                </p>
-              ) : null}
-              <p role="status">{status}</p>
-              <Button
+              <div
                 className="
-                  self-start
-                  max-lg:text-base
+                  flex flex-col gap-3 text-lg wrap-anywhere
+                  lg:text-sm
                 "
-                disabled={
-                  locked ||
-                  replying ||
-                  !reading.canCompact ||
-                  name === undefined
-                }
-                onClick={() => {
-                  void update("compact");
-                }}
               >
-                {t("chat.context.compact")}
-              </Button>
-            </div>
-            <div
-              className="
-                flex flex-col gap-3 text-lg wrap-anywhere
-                lg:text-sm
-              "
-            >
-              <h3 className="font-medium">{t("chat.context.bot", { bot })}</h3>
-              <div className="flex items-center justify-between gap-3">
-                <span>{t("chat.context.autoCompact")}</span>
-                <Switch
-                  label={t("chat.context.autoCompact")}
-                  checked={reading.autoCompact}
-                  disabled={locked}
-                  onCheckedChange={(autoCompact) => {
-                    void update({ autoCompact });
-                  }}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <span>{t("chat.context.keepWarm")}</span>
-                <Switch
-                  label={t("chat.context.keepWarm")}
-                  checked={reading.keepWarm}
-                  disabled={locked}
-                  onCheckedChange={(keepWarm) => {
-                    void update({ keepWarm });
-                  }}
-                />
-              </div>
-              {reading.recall === null ? null : (
+                <h3 className="font-medium">
+                  {t("chat.context.bot", { bot })}
+                </h3>
                 <div className="flex items-center justify-between gap-3">
-                  <span>{t("chat.context.recall")}</span>
+                  <span>{t("chat.context.autoCompact")}</span>
                   <Switch
-                    label={t("chat.context.recall")}
-                    checked={reading.recall}
+                    label={t("chat.context.autoCompact")}
+                    checked={reading.autoCompact}
                     disabled={locked}
-                    onCheckedChange={(recall) => {
-                      void update({ recall });
+                    onCheckedChange={(autoCompact) => {
+                      void update({ autoCompact });
                     }}
                   />
                 </div>
-              )}
-            </div>
-          </>
-        ) : error === null ? (
-          <p role="status">{t("chat.context.loading")}</p>
-        ) : null}
-        {error === null ? null : (
-          <p
-            role="alert"
-            className="
-              text-base text-destructive
-              lg:text-sm
-            "
-          >
-            {t(error)}
-          </p>
-        )}
+                <div className="flex items-center justify-between gap-3">
+                  <span>{t("chat.context.keepWarm")}</span>
+                  <Switch
+                    label={t("chat.context.keepWarm")}
+                    checked={reading.keepWarm}
+                    disabled={locked}
+                    onCheckedChange={(keepWarm) => {
+                      void update({ keepWarm });
+                    }}
+                  />
+                </div>
+                {reading.recall === null ? null : (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("chat.context.recall")}</span>
+                    <Switch
+                      label={t("chat.context.recall")}
+                      checked={reading.recall}
+                      disabled={locked}
+                      onCheckedChange={(recall) => {
+                        void update({ recall });
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            </>
+          ) : error === null ? (
+            <p role="status">{t("chat.context.loading")}</p>
+          ) : null}
+          {error === null ? null : (
+            <p
+              role="alert"
+              className="
+                text-base text-destructive
+                lg:text-sm
+              "
+            >
+              {t(error)}
+            </p>
+          )}
+        </DialogBody>
         {error !== null || (waiting && poll >= POLLS) ? (
-          <Button
-            variant="secondary"
-            disabled={locked}
-            onClick={refresh}
-            className="max-lg:text-base"
-          >
-            {t("chat.context.refresh")}
-          </Button>
+          <DialogFooter>
+            <Button variant="secondary" disabled={locked} onClick={refresh}>
+              {t("chat.context.refresh")}
+            </Button>
+          </DialogFooter>
         ) : null}
       </DialogContent>
     </Dialog>

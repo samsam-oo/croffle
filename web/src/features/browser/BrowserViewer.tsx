@@ -11,11 +11,13 @@ import { flushSync } from "react-dom";
 
 import { particle, t } from "../../i18n";
 import { apple, Button, cn, Textarea } from "../../ui";
+import { zoomKey, type ZoomStep } from "../../zoom";
 import { useLocalAction } from "../chat/manageLocal";
 import type { Bot } from "../connection";
 import { MonitorFrame, ViewerNotice } from "../screen/Monitor";
 import {
   useViewerLayout,
+  useViewerMotion,
   ViewerContent,
   type ViewerProps,
   type ViewerStatus,
@@ -32,8 +34,6 @@ import {
   pictureZoom,
   typedParts,
   webAddress,
-  zoomKey,
-  type ZoomStep,
 } from "./input";
 import { painter } from "./painter";
 import {
@@ -82,15 +82,43 @@ interface Press {
 }
 
 /**
- * What the view of `bot`'s browser does. `worker` is the bot that acts there
- * now, if one does, and `elsewhere` that the picture is of another tab than
- * the one it acts in.
+ * Where the bot acts now, by the `tab` shown: in it (`here`), in another one,
+ * or in none. The tabs tell of every chat's work; `working` is that of the
+ * chat the view is in, which also counts where they do not tell.
+ */
+function workplace(
+  tab: BrowserTab | undefined,
+  tabs: readonly BrowserTab[],
+  chat: string,
+  working: boolean,
+): "here" | "elsewhere" | null {
+  if (tab?.busy === true) {
+    return "here";
+  }
+  if (tabs.some(({ busy }) => busy)) {
+    return "elsewhere";
+  }
+  if (!working) {
+    return null;
+  }
+  return (
+    tabs.some((other) => other.chat === chat)
+      ? tab?.chat === chat
+      : tab?.active !== false
+  )
+    ? "here"
+    : "elsewhere";
+}
+
+/**
+ * What the view of `bot`'s browser does. `work` is where the bot acts, and
+ * `chat` what the chat is called that has the tab shown, if one has.
  */
 function viewStatus(
   { phase, page, control, settling }: BrowserState,
   bot: Bot,
-  worker: Bot | null,
-  elsewhere: boolean,
+  work: ReturnType<typeof workplace>,
+  chat: string | null,
 ): ViewerStatus {
   if (phase === "failed") {
     return { label: t("screen.disconnected"), tone: "failed" };
@@ -123,14 +151,22 @@ function viewStatus(
   if (page === null) {
     return { label: t("browser.status.starting"), tone: "pending" };
   }
-  if (worker === null) {
+  if (work === null) {
     return { label: t("screen.viewOnly"), tone: "idle" };
   }
-  const who = particle(worker.name, "이", "가");
+  if (work === "here" && chat !== null) {
+    return {
+      label: t("browser.working"),
+      tone: "working",
+      work: { bot: bot.name, chat: chat === bot.name ? null : chat },
+    };
+  }
+  const who = particle(bot.name, "이", "가");
   return {
-    label: elsewhere
-      ? t("browser.status.elsewhere", { who })
-      : t("screen.working", { who }),
+    label:
+      work === "elsewhere"
+        ? t("browser.status.elsewhere", { who })
+        : t("screen.working", { who }),
     tone: "working",
   };
 }
@@ -141,7 +177,8 @@ function viewStatus(
  * It is view only until the user takes control in the large view; the bot
  * cannot use the browser meanwhile. Without control the user can look at other
  * tabs, which leaves the bot in its own. Leaving the large view gives control
- * back, or takes back the request for it, and follows the bot again.
+ * back, or takes back the request for it, and follows the bot again: in the tab
+ * of the chat the view is in, where the engine tells which one that is.
  * Unmounting ends the connection. A lost one is not resumed by itself. The
  * parent remounts it (through `key`) for a new session, bot, or browser, and
  * takes it away once the engine ended it because nobody used the browser
@@ -154,6 +191,8 @@ function viewStatus(
 export function BrowserViewer({
   bot,
   nodeId,
+  chat,
+  chatTitle,
   title,
   deviceKey,
   expanded,
@@ -165,6 +204,10 @@ export function BrowserViewer({
   readonly bot: Bot;
   /** Null for the default browser. */
   readonly nodeId: number | null;
+  /** The ID of the chat the view is in. */
+  readonly chat: string;
+  /** What the chat with this ID is called; null for one unknown here. */
+  readonly chatTitle: (chat: string) => string | null;
   readonly onIdle: () => void;
   readonly onUse?: () => void;
 }) {
@@ -248,6 +291,7 @@ export function BrowserViewer({
     const opened = openBrowser({
       nodeId,
       botId: BigInt(botId),
+      chat,
       deviceKey,
       draw: painter(canvas, setBlank),
       onState: setState,
@@ -263,7 +307,12 @@ export function BrowserViewer({
       opened.close();
       session.current = null;
     };
-  }, [nodeId, botId, deviceKey]);
+  }, [nodeId, botId, chat, deviceKey]);
+
+  // Drawing on the way would hold up the zoom.
+  useViewerMotion((moving) => {
+    session.current?.hold(moving);
+  });
 
   useEffect(() => {
     if (!expanded) {
@@ -349,7 +398,8 @@ export function BrowserViewer({
 
   /** Changes the page's zoom, from the one its picture shows. */
   const zoom = (step: ZoomStep) => {
-    const from = askedZoom.current ?? pictureZoom(canvas.current?.width ?? 0);
+    const from =
+      askedZoom.current ?? pictureZoom(canvas.current?.width ?? 0, page?.width);
     const percent = nextZoom(from, step);
     if (percent !== from) {
       if (composing.current) {
@@ -600,10 +650,15 @@ export function BrowserViewer({
   /** The tab in view has no page, which the start screen says. */
   const empty = url === BLANK_URL && (blank || tab !== drawnTab);
   const reason = held ? null : t("browser.needsControl");
+  const chatOf = (one: BrowserTab | undefined) =>
+    one === undefined || one.chat === null
+      ? null
+      : (chatTitle(one.chat) ?? bot.name);
   const tabActions: TabActions = {
     tabs,
     pictured: tab,
     bot,
+    chatOf,
     held,
     canShow: held || (live && page?.named === true),
     reason,
@@ -657,7 +712,12 @@ export function BrowserViewer({
   return (
     <ViewerContent
       title={title}
-      status={viewStatus(state, bot, worker, tab?.active === false)}
+      status={viewStatus(
+        state,
+        bot,
+        workplace(tab, tabs, chat, worker !== null),
+        chatOf(tab),
+      )}
       interactive={held}
       onExit={giveBack}
       control={

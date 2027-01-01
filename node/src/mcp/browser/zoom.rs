@@ -23,9 +23,9 @@ use super::{Action, Browser, State, turn};
 /// The zooms in percent, the same closed list as in the engine and the app.
 pub(super) const ZOOMS: [u64; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 const FULL: u64 = 100;
-/// agent-browser's window. Its page is as wide, but where Chrome counts its
-/// own controls as part of the window it is less high.
-const WINDOW: (u64, u64) = (1_280, 720);
+/// Chrome's window, as in [`super::CHROME_ARGS`]. Its page is as wide, but
+/// where Chrome counts its own controls as part of the window it is less high.
+pub(super) const WINDOW: (u64, u64) = (1_536, 864);
 
 /// What is known of the viewports of a bot's Chrome. A new Chrome starts at
 /// 100 %; what is left here from the one before then costs one command.
@@ -178,10 +178,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_window_is_the_one_chrome_starts_with_and_fits_at_every_zoom() {
+        let size = format!("--window-size={},{}", WINDOW.0, WINDOW.1);
+        assert!(super::super::CHROME_ARGS.split('\n').any(|arg| arg == size));
+        for percent in ZOOMS {
+            let (width, height) = Zoom::default().size(percent);
+            assert!(width.max(height) <= super::super::MAX_PIXELS, "{percent}");
+        }
+    }
+
+    #[test]
     fn a_jpeg_names_its_size_behind_other_segments() {
         let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2];
-        jpeg.extend([0xff, 0xc0, 0, 17, 8, 2, 121, 5, 0, 3]);
-        assert_eq!(jpeg_size(&jpeg), Some((1_280, 633)));
+        jpeg.extend([0xff, 0xc0, 0, 17, 8, 3, 9, 6, 0, 3]);
+        assert_eq!(jpeg_size(&jpeg), Some((1_536, 777)));
         for end in 0..jpeg.len() - 1 {
             assert_eq!(jpeg_size(&jpeg[..end]), None);
         }

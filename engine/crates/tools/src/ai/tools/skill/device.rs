@@ -3,15 +3,20 @@
 //! never a node, and never for the agent, whose `/skill` has its own
 //! operations.
 //!
-//! `list` answers the shared skills. Everything else takes the ID of any skill
-//! that is not archived, shared or one bot's; those of a deleted bot are gone
-//! unless they are shared. Unlike `/skill`, a request here is the user's own
-//! choice of the exact version, so enabling and sharing ask nobody, and a
-//! binding names the device but no approval.
+//! `list` answers the shared skills, filtered, sorted, counted and paged here.
+//! Everything else takes the ID of any skill that is not archived, shared or
+//! one bot's; those of a deleted bot are gone unless they are shared. Unlike
+//! `/skill`, a request here is the user's own choice of the exact version, so
+//! enabling and sharing ask nobody, and a binding names the device but no
+//! approval.
 //!
 //! [`execute`] runs each request in one transaction, which locks the active
 //! device first, then the skill, and appends one `document_changed` event if
-//! it changed anything.
+//! it changed anything. A `batch` does what `enable`, `disable`, `delete` or
+//! `visibility` does to each of up to [`MAX_BATCH`] skills in one such
+//! transaction, where a skill that fails keeps its state and stops no other.
+
+use std::collections::HashMap;
 
 use crate::db::PgPool;
 use crate::documents::skills::{audience, skill};
@@ -20,7 +25,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction};
+use sqlx::{Acquire, Postgres, Transaction};
 
 use super::super::parse;
 use super::{
@@ -34,6 +39,9 @@ use crate::http::{self, MAX_IDEA_BYTES};
 use crate::services::Services;
 use crate::{Fault, api};
 
+/// The most skills of one `batch`.
+const MAX_BATCH: usize = 100;
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -43,6 +51,11 @@ enum Request {
         #[serde(default)]
         include_private: bool,
         q: Option<String>,
+        enabled: Option<bool>,
+        visibility: Option<Visibility>,
+        bot_id: Option<i64>,
+        #[serde(default)]
+        sort: Sort,
     },
     Read {
         id: i64,
@@ -98,6 +111,47 @@ enum Request {
         visibility: Visibility,
         bot_ids: Option<Vec<i64>>,
     },
+    Batch {
+        action: Action,
+        skills: Vec<Target>,
+        visibility: Option<Visibility>,
+        bot_ids: Option<Vec<i64>>,
+    },
+}
+
+/// How `list` orders its skills.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Sort {
+    #[default]
+    Title,
+    Updated,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Enable,
+    Disable,
+    Delete,
+    Visibility,
+}
+
+/// One skill of a `batch`, at the version the user saw.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    id: i64,
+    version: i64,
+}
+
+/// What [`change`] does to a skill, alone or in a `batch`.
+enum Change {
+    Enable,
+    Disable,
+    Delete,
+    /// With the recipients of [`Visibility::recipients`].
+    Visibility(Visibility, Option<Vec<i64>>),
 }
 
 /// The owner always retains access; selected is a closed set, even when empty.
@@ -112,6 +166,15 @@ enum Visibility {
 impl Visibility {
     fn shared(self) -> bool {
         !matches!(self, Self::Owner)
+    }
+
+    /// As [`audience`] names it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Selected => "selected",
+            Self::All => "all",
+        }
     }
 
     /// Reject ambiguous legacy/new requests rather than silently widening.
@@ -147,14 +210,22 @@ macro_rules! updated {
     };
 }
 
+/// SQL condition that skill `d` is on at its current version.
+macro_rules! active {
+    () => {
+        "EXISTS (SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = d.bot_id \
+         AND a.document_id = d.id AND a.version = d.version)"
+    };
+}
+
 /// The Skill answer of document `d`, without its content.
 macro_rules! view {
     () => {
         concat!(
             "jsonb_build_object('id', d.id, 'version', d.version, 'title', d.title, \
-             'summary', d.summary, 'enabled', EXISTS (\
-             SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = d.bot_id \
-             AND a.document_id = d.id AND a.version = d.version), 'shared', (d.shared OR d.skill_bot_ids IS NOT NULL), \
+             'summary', d.summary, 'enabled', ",
+            active!(),
+            ", 'shared', (d.shared OR d.skill_bot_ids IS NOT NULL), \
              'bot_id', (SELECT b.id FROM croffle.bots b WHERE b.id = d.bot_id), ",
             audience!("d"),
             ", 'updated_at', ",
@@ -173,19 +244,35 @@ macro_rules! past {
     };
 }
 
+/// `$5` filters by `enabled` only after `matching`, whose rows are counted both
+/// ways. `$8` sorts by the newest change instead of the title.
 const LIST: &str = concat!(
-    "WITH matching AS MATERIALIZED (SELECT d.id FROM croffle.documents d \
+    "WITH matching AS MATERIALIZED (SELECT d.id, lower(d.title) AS name, d.updated_at, ",
+    active!(),
+    " AS enabled FROM croffle.documents d \
      WHERE ($3::boolean OR d.shared OR d.skill_bot_ids IS NOT NULL) AND ",
     reached!(),
     " AND ($4::text IS NULL OR strpos(lower(d.title), lower($4)) > 0 \
        OR strpos(lower(d.summary), lower($4)) > 0 OR strpos(lower(d.content), lower($4)) > 0 \
        OR EXISTS (SELECT 1 FROM croffle.bots b WHERE croffle.document_reachable(d, b.id) \
-           AND strpos(lower(b.name), lower($4)) > 0))) \
-     SELECT jsonb_build_object('total', (SELECT count(*) FROM matching), \
-     'items', COALESCE((SELECT jsonb_agg(p.skill ORDER BY p.name, p.id) FROM (SELECT ",
+           AND strpos(lower(b.name), lower($4)) > 0)) \
+     AND ($6::text IS NULL OR jsonb_build_object(",
+    audience!("d"),
+    ")->>'visibility' = $6) \
+     AND ($7::bigint IS NULL OR (croffle.document_reachable(d, $7) \
+       AND EXISTS (SELECT 1 FROM croffle.bots b WHERE b.id = $7)))), \
+     page AS (SELECT id, row_number() OVER (ORDER BY CASE WHEN $8::boolean THEN updated_at END DESC, \
+       CASE WHEN $8 THEN id END DESC, name, id) AS place \
+       FROM matching WHERE $5::boolean IS NULL OR enabled = $5 \
+       ORDER BY place LIMIT $2 OFFSET $1) \
+     SELECT jsonb_build_object(\
+     'total', count(*) FILTER (WHERE $5 IS NULL OR enabled = $5), \
+     'enabled', count(*) FILTER (WHERE enabled), \
+     'disabled', count(*) FILTER (WHERE NOT enabled), \
+     'items', COALESCE((SELECT jsonb_agg(",
     view!(),
-    " AS skill, lower(d.title) AS name, d.id FROM matching m JOIN croffle.documents d USING (id) \
-     ORDER BY lower(d.title), d.id LIMIT $2 OFFSET $1) p), '[]'::jsonb))"
+    " ORDER BY p.place) FROM page p JOIN croffle.documents d USING (id)), '[]'::jsonb)) \
+     FROM matching"
 );
 
 const READ: &str = concat!(
@@ -238,7 +325,8 @@ pub async fn handle(State(state): State<Services>, request: HttpRequest) -> Resp
 /// The answer to `body` for `device`. `Invalid` for anything malformed, an
 /// unknown skill or bot, and credential-shaped text; `Conflict` for a stale
 /// version and a name already taken; `Limited` for a text too long to enable;
-/// `Unauthorized` for a revoked device.
+/// `Unauthorized` for a revoked device. In a `batch` the first three, when they
+/// concern one skill, are in the answer instead.
 pub async fn execute(
     pool: &PgPool,
     events: &Events,
@@ -256,12 +344,17 @@ pub async fn execute(
             limit,
             include_private,
             q,
+            enabled,
+            visibility,
+            bot_id,
+            sort,
         } => {
             page(offset, limit)?;
             let query = q.as_deref().map(str::trim);
             if q.as_deref()
                 .is_some_and(|q| q.chars().any(char::is_control))
                 || query.is_some_and(|q| !(1..=256).contains(&q.chars().count()))
+                || bot_id.is_some_and(|bot| bot <= 0)
             {
                 return Err(Fault::Invalid);
             }
@@ -269,7 +362,11 @@ pub async fn execute(
                 .bind(offset)
                 .bind(limit)
                 .bind(include_private)
-                .bind(query);
+                .bind(query)
+                .bind(enabled)
+                .bind(visibility.map(Visibility::name))
+                .bind(bot_id)
+                .bind(matches!(sort, Sort::Updated));
             return Ok(listed.fetch_one(&mut *tx).await?);
         }
         Request::Read { id, version } => {
@@ -333,14 +430,15 @@ pub async fn execute(
             (id, changed.then_some(reach(&skill)))
         }
         Request::Enable { id, version } => {
-            let skill = lock(&mut tx, id, version).await?;
-            let changed = switch(&mut tx, &skill, true, device).await?;
-            (id, changed.then_some(reach(&skill)))
+            let target = Target { id, version };
+            (id, change(&mut tx, device, &target, &Change::Enable).await?)
         }
         Request::Disable { id, version } => {
-            let skill = lock(&mut tx, id, version).await?;
-            let changed = switch(&mut tx, &skill, false, device).await?;
-            (id, changed.then_some(reach(&skill)))
+            let target = Target { id, version };
+            (
+                id,
+                change(&mut tx, device, &target, &Change::Disable).await?,
+            )
         }
         Request::Promote { id, version } => {
             let skill = lock(&mut tx, id, version).await?;
@@ -366,44 +464,29 @@ pub async fn execute(
             visibility,
             bot_ids,
         } => {
-            let skill = lock(&mut tx, id, version).await?;
-            let recipients = visibility.recipients(bot_ids)?;
-            let changed = skill.shared != visibility.shared() || skill.skill_bot_ids != recipients;
-            if changed {
-                // Revocation must work even after an oversized /doc edit.
-                let expands = match visibility {
-                    Visibility::Owner => false,
-                    Visibility::All => !skill.shared || skill.skill_bot_ids.is_some(),
-                    Visibility::Selected if skill.shared && skill.skill_bot_ids.is_none() => false,
-                    Visibility::Selected => {
-                        recipients.as_deref().unwrap_or_default().iter().any(|bot| {
-                            *bot != skill.bot
-                                && !skill
-                                    .skill_bot_ids
-                                    .as_deref()
-                                    .unwrap_or_default()
-                                    .contains(bot)
-                        })
-                    }
-                };
-                if expands {
-                    enableable(&skill)?;
-                }
-                if !visibility.shared() {
-                    // Keep the original owner and the existing local-name conflict rule.
-                    unshare(&mut tx, &skill, None).await?;
-                } else {
-                    set_visibility(&mut tx, id, visibility, recipients.as_deref()).await?;
-                }
-            }
-            (id, changed.then_some(0))
+            let scope = Change::Visibility(visibility, visibility.recipients(bot_ids)?);
+            let target = Target { id, version };
+            (id, change(&mut tx, device, &target, &scope).await?)
         }
         Request::Delete { id, version } => {
-            let skill = lock(&mut tx, id, version).await?;
-            let edit = json!({"op": "edit", "id": id, "version": version, "status": "archived"});
-            documents::write_skill(&mut tx, skill.bot, Actor::Device(device), edit).await?;
             gone = true;
-            (id, Some(reach(&skill)))
+            let target = Target { id, version };
+            (id, change(&mut tx, device, &target, &Change::Delete).await?)
+        }
+        Request::Batch {
+            action,
+            skills,
+            visibility,
+            bot_ids,
+        } => {
+            let to = match (action, visibility, bot_ids) {
+                (Action::Visibility, Some(to), ids) => Change::Visibility(to, to.recipients(ids)?),
+                (Action::Enable, None, None) => Change::Enable,
+                (Action::Disable, None, None) => Change::Disable,
+                (Action::Delete, None, None) => Change::Delete,
+                _ => return Err(Fault::Invalid),
+            };
+            return batch(tx, events, device, &skills, &to).await;
         }
     };
     let answer = if gone {
@@ -426,6 +509,132 @@ pub async fn execute(
         events.notify();
     }
     Ok(answer)
+}
+
+/// Does `to` to each of `skills` and commits what succeeded. The answer has the
+/// skills and the failures in the order of the request.
+async fn batch(
+    mut tx: Transaction<'_, Postgres>,
+    events: &Events,
+    device: i64,
+    skills: &[Target],
+    to: &Change,
+) -> Result<Value, Fault> {
+    // One order for every batch, so that two of them never wait for each other.
+    let mut order: Vec<&Target> = skills.iter().collect();
+    order.sort_unstable_by_key(|target| target.id);
+    if !(1..=MAX_BATCH).contains(&order.len())
+        || order.windows(2).any(|pair| pair[0].id == pair[1].id)
+    {
+        return Err(Fault::Invalid);
+    }
+    let mut faults = HashMap::new();
+    let mut announced = Vec::new();
+    for target in order {
+        let mut entry = tx.begin().await?;
+        match change(&mut entry, device, target, to).await {
+            Ok(bot) => {
+                entry.commit().await?;
+                announced.extend(bot.map(|bot| (bot, target.id)));
+            }
+            Err(fault @ (Fault::Invalid | Fault::Conflict | Fault::Limited)) => {
+                entry.rollback().await?;
+                faults.insert(target.id, fault);
+            }
+            Err(fault) => return Err(fault),
+        }
+    }
+    let items: Value = if matches!(to, Change::Delete) {
+        json!([])
+    } else {
+        let done: Vec<i64> = skills
+            .iter()
+            .map(|target| target.id)
+            .filter(|id| !faults.contains_key(id))
+            .collect();
+        sqlx::query_scalar(concat!(
+            "SELECT COALESCE(jsonb_agg(",
+            view!(),
+            " ORDER BY array_position($1, d.id)), '[]'::jsonb) \
+             FROM croffle.documents d WHERE d.id = ANY($1)"
+        ))
+        .bind(done)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+    let failed: Vec<Value> = skills
+        .iter()
+        .filter_map(|target| {
+            let fault = faults.get(&target.id)?;
+            Some(json!({"id": target.id, "error": fault.code()}))
+        })
+        .collect();
+    // An event holds the lock of the event log until the commit, so none is
+    // appended while a skill is still to be locked.
+    for &(bot, id) in &announced {
+        documents::changed(&mut tx, device, bot, id).await?;
+    }
+    tx.commit().await?;
+    if !announced.is_empty() {
+        events.notify();
+    }
+    Ok(json!({"items": items, "failed": failed}))
+}
+
+/// Locks the skill `target` and does `to` to it. Answers the bot that the event
+/// on it names, or `None` if it already was so. On a fault the caller rolls
+/// back.
+async fn change(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    &Target { id, version }: &Target,
+    to: &Change,
+) -> Result<Option<i64>, Fault> {
+    let skill = lock(tx, id, version).await?;
+    match to {
+        Change::Enable | Change::Disable => {
+            let enabled = matches!(to, Change::Enable);
+            let changed = switch(tx, &skill, enabled, device).await?;
+            Ok(changed.then_some(reach(&skill)))
+        }
+        Change::Delete => {
+            let edit = json!({"op": "edit", "id": id, "version": version, "status": "archived"});
+            documents::write_skill(tx, skill.bot, Actor::Device(device), edit).await?;
+            Ok(Some(reach(&skill)))
+        }
+        Change::Visibility(visibility, recipients) => {
+            let visibility = *visibility;
+            let changed = skill.shared != visibility.shared() || skill.skill_bot_ids != *recipients;
+            if changed {
+                // Revocation must work even after an oversized /doc edit.
+                let expands = match visibility {
+                    Visibility::Owner => false,
+                    Visibility::All => !skill.shared || skill.skill_bot_ids.is_some(),
+                    Visibility::Selected if skill.shared && skill.skill_bot_ids.is_none() => false,
+                    Visibility::Selected => {
+                        recipients.as_deref().unwrap_or_default().iter().any(|bot| {
+                            *bot != skill.bot
+                                && !skill
+                                    .skill_bot_ids
+                                    .as_deref()
+                                    .unwrap_or_default()
+                                    .contains(bot)
+                        })
+                    }
+                };
+                if expands {
+                    enableable(&skill)?;
+                }
+                if !visibility.shared() {
+                    // Keep the original owner and the existing local-name conflict rule.
+                    unshare(tx, &skill, None).await?;
+                } else {
+                    set_visibility(tx, id, visibility, recipients.as_deref()).await?;
+                }
+            }
+            Ok(changed.then_some(0))
+        }
+    }
 }
 
 /// Caller holds the document and device locks. Validate active recipients in

@@ -85,6 +85,7 @@ import { VaultPage } from "../vault/VaultPage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
 import { BotChannelPermissions } from "./BotChannelPermissions";
 import { BotIntegrations } from "./BotIntegrations";
+import { BotListPage } from "./BotListPage";
 import {
   APPROVALS_ID,
   ASKING_ID,
@@ -123,7 +124,6 @@ import {
   type NodesEngine,
 } from "./NodesPage";
 import { NotificationsPage } from "./NotificationsPage";
-import { rankSettingsBots } from "./rankSettingsBots";
 import { SERVER_ID, ServerPage } from "./ServerPage";
 import {
   hasKeyboard,
@@ -156,8 +156,8 @@ function namedItems(items: readonly PageItem[], t: typeof Translate) {
  * and mobile list; each item ID is the element a search result
  * scrolls to and highlights, and its address names it, as in
  * `/settings/general/items/theme`; the engine serves the same addresses
- * (see `web.rs`). Bots lists a page per bot in the menu; its items are
- * those of a bot's page (see BOT_ITEMS). Read it through
+ * (see `web.rs`). Bot settings lists the bots, each with a page; its items
+ * are those of a bot's page (see BOT_ITEMS). Read it through
  * `settingsPages`, which leaves out what this page cannot do.
  */
 const PAGE_DEFINITIONS: readonly {
@@ -721,9 +721,9 @@ function showPlace(
 }
 
 /** Never let a late reply replace a page the user opened in the meantime. */
-function leaveBotPage(route: string | null, phone: boolean) {
+function leaveBotPage(route: string | null) {
   if (currentRoute().settings === route) {
-    navigate("settings", phone ? LIST : GENERAL, "replace");
+    navigate("settings", BOT_SETTINGS, "replace");
   }
 }
 
@@ -951,7 +951,12 @@ export function SettingsDialog({
         ) ??
         highlighted ??
         (body.dataset["settingsStart"] === "page"
-          ? body.querySelector<HTMLElement>('[data-slot="settings-page-title"]')
+          ? // The last one: on phones a bot's page lies over the list of bots.
+            [
+              ...body.querySelectorAll<HTMLElement>(
+                '[data-slot="settings-page-title"]',
+              ),
+            ].at(-1)
           : phone
             ? body
             : body.querySelector<HTMLElement>('input[type="search"]'));
@@ -1067,34 +1072,25 @@ export function SettingsDialog({
     navigate("settings", null);
   });
 
-  // Keep duplicate-name numbering stable even when recent activity reorders bots.
   const botEntries = useMemo(() => {
     if (!open) return NO_BOT_ENTRIES;
     const labels = botLabels(bots);
-    return rankSettingsBots(bots, tree, events).map((bot) => ({
+    return bots.map((bot) => ({
       id: bot.id,
       title: labels.get(bot.id) ?? bot.name,
       icon: <BotAvatar name={bot.name} botId={bot.id} size="sm" />,
     }));
-  }, [bots, events, open, tree]);
+  }, [bots, open]);
 
   // The roster can change before the delete reply, or on another device.
   // A stale link must never put a different bot under the same controls.
-  const pageBot =
-    place?.section !== BOT_SETTINGS
-      ? null
-      : (place.subpage ??
-        (loading
-          ? null
-          : (botEntries.find(({ id }) => id === botId)?.id ??
-            botEntries[0]?.id ??
-            null)));
+  const pageBot = place?.section === BOT_SETTINGS ? place.subpage : null;
   const activeBot =
     pageBot === null ? undefined : botEntries.find(({ id }) => id === pageBot);
   const botGone = open && !loading && pageBot !== null && !activeBot;
   useEffect(() => {
-    if (botGone) leaveBotPage(route, phone);
-  }, [botGone, route, phone]);
+    if (botGone) leaveBotPage(route);
+  }, [botGone, route]);
 
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
@@ -1117,27 +1113,15 @@ export function SettingsDialog({
                     items:
                       botEntries.length === 0 ? [] : namedItems(BOT_ITEMS, t),
                     subpages: {
-                      label: t("settings.group.bots"),
-                      empty: t("settings.noBots"),
+                      all: t("ui.settings.allBots"),
                       preferredId: botId,
                       loading,
                       entries: botEntries,
-                      onMenu: openBotMenu,
                     },
                   }
                 : page,
         ),
-    [
-      admin,
-      botEntries,
-      botId,
-      count,
-      keyboard,
-      loading,
-      nodeCount,
-      openBotMenu,
-      t,
-    ],
+    [admin, botEntries, botId, count, keyboard, loading, nodeCount, t],
   );
 
   const pageFor = (id: string, subpageId?: number) => {
@@ -1185,6 +1169,21 @@ export function SettingsDialog({
       case SHORTCUTS_ID:
         return <ShortcutsPage />;
       case BOT_SETTINGS: {
+        if (subpageId === undefined) {
+          return (
+            <BotListPage
+              key={engineKey}
+              bots={bots}
+              loading={loading}
+              active={place?.section === id && place.subpage === null}
+              settings={aiSettings}
+              revision={aiRevision}
+              channelStore={channelStore}
+              channelsRevision={channelsRevision}
+              onMenu={openBotMenu}
+            />
+          );
+        }
         const bot = bots.find((entry) => entry.id === subpageId);
         return (
           <AiSection
@@ -1200,7 +1199,7 @@ export function SettingsDialog({
             botId={subpageId}
             onAccountsChanged={onAccountsChanged}
             deletion={
-              activeBot === undefined || activeBot.id !== subpageId ? null : (
+              activeBot?.id !== subpageId ? null : (
                 <DeleteBot
                   key={route}
                   engineKey={engineKey}
@@ -1208,7 +1207,7 @@ export function SettingsDialog({
                   label={activeBot.title}
                   online={online}
                   onDeleted={() => {
-                    leaveBotPage(route, phone);
+                    leaveBotPage(route);
                   }}
                 />
               )
@@ -1225,20 +1224,16 @@ export function SettingsDialog({
             }
             channelsUnsaved={channelsUnsaved}
           >
-            {subpageId === undefined ? null : (
-              <>
-                <BotIntegrations
-                  engineKey={engineKey}
-                  revision={integrationsRevision}
-                  botId={subpageId}
-                />
-                <ConnectedApps
-                  key={subpageId}
-                  engineKey={engineKey}
-                  botId={subpageId}
-                />
-              </>
-            )}
+            <BotIntegrations
+              engineKey={engineKey}
+              revision={integrationsRevision}
+              botId={subpageId}
+            />
+            <ConnectedApps
+              key={subpageId}
+              engineKey={engineKey}
+              botId={subpageId}
+            />
           </AiSection>
         );
       }
@@ -1339,11 +1334,7 @@ export function SettingsDialog({
         );
       case "integrations":
         return (
-          <SettingsPage
-            title={t("settings.page.integrations")}
-            description={t("integrations.description")}
-            inOrder
-          >
+          <SettingsPage title={t("settings.page.integrations")} inOrder>
             <IntegrationsPage
               engineKey={engineKey}
               bots={bots}
@@ -1472,7 +1463,8 @@ export function SettingsDialog({
             data-settings-start="page"
             tabIndex={-1}
             className="
-              flex min-h-0 flex-1 flex-col overflow-y-auto bg-background
+              flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain
+              bg-background
             "
             onKeyDown={(event) => {
               if (

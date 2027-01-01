@@ -30,6 +30,7 @@ pub(crate) struct Texts {
     pub(super) answer_in_app: &'static str,
     pub(super) open_inbox: &'static str,
     pub(super) open_chat: &'static str,
+    pub(super) test_alert: &'static str,
     // Names of chats.
     pub(crate) new_chat: &'static str,
     pub(crate) channel_approvals: &'static str,
@@ -72,6 +73,7 @@ static EN: Texts = Texts {
     answer_in_app: "Open Croffle to answer this question.",
     open_inbox: "Open your Inbox to see what’s new.",
     open_chat: "Open the chat to see what’s new.",
+    test_alert: "This is a test. This device can get notifications.",
     new_chat: NEW_CHAT,
     channel_approvals: "Channel approvals",
     failed_unauthorized: "The bot couldn’t reply. Check its AI account and model.",
@@ -121,6 +123,7 @@ static KO: Texts = Texts {
     answer_in_app: "Croffle에서 질문에 답해 주세요.",
     open_inbox: "받은 알림에서 새 소식을 확인해 주세요.",
     open_chat: "채팅에서 새 소식을 확인해 주세요.",
+    test_alert: "테스트 알림이에요. 이 기기에서 알림을 받을 수 있어요.",
     new_chat: "새 채팅",
     channel_approvals: "채널 승인",
     failed_unauthorized: "봇이 답장하지 못했어요. 봇의 AI 계정과 모델을 확인해 주세요.",

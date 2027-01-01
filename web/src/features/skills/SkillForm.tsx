@@ -9,12 +9,19 @@ import {
 } from "react";
 
 import { formatNumber, t, type PlainKey } from "../../i18n";
-import { Button, Input, SettingsSelect, Switch, Textarea } from "../../ui";
+import {
+  Button,
+  DetailDialog,
+  DialogCancel,
+  Input,
+  SettingsSelect,
+  Switch,
+  Textarea,
+} from "../../ui";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
 import { exceedsBytes, MAX_ENABLED_SKILL_BYTES } from "../profile/api";
-import { ConnectionDialog } from "../settings/ConnectionDialog";
-import { Problem } from "../settings/Problem";
+import { FormProblem } from "../settings/FormProblem";
 import {
   actOnSkill,
   conflictOf,
@@ -112,7 +119,8 @@ export function SkillForm({
   const [visibility, setVisibility] = useState<SkillVisibility>(
     botId === null ? "all" : "owner",
   );
-  const [owner, setOwner] = useState(botId ?? bots[0]?.id ?? null);
+  const [firstOwner] = useState(botId ?? bots[0]?.id ?? null);
+  const [owner, setOwner] = useState(firstOwner);
   const [botIds, setBotIds] = useState<readonly number[]>([]);
   /** Problems show from the first try on, and go as they are solved. */
   const [tried, setTried] = useState(false);
@@ -151,6 +159,14 @@ export function SkillForm({
       ? {}
       : { content: wanted.content }),
   };
+  const dirty =
+    shown.title !== (base?.title ?? "") ||
+    shown.summary !== (base?.summary ?? "") ||
+    shown.content !== (base?.content ?? "") ||
+    enabled !== (base?.enabled ?? true) ||
+    visibility !== (botId === null ? "all" : "owner") ||
+    owner !== firstOwner ||
+    botIds.length > 0;
   /** An old text over the limits may stay while the skill stays off. */
   const checks = (field: keyof Edit) =>
     base === null || enabled || shared || edit[field] !== undefined;
@@ -265,15 +281,42 @@ export function SkillForm({
   };
 
   return (
-    <ConnectionDialog
+    <DetailDialog
       title={t(creating ? "skills.new" : "skills.edit")}
       description={t("skills.skill")}
       action={null}
       onClose={onClose}
       onEscape={undefined}
       returnFocus={returnFocus}
+      dirty={dirty}
+      footer={
+        <>
+          <DialogCancel />
+          <Button
+            type="submit"
+            form={`${id}-form`}
+            disabled={!online}
+            aria-busy={busy}
+          >
+            {t(
+              creating
+                ? busy
+                  ? "skills.creating"
+                  : "skills.create"
+                : busy
+                  ? "skills.saving"
+                  : "skills.save",
+            )}
+          </Button>
+        </>
+      }
     >
-      <form noValidate onSubmit={submit} className="flex flex-col gap-4">
+      <form
+        id={`${id}-form`}
+        noValidate
+        onSubmit={submit}
+        className="flex flex-col gap-4"
+      >
         <Field
           id={`${id}-title`}
           label={t("skills.title")}
@@ -380,26 +423,13 @@ export function SkillForm({
             onCheckedChange={setEnabled}
           />
         </div>
-        <Problem>{failure === null ? null : t(failure)}</Problem>
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          {online ? null : (
-            <p role="status" className="text-sm text-muted-foreground">
-              {t("skills.offline")}
-            </p>
-          )}
-          <Button type="submit" disabled={!online} aria-busy={busy}>
-            {t(
-              creating
-                ? busy
-                  ? "skills.creating"
-                  : "skills.create"
-                : busy
-                  ? "skills.saving"
-                  : "skills.save",
-            )}
-          </Button>
-        </div>
+        {online ? null : (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("skills.offline")}
+          </p>
+        )}
+        <FormProblem>{failure === null ? null : t(failure)}</FormProblem>
       </form>
-    </ConnectionDialog>
+    </DetailDialog>
   );
 }

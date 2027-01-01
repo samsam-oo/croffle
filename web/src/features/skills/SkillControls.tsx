@@ -2,19 +2,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import {
-  Button,
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogExit,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-  Switch,
-} from "../../ui";
+import { Button, ConfirmDialog, DialogExit, Switch } from "../../ui";
 import type { Bot } from "../connection";
 import { MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { Problem } from "../settings/Problem";
@@ -152,54 +140,35 @@ function Ask<T>({
   };
 
   return (
-    <Dialog
+    <ConfirmDialog
       open={asked !== null}
       onOpenChange={(open) => {
-        if (busy) return;
         setAsked(open ? skill : null);
         setFailure(null);
         setStale(false);
       }}
-    >
-      <DialogTrigger asChild>
+      trigger={
         <Button size="sm" variant="secondary" disabled={disabled}>
           {icon}
           {label}
         </Button>
-      </DialogTrigger>
-      <DialogContent
-        aria-busy={busy}
-        closeDisabled={busy}
-        closeLabel={t("common.close")}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{question}</DialogTitle>
-          <DialogDescription>{detail}</DialogDescription>
-        </DialogHeader>
-        {children}
-        <Problem>{failure === null ? null : t(failure)}</Problem>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="secondary" disabled={busy}>
-              {t("skills.cancel")}
-            </Button>
-          </DialogClose>
-          <Button
-            variant={destructive ? "destructive" : "default"}
-            disabled={busy || stale || disabled}
-            aria-busy={busy}
-            onClick={() => {
-              if (asked !== null) void act(asked);
-            }}
-          >
-            {confirm}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      }
+      title={question}
+      description={detail}
+      problem={failure === null ? null : t(failure)}
+      confirm={confirm}
+      destructive={destructive}
+      busy={busy}
+      disabled={stale || disabled}
+      onConfirm={() => {
+        if (asked !== null) void act(asked);
+      }}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+    >
+      {children}
+    </ConfirmDialog>
   );
 }
 
@@ -213,7 +182,6 @@ export function SkillControls({
   onChanged,
   onStale,
   onDeleted,
-  heading,
 }: {
   readonly engineKey: string;
   readonly online: boolean;
@@ -226,7 +194,6 @@ export function SkillControls({
   /** It is no longer as shown, so it should be read again. */
   readonly onStale: () => void;
   readonly onDeleted: () => void;
-  readonly heading?: ReactNode;
 }) {
   const editButton = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false);
@@ -282,37 +249,34 @@ export function SkillControls({
         onChanged={change}
         onStale={onStale}
       />
-      <div className="order-first flex items-center justify-between gap-3">
-        {heading}
-        <div className="ml-auto flex shrink-0 gap-2">
-          <Button
-            ref={editButton}
-            size="sm"
-            variant="secondary"
-            disabled={!online}
-            onClick={() => {
-              setProblem(null);
-              setEditing(true);
-            }}
-          >
-            <Pencil aria-hidden="true" className="size-4" />
-            {t("skills.edit.action")}
-          </Button>
-          <Ask
-            engineKey={engineKey}
-            skill={skill}
-            disabled={!online}
-            icon={<Trash2 aria-hidden="true" className="size-4" />}
-            label={t("skills.delete")}
-            question={t("skills.delete.question")}
-            detail={t(shared ? "skills.delete.all" : "skills.delete.one")}
-            confirm={t("skills.delete.confirm")}
-            destructive
-            run={(from) => deleteSkill(engineKey, from)}
-            onDone={onDeleted}
-            onStale={onStale}
-          />
-        </div>
+      <div className="order-first flex justify-end gap-2">
+        <Button
+          ref={editButton}
+          size="sm"
+          variant="secondary"
+          disabled={!online}
+          onClick={() => {
+            setProblem(null);
+            setEditing(true);
+          }}
+        >
+          <Pencil aria-hidden="true" className="size-4" />
+          {t("skills.edit.action")}
+        </Button>
+        <Ask
+          engineKey={engineKey}
+          skill={skill}
+          disabled={!online}
+          icon={<Trash2 aria-hidden="true" className="size-4" />}
+          label={t("skills.delete")}
+          question={t("skills.delete.question")}
+          detail={t(shared ? "skills.delete.all" : "skills.delete.one")}
+          confirm={t("skills.delete.confirm")}
+          destructive
+          run={(from) => deleteSkill(engineKey, from)}
+          onDone={onDeleted}
+          onStale={onStale}
+        />
       </div>
       <Problem>{problem === null ? null : t(problem)}</Problem>
       {online ? null : (

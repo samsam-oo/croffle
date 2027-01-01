@@ -1511,10 +1511,20 @@ async fn submit(
     }
     // Commit profile protection separately: a lost response or rollback
     // after enqueue must never make a signed-in profile public again.
-    let permit = context
-        .nodes
-        .protect_browser(pool, bot, form.caller.epoch)
-        .await?;
+    // It waits for other chats' actions with no row locked, only as long as
+    // the turn, its devices and the Vault still allow it.
+    let mut protecting = std::pin::pin!(context.nodes.protect_browser(
+        pool,
+        bot,
+        form.caller.session,
+        form.caller.epoch
+    ));
+    let permit = loop {
+        match time::timeout(DECISION_POLL, &mut protecting).await {
+            Ok(permit) => break permit?,
+            Err(_) => form.caller.live(pool, device).await?,
+        }
+    };
     // Nothing is locked across provider I/O. Reauthorize after it and keep
     // the relevant rows locked through dispatch, not the browser's response.
     Auth::new(pool.clone()).active().await?;

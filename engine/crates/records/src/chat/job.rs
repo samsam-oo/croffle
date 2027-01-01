@@ -258,7 +258,7 @@ async fn tell(
 ) -> Result<(), Fault> {
     announce(&mut tx, id, actor).await?;
     tx.commit().await?;
-    events.notify();
+    events.notify_of(JOB_STATE);
     Ok(())
 }
 
