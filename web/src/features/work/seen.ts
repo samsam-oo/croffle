@@ -1,6 +1,8 @@
 /**
  * Which ended sessions the user looked at, kept on this device like the widths
- * of the panes: their numbers and times only, in localStorage.
+ * of the panes: their numbers and times only, in localStorage. Apps whose
+ * webview forgets its storage as they end (see preferences.ts) show them
+ * again after a restart, for as long as `store.ts` takes them for fresh.
  */
 const ENTRY = "croffle.work-seen";
 /** Older ones no longer show by themselves. */

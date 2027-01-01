@@ -62,7 +62,9 @@ window beside the chat had tabs for the browser only.
     its start.
 11. **More than 3 tools in a row fold** to one line.
 12. **What ended stays as a chip** until it was opened on this device, for at
-    most a day. Which were opened is kept in `localStorage`.
+    most a day. Which were opened is kept in `localStorage`. The apps on
+    Apple's systems, Windows and Linux forget that when they end, so a chip can
+    come back after a restart until the day is over.
 13. **Tabs are the same in every chat; what is in front is kept per chat.** A
     session that waits for the user has a tab whichever chat it is in. Only a
     tab of another chat names its chat.
