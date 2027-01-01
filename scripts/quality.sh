@@ -39,9 +39,33 @@ readonly e2e_database=croffle_e2e
 pg_bin=""
 pg_tmp=""
 e2e_tmp=""
+current_step=""
+rust_log=""
+
+# On GitHub, names the failed gate where no log is needed to read it. Of the
+# Rust tests only names and source lines: a panic message can hold anything.
+# GitHub shows ten annotations of a step at most.
+annotate() {
+  [[ ${GITHUB_ACTIONS:-} == true && -n $current_step ]] || return 0
+  printf '::error title=Quality gate failed::%s\n' "$current_step"
+  [[ -n $rust_log ]] || return 0
+  sed -nE \
+    -e 's/^test ([A-Za-z0-9_:]+)( - should panic)? \.\.\. FAILED$/::error title=Rust test failed::\1/p' \
+    -e "s/^thread '([A-Za-z0-9_:]+)' .*panicked at ([A-Za-z0-9_.\/-]+:[0-9]+):[0-9]+:\$/::error title=Rust test panicked::\1 at \2/p" \
+    -e 's/^error: could not compile `([A-Za-z0-9_-]+)`.*/::error title=Rust build failed::\1/p' \
+    -e 's/.*\((signal: [0-9]+, SIG[A-Z]+).*/::error title=Rust process killed::\1/p' \
+    -e 's/.*(No space left on device).*/::error title=Rust gate::\1/p' \
+    -- "$rust_log" | awk '!seen[$0]++' | head -n 9
+}
 
 cleanup() {
   local status=$?
+  if ((status != 0)); then
+    annotate || true
+  fi
+  if [[ -n $rust_log ]]; then
+    rm -f -- "$rust_log"
+  fi
   if [[ -n $e2e_tmp ]]; then
     rm -rf -- "$e2e_tmp"
   fi
@@ -73,6 +97,7 @@ step() {
   local name=$1
   shift
   local started=$SECONDS
+  current_step=$name
   printf '\n==> %s\n    $ %s\n' "$name" "$*"
   "$@"
   passed+=("$name ($((SECONDS - started))s)")
@@ -159,7 +184,10 @@ EOF
 
 rust_tests() {
   start_postgres
-  DATABASE_URL=$test_database_url cargo test --workspace --locked
+  rust_log=$(mktemp "${TMPDIR:-/tmp}/croffle-rust.XXXXXX")
+  DATABASE_URL=$test_database_url cargo test --workspace --locked 2>&1 | tee -- "$rust_log"
+  rm -f -- "$rust_log"
+  rust_log=""
 }
 
 web() {
