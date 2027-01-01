@@ -187,14 +187,12 @@ export function Skills({
           <SkillForm
             engineKey={engine.key}
             online={online}
-            skill={null}
             botId={bot.id}
             returnFocus={add}
             onSaved={() => {
               setCreating(false);
               onChanged();
             }}
-            onStale={onChanged}
             onClose={() => {
               setCreating(false);
             }}

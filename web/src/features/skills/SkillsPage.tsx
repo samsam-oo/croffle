@@ -412,6 +412,7 @@ export function SkillsPage({
             engineKey={engineKey}
             online={online}
             id={target}
+            bots={bots}
             revision={revision}
             returnFocus={returnFocus}
             onChanged={put}
@@ -434,7 +435,6 @@ export function SkillsPage({
           <SkillForm
             engineKey={engineKey}
             online={online}
-            skill={null}
             botId={botId}
             bots={bots}
             returnFocus={returnFocus}
@@ -443,7 +443,6 @@ export function SkillsPage({
               close();
               refresh();
             }}
-            onStale={refresh}
             onClose={close}
           />
         ) : null}
