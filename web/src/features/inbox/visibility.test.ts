@@ -1,7 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { notifyLive } from "../../liveNotifications";
-import { setInboxView, watchAlertView, watchInput } from "./visibility";
+import {
+  setInboxView,
+  suppressAlert,
+  watchAlertView,
+  watchInput,
+} from "./visibility";
 
 const KEY = "fake-device-key-for-tests-only";
 
@@ -53,6 +66,38 @@ it("renews a foreground view but releases it on desktop hide, blur and opt-out",
     null,
   ]);
   expect(new Set(reports.map(({ tab }) => tab)).size).toBe(1);
+});
+
+it("counts what a phone app shows, with or without the focus, until it is hidden", async () => {
+  document.documentElement.dataset["croffleIos"] = "true";
+  onTestFinished(() => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+  });
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const views: unknown[] = [];
+  vi.stubGlobal("fetch", (_path: string, init: RequestInit) => {
+    if (typeof init.body === "string")
+      views.push((JSON.parse(init.body) as { view: unknown }).view);
+    return Promise.resolve(Response.json({ ok: true }));
+  });
+  const settle = () => new Promise((done) => setTimeout(done, 0));
+  const leave = setInboxView(KEY, "chat:21");
+  const stop = watchAlertView(KEY);
+  await settle();
+  // The keyboard or a sheet of the system takes the focus, not the page.
+  window.dispatchEvent(new Event("blur"));
+  await settle();
+  expect(views).toEqual(["chat:21"]);
+  expect(suppressAlert(KEY, "chat:21")).toBe(true);
+  expect(suppressAlert(KEY, "chat:22")).toBe(false);
+
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  expect(views).toEqual(["chat:21", null]);
+  stop();
+  leave();
 });
 
 it("does not let a late view registration outlive its cleanup or affect a new pairing", async () => {

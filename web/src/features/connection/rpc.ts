@@ -68,6 +68,8 @@ const MAX_TIMEOUT = 180_000;
 const AUTH_TIMEOUT = 10_000;
 const PING_INTERVAL = 25_000;
 const PONG_TIMEOUT = 10_000;
+/** The same for a connection that may have died while nobody could tell. */
+const WAKE_TIMEOUT = 5_000;
 const MAX_CALLS = 16;
 const MAX_UPLOADS = 6;
 const MAX_PENDING = 256;
@@ -95,6 +97,7 @@ function transient(code: string): boolean {
 type Entry = {
   id: number;
   sent: boolean;
+  /** Of a whole call, but only of one attempt to catch up with the log. */
   deadline: number;
   timer: ReturnType<typeof setTimeout> | undefined;
 } & (
@@ -129,7 +132,13 @@ interface Outbound {
   start: boolean;
 }
 
-/** One lazy socket per paired key; only explicitly idempotent calls replay. */
+/**
+ * One lazy socket per paired key; only explicitly idempotent calls replay.
+ *
+ * While a subscription stands, there is always a next step with an end: every
+ * connection, authentication, catch-up and ping has a deadline that leads to
+ * the next attempt. Only a refusal the engine would repeat ends it.
+ */
 export class RpcClient {
   readonly #key: string;
   #socket: WebSocket | undefined;
@@ -147,6 +156,10 @@ export class RpcClient {
   #retry = 0;
   #nonce = 0n;
   #awaitingPong: bigint | undefined;
+  /** When the socket was asked what it has not answered yet: Ready or a pong. */
+  #asked: number | undefined;
+  /** Nothing connects, and calls wait, until it is resumed. */
+  #paused = false;
   #pendingBytes = 0;
   #replyBytes = 0;
   #scheduling = false;
@@ -268,7 +281,7 @@ export class RpcClient {
       kind: "subscription",
       id: 0,
       sent: false,
-      deadline: Date.now() + DEFAULT_TIMEOUT,
+      deadline: Infinity,
       timer: undefined,
       cursor: after,
       subscribed: false,
@@ -278,7 +291,6 @@ export class RpcClient {
       resumed: false,
     };
     this.#entries.add(entry);
-    this.#deadline(entry);
     this.#connect();
     this.#schedule();
     return () => {
@@ -299,18 +311,50 @@ export class RpcClient {
     this.#connect();
   }
 
+  /**
+   * The page or its network is back. Timers may have stood still and the
+   * connection may be gone without a word, so nothing waits for them: an
+   * open one has to answer now, and anything overdue starts over.
+   */
+  wake(): void {
+    const socket = this.#socket;
+    if (socket === undefined) this.reconnect();
+    else if (this.#asked === undefined) this.#ping(socket, WAKE_TIMEOUT);
+    else if (Date.now() - this.#asked >= PONG_TIMEOUT) this.reconnect();
+  }
+
+  /** Leaves no socket behind in an app that the system is about to suspend. */
+  pause(): void {
+    this.#paused = true;
+    if (this.#socket !== undefined) this.#lost(this.#socket);
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+  }
+
+  resume(): void {
+    this.#paused = false;
+    this.#connect();
+  }
+
   #deadline(entry: Entry): void {
     clearTimeout(entry.timer);
     entry.timer = setTimeout(
       () => {
-        this.#fail(entry, "timeout", true);
+        this.#expire(entry, true);
       },
       Math.max(0, entry.deadline - Date.now()),
     );
   }
 
+  /** A call ends; a subscription tries again on another connection. */
+  #expire(entry: Entry, cancel: boolean): void {
+    if (entry.kind === "call") this.#fail(entry, "timeout", cancel);
+    else if (this.#socket !== undefined) this.#lost(this.#socket);
+  }
+
   #connect(): void {
     if (
+      this.#paused ||
       this.#terminal !== undefined ||
       this.#socket !== undefined ||
       this.#reconnectTimer !== undefined ||
@@ -336,6 +380,7 @@ export class RpcClient {
       return;
     }
     this.#socket = socket;
+    this.#asked = Date.now();
     this.#nextId = 1;
     socket.binaryType = "arraybuffer";
     this.#authTimer = setTimeout(() => {
@@ -404,7 +449,10 @@ export class RpcClient {
   #start(entry: Entry): boolean {
     if (!this.#ready || !this.#entries.has(entry) || entry.id !== 0)
       return false;
-    if (entry.deadline <= Date.now()) {
+    if (entry.kind === "subscription") {
+      entry.deadline = Date.now() + DEFAULT_TIMEOUT;
+      this.#deadline(entry);
+    } else if (entry.deadline <= Date.now()) {
       this.#fail(entry, "timeout", false);
       return false;
     }
@@ -479,7 +527,7 @@ export class RpcClient {
       }
       this.#outbound.shift();
       if (entry !== undefined && item.start && entry.deadline <= Date.now()) {
-        this.#fail(entry, "timeout", false);
+        this.#expire(entry, false);
         continue;
       }
       try {
@@ -527,6 +575,7 @@ export class RpcClient {
         payload.value.deviceId > 0n
       ) {
         clearTimeout(this.#authTimer);
+        this.#asked = undefined;
         this.#ready = true;
         this.#deviceId = payload.value.deviceId;
         this.#retry = 0;
@@ -538,6 +587,7 @@ export class RpcClient {
         payload.value.nonce === this.#awaitingPong
       ) {
         clearTimeout(this.#pongTimer);
+        this.#asked = undefined;
         this.#awaitingPong = undefined;
         this.#schedulePing(socket);
       } else {
@@ -598,6 +648,7 @@ export class RpcClient {
         }
         entry.cursor = payload.value.through;
         entry.subscribed = true;
+        entry.deadline = Infinity;
         clearTimeout(entry.timer);
         entry.timer = undefined;
         try {
@@ -774,16 +825,21 @@ export class RpcClient {
   #schedulePing(socket: WebSocket): void {
     clearTimeout(this.#pingTimer);
     this.#pingTimer = setTimeout(() => {
-      if (this.#socket !== socket) return;
-      this.#awaitingPong = ++this.#nonce;
-      this.#queue(0, {
-        case: "ping",
-        value: create(PingSchema, { nonce: this.#nonce }),
-      });
-      this.#pongTimer = setTimeout(() => {
-        this.#lost(socket);
-      }, PONG_TIMEOUT);
+      if (this.#socket === socket) this.#ping(socket, PONG_TIMEOUT);
     }, PING_INTERVAL);
+  }
+
+  #ping(socket: WebSocket, timeout: number): void {
+    clearTimeout(this.#pingTimer);
+    this.#asked = Date.now();
+    this.#awaitingPong = ++this.#nonce;
+    this.#pongTimer = setTimeout(() => {
+      this.#lost(socket);
+    }, timeout);
+    this.#queue(0, {
+      case: "ping",
+      value: create(PingSchema, { nonce: this.#nonce }),
+    });
   }
 
   #remove(entry: Entry, cancel: boolean): void {
@@ -829,6 +885,7 @@ export class RpcClient {
     clearTimeout(this.#pingTimer);
     clearTimeout(this.#pongTimer);
     clearTimeout(this.#drainTimer);
+    this.#asked = undefined;
     this.#awaitingPong = undefined;
     if (socket !== undefined) {
       socket.onopen = null;
@@ -864,11 +921,10 @@ export class RpcClient {
       } else {
         subscription = entry;
         entry.resumed = true;
-        if (entry.subscribed) {
-          entry.subscribed = false;
-          entry.deadline = Date.now() + DEFAULT_TIMEOUT;
-          this.#deadline(entry);
-        }
+        entry.subscribed = false;
+        // However long the engine stays away, it is not given up.
+        entry.deadline = Infinity;
+        clearTimeout(entry.timer);
       }
     }
     this.#reconnect();
@@ -882,7 +938,12 @@ export class RpcClient {
   }
 
   #reconnect(): void {
-    if (this.#terminal !== undefined || this.#entries.size === 0) return;
+    if (
+      this.#paused ||
+      this.#terminal !== undefined ||
+      this.#entries.size === 0
+    )
+      return;
     const delay = Math.min(
       RPC_RETRY_BASE * 2 ** Math.min(this.#retry++, 5),
       RPC_RETRY_MAX,

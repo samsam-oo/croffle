@@ -1,13 +1,20 @@
+import { inAndroidApp } from "../../android";
 import { onComputer } from "../../computer";
 import {
   isWindowHidden,
   subscribeComputerInput,
   subscribeWindowHidden,
 } from "../../desktop";
+import { inIosApp } from "../../ios";
 import { subscribeLiveNotifications } from "../../liveNotifications";
 import { reportInput, setAlertView } from "../settings/api";
 
+/**
+ * A phone app shows one page, which is seen whenever it is not hidden: its web
+ * view has the focus only after a tap in the page.
+ */
 export function focused(): boolean {
+  if (inIosApp() || inAndroidApp()) return !document.hidden;
   return !document.hidden && !isWindowHidden() && document.hasFocus();
 }
 
@@ -73,10 +80,14 @@ export function watchAlertView(key: string): () => void {
   const hide = () => {
     publish(null);
   };
+  const blur = () => {
+    // On a phone, when the page is seen all the same.
+    if (!inIosApp() && !inAndroidApp()) hide();
+  };
   changed = update;
   const unsubscribe = subscribeWindowHidden(update);
   window.addEventListener("focus", update);
-  window.addEventListener("blur", hide);
+  window.addEventListener("blur", blur);
   window.addEventListener("pageshow", update);
   window.addEventListener("pagehide", hide);
   document.addEventListener("visibilitychange", update);
@@ -85,7 +96,7 @@ export function watchAlertView(key: string): () => void {
     if (changed === update) changed = undefined;
     unsubscribe();
     window.removeEventListener("focus", update);
-    window.removeEventListener("blur", hide);
+    window.removeEventListener("blur", blur);
     window.removeEventListener("pageshow", update);
     window.removeEventListener("pagehide", hide);
     document.removeEventListener("visibilitychange", update);

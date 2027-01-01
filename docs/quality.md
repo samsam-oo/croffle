@@ -103,6 +103,11 @@ Required edge and consumer-visible regression coverage:
   redundant always-on second log. Resource invalidations contain only
   scoped read-side method IDs; reconnect refreshes watched resources even
   if a live invalidation was missed.
+- An outage longer than one catch-up, an engine that accepts and never
+  answers, a protocol mismatch, a clock that moved on while timers slept and a
+  phone app back from the background must each end connected, without a user
+  action ([ADR 0410](adr/0410-a-connection-that-always-comes-back.md),
+  proposed). With a real engine, stop it for 45 seconds under an open page.
 - Read marks remain monotone/idempotent with future-position conflict,
   chat/room validation and cross-device unread updates. There is no
   retired REST clamping assertion to preserve.
@@ -529,7 +534,13 @@ prints a summary of the gates that passed. Gates, in order:
     check every result on a phone, Mac, Windows, HTTPS browser and tab, and
     that an engine without the method is not called. The browser push services
     are never contacted, so check their answers in the engine's unit tests.
-    With real devices, leave the phone app after pressing the button.
+    With real devices, leave the phone app after pressing the button, and check
+    the result after coming back.
+  - For an open phone app ([ADR 0411](adr/0411-alerts-in-an-open-phone-app.md),
+    proposed), check that alerts of other chats and of Inbox show in the page,
+    with and without focus, none for the chat on screen or while hidden, and that
+    a reply after the last connection closed is pushed without waiting for the
+    view to expire. A computer's view must survive a reload.
   - Check the Apple envelope with its preview, generic fallback for older
     payloads without text and keyless registrations, and that no key,
     plaintext excerpt, name or destination

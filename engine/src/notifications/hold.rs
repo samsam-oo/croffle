@@ -14,7 +14,7 @@ use crate::db::PgPool;
 use tokio::time::Instant;
 
 use super::extras::Occurrence;
-use super::policy::{Category, Topic, wants};
+use super::policy::{self, Category, Topic, wants};
 use super::{Cause, Due, content};
 use crate::Fault;
 use crate::http::AppState;
@@ -300,10 +300,11 @@ impl Presence {
                        FROM unnest($1::bigint[], $2::bigint[]) AS s (device, ago)) s \
                  WHERE c.device_id = s.device AND c.input_at <= s.at",
             )
-            .bind(devices)
-            .bind(ago)
+            .bind(&devices)
+            .bind(&ago)
             .execute(pool)
             .await?;
+            policy::left(pool, &devices, &ago).await?;
             let mut sockets = self.sockets();
             for (device, at) in closed {
                 if sockets.closed.get(&device) == Some(&at) {

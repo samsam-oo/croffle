@@ -18,16 +18,19 @@ const NOTHING_UNSENT: Unsent = {
  */
 export const UpdateNotice = memo(function UpdateNotice({
   online,
+  mismatches = 0,
   unsent = NOTHING_UNSENT,
   sending,
 }: {
   readonly online: boolean;
+  /** As `Engine.mismatches`: the engine answers, but not to this page. */
+  readonly mismatches?: number | undefined;
   readonly unsent?: Unsent | undefined;
   /** A message waits for the engine to confirm it, or failed. */
   readonly sending: boolean;
 }) {
   useLocale();
-  const { available, dismiss } = useClientUpdate(online);
+  const { available, dismiss } = useClientUpdate(online, mismatches);
   const drafted = useSyncExternalStore(unsent.subscribe, unsent.any);
   const lossId = useId();
   const loses = drafted || sending;
@@ -59,7 +62,7 @@ export const UpdateNotice = memo(function UpdateNotice({
           <Button
             variant="ghost"
             size="sm"
-            disabled={!online}
+            disabled={!online && mismatches === 0}
             aria-describedby={loses ? lossId : undefined}
             onClick={() => {
               window.location.reload();

@@ -571,6 +571,7 @@ export function Roster({
         update: (
           <UpdateNotice
             online={status === "online"}
+            mismatches={engine.mismatches}
             unsent={unsent}
             sending={(engine.pending?.length ?? 0) > 0}
           />

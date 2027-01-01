@@ -15,13 +15,13 @@ export default {
     "This is a test. This device can get notifications.",
   "notifications.test.sending": "Sending a test…",
   "notifications.test.leave":
-    "Go to the home screen now. The test is sent in a few seconds, and an open app shows no alert.",
+    "Go to the home screen now. The test is sent in a few seconds. If you stay, it shows in the app.",
   "notifications.test.sent":
     "Test sent. If it does not appear soon, check this device's notification settings.",
   "notifications.test.sent.phone":
-    "Test sent. It does not appear while Croffle is open. If you left the app and saw nothing, check this device's notification settings.",
+    "Test sent. If you went to the home screen and saw nothing, check this device's notification settings.",
   "notifications.test.generic":
-    "Test sent. This device can only show it as a general “Answer needed” alert, and not while Croffle is open.",
+    "Test sent. On the home screen this device can only show it as a general “Answer needed” alert.",
   "notifications.test.local":
     "Test handed to this computer. If it does not appear, check the system's notification settings and focus mode.",
   "notifications.test.tab":

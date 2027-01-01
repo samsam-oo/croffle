@@ -149,7 +149,8 @@ function Action({
 }
 
 /**
- * HTTP only. The latest alert floats under the chat header until dismissed:
+ * In an HTTP tab and in an open phone app, where the system shows no push.
+ * The latest alert floats under the chat header until dismissed:
  * at the right, or across a phone, where the header is up to 64px tall with
  * its status on a line of its own. All of its text opens the chat; the
  * dismiss button and the quick actions lie beside that, not inside it.

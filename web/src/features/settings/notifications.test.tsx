@@ -15,6 +15,7 @@ import { notifyInboxItem, notifyLive } from "../../liveNotifications";
 import { openOverHttp, openSecurely } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import type { ChatRoom } from "../connection";
+import { RpcError } from "../connection/rpc";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
 import { setInboxView } from "../inbox/visibility";
@@ -95,6 +96,8 @@ const engine = {
   offersTest: true,
   outcome: { result: "sent", generic: false } as unknown,
   tests: [] as unknown[],
+  /** How the last test went, as it tells a phone that had left. */
+  tested: null as unknown,
 };
 
 const badge = vi.fn<(args: unknown) => Promise<void>>();
@@ -196,6 +199,7 @@ function answerEngine(path: string, init: RequestInit): Response {
       gateway: engine.gateway,
       enabled: engine.token !== null,
       ...(engine.offersTest ? { test: true } : {}),
+      ...(engine.tested === null ? {} : { tested: engine.tested }),
     }),
   );
 }
@@ -250,6 +254,7 @@ beforeEach(() => {
     offersTest: true,
     outcome: { result: "sent", generic: false },
     tests: [],
+    tested: null,
   });
   Object.assign(phone, {
     token: null,
@@ -866,10 +871,82 @@ describe("a test notification", () => {
       });
       await waitFor(() => {
         expect(screen.getByRole("status")).toHaveTextContent(
-          "It does not appear while Croffle is open.",
+          "If you went to the home screen and saw nothing",
         );
       });
       expect(screen.getByRole("button", TEST)).toBeEnabled();
+    },
+  );
+
+  it.each(["iPhone", "Android"])(
+    "shows the test in the %s app to someone who stays, in place of the dropped push",
+    async (platform) => {
+      if (platform === "Android") on(platform);
+      turnedOn();
+      const { result } = renderHook(() => useNotifications(KEY, true));
+      await waitFor(() => {
+        expect(result.current.on).toBe(true);
+      });
+      vi.mocked(fetch).mockClear();
+      act(() => {
+        result.current.sendTest();
+      });
+      // Nothing else first: the user may be gone before an answer.
+      expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual([
+        "/api/notifications/test",
+      ]);
+      await waitFor(() => {
+        expect(result.current.test).toEqual({ result: "sent" });
+      });
+      const { sessionId, ...alert } = ALERT;
+      expect(result.current.banner).toEqual({
+        ...alert,
+        session_id: sessionId,
+      });
+    },
+  );
+
+  it.each([
+    [{ result: "sent", generic: false }, { result: "sent" }],
+    [{ result: "refused" }, { result: "refused" }],
+  ])(
+    "tells %j once the user is back from the home screen",
+    async (tested, shown) => {
+      turnedOn();
+      const { result, rerender } = renderHook(
+        (online: boolean) => useNotifications(KEY, online),
+        { initialProps: true },
+      );
+      await waitFor(() => {
+        expect(result.current.on).toBe(true);
+      });
+      const answer = vi.fn((path: string, init: RequestInit) =>
+        path === "/api/notifications/test"
+          ? Promise.reject(new RpcError("disconnected"))
+          : Promise.resolve(answerEngine(path, init)),
+      );
+      vi.stubGlobal("fetch", answer);
+      await act(async () => {
+        result.current.sendTest();
+        await Promise.resolve();
+      });
+      rerender(false);
+      expect(result.current.test).toEqual({ result: "sending" });
+
+      // Back before the engine sent it, which the first answer shows.
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        rerender(true);
+        await act(() => vi.advanceTimersByTimeAsync(100));
+        expect(result.current.test).toEqual({ result: "sending" });
+        engine.tested = tested;
+        await act(() => vi.advanceTimersByTimeAsync(3_000));
+        expect(result.current.test).toEqual(shown);
+        // It was not seen in the app, so the system showed it.
+        expect(result.current.banner).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
@@ -1136,6 +1213,91 @@ describe("Inbox preferences", () => {
   );
 });
 
+describe.each(["Ios", "Android"])("an open %s app", (app) => {
+  const hidden = vi.fn(() => false);
+
+  beforeEach(() => {
+    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.dataset[`croffle${app}`] = "true";
+    hidden.mockReturnValue(false);
+    vi.spyOn(document, "hidden", "get").mockImplementation(hidden);
+    // A web view has no focus before the first tap in it.
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  });
+
+  async function opened() {
+    const { result } = renderHook(() => useNotifications(KEY, true));
+    await waitFor(() => {
+      expect(phone.asked).not.toEqual([]);
+      expect(result.current.on).not.toBeNull();
+    });
+    return async (tell: () => void) => {
+      await act(async () => {
+        tell();
+        await new Promise((done) => setTimeout(done, 0));
+      });
+      return result.current.banner;
+    };
+  }
+
+  it("shows what comes in another chat or place, since the system drops its push", async () => {
+    turnedOn();
+    const deliver = await opened();
+    const leave = setInboxView(KEY, "chat:21");
+    try {
+      const elsewhere = { ...QUESTION, session_id: "22" };
+      engine.preview = QUESTION;
+      expect(
+        await deliver(() => {
+          notifyLive(1n);
+        }),
+      ).toBeNull();
+      engine.preview = elsewhere;
+      expect(
+        await deliver(() => {
+          notifyLive(2n);
+        }),
+      ).toEqual(elsewhere);
+      engine.preview = INBOX;
+      expect(
+        await deliver(() => {
+          notifyInboxItem(KEY, MENTION);
+        }),
+      ).toEqual(INBOX);
+    } finally {
+      leave();
+    }
+    engine.preview = QUESTION;
+    expect(
+      await deliver(() => {
+        notifyLive(3n);
+      }),
+    ).toEqual(QUESTION);
+  });
+
+  it("leaves it to the push once the user has left, and shows none while off", async () => {
+    turnedOn();
+    const deliver = await opened();
+    hidden.mockReturnValue(true);
+    expect(
+      await deliver(() => {
+        notifyLive(1n);
+      }),
+    ).toBeNull();
+    hidden.mockReturnValue(false);
+
+    phone.token = null;
+    engine.token = null;
+    phone.asked = [];
+    engine.previewRequests = [];
+    const off = await opened();
+    await off(() => {
+      notifyInboxItem("other-pairing", MENTION);
+    });
+    expect(engine.previewRequests).toEqual([]);
+  });
+});
+
 describe("the banner of an open tab", () => {
   const numbered = (cursor: number) => ({
     ...QUESTION,
@@ -1396,12 +1558,10 @@ describe("the Android app", () => {
     expect(localStorage).toHaveLength(0);
     expect(document.body.innerHTML).not.toContain(FIRST);
     expect(document.body.innerHTML).not.toContain(PREVIEW_KEY);
-    notifyLive(2n);
     await user.click(control);
     await waitFor(() => {
       expect(engine.token).toBeNull();
     });
-    expect(engine.previewRequests).toEqual([]);
     expect(phone.asked).toEqual(["renew", "enable", "enable", "disable"]);
     expect(requestPermission).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalledWith(

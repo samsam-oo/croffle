@@ -64,7 +64,9 @@ import {
   RpcSubscribedSchema,
   RpcChangedSchema,
   RpcMethod,
+  RpcFilesSchema,
   RpcFrameSchema,
+  RpcListFilesSchema,
   RpcUploadedSchema,
   type RpcFrame,
 } from "../../generated/croffle/v1/rpc_pb";
@@ -73,6 +75,8 @@ import {
   RpcError,
   RpcClient,
   RPC_RETRY_BASE as RETRY_BASE_MS,
+  RPC_RETRY_MAX,
+  rpcFor,
 } from "./rpc";
 import { READ_DELAY_MS } from "./reads";
 import { useEngine } from "./useEngine";
@@ -1446,7 +1450,7 @@ describe("event stream", () => {
     });
     expect(third.frames[1]).toMatchObject({
       id: 1,
-      timeoutMs: 30_000 - 3 * RETRY_BASE_MS,
+      timeoutMs: 30_000,
       payload: { case: "subscribe", value: { after: 2n, recent: true } },
     });
     third.receive(event(2n, "assistant"));
@@ -2053,6 +2057,77 @@ describe("event stream", () => {
       engine.stop();
     }
   });
+
+  it("keeps trying after a protocol violation, and at once when used again", async () => {
+    const { state, socket } = await online();
+    socket.raw("text");
+    expect(state()).toMatchObject({ status: "offline", mismatches: 1 });
+    // A call meanwhile meets the same engine; it must not spoil the retry.
+    void listDevices(KEY).catch(() => undefined);
+
+    await vi.advanceTimersByTimeAsync(RPC_RETRY_MAX);
+    const second = latest();
+    expect(second).not.toBe(socket);
+    second.open();
+    second.raw("text");
+    expect(state()).toMatchObject({ status: "offline", mismatches: 2 });
+
+    window.dispatchEvent(new Event("focus"));
+    const third = latest();
+    expect(third).not.toBe(second);
+    third.open();
+    third.receive(ready(2n, 0n));
+    await settle();
+    expect(state()).toMatchObject({
+      status: "online",
+      error: null,
+      mismatches: 0,
+    });
+    // The retry that was due is not made any more.
+    const { length } = FakeSocket.sockets;
+    third.receive(event(1n, "user"));
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    expect(FakeSocket.sockets).toHaveLength(length);
+    expect(third.closed).toBe(false);
+  });
+
+  it("comes back by itself from an outage longer than a catch-up may take", async () => {
+    const { state, socket } = await online([event(1n, "user")]);
+    socket.end();
+    for (let second = 0; second < 300; second += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (!latest().closed) latest().end();
+    }
+    expect(state()).toMatchObject({
+      status: "offline",
+      error: MESSAGES.unreachable,
+    });
+    const { length } = FakeSocket.sockets;
+    while (FakeSocket.sockets.length === length)
+      await vi.advanceTimersByTimeAsync(1_000);
+    latest().open();
+    latest().receive(ready(2n, 1n));
+    await settle();
+    expect(state()).toMatchObject({ status: "online", error: null });
+  });
+
+  it.each(["online", "focus", "pageshow", "visibilitychange"])(
+    "checks a connection that says it is open on %s",
+    async (type) => {
+      const { state, socket } = await online();
+      const target = type === "visibilitychange" ? document : window;
+      target.dispatchEvent(new Event(type));
+      expect(socket.sent.at(-1)?.case).toBe("ping");
+      // Nothing answers: the computer slept and the connection is gone.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(state().status).toBe("offline");
+      target.dispatchEvent(new Event(type));
+      latest().open();
+      latest().receive(ready(2n, 0n));
+      await settle();
+      expect(state().status).toBe("online");
+    },
+  );
 
   it("refuses a socket without the croffle subprotocol", async () => {
     vi.mocked(loadKey).mockResolvedValue(KEY);
@@ -2674,8 +2749,7 @@ describe("read marks", () => {
       (hides ? document : window).dispatchEvent(new Event(type));
       expect(told().at(-1)).toEqual({ chat: 1, cursor: 6 });
       expect(socket.closed).toBe(hides);
-      if (hides) expect(closeRpc).toHaveBeenCalledWith(KEY);
-      else expect(closeRpc).not.toHaveBeenCalledWith(KEY);
+      expect(closeRpc).not.toHaveBeenCalledWith(KEY);
 
       engine.markRead({ chat: 1, cursor: 7n });
       answer(accepted());
@@ -6919,6 +6993,36 @@ describe.each(["iOS", "Android"])("the %s app", (os) => {
     latest().receive(ready(2n, 4n));
     await settle();
     expect(state()).toMatchObject({ status: "online", error: null });
+  });
+
+  it("opens nothing for a call made in the background, and starts fresh when shown", async () => {
+    const { state } = await online();
+    show("hidden");
+    // As what releases the view that was open does, after the socket closed.
+    const release = rpcFor(KEY).call(
+      {
+        case: "listFiles",
+        value: create(RpcListFilesSchema, { cursor: 300n }),
+      },
+      { timeoutMs: 180_000 },
+    );
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(FakeSocket.sockets).toHaveLength(1);
+
+    show("visible");
+    expect(FakeSocket.sockets).toHaveLength(2);
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await settle();
+    expect(state()).toMatchObject({ status: "online", error: null });
+    const sent = latest().frames.find(
+      ({ payload }) => payload.case === "listFiles",
+    );
+    latest().receive(
+      { case: "files", value: create(RpcFilesSchema) },
+      sent?.id,
+    );
+    await expect(release).resolves.toMatchObject({ case: "files" });
   });
 
   it("does not retry a lost connection until it is shown again", async () => {

@@ -160,6 +160,29 @@ describe("UpdateNotice", () => {
     expect(text()).toBeInTheDocument();
   });
 
+  it("offers the reload to a page the updated engine no longer understands", async () => {
+    runningAs(page("a"));
+    const answer = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", answer);
+    const notice = (mismatches: number) => (
+      <UpdateNotice online={false} mismatches={mismatches} sending={false} />
+    );
+    const { rerender } = render(notice(0));
+    const fail = async (mismatches: number, reply: Response) => {
+      answer.mockResolvedValueOnce(reply);
+      await act(async () => {
+        rerender(notice(mismatches));
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+    };
+    expect(answer).not.toHaveBeenCalled();
+    await fail(1, html("", { status: 503 }));
+    expect(text()).toBeNull();
+    await fail(2, html(page("b")));
+    expect(text()).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeEnabled();
+  });
+
   it("does not offer a reload while the engine is away", async () => {
     const { connect, reconnect } = open();
     await connect(true);

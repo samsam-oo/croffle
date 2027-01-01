@@ -3838,7 +3838,10 @@ permission, not repeated prompts. The AI cannot enable notifications.
   across devices don't suppress delivery. A tab also reports its focused
   view there: Inbox, a chat or room ID, or none.
   This tells the engine which conversation is open. The report expires
-  after 45 seconds without renewal. It can suppress alerts on that
+  after 45 seconds without renewal, and for a phone registered with
+  `push_only` once its last connection closed
+  ([ADR 0411](adr/0411-alerts-in-an-open-phone-app.md), proposed). It can
+  suppress alerts on that
   device even for **Always**. It grants no access and proves neither
   reading nor consent. A lost update can silence or allow an alert.
 - **Computer in use** (proposed
@@ -3873,7 +3876,8 @@ permission, not repeated prompts. The AI cannot enable notifications.
   quick reply. They can reveal that something happened and when. They
   aren't delivered by chat cursor. They use `answer_needed` with an
   `inbox` destination in the protected payload. A Mac registered for
-  gateway push skips local delivery of these alerts.
+  gateway push skips local delivery of these alerts. An open iPhone or Android
+  app shows them in its page, as it does the others, since it drops its pushes.
 - **Test notification** (proposed
   [ADR 0393](adr/0393-send-a-real-test-notification.md)). The RPC method
   `NotificationTest`, `{"web":bool}`, needs an active device key and pushes
@@ -3889,7 +3893,9 @@ permission, not repeated prompts. The AI cannot enable notifications.
     service is logged or answered.
   - A device can have one sent every 30 seconds in each engine process, kept
     in memory. The engine waits 8 seconds before it sends to a phone app, and
-    checks the registration after that, so a revoked phone gets nothing.
+    checks the registration after that, so a revoked phone gets nothing. The
+    result, never a token or URL, stays in memory for 10 minutes and is told to
+    the same device only.
   - The gateway sees an ordinary `answer_needed` alert. A Mac or Windows app
     and an HTTP tab show the test themselves and send no push.
 - **Local Windows alerts** (proposed [ADR 0212](adr/0212-windows-desktop-and-screen.md)).
