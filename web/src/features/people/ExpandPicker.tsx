@@ -440,7 +440,7 @@ export function ExpandPicker({
           </Button>
         </DialogTrigger>
       </div>
-      <DialogContent aria-busy={saving || undefined}>
+      <DialogContent size="drawer" aria-busy={saving || undefined}>
         {load?.status === "ready" ? (
           <Picker
             {...props}

@@ -39,8 +39,8 @@ function Output({ text }: { readonly text: string }) {
         following.current = nearEnd(event.currentTarget);
       }}
       className="
-        exact-request overflow-y-auto overscroll-contain rounded-lg
-        bg-surface-sunken px-3 py-2 font-mono text-xs leading-normal
+        absolute inset-x-0 top-0 max-h-full overflow-y-auto overscroll-contain
+        rounded-lg bg-surface-sunken px-3 py-2 font-mono text-xs leading-normal
         wrap-anywhere whitespace-pre-wrap text-foreground
         focus-visible:outline-2 focus-visible:outline-offset-2
         focus-visible:outline-ring
@@ -71,7 +71,7 @@ function LogBody({
 }) {
   const t = useT();
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="flex min-w-0 flex-1 flex-col gap-3">
       {log === null ? null : (
         <>
           <pre
@@ -90,13 +90,16 @@ function LogBody({
           {log.output === null || log.output === "" ? (
             <p className="text-sm text-muted-foreground">{t(missing(log))}</p>
           ) : (
-            <div className="flex min-w-0 flex-col gap-1">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
               {log.cut ? (
                 <p className="text-xs text-muted-foreground">
                   {t("jobs.log.cut")}
                 </p>
               ) : null}
-              <Output text={log.output} />
+              {/* What is left of the drawer, so that only the output scrolls. */}
+              <div className="relative min-h-24 flex-1">
+                <Output text={log.output} />
+              </div>
             </div>
           )}
         </>
@@ -134,7 +137,7 @@ function LogDialog({
   const name = job?.name ?? t("jobs.unnamed", { id: String(id) });
   return (
     <DetailDialog
-      size="wide"
+      size="drawer"
       title={<PlainText text={name} />}
       description={t("jobs.log.description")}
       onClose={onClose}

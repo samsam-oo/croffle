@@ -75,7 +75,7 @@ function Reader({ engine, sessionId, wait }: Props) {
         </Button>
       </DialogTrigger>
       <DialogContent
-        size="wide"
+        size="drawer"
         className="focus:outline-none"
         onOpenAutoFocus={(event) => {
           if (event.currentTarget instanceof HTMLElement) {

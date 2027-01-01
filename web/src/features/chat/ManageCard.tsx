@@ -154,10 +154,10 @@ function ExactRequest({
 }
 
 /**
- * On a phone, the button that opens the exact request in a sheet over the
+ * On a phone, the button that opens the exact request in a drawer over the
  * chat, so that the card and its buttons stay where they are.
  */
-function RequestSheetButton({
+function RequestDrawerButton({
   review: { request, exact, mcpServer },
   engine,
   card,
@@ -166,7 +166,7 @@ function RequestSheetButton({
 }: {
   readonly review: Review;
   readonly engine: ApprovalEngine;
-  /** Takes the focus if the sheet goes away together with this button. */
+  /** Takes the focus if the drawer goes away together with this button. */
   readonly card: RefObject<HTMLElement | null>;
   /** Also tells the settings in words, where the card does not. */
   readonly settings?: boolean;
@@ -189,6 +189,7 @@ function RequestSheetButton({
       <DialogExit>
         {shown ? (
           <DetailDialog
+            size="drawer"
             title={t("chatManage.request.details")}
             description={t("chatManage.request.asReceived")}
             returnFocus={returnFocus}
@@ -229,7 +230,7 @@ function hasHidden(text: string): boolean {
 
 /**
  * The request in words the user knows, and exactly as it will run below a
- * line to open, or in a sheet on a phone. Once decided, it is all there.
+ * line to open, or in a drawer on a phone. Once decided, it is all there.
  */
 function RequestDetails({
   review,
@@ -285,7 +286,7 @@ function RequestDetails({
         </>
       ) : null}
       {phone ? (
-        <RequestSheetButton
+        <RequestDrawerButton
           review={review}
           engine={engine}
           card={card}
@@ -307,7 +308,7 @@ function RequestDetails({
           {icon}
           {summary}
           <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
-        </RequestSheetButton>
+        </RequestDrawerButton>
       ) : (
         <Disclosure
           key={deciding ? "deciding" : "resolved"}
@@ -1181,7 +1182,7 @@ export function ManageCard({
       }
       action={
         phone && signIn && review !== null ? (
-          <RequestSheetButton
+          <RequestDrawerButton
             review={review}
             engine={engine}
             card={card}
@@ -1196,7 +1197,7 @@ export function ManageCard({
             "
           >
             <Info aria-hidden="true" className="size-4" />
-          </RequestSheetButton>
+          </RequestDrawerButton>
         ) : undefined
       }
       summary={
