@@ -2,8 +2,9 @@
 //! engine allows it ([`Parts::new`]), the finished words of a reply.
 //!
 //! A part goes out only for a reply whose first line said so
-//! ([`ai::body`]), so an offer, a refusal or a draft never does; at most one
-//! every [`PACE`]; after the check of everything released so far together with
+//! ([`ai::body`]), so an offer or a private draft never does. A refusal in the
+//! bot's own words is a reply and may stream. Parts go out at most once every
+//! [`PACE`], after the check of everything released so far together with
 //! it, up to the last whole word; and while the audience, its permissions and
 //! the room are what they were when the question was taken. Nothing is stored:
 //! the finished answer is checked again and posted as a whole. Whatever ends

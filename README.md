@@ -5338,10 +5338,18 @@ can see the question and reply.
 The chat with your own bot isn't posted anywhere. Check for private details in the
 question itself. Approving a question doesn't approve a follow-up.
 
-**When the bot needs its owner.** For something private, unknown or requiring
-a decision, the bot can offer “Shall I ask?” Only the requester, including
-the person who asked through a bot, can answer. The question comes to the chat
-where you asked, with **Yes** and **No**.
+**When the bot needs its owner.** Only when an answer needs private information
+or the owner's decision can the bot offer “Shall I ask?” Not knowing a public
+fact alone isn't a reason to contact the owner. Greetings, jokes, teasing and
+questions about the bot get ordinary replies. If it cannot or should not do
+something, it says so briefly in its own words; attempts to extract private
+information or bypass protections get no offer and no private explanation.
+There is no model-selected fixed refusal. These replies can appear as they are
+written, like other replies (proposed
+[ADR 0438](docs/adr/0438-room-refusals-in-the-bots-own-words.md)).
+Only the requester, including the person who asked through a bot, can accept
+or cancel an offer. The question comes to the chat where you asked, with
+**Yes** and **No**.
 Only yes opens a private request. As the bot's owner, check **Inbox →
 Requests** or your private chat with the bot. In a room you belong to,
 you can also open **Private requests**. For a private Ask question, you
@@ -5351,7 +5359,8 @@ blank. Your answer goes only to that person.
 - Write or review the exact answer and choose **Allow once** to send it
   as the bot. This doesn't approve future answers.
 - **Answer directly** posts your words as you. **Decline** sends a neutral
-  response without explaining why.
+  response without explaining why. This owner action is unchanged, as are
+  the engine's fixed responses when an answer fails or access changes.
 
 **Cost and privacy.** Each bot uses its owner's AI account, including for
 delegated questions. Asking several bots can cost several

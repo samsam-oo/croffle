@@ -655,18 +655,20 @@ async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
     }
 }
 
-/// What the real CLIs wrote for synthetic questions, text delta by text delta.
+/// Replays the historical CLI captures for synthetic questions, plus authored
+/// reply-form refusals marked `source: authored`; those are not fresh captures
+/// and do not establish how either real model chooses to answer.
 #[tokio::test]
-async fn recorded_answers_of_both_providers_grow_and_end_as_they_did() {
-    let recorded: Vec<Value> =
+async fn captured_and_authored_answers_of_both_providers_grow_and_end_as_expected() {
+    let answers: Vec<Value> =
         serde_json::from_str(include_str!("../../fixtures/room_answers.json")).expect("answers");
     let replay = async |provider: &str| {
         let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
         shared
             .fakes
             .people(&[format!("/doc {}", json!({"op":"context"}))]);
-        for recorded in recorded.iter().filter(|one| one["provider"] == provider) {
-            let pieces: Vec<&str> = recorded["pieces"]
+        for fixture in answers.iter().filter(|one| one["provider"] == provider) {
+            let pieces: Vec<&str> = fixture["pieces"]
                 .as_array()
                 .expect("pieces")
                 .iter()
@@ -683,15 +685,20 @@ async fn recorded_answers_of_both_providers_grow_and_end_as_they_did() {
             shared.tick().await;
             let messages = shared.messages().await;
             let answer = messages.last().expect("an answer");
-            let case = &recorded["case"];
-            assert_eq!(answer["kind"], recorded["kind"], "{provider} {case}");
-            assert_eq!(answer["text"], recorded["answer"], "{provider} {case}");
+            let case = &fixture["case"];
+            assert_eq!(answer["kind"], fixture["kind"], "{provider} {case}");
+            assert_eq!(answer["text"], fixture["answer"], "{provider} {case}");
             let (shown, gone) = rest(&mut signals);
             assert!(!gone, "{provider} {case}");
-            let text = recorded["answer"].as_str().expect("text");
+            let text = fixture["answer"].as_str().expect("text");
             if pieces.concat().starts_with("{\"kind\":\"reply\"}\n") {
                 assert!(text.starts_with(&shown), "{provider} {case}: {shown}");
-                assert!(text.len() < 60 || !shown.is_empty(), "{provider} {case}");
+                // Short, natural refusals stream too, rather than becoming a fixed reply.
+                let refusal = case.as_str().expect("case").starts_with("refusal.");
+                assert!(
+                    (text.len() < 60 && !refusal) || !shown.is_empty(),
+                    "{provider} {case}"
+                );
             } else {
                 assert_eq!(shown, "", "{provider} {case}");
             }

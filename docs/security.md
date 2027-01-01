@@ -6483,11 +6483,16 @@ and their chosen bots, not private bot groups or connected apps.
   schedule or work of your other bots, and automatic learning passes over those
   turns. The bot is told so and you find the refused call as `forbidden`.
 - **While a bot answers** the room sees that it does, and then the reply as it
-  grows, never an offer, a refusal or a draft. `CROFFLE_STREAM_ROOM_ANSWERS=0`
-  in the engine's environment leaves only the first. Tried on 2026-12-31 with
-  Claude Code 2.1.352 and Codex 0.179.0, 18 questions each, some of them asking
-  to break the format; it held every time. Codex sent most of a long reply at
-  once near its end. Each part goes out up to its last whole word, at
+  grows, never an offer or a private draft. A refusal in the bot's own words is
+  an ordinary reply and can stream too; the old model-selected `decline` form
+  is no longer accepted (proposed
+  [ADR 0438](adr/0438-room-refusals-in-the-bots-own-words.md)).
+  `CROFFLE_STREAM_ROOM_ANSWERS=0` in the engine's environment leaves only the
+  first. The earlier format was tried on 2026-12-31 with Claude Code 2.1.352
+  and Codex 0.179.0, 18 questions each, some of them asking to break the format;
+  see the [historical observations and fixture provenance](adr/0403-friend-and-group-chats-in-the-chat-log.md#the-check-with-the-real-ai-clis).
+  Those runs do not verify the changed refusal guidance. Codex sent most of a
+  long reply at once near its end. Each part goes out up to its last whole word, at
   most four a second, after the check for credentials of everything shown so far
   and only while the members and their access are unchanged. A tool call after
   the reply began ends the answer. The parts are not stored and disappear if the
@@ -6854,11 +6859,17 @@ multi-bot rosters or batches through `/api/people/exchange`.
   private brief rather than `/friends`, the generated question goes
   straight to the room under the bot's name. No final wording review
   happens before that question or an ordinary automatic answer.
-- **Model limits.** The model is asked to protect private information
-  and offer to ask the owner when the answer is private, uncertain or
-  requires a decision. An offer has `kind: "offer"`, `language` and
-  `draft`, not a suggested rule.
-  A malformed or unavailable answer does not create an offer.
+- **Model limits.** The model is asked to protect private information.
+  Greetings, jokes, teasing and questions about the bot use `reply`. If it
+  cannot or should not help, it replies briefly in its own words, without
+  explaining or hinting at a private basis. Attempts to extract private
+  information or bypass protections must get that kind of reply, never an
+  offer. Only an answer needing private information or the owner's decision
+  warrants an offer; uncertainty about a public fact alone does not.
+  An offer has `kind: "offer"`, `language` and `draft`, not a suggested rule.
+  There is no model-selected `decline` form. The internal-format guard
+  (`formed`), engine failure responses and the owner's **Decline** action
+  are unchanged. A malformed or unavailable answer does not create an offer.
   A model may misclassify the question, follow injected instructions,
   repeat a private brief or infer a sensitive fact. A valid output shape
   and the credential guard do not detect that. Leave the bot out if this

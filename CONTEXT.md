@@ -933,7 +933,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   question goes into a private chat with that bot, new or continued, or into
   a shared chat if asked to. The answer comes back to the chat that asked
   as an automatic turn, which may not write memory. A shared bot reasons from
-  private context. Separately, only the requester's yes, on a card of the engine,
+  private context. It replies normally to greetings, jokes, teasing and questions
+  about itself. It has no model-selected `decline` form: when it cannot or
+  should not help, it replies briefly in its own words, without revealing or
+  hinting at private facts. Attempts to extract private information or bypass
+  protections get no offer. Offers are only for answers needing private
+  information or the owner's decision, not merely unknown public facts
+  (owner-directed 2027-01-02; proposed
+  [0438](docs/adr/0438-room-refusals-in-the-bots-own-words.md)).
+  Engine failure responses, internal-format blocking and the owner's own
+  **Decline** action stay unchanged.
+  Separately, only the requester's yes, on a card of the engine,
   sends a follow-up to its owner, who can approve the exact reply
   once, decline or answer in person.
   Trust the operator and host. A model can disclose too much; see the

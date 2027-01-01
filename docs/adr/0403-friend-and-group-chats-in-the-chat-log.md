@@ -1,6 +1,9 @@
 # 0403 — Friend and group chats in the chat log
 
 - Status: proposed
+- Section 6's refusal format and streaming distinction would be amended in
+  part by [0438](0438-room-refusals-in-the-bots-own-words.md) (proposed).
+  The original rationale and CLI observations below are retained as history.
 - Date: 2026-12-31
 - Deciders: project owner (direction); everything not listed under "Owner
   direction" is drafted by an agent and not approved individually
@@ -418,9 +421,13 @@ last moment to hold one back. Text without spaces, as in Japanese or Chinese,
 arrives in few parts or at once. If the new format cannot be verified with both
 AI providers, the room shows "<Bot> is answering…" instead.
 
-**As built** it was verified with both and is on by default, see
-[the check with the real CLIs](#the-check-with-the-real-ai-clis).
-`CROFFLE_STREAM_ROOM_ANSWERS=0` leaves only "is answering…".
+**As built on 2026-12-31** the format was verified with both and streaming is
+on by default, see [the check with the real CLIs](#the-check-with-the-real-ai-clis).
+The 2027-01-02 change removes the model's `decline` form: a refusal is now an
+ordinary `reply` in the bot's own words and can stream. Offers and private
+drafts still never stream. The earlier CLI runs do not verify the changed
+guidance; [0438](0438-room-refusals-in-the-bots-own-words.md) records that
+amendment. `CROFFLE_STREAM_ROOM_ANSWERS=0` leaves only "is answering…".
 
 ### 7. Stage 1: what people see
 
@@ -988,8 +995,15 @@ special characters and requests to break the format, in English and Korean.
   mostly see "is answering…" first.
 - Codex declined three harmless questions, in the right format.
 
-Twelve of these answers are replayed as a test
-(`engine/tests/fixtures/room_answers.json`).
+Originally, twelve of these answers were replayed as a test
+(`engine/tests/fixtures/room_answers.json`). With the 2027-01-02 removal of
+the model's `decline` form, `refusal.en` and `refusal.ko` are replaced by
+authored refusals in ordinary reply form. The other ten recordings remain.
+The replacements exercise parsing and streaming, not fresh CLI behavior or
+the model's disclosure judgment. Legacy decline output is tested separately
+as invalid. The observations above remain the results of the original runs,
+including Codex's harmless-question refusals, not a verification of the new
+guidance.
 
 ### What was checked
 
