@@ -1,6 +1,6 @@
 [package]
 name = "croffle-native"
-version = "1.0.3"
+version = "1.0.4"
 description = "croffle app shell: a Tauri window for one trusted engine origin"
 license.workspace = true
 edition.workspace = true
