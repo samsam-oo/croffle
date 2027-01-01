@@ -44,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use croffle_proto::v1;
-use futures_util::future::{BoxFuture, Either, try_join_all};
+use futures_util::future::{Either, try_join_all};
 use reqwest::header::{ACCEPT, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -250,17 +250,7 @@ pub async fn execute(context: &Context<'_>, focus: &Focus, body: &str) -> Result
 /// [`execute`] for the `/images` request `action` of an automatic reply in a
 /// channel conversation: posts the pictures at `destination`, as an upload
 /// ([`channel`]) with the permissions and approvals of one.
-/// Boxed like [`super::execute`].
-pub fn post<'a>(
-    context: &'a Context<'a>,
-    focus: &'a Focus,
-    action: &'a str,
-    destination: &'a PlatformDestination,
-) -> BoxFuture<'a, Result<Posted, Fault>> {
-    Box::pin(upload(context, focus, action, destination))
-}
-
-async fn upload(
+pub async fn post(
     context: &Context<'_>,
     focus: &Focus,
     action: &str,
