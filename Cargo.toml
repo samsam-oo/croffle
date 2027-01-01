@@ -87,3 +87,8 @@ unwrap_used = "deny"
 # Backtraces keep file and line, builds are faster and smaller; for a debugger session run with CARGO_PROFILE_DEV_DEBUG=full.
 [profile.dev]
 debug = "line-tables-only"
+
+# Dependencies are built without debug information, which makes builds and
+# target/ smaller. Backtraces have no file and line inside them.
+[profile.dev.package."*"]
+debug = false
