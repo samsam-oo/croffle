@@ -18,12 +18,15 @@ import type {
   Ref,
   RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { t } from "../i18n";
 import { Button, type ButtonProps } from "./button";
 import { cn } from "./cn";
 import { Hold } from "./hold";
+import { useStay, type Stay } from "./leave";
 import { usePhoneLayout } from "./settings-shell";
+import { useEdgeBack } from "./useEdgeBack";
 import { useImageZoom } from "./useImageZoom";
 import { WindowDragStrip } from "./window-drag-strip";
 
@@ -39,28 +42,37 @@ interface DialogState {
   readonly close: () => void;
   /** Closes it without asking. */
   readonly discard: () => void;
-  /** How many parts of it have unsaved changes. */
-  readonly unsavedRef: RefObject<number>;
-  /** Asks whether to discard them. */
+  /** Says that a part of it has unsaved changes, until what it returns runs. */
+  readonly keep: () => () => void;
+  /** For going elsewhere while it is open; see `useStay`. */
+  readonly stay: Omit<Stay, "covers">;
+  /** Asks whether to discard the changes. */
   readonly asking: boolean;
   readonly answer: (discard: boolean) => void;
 }
 
-/** The nearest dialog around. */
-const DialogContext = createContext<DialogState>({
+/** The nearest dialog, or detail page, around. */
+export const DialogContext = createContext<DialogState>({
   open: true,
   leaving: false,
   instant: false,
   onPresent: () => undefined,
   close: () => undefined,
   discard: () => undefined,
-  unsavedRef: { current: 0 },
+  keep: () => () => undefined,
+  stay: {
+    unsaved: () => false,
+    leave: (go) => {
+      go();
+    },
+    release: () => undefined,
+  },
   asking: false,
   answer: () => undefined,
 });
 
 /** Tells a `DialogExit` when the layer of the dialog right in it is gone. */
-const ExitContext = createContext<DialogState["onPresent"] | null>(null);
+export const ExitContext = createContext<DialogState["onPresent"] | null>(null);
 
 /**
  * Whether the dialog around is on its way out. What it shows is then its
@@ -77,14 +89,60 @@ export function useDialogLeaving(): boolean {
  * inside the dialog that keeps its own state; otherwise pass `dirty`.
  */
 export function useUnsaved(unsaved: boolean): void {
-  const { unsavedRef } = useContext(DialogContext);
-  useLayoutEffect(() => {
-    if (!unsaved) return;
+  const { keep } = useContext(DialogContext);
+  useLayoutEffect(() => (unsaved ? keep() : undefined), [unsaved, keep]);
+}
+
+/**
+ * Asks before changes are lost: `leave` runs what loses them at once without
+ * any, and otherwise once `answer` says so. `asking` while it waits for that.
+ */
+export function useDiscard() {
+  const unsavedRef = useRef(0);
+  const [asked, setAsked] = useState<{ readonly go: () => void } | null>(null);
+  /** What had the focus when it asked. */
+  const askedFrom = useRef<Element | null>(null);
+  const keep = useCallback(() => {
     unsavedRef.current += 1;
+    let kept = true;
     return () => {
-      unsavedRef.current -= 1;
+      if (kept && unsavedRef.current > 0) unsavedRef.current -= 1;
+      kept = false;
     };
-  }, [unsaved, unsavedRef]);
+  }, []);
+  const release = useCallback(() => {
+    unsavedRef.current = 0;
+  }, []);
+  const unsaved = useCallback(() => unsavedRef.current > 0, []);
+  const leave = useCallback((go: () => void) => {
+    if (unsavedRef.current > 0) {
+      askedFrom.current = document.activeElement;
+      setAsked({ go });
+    } else go();
+  }, []);
+  const answer = useCallback(
+    (discard: boolean) => {
+      setAsked(null);
+      if (discard && asked !== null) {
+        release();
+        asked.go();
+      }
+    },
+    [asked, release],
+  );
+  const forget = useCallback(() => {
+    setAsked(null);
+  }, []);
+  return {
+    keep,
+    release,
+    unsaved,
+    leave,
+    answer,
+    forget,
+    askedFrom,
+    asking: asked !== null,
+  };
 }
 
 /**
@@ -146,9 +204,9 @@ export function Dialog({
     },
     [setPresent, onLayer],
   );
-  const unsavedRef = useRef(0);
-  const [asked, setAsked] = useState(false);
-  if (asked && !open) setAsked(false);
+  const { keep, release, unsaved, leave, answer, forget, asking } =
+    useDiscard();
+  if (asking && !open) forget();
   const change = useRef<(next: boolean) => void>(() => undefined);
   useLayoutEffect(() => {
     change.current = (next) => {
@@ -156,17 +214,25 @@ export function Dialog({
       onOpenChange?.(next);
     };
   });
-  const close = useCallback(() => {
-    if (unsavedRef.current > 0) setAsked(true);
-    else change.current(false);
-  }, []);
   const discard = useCallback(() => {
     change.current(false);
   }, []);
-  const answer = useCallback((yes: boolean) => {
-    setAsked(false);
-    if (yes) change.current(false);
-  }, []);
+  const close = useCallback(() => {
+    leave(discard);
+  }, [leave, discard]);
+  const stay = useMemo(
+    () => ({
+      unsaved,
+      release,
+      leave: (go: () => void) => {
+        leave(() => {
+          discard();
+          go();
+        });
+      },
+    }),
+    [unsaved, release, leave, discard],
+  );
   const state = useMemo(
     () => ({
       open,
@@ -175,11 +241,24 @@ export function Dialog({
       onPresent,
       close,
       discard,
-      unsavedRef,
-      asking: asked && open,
+      keep,
+      stay,
+      asking: asking && open,
       answer,
     }),
-    [open, leaving, around, instant, onPresent, close, discard, asked, answer],
+    [
+      open,
+      leaving,
+      around,
+      instant,
+      onPresent,
+      close,
+      discard,
+      keep,
+      stay,
+      asking,
+      answer,
+    ],
   );
   return (
     <DialogPrimitive.Root
@@ -443,20 +522,21 @@ function PanelElement({ ref, ...props }: ComponentProps<"div">) {
 
 /** How a panel is laid out, for the parts of it. */
 interface PanelState {
-  readonly size: DialogSize;
-  /** From the bottom edge of a phone. */
+  readonly size: DialogSize | "page";
+  /** On a phone, where buttons take the whole width. */
   readonly sheet: boolean;
   /** Has the built-in Close in its corner. */
   readonly closable: boolean;
 }
 
-const PanelContext = createContext<PanelState>({
+/** A page of Settings sets it for the parts of a dialog shown in it. */
+export const PanelContext = createContext<PanelState>({
   size: "form",
   sheet: false,
   closable: false,
 });
 
-const WIDTHS: Record<DialogSize, string> = {
+const WIDTHS: Record<Exclude<DialogSize, "drawer">, string> = {
   confirm: "dialog-confirm-width",
   form: "dialog-form-width",
   wide: "dialog-wide-width",
@@ -539,7 +619,9 @@ function isBusy(busy: ComponentProps<"div">["aria-busy"]): boolean {
 }
 
 /** Asked over a dialog with unsaved changes; see `useUnsaved`. */
-function DiscardQuestion() {
+export function DiscardQuestion({
+  onCloseAutoFocus,
+}: Pick<DialogContentProps, "onCloseAutoFocus">) {
   const { asking, answer } = useContext(DialogContext);
   return (
     <ConfirmDialog
@@ -555,13 +637,14 @@ function DiscardQuestion() {
       onConfirm={() => {
         answer(true);
       }}
+      onCloseAutoFocus={onCloseAutoFocus}
     />
   );
 }
 
 /** The built-in Close. Its target is larger on touch, its look is not. */
 function PanelClose({ label, disabled }: { label: string; disabled: boolean }) {
-  const { sheet } = useContext(PanelContext);
+  const { size, sheet } = useContext(PanelContext);
   return (
     <DialogPrimitive.Close asChild>
       <Button
@@ -571,7 +654,7 @@ function PanelClose({ label, disabled }: { label: string; disabled: boolean }) {
         disabled={disabled}
         className={cn(
           "absolute",
-          sheet
+          sheet && size !== "drawer"
             ? `
               top-6 right-4
               pointer-coarse:top-4 pointer-coarse:right-2
@@ -594,11 +677,16 @@ function PanelClose({ label, disabled }: { label: string; disabled: boolean }) {
   );
 }
 
-/** A short question, a form or details, or a page of text or tables. */
-export type DialogSize = "confirm" | "form" | "wide";
+/**
+ * A short question, a form or details, a page of text or tables, or a drawer
+ * on the right for what may grow longer than the screen.
+ */
+export type DialogSize = "confirm" | "form" | "wide" | "drawer";
 
 /**
- * The one dialog panel: centered, or on a phone a sheet from the bottom.
+ * The one dialog panel: centered, or on a phone a sheet from the bottom. A
+ * `drawer` is as high as the window on the right, and covers a phone, where
+ * Back closes it.
  * Give it a `DialogHeader` with a `DialogTitle` and a `DialogDescription`,
  * then a `DialogBody`, which alone scrolls, and a `DialogFooter`. A form
  * around the last two takes `className="contents"`.
@@ -625,6 +713,19 @@ export function DialogContent({
     [size, sheet, closable],
   );
   useUnsaved(dirty);
+  if (size === "drawer") {
+    return (
+      <PanelContext value={state}>
+        <DrawerPanel {...props} phone={sheet} dismiss={dismiss}>
+          {children}
+          <PanelClose
+            label={closeLabel}
+            disabled={closeDisabled || isBusy(props["aria-busy"])}
+          />
+        </DrawerPanel>
+      </PanelContext>
+    );
+  }
   return (
     <PanelContext value={state}>
       <DialogPanel
@@ -666,6 +767,75 @@ export function DialogContent({
       </DialogPanel>
     </PanelContext>
   );
+}
+
+/** A drawer, which Back closes alone where it covers the screen. */
+function DrawerPanel({
+  ref,
+  phone,
+  dismiss,
+  children,
+  ...props
+}: Omit<ComponentProps<typeof DialogPrimitive.Content>, "className"> & {
+  readonly phone: boolean;
+  readonly dismiss: "free" | "buttons";
+}) {
+  const { open } = useContext(DialogContext);
+  const panel = useRef<HTMLDivElement>(null);
+  useImperativeHandle<HTMLDivElement | null, HTMLDivElement | null>(
+    ref,
+    () => panel.current,
+    [],
+  );
+  const busy = isBusy(props["aria-busy"]);
+  return (
+    <SideSheetContent
+      {...props}
+      ref={panel}
+      onEscapeKeyDown={(event) => {
+        if (busy) event.preventDefault();
+        props.onEscapeKeyDown?.(event);
+      }}
+      onInteractOutside={(event) => {
+        if (busy || dismiss !== "free") event.preventDefault();
+        props.onInteractOutside?.(event);
+      }}
+    >
+      {children}
+      <DiscardQuestion />
+      {open && !busy && (
+        <DrawerBack panel={panel} phone={phone} swipes={dismiss === "free"} />
+      )}
+    </SideSheetContent>
+  );
+}
+
+/** A finger has moved it off the screen already. */
+function skipExit(panel: HTMLElement): void {
+  panel.dataset["swiped"] = "";
+}
+
+/** Mounted in the drawer, so that its panel is there. */
+function DrawerBack({
+  panel,
+  phone,
+  swipes,
+}: {
+  readonly panel: RefObject<HTMLDivElement | null>;
+  readonly phone: boolean;
+  readonly swipes: boolean;
+}) {
+  const { stay, close, discard } = useContext(DialogContext);
+  useStay({ ...stay, covers: () => phone }, true);
+  useEdgeBack(panel, phone && swipes, () => {
+    if (stay.unsaved()) {
+      close();
+      return;
+    }
+    if (panel.current !== null) skipExit(panel.current);
+    flushSync(discard);
+  });
+  return null;
 }
 
 /**
@@ -1276,9 +1446,11 @@ export function DialogHeader({
       data-slot="dialog-header"
       className={cn(
         "flex shrink-0 items-start gap-2",
-        sheet
-          ? "pt-1 pr-4 pb-3 pl-5"
-          : cn("px-6 pt-5 pb-4", size === "confirm" && "pt-6 pb-5"),
+        size === "drawer"
+          ? cn("pt-5 pb-4", sheet ? "px-5" : "px-6")
+          : sheet
+            ? "pt-1 pr-4 pb-3 pl-5"
+            : cn("px-6 pt-5 pb-4", size === "confirm" && "pt-6 pb-5"),
       )}
       {...props}
     >
@@ -1311,20 +1483,36 @@ export function DialogBody({
   children,
   ...props
 }: ComponentProps<"div">) {
-  const { sheet } = useContext(PanelContext);
+  const { size, sheet } = useContext(PanelContext);
+  if (size === "page") {
+    return (
+      <div
+        data-slot="dialog-body"
+        className={cn("flex min-w-0 flex-col gap-4", className)}
+        {...props}
+      >
+        {children}
+      </div>
+    );
+  }
   return (
     <div
       data-slot="dialog-body"
-      className="
-        min-h-0 min-w-0 scroll-py-2 overflow-y-auto overscroll-contain
-        last-of-type:scroll-bottom
-      "
+      className={cn(
+        `
+          min-h-0 min-w-0 scroll-py-2 overflow-y-auto overscroll-contain
+          last-of-type:scroll-bottom
+        `,
+        size === "drawer" && "flex-1",
+      )}
       {...props}
     >
       {/* Not the scroller itself, whose children would shrink to fit. */}
       <div
         className={cn(
           "flex min-w-0 flex-col gap-4 pt-1 pb-5",
+          // What takes the rest of a drawer can grow into it.
+          size === "drawer" && "min-h-full",
           sheet ? "px-5" : "px-6",
           className,
         )}
@@ -1341,6 +1529,23 @@ export function DialogBody({
  */
 export function DialogFooter({ className, ...props }: ComponentProps<"div">) {
   const { size, sheet } = useContext(PanelContext);
+  if (size === "page") {
+    // Over the end of the page while that is further down.
+    return (
+      <div
+        data-slot="dialog-footer"
+        className={cn(
+          `
+            sticky bottom-0 z-sticky flex min-w-0 flex-wrap items-center
+            justify-end gap-2 rounded-2xl bg-popover py-2 pr-2 pl-4 shadow-md
+            md:-bottom-6
+          `,
+          className,
+        )}
+        {...props}
+      />
+    );
+  }
   return (
     <div
       data-slot="dialog-footer"

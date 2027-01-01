@@ -19,7 +19,7 @@ const ruleTester = new RuleTester({
   },
 });
 
-const IMPORTS = `import { Button, Dialog, DialogContent, SettingsGroup, SettingsPage, SettingsRow, SettingsSection, SettingsSelect, SettingsShell, Switch } from "../../ui";\n`;
+const IMPORTS = `import { Button, DetailPage, Dialog, DialogContent, SettingsGroup, SettingsPage, SettingsRow, SettingsSection, SettingsSelect, SettingsShell, Switch } from "../../ui";\n`;
 
 /** @param {string} body */
 const sample = (body) =>
@@ -74,6 +74,14 @@ test("croffle/settings-structure", () => {
     {devices.map((device) => <li key={device} className="contents"><SettingsRow label={device} control={null} /></li>)}
   </ul>
 </SettingsGroup>`),
+      },
+      {
+        name: "sections and bespoke content in a page opened over another one",
+        code: sample(`
+<DetailPage title="Skill" returnFocus={row} onClose={close}>
+  <SettingsSection><SettingsGroup>{rows}</SettingsGroup></SettingsSection>
+  <form>{fields}</form>
+</DetailPage>`),
       },
       {
         name: "a page beside its confirmation dialog, and pages rendered by SettingsShell",
