@@ -493,8 +493,8 @@ pub async fn execute(
 ) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
-        | "/nodes" | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord"
-        | "/slack" | "/webhook" | "/manage"),
+        | "/nodes" | "/job" | "/acp" | "/bots" | "/notify" | "/friends" | "/mcp"
+        | "/discord" | "/slack" | "/webhook" | "/manage"),
         body,
     )) = action.split_once(char::is_whitespace)
     {
@@ -854,6 +854,9 @@ pub async fn structured(
         ],
         "/nodes" => &["list", "capabilities"],
         "/job" => &["start", "list", "read", "stop"],
+        "/acp" => &[
+            "start", "list", "detail", "body", "instruct", "link", "answer", "escalate", "stop",
+        ],
         "/mcp" => &["list", "tools", "call", "query"],
         "/discord" | "/slack" => &[
             "connections",
@@ -966,6 +969,22 @@ pub async fn structured(
         // With a whole document write in it, too large for the futures around.
         "/skill" => Box::pin(skill::execute(context, op, request)).await,
         "/nodes" => nodes::execute(context, op, request).await,
+        "/acp" => {
+            Box::pin(crate::chat::acp::execute(
+                context.pool,
+                context.nodes,
+                context.device,
+                Some(crate::chat::acp::Origin {
+                    bot: context.bot,
+                    chat: context.session,
+                    turn: context.turn,
+                    mode: context.approval_mode,
+                }),
+                op,
+                request,
+            ))
+            .await
+        }
         "/bots" => bots::execute(context, op, request).await,
         "/notify" => notify::execute(context, op, request, approval).await,
         "/friends" => match engine() {

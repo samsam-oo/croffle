@@ -140,7 +140,7 @@ use tokio::time::{self, MissedTickBehavior};
 use super::chain::{self, Step};
 use super::due::{Start, advance, advance_cron};
 use super::{
-    Attached, Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree,
+    Attached, Chat, Lease, Running, acp, close_open, event, handoff, job, notice, start_turn, tree,
 };
 use crate::Fault;
 use crate::ai::ledger::Kind;
@@ -238,6 +238,7 @@ enum Job {
     Notice(notice::Pending),
     /// The end of a background command.
     Command(job::Pending),
+    Acp(job::Pending),
 }
 
 impl Job {
@@ -246,7 +247,7 @@ impl Job {
             Self::Schedule { session, .. } => *session,
             Self::Work(pending) => pending.session,
             Self::Notice(pending) => pending.session,
-            Self::Command(pending) => pending.session,
+            Self::Command(pending) | Self::Acp(pending) => pending.session,
         }
     }
 
@@ -256,6 +257,7 @@ impl Job {
             Self::Work(pending) => Label::Work(pending.work, pending.session),
             Self::Notice(pending) => Label::Notice(pending.id, pending.session),
             Self::Command(pending) => Label::Command(pending.id, pending.session),
+            Self::Acp(pending) => Label::Acp(pending.id, pending.session),
         }
     }
 }
@@ -271,6 +273,7 @@ enum Label {
     Notice(i64, i64),
     /// Background command and session.
     Command(i64, i64),
+    Acp(i64, i64),
 }
 
 impl Label {
@@ -291,6 +294,12 @@ impl Label {
             ),
             Self::Notice(id, session) => tracing::warn!(
                 notice.id = id,
+                session,
+                schedule.fault = fault.code(),
+                "{what}"
+            ),
+            Self::Acp(id, session) => tracing::warn!(
+                acp.id = id,
                 session,
                 schedule.fault = fault.code(),
                 "{what}"
@@ -357,8 +366,10 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
     let work = handoff::pending(&chat.pool).await?;
     let notices = notice::pending(&chat.pool).await?;
     let ended = job::pending(&chat.pool).await?;
-    let mut due: Vec<(i64, Due)> =
-        Vec::with_capacity(schedules.len() + work.len() + notices.len() + ended.len());
+    let coding = acp::pending(&chat.pool).await?;
+    let mut due: Vec<(i64, Due)> = Vec::with_capacity(
+        schedules.len() + work.len() + notices.len() + ended.len() + coding.len(),
+    );
     due.extend(
         schedules
             .into_iter()
@@ -388,6 +399,11 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
         ended
             .into_iter()
             .map(|pending| (pending.since, Due::Turn(Job::Command(pending)))),
+    );
+    due.extend(
+        coding
+            .into_iter()
+            .map(|pending| (pending.since, Due::Turn(Job::Acp(pending)))),
     );
     // Stable: equal times keep schedules first, each list in its order.
     due.sort_by_key(|(since, _)| *since);
@@ -638,6 +654,13 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
             }
         }
         Job::Command(pending) => claim_command(&mut tx, pending, lease.token).await?,
+        Job::Acp(pending) => {
+            if lock_sponsored(&mut tx, pending.device, pending.session, lease.token).await? {
+                acp::claim(&mut tx, pending).await?
+            } else {
+                None
+            }
+        }
     };
     let Some(start) = claimed else {
         drop(tx);
@@ -656,6 +679,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         Job::Work(pending) => handoff::mark_started(&mut tx, pending, turn).await?,
         Job::Notice(pending) => notice::mark_started(&mut tx, pending, turn).await?,
         Job::Command(pending) => job::mark_started(&mut tx, pending, turn).await?,
+        Job::Acp(pending) => acp::started(&mut tx, pending, turn).await?,
     }
     chat.commit(tx).await?;
     drop(recorded);

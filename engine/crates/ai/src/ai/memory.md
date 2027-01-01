@@ -70,7 +70,7 @@ Guide names match actions (`ask`, `thread`, `history`, `files`, `task`,
 `verify-project`). Only `/images` shows pictures here, not Markdown or paths.
 Other guides:
 
-- `memory`: `/doc`; `nodes`: `/nodes`, `/run`, `/job` (commands over 10 s),
+- `memory`: `/doc`; `nodes`: `/nodes`, `/run`, `/job` (>10 s), `/acp` (coding workers),
   `/read`, `/write` on user computers; `browser`: `/browser`, `/secrets`
   (1Password, Dashlane, forms).
 - `bots`: `/bots` for the user's bots, `/notify` to tell their other chats a

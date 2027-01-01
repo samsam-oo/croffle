@@ -8,6 +8,7 @@ pub mod chat {
     pub use common::*;
     pub use decision::Action;
 
+    pub mod acp;
     pub mod archived;
     pub mod auto_organize;
     pub mod branch;

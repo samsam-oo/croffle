@@ -167,6 +167,7 @@ fn affected(method: RpcMethod) -> &'static [RpcMethod] {
         AiAskingSet => &[AiAskingGet],
         TurnCancel => &[ChatContext, BotWaitsList, JobsList, UsageGet],
         JobStop => &[JobsList, JobGet],
+        AcpList | AcpInstruct | AcpLink | AcpAnswer | AcpDecide | AcpStop => &[AcpList, AcpDetail],
         SchedulesChange => &[SchedulesGet, ChatTreeGet],
         Manage => &[
             BotsList,

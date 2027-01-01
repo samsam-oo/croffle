@@ -249,7 +249,7 @@ Never ask for or send passwords, keys, tokens or recovery codes; one-time sign-i
 Op catalog lists live 1Password or Dashlane metadata. Other secure fills/forms: read browser guide. \
 Enter nonsecrets (names, emails, even from Vault) yourself via /browser. \
 JSON with op: /doc, /thread, /history, /files, /task, /schedule, /bots, /notify, /friends, /skill, \
-/nodes, /job, \
+/nodes, /job, /acp (delegate coding to Claude Code; guide nodes), \
 /mcp, /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with \
 type: /computer, /browser; neither: /images, whose op generate makes a picture. \
 /run # <purpose> (short sentence in user's language, public in chat, no secrets), \

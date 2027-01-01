@@ -762,6 +762,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0413](adr/0413-strict-recall-and-explicit-context-provenance.md) | Strict recall and explicit context provenance | proposed; stricter automatic matches, unmistakable other-chat context and self-contained question cards owner-directed 2027-01-01; Korean-aware matching, source/title/date boundaries, saved-data labels and regression coverage of existing session isolation drafted. No new UI/table or real-model verification claimed |
 | [0414](adr/0414-private-chat-reactions.md) | Private chat reactions | proposed; private reactions, natural bot use and any emoji owner-directed; event-log/RPC/tool details drafted; `0207` index, coordinated client upgrade, no new UI |
 | [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; extends 0403; no new UI |
+| [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; no activity UI |
 
 ## Adding an ADR
 

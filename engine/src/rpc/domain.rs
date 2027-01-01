@@ -376,6 +376,7 @@ fn body_limit(method: RpcMethod) -> usize {
         ChannelsChange => http::MAX_CHANNELS_BYTES,
         ConnectedApps => http::MAX_CONNECT_BYTES,
         ChatArchived => chat::archived::MAX_BYTES,
+        AcpInstruct | AcpAnswer => chat::acp::MAX_BYTES,
         BotWaitsList | BotWaitReply | UsageGet | JobsList => http::MAX_URI_LEN,
         _ => http::MAX_JSON_BYTES,
     }
@@ -411,6 +412,9 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
             Unspecified
                 | ChatHistory
                 | ChatReact
+                | AcpList
+                | AcpDetail
+                | AcpBody
                 | ChatContext
                 | ChatSearch
                 | ChatQuotes
@@ -524,6 +528,9 @@ fn dispatch(
         DeviceRevoke => Box::pin(api::revoke_device(state, target, request)),
         ChatHistory => Box::pin(api::chat_history(state, request)),
         ChatReact => Box::pin(chat::reactions::post(services(&state), request)),
+        AcpList | AcpDetail | AcpBody | AcpInstruct | AcpLink | AcpAnswer | AcpDecide | AcpStop => {
+            Box::pin(chat::acp::post(services(&state), method, request))
+        }
         ChatContext => Box::pin(ai::compact::api::context(State(state.ai_state()), request)),
         ChatCompact => Box::pin(ai::compact::api::compact(State(state.ai_state()), request)),
         ChatContextSettings => {

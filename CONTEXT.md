@@ -38,6 +38,14 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Coding workers** (owner direction 2027-01-01, proposed
+  [0423](docs/adr/0423-node-coding-workers.md)): `/acp` delegates to Claude
+  Code on an opted-in node. Sessions link to chats without transferring bot
+  authority. The engine schedules questions and unread completions; devices
+  have [RPC actions and paged progress](docs/rpc.md#coding-workers).
+  Migration `0210`; [upgrade and node setup](README.md#coding-workers).
+  This is the backend, not the activity panel.
+
 - **Reactions** (owner-directed 2027-01-01; details drafted in proposed
   [0414](docs/adr/0414-private-chat-reactions.md) and
   [0415](docs/adr/0415-room-reactions.md)): own private one-bot chats gain
