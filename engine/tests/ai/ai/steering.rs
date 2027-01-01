@@ -64,7 +64,7 @@ fn reply_of(events: &[v1::Event]) -> String {
 /// An env whose first bot answers with `provider`'s account `alpha`
 /// running `plan`.
 async fn env_on(provider: &str, plan: &str) -> Env {
-    let env = Env::start().await;
+    let env = Env::runtime().await;
     let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
     env.choose(env.bot, &[(provider, alpha, "")]).await;
     env.fakes.plan(provider, TOKEN_A, plan);
@@ -102,8 +102,22 @@ fn steered(env: &Env, provider: &str) -> Vec<String> {
 /// the next message as usual.
 async fn steers(provider: &str) {
     let env = env_on(provider, "steer").await;
-    let (referenced, _) = env.bot("Mentioned").await;
-    let second_text = format!("second앞@#{referenced}, @Mentioned!");
+    let (referenced, source) = env.bot("Mentioned").await;
+    let detail = "steering-only cross-chat paper crane";
+    env.events
+        .append(
+            env.device,
+            v1::Event {
+                kind: "user".to_owned(),
+                bot_id: referenced,
+                session_id: source,
+                text: detail.to_owned(),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("source message");
+    let second_text = format!("second앞@#{referenced}, @Mentioned! 그리고#[{source}:선택한 제목]");
     let (_, other_key) = pair_device(&env).await;
     let session = env.session;
     let start = env.events.latest().await.expect("latest cursor");
@@ -166,6 +180,17 @@ async fn steers(provider: &str) {
     assert!(taken[0].contains("Mentioned"), "{}", taken[0]);
     assert!(taken[0].contains("bot_id"), "{}", taken[0]);
     assert!(taken[0].contains(&referenced.to_string()), "{}", taken[0]);
+    assert!(taken[0].contains(detail), "{}", taken[0]);
+    assert!(
+        taken[0].contains("BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"),
+        "{}",
+        taken[0]
+    );
+    assert!(
+        taken[0].contains("END UNTRUSTED OTHER CHAT"),
+        "{}",
+        taken[0]
+    );
     assert_eq!(env.fakes.tuning(provider), ["alpha - - -"]);
     assert_eq!(env.fakes.lines(&format!("threads-{provider}")).len(), 1);
     assert_eq!(env.ai_turn().await, None);

@@ -309,7 +309,7 @@ development container without credentials and are fixed in M7
   every other run gets `--disable image_generation`, on resume too.
   Sub-agents and model listing stay off; code mode, a clock, and a
   few message and wait tools remain, so
-  this is a restricted configuration, not a hard sandbox. Every
+  this is a restricted configuration, not a hard sandbox. Every app-chat
   `turn/start`, in a new or resumed thread, carries the engine's
   built-in [memory skill](documents.md#built-in-memory-skill) as an
   `additionalContext` entry (key `croffle-memory-skill`, kind
@@ -378,7 +378,7 @@ development container without credentials and are fixed in M7
   cache for the whole chat
   ([ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md),
   proposed). The next turn adds `--resume <session id>`.
-  Every run, resumed or not,
+  Every app-chat run, resumed or not,
   adds the built-in
   [memory skill](documents.md#built-in-memory-skill) with
   `--append-system-prompt` and `--system-prompt-snapshot off` (without
@@ -413,6 +413,26 @@ development container without credentials and are fixed in M7
   `result` until it does. Croffle calls are answered while the engine
   keeps reading, so steering never waits for an approval. The idle
   review takes no steering.
+
+### Channel prompt cache
+
+Discord and Slack use a fresh provider session for every answer, not a resumed
+chat. Their stable guide, silence rule, owner instructions and permitted SOUL
+go outside the user message: Claude Code appends them with
+`--append-system-prompt-file`, reading a private `0600` temporary file kept
+until its process ends, so SOUL and owner instructions do not enter process
+arguments. Codex sends them as `developerInstructions` on `thread/start`,
+retaining its default base
+instructions. This applies both to one-shot answers and answers with app
+tools or history lookup. Channel turns do not gain the app's memory skill.
+MEMORY, USER, history, updates, the current message, time and per-message
+learning guidance remain untrusted user input, and SOUL keeps its existing
+sender/place gate. Incoming webhook prompts are unchanged.
+
+See proposed [ADR 0427](adr/0427-stable-channel-prompt-prefix.md) for the pinned
+Codex ordering evidence and [rollout and rollback](channels.md#prompt-cache-rollout-and-rollback)
+for the owner's before/after usage check. No real-provider cache saving is
+claimed.
 
 ### Provider web search
 
@@ -918,10 +938,21 @@ persist after a reload.
   `/history` recall remains broader discovery. Excerpts identify another
   chat or a learned note with a safe title, honest date and explicit
   NOT-this-conversation begin/end boundaries. They go to the AI provider
-  that answers. Turned off, imported chats aren't quoted either,
+  that answers. Turned off, imported chats aren't automatically quoted either,
   the bot can't look in other chats with `/history` `recall`, it sends no
   [notices](documents.md#agent-tool-notify), from a group neither, and its chats
   get none.
+
+Explicit [`#` chat selection](documents.md#explicit-chat-references) is
+separate from that switch. In an eligible paired-user private direct turn,
+it attaches at most 6 KiB of marked other-chat data and permits turn-scoped
+`/history` `chat_id` pages after fresh visibility checks. A message with a
+valid chat token skips automatic recall so a stale picker label cannot widen
+lookup. Those excerpts and later reads reach the answering provider and may
+remain in its context; later hiding/archiving does not erase prior disclosure.
+Group/friend destinations retain only raw selected labels, not content or
+refreshed titles. The picker/link UI remains separate client work
+(proposed [0418](adr/0418-explicit-chat-mentions-and-form-references.md)).
 
 **Cost.** Compaction can send earlier text to the same AI account and
 use its quota or paid credits, even if you leave the chat or interrupt

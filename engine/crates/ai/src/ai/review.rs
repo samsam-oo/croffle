@@ -13,7 +13,8 @@
 //!
 //! [`Ai::answer`] is the same isolated run without giving way, for the
 //! conversations of managed channels ([`crate::channels`]), and
-//! [`Ai::answer_with_context`] adds to it the one tool of module `lookup`.
+//! [`Ai::answer_with_context`] supplies stable channel instructions and,
+//! optionally, the one tool of module `lookup`.
 //!
 //! [`Ai::run_people`] is no such run but a turn with every tool, whose
 //! prompt, like theirs, says all there is to know.
@@ -29,7 +30,9 @@ use tokio::sync::mpsc;
 use super::data::{self, Attempt, Provider};
 use super::ledger::{Kind, Origin, Record};
 use super::lookup::{Lookup, Requests};
-use super::{Ai, AttemptRun, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer};
+use super::{
+    Ai, AttemptRun, ChannelPrompt, MAX_PROMPT, Piece, Source, Turn, claude, codex, login, steer,
+};
 use crate::Fault;
 use crate::images::Picture;
 
@@ -102,8 +105,17 @@ impl Ai {
         (kind, session): (Kind, Option<i64>),
         prompt: &str,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, (kind, session), prompt, None)
-            .await
+        self.by_steps(
+            pool,
+            bot,
+            (kind, session),
+            ChannelPrompt {
+                system: "",
+                user: prompt,
+            },
+            None,
+        )
+        .await
     }
 
     /// Runs the `turn` that answers a friend or a shared room, with the
@@ -132,6 +144,7 @@ impl Ai {
             } else {
                 format!("{}{prompt}", attached.told).into()
             },
+            channel_system: "",
             query: "".into(),
             attempts: data::choices(turn.pool, turn.bot).await?,
             overridden: None,
@@ -157,9 +170,10 @@ impl Ai {
         self.run_attempts(turn.pool, run).await.map(drop)
     }
 
-    /// [`Ai::answer`] with one tool, which asks `requests` for the
-    /// conversation being answered as it is now, or for its older messages,
-    /// whichever they allow (module `lookup`). Each request is answered
+    /// Answers a split channel prompt in a fresh one-shot run, optionally
+    /// with one tool, which asks `requests` for the conversation being
+    /// answered as it is now, or for its older messages, whichever they
+    /// allow (module `lookup`). Each request is answered
     /// with text already filtered for this reply, or with a failure, of
     /// which the model sees only the code. An account that called the tool
     /// is the last one tried.
@@ -168,10 +182,10 @@ impl Ai {
         pool: &PgPool,
         bot: i64,
         about: (Kind, Option<i64>),
-        prompt: &str,
-        requests: Requests,
+        prompt: ChannelPrompt<'_>,
+        requests: Option<Requests>,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, about, prompt, Some(&requests))
+        self.by_steps(pool, bot, about, prompt, requests.as_ref())
             .await
     }
 
@@ -183,7 +197,7 @@ impl Ai {
         pool: &PgPool,
         bot: i64,
         (kind, session): (Kind, Option<i64>),
-        prompt: &str,
+        prompt: ChannelPrompt<'_>,
         requests: Option<&Requests>,
     ) -> Result<String, Fault> {
         let origin = Origin {
@@ -192,7 +206,7 @@ impl Ai {
             session,
             turn: None,
         };
-        if prompt.len() > MAX_PROMPT {
+        if prompt.system.len() + prompt.user.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
         let limit = self.settings.max.min(MAX);
@@ -204,7 +218,7 @@ impl Ai {
                 last = Fault::Unauthorized;
                 continue;
             }
-            let run = self.one_shot(pool, attempt, prompt, limit, requests, origin);
+            let run = self.one_shot_prompt(pool, attempt, prompt, limit, requests, origin);
             match run.await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
@@ -231,6 +245,29 @@ impl Ai {
         requests: Option<&Requests>,
         origin: Origin,
     ) -> Result<String, Stop> {
+        self.one_shot_prompt(
+            pool,
+            attempt,
+            ChannelPrompt {
+                system: "",
+                user: prompt,
+            },
+            limit,
+            requests,
+            origin,
+        )
+        .await
+    }
+
+    async fn one_shot_prompt(
+        &self,
+        pool: &PgPool,
+        attempt: &Attempt,
+        prompt: ChannelPrompt<'_>,
+        limit: Duration,
+        requests: Option<&Requests>,
+        origin: Origin,
+    ) -> Result<String, Stop> {
         let _hold = self.hold(attempt.account_id).await;
         let profile = match data::profile(pool, attempt.account_id).await {
             Ok(profile) => profile,
@@ -252,7 +289,8 @@ impl Ai {
             .build(&profile, None, Some((model, fast)))
             .map_err(Stop::Next)?;
         let (tx, mut rx) = mpsc::channel(16);
-        let mut turn = Turn::new(prompt, model, None, &tx, self.settings.idle);
+        let mut turn = Turn::new(prompt.user, model, None, &tx, self.settings.idle);
+        turn.channel_system = prompt.system;
         turn.effort = attempt.effort.as_deref();
         turn.fast = fast;
         turn.isolated = true;

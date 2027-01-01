@@ -38,7 +38,7 @@ use super::commands::{self, Operation};
 use super::registry;
 use super::typing::{Step, Typing, WAIT};
 use crate::ai::tools::Loss;
-use crate::ai::{Piece, silence, tools};
+use crate::ai::{ChannelPrompt, Piece, silence, tools};
 use crate::chat::channel::Turn;
 use crate::chat::runaway::{Limits, Verdict};
 use crate::documents::Unique;
@@ -71,7 +71,7 @@ pub(super) struct Answer {
 pub(super) async fn run(
     state: &AppState,
     source: &Source<'_>,
-    prompt: &str,
+    prompt: ChannelPrompt<'_>,
     refresh: Option<&Context>,
     lookups: &mut super::lookup::Lookups,
 
@@ -451,7 +451,7 @@ async fn updated(source: &Source<'_>, refresh: Option<&Context>) -> Result<Conte
 async fn run_leased(
     state: &AppState,
     source: &Source<'_>,
-    prompt: &str,
+    prompt: ChannelPrompt<'_>,
     refresh: Option<&Context>,
     lookups: &mut super::lookup::Lookups,
 

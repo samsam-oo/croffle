@@ -32,6 +32,7 @@ mod secret;
 #[cfg(test)]
 mod tests;
 
+pub(super) use answer::mention_text;
 pub use answer::{take_photos, validate};
 pub use quick::{Quick, quick};
 

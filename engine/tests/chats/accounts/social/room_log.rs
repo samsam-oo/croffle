@@ -764,9 +764,11 @@ async fn an_upgrade_keeps_every_event_and_guards_the_new_columns() {
 }
 
 /// Files that may read the entries of rooms, or name the tables behind the
-/// narrow views. Anyone who adds one decides that a friend's words may be read
-/// there: never by what a bot is given, remembers or learns from, nor by what
-/// names or files chats.
+/// narrow views. Explicit user-selected # chat references are the sole model
+/// ingress exception: an ordinary private direct turn may read a currently
+/// visible room under its workspace's authority, rechecked for every read.
+/// Automatic recall and learning still never read room entries, nor does
+/// anything that names or files chats.
 const WIDE: &[&str] = &[
     // The chat screen.
     "crates/core/src/events.rs",
@@ -776,6 +778,10 @@ const WIDE: &[&str] = &[
     // The chat list, archive, search, read marks and quoted posts of the app.
     "crates/records/src/chat/archived.rs",
     "crates/records/src/chat/files.rs",
+    // Explicit # references and paged rereads only, after session/source visibility checks.
+    "crates/records/src/chat/mentions.rs",
+    // Test-only shared-room visibility/edit/deletion fixtures for that reader.
+    "crates/records/src/chat/mentions/tests.rs",
     // The title and day of events a caller was already allowed to read.
     "crates/records/src/chat/provenance.rs",
     "crates/records/src/chat/quote.rs",

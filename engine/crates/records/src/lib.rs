@@ -20,6 +20,7 @@ pub mod chat {
     pub mod hidden;
     pub mod import;
     pub mod job;
+    pub mod mentions;
     pub mod notice;
     pub mod preferences;
     pub mod provenance;

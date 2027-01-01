@@ -1053,7 +1053,7 @@ pub async fn structured(
         // Sent on purpose by the user: a line that looks like a key must not
         // keep a page of the file back.
         Ok(value) if verb == "/files" => serialized(&value).map(Into::into),
-        Ok(value) if verb == "/history" && op == "recall" => {
+        Ok(value) if verb == "/history" && (op == "recall" || value.get("chat_id").is_some()) => {
             let text = crate::text::json_line(&value);
             if text.len() > MAX_DOC_ANSWER {
                 Err(Fault::Limited)

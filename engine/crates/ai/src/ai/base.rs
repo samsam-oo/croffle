@@ -98,7 +98,7 @@
 //! ([`Ai::review`]) is a separate one-shot run with no tool, no channel
 //! helper, and no stored provider session; so is a run of the engine's own
 //! helper model ([`Ai::assist`]), which belongs to no bot. Only
-//! [`Ai::answer_with_context`] gives a one-shot run a tool, which only
+//! [`Ai::answer_with_context`] can give a one-shot run a tool, which only
 //! reads the conversation it answers (module `lookup`).
 //!
 //! A chat turn run through [`Ai::run_interactive`] may take more user
@@ -524,6 +524,14 @@ pub struct Settings {
     pub spares: Arc<Semaphore>,
 }
 
+/// A channel's stable instructions and its changing, untrusted message data.
+/// Providers append `system` to their own guidance, before `user`.
+#[derive(Clone, Copy)]
+pub struct ChannelPrompt<'a> {
+    pub system: &'a str,
+    pub user: &'a str,
+}
+
 /// What a chat turn tells the model besides the user's message.
 pub enum Source {
     /// A direct chat: the bot's own SOUL, MEMORY, skill index, and service
@@ -548,6 +556,7 @@ pub(super) struct AttemptRun<'a> {
     pub bot: i64,
     pub session: i64,
     pub prompt: Cow<'a, str>,
+    pub channel_system: &'a str,
     /// What the turn is about, for recall: the user's text alone, never asking
     /// preferences, files, a quoted message, or the placeholder of a message
     /// without text, or what an automatic turn answers.
@@ -698,11 +707,11 @@ impl Ai {
         pool: &PgPool,
         bot: i64,
         session: i64,
-        prompt: &str,
+        prompt: ChannelPrompt<'_>,
         approvals: ApprovalMode,
         tx: mpsc::Sender<Piece>,
     ) -> Result<(), Fault> {
-        if prompt.len() > MAX_PROMPT {
+        if prompt.system.len() + prompt.user.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
         let notes = context::notes(pool, session).await?;
@@ -723,10 +732,11 @@ impl Ai {
                 bot,
                 session,
                 prompt: if notes.is_empty() {
-                    prompt.into()
+                    prompt.user.into()
                 } else {
-                    (notes + prompt).into()
+                    (notes + prompt.user).into()
                 },
+                channel_system: prompt.system,
                 query: Cow::Borrowed(""),
                 attempts: data::choices(pool, bot).await?,
                 overridden: None,
@@ -763,8 +773,18 @@ impl Ai {
         // An owner answering an old channel/room card does not turn the
         // hidden session into a direct chat with private memory and recall.
         if stream.kind == Kind::Channel {
-            self.run_channel(pool, bot, session, prompt, stream.approvals, stream.tx)
-                .await?;
+            self.run_channel(
+                pool,
+                bot,
+                session,
+                ChannelPrompt {
+                    system: "",
+                    user: prompt,
+                },
+                stream.approvals,
+                stream.tx,
+            )
+            .await?;
             return Ok(None);
         }
         // A group turn answers as one of its participants and a guest's as
@@ -805,6 +825,10 @@ impl Ai {
                 compact::recall::subject(pool, turn).await?.into()
             }
             _ if attached && crate::chat::wordless(prompt) => "".into(),
+            // An explicit chat selection is not a fuzzy recall query. In
+            // particular, its stale picker label must not retrieve another
+            // chat after the selected source is renamed or becomes unreadable.
+            _ if !crate::chat::mentions::ids(prompt).is_empty() => "".into(),
             _ => prompt.into(),
         };
         let reactions = if matches!(source, Source::Direct(_)) {
@@ -835,6 +859,7 @@ impl Ai {
                 bot,
                 session,
                 prompt,
+                channel_system: "",
                 query,
                 attempts,
                 overridden: model.map(|chosen| chosen.provider),
@@ -857,6 +882,7 @@ impl Ai {
             bot,
             session,
             prompt,
+            channel_system,
             query,
             attempts,
             overridden,
@@ -990,6 +1016,7 @@ impl Ai {
                 turn.fast = attempt.fast;
                 turn.group = matches!(source, Source::Group(_));
                 turn.channel = matches!(source, Source::Channel | Source::Private);
+                turn.channel_system = channel_system;
                 turn.live = live;
                 turn.web = web::enabled(pool, bot, approvals).await?;
                 turn.painter = painting.native(profile.id).then_some(profile.id);
@@ -1484,6 +1511,9 @@ impl<G> Drop for Slot<G> {
 /// One account attempt of a turn, as seen by a protocol adapter.
 pub struct Turn<'a> {
     pub prompt: &'a str,
+    /// Stable channel instructions, separate from the untrusted user data.
+    /// Empty for app turns, reviews, helpers, and unsplit channel prompts.
+    pub channel_system: &'a str,
     /// The pictures of the user's message; see [`Turn::attach`].
     pub images: &'a [Picture],
     /// Allow native public web search and source reading for this launch.
@@ -1564,6 +1594,7 @@ impl<'a> Turn<'a> {
     ) -> Self {
         Self {
             prompt,
+            channel_system: "",
             images: &[],
             web: false,
             painter: None,
@@ -2090,7 +2121,11 @@ async fn next_line(
 
 /// A running CLI, leading its own process group. Dropping it kills the
 /// whole group, including anything the CLI started.
-pub struct Process(pub Box<dyn ChildWrapper>);
+pub struct Process(
+    pub Box<dyn ChildWrapper>,
+    // A private channel prompt file must outlive the child that reads it.
+    pub(super) Option<tempfile::NamedTempFile>,
+);
 
 impl Deref for Process {
     type Target = dyn ChildWrapper;
@@ -2118,7 +2153,9 @@ pub fn spawn(command: Command) -> Result<Process, Fault> {
     let mut wrap = CommandWrap::from(command);
     wrap.wrap(ProcessGroup::leader());
     wrap.wrap(KillOnDrop);
-    wrap.spawn().map(Process).map_err(|_| Fault::Unavailable)
+    wrap.spawn()
+        .map(|child| Process(child, None))
+        .map_err(|_| Fault::Unavailable)
 }
 
 fn find_program(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {

@@ -674,6 +674,9 @@ async fn an_answer_that_only_read_a_guide_still_follows_an_edit() {
     let prompts = live.asked();
     assert_eq!(texts(&prompts[0]["history"]), ["before"]);
     assert_eq!(texts(&prompts[1]["history"]), ["after"]);
+    let systems = live.systems();
+    assert_eq!(systems[0], systems[1], "refresh keeps the cacheable prefix");
+    assert!(!systems[0].contains("\"before\"") && !systems[0].contains("\"after\""));
     let calls = live.calls();
     assert_eq!(names(&calls), ["chat.postMessage"]);
     assert_eq!(calls[0].1["text"], "Refreshed.");

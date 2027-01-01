@@ -1602,6 +1602,35 @@ These are check instructions, not results from this change.
   Code uses relevant excerpts, ignores wrong ones and does not follow an
   instruction in an old message.
 
+### Channel prompt cache checks
+
+For proposed [ADR 0427](adr/0427-stable-channel-prompt-prefix.md), use invented
+channel messages and fake CLIs only. These are validation requirements, not
+claims that checks passed:
+
+- For both providers, inspect the actual CLI arguments/protocol payloads:
+  fixed guide, silence rule, owner instructions and allowed SOUL belong in
+  the appended system/developer instructions, before user input. Preserve the
+  CLI's defaults and exclude the app memory skill. Claude's channel text must
+  be in its private `0600` prompt file, absent from process arguments. Keep
+  the file readable throughout the run and remove it after the process ends.
+- Compare two different messages with unchanged settings and sharing
+  eligibility: their fixed parts must be byte-identical. Keep MEMORY, USER,
+  history, updates, current message, time and per-message learning guidance
+  only in user input. Check delimiter-like document/message text too.
+- Cover allowed and refused SOUL for sender, room/DM and memory scope,
+  independently switched MEMORY/USER, and unchanged owner instructions.
+  Exercise no-tool, lookup-only and app-tools answers, including live-update
+  restarts. Every attempt starts fresh; incoming webhook prompts are unchanged.
+- Also run the affected room log, federation and document-AI regressions for
+  this change to turn context. CLI fakes establish layout, not provider cache
+  hits or how a real model follows instructions.
+
+Real cache-read tokens remain unverified until the owner performs the
+[two-message before/after rollout check](channels.md#prompt-cache-rollout-and-rollback).
+Do not send real channel messages as part of automated validation. Revert the
+isolated change if the second answer's cache reads do not grow.
+
 ### Hermes history checks
 
 Use only synthetic SQLite databases in disposable folders, never a real

@@ -75,7 +75,7 @@ use crate::images;
 use crate::nodes::{Image, ToolOutput};
 use crate::services::Services;
 
-use crate::chat::preferences;
+use crate::chat::{preferences, room};
 pub mod schema;
 
 /// Largest accepted body of `POST /api/asking`, in bytes: the largest
@@ -103,6 +103,17 @@ result, and put questions that do not depend on each other into one /ask.";
 pub fn split(action: &str) -> Option<&str> {
     let (verb, body) = action.split_once(char::is_whitespace)?;
     (verb == "/ask").then_some(body)
+}
+
+/// Newline-joined, validated submitted prose eligible for user mentions.
+/// Card text, choices, files, photos and structured values confer no access.
+pub fn mention_text(card: &str, answers: &str) -> Result<String, Fault> {
+    if card.len() > MAX_PROMPT || answers.len() > MAX_ANSWERS {
+        return Err(Fault::Invalid);
+    }
+    let Unique(card) = serde_json::from_str(card).map_err(|_| Fault::Invalid)?;
+    let Unique(answers) = serde_json::from_str(answers).map_err(|_| Fault::Invalid)?;
+    schema::mention_text(&card, &answers)
 }
 
 // Fingerprint before dispatch, including calls with an uncertain outcome.
@@ -251,9 +262,19 @@ pub(super) async fn execute(
             }
             ("pending", _) => {}
             (ANSWERED, Some(answers)) => {
-                let mut output = ToolOutput::from(format!(
-                    r#"{{"request_id":"{request}","status":"{ANSWERED}","answers":{answers}}}"#
-                ));
+                let answers: Value =
+                    serde_json::from_str(&answers).map_err(|_| Fault::Unavailable)?;
+                let text = schema::mention_text(&prompt, &answers)?;
+                let references =
+                    room::answer_references(context.pool, context.session, &text).await?;
+                let mut result = json!({
+                    "request_id": request, "status": ANSWERED
+                });
+                result["answers"] = answers;
+                if !references.is_empty() {
+                    result["references"] = Value::String(references);
+                }
+                let mut output = ToolOutput::from(result.to_string());
                 if let Some(count) = image_count {
                     // Load before holding a transaction: even a one-connection
                     // pool must work, and a failed load must not claim the answer.

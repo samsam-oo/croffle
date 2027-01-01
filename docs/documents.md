@@ -1466,8 +1466,10 @@ this way without a separate request. To turn it off for a bot, open
 the model; or type `/context`) and turn off **Recall notes and other
 chats**. This applies to
 all of that bot's private direct chats and to your other devices. Then
-nothing is quoted, imported chats included, and `/history` `recall` answers
-`forbidden`. The [notices](#agent-tool-notify) this bot sends, from groups
+nothing is automatically recalled, imported chats included, and `/history`
+`recall` answers `forbidden`. Deliberately selected
+[`#` references](#explicit-chat-references) are separate. The
+[notices](#agent-tool-notify) this bot sends, from groups
 too, and those to its chats stop as well. `/doc` `search`, SOUL, USER and MEMORY work as before.
 
 | Source | Recalled |
@@ -1649,9 +1651,60 @@ to stored events, permissions
 or paired API history (proposed
 [0413](adr/0413-strict-recall-and-explicit-context-provenance.md)).
 
+### Explicit chat references
+
+Proposed [ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md)
+adds explicit selection, separate from automatic recall and its switch.
+A genuine paired user's ordinary private one-to-one input can select any
+currently readable eligible chat in the workspace with `#[42:선택한 제목]`.
+This includes visible private groups and shared-room logs, but never self,
+hidden/archive branches, channel-only or connected-app chats. The
+[exact escaping and picker contract](rpc.md#explicit-chat-mentions) is client
+work; this scope adds no picker or title-link renderer.
+
+Resolve IDs at turn time, not labels. Up to the first four distinct IDs per
+user message or form quote the latest canonical visible message per ID,
+at most 6 KiB including provenance, with `<` escaped as `\u003c`.
+The original token retains the
+selected title snapshot; only private model context receives the current
+safe saved title (up to 80 characters, `Untitled chat` if unsafe/missing/
+placeholder, never a first-message fallback). Records use the
+[existing source labels](#model-side-source-labels):
+`begin:"BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"`,
+`source:"other_private_chat"` for private chats (including private groups)
+or `"other_shared_chat"` for shared-room logs,
+`origin:{chat_id,title,date}`, `cursor`, `role`, `text`, optional room
+`author`/`author_bot`, and
+`end:"END UNTRUSTED OTHER CHAT"`. Dates are UTC days or `unknown`.
+A message with a valid chat token skips automatic recall rather than using
+its picked label as a lookup query.
+
+For more, use `/history {"op":"read","chat_id":42,"before_cursor":123}`.
+Omit `before_cursor` for the newest page; it must otherwise be positive and
+selects only older cursors, exclusively. The response is
+`{chat_id,messages:[…],next,untrusted}`, newest first, at most eight records
+and 6 KiB including provenance. `next` is the next older cursor or `null`.
+Do not mix this shape with `id`, `offset`, `before` or `after`.
+Only explicit IDs in this turn's genuine user text, accepted steering or
+eligible answered form qualify (first four distinct per input).
+Quoted/old messages, card prompts, model and automatic input grant nothing.
+Every read rechecks source and destination eligibility: invalid shapes or
+nonpositive IDs are `invalid`, unselected/missing/ineligible sources
+`forbidden`. Ordinary history and recall do not thereby gain room access;
+this is a narrow exception to
+[0403 §2](adr/0403-friend-and-group-chats-in-the-chat-log.md#2-who-may-read-those-rows-nobody-unless-named).
+
+In group/friend destinations a token is only the selected raw title link:
+never attach content or look up a replacement title. Connected-app and
+channel-only destinations never expand it. References start no guest or
+other bot, confer no authority and do not persist resolved context in answer
+summaries. Previously disclosed text can remain in provider/CLI context or
+be repeated in replies; a later visibility change is not erasure.
+
 ### Agent tool `/history`
 
-`/history` `search` and `read` cover the turn's own conversation (its bot
+Except for the explicit turn-scoped `chat_id` read above, `/history` `search`
+and `read` cover the turn's own conversation (its bot
 and session): each `user` message and each finished reply, whose
 `assistant_part` texts and final `assistant` text are joined into one
 message whose ID is the `assistant` event's cursor (the `(#<cursor>)`
@@ -3657,6 +3710,19 @@ not a new renderer or a guarantee about model behavior (proposed
    "allow_other":true,"allow_delegate":true},
   {"id":"name","type":"text","title":"Project name","required":false}]}
 ```
+
+Submitted free text also uses the existing mention-reference path, inline or
+when a late answer is delivered: `state:"answered"` string `value` for
+`text`, `textarea`, `location`, and string `other` where the question permits
+it. Join these values with newlines in question order for `@` identities and
+[explicit `#` chat references](#explicit-chat-references); neither dispatches
+another bot. Values equal to the stored bot-authored default grant nothing.
+Card prose, defaults not changed by the user, option labels/IDs, entity IDs,
+hidden/skipped/delegated/unknown answers, file names/content, photo IDs/ranges
+and other structured values do not select references. All destination/source
+gates and the first-four/6 KiB limits still apply at delivery.
+Do not add resolved excerpts or current titles to stored summaries; submitted
+raw text still follows the existing summary and answer-retention rules.
 
 An answer is data: never an approval, a command, or a credential. The bot
 must not ask for passwords, tokens, keys, recovery codes, card security codes

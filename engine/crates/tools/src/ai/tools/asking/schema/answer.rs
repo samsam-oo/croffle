@@ -26,6 +26,7 @@ enum Answer<'a> {
     Other(&'a str),
     Value(&'a Value),
     Photos(Vec<String>),
+    PhotoRange { start: usize, count: usize },
     Delegated,
     Skipped,
 }
@@ -42,10 +43,50 @@ enum Answer<'a> {
 /// and bounds its size.
 pub fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
     let prompt = Prompt::deserialize(prompt).map_err(|_| Fault::Invalid)?;
+    Ok(summary(&submitted(&prompt, answers, false)?))
+}
+
+/// Extract only genuine submitted prose, never model-authored card text or
+/// structured answers. Stored photo answers have already lost their upload IDs.
+pub fn mention_text(prompt: &Value, answers: &Value) -> Result<String, Fault> {
+    let prompt = Prompt::deserialize(prompt).map_err(|_| Fault::Invalid)?;
+    let shown = submitted(&prompt, answers, true)?;
+    let mut text = String::new();
+    for (question, answer) in shown {
+        let value = match answer {
+            Answer::Other(text)
+                if question.default.as_ref().and_then(Value::as_str) != Some(text) =>
+            {
+                Some(text)
+            }
+            Answer::Value(value @ Value::String(text))
+                if matches!(question.kind, Kind::Text | Kind::Textarea | Kind::Location)
+                    && question.default.as_ref() != Some(value) =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        };
+        if let Some(value) = value {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(value);
+        }
+    }
+    Ok(text)
+}
+
+fn submitted<'a>(
+    prompt: &'a Prompt,
+    answers: &'a Value,
+    stored: bool,
+) -> Result<Vec<(&'a Question, Answer<'a>)>, Fault> {
     guarded(answers)?;
     let answers = answers.as_object().ok_or(Fault::Invalid)?;
     let mut shown: Vec<(&Question, Answer<'_>)> = Vec::with_capacity(prompt.questions.len());
     let mut photos: Vec<&str> = Vec::new();
+    let mut photo_count = 0;
     for question in &prompt.questions {
         if let Some(when) = &question.visible_when
             && !shown
@@ -54,8 +95,36 @@ pub fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
         {
             continue;
         }
-        let answer = Answer::parse(answers.get(&question.id).ok_or(Fault::Invalid)?)?;
+        let value = answers.get(&question.id).ok_or(Fault::Invalid)?;
+        let answer = if stored && value.get("image_start").is_some() {
+            let fields = value.as_object().ok_or(Fault::Invalid)?;
+            ensure(
+                fields.len() == 3
+                    && fields.get("state").and_then(Value::as_str) == Some("answered"),
+            )?;
+            let number = |key| {
+                fields
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or(Fault::Invalid)
+            };
+            Answer::PhotoRange {
+                start: number("image_start")?,
+                count: number("image_count")?,
+            }
+        } else {
+            Answer::parse(value)?
+        };
         question.accept(&answer)?;
+        if let Answer::PhotoRange { start, count } = &answer {
+            ensure(
+                *start == photo_count
+                    && *count > 0
+                    && *count <= croffle_proto::MAX_CHAT_ATTACHMENTS,
+            )?;
+            photo_count += count;
+        }
         shown.push((question, answer));
     }
     ensure(shown.len() == answers.len())?;
@@ -67,8 +136,9 @@ pub fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
             }
         }
     }
-    ensure(photos.len() <= croffle_proto::MAX_CHAT_ATTACHMENTS)?;
-    Ok(summary(&shown))
+    ensure(photos.len() + photo_count <= croffle_proto::MAX_CHAT_ATTACHMENTS)?;
+    ensure(photos.is_empty() || photo_count == 0)?;
+    Ok(shown)
 }
 
 /// After [`validate`], extracts upload IDs in prompt/question order and replaces
@@ -149,7 +219,11 @@ impl<'a> Answer<'a> {
                 (Some(value), Some(equals)) => value == equals,
                 _ => *value == equals,
             },
-            Self::Other(_) | Self::Photos(_) | Self::Delegated | Self::Skipped => false,
+            Self::Other(_)
+            | Self::Photos(_)
+            | Self::PhotoRange { .. }
+            | Self::Delegated
+            | Self::Skipped => false,
         }
     }
 }
@@ -168,7 +242,7 @@ impl Question {
                     && legible(text, true),
             ),
             Answer::Value(value) => self.plain(value),
-            Answer::Photos(_) => ensure(self.kind == Kind::Photo),
+            Answer::Photos(_) | Answer::PhotoRange { .. } => ensure(self.kind == Kind::Photo),
             Answer::Delegated => ensure(self.allow_delegate == Some(true)),
             Answer::Skipped => ensure(self.allow_skip == Some(true)),
             Answer::Option(_) | Answer::Options(_) => Err(Fault::Invalid),
@@ -275,6 +349,10 @@ impl Question {
             Answer::Options(ids) => labels(ids, ", "),
             Answer::Other(text) => one_line(text),
             Answer::Photos(ids) => match ids.len() {
+                1 => "1 photo".to_owned(),
+                count => format!("{count} photos"),
+            },
+            Answer::PhotoRange { count, .. } => match count {
                 1 => "1 photo".to_owned(),
                 count => format!("{count} photos"),
             },

@@ -38,6 +38,39 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Explicit chat references and form mentions** (owner direction, items
+  28/28b; details drafted in proposed
+  [0418](docs/adr/0418-explicit-chat-mentions-and-form-references.md)):
+  plain text `#[42:선택한 제목]` selects a chat by ID. Only genuine paired-user
+  input in an ordinary private one-to-one destination can disclose bounded
+  excerpts of a currently readable source, including visible private groups
+  and shared-room logs; permissions are rechecked at every read. Group/friend
+  destinations retain only the selected raw title link, never refreshed
+  metadata or content. Hidden/archive/connected-app sources and automatic or
+  model input grant no access. Up to four distinct IDs per message/form,
+  6 KiB of marked other-chat data; `/history` `read` with `chat_id` and optional
+  exclusive `before_cursor` reads more only for explicit selections in the
+  current turn. Ordinary history/automatic recall still exclude rooms.
+  Submitted text/textarea/location and allowed free `other` answers resolve
+  `@`/`#` references inline or on late delivery; unchanged bot-authored defaults,
+  option labels, files and photos grant nothing. No dispatch or resolved
+  excerpt/title persistence in answer summaries. No picker/UI, migration or
+  real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
+  [model contract](docs/documents.md#explicit-chat-references) and
+  [disclosure limits](docs/security.md#explicit-chat-mentions).
+
+- **Discord and Slack prompt cache** (owner direction, 2027-01-01;
+  details drafted in proposed
+  [0427](docs/adr/0427-stable-channel-prompt-prefix.md)):
+  channel/silence guidance, owner instructions and permitted SOUL move to
+  Claude's appended system prompt or Codex's developer instructions.
+  MEMORY, USER, history, updates, the message, time and per-message learning
+  guidance stay untrusted user input. Existing sender/document gates, app
+  tools and fresh one-shot sessions remain; incoming webhooks are unchanged.
+  No UI, table or migration. Cache savings are unverified: the owner must
+  [compare two-message usage records before and after rollout and revert
+  the isolated change if cache reads do not grow](docs/channels.md#prompt-cache-rollout-and-rollback).
+
 - **Question-card pictures and photo answers** (owner approved H option A
   for both, 2027-01-01; details drafted in proposed
   [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)):

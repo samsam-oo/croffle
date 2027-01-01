@@ -2073,6 +2073,16 @@ are in the [implementation table](#implementation-boundaries).
   and secret/control-character checks. Newlines do not let an answer become a
   command or an approval. An action that needs an approval still asks for it.
   But a bot whose approvals are on Auto can act on an answer without asking again.
+- **Typed references can disclose another chat.** Under proposed
+  [0418](adr/0418-explicit-chat-mentions-and-form-references.md), answered
+  text/textarea/location and allowed free `other` values use the same `@`/`#`
+  reference rules as genuine user prose, inline or at late delivery. Unchanged
+  bot-authored defaults, card prose, choices, files and photos grant no read.
+  No mention dispatches a bot or approves an action. Resolved current titles
+  and excerpts are not persisted in summaries; submitted raw text still is
+  subject to the existing summary/answer lifetime. The
+  [explicit-chat disclosure restrictions](#explicit-chat-mentions) apply.
+
 - **A question can be planted.** A web page, file, or message the bot read can
   make it ask for something private, on a card that looks like any other.
   Judge the question, not only the bot's name on it.
@@ -4618,6 +4628,50 @@ a CLI carries into the next reply, not retention of the event log.
   lookup but does not remove old context. A fresh private chat starts a
   separate provider session, not an erasure of history or vendor copies.
 
+### Explicit chat mentions
+
+Proposed [ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md)
+adds a narrow explicit-selection exception to
+[0403 §2](adr/0403-friend-and-group-chats-in-the-chat-log.md#2-who-may-read-those-rows-nobody-unless-named),
+not automatic room recall or general cross-chat history permission.
+
+- **What leaves:** in an ordinary paired user's private one-to-one turn,
+  `#[42:선택한 제목]` can disclose a currently readable same-workspace source,
+  including a visible private group or shared-room log, to the answering
+  bot's provider. This may be a different provider from the source's.
+  The first four distinct IDs per genuine message/form can attach up to 6 KiB
+  of escaped, explicitly marked other-chat data. The recall switch does not
+  disable deliberate selection; a message with a valid chat token skips
+  automatic recall, so its saved label cannot trigger broader lookup.
+- **What cannot leave through this path:** self, hidden/archive branches,
+  deleted/unavailable, channel-only and connected-app sources, including
+  legacy grants. Group/friend destinations retain only the picked raw label,
+  with no replacement-title lookup or content. Connected-app/channel-only
+  destinations and automatic/model input never gain this access.
+- **Read more:** `/history` `read` with `chat_id` is limited to explicit IDs
+  from this turn's genuine user text, accepted steering or eligible answered
+  form, first four distinct per input. Old/quoted history, model text,
+  card prompts and unchanged bot-authored defaults grant nothing.
+  Each page rechecks live source/destination visibility. A lost permission
+  prevents the next read, not use of already disclosed context.
+  Ordinary `/history` and automatic recall continue to exclude rooms.
+- **Labels are not authority:** the selected label stays raw in stored text;
+  only private model context gets a current safe saved title, not an inferred
+  replacement from source content. Provenance identifies source ID, title,
+  honest UTC date/`unknown`, cursor and author where available, with exact
+  UNTRUSTED/NOT-this-conversation boundaries. It prevents neither prompt
+  injection nor repetition. No guest starts, no reader/grant changes and
+  source authors' words do not acquire the owner's authority.
+- **Retention:** no resolved excerpt/current title is added to answer
+  summaries or automatically written to memory. Raw messages/answers,
+  provider context, CLI files, replies and backups can still retain or repeat
+  source text. Hiding, archiving, deleting or denying a later read does not
+  erase existing provider context or vendor copies.
+
+See [grammar and picker](rpc.md#explicit-chat-mentions) and
+[tool response](documents.md#explicit-chat-references). The backend does not
+implement client picker/link UI, and no real-model behavior is verified here.
+
 ### Cross-chat recall
 
 Proposed in [ADR 0263](adr/0263-recall-notes-and-other-chats.md), with
@@ -4664,7 +4718,8 @@ What users see is in [documents.md](documents.md#recall-notes-and-other-chats).
   another private chat**, and that then stays with them. It is `forbidden` for a
   sender in Discord or Slack from whom the connection withholds MEMORY or USER,
   and for everyone while the bot's switch is off. `/history` `search` and `read`
-  stay in the current chat.
+  stay in the current chat, except for
+  [turn-scoped explicit `chat_id` reads](#explicit-chat-mentions).
 - **Learned notes can hold others' words.** Capture also learns from
   [answered Discord conversations](channels.md#what-the-bot-learns-from-discord)
   and from chats of connected apps, so a topic note can carry text from
@@ -7502,6 +7557,18 @@ to one croffle bot, that other bots may post through it when allowed, and
 that webhooks are one-off channels; the rules below are drafted. Setup
 and commands are in [channels.md](channels.md). The rooms set through the
 environment ([M5 services](#m5-services)) are separate and unchanged.
+
+Proposed [ADR 0427](adr/0427-stable-channel-prompt-prefix.md) separates stable
+Discord/Slack instructions from per-message data for provider caching.
+Only the channel guides, owner instructions and already-permitted SOUL get
+system/developer weight. MEMORY and USER remain untrusted user input, as do
+history, updates and the current message; MEMORY/USER text is never promoted
+for cache reuse. SOUL keeps the existing sender/place sharing gate, including
+on a fresh session and when a different sender could reuse a prefix.
+Claude's appended instructions use a private `0600` temporary file rather
+than process arguments; it is removed after the process ends.
+This is not a new access grant or protection against prompt injection.
+Incoming webhook prompts are unchanged.
 
 - <a id="people-in-channels"></a>**Everyone the Access tab lets in acts with
   the bot's full reach** (proposed

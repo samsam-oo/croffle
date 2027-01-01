@@ -131,7 +131,7 @@ fn tool_photos(env: &Env, provider: &str) -> Vec<Vec<String>> {
 
 /// The last provider turn, including late-answer attachments rather than
 /// tool replies. Both vendor shapes are checked as their public protocols.
-fn input(env: &Env, provider: &str) -> (Vec<String>, String) {
+pub(super) fn input(env: &Env, provider: &str) -> (Vec<String>, String) {
     let line: Value =
         serde_json::from_str(env.fakes.record(&format!("turn-{provider}-alpha")).trim())
             .expect("turn input");

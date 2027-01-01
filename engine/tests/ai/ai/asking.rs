@@ -16,6 +16,7 @@ use super::{Env, POLL, Turn, WAIT, pair_device, wait_until};
 use crate::fakes::{TOKEN_A, escaped};
 use crate::support::{RawResponse, request};
 
+mod mentions;
 mod photos;
 
 const ASKING: &str = "/api/asking";

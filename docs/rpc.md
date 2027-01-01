@@ -216,6 +216,48 @@ capabilities and the device identity. Channel-only history stays excluded.
 Notification receipts keep their existing suppression behavior; an
 invalidation is not a new user notification.
 
+### Explicit chat mentions
+
+Proposed [ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md)
+adds no RPC method, protobuf field or migration. This scope is backend only;
+the `#` picker, highlighting and title-link navigation are client work.
+
+- **Stored text:** `#[42:선택한 제목]`, anywhere, without a left boundary.
+  ID is canonical positive decimal `i64` (`[1-9][0-9]*`, at most
+  `9223372036854775807`), then literal `:`, a nonblank label of 1–120 decoded
+  Unicode scalar values with no controls, then `]`. Encode label `%`, `[`,
+  `]`, `@`, `#` only as uppercase `%25`, `%5B`, `%5D`, `%40`, `%23`; decode
+  once and reject all other escapes or unescaped reserved characters.
+  The raw closing `]` terminates the token. `#42`, headings, issue references
+  and bot `@#42` are not this syntax; `@` inside a valid token never routes.
+- **Picker:** reuse `ChatTreeGet.chats` after `RpcSubscribe` with `rooms:true`
+  (friend/group logs otherwise are absent). Exclude self, hidden, archived
+  including archived ancestors, channel-only and connected-app chats; include
+  eligible visible private groups and shared-room logs. Store the picked title
+  snapshot with the escaping above. No title lookup by label or new search
+  method; the engine rechecks authorization independently.
+- **Disclosure:** only ordinary paired-user private one-to-one destinations
+  expand selected IDs, with at most four distinct IDs per message/form and a
+  6 KiB provenance block. Group/friend destinations keep raw selected labels
+  only: no replacement-title lookup or content. Connected-app/channel-only
+  destinations, automatic/model input and unavailable sources never expand.
+  Renamed current safe titles appear only in the private model context.
+- **Forms:** the same reference path handles submitted `state:"answered"`
+  strings in `text`, `textarea`, `location`, and allowed `other`, inline and
+  on late delivery. Unchanged defaults, card prose, option labels/IDs, file
+  names/content, photo IDs/ranges and structured values are not selections.
+  Neither `@` nor `#` dispatches another bot from an answer. Resolved titles
+  and excerpts are not added to stored answer summaries; raw submitted text
+  keeps its existing lifetime.
+
+The agent's existing `/history` gains a separate
+`{"op":"read","chat_id":42,"before_cursor":123}` shape, not a paired app call.
+The cursor is optional and older-exclusive. Only explicit IDs from this
+turn's genuine user text, accepted steering or eligible answered form are
+authorized, with visibility rechecked for every page. See
+[response and exclusions](documents.md#explicit-chat-references) and
+[privacy](security.md#explicit-chat-mentions).
+
 ### Private chat reactions
 
 `ChatReact` takes exactly
