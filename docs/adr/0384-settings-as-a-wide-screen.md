@@ -19,6 +19,9 @@
   visible shortcut reset.
 - 2026-12-31: amended in part by [0393](0393-send-a-real-test-notification.md) (proposed): Notifications sends a real test instead of showing a preview.
 - 2026-12-31: amended in part by [0400](0400-choose-the-bot-first-and-quieter-settings.md) (proposed): Bot settings starts with a list of bots instead of keeping recent bots at hand.
+- 2027-01-01: amended in part by [0432](0432-archived-chats-open-read-only.md) (proposed): in
+  item 6 an archived chat opens read only without being restored; only folders
+  and closed chats open their details on a phone.
 
 ## Context
 

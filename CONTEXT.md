@@ -1392,7 +1392,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   current bot for a skill remains a chosen selection; only “All bots” includes
   future bots. Archive search matches titles, bots and folders by default;
   message search is opt-in and shows a short snippet of the newest matching
-  message, not a transcript. Private chats still need restoring to open in full.
+  message, not a transcript. A chat opens from there read only.
   Connections and Administration retain their account and device conditions;
   Members and Federation remain owner/admin-only. Integrations still combines
   MCP servers, Apps and App provider. Search by setting name, keyword or bot
@@ -4427,8 +4427,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   and new chats that open at once and are named by the AI in the
   proposed
   [0055](docs/adr/0055-new-chats-open-at-once-and-the-ai-names-them.md),
-  and archived chats in Settings, restored before they open, in the
-  proposed [0057](docs/adr/0057-archived-chats-in-settings.md), listed
+  and archived chats in Settings, in the
+  proposed [0057](docs/adr/0057-archived-chats-in-settings.md), opened read only
+  since the proposed [0432](docs/adr/0432-archived-chats-open-read-only.md), listed
   inside Bot settings in the proposed
   [0061](docs/adr/0061-archived-chats-in-bot-settings.md), all three
   replaced in part by the flat list, optional folders, and helper model

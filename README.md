@@ -3143,8 +3143,9 @@ details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md
 - **Chats** has Archived chats and [Hidden chats](#hidden-chats). Archived chats
   offers kind, bot and date filters, with details and Restore. Search matches
   titles, bots and folders unless you turn on message search; then a short
-  snippet shows the newest matching message. The full private chat still needs
-  restoring before opening. Closed shared chats offer read-only history instead.
+  snippet shows the newest matching message. Press a
+  chat to read it, and choose **Restore chat** there to write in it again.
+  Closed shared chats offer read-only history only.
 
 Choose a bot under **Bots** to open its four tabs:
 
@@ -5140,8 +5141,9 @@ Friends.
 Closed shared chats leave **Chats**. To read one, go to **Settings →
 Other → Archived chats** and choose **View history** beside its name.
 The list includes up to 32 closed shared chats, selected by when they
-were created, not when they closed. You can't reopen them. For a bot
-chat you archived yourself, choose **Restore** as before.
+were created, not when they closed. You can't reopen them. A chat you
+archived yourself opens from the same list to read, with **Restore chat** to
+go on with it.
 
 #### Add people or bots to a chat
 

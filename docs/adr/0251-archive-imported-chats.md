@@ -6,6 +6,8 @@
 - Owner direction: archive all imported conversations.
 - Amends [0206](0206-import-chat-history-and-read-from-a-node.md) items
   3 and 4 for initial visibility and how to continue a chat.
+- Amended in part by [0432](0432-archived-chats-open-read-only.md) (proposed), item 3: an
+  archived chat can be read without restoring it.
 
 ## Context
 

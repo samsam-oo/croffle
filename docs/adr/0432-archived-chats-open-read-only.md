@@ -13,7 +13,10 @@
   hides besides, how a link opens it, chats with friends, and items 4 to 6.
 - Amends in part (proposed, text unchanged):
   [0057](0057-archived-chats-in-settings.md) — an archived chat no longer has to
-  be restored before its conversation can be seen, and its link opens it.
+  be restored before its conversation can be seen, and its link opens it. The same
+  rule where it is repeated: [0074](0074-flat-chats-folders-and-a-helper-model.md),
+  [0251](0251-archive-imported-chats.md) item 3 and
+  [0384](0384-settings-as-a-wide-screen.md) item 6.
 
 ## Context
 

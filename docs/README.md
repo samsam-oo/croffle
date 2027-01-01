@@ -112,8 +112,8 @@ chats in an order set by dragging and shared by every device,
 optional nested folders shown as cards, search in titles and messages, pins,
 renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
-kept in the engine, archived bot chats restored before they
-open from Settings → Archived chats, a separate read-only
+kept in the engine, archived chats opened read only
+from Settings → Archived chats, a separate read-only
 [`ChatArchived` RPC method](rpc.md) for detailed archive discovery,
 literal title/bot/folder search, opt-in message search and matching snippets,
 filters, sorts and bounded pages, used by the archive details and search UI
