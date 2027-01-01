@@ -57,6 +57,7 @@ export function BriefField({
     complete: () => ({ text, caret: text.length }),
     nameOf: String,
     onEnter: next,
+    sends: false,
   });
 
   async function confirm() {
@@ -134,7 +135,6 @@ export function BriefField({
         autoFocus={autoFocus || step === "editing"}
         // A truncated paste must still exceed the byte limit, not send a prefix.
         maxLength={MAX_POST_BYTES + 1}
-        enterKeyHint="next"
         // Level with the button, which is taller than one line of text.
         className="lg:pointer-fine:mb-1"
       />

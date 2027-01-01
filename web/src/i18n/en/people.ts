@@ -229,6 +229,7 @@ export default {
   "people.edit": "Edit",
   "people.edit.hint":
     "Enter to save, Shift+Enter for a new line, Escape to cancel.",
+  "people.edit.hint.return": "Enter for a new line. The Save button saves.",
   "people.edit.older":
     "Messages can’t be edited, deleted or reacted to here yet. The Croffle server of {names} needs an update first.",
   "people.edit.save": "Save",

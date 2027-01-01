@@ -66,6 +66,8 @@ export default {
     "명령은 한 봇에게만 보낼 수 있어요. 한 봇만 멘션해 주세요.",
   "composer.hint.connecting": "엔진에 연결하는 중…",
   "composer.hint.keys": "Enter로 보내고, Shift+Enter로 줄을 바꿔요.",
+  "composer.hint.return":
+    "Enter로 줄을 바꿔요. 보내려면 보내기 버튼을 누르세요.",
   "composer.hint.noFiles":
     "이 엔진은 파일을 받지 않아요. 파일을 빼면 보낼 수 있어요.",
   "composer.hint.noImages":

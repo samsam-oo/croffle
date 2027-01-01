@@ -230,6 +230,8 @@ export default {
     "아직 여기에 이미지와 파일을 보낼 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.edit": "수정",
   "people.edit.hint": "Enter로 저장, Shift+Enter로 줄바꿈, Esc로 취소해요.",
+  "people.edit.hint.return":
+    "Enter로 줄을 바꿔요. 저장하려면 저장 버튼을 누르세요.",
   "people.edit.older":
     "아직 여기서는 메시지를 수정하거나 삭제하거나 반응을 남길 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.edit.save": "저장",

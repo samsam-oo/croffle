@@ -145,7 +145,13 @@ export function PostEditor({
       </div>
       <FieldOverlay>
         <FieldHint id={hintId} tone={long ? "problem" : "quiet"} alert={long}>
-          {t(long ? "people.tooLong" : "people.edit.hint")}
+          {t(
+            long
+              ? "people.tooLong"
+              : field.breaksLines
+                ? "people.edit.hint.return"
+                : "people.edit.hint",
+          )}
         </FieldHint>
       </FieldOverlay>
     </form>

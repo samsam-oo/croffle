@@ -334,6 +334,25 @@ describe("replying in an alert", () => {
     });
   });
 
+  it("breaks the line with Enter on an iPhone, and sends with the button", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)",
+    );
+    const user = userEvent.setup();
+    render(banner(REPLY));
+    await user.click(button("Reply"));
+    expect(screen.getByRole("textbox")).toHaveAttribute(
+      "enterkeyhint",
+      "enter",
+    );
+    await user.keyboard("Thanks!{Enter}Book it.");
+    expect(send).not.toHaveBeenCalled();
+    await user.click(button("Send"));
+    await waitFor(() => {
+      expect(send).toHaveBeenCalledExactlyOnceWith(21n, "Thanks!\nBook it.");
+    });
+  });
+
   it("keeps the draft after a failure and sends again only when asked", async () => {
     const user = userEvent.setup();
     const dismiss = vi.fn();

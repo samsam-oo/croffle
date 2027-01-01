@@ -66,6 +66,7 @@ export default {
     "A command goes to one participant. Mention only one.",
   "composer.hint.connecting": "Connecting to the engine…",
   "composer.hint.keys": "Enter to send, Shift+Enter for a new line.",
+  "composer.hint.return": "Enter for a new line. The Send button sends.",
   "composer.hint.noFiles": "This engine takes no files. Remove them to send.",
   "composer.hint.noImages": "This engine takes no images. Remove them to send.",
   "composer.hint.nul": "Remove the NUL character (U+0000) to send.",

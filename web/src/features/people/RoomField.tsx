@@ -503,7 +503,7 @@ export function RoomField({
               { bots: question.targets.map(mentions.title).join(", ") },
             )
           ) : (
-            t("people.field.hint")
+            t(field.breaksLines ? "composer.hint.return" : "people.field.hint")
           )}
         </FieldHint>
         {open ? (

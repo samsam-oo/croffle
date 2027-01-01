@@ -10,25 +10,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { onAppleTouch, onMac } from "../../computer";
 import { t } from "../../i18n";
 import { addMenuActions, composes, modalOpen, type Anchor } from "../../ui";
 import { applyDraft, draftOf } from "./fieldEdit";
 import { format, type Format } from "./format";
 import { shortcutFormat } from "./FormatTools";
 import { shiftItems } from "./list";
-
-/**
- * Whether the user agent is desktop macOS, not iOS or iPadOS.
- */
-function isDesktopMac(): boolean {
-  if (navigator.maxTouchPoints > 1) {
-    return false;
-  }
-  return (
-    /Macintosh|Mac OS X/u.test(navigator.userAgent) &&
-    !/iPhone|iPad|iPod/u.test(navigator.userAgent)
-  );
-}
 
 /** How long Safari's confirming Enter can follow compositionend. */
 const CONFIRM_WINDOW_MS = 100;
@@ -64,6 +52,8 @@ export interface MessageFieldView<T> {
   readonly inputProps: FieldProps;
   /** An input method is composing text in it. */
   readonly composing: boolean;
+  /** Enter adds a line here instead of sending. */
+  readonly breaksLines: boolean;
   /** Null while the tools are closed. */
   readonly tools: OpenTools | null;
   readonly toggleTools: (keyboard: boolean) => void;
@@ -91,8 +81,11 @@ export interface MessageFieldView<T> {
 /**
  * The behavior of a message field, in every kind of chat; MessageField.tsx
  * has its looks. The text belongs to the chat, which decides what it may be
- * and where it goes. Enter sends and Shift+Enter adds a line. An Enter that
- * confirms an input method's composition only confirms it, Safari's included.
+ * and where it goes. Enter sends and Shift+Enter adds a line. On an iPhone or
+ * iPad Enter adds a line too, as the key of the on-screen keyboard says, and
+ * the button sends. Nothing tells such a key from that of a keyboard attached
+ * to an iPad, which sends with Command or Ctrl. An Enter that confirms an
+ * input method's composition only confirms it, Safari's included.
  * In a list, a new line starts the next item (fieldEdit.ts), and Tab and
  * Shift+Tab move an item under the one before it and back out; where neither
  * can, and after Escape, Tab keeps what it does elsewhere.
@@ -118,6 +111,7 @@ export function useMessageField<T>({
   complete,
   nameOf,
   onEnter,
+  sends = true,
   onStep,
 }: {
   /** Whose draft it is; what is open for another one's is let go. */
@@ -143,12 +137,15 @@ export function useMessageField<T>({
   /** Tells an option from the others. */
   readonly nameOf: (target: T) => string;
   readonly onEnter: () => void;
+  /** Without it `onEnter` goes on to a next step, on every device alike. */
+  readonly sends?: boolean;
   /**
    * What Tab does (1), and Shift+Tab (-1), instead of moving focus, except in
    * a list.
    */
   readonly onStep?: ((by: 1 | -1) => void) | undefined;
 }): MessageFieldView<T> {
+  const breaksLines = sends && onAppleTouch();
   const fieldId = useId();
   const toolsId = useId();
   const listId = useId();
@@ -413,6 +410,11 @@ export function useMessageField<T>({
     // Enter that confirms the input method's text only confirms it, without
     // a new line; the next Enter sends.
     if (event.key === "Enter" && !event.shiftKey) {
+      // Only keys that no on-screen keyboard has choose a suggestion.
+      const chosen = options !== null && cursor?.active !== null;
+      if (breaksLines && !event.metaKey && !event.ctrlKey && !chosen) {
+        return;
+      }
       event.preventDefault();
       if (!confirming && !event.repeat) {
         activateEnter();
@@ -431,6 +433,7 @@ export function useMessageField<T>({
     "aria-activedescendant":
       activeOption === undefined ? undefined : optionId(activeOption),
     readOnly: busy,
+    enterKeyHint: !sends ? "next" : breaksLines ? "enter" : "send",
     onCompositionStart: () => {
       setComposing(true);
       const ime = composition.current;
@@ -450,7 +453,7 @@ export function useMessageField<T>({
       follow(event.currentTarget);
       const ime = composition.current;
       ime.active = false;
-      const macHangul = isDesktopMac() && /\p{Script=Hangul}/u.test(event.data);
+      const macHangul = onMac() && /\p{Script=Hangul}/u.test(event.data);
       if (!macHangul) {
         ime.pendingChat = null;
       }
@@ -539,6 +542,7 @@ export function useMessageField<T>({
     input,
     inputProps,
     composing,
+    breaksLines,
     tools: toolsOpen
       ? {
           id: toolsId,
