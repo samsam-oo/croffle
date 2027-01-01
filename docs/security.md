@@ -176,7 +176,9 @@ friend or a shared room started
   refused like an invalid one and is not spent
   ([ADR 0020](adr/0020-pairing-request-expected-kind.md), proposed).
 - After pairing, each device receives its own key. Devices can be revoked from
-  the app.
+  the app. Revoking a device, including signing it out, also invalidates the
+  account's unredeemed device/node pairing links and member invitations.
+  A remaining device can issue fresh links.
 - Device keys survive a browser or app restart (owner clarification,
   2026-12-19): on the web encrypted under a non-extractable Web Crypto key
   in IndexedDB when available, otherwise in `localStorage`; in the native
@@ -2368,8 +2370,10 @@ category runs like an allowed one ([Approval mode](#approval-mode)).
   allowed scripts, programs, and package installs run whatever they
   contain. It cannot see aliases, shell functions, `PATH` shadowing,
   symlinks, git hooks or config, package scripts, or programs passed to
-  `awk`, `sed`, or containers. Backslashes are taken literally and heredoc
-  bodies are classified as commands, which errs toward approval.
+  `awk`, `sed`, or containers. Both a literal-backslash reading (for Windows
+  paths) and a POSIX shell reading are classified; either can require
+  approval. Unquoted command-name patterns also require approval. Heredoc
+  bodies are additionally classified as commands in the literal reading.
 - **Execution.** In M2 no node existed and every authorized action ended
   with "node unavailable". Since M3 the engine still never executes action
   text itself; it sends released actions to a node
@@ -2418,8 +2422,10 @@ neither that inventory nor this section asserts passing verification.
   are at most 180 seconds. Bounded outgoing queues and send deadlines stop
   a stalled peer retaining unlimited work. Encoded invoke input is at most
   64 MiB and reply data 128 MiB, additionally subject to existing domain
-  limits. Retained invoke inputs have a process-wide 128 MiB budget held
-  through domain completion; assembled replies have a 256 MiB budget
+  limits. Chunked invoke inputs have a 64 MiB budget per account and a
+  process-wide 128 MiB budget held through domain completion; inline inputs
+  do not spend these budgets. Cancel/disconnect/timeout releases both
+  reservations. Assembled replies have a 256 MiB budget
   during streaming. Saturation fails `limited`. Sequential output chunks
   await internal writer send acknowledgements, not client credits/acks.
   These budgets do not bound total process memory. Cancel is best effort,
@@ -2427,8 +2433,9 @@ neither that inventory nor this section asserts passing verification.
 - **File resources:** a server credit permits exactly the next chunk of at
   most 49,152 bytes. Offsets, original/extracted lengths and existing file
   limits are checked. Partial state drops on disconnect/cancel. Twelve
-  upload permits per engine process, shared across connections and
-  accounts, bound accumulated original/extracted payload bytes to 132 MiB,
+  upload permits per engine process, with at most six held by one account
+  across all its connections, bound accumulated original/extracted payload
+  bytes to 132 MiB,
   not all temporary allocations, database storage or all replicas' memory.
   Permits last through validation and commit. Existing per-device staged
   file limits and attachment lifetime still apply. The engine does not
@@ -2825,9 +2832,10 @@ Surfaces are in the
   `AppData`, `Applications`, `bin`, `vimfiles`, `ntuser.*`, `_netrc`, `_vimrc`,
   and `_gvimrc`; the PowerShell folders in Documents; the node's own program
   folder; folders in `PATH`; places named by known variables such as
-  `XDG_CONFIG_HOME` or `KUBECONFIG`; the pairing state; and whatever links
-  in hidden places lead to. [Bot import](#bot-import) has a narrow read-only
-  exception. Each action checks the resolved path, so letter case,
+  `XDG_CONFIG_HOME` or `KUBECONFIG`; browser programs named by
+  `CROFFLE_AGENT_BROWSER` or `AGENT_BROWSER_EXECUTABLE_PATH`; the pairing
+  state; and whatever links in hidden places lead to. [Bot import](#bot-import)
+  has a narrow read-only exception. Each action checks the resolved path, so letter case,
   short Windows names, and junctions do not avoid it; links and files with
   several hard links are refused in every folder. **It is a list of known
   places**, not proof that nothing private is left: a key saved as
@@ -6247,8 +6255,14 @@ the chats themselves: they aren't end-to-end encrypted.
 Budget up to 1 MiB plus 1 KiB for an exchange body and 1 KiB for a
 response. The route has 10 seconds, the sender 12 seconds including DNS,
 and the callback 5 seconds. Per process, up to 32 requests and 8 callback
-verifications can be in progress. Database limits are 2,400 requests per
-minute overall and 900 per IPv4 address or IPv6 `/64`.
+verifications can be in progress, with at most 16 requests and 4 callbacks
+per IPv4 address or IPv6 `/64`, using the validated ingress client address.
+Database limits are 2,400 requests per minute overall and 900 per source.
+A destination can have at most 64 queued social replies; refreshed pending
+requests replace unsent profile replies, and a full queue leaves requests
+retryable. Unreferenced remote profiles and principals are removed when an
+edge ends. Room memberships, including historical ones, retain the full
+profile; a block alone retains the identity without its avatar or status.
 
 ### Live link
 
@@ -6411,7 +6425,9 @@ and their chosen bots, not private bot groups or connected apps.
   skills, the notes of a chat or remembered answers, also through `/manage`, and
   no approval allows it. The same holds for whatever that turn starts, such as a
   schedule or work of your other bots, and automatic learning passes over those
-  turns. The bot is told so and you find the refused call as `forbidden`.
+  turns. Cancelling or editing a schedule does not lift the restriction from
+  turns it already started. The bot is told so and you find the refused call
+  as `forbidden`.
 - **While a bot answers** the room sees that it does, and then the reply as it
   grows, never an offer, a refusal or a draft. `CROFFLE_STREAM_ROOM_ANSWERS=0`
   in the engine's environment leaves only the first. Tried on 2026-12-31 with
