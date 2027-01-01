@@ -25,7 +25,14 @@ const STATES: Readonly<
  * once the user says yes. It takes nothing but a yes or a no, and stays as a
  * record of what came of it. Key it by the request.
  */
-export function FriendCard({ ask }: { readonly ask: FriendAsk }) {
+export function FriendCard({
+  ask,
+  disabled = false,
+}: {
+  readonly ask: FriendAsk;
+  /** The chat is archived, which takes no answers. */
+  readonly disabled?: boolean;
+}) {
   const t = useT();
   const asking = use(AskingContext);
   const titleId = useId();
@@ -123,16 +130,18 @@ export function FriendCard({ ask }: { readonly ask: FriendAsk }) {
         </p>
       )}
       {status === null ? (
-        <QuickOptions
-          question={question}
-          onAnswer={(choice) => {
-            void answer(
-              choice.state === "answered" &&
-                "value" in choice &&
-                choice.value === true,
-            );
-          }}
-        />
+        <fieldset disabled={disabled} className="min-w-0">
+          <QuickOptions
+            question={question}
+            onAnswer={(choice) => {
+              void answer(
+                choice.state === "answered" &&
+                  "value" in choice &&
+                  choice.value === true,
+              );
+            }}
+          />
+        </fieldset>
       ) : (
         <p role="status" className="text-xs text-muted-foreground">
           <PlainText text={status} />

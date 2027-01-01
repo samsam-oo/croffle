@@ -74,7 +74,7 @@ export function ArchiveMark({ item }: { readonly item: ArchiveItem }) {
   );
 }
 
-/** A private archive exposes metadata and explicit search matches, never a transcript. */
+/** What is known of an item, with the matching message while searching. */
 export function ArchiveDetails({
   item,
   term,
@@ -284,7 +284,7 @@ export function ArchiveDetails({
                 ? t("roster.archiveUi.readOnly")
                 : item.kind === "folder"
                   ? t("roster.archiveUi.folderExclusions")
-                  : t("roster.archiveUi.restoreFirst")}
+                  : t("roster.archiveUi.readable")}
             </p>
           </div>
         </>

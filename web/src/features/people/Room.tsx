@@ -260,6 +260,7 @@ export function Room({
   request,
   message,
   drafts,
+  archived,
   submit,
   ...props
 }: RoomProps & {
@@ -281,6 +282,8 @@ export function Room({
   readonly request?: string | null;
   readonly message?: string | null;
   readonly drafts?: RoomDrafts;
+  /** See the prop of `Conversation`. */
+  readonly archived?: ReactNode;
   readonly submit: Submit;
 }) {
   const { local, pending, busy } = props;
@@ -455,6 +458,7 @@ export function Room({
             peers={thread.authors ?? thread.peers}
             message={message ?? null}
             drafts={drafts}
+            archived={archived}
             stream={stream}
             panelLabel={reviewing ? t("people.review") : undefined}
           >

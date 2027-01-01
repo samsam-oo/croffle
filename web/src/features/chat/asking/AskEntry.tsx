@@ -18,6 +18,7 @@ export function AskEntry({
   onSubmit,
   screenshot,
   onOpenBrowser,
+  disabled,
   shown,
   group,
   arriving,
@@ -29,6 +30,7 @@ export function AskEntry({
   /** The newest picture of the bot's screen, as a `data:` URL. */
   readonly screenshot: string | undefined;
   readonly onOpenBrowser: () => void;
+  readonly disabled: boolean;
   readonly shown: boolean;
   /** In a group chat, whose bots' lane is past an avatar column. */
   readonly group: boolean;
@@ -73,6 +75,7 @@ export function AskEntry({
           onSubmit={onSubmit}
           screenshot={screenshot}
           onOpenBrowser={onOpenBrowser}
+          disabled={disabled}
         />
       </Arrival>
     </li>

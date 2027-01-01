@@ -1477,6 +1477,8 @@ interface MessagesProps extends Controls {
   readonly target: string | null;
   readonly peers: SharedThread["authors"];
   readonly drafts: RoomDrafts;
+  /** Under a chat that is archived, in place of why it takes no message. */
+  readonly archived?: ReactNode;
 }
 
 /** The posts of a room that came with it. */
@@ -1544,6 +1546,7 @@ function Messages({
   jump,
   peers,
   drafts,
+  archived,
   loaded,
   stream,
 }: Omit<MessagesProps, "target"> & {
@@ -1893,12 +1896,16 @@ function Messages({
     return (
       <div className="contents">
         {timeline}
-        <p
-          role="status"
-          className="pt-3 safe-bottom text-center text-sm text-muted-foreground"
-        >
-          {t(direct ? "people.chat.closed" : "people.room.closed")}
-        </p>
+        {archived ?? (
+          <p
+            role="status"
+            className="
+              pt-3 safe-bottom text-center text-sm text-muted-foreground
+            "
+          >
+            {t(direct ? "people.chat.closed" : "people.room.closed")}
+          </p>
+        )}
       </div>
     );
   }
@@ -2115,6 +2122,7 @@ export function Conversation({
   panelLabel,
   message = null,
   drafts,
+  archived,
   stream,
 }: RoomProps & {
   readonly children?: ReactNode;
@@ -2123,6 +2131,8 @@ export function Conversation({
   readonly message?: string | null;
   /** Unsent messages by room, kept above the chat for this page only. */
   readonly drafts?: RoomDrafts | undefined;
+  /** What an archived chat, given as closed, has in place of the field. */
+  readonly archived?: ReactNode;
   /** Where a room in the log has its posts from. */
   readonly stream?: RoomStream | undefined;
 }) {
@@ -2138,6 +2148,7 @@ export function Conversation({
     run,
     target: message,
     drafts: drafts ?? ownDrafts,
+    archived,
   };
   return (
     <div

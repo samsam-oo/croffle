@@ -20,6 +20,12 @@ export default {
     "다음 답장에 쓰는 맥락을 압축했어요. 대화 기록은 그대로예요.",
   "chat.actor.other": "다른 기기",
   "chat.actor.you": "나",
+  "chat.archived": "보관한 채팅이에요. 복원하면 이어서 쓸 수 있어요.",
+  "chat.archived.failed": "복원하지 못했어요. 잠시 뒤에 다시 눌러 주세요.",
+  "chat.archived.folder": "‘{folder}’ 폴더가 함께 돌아와요.",
+  "chat.archived.offline": "엔진에 연결되면 복원할 수 있어요.",
+  "chat.archived.restoring": "복원 중…",
+  "chat.archived.since": "{date}에 보관했어요. 복원하면 이어서 쓸 수 있어요.",
   "chat.ask.failed": "봇의 질문을 불러오지 못했어요.",
   "chat.ask.offline":
     "연결되어 있지 않아요. 답은 여기 남아 있으니 다시 시도해 주세요.",

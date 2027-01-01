@@ -1518,6 +1518,7 @@ describe("An open question below what the bot said before it", () => {
   const asking = (requests: readonly AskRequest[]): AskingView => ({
     requests,
     cards: [],
+    settled: true,
     missed: new Set(),
     submit: vi.fn(() => Promise.resolve()),
     reload: vi.fn(() => Promise.resolve()),
@@ -1598,6 +1599,46 @@ describe("An open question below what the bot said before it", () => {
       <Conversation engine={engine} bot={bot} asking={asking([question])} />,
     );
     expect(readingTop()).toBe(ROW);
+  });
+
+  it("is only to be read in an archived chat, like its messages", async () => {
+    const user = userEvent.setup();
+    const { events } = history({ events: said });
+    const waiting = asking([question]);
+    grown = 2 * VIEW;
+    const chat = (archived: boolean) => (
+      <Conversation
+        engine={{ ...engineWith(events), quotes: () => Promise.resolve([]) }}
+        bot={bot}
+        asking={waiting}
+        archived={archived ? <p>Restore it first</p> : undefined}
+      />
+    );
+    const { rerender } = render(chat(true));
+    const card = screen.getByRole("article", { name: "Which plan?" });
+    for (const control of within(card).getAllByRole("button")) {
+      expect(control).toBeDisabled();
+    }
+    expect(within(card).getByRole("textbox")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(screen.getByText("Restore it first")).toBeVisible();
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    await user.hover(screen.getByText("The plans, compared."));
+    expect(screen.getAllByRole("button", { name: /^Copy/u })).not.toHaveLength(
+      0,
+    );
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+
+    // Back in the list, all of it is there again, in the same place.
+    const at = readingTop();
+    rerender(chat(false));
+    expect(readingTop()).toBe(at);
+    expect(within(card).getByRole("textbox")).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Message" })).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "Reply" })).not.toHaveLength(
+      0,
+    );
+    expect(waiting.submit).not.toHaveBeenCalled();
   });
 });
 

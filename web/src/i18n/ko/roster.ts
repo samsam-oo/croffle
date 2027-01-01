@@ -207,5 +207,5 @@ export default {
     "읽기 전용 기록이에요. 메시지를 보내거나 대화를 다시 열 수는 없어요.",
   "roster.archiveUi.folderExclusions":
     "개별 보관한 항목과 숨긴 채팅, 종료된 공유 채팅은 돌아오지 않아요.",
-  "roster.archiveUi.restoreFirst": "전체 대화는 복원한 뒤에 볼 수 있어요.",
+  "roster.archiveUi.readable": "복원하지 않아도 대화를 읽을 수 있어요.",
 } satisfies Area<"roster">;

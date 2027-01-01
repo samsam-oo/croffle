@@ -27,8 +27,8 @@
  * contents. F2 renames a chat; a pinned chat shows under Pinned alone and
  * goes back to its folder unpinned. Archive on a row closes the open chat
  * and Undo brings it back; until an archived chat or folder is restored
- * nothing of it shows: no row or search result. Settings → Archived chats
- * lists both by title with selectable details and Restore; Restore puts
+ * no row or search result shows it. Settings → Archived chats lists both by
+ * title with details and Restore, and opens the chat read only; Restore puts
  * them back in place with their messages and pins. Search then finds chats
  * by title and bot and says when nothing matches. The hint of a hovered New
  * chat stands clear of New bot beside it. Organize and New folder are among
@@ -1193,8 +1193,8 @@ export async function checkChatExplorer(page, kit) {
   await none("an archived folder", row(nav, "Ideas"));
   await none("a chat of an archived folder", row(nav, "Trip plans"));
 
-  // Settings exposes metadata, not the transcript; restoring the selected
-  // item puts it back in its place with its messages.
+  // The list has metadata; the chat opens read only, with a way back. Restoring
+  // puts an item back in its place with its messages.
   const archived = await archivedChats(page);
   const { settings } = archived;
   await until("the archived folder and chat", async () => {
@@ -1215,7 +1215,10 @@ export async function checkChatExplorer(page, kit) {
     chatItem.getByText(`Chat · ${LEAD} · In Travel`, { exact: true }),
   );
   await none("a link in the archived chats", archived.shown.getByRole("link"));
-  await chatItem.getByRole("button", { name: /^Packing list Chat /u }).click();
+  const chatButton = chatItem.getByRole("button", {
+    name: /^Packing list Chat /u,
+  });
+  await chatButton.hover();
   const details = await visible(
     archived.shown.getByRole("complementary", {
       name: "Archived item details",
@@ -1234,6 +1237,21 @@ export async function checkChatExplorer(page, kit) {
   await settled(settings, "Settings → Archived chats");
   await axe(page, "Settings → Archived chats");
   await screenshot(page, shots, "settings-archived");
+  await chatButton.click();
+  await gone(settings);
+  await oneReply(page, LEAD, "Packing checklist", "the archived chat");
+  await visible(
+    page.getByRole("button", { name: "Restore chat", exact: true }),
+  );
+  await none(
+    "a message field in an archived chat",
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  );
+  await page
+    .getByRole("button", { name: "Archived chats", exact: true })
+    .click();
+  await visible(archived.shown);
+  await chatButton.hover();
   await restore(archived.shown, "Packing list").click();
   await until("the restored chat to leave Archived chats", async () => {
     return (await archived.items.count()) === 1;

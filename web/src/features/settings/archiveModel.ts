@@ -9,6 +9,7 @@ import {
   isUnusedPrimary,
   recipients,
 } from "../roster/explorer";
+import { messagePage } from "../shell/navigation";
 import type { ArchivedChat, ArchiveMessageMatch } from "./archive";
 import { chatDetail, inFolder } from "./PutAwayChats";
 
@@ -31,6 +32,9 @@ export interface ArchiveItem {
   readonly active: number | undefined;
   readonly archived: number | undefined;
   readonly change: TreeChange | undefined;
+  /** What it opens, as a page of the workspace: nothing for a folder. */
+  readonly page: string | undefined;
+  /** A closed chat with friends. */
   readonly roomId: string | undefined;
   readonly match: Pick<ArchiveMessageMatch, "snippet"> | undefined;
 }
@@ -151,6 +155,7 @@ export function archiveItems(
       ),
       archived: undefined,
       change: { op: "archive", kind: "folder", id: folder.id, archived: false },
+      page: undefined,
       roomId: undefined,
       match: hits.reduce<ArchiveMessageMatch | undefined>(
         (latest, hit) =>
@@ -163,6 +168,7 @@ export function archiveItems(
     if (!chat.archived || index.hiddenFolder(chat.folderId)) continue;
     const record = byId.get(chat.id);
     const members = recipients(chat, names, t);
+    const hit = hitById.get(chat.id) ?? undefined;
     items.push({
       key: `chat:${String(chat.id)}`,
       kind: "chat",
@@ -179,8 +185,12 @@ export function archiveItems(
       active: record?.last_message_at_ms ?? undefined,
       archived: record?.archived_at_ms ?? undefined,
       change: { op: "archive", kind: "chat", id: chat.id, archived: false },
+      page:
+        hit === undefined
+          ? String(chat.id)
+          : messagePage(BigInt(chat.id), BigInt(hit.cursor)),
       roomId: undefined,
-      match: hitById.get(chat.id) ?? undefined,
+      match: hit,
     });
   }
   for (const room of closed) {
@@ -241,6 +251,7 @@ export function archiveItems(
       active,
       archived: undefined,
       change: undefined,
+      page: `shared/${room.id}`,
       roomId: room.id,
       match,
     });

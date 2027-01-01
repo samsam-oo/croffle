@@ -20,6 +20,8 @@ import { getFederation } from "../connection/federation";
 import { invalid } from "../connection/http";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
+import { ArchivedBar } from "../chat/ArchivedBar";
+import { type StoredChat, useRestoring } from "../chat/restoring";
 import { archiveIndex } from "../roster/explorer";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import {
@@ -96,7 +98,25 @@ export function roomInArchive(tree: ChatTree | undefined, id: string): boolean {
   );
 }
 
+/** Where a room is. Of one not among the chats only the folder is archived. */
+function placeOf(
+  tree: ChatTree | undefined,
+  chat: ChatRoom | undefined,
+  room: string,
+): StoredChat {
+  if (chat !== undefined) {
+    const { id, archived, folderId } = chat;
+    return { id, archived, folderId };
+  }
+  const folderId = tree?.rooms?.find(({ roomId }) => roomId === room)?.folderId;
+  return { id: 0, archived: false, folderId: folderId ?? null };
+}
+
+/** An archived chat has nothing to decide. */
+const NO_REQUESTS: People["pending"] = [];
+
 interface PeopleView {
+  /** The open room is archived, or a folder it is in: it is read only. */
   archived: boolean;
   active: boolean;
   room: string | null;
@@ -187,7 +207,7 @@ export function usePeople(
   const history =
     current !== null &&
     (isDirectReview(current) || current.room.status === "closed");
-  const archived = useMemo(
+  const stored = useMemo(
     () => !history && candidate !== null && roomInArchive(tree, candidate),
     [candidate, tree, history],
   );
@@ -198,6 +218,11 @@ export function usePeople(
         : tree?.chats.find((entry) => entry.room === candidate),
     [candidate, tree],
   );
+  const restoring = useRestoring(
+    key,
+    candidate === null ? undefined : (chat?.id ?? 0),
+  );
+  const archived = !history && (stored || restoring?.state === "busy");
   // One that is put away while it is open is left, as any other chat is.
   const listed = chat !== undefined && !archived && chat.hidden !== true;
   const [shown, setShown] = useState({ room: candidate, listed });
@@ -212,8 +237,17 @@ export function usePeople(
   useLayoutEffect(() => {
     if (putAway) navigate("chat", "list", "replace");
   }, [putAway]);
-  const dismiss = archived || (route === "list" && history);
-  const local = dismiss ? null : current;
+  const dismiss = route === "list" && (history || archived);
+  // An archived one is read like one that ended, until it is back.
+  const local = useMemo(
+    () =>
+      dismiss || current === null
+        ? null
+        : archived && current.room.status === "active"
+          ? { ...current, room: { ...current.room, status: "closed" as const } }
+          : current,
+    [dismiss, current, archived],
+  );
   const room = dismiss ? null : candidate;
   const [inbox, setInbox] = useState<string | null>(
     request === null ? null : room,
@@ -243,7 +277,7 @@ export function usePeople(
   const threads = useThreads(
     rooms.data,
     social.data,
-    exposed && !archived ? opened : null,
+    exposed ? opened : null,
     engine,
   );
   const [drafts] = useState(() => new RoomDrafts());
@@ -817,7 +851,15 @@ export function PeoplePane({
             }
             notice={people.notice}
             local={local}
-            pending={data.pending}
+            pending={people.archived ? NO_REQUESTS : data.pending}
+            archived={
+              people.archived ? (
+                <ArchivedBar
+                  engine={engine}
+                  chat={placeOf(engine.tree, people.chat, room)}
+                />
+              ) : undefined
+            }
             run={run}
             submit={submit}
             busy={busy}
