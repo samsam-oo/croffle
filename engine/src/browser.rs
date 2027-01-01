@@ -356,7 +356,7 @@ impl Session {
                 self.check().await?;
                 let claim = self.access.viewer_claim(&self.state.pool).await?;
                 nodes
-                    .control_browser(control, &action, claim)
+                    .control_browser(&self.state.pool, control, &action, claim)
                     .await
                     .map(|()| Done::Acted)
             }
@@ -382,7 +382,7 @@ impl Session {
     ) -> Result<Result<Option<View>, Fault>, Fault> {
         let nodes = &self.state.nodes;
         self.glance(sight, |turn, claim| {
-            nodes.watch_browser(turn, self.bot, sight, tab, claim)
+            nodes.watch_browser(&self.state.pool, turn, self.bot, sight, tab, claim)
         })
         .await
     }
@@ -391,7 +391,7 @@ impl Session {
     async fn thumbnail(&self, tab: &str) -> Result<Result<Bytes, Fault>, Fault> {
         let nodes = &self.state.nodes;
         self.glance(&Sight::default(), |turn, claim| {
-            nodes.thumbnail_browser(turn, self.bot, tab.to_owned(), claim)
+            nodes.thumbnail_browser(&self.state.pool, turn, self.bot, tab.to_owned(), claim)
         })
         .await
     }

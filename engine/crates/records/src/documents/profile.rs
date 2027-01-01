@@ -18,6 +18,7 @@ use super::{Actor, Unique, announce, guarded, store};
 use crate::auth::lock_devices;
 use crate::http::{self, MAX_BOT_PROFILE_BYTES};
 use crate::images::Picture;
+use crate::nodes::browser::proxy;
 use crate::services::Services;
 use crate::{Fault, api, chat, guard};
 
@@ -204,12 +205,22 @@ async fn execute(
     enum Request {
         Get,
         Photo,
+        Proxy,
         Save(Save),
         Library(Value),
     }
     let request = match body.get("op").and_then(Value::as_str) {
         Some("get") if body.len() == 1 => Request::Get,
         Some("photo") if body.len() == 1 => Request::Photo,
+        Some("proxy") if body.len() == 1 => Request::Proxy,
+        // It takes the same locks itself, as it has a file to write first.
+        Some("save_proxy") => {
+            body.remove("op");
+            let save: proxy::Save =
+                serde_json::from_value(Value::Object(body)).map_err(|_| Fault::Invalid)?;
+            let view = proxy::save(&state.pool, device, bot, &save.checked()?).await?;
+            return Ok(json!(view));
+        }
         Some("save") => {
             body.remove("op");
             let save: Save =
@@ -224,6 +235,7 @@ async fn execute(
         }
         _ => return Err(Fault::Invalid),
     };
+    let tidy = matches!(request, Request::Proxy);
     let mut tx = state.pool.begin().await?;
     lock_devices(&mut tx, &[device]).await?;
     let soul: i64 = sqlx::query_scalar(
@@ -248,6 +260,7 @@ async fn execute(
             answer.insert("look".to_owned(), look.into());
             (Value::Object(answer), false)
         }
+        Request::Proxy => (json!(proxy::view(&mut *tx, bot).await?), false),
         Request::Save(save) => {
             let version = save.version;
             store::save_profile(&mut tx, bot, device, soul, save).await?;
@@ -273,6 +286,9 @@ async fn execute(
     tx.commit().await?;
     if notify {
         state.events.notify();
+    }
+    if tidy {
+        proxy::tidy(&state.pool, &[]).await;
     }
     Ok(answer)
 }

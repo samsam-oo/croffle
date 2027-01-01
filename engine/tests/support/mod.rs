@@ -629,10 +629,40 @@ impl BrowserService {
 
     /// [`BrowserService::next`] however long it takes.
     pub async fn accept(&self) -> BrowserCall {
+        let call = self.accept_any().await;
+        assert!(call.proxy.is_null(), "unexpected proxy");
+        call
+    }
+
+    /// [`BrowserService::next`] of a bot that may have a proxy.
+    pub async fn proxied(&self) -> BrowserCall {
+        tokio::time::timeout(RESPONSE_TIMEOUT, self.accept_any())
+            .await
+            .expect("browser call in time")
+    }
+
+    /// Answers the next call of any kind, which must carry `proxy`, like a
+    /// browser that does not know the field.
+    pub async fn refuse(&self, proxy: &Value) {
+        let (request, stream) = tokio::time::timeout(RESPONSE_TIMEOUT, self.read_any())
+            .await
+            .expect("browser call in time");
+        assert_eq!(&request["params"]["arguments"]["proxy"], proxy);
+        let error = json!({ "code": -32602, "message": "Invalid params" });
+        let reply = json!({ "jsonrpc": "2.0", "id": 1, "error": error });
+        send_browser(stream, &reply, &[]).await;
+    }
+
+    async fn accept_any(&self) -> BrowserCall {
         let (request, stream) = self.read_call().await;
         let arguments = &request["params"]["arguments"];
         let bot = arguments["bot_id"].as_i64().expect("bot ID");
         let action = arguments["action"].clone();
+        let proxy = arguments["proxy"].clone();
+        let mut expected = json!({ "bot_id": bot, "action": action });
+        if !proxy.is_null() {
+            expected["proxy"] = proxy.clone();
+        }
         assert!(
             request
                 == json!({
@@ -641,7 +671,7 @@ impl BrowserService {
                     "method": "tools/call",
                     "params": {
                         "name": "browser",
-                        "arguments": { "bot_id": bot, "action": action },
+                        "arguments": expected,
                     },
                 }),
             "unexpected browser call"
@@ -649,6 +679,7 @@ impl BrowserService {
         BrowserCall {
             bot,
             action,
+            proxy,
             stream,
         }
     }
@@ -682,13 +713,23 @@ impl BrowserService {
     }
 
     /// The next request but for the question whether it takes a `pin`, which
-    /// it answers by itself.
+    /// it answers by itself. That carries the proxy of the bot's next call.
     async fn read_call(&self) -> (Value, UnixStream) {
+        let mut asked = Vec::new();
         loop {
-            let (request, stream) = self.read_any().await;
+            let (mut request, stream) = self.read_any().await;
+            let arguments = &mut request["params"]["arguments"];
+            let bot = arguments["bot_id"].clone();
+            let proxy = arguments.get("proxy").cloned();
             if !asks_for_pins(&request) {
+                let before = asked.iter().find(|(asking, _)| *asking == bot);
+                assert!(
+                    before.is_none_or(|(_, before)| *before == proxy),
+                    "the question for pins had another proxy"
+                );
                 return (request, stream);
             }
+            asked.push((bot, proxy));
             answer_browser(stream, self.pins, true, &[]).await;
         }
     }
@@ -729,6 +770,8 @@ pub fn asks_for_pins(request: &Value) -> bool {
 pub struct BrowserCall {
     pub bot: i64,
     pub action: Value,
+    /// Null for none.
+    pub proxy: Value,
     stream: UnixStream,
 }
 
@@ -740,13 +783,17 @@ impl BrowserCall {
     }
 }
 
-async fn answer_browser(mut stream: UnixStream, text: &str, failed: bool, image: &[u8]) {
+async fn answer_browser(stream: UnixStream, text: &str, failed: bool, image: &[u8]) {
     let reply = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "result": { "content": [{ "type": "text", "text": text }], "isError": failed },
-    })
-    .to_string();
+    });
+    send_browser(stream, &reply, image).await;
+}
+
+async fn send_browser(mut stream: UnixStream, reply: &Value, image: &[u8]) {
+    let reply = reply.to_string();
     for part in [reply.as_bytes(), image] {
         let len = u32::try_from(part.len()).expect("answer length");
         stream.write_u32(len).await.expect("send length");

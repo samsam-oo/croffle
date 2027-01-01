@@ -350,6 +350,7 @@ fn query_values_cannot_add_fields_paths_or_verbs() {
 fn refresh_queries_do_not_invalidate_themselves() {
     for (method, body) in [
         (RpcMethod::BotProfile, br#"{"op":"get"}"#.as_slice()),
+        (RpcMethod::BotProfile, br#"{"op":"proxy"}"#.as_slice()),
         (RpcMethod::Skills, br#"{"op":"history"}"#.as_slice()),
         (RpcMethod::Documents, br#"{"op":"read"}"#.as_slice()),
         (RpcMethod::SchedulesChange, br#"{"op":"runs"}"#.as_slice()),
@@ -363,6 +364,7 @@ fn refresh_queries_do_not_invalidate_themselves() {
     ] {
         assert!(!changes(method, body));
     }
+    assert!(changes(RpcMethod::BotProfile, br#"{"op":"save_proxy"}"#));
     assert!(changes(RpcMethod::Skills, br#"{"op":"visibility"}"#));
     assert!(changes(
         RpcMethod::ChatTreeChange,

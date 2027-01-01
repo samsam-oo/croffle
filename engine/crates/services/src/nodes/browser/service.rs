@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio::time;
 
 use super::SETTLE_TIMEOUT;
+use super::proxy::Proxy;
 use crate::Fault;
 use crate::node_wire::MAX_IMAGE;
 use crate::nodes::MAX_TASKS;
@@ -47,10 +48,16 @@ pub struct Secrets<'a> {
 
 /// Serialize directly to the private socket buffer, without an intermediate
 /// JSON tree holding another copy of the values.
-pub(super) fn submission(bot_id: i64, secrets: Secrets<'_>) -> Result<Vec<u8>, Fault> {
+pub(super) fn submission(
+    bot_id: i64,
+    proxy: Option<&Proxy>,
+    secrets: Secrets<'_>,
+) -> Result<Vec<u8>, Fault> {
     #[derive(Serialize)]
     struct Arguments<'a> {
         bot_id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        proxy: Option<&'a Proxy>,
         #[serde(flatten)]
         secrets: Secrets<'a>,
     }
@@ -62,7 +69,11 @@ pub(super) fn submission(bot_id: i64, secrets: Secrets<'_>) -> Result<Vec<u8>, F
     request(
         Params {
             name: "submit_secrets",
-            arguments: Arguments { bot_id, secrets },
+            arguments: Arguments {
+                bot_id,
+                proxy,
+                secrets,
+            },
         },
         MAX_SUBMISSION,
     )

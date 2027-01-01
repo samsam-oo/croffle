@@ -33,6 +33,7 @@ use rustix::fs::{Mode, OFlags};
 use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
+use crate::nodes::browser::proxy;
 use crate::{Fault, home, integrations, mcp, vault};
 
 mod migration;
@@ -68,7 +69,7 @@ pub const CHANNEL_DIR: &str = "channels";
 /// Directory of the push tokens inside the AI home, likewise.
 pub const NOTIFICATION_DIR: &str = "notifications";
 /// The domain of every purpose that has a key.
-const DOMAINS: [&[u8]; 9] = [
+const DOMAINS: [&[u8]; 10] = [
     mcp::oauth::store::DOMAIN,
     integrations::vault::DOMAIN,
     CHANNEL_DOMAIN,
@@ -78,6 +79,7 @@ const DOMAINS: [&[u8]; 9] = [
     MEMBERS_DOMAIN,
     vault::DOMAIN,
     VAULT_ROTATION,
+    proxy::DOMAIN,
 ];
 
 type Key = Zeroizing<[u8; KEY_BYTES]>;
@@ -118,6 +120,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
             members,
             vault,
             rotation,
+            proxies,
         ] = DOMAINS;
         Ok(Keys {
             home,
@@ -131,6 +134,7 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
                 derive(&root, members)?,
                 derive(&root, vault)?,
                 derive(&root, rotation)?,
+                derive(&root, proxies)?,
             ],
         })
     })
@@ -260,6 +264,8 @@ async fn sealed(pool: &PgPool) -> Result<bool, Fault> {
          OR EXISTS (SELECT 1 FROM croffle.channel_connections) \
          OR EXISTS (SELECT 1 FROM croffle.notifications) \
          OR EXISTS (SELECT 1 FROM croffle.vault_entries) \
+         OR EXISTS (SELECT 1 FROM croffle.bot_records \
+             WHERE browser_proxy_generation IS NOT NULL) \
          OR EXISTS (SELECT 1 FROM croffle.users WHERE NOT is_primary)",
     )
     .fetch_one(pool)

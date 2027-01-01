@@ -16,6 +16,7 @@ use std::path::Path;
 use crate::db::PgPool;
 
 use crate::mcp::oauth::store::{self, Vault};
+use crate::nodes::browser::proxy;
 use crate::{Fault, integrations, settings, vault};
 
 /// One kind of sealed file.
@@ -31,7 +32,7 @@ struct Kind {
 
 /// Every kind, in the order their rows are locked. `FOR NO KEY UPDATE` keeps
 /// out every writer of a file or its row, but not rows that reference one.
-const KINDS: [Kind; 4] = [
+const KINDS: [Kind; 5] = [
     // The URL comes from the whole registry, not a bot's view of it: a
     // server without bots keeps its sign-in.
     Kind {
@@ -62,6 +63,15 @@ const KINDS: [Kind; 4] = [
         domain: super::NOTIFICATION_DOMAIN,
         files: "SELECT device_id::text, scope, generation FROM croffle.notifications \
                 ORDER BY device_id, web_push FOR NO KEY UPDATE",
+    },
+    // Not locked: there never was an earlier format, so these are only
+    // checked. One that is replaced meanwhile is missing, which is fine.
+    Kind {
+        dir: proxy::DIR,
+        domain: proxy::DOMAIN,
+        files: "SELECT id::text, browser_proxy, browser_proxy_generation \
+                FROM croffle.bot_records \
+                WHERE browser_proxy_generation IS NOT NULL ORDER BY id",
     },
 ];
 

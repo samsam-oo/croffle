@@ -9,6 +9,7 @@ use tokio::time::{Instant, sleep};
 use super::{CANCEL_POLL, Chat, event, job, lifecycle, notice, tree};
 use crate::accounts::social;
 use crate::http::AppState;
+use crate::nodes::browser::proxy;
 use crate::{Fault, events, settings};
 
 pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Result<(), Fault> {
@@ -37,10 +38,14 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     let (unscheduled, stopping) = lifecycle::retire(tx, bot, &sessions).await?;
     remove_chats(tx, &sessions).await?;
     notice::drop_ineligible(tx).await?;
-    sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
-        .bind(bot)
-        .execute(&mut **tx)
-        .await?;
+    let sealed: Option<String> = sqlx::query_scalar(
+        "UPDATE croffle.bot_records SET deleted_at = now(), browser_proxy = '', \
+             browser_proxy_username = '', browser_proxy_generation = NULL \
+         WHERE id = $1 RETURNING old.browser_proxy_generation",
+    )
+    .bind(bot)
+    .fetch_one(&mut **tx)
+    .await?;
 
     // Registry updates can emit settings_changed and take the event lock.
     lifecycle::grants(tx, device, bot).await?;
@@ -54,6 +59,9 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     }
     deletion.commit(bot).await?;
     state.events.notify();
+    if let Some(generation) = sealed {
+        proxy::tidy(&state.pool, &[&generation]).await;
+    }
     Ok(())
 }
 

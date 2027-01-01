@@ -449,7 +449,7 @@ fn token_of(grant: &mut Grant) -> Zeroizing<String> {
     Zeroizing::new(std::mem::take(&mut grant.access_token))
 }
 
-fn new_generation() -> Result<String, Fault> {
+pub(crate) fn new_generation() -> Result<String, Fault> {
     let mut bytes = [0_u8; GENERATION_BYTES];
     getrandom::fill(&mut bytes).map_err(|_| Fault::Unavailable)?;
     Ok(hex::encode(bytes))

@@ -57,6 +57,7 @@
 //! marks the profile *before* it can acquire cookies. An earlier Auto decision
 //! cannot follow it into the protected session.
 
+pub mod proxy;
 mod service;
 mod tabs;
 
@@ -74,8 +75,9 @@ use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, oneshot, wat
 use tokio::time::{self, Instant};
 use url::Url;
 
+use self::proxy::Proxy;
 use self::tabs::{Board, Way};
-use super::{Hub, Shared, TASK_TIMEOUT, ToolOutput, captured};
+use super::{Captured, Hub, Shared, TASK_TIMEOUT, ToolOutput, captured};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::{BROWSER, MAX_TEXT};
@@ -120,6 +122,11 @@ const UNKNOWN_ACTION: [&str; 3] = [
 /// What a browser that takes a `pin` answers to one that is none. An older one
 /// refuses the field as in [`UNKNOWN_ACTION`]; neither does anything.
 const BAD_PIN: &str = "pin must name the tabs of the chat that acts and those of others";
+/// What the agent reads when the browser is from before proxies and its bot has
+/// one. Such a browser refuses the whole call and opens nothing.
+const NO_PROXY: &str = "error: unavailable. Nothing was done. A proxy is set for your browser, but \
+                        this browser is too old to use one. The user has to update the browser \
+                        service, or the node you named, first.";
 /// After this time an older default browser is asked again, since its service
 /// can be replaced without the engine noticing.
 const ASK_AGAIN: Duration = Duration::from_secs(60);
@@ -630,6 +637,9 @@ async fn require_viewer(tx: &mut Transaction<'_, Postgres>, epoch: i64) -> Resul
 /// Held from before the protection commit until the submission settles.
 pub struct Submission {
     bot: i64,
+    /// Loaded before, as the dispatch is not async and runs under the
+    /// caller's locks.
+    proxy: Option<Proxy>,
     _acting: OwnedMutexGuard<()>,
     _busy: Busy,
 }
@@ -869,6 +879,24 @@ struct Answer {
     link: Option<(i64, u64)>,
     text: String,
     data: Vec<u8>,
+    /// Whether the call carried a proxy.
+    proxied: bool,
+}
+
+impl Answer {
+    /// The answer as [`captured`] reads it; `None` when the browser refused
+    /// the call as malformed for the proxy it does not know.
+    fn read(self, imaged: bool) -> Result<Option<Captured>, Fault> {
+        match captured(self.id, &self.text, self.data, imaged) {
+            Err(Fault::Invalid) if self.proxied => Ok(None),
+            read => read.map(Some),
+        }
+    }
+
+    /// The same for a viewer, to whom such a browser is `Unavailable`.
+    fn viewed(self, imaged: bool) -> Result<Captured, Fault> {
+        self.read(imaged)?.ok_or(Fault::Unavailable)
+    }
 }
 
 /// What one look of a viewer brought.
@@ -936,26 +964,33 @@ pub struct Tab {
     busy: bool,
 }
 
-/// An action as it goes to the browser. `pin` is that of [`tabs`], or `null`
-/// to ask whether the browser knows the field.
+/// An action as it goes to the browser of `bot`. `pin` is that of [`tabs`], or
+/// `null` to ask whether the browser knows the field.
 struct Sent<'a> {
+    bot: i64,
     action: &'a Action,
     pin: Option<Value>,
 }
 
-impl<'a> From<&'a Action> for Sent<'a> {
-    fn from(action: &'a Action) -> Self {
-        Self { action, pin: None }
+impl<'a> Sent<'a> {
+    fn plain(bot: i64, action: &'a Action) -> Self {
+        Self {
+            bot,
+            action,
+            pin: None,
+        }
     }
-}
 
-impl Sent<'_> {
-    fn params(self, bot: i64) -> Value {
+    fn params(self, proxy: Option<&Proxy>) -> Value {
         let mut action = json!(self.action);
         if let Some(pin) = self.pin {
             action["pin"] = pin;
         }
-        json!({ "name": "browser", "arguments": { "bot_id": bot, "action": action } })
+        let mut arguments = json!({ "bot_id": self.bot, "action": action });
+        if let Some(proxy) = proxy {
+            arguments["proxy"] = json!(proxy);
+        }
+        json!({ "name": "browser", "arguments": arguments })
     }
 }
 
@@ -1152,11 +1187,15 @@ impl Hub {
         // Not even this goes to a node that was closed to the bot meanwhile.
         access.agent_granted(self, pool).await?;
         let ask = Sent {
+            bot,
             action: &Action::Tabs {},
             pin: Some(Value::Null),
         };
-        let (answer, ()) = self.browse(target, bot, ask, (), None, ready(())).await?;
-        let answer = captured(answer.id, &answer.text, answer.data, false)?;
+        let (answer, ()) = self.browse(pool, target, ask, (), None, ready(())).await?;
+        let Some(answer) = answer.read(false)? else {
+            // The call itself is refused the same way and tells the agent.
+            return Ok(false);
+        };
         let taken = answer.failed && answer.text == BAD_PIN;
         if known.is_some_and(|pins| pins.taken != taken) {
             session.board().forget_tabs();
@@ -1186,9 +1225,9 @@ impl Hub {
     /// node's grant or link lacks [`BROWSER`] or the node is not open to the
     /// bot, `Conflict`, with nothing done, when the profile became protected
     /// or the browser was replaced by an older one, `Limited` at
-    /// [`MAX_TASKS`](super::MAX_TASKS), and `Unavailable` when the target is
-    /// offline, disconnects, answers malformed, or not within
-    /// [`TASK_TIMEOUT`].
+    /// [`MAX_TASKS`](super::MAX_TASKS), and `Unavailable` when the bot's proxy
+    /// cannot be loaded, or the target is offline, disconnects, answers
+    /// malformed, or not within [`TASK_TIMEOUT`].
     pub async fn browser(
         &self,
         pool: &PgPool,
@@ -1243,12 +1282,19 @@ impl Hub {
         // Still held here, so no viewer takes control before its look counts.
         let hold = (acting, Busy::new(&session));
         let sent = Sent {
+            bot,
             action: &action,
             pin,
         };
-        let (answer, _hold) = self.browse(target, bot, sent, hold, claim, used).await?;
+        let (answer, _hold) = self.browse(pool, target, sent, hold, claim, used).await?;
         let link = answer.link;
-        let mut output = captured(answer.id, &answer.text, answer.data, action.imaged())?;
+        let Some(mut output) = answer.read(action.imaged())? else {
+            return Ok(ToolOutput {
+                text: NO_PROXY.to_owned(),
+                image: None,
+                observation: true,
+            });
+        };
         if !output.failed {
             let mut board = session.board();
             if !pinned {
@@ -1287,6 +1333,7 @@ impl Hub {
         }
         Ok(Submission {
             bot,
+            proxy: None,
             _acting: acting,
             _busy: Busy::new(&session),
         })
@@ -1302,7 +1349,8 @@ impl Hub {
         chat: i64,
         epoch: i64,
     ) -> Result<Submission, Fault> {
-        let permit = self.reserve_submission(bot, chat).await?;
+        let mut permit = self.reserve_submission(bot, chat).await?;
+        permit.proxy = proxy::load(pool, pool, bot).await?;
         protect(pool, bot, epoch).await?;
         Ok(permit)
     }
@@ -1340,7 +1388,7 @@ impl Hub {
         {
             return Err(Fault::Invalid);
         }
-        let request = service::submission(bot, secrets)?;
+        let request = service::submission(bot, permit.proxy.as_ref(), secrets)?;
         let hub = self.clone();
         // Keep the side until the socket settles, even on cancellation.
         let settled = tokio::spawn(async move {
@@ -1390,6 +1438,7 @@ impl Hub {
     /// for [`Hub::browser`], and `Unavailable` when the tool failed.
     pub async fn control_browser(
         &self,
+        pool: &PgPool,
         control: &Arc<Control>,
         action: &Action,
         claim: Option<Transaction<'static, Postgres>>,
@@ -1402,9 +1451,16 @@ impl Hub {
         } = **control;
         let hold = (Arc::clone(control), self.use_browser(target, bot));
         let (answer, _hold) = self
-            .browse(target, bot, action.into(), hold, claim, ready(()))
+            .browse(
+                pool,
+                target,
+                Sent::plain(bot, action),
+                hold,
+                claim,
+                ready(()),
+            )
             .await?;
-        let output = captured(answer.id, &answer.text, answer.data, false)?;
+        let output = answer.viewed(false)?;
         if output.failed {
             return Err(Fault::Unavailable);
         }
@@ -1443,6 +1499,7 @@ impl Hub {
     /// while the sent call keeps `turn` until it has settled.
     pub async fn watch_browser(
         &self,
+        pool: &PgPool,
         turn: Turn,
         bot: i64,
         sight: &Sight,
@@ -1458,12 +1515,19 @@ impl Hub {
         };
         let target = turn.target;
         let (answer, _turn) = self
-            .browse(target, bot, (&action).into(), turn, claim, ready(()))
+            .browse(
+                pool,
+                target,
+                Sent::plain(bot, &action),
+                turn,
+                claim,
+                ready(()),
+            )
             .await?;
         self.still_linked(answer.link)?;
         // Only `watch` may have nothing new.
         let imaged = matches!(sight, Sight::Frame(_)) || !answer.data.is_empty();
-        let output = captured(answer.id, &answer.text, answer.data, imaged)?;
+        let output = answer.viewed(imaged)?;
         if output.failed {
             let unknown = UNKNOWN_ACTION.contains(&output.text.as_str());
             return if unknown && matches!(sight, Sight::Watch(_)) {
@@ -1500,6 +1564,7 @@ impl Hub {
     /// the browser from before [`Action::Thumbnail`].
     pub async fn thumbnail_browser(
         &self,
+        pool: &PgPool,
         turn: Turn,
         bot: i64,
         tab: String,
@@ -1508,10 +1573,17 @@ impl Hub {
         let target = turn.target;
         let action = Action::Thumbnail { tab };
         let (answer, _turn) = self
-            .browse(target, bot, (&action).into(), turn, claim, ready(()))
+            .browse(
+                pool,
+                target,
+                Sent::plain(bot, &action),
+                turn,
+                claim,
+                ready(()),
+            )
             .await?;
         self.still_linked(answer.link)?;
-        let output = captured(answer.id, &answer.text, answer.data, true)?;
+        let output = answer.viewed(true)?;
         let (_, image) = output.image.ok_or(Fault::Unavailable)?;
         Ok(image.into())
     }
@@ -1537,22 +1609,28 @@ impl Hub {
         Arc::clone(self.table().browsers.entry((target, bot)).or_default())
     }
 
-    /// Sends what `sent` says for `bot` to `target` and waits up to [`TASK_TIMEOUT`]
+    /// Sends what `sent` says to `target` and waits up to [`TASK_TIMEOUT`]
     /// for its answer, meanwhile running `used` once the node's link or the
     /// default browser's socket carried the call. `hold` comes back with the
     /// answer; when this gives up or is dropped before, `hold` is kept until
-    /// the sent call settled.
+    /// the sent call settled. The call carries the bot's proxy, read through
+    /// `claim` if there is one; nothing is sent when that fails.
     async fn browse<H: Send + 'static>(
         &self,
+        pool: &PgPool,
         target: Target,
-        bot: i64,
         sent: Sent<'_>,
         hold: H,
-        claim: Option<Transaction<'static, Postgres>>,
+        mut claim: Option<Transaction<'static, Postgres>>,
         used: impl Future<Output = ()>,
     ) -> Result<(Answer, H), Fault> {
         let looks = sent.action.looks();
-        let params = sent.params(bot);
+        let proxy = match &mut claim {
+            Some(tx) => proxy::load(&mut **tx, pool, sent.bot).await?,
+            None => proxy::load(pool, pool, sent.bot).await?,
+        };
+        let proxied = proxy.is_some();
+        let params = sent.params(proxy.as_ref());
         let hub = self.clone();
         let (queue, queued) = oneshot::channel();
         let settled = tokio::spawn(async move {
@@ -1572,6 +1650,7 @@ impl Hub {
                         link: None,
                         text,
                         data,
+                        proxied,
                     }
                 }
                 Target::Node(node) => {
@@ -1584,6 +1663,7 @@ impl Hub {
                         link: Some((answer.node, answer.conn)),
                         text: answer.text,
                         data: answer.data,
+                        proxied,
                     }
                 }
             };

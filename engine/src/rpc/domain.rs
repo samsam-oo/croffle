@@ -434,7 +434,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
         return false;
     };
     match (method, body.get(field).and_then(Value::as_str)) {
-        (BotProfile, Some("save" | "edit" | "forget"))
+        (BotProfile, Some("save" | "save_proxy" | "edit" | "forget"))
         | (
             Skills,
             Some(

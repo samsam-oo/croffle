@@ -18,10 +18,14 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::*;
+use crate::support::mcp::bot as add_bot;
 use crate::support::{
     BrowserCall, BrowserHome, BrowserService, MARGIN, RawResponse, STEP, TestDb, TestServer,
     VIEWER_ALIVE, create_bot, pass, request,
 };
+
+#[path = "browser_proxy.rs"]
+mod browser_proxy;
 
 const URL: &str = "https://example.com/";
 /// Start of image, a marker, end of image.
@@ -1001,6 +1005,11 @@ async fn a_thumbnail_needs_no_control_and_changes_nothing() {
     let (link, _) = MockNode::connect(setup.harness.addr(), &node.key).await;
     let service = Backend::Default(setup.browser.serve());
     let thumbnail = json!({ "type": "thumbnail", "tab": "t2" });
+    let mut bots = vec![bot];
+    for n in 1..nodes::MAX_TASKS {
+        let name = format!("Browser {n}");
+        bots.push(add_bot(&setup.harness.pool, setup.device.id, &name).await);
+    }
     for (target, mut link) in [
         (Target::Node(node.id), Backend::Node(Box::new(link))),
         (Target::Default, service),
@@ -1016,7 +1025,7 @@ async fn a_thumbnail_needs_no_control_and_changes_nothing() {
         // one at a time.
         let snapshot = json!({ "type": "snapshot" });
         let mut running = Vec::new();
-        for bot in (bot..).take(nodes::MAX_TASKS) {
+        for &bot in &bots {
             let agent = setup.agent_of(bot, target, snapshot.clone());
             running.push((agent, link.task(bot).await.0));
         }
