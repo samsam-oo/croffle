@@ -1629,6 +1629,11 @@ impl Fakes {
         fs::write(self.rec().join("people-actions"), lines).expect("write people actions");
     }
 
+    pub fn ask_owner(&self, draft: &str) {
+        let args = json!({"text":"Would you like me to check with them?", "draft":draft});
+        self.people(&[format!("/ask_owner {args}")]);
+    }
+
     /// What every later turn that answers a friend or a shared room writes
     /// after its [`Fakes::people`] calls instead of [`Fakes::review`], one text
     /// delta each: `@hold` waits like a held review, `@pause` 50 ms, `@message` begins another

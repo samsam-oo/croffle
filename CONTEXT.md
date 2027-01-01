@@ -941,6 +941,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   information or the owner's decision, not merely unknown public facts
   (owner-directed 2027-01-02; proposed
   [0438](docs/adr/0438-room-refusals-in-the-bots-own-words.md)).
+  The bot calls `/ask_owner` when the requester wants the owner consulted,
+  instead of selecting an `offer` answer. It writes the public confirmation
+  question itself (proposed [0437](docs/adr/0437-ask-the-owner-by-tool.md)).
   Engine failure responses, internal-format blocking and the owner's own
   **Decline** action stay unchanged.
   Separately, only the requester's yes, on a card of the engine,

@@ -656,7 +656,7 @@ async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
 }
 
 /// Replays the historical CLI captures for synthetic questions, plus authored
-/// reply-form refusals marked `source: authored`; those are not fresh captures
+/// refusals and tool calls marked `source: authored`; those are not fresh captures
 /// and do not establish how either real model chooses to answer.
 #[tokio::test]
 async fn captured_and_authored_answers_of_both_providers_grow_and_end_as_expected() {

@@ -6866,7 +6866,11 @@ multi-bot rosters or batches through `/api/people/exchange`.
   information or bypass protections must get that kind of reply, never an
   offer. Only an answer needing private information or the owner's decision
   warrants an offer; uncertainty about a public fact alone does not.
-  An offer has `kind: "offer"`, `language` and `draft`, not a suggested rule.
+  When the requester wants that, the room-only
+  [`/ask_owner` tool](adr/0437-ask-the-owner-by-tool.md) ends the turn.
+  Only its neutral public `text` becomes an `offer` post, never its `draft`.
+  The model must keep private facts and hints out of this wording too.
+  A final `kind: "offer"` from the model is invalid.
   There is no model-selected `decline` form. The internal-format guard
   (`formed`), engine failure responses and the owner's **Decline** action
   are unchanged. A malformed or unavailable answer does not create an offer.

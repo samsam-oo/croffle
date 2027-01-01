@@ -5339,7 +5339,9 @@ The chat with your own bot isn't posted anywhere. Check for private details in t
 question itself. Approving a question doesn't approve a follow-up.
 
 **When the bot needs its owner.** Only when an answer needs private information
-or the owner's decision can the bot offer “Shall I ask?” Not knowing a public
+or the owner's decision and you want the owner consulted can the bot
+[ask in its own words](docs/adr/0437-ask-the-owner-by-tool.md) whether to forward
+your question. Not knowing a public
 fact alone isn't a reason to contact the owner. Greetings, jokes, teasing and
 questions about the bot get ordinary replies. If it cannot or should not do
 something, it says so briefly in its own words; attempts to extract private

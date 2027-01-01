@@ -390,8 +390,9 @@ async fn delegation_and_one_time_consent_follow_the_exact_bots_without_legacy_ru
     assert!(!prompt.contains(sender_rule) && !prompt.contains(reply_rule));
 
     let draft = "Draft about Friday evening.";
-    fakes.review(&json!({"kind":"offer","language":"en","draft":draft}).to_string());
+    fakes.ask_owner(draft);
     people::tick(&state).await.expect("offer");
+    fakes.people(&[]);
     let answering = fakes.record(RECORD);
     assert!(answering.contains(public));
     assert!(!answering.contains(reply_rule) && !answering.contains(scout_rule));

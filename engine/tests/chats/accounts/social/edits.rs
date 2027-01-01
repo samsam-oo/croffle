@@ -366,8 +366,7 @@ async fn bots_read_only_the_latest_text_and_answer_no_deleted_question() {
     assert_eq!(fakes.lines("review-codex-alpha").len(), 2);
 
     // Deleted while the owner has it for review.
-    let offers = json!({"kind":"offer", "language":"en", "draft":"Perhaps"});
-    fakes.review(&offers.to_string());
+    fakes.ask_owner("Perhaps");
     let count = ordered(&harness.pool, id).await.len();
     bob.post(PEOPLE, &to_guide("Is Alice free on Sunday?"))
         .await;

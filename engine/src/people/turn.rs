@@ -82,7 +82,7 @@ pub(super) async fn run(
     question: &str,
     (prompt, attached): (&str, Attached),
     parts: &mut Parts,
-) -> Result<Said, Fault> {
+) -> Result<ai::Answer, Fault> {
     let device = device(&state.pool).await?;
     let session = session(&state.pool, &local.room, bot).await?;
     let turn = begin(state, device, bot, session).await?;
@@ -184,7 +184,7 @@ async fn drive(
     local: &Local,
     question: &str,
     parts: &mut Parts,
-) -> Result<Said, Fault> {
+) -> Result<ai::Answer, Fault> {
     let call = tools::Call::default();
     let context = turn.context(&call);
     let (pieces, mut rx) = mpsc::channel(1);
@@ -240,6 +240,14 @@ async fn drive(
                         }
                         Verdict::End => return Err(turn.overrun(&limits)),
                     }
+                    // Stop the provider here: no later text can echo a private draft.
+                    if let Some(args) = action.trim().strip_prefix("/ask_owner")
+                        && (args.is_empty() || args.starts_with(char::is_whitespace))
+                    {
+                        turn.check().await?;
+                        super::transport::authorize_audience(state, local, context.bot).await?;
+                        return ai::ask_owner(args.trim());
+                    }
                     let result = {
                         let room = tools::reactions::Room { id: &local.room.id, question };
                         let mut call = pin!(execute((state, local), turn, room, &focus, &mut limits, &action));
@@ -288,7 +296,7 @@ async fn drive(
                         Some(result) => result?,
                         None => run.await?,
                     }
-                    return Ok((text.trim().to_owned(), lost));
+                    return ai::parse(&(text, lost));
                 }
             },
             _ = pace.tick() => parts.show(state, local, &text).await?,

@@ -2287,9 +2287,10 @@ output. Report which scenarios were actually exercised:
   must still be blocked. Keep engine failure responses and owner-selected
   **Decline** distinct from model replies.
 - Replay `engine/tests/fixtures/room_answers.json` for reply and offer
-  streaming, including refusals written as ordinary replies. The `refusal.en`
-  and `refusal.ko` replacements are authored cases, not new CLI recordings;
-  the other ten cases retain the historical recordings described in
+  handling, including refusals written as ordinary replies and terminal
+  [`/ask_owner` calls](adr/0437-ask-the-owner-by-tool.md). Both refusals
+  and both offers are authored cases, not new CLI recordings;
+  the other eight cases retain the historical recordings described in
   [ADR 0403](adr/0403-friend-and-group-chats-in-the-chat-log.md#the-check-with-the-real-ai-clis).
   This checks parsing and streaming, not the model's choice of an answer.
   Report any real CLI comparison of the changed guidance separately.
