@@ -241,9 +241,10 @@ existing features; see [CONTEXT.md](CONTEXT.md#current-status),
 ## Quick start
 
 Requirements: Rust 1.99.1, Node 24, pnpm 12.14.0, PostgreSQL server binaries
-(`initdb`, `pg_ctl`, `createdb`) for tests, and Docker Compose for the local
-stack. The Tauri shell in `native/` is a Cargo workspace member, so
-building the workspace needs Tauri's system libraries; on Debian or Ubuntu:
+(`initdb`, `pg_ctl`, `createdb`) for tests, and Docker Compose **2.24.4 or
+newer** for the local stack (`!override` support). The Tauri shell in
+`native/` is a Cargo workspace member, so building the workspace needs
+Tauri's system libraries; on Debian or Ubuntu:
 `pkg-config`, `libwebkit2gtk-4.1-dev`, and `libdbus-1-dev`. The end-to-end
 gate needs Playwright's Chromium headless shell, installed once for your
 user (no root, nothing system-wide).
@@ -286,14 +287,31 @@ installer run in separate containers from one image (`croffle-engine:local`
 by default). PostgreSQL and Caddy have their own images. For a local
 build, fill a local `.env`,
 which is never committed, with a fresh `openssl rand -hex 32` value for
-each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY`:
+each of `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY`.
+
+These commands are for a **fresh plain-HTTP installation**. Existing
+installations must retain their ingress and other overrides; follow
+[the ingress upgrade](#upgrade-an-existing-ingress-installation) before
+using the new files.
 
 ```sh
 cp .env.example .env              # then replace every placeholder value
-docker compose --env-file .env -f deploy/compose.yaml up -d --build
+dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+dc config -q
+dc up -d --build
 curl http://localhost:8080/healthz
-docker compose --env-file .env -f deploy/compose.yaml down   # -v deletes data and AI logins
+dc down                          # never add -v: it deletes data and AI logins
 ```
+
+Keep an installation-specific `dc` helper with the same project name,
+environment file and **every** Compose override on every command, including
+later upgrades. Choose at most one ingress override:
+[`deploy/compose.https.yaml`](#local-https) for localhost's local CA, or
+[`deploy/compose.public.yaml`](#public-domain-with-https) for a public domain.
+Neither is needed for plain HTTP. They change the single service `caddy`,
+not add another proxy. Never enable both. Legacy `--profile public`,
+`--profile https` and `COMPOSE_PROFILES=public`/`https` fail Compose
+validation; they no longer select HTTPS.
 
 **Using a prebuilt engine image instead?** If you have a verified image
 for this revision and platform, set `CROFFLE_ENGINE_IMAGE` in `.env` to
@@ -301,8 +319,9 @@ its full reference, preferably by digest. No registry is assumed. For the
 base stack, replace the build command above with:
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml pull --policy always engine
-docker compose --env-file .env -f deploy/compose.yaml up -d --no-build
+dc pull --policy always engine
+dc config -q
+dc up -d --no-build
 ```
 
 The bots' browser has a prebuilt image of its own; see
@@ -312,7 +331,10 @@ Skip `pull` if the image is already loaded locally. Unset
 `deploy/compose.cli.yaml` beside `deploy/compose.yaml`; Compose loads
 it automatically.
 
-**Upgrading?** Update both Compose files together. Rebuild locally or
+**Upgrading?** Update `deploy/compose.yaml`, `deploy/compose.cli.yaml`,
+the selected overrides and Caddy configuration together. Retain the
+installation's full `dc` helper; migrate old ingress profiles with
+[these steps](#upgrade-an-existing-ingress-installation). Rebuild locally or
 supply an engine image from the same revision. The old `ai-clis` installer
 isn't compatible with the new entrypoint. Remove any separate installer
 image setting. Keep your project name, secrets and data volumes. The new
@@ -326,13 +348,11 @@ Password Manager CLIs from their publishers on supported platforms.
 Semantic document search (a local multilingual embedding model and
 pgvector) is an opt-in overlay for `linux/amd64` hosts; its build
 downloads about 470 MB of pinned model files, and it then runs offline.
-Pass it on every `up` and `down`; without it, keyword search still
-works (see [docs/documents.md](docs/documents.md#embedding-service)):
-
-```sh
-docker compose --env-file .env -f deploy/compose.yaml \
-  -f deploy/compose.semantic.yaml up --build
-```
+Add `-f deploy/compose.semantic.yaml` to your installation's `dc` helper,
+keeping the selected ingress and all other overrides, then run
+`dc config -q` and `dc up -d --build`. Retain it on every later command;
+without it, keyword search still works (see
+[docs/documents.md](docs/documents.md#embedding-service)).
 
 A browser for the bots is another opt-in overlay,
 `deploy/compose.browser.yaml`, without anything to pair or approve; see
@@ -670,23 +690,39 @@ plaintext and not safe on a shared or hostile network; see
 To reach croffle from the internet, use a
 [public domain with HTTPS](#public-domain-with-https) instead.
 
-Optional HTTPS for `https://localhost:8443` on the host, with Caddy's
-internal CA (HTTP stays up):
+### Local HTTPS
+
+For `https://localhost:8443` on the host, choose
+`deploy/compose.https.yaml`. The same `caddy` serves plain HTTP on port
+8080 and HTTPS on port 8443, both using `CROFFLE_BIND_ADDR` as before.
+The certificate names only `localhost`, not a LAN address. Caddy's
+internal CA is not installed into any trust store automatically.
+
+For a fresh stack without other overrides:
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml --profile https up -d
-docker compose --env-file .env -f deploy/compose.yaml --profile https \
-  cp caddy-https:/data/caddy/pki/authorities/local/root.crt /tmp/croffle-local-root.crt
+dc() { docker compose --env-file .env -f deploy/compose.yaml \
+  -f deploy/compose.https.yaml "$@"; }
+dc config -q
+dc up -d --build
+dc cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/croffle-local-root.crt
 curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
 ```
+
+For an existing stack, use [the upgrade procedure](#upgrade-an-existing-ingress-installation)
+and retain every other override (including the browser). Export only
+`root.crt`, never the CA private key. The secret volume `caddy-data`
+keeps the same CA across restarts; keep it and trust its root explicitly
+only on devices you control. Do not combine this override with public mode.
 
 ### Public domain with HTTPS
 
 The Compose stack can serve croffle at your own domain. Caddy gets a
 certificate from a public authority such as Let's Encrypt and renews it by
-itself (proposed
-[ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)). You need
-a domain and a server with a public address. For Dokploy, follow
+itself. One service `caddy` handles every ingress mode (owner-directed
+consolidation; details proposed in
+[ADR 0406](docs/adr/0406-one-caddy-in-every-ingress-mode.md), superseding
+0372). You need a domain and a server with a public address. For Dokploy, follow
 [its own steps](#quick-start) instead.
 
 **This puts the whole app on the internet.** Anyone can open the pairing
@@ -705,7 +741,6 @@ another credential from you. Read
    uncomment or change these lines:
 
    ```sh
-   COMPOSE_PROFILES=public
    CROFFLE_DOMAIN=engine.example.com
    CROFFLE_ALLOW_PUBLIC=1
    # Leave these two out to build the images yourself.
@@ -715,20 +750,26 @@ another credential from you. Read
 
    `CROFFLE_DOMAIN` is the bare name, without `https://`, a port or a
    path. `<VERSION>` is the release these files are from, the same for
-   both images. Keep `CROFFLE_BIND_ADDR=127.0.0.1`: plain HTTP on port
-   8080 stays on and must not be reachable from outside.
-4. **Start** from the repository root:
+   both images. Public mode forces plain app HTTP to
+   `127.0.0.1:8080`, even if `CROFFLE_BIND_ADDR` is a LAN or wildcard address.
+   Keep that variable at `127.0.0.1` for safe switching back to plain mode.
+   Do not set `COMPOSE_PROFILES=public`.
+4. **Start a fresh stack** from the repository root with the public override:
 
    ```sh
    dc() { docker compose --env-file .env -f deploy/compose.yaml \
-     -f deploy/compose.browser.yaml "$@"; }
+     -f deploy/compose.public.yaml -f deploy/compose.browser.yaml "$@"; }
    dc pull --policy always engine browser
+   dc config -q
    dc up -d --no-build
    ```
 
-   To build the images yourself, run `dc up -d --build` instead of the last
-   two commands. Without a [browser for the bots](#browser-for-bots), leave
-   out `-f deploy/compose.browser.yaml` and `browser`.
+   To build the images yourself, replace the pull/up commands with
+   `dc up -d --build`, keeping `dc config -q` first. Without a
+   [browser for the bots](#browser-for-bots), leave out
+   `-f deploy/compose.browser.yaml` and `browser`. Retain the chosen files
+   on every later command, and never add `deploy/compose.https.yaml`.
+   Existing installs must use [the upgrade below](#upgrade-an-existing-ingress-installation).
 5. **Check and pair.** The first certificate can take a minute:
 
    ```sh
@@ -738,15 +779,81 @@ another credential from you. Read
 
 | What you see | What to do |
 |---|---|
-| No connection, or a certificate error | Run `dc logs caddy-public`. "CROFFLE_DOMAIN is empty" or "is not a bare DNS name": correct `.env` and run `dc up -d --no-build`. Errors about the certificate: check the DNS record and that both ports are open. |
+| No connection, or a certificate error | Run `dc logs caddy`. "CROFFLE_DOMAIN is empty" or "is not a bare DNS name": correct `.env` and run `dc up -d --no-build`. Errors about the certificate: check the DNS record and that both ports are open. |
 | `403` with `{"error":"forbidden"}` | Set `CROFFLE_ALLOW_PUBLIC=1` and run `dc up -d --no-build`. |
 | "port is already allocated" or "address already in use" | Another program uses port 80 or 443. Stop it first. |
 
-The certificates are on the volume `caddy-public-data`. Keep it: asking for
-new ones too often runs into the authority's limits. To take croffle off the
-internet, run `dc rm --stop --force caddy-public`, remove `COMPOSE_PROFILES`
-and `CROFFLE_DOMAIN` from `.env`, set `CROFFLE_ALLOW_PUBLIC=0`, and run
-`dc up -d --no-build`.
+Public host port 80 maps to container port 8081 for redirects and ACME
+only; port 443 maps to container port 8443 for TLS. It never serves the
+plain app on public port 80. The certificates and ACME account stay on
+`caddy-public-data`; keep it to avoid certificate-issuance limits. Public
+mode never mounts `caddy-data` or its local CA private key.
+
+### Upgrade an existing ingress installation
+
+Use Docker Compose 2.24.4 or newer and update the Compose files and Caddy
+configuration together. Before any `up`, remove legacy `public`/`https`
+entries from `COMPOSE_PROFILES` in `.env` **and the shell**, and remove
+`--profile public`/`--profile https` from commands or wrappers. Preserve
+unrelated profiles. Old ingress profile selections now fail Compose
+validation rather than silently starting without HTTPS.
+
+Keep the **original project name, environment file, image settings and
+all unrelated `-f` overrides in their original order**, including
+`deploy/compose.browser.yaml` when used. Add exactly one ingress file:
+`deploy/compose.public.yaml` for an existing public installation, or
+`deploy/compose.https.yaml` for local-CA HTTPS. Do not replace the
+installation's file list with a base-only command.
+
+For example, an existing **public + browser** installation uses the
+following, with its original project name and env-file path substituted;
+insert any other original overrides too. For local HTTPS replace only
+`compose.public.yaml` with `compose.https.yaml`; if no browser was used,
+omit only its file.
+
+```sh
+dc() { docker compose --project-name '<EXISTING_PROJECT>' --env-file .env \
+  -f deploy/compose.yaml -f deploy/compose.public.yaml \
+  -f deploy/compose.browser.yaml "$@"; }
+dc config -q
+dc up -d --no-build --remove-orphans
+dc logs --tail=100 caddy
+curl http://127.0.0.1:8080/healthz
+```
+
+Also check the HTTPS health endpoint: `curl https://engine.example.com/healthz`
+for public mode, or export `root.crt` from `caddy` and use the
+[`--cacert` command above](#local-https) for local HTTPS.
+`--remove-orphans` removes the old second proxy container (`caddy-public`
+or `caddy-https`) without deleting its volumes. **It also removes any
+other service omitted from the command's file list:** retain every
+unrelated override before using it. Never add `-v`, run `down --volumes`,
+or change the project name; keep the original certificate and data volumes.
+
+### Return to plain HTTP
+
+To disable either HTTPS mode, remove only its ingress `-f` from your
+installation's `dc` helper; keep the original project, environment, images
+and every unrelated override. Remove legacy ingress profile selections
+from `.env`, the shell and CLI, remove `CROFFLE_DOMAIN`, and set
+`CROFFLE_ALLOW_PUBLIC=0` and `CROFFLE_BIND_ADDR=127.0.0.1` before continuing.
+For the public + browser example above, the helper becomes:
+
+```sh
+dc() { docker compose --project-name '<EXISTING_PROJECT>' --env-file .env \
+  -f deploy/compose.yaml -f deploy/compose.browser.yaml "$@"; }
+dc config -q
+dc up -d --no-build --remove-orphans
+dc logs --tail=100 caddy
+curl http://127.0.0.1:8080/healthz
+```
+
+Keep any other original overrides too; the orphan-removal caution above
+still applies. This recreates the one `caddy` without host ports 80/443 or
+8443. Keep `caddy-public-data` and `caddy-data` for a later switch back;
+never delete volumes to change ingress. Plain HTTP is unencrypted: use
+loopback, or deliberately opt into one trusted LAN interface as described
+above, never an untrusted network.
 
 ### The engine's secret key
 
@@ -765,8 +872,7 @@ generates one, so a new installation has nothing to do.
   stack the key is on a volume of its own, `engine-secrets`:
 
   ```sh
-  docker compose --env-file .env -f deploy/compose.yaml \
-    cp engine:/var/lib/croffle/ai.secrets/engine.key <KEY_BACKUP_DIR>/
+  dc cp engine:/var/lib/croffle/ai.secrets/engine.key <KEY_BACKUP_DIR>/
   ```
 
 - **Upgrading with `CROFFLE_MCP_OAUTH_KEY` in `.env`?** Before you start
@@ -1188,7 +1294,7 @@ runtime role does not exist**. This reads passwords inside `psql`, never
 from command arguments; keep terminal recording off.
 
 ```sh
-dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+# Use the installation's dc helper, retaining its ingress and all overrides.
 dc exec -T postgres sh -eu -c \
   'PGPASSWORD=$POSTGRES_PASSWORD exec psql -Xw -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d croffle' <<'SQL'
 \getenv engine_password CROFFLE_DB_PASSWORD
@@ -1262,8 +1368,10 @@ needs `CREATEDB`; remove a legacy grant as above.
    PostgreSQL data files as a substitute for a proper backup.
 3. Provision the roles above, retain access to legacy sources, and install
    the new engine image **without starting the serving engine**. Use the
-   exact same Compose files, profiles and environment as the installation
-   (add overlays to `dc` above). Run a one-shot operator container:
+   exact same Compose project, environment and all unrelated overrides as
+   the installation, selecting the new ingress file as described in
+   [the ingress upgrade](#upgrade-an-existing-ingress-installation); remove
+   only legacy `public`/`https` profiles. Run a one-shot operator container:
 
    ```sh
    dc run --rm --no-deps --entrypoint croffle-engine engine migrate-workspaces --dry-run
@@ -1335,7 +1443,7 @@ Chats with friends aren't touched.
 1. While the engine is running, count the rooms:
 
    ```sh
-   dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+   # Use the installation's dc helper, including its ingress and all overrides.
    dc exec engine croffle-engine delete-invitation-rooms --dry-run
    ```
 
@@ -1373,7 +1481,7 @@ again, for example for your own tool that reads it.
 1. Stop every engine that uses the database, then back it up:
 
    ```sh
-   dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
+   # Use the installation's dc helper, including its ingress and all overrides.
    dc stop engine
    dc exec -T postgres sh -eu -c 'pg_dump -Fc -U "$POSTGRES_USER" -d croffle' > croffle.dump
    ```
@@ -1420,11 +1528,12 @@ pair and manage devices for those accounts. Secrets are never passed as
 arguments. With the Compose stack, run commands in the engine container, where `DATABASE_URL`
 is already set; outside it, a missing `DATABASE_URL` stops the command
 with a line that says what to set. On a fresh stack, pair your first
-device:
+device using the origin you actually open: `http://localhost:8080`,
+`https://localhost:8443` or your public HTTPS origin:
 
 ```sh
-dc() { docker compose --env-file .env -f deploy/compose.yaml "$@"; }
-dc exec engine croffle-engine pair device      # one-time link for http://localhost:8080
+# Use the installation's dc helper, including its ingress and all overrides.
+dc exec engine croffle-engine pair device '<ENGINE_ORIGIN>'
 dc exec engine croffle-engine devices          # active ones only: id, kind, active
 dc exec engine croffle-engine revoke <ID>      # deletes it; repeating is fine
 dc exec engine croffle-engine rooms-in-log status   # friend and group chats; also on, off
@@ -1437,7 +1546,8 @@ files in these chats aren't shown and can't be sent. `on` is refused until every
 room in the log equals its original. Reload open pages after either.
 
 `pair` prints only the link on standard output and a hint on standard
-error; without an origin it uses `http://localhost:8080`. Common errors
+error; without an origin it uses `http://localhost:8080`, even for an
+HTTPS installation, so pass the HTTPS origin explicitly. Common errors
 add a `next:` line that says what to do. `croffle-engine
 import` no longer exists: AI accounts sign in from the app (see
 [AI engines](#ai-engines-codex-and-claude-code)).
@@ -4338,7 +4448,7 @@ add it. Other native apps do not offer notifications.
 browser trusts. [Dokploy ingress](docs/security.md#dokploy-ingress) uses
 Traefik directly, without Caddy or a proxy key. In the regular Compose
 stack, a [public domain](#public-domain-with-https) has a certificate every
-browser trusts. With its [HTTPS profile for `localhost`](#quick-start), the
+browser trusts. With the [local HTTPS override for `localhost`](#local-https), the
 browser must trust Caddy's local CA. A replacement TLS proxy in that stack
 must forward the scheme and client address with the engine's proxy key, as in
 [the Caddy configuration](deploy/caddy/engine-proxy.caddyfile).
@@ -4503,8 +4613,9 @@ recreate just the installer to retry with the same image and Compose
 files as at startup:
 
 ```sh
-docker compose --env-file .env -f deploy/compose.yaml logs cli
-docker compose --env-file .env -f deploy/compose.yaml up -d --no-build --force-recreate cli
+# Use the installation's dc helper, including its ingress and all overrides.
+dc logs cli
+dc up -d --no-build --force-recreate cli
 ```
 
 Wait for the installer to finish and check its log again before signing
@@ -6586,16 +6697,18 @@ runs, the bot can act by default on signed-in sites without asking.
 follow the [quick start](#quick-start) for setup and upgrades.
 Ordinary Compose and `pnpm dev` have Docker apply
 `deploy/browser/seccomp.json` directly.
-For ordinary Docker Compose, add its overlay,
-from the repository root, with the stack's `.env` filled in:
+For ordinary Docker Compose, add `-f deploy/compose.browser.yaml` to the
+installation's existing `dc` helper, keeping the selected ingress file
+(`compose.public.yaml` or `compose.https.yaml`, if used), project name,
+environment and every other override. From the repository root:
 
 ```sh
-dc() { docker compose --env-file .env -f deploy/compose.yaml \
-  -f deploy/compose.browser.yaml "$@"; }
+dc config -q
 dc up --build -d
 ```
 
-Pass both files, and any other overlay you use, on every later command.
+Retain that full file list on every later command; adding a browser must
+not replace HTTPS with the base plain-HTTP configuration.
 
 **Using a prebuilt browser image instead?** Set `CROFFLE_BROWSER_IMAGE` in
 `.env` to its full reference, from the same release as the engine image and

@@ -97,7 +97,7 @@ friend or a shared room started
 | Boundary | Key threats |
 |---|---|
 | Local network ↔ Caddy ↔ engine | Plaintext HTTP and `ws://` read or changed by anyone on the LAN; forged `X-Forwarded-For`; requests that reach the engine around Caddy; outside traffic that looks local through NAT, VPNs, or tunnels; DNS rebinding from a website open on a LAN device. See [Local network transport](#local-network-transport). |
-| Internet ↔ Caddy ↔ engine (profile `public`) | Every route reachable by anyone; guessing and flooding; public clients that look local. See [Public domain](#public-domain). |
+| Internet ↔ Caddy ↔ engine (`compose.public.yaml`) | Every route reachable over HTTPS by anyone; guessing and flooding; public clients that look local; an incorrect port merge exposing plain app HTTP; accidental mounting of the local CA key. See [Public domain](#public-domain). |
 | App / browser ↔ engine | Stolen or brute-forced pairing tokens; replay of a used token; stolen device key; session hijacking; unauthenticated access to the exposed engine port; malicious input reaching the engine. |
 | Local account ↔ other users of the same engine | Pairing to the wrong workspace, a guessed handle, a reused object number, stale permission or background work after suspension, a compromised operator or CLI reading data across workspaces. See [Local accounts](#local-accounts). |
 | Engine ↔ federated domain | Spoofed contacts, public requests triggering outbound connections, stale grants, retained copies and delayed revocation. Trust DNS, TLS, participating operators and the room host. See [Federation](#federation). |
@@ -324,7 +324,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Engine config | `DATABASE_URL` (required), `BIND_ADDR` (default `127.0.0.1:3000`), `RUST_LOG` (one level, default `info`; dependencies fixed at `warn`), `CROFFLE_ALLOW_PUBLIC` (unset or `0`; only `1` admits public addresses; anything else fails), `CROFFLE_PROXY_KEY` (optional, exactly 64 hex characters; never logged or echoed), `CROFFLE_TRAEFIK_HOST` (optional bare DNS hostname, mutually exclusive with `CROFFLE_PROXY_KEY`; see [Dokploy ingress](#dokploy-ingress)), `CROFFLE_AI` (`codex`, `claude`, or unset or empty for not connected; `echo` or any other value fails, naming only the variable; it only seeds the `ai.default` setting when that is absent, and later changes happen in the app), `CROFFLE_AI_HOME` (optional absolute AI home; unset means `$XDG_DATA_HOME/croffle/ai`, else `$HOME/.local/share/croffle/ai`, else `.croffle-ai` in the working directory; nothing is created until an account is used; see AI accounts and login), `CROFFLE_WEB_ROOT` (optional; see Engine web UI), `CROFFLE_MCP_ENDPOINTS` (optional; see MCP client), `CROFFLE_MCP_RESULT_BUDGET` (optional; see Agent MCP tool; a value that is no number counts as unset), `CROFFLE_UNATTENDED_REPEAT_STOP` (optional; see Tool call limits), `CROFFLE_CLAUDE_AUTOCOMPACT` (optional token count, `auto` or `off`; see [ai-engines.md](ai-engines.md#when-a-turn-is-compacted)), `CROFFLE_SECRET_KEY` (optional, exactly 64 hex characters, read once at startup; empty equals unset, which uses the generated key; malformed stops startup; never logged or echoed; see [Engine secret key](#engine-secret-key)), and the optional M5 variables `CROFFLE_CHANNEL_DEVICE`, `CROFFLE_SLACK_TOKEN`, `CROFFLE_SLACK_APP_TOKEN`, `CROFFLE_SLACK_ROOM`, `CROFFLE_DISCORD_TOKEN`, `CROFFLE_DISCORD_ROOM`, `CROFFLE_TELEGRAM_TOKEN`, `CROFFLE_TELEGRAM_ROOM`, `CROFFLE_GATEWAY_URL`, `CROFFLE_WEB_PUSH_SUBJECT`, and `CROFFLE_REPORT_URL` (see Channels, [Notifications](#notifications), and Telemetry; empty equals unset). `CROFFLE_OLLO_URL`, `CROFFLE_ACCOUNT_KEY`, `CROFFLE_AI_RUNTIME_DIR`, and `CROFFLE_MCP_OAUTH_KEY` (renamed, see Engine secret key) are no longer read. No AI CLI is needed at startup. Invalid configuration or an unreachable database stops startup; an invalid M5 value stops it after migrations and before listening, logging `invalid integration configuration` with the integration name and a fault code, never the value. The database URL is never logged. The database client has no TLS, so `sslmode=require` fails closed. |
 | Engine database | The first migration creates a private `croffle` schema and revokes access from `PUBLIC`; later migrations add pairing tokens, pair attempts, devices, events, bots, sessions, approvals, node grants, channel cursors and received message IDs, and the room bound to a channel approval in that schema. Migration `0009` drops the sealed `croffle.accounts` table (M2) with every stored credential, adds `croffle.ai_accounts` and `croffle.ai_sessions` (metadata only), and adds the running turn and a cancel flag to sessions and the turn of a CLI tool approval to approvals; migration `0010` adds `croffle.settings` and moves the telemetry preference into it; migration `0011` links each received channel message to its event and denies channel approvals left pending from before M6; migration `0012` (M7) adds `signed_in_at` and `legacy` to `croffle.ai_accounts` (`legacy` true for every existing account, `signed_in_at` from `last_check` for accounts then `signed_in`) and inserts the `ai.first_sign_in` setting only if some account is `signed_in`; migration `0013` rewrites stored `echo` to `null` and allows `null` only for `ai.default`; migration `0018` rewrites `bot.<id>.ai` to ordered steps and allows such values up to 96 KiB, and migration `0019` rewrites a stored `[]` to the unbound Auto step and raises that bound to 128 KiB (see Settings); migration `0022` adds the nullable last address, client label, and last connection time to `croffle.devices` without backfilling them (see Device management); migration `0023` adds `croffle.actors`, which holds only the number of every device or node ever paired (registered by a trigger as each `croffle.devices` row is inserted, by any engine version, and never reused), points every history column (`events.actor_id`, `bots.created_by`, `approvals.requested_by` and `decided_by`, `node_grants.granted_by`, `settings.updated_by`, `document_versions.actor_id`, `skill_activations.approved_by`) at it, deletes a node's grant with its node, and deletes every revoked row; `revoked_at` remains only for engines from before it, and setting it deletes the row in the same statement. Migration `0026` drops the one-session-per-bot rule, adds `is_primary` (one primary chat per bot by a partial unique index; existing sessions are primary), `members`, `title`, `folder_id`, `pinned`, and `archived` to `croffle.sessions`, and adds `croffle.chat_folders`, with composite foreign keys that keep chats and folders inside their bot or the group scope (see Chat tree). Engines from before it assume one session per bot and lack group routing and isolation: stop every older engine before a second chat or a group chat is created; a mixed-version rollout was not tested. Migration `0028` adds `auto_title` (boolean, default `false`, no backfill) to `croffle.sessions`, set only for a new chat created as "New chat" (direct only until migration `0039`; see Chat titles and Organize). Migration `0032` ([ADR 0066](adr/0066-one-chats-list-with-group-chats-as-roots.md), proposed) adds `group_id` and `group_title` to `croffle.sessions` and `group_id` to `croffle.chat_folders`, scopes each chat and folder to one bot or group through the existing composite foreign keys, and adds `croffle.chat_roots` (`position`, `bot_id` or `group_id`) for the shared order of bots and groups; it makes every earlier group chat its own group and copies group folders shared by several groups, without changing session or event IDs. Migration `0033` ([ADR 0068](adr/0068-oauth-sign-in-for-mcp-servers.md), proposed) adds `croffle.mcp_oauth_grants` (server ID, the random generation of a sign-in, `connected` or `reconnect`, the update time) and `croffle.mcp_oauth_pending` (server ID, the SHA-256 of a sign-in's `state`, the starting device, deleted with it, and the expiry); the tokens themselves are encrypted files on the AI volume (see MCP OAuth tokens). Migration `0035` ([ADR 0070](adr/0070-optional-integration-providers.md)) adds `croffle.integration_profiles` and `croffle.integration_accounts` (see Integrations), all metadata only. Migrations `0037` and `0078` concern the retired account picker. Migration `0039` ([ADR 0074](adr/0074-flat-chats-folders-and-a-helper-model.md), proposed) takes the bot, group, and parent off `croffle.chat_folders`, so folders have one level and hold any chat, replaces `croffle.chat_roots` with `croffle.chat_order`, and adds `placed_by_hand` to `croffle.sessions`; a folder below an archived one becomes archived itself, and no chat, member, or history changes. Migration `0040` adds `croffle.chat_organized`, at most one row: the chat and folder IDs and the titles of the folders the last Organize made. Migration `0048` (ADR 0074) drops `group_id` and `group_title` from `croffle.sessions` with their triggers, check, and index: chats with the same bots are no longer linked, a group chat still titled "General" takes its former group's name (unless that is "General" or "New chat"), and no other title, chat, member, or history changes; stop every older engine first. Migration `0068` ([ADR 0119](adr/0119-no-separate-profile-or-notes-for-connected-apps.md), proposed) turns every note in `croffle.connect_notes` into a document of the same bot and drops that table and `croffle.connect_profiles` with the profiles in it; stop every older engine first. Migration `0081` ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md), proposed) lets the record of the last Organize hold a single chat and adds `connected_app` to `croffle.sessions`, set for the chats of current connections and those titled "MCP" or "MCP · …"; stop every older engine first, since it would not mark new ones. No table holds a token, credential, sign-in URL, or code. |
 | Engine logs | One JSON line per request: method, route template (never the raw path or query), status, latency; a rejected request logs only `403` and a reason category, never addresses or header values. A request cut off at its time limit adds one warning with only that limit in seconds ([ADR 0333](adr/0333-view-items-of-large-and-odd-vaults.md), proposed). No headers or bodies; database errors only as a category and SQLSTATE. Keys, tokens, credentials, chat text, and action text are never logged; neither are channel text, outbound URLs, provider responses, or provider errors (only a category), nor AI CLI arguments, output, stderr, sign-in URLs or codes, account labels, or vendor error texts (only a fault code). The HTTP, TLS, and WebSocket client libraries (`hyper`, `hyper_util`, `reqwest`, `rustls`, `tokio_tungstenite`, `tungstenite`) are off regardless of `RUST_LOG`, because their messages could quote a URL that carries a token. |
-| Compose stack | Only Caddy is published: service `caddy`, plain HTTP on `${CROFFLE_BIND_ADDR:-127.0.0.1}:8080`. Profile `https` adds `caddy-https` on the same address, port `8443`, with `tls internal` for `localhost` only: no ACME, no redirect, CA not installed anywhere. Profile `public` adds `caddy-public` on ports 80 and 443 of every interface, for the one name in `CROFFLE_DOMAIN` only, with automatic ACME certificates kept on the volume `caddy-public-data`; port 80 redirects to HTTPS, and without a valid name Caddy does not start (see [Public domain](#public-domain)). All set the proxy key at runtime, replace `X-Forwarded-For` with the peer address, and drop other forwarding headers; admin API, config persistence, and access logs are off. The engine and PostgreSQL share an internal network without published ports; the engine and installer also use the outbound `egress` network by default (unfiltered, no ports), which the optional override `deploy/compose.isolated.yaml`, passed on every `up`, makes internal (see [M6 engine egress](#m6-engine-egress)). The engine mounts the named volumes `ai-profiles` at `/var/lib/croffle/ai` (`CROFFLE_AI_HOME`, set in the image) and `engine-secrets` at `/var/lib/croffle/ai.secrets` (the generated [engine secret key](#engine-secret-key)); no other service mounts either. Only the installer writes the `cli` volume; the engine mounts it read-only (see [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts)). `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY` are required, and `CROFFLE_AI` defaults to empty (not connected); the M5 variables and the optional `CROFFLE_MCP_ENDPOINTS` and `CROFFLE_SECRET_KEY` are passed as `${NAME:-}`, so unset stays off, or for the key means the generated one (with the isolation override, channels keep reconnecting with backoff and notification or report requests fail); Caddy also forwards `X-Forwarded-Proto`, which the engine trusts only with a valid proxy key. [`.env.example`](../.env.example) holds placeholders only, and a local `.env` is never committed. |
+| Compose stack | Only service `caddy` is published, one Caddy in every mode. The base file keeps plain HTTP on `${CROFFLE_BIND_ADDR:-127.0.0.1}:8080`. Add exactly one ingress override: `deploy/compose.https.yaml` adds local-CA `localhost` TLS on the same bind address, port `8443`, while keeping base HTTP; no ACME, redirect or automatic CA trust installation. `deploy/compose.public.yaml` instead publishes host 80 → container 8081 (redirect/ACME only) and host 443 → container 8443 (TLS for `CROFFLE_DOMAIN`), and replaces the base HTTP publication with `127.0.0.1:8080` → container 8080 even when `CROFFLE_BIND_ADDR` is wildcard or LAN. Public Caddy mounts only `caddy-public-data`, never the local-CA volume `caddy-data`; the shell guard rejects a missing or invalid domain before Caddy starts (see [Public domain](#public-domain)). Docker Compose 2.24.4+ is required for `!override`; legacy `public`/`https` profiles fail Compose validation before `up`. The shared proxy snippet remains unchanged: runtime proxy key, peer-address `X-Forwarded-For`, client-scheme `X-Forwarded-Proto`, other forwarding headers removed; admin API, config persistence and access logs off. The engine and PostgreSQL share an internal network without published ports; the engine and installer also use the outbound `egress` network by default (unfiltered, no ports), which the optional override `deploy/compose.isolated.yaml`, passed on every `up`, makes internal (see [M6 engine egress](#m6-engine-egress)). The engine mounts the named volumes `ai-profiles` at `/var/lib/croffle/ai` (`CROFFLE_AI_HOME`, set in the image) and `engine-secrets` at `/var/lib/croffle/ai.secrets` (the generated [engine secret key](#engine-secret-key)); no other service mounts either. Only the installer writes the `cli` volume; the engine mounts it read-only (see [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts)). `POSTGRES_PASSWORD`, `CROFFLE_DB_PASSWORD`, and `CROFFLE_PROXY_KEY` are required, and `CROFFLE_AI` defaults to empty (not connected); the M5 variables and the optional `CROFFLE_MCP_ENDPOINTS` and `CROFFLE_SECRET_KEY` are passed as `${NAME:-}`, so unset stays off, or for the key means the generated one (with the isolation override, channels keep reconnecting with backoff and notification or report requests fail); the engine trusts `X-Forwarded-Proto` only with a valid proxy key. [`.env.example`](../.env.example) holds placeholders only, and a local `.env` is never committed. |
 | Containers | Production engine: Debian 13 (`trixie-slim`), non-root (UID 65532), read-only root filesystem, all capabilities dropped, `no-new-privileges`; the web UI, built in a separate stage from the pnpm lockfile, is root-owned and read-only in `/usr/share/croffle/web` (`CROFFLE_WEB_ROOT`). The only writable engine paths are a 16 MiB `/tmp` tmpfs (`nosuid`, `nodev`, `noexec`; it holds the channel helper's per-attempt sockets), the AI home `/var/lib/croffle/ai`, and the key directory `/var/lib/croffle/ai.secrets`, both created in the image as UID 65532 mode `0700` under a root-owned `0755` `/var/lib/croffle`, which Docker copies into the fresh `ai-profiles` and `engine-secrets` volumes. The helper `/usr/local/bin/croffle` is root-owned and read-only. The CLI mount point `/opt/croffle/cli` is owned by `65532:65532`, mode `0755`, so the installer can populate a fresh volume without root. See [M6 AI CLIs and accounts](#m6-ai-clis-and-accounts) for the engine's shell and tool masks. PostgreSQL: runs as `postgres`, all capabilities dropped, `no-new-privileges`. Caddy: image default root user but all capabilities dropped, read-only, `no-new-privileges`. |
 | Database roles | In Compose, `postgres` is the socket-only administrator. `DATABASE_URL` is `croffle_engine`, the non-superuser migration owner, without `CREATEDB`/`CREATEROLE`. Serving authenticates independently as non-owner LOGIN `croffle_runtime` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`, no privileged memberships). Runtime has schema `USAGE`, table/view DML and sequence usage/select, not DDL or ownership. Both passwords default to `CROFFLE_DB_PASSWORD`; an independent `CROFFLE_RUNTIME_PASSWORD` is recommended. Reuse permits the same password to authenticate as the owner; the process retains both authorities. See [workspace storage](#storage-and-operator-trust) and [provisioning](../README.md#postgresql-roles). |
 | Test database | Throwaway clusters on a private Unix socket with no TCP listener and trust authentication, removed after the run ([quality.md](quality.md#gate-commands)). |
@@ -6809,7 +6809,7 @@ environment, which stay separate secrets.
   [Local network transport](#local-network-transport)). MCP
   sign-in needs the app over `https`, or on `localhost` or a loopback
   address. For MCP sign-in use a web browser instead of the desktop app,
-  and for the `https` profile one that trusts Caddy's local CA.
+  and for `deploy/compose.https.yaml` one that trusts Caddy's local CA.
 
 **Startup fails closed.** The engine does not start when the key is
 malformed, missing although encrypted entries or additional workspaces
@@ -7044,8 +7044,8 @@ that no token reaches PostgreSQL.
   is exchanged once and never stays in the address bar. In a browser,
   sign-in works only on an `https` origin through [Dokploy ingress](#dokploy-ingress)
   or Caddy (a [public domain](#public-domain), or the
-  `https` profile, where the browser must trust Caddy's local CA) or on
-  `http://localhost` or a loopback IP; on plain HTTP over the LAN
+  `deploy/compose.https.yaml` override, where the browser must trust Caddy's
+  local CA) or on `http://localhost` or a loopback IP; on plain HTTP over the LAN
   the engine offers a browser no callback URL. With a client ID of your
   own, allow exactly the callback URL that Settings shows.
 - **Sign-in from the app window**
@@ -7658,8 +7658,8 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
   through the keyed proxy or [Dokploy ingress](#dokploy-ingress) over HTTPS. Never use
   `CROFFLE_ALLOW_PUBLIC=1` for webhooks; it opens every route. Publishing
   an address still exposes your proxy to the internet: forward only
-  `/hooks/` there. The `public` profile forwards every path, so it is not
-  meant for webhooks alone.
+  `/hooks/` there. `deploy/compose.public.yaml` forwards every path over
+  HTTPS, so it is not meant for webhooks alone.
 - **Outgoing webhooks** go only to the saved URL, over public HTTPS with
   the address checked and pinned, and without following redirects. What a
   bot sends there leaves croffle for good. In Manual, every such post
@@ -7897,14 +7897,18 @@ described above.
 
 ## Public domain
 
-The Compose profile `public`
+Add `deploy/compose.public.yaml` to the base Compose file
 ([setup](../README.md#public-domain-with-https),
-[ADR 0372](adr/0372-public-domain-in-the-compose-stack.md), proposed) serves
-the engine at `https://<CROFFLE_DOMAIN>`. It needs `CROFFLE_ALLOW_PUBLIC=1`
-for clients from the internet. Known risks:
+[upgrade](../README.md#upgrade-an-existing-ingress-installation),
+[ADR 0406](adr/0406-one-caddy-in-every-ingress-mode.md), proposed) to
+serve the engine at `https://<CROFFLE_DOMAIN>` through the single `caddy`
+service. Do not combine it with `deploy/compose.https.yaml`. Public clients
+still need `CROFFLE_ALLOW_PUBLIC=1`; the override does not change engine
+policy. Known risks:
 
-- **Everything is reachable.** Anyone can load the app and try `/api/pair`,
-  `/ws`, `/node`, `/mcp`, `/hooks` and every other route. Device keys and the
+- **Everything is reachable over HTTPS.** Anyone can load the app and try
+  `/api/pair`, `/rpc`, `/rpc/media`, `/node`, `/mcp`, `/hooks` and every
+  other live route in the [active inventory](rpc.md). Device keys and the
   other credentials are then the only barrier. Treat pairing links as
   passwords, revoke devices you no longer use, and update promptly. If you
   need only webhooks or [federation](#federation) from outside, use a proxy
@@ -7919,22 +7923,42 @@ for clients from the internet. Known risks:
 - **Clients that look local.** Docker shows Caddy a private gateway address
   for IPv6 clients of the IPv4 bridge, and rootless Docker can do so for all
   clients. The engine then takes them for local ones. This happens with
-  `CROFFLE_ALLOW_PUBLIC=0` too, so that setting does not close a running
-  `caddy-public`: stop the service instead.
-- **Plain HTTP stays on.** The service `caddy` keeps serving
-  `${CROFFLE_BIND_ADDR}:8080`. Leave it at `127.0.0.1`. Docker opens published
-  ports itself, past the rules of some host firewalls such as ufw.
-- **Only this name.** Caddy starts only with one full DNS name and passes no
-  request for another host to the engine. Whoever controls the domain's DNS
-  can get a certificate for it and pose as your engine.
+  `CROFFLE_ALLOW_PUBLIC=0` too, so that setting does not close public
+  ingress. Stop `caddy` first to close it immediately (this stops local
+  ingress too); then remove the public override, restore a loopback or
+  trusted-LAN bind, and recreate the service as described in the setup.
+- **Plain app HTTP is loopback-only in public mode.** The override replaces,
+  rather than appends to, the base port list using `!override`: host
+  `127.0.0.1:8080` → container 8080, even if `CROFFLE_BIND_ADDR` is
+  wildcard or LAN. Host 80 → container 8081 handles only ACME challenges
+  and redirects to HTTPS; it never proxies the app in clear. Keep that
+  separation in any additional override. Docker opens published ports
+  itself, past the rules of some host firewalls such as ufw.
+- **Only this public name.** The shell guard starts public Caddy only with
+  one full DNS name, and public HTTPS forwards only requests for that name.
+  The separate loopback plain HTTP listener remains available for local
+  clients. Whoever controls the domain's DNS can get a certificate for it
+  and pose as your engine.
 - **Certificates.** The volume `caddy-public-data` holds the private keys and
   the ACME account; treat it as a secret. It is apart from `caddy-data`, which
-  holds the local CA of the `https` profile.
+  holds the local CA used by `deploy/compose.https.yaml`. The public
+  override replaces the volume list and never mounts `caddy-data`; a
+  compromised public Caddy must not receive that trusted CA's private key.
+  Keep both existing volume names and the Compose project name when
+  upgrading, and never use `-v` or `down --volumes` for this transition.
+- **Legacy profiles fail closed.** Remove `public`/`https` from the env file,
+  the shell's `COMPOSE_PROFILES` and CLI `--profile` flags, preserving any
+  unrelated profiles. These old modes fail Compose validation rather than
+  silently starting without TLS. Add exactly one ingress file and preserve
+  every original unrelated `-f` override, including the browser file when
+  used. Run `config -q` before `up -d --no-build --remove-orphans` with the
+  same project, environment and images. Inspect what is being treated as an
+  orphan: omitting an unrelated file could remove its services. Check
+  `logs caddy` and health afterwards; see the linked upgrade procedure.
 - **Isolation override.** `deploy/compose.isolated.yaml` cuts off the engine,
   not Caddy, which still reaches the certificate authority.
 
-Checked with a local CA and a stand-in for the engine only: no certificate
-from a public authority, no real domain and no IPv6 client.
+Public ACME issuance, IPv6 clients and certificate renewal remain unverified.
 
 ## Local network transport
 
@@ -7947,8 +7971,9 @@ trades transport security for easy local access. Known risks:
   the app](#vault-and-secure-forms) travel in clear. A captured key
   can read the conversation, approve actions and manage Vault.
   Use it only on a trusted network; it is not safe on a hostile, shared,
-  guest, or public LAN. The HTTPS profile covers only `localhost` on the
-  host.
+  guest, or public LAN. The local-CA override
+  `deploy/compose.https.yaml` covers only `localhost` on the host; it does
+  not secure a LAN hostname or IP.
 - **Integration and channel credentials**
   ([ADR 0084](adr/0084-integration-and-channel-credentials-over-http.md),
   proposed). Composio keys, bot tokens, signing secrets, and outgoing
@@ -7986,7 +8011,7 @@ trades transport security for easy local access. Known risks:
   recreating the containers. It proves only that a request passed Caddy.
 - **`CROFFLE_ALLOW_PUBLIC=1`.** Admits public client addresses. Use it
   only behind a TLS terminator with the proxy key, such as the
-  [`public` profile](#public-domain), or under the
+  [public override](#public-domain), or under the
   [Dokploy ingress](#dokploy-ingress) rules. Never publish the plain
   HTTP port to the internet.
 - **iOS.** An iOS app connecting over `http://` or `ws://` needs an App
@@ -8122,7 +8147,7 @@ owner decision or a requirement.
   keys ([ADR 0018](adr/0018-m4-app-client-shell-and-device-credentials.md)).
 - Certificates for public exposure where ports 80 and 443 cannot be opened,
   and for OLLO cloud VMs ([ADR 0006](adr/0006-reverse-proxy-and-tls.md),
-  [ADR 0372](adr/0372-public-domain-in-the-compose-stack.md)).
+  [ADR 0406](adr/0406-one-caddy-in-every-ingress-mode.md)).
 - `Host` checks against DNS rebinding, and whether the iOS app
   connects by IP address or `.local` name
   ([ADR 0015](adr/0015-local-network-transport-and-ingress.md)).

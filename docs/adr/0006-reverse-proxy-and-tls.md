@@ -12,6 +12,10 @@
   [0372](0372-public-domain-in-the-compose-stack.md) gets certificates in the
   Compose stack over ports 80 and 443, as an opt-in. The other options below
   stay open.
+- Note (2027-01-01): proposed
+  [0406](0406-one-caddy-in-every-ingress-mode.md) supersedes 0372's
+  profile layout with explicit local-CA/public overrides of one `caddy`
+  service. The earlier notes and decision below remain history.
 
 ## Context
 

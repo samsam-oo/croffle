@@ -1,6 +1,6 @@
 # 0372 — Public domain in the Compose stack
 
-- Status: proposed
+- Status: superseded by 0406
 - Date: 2026-12-31
 - Deciders: project owner
 - The owner approved the change on 2026-12-31: a self-hoster serves croffle
@@ -8,6 +8,10 @@
   image, through `.env` alone, with unchanged defaults.
 - Drafted for this change and not approved individually: everything else
   below.
+- Note (2027-01-01): [0406](0406-one-caddy-in-every-ingress-mode.md)
+  supersedes this ADR with one `caddy` service and explicit ingress
+  override files. The original decision and verification below are retained
+  as history.
 
 ## Context
 

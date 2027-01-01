@@ -18,6 +18,18 @@ before serving an existing installation; see proposed
 [ADR 0373](adr/0373-workspace-row-security.md). This is not hostile-tenant
 isolation or a zero-downtime migration.
 
+The Compose stack uses one `caddy` service in every ingress mode. Keep the
+base file alone for the default HTTP/trusted-LAN setup, or add exactly one
+of `deploy/compose.https.yaml` (local CA, localhost only) and
+`deploy/compose.public.yaml` (public HTTPS, loopback-only plain app HTTP).
+Do not enable both. Docker Compose 2.24.4 or newer is required for
+`!override`. Legacy `public`/`https` profiles fail validation; existing
+installations must follow the [upgrade procedure](../README.md#upgrade-an-existing-ingress-installation)
+with their original project, environment, images and all unrelated
+override files preserved. See proposed
+[ADR 0406](adr/0406-one-caddy-in-every-ingress-mode.md), which supersedes
+0372.
+
 croffle is pre-alpha. The milestone M1 skeleton (engine health check with a
 local-network address policy, protobuf pipeline, web shell, local Compose
 stack, quality runner), the M2 engine core (pairing, shared event log,
@@ -705,7 +717,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0366](adr/0366-background-commands-in-the-app.md) | Background commands in the app | proposed; the look, Stop and names owner-directed 2026-12-30; events, API, limits and which chat drafted. Amends 0303 in part |
 | [0367](adr/0367-a-new-browser-view.md) | A new browser view | proposed; design approved as pictures, beside the chat on a desktop and no phone-sized page owner-directed 2026-12-30; messages, limits, menu and all other details drafted; amends 0043, 0079, 0082 and 0305 in part; not verified on real phones or in the native apps |
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
-| [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
+| [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | superseded by [0406](adr/0406-one-caddy-in-every-ingress-mode.md); retains the original public-profile decision and its verification limits as history |
 | [0373](adr/0373-workspace-row-security.md) | Workspace row security in one PostgreSQL database | proposed; shared PostgreSQL database with forced RLS and migration of existing users owner-directed 2026-12-31; workspace keys, runtime role, transaction context and offline importer/rollback drafted. Supersedes 0163's separate databases in part |
 | [0375](adr/0375-typed-rpc-and-rest-retirement.md) | Typed RPC and retirement of the app REST API | proposed; historical phase 1 read/file foundation and route snapshot. Deferred phase 2 rollout amended by 0376; original implementation and earlier questions retained as history |
 | [0376](adr/0376-coordinated-app-rpc-cutover.md) | Coordinated 1.0.3 app RPC cutover | proposed implementation; owner-directed 2026-12-31 engine/web/native switch with no 1.0.2 compatibility, paired REST or `/ws` fallback. Finite domain methods, one log plus invalidation, bounded media and retained protocol exceptions; integrated checks and real devices unverified |
@@ -737,6 +749,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0403](adr/0403-friend-and-group-chats-in-the-chat-log.md) | Friend and group chats in the chat log | proposed; stages 1 to 4 implemented, with [what differs, what was measured and what is not verified](adr/0403-friend-and-group-chats-in-the-chat-log.md#implementation). The old documents stay the truth, and no invitation-code room was deleted. Same screen, list and search as bot chats, no new table, real time in the first stage, full history for new members, bots only on mention, approvals with the friend, and separately confirmed deletion of invitation-code rooms owner-directed 2026-12-31; columns, views that keep rooms out of every bot reader, the link between servers, behavior with older servers, conditions for streaming, migration, later stages and tests drafted; hiding instead of erasing deleted posts recommended, not final. Would amend 0306, 0287, 0210, 0159, 0221, 0317, 0360, 0362, 0363 and 0336 in part |
 | [0404](adr/0404-one-dialog-and-one-bottom-sheet.md) | One dialog and one bottom sheet | proposed; owner decisions 2026-12-31: alternative A for every dialog, sheets that go down on a press above or a swipe, and a question before changes are lost; drafted: three widths, sheets below 48rem, the closing rule of each dialog and how a swipe is recognized; amends 0202 and 0268 in part; not tried on real devices |
 | [0405](adr/0405-a-browser-proxy-per-bot.md) | A browser proxy per bot | proposed; a different proxy for each bot's browser, set in the app, owner-directed 2027-01-01; formats, sealed password, the loopback relay for proxies with a sign-in, no direct connection when a proxy fails, WebRTC only through the proxy and changes from the next start of the browser drafted; migration `0206`, no new table; engine, web client, browser service and nodes update; extends 0079 |
+| [0406](adr/0406-one-caddy-in-every-ingress-mode.md) | One Caddy in every ingress mode | proposed; one `caddy` service owner-directed 2027-01-01; mutually exclusive local-CA/public override files, Compose 2.24.4+, rejection of legacy profiles, preserved volumes and forced loopback plain app HTTP in public mode drafted; supersedes 0372 and amends 0015's service layout only |
 
 ## Adding an ADR
 

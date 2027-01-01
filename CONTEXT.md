@@ -186,14 +186,27 @@ tied to a single bot: one node holds separate sessions for several bots.
   No new migration. Real providers, nodes, MCP servers and model behavior
   unverified.
 
-- **Public domain for the Compose stack** (owner-approved 2026-12-31, details
-  drafted in proposed
-  [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with
-  `COMPOSE_PROFILES=public`, `CROFFLE_DOMAIN` and `CROFFLE_ALLOW_PUBLIC=1` in
-  `.env`, Caddy serves the whole app on ports 80 and 443 with automatic
-  certificates. `CROFFLE_BROWSER_IMAGE` selects a prebuilt browser image.
-  Defaults are unchanged. Checked with a local CA only; no public certificate
-  or real domain was tried.
+- **One Caddy in every Compose ingress mode** (owner-directed 2027-01-01;
+  details drafted in proposed
+  [ADR 0406](docs/adr/0406-one-caddy-in-every-ingress-mode.md), superseding
+  0372): the service is always `caddy`. The base file keeps plain HTTP on
+  loopback by default and the trusted-LAN `CROFFLE_BIND_ADDR` opt-in.
+  Choose one additional file: `deploy/compose.https.yaml` for local-CA
+  `https://localhost:8443`, or `deploy/compose.public.yaml` for the public
+  domain in `CROFFLE_DOMAIN` with automatic certificates on ports 80/443.
+  Public mode forces the remaining plain app HTTP to `127.0.0.1:8080`,
+  regardless of `CROFFLE_BIND_ADDR`; port 80 is only redirect/ACME.
+  Public clients still need `CROFFLE_ALLOW_PUBLIC=1`; proxy headers and
+  engine policy are unchanged. Public certificates and the local CA stay
+  on separate existing volumes, and public Caddy never mounts the local
+  CA key. Compose 2.24.4 or newer is required for `!override`.
+  Old `public`/`https` profile commands fail Compose validation; existing
+  installations must [remove the legacy profile and add the chosen
+  file](README.md#upgrade-an-existing-ingress-installation), keeping the
+  same project, environment, images and every unrelated override, then remove orphaned
+  legacy containers without deleting volumes. `CROFFLE_BROWSER_IMAGE`
+  still selects a prebuilt browser image. Public ACME issuance, IPv6 clients
+  and renewal remain unverified.
 
 - **App languages** (proposed, [ADR 0350](docs/adr/0350-app-languages.md)):
   English and Korean, the system's or the one chosen in Settings → General →
@@ -887,8 +900,9 @@ tied to a single bot: one node holds separate sessions for several bots.
     placeholder content, light and dark themes, and the design-system lint
     from [0013](docs/adr/0013-design-system.md) (replaced by the M4 app);
   - deploy: a local Docker Compose stack (engine, PostgreSQL, Caddy serving
-    plain HTTP on loopback by default or a chosen LAN address, plus an
-    optional HTTPS profile with an internal CA);
+    plain HTTP on loopback by default or a chosen LAN address; the optional
+    internal-CA HTTPS profile is replaced by an override in
+    [0406](docs/adr/0406-one-caddy-in-every-ingress-mode.md));
   - one quality runner (`pnpm quality`) and a GitHub Actions workflow that
     runs it.
 - M2, the engine core, with defaults in the proposed
@@ -3706,8 +3720,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   same bot and drops the stored profiles; older engines must be stopped first.
   Works over `https`, or over
   plain HTTP only straight to an engine on the same computer, so the Compose
-  stack needs its `https` profile. An app's sign-in returns to a registered
-  `https` address or to `http` on `localhost` or a loopback IP address;
+  stack needs `deploy/compose.https.yaml` for localhost TLS or
+  `deploy/compose.public.yaml` for its public domain. An app's sign-in returns
+  to a registered `https` address or to `http` on `localhost` or a loopback IP address;
   only with a loopback IP address may the port differ from the registered
   one, and custom URL schemes are not supported. Migrations `0046`,
   `0047`, `0056`, `0058`, and `0068`. Not run against a real AI app.
@@ -4478,7 +4493,7 @@ under [Undecided and proposed](#undecided-and-proposed) instead.
 | [0003](docs/adr/0003-transport-and-wire-format.md) | WebSocket with binary frames carrying protobuf messages. State is an append-only event log streamed with resumable cursors; the app is a view of the log. A single writer appends events, and token deltas are coalesced before storage (drafted in M6 as stored `ai_delta` events, [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
 | [0004](docs/adr/0004-database.md) | PostgreSQL as a Compose container, no Redis. Live fan-out is an in-process broadcast; the database serves replay by cursor. SQLite was rejected because it cannot support rolling updates. |
 | [0005](docs/adr/0005-client-app-and-ui-stack.md) | One codebase: a Tauri v2 shell plus the engine-served web UI, built with React and Vite. Liquid Glass starts as a CSS approximation. Goal: very light and web-optimized. A validation spike is still open. |
-| [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open; the Compose stack can use ports 80 and 443 (see [0372](docs/adr/0372-public-domain-in-the-compose-stack.md), proposed). On 2026-12-19 the owner replaced the TLS requirement for local and local-network use (see [0015](docs/adr/0015-local-network-transport-and-ingress.md), proposed). |
+| [0006](docs/adr/0006-reverse-proxy-and-tls.md) | Caddy as reverse proxy with automatic certificates. How certificates are obtained with a single exposed port is still open; the Compose stack can use ports 80 and 443 (see [0406](docs/adr/0406-one-caddy-in-every-ingress-mode.md), proposed, superseding 0372). On 2026-12-19 the owner replaced the TLS requirement for local and local-network use (see [0015](docs/adr/0015-local-network-transport-and-ingress.md), proposed). |
 | [0007](docs/adr/0007-pairing-and-authentication.md) | Pairing by URL plus a random single-use, short-lived token, followed by a per-device key. Nodes pair the same way and are approved in the app with per-node scopes. Optional OLLO account login for push and cloud only; for push superseded by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md), which needs no account. Open permissions by default; risky actions wait for approval when the bot's category is Manual (proposed [0046](docs/adr/0046-automatic-approval-by-default.md), [0053](docs/adr/0053-approval-settings-per-bot.md) and [0229](docs/adr/0229-per-bot-approval-defaults.md)). Clarified by the owner on 2026-12-19: device keys survive a browser or app restart, in an encrypted IndexedDB store or else `localStorage` on the web and only the OS keychain in the native app; no chat is persisted, and same-origin script and plain-HTTP attackers can still read the key. |
 | [0008](docs/adr/0008-screen-control-and-viewing.md) | Screen control through cua-driver; viewing in the OLLO Linux VM image through VNC with a noVNC client. macOS and Windows nodes without a screen capability start in command/file-only mode. Superseded in part for macOS by the proposed [0051](docs/adr/0051-built-in-screen-on-macos-nodes.md) and for Windows by the proposed [0212](docs/adr/0212-windows-desktop-and-screen.md): the node's own capture and takeover input, without VNC. |
 | [0009](docs/adr/0009-channels-and-push.md) | Slack, Discord, and Telegram channels with minimal libraries, focused on receiving events; extra features exposed as command-style adapters. Push notifications come from a closed OLLO-hosted server; superseded in that part by the proposed [0107](docs/adr/0107-phone-notifications-without-an-account.md): a notification gateway without accounts, apart from OLLO. |
@@ -4577,8 +4592,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). The Windows desktop app includes it per the proposed [0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md), also unverified. |
 | Codex CLI license | owner-directed (2026-12-20) | The Codex CLI is Apache-2.0 with bundled third-party components (for example LGPL libraries); Claude Code is proprietary. Make both available by default without redistributing either ([0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) item 1, updated by [0227](docs/adr/0227-first-run-ai-clis.md)). Whether a redistributed image could carry Codex was not evaluated. |
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
-| Certificate provisioning | proposed | For the Compose stack: automatic certificates over ports 80 and 443 with the profile `public`, owner-approved 2026-12-31 ([0372](docs/adr/0372-public-domain-in-the-compose-stack.md)). Open: hosts where those ports cannot be opened (DNS-01) and provisioning by the OLLO platform ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
-| Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
+| Certificate provisioning | proposed | For the Compose stack: automatic certificates over ports 80 and 443, owner-approved 2026-12-31; one `caddy` service in every mode owner-directed 2027-01-01. [0406](docs/adr/0406-one-caddy-in-every-ingress-mode.md) supersedes 0372 with the public override, separate certificate storage and removal of legacy profiles. Open: hosts where those ports cannot be opened (DNS-01) and provisioning by the OLLO platform ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
+| Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a trusted LAN address from `CROFFLE_BIND_ADDR`. [0406](docs/adr/0406-one-caddy-in-every-ingress-mode.md) replaces the `https` profile with the local-CA override and forces plain app HTTP to loopback in public mode. The engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
 | Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Extended by 0331. Amends 0104 and 0118. |
 | Every turn has the same abilities | proposed | Owner direction, 2026-12-30: "Unlock everything. The assumption is that only trusted places are processed." and, for croffle's settings, "if it is auto, just let it happen." [0336](docs/adr/0336-every-turn-has-the-same-abilities.md): the same tools, permissions and approvals in every turn, whoever or whatever starts it; what the user sets still decides. Drafted: 4 steps and 24 items started without the user, 60 turns an hour per connection and per room, cards that wait up to an hour, the approval category "Croffle settings". Everyone let in acts with the owner's reach. Impossible: secure forms outside the app's chats, schedules by a guest, notes of a group. Builds on [0335](docs/adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md). Open: acceptance, the limits, and whether some changes should ask even on Auto. |
 | Lookups without a card | proposed | Owner direction, 2026-12-30: Slack and Discord should stop asking for approval like the card "Read the channels". [0331](docs/adr/0331-lookups-without-a-card.md) drafts that every pure `/manage` lookup needs the permission alone, in the app too and on Manual, that those about MCP servers and app accounts follow "MCP setup", and that every change still asks. Everyone the bot answers can then have it read device names, chats, and channel settings, unless MEMORY or the profile is withheld from them (chats only). Open: acceptance, and a switch for lookups alone. Amends 0104 and 0118, extends 0274, supersedes 0323. With "Croffle settings" on Auto changes no longer ask (0336). |

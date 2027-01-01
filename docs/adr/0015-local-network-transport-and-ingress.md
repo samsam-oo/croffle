@@ -13,6 +13,13 @@
 - Note (2026-12-31): [0372](0372-public-domain-in-the-compose-stack.md)
   (proposed) adds an opt-in profile for a public domain. The defaults and the
   engine's address policy below are unchanged.
+- Note (2027-01-01): proposed
+  [0406](0406-one-caddy-in-every-ingress-mode.md) supersedes 0372 and
+  replaces the second-service/profile layout in item 2 with an override
+  of the single `caddy` service. Base HTTP and trusted-LAN binding, local-CA
+  localhost TLS, proxy headers and engine address policy remain. Public
+  mode forces the plain app HTTP publication to loopback. The original
+  profile references below are historical.
 
 ## Context
 
