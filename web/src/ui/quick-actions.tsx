@@ -226,6 +226,24 @@ function followPress(
   };
 }
 
+/**
+ * The trigger whose press just closed its menu. The click that ends the same
+ * press would open it again. A later press is another one.
+ */
+let pressedShut: HTMLElement | null = null;
+
+function noteShut(trigger: HTMLElement): void {
+  pressedShut = trigger;
+  // On the window, which this press has already passed.
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      pressedShut = null;
+    },
+    { capture: true, once: true },
+  );
+}
+
 const MODIFIERS = ["Shift", "Control", "Alt", "Meta"];
 
 function Popup({
@@ -390,9 +408,12 @@ function Popup({
         // Closes as the finger lifts, so that nothing under it is clicked.
         return;
       }
-      // The press is for the menu alone: the dialog around it stays open.
-      if (event.type === "pointerdown" && layer !== document.body) {
-        event.stopPropagation();
+      if (event.type === "pointerdown") {
+        // The press is for the menu alone: the dialog around it stays open.
+        if (layer !== document.body) event.stopPropagation();
+        if (event.target instanceof Node && trigger.contains(event.target)) {
+          noteShut(trigger);
+        }
       }
       dismiss();
     };
@@ -449,7 +470,7 @@ function Popup({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", outside, true);
     };
-  }, [layer, enter, dismiss, onClose]);
+  }, [layer, trigger, enter, dismiss, onClose]);
 
   const choose = (action: QuickAction) => {
     dismiss();
@@ -704,8 +725,9 @@ export function useLongPress(): (
  * a message lifted off the page (`lift`), but selected text keeps the
  * browser's own handles; a trigger's styles must turn text selection off while
  * it has `data-held`; a text field with the focus then keeps it. Escape, Tab,
- * a press outside, scrolling and resizing close the menu, but an on-screen
- * keyboard that comes or goes only moves it; focus returns to the trigger
+ * a press outside or on the menu's button, scrolling and resizing close the
+ * menu, but an on-screen keyboard that comes or goes only moves it; focus
+ * returns to the trigger
  * before an action runs. Copy actions report "Copied." or "Copy failed." in a
  * status message.
  */
@@ -788,6 +810,10 @@ export function useQuickActions(): {
       }
       let opened = false;
       if (event.type === "click") {
+        if (pressedShut === trigger) {
+          pressedShut = null;
+          return;
+        }
         const { left, right, top, bottom } = trigger.getBoundingClientRect();
         // A click from Enter or Space has no pointer position (detail 0).
         opened = offer(

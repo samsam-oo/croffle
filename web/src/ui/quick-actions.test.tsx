@@ -102,6 +102,45 @@ describe("a menu button", () => {
     expect(haptic).toHaveBeenCalledOnce();
   });
 
+  /** One press, as browsers report it: the pointer first, the click last. */
+  function press(pointerType: "touch" | "mouse") {
+    const target = more();
+    fireEvent.pointerDown(target, { pointerType });
+    if (pointerType === "touch") {
+      touch("touchStart", target, 5);
+      touch("touchEnd", target);
+    }
+    fireEvent.click(target, { detail: 1 });
+  }
+
+  it.each(["touch", "mouse"] as const)(
+    "closes on a second %s press instead of opening again",
+    (pointerType) => {
+      render(<Harness />);
+      for (let round = 0; round < 2; round += 1) {
+        press(pointerType);
+        expect(screen.getByRole("menu")).toBeInTheDocument();
+        press(pointerType);
+        expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      }
+    },
+  );
+
+  it("opens again after a press that closed it and was let go elsewhere", () => {
+    render(<Harness />);
+    press("mouse");
+    // Dragged off the button, so no click follows.
+    fireEvent.pointerDown(more(), { pointerType: "mouse" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    press("mouse");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    // The keyboard has no press of its own.
+    fireEvent.pointerDown(more(), { pointerType: "mouse" });
+    fireEvent.click(more(), { detail: 1 });
+    fireEvent.click(more(), { detail: 0 });
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
+
   it("opens under itself before a resting finger lifts, and stays open", () => {
     vi.stubGlobal("visualViewport", undefined);
     vi.stubGlobal("innerWidth", 1000);
