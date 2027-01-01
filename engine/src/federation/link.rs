@@ -835,14 +835,23 @@ async fn serve(
     let pool = state.accounts.control();
     let key = auth::digest(&hello);
     authorize(pool, &peer, &own).await?;
-    authenticate(pool, &peer, &own, &key).await?;
+    let source = stranger.source;
+    authenticate(pool, &peer, &own, &key, source).await?;
     drop(stranger);
     let seat = state.links.seat(&peer);
     let features = FEATURES.map(str::to_owned).to_vec();
     reply(socket, &Reply::Welcome { features }).await?;
 
     let mut shown = signals::Shown::default();
-    let result = frames(socket, state, &seat, (&peer, &own), &key, &mut shown).await;
+    let result = frames(
+        socket,
+        state,
+        &seat,
+        (&peer, &own),
+        (&key, source),
+        &mut shown,
+    )
+    .await;
     // Parts of an answer end with the link that brought them.
     shown.end(&state.live);
     result
@@ -853,17 +862,25 @@ async fn frames(
     state: &AppState,
     seat: &Seat,
     (peer, own): (&str, &str),
-    key: &[u8; 32],
+    (key, source): (&[u8; 32], [u8; 16]),
     shown: &mut signals::Shown,
 ) -> Result<Infallible, Fault> {
     let pool = state.accounts.control();
     let mut reproof = time::interval_at(Instant::now() + REPROOF, REPROOF);
+    let mut proved = Instant::now();
     reproof.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         let bytes = tokio::select! {
             bytes = read(socket) => bytes?,
             _ = reproof.tick() => {
-                authenticate(pool, peer, own, key).await?;
+                match authenticate(pool, peer, own, key, source).await {
+                    Ok(()) => proved = Instant::now(),
+                    // Busy for a moment; never long enough to go unproved.
+                    Err(Fault::Limited) if proved.elapsed() < 2 * REPROOF => {
+                        reproof.reset_at(Instant::now() + SCAN);
+                    }
+                    Err(fault) => return Err(fault),
+                }
                 continue;
             }
             () = seat.replaced.notified() => return Err(Fault::Conflict),
