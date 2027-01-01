@@ -178,6 +178,8 @@ async fn the_document_is_served_at_every_page_with_a_strict_policy() {
         "/settings/bot-settings/2/model-order",
         "/settings/bot-settings/2/approvals",
         "/settings/bot-settings/2/asking",
+        "/settings/bot-settings/2/answers",
+        "/settings/bot-settings/2/browser-proxy",
         "/settings/bot-settings/2/learning",
         "/settings/bot-settings/2/delete-bot",
         "/settings/bot-settings/2/channels",
