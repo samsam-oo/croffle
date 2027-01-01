@@ -751,6 +751,55 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn browser_programs_named_by_environment_are_off_limits() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        const CHILD: &str = "CROFFLE_TEST_BROWSER_PROGRAM_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let home = PathBuf::from(home);
+            let root = super::super::folder::standalone_home(&home.join(".croffle/node"))
+                .expect("protected home");
+            assert_eq!(
+                write(&root, "tools/browser", "replacement").await,
+                Err(PROTECTED)
+            );
+            assert_eq!(
+                fs::read(home.join("tools/browser")).expect("unchanged program"),
+                b"original"
+            );
+            write(&root, "tools/notes", "ordinary file")
+                .await
+                .expect("other files beside the program remain usable");
+            return;
+        }
+
+        let (_around, home) = home();
+        let program = put(home.join("tools/browser"));
+        fs::write(&program, "original").expect("program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("executable");
+        for variable in ["CROFFLE_AGENT_BROWSER", "AGENT_BROWSER_EXECUTABLE_PATH"] {
+            let output = Command::new(std::env::current_exe().expect("test binary"))
+                .arg("--exact")
+                .arg("managed::home::tests::browser_programs_named_by_environment_are_off_limits")
+                .arg("--nocapture")
+                .env_clear()
+                .env("HOME", &home)
+                .env(CHILD, &home)
+                .env(variable, &program)
+                .output()
+                .expect("isolated home test");
+            assert!(
+                output.status.success(),
+                "{variable}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn known_places_are_off_limits_wherever_they_are() {
         let (_around, home) = home();
