@@ -1,8 +1,8 @@
 # Default ingress: plain HTTP on port 8080 (service `caddy` in compose.yaml).
 # Traffic, including future pairing tokens and device keys, is unencrypted:
 # expose it only on loopback or a trusted internal network, never on an
-# untrusted or shared LAN. For TLS use the Compose profile `public` (your own
-# domain) or `https` (localhost only).
+# untrusted or shared LAN. For TLS add compose.public.yaml (your own domain)
+# or compose.https.yaml (localhost only), not both.
 {
 	# No admin API, no automatic HTTPS, and no config autosave.
 	admin off

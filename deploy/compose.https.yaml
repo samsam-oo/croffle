@@ -1,0 +1,42 @@
+# Local-CA HTTPS for localhost, added to deploy/compose.yaml.
+# Requires Docker Compose >= 2.24.4 for !override. Choose this OR
+# compose.public.yaml, never both. Keep all unrelated overrides on every
+# command too (for example compose.browser.yaml).
+#
+#   docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.https.yaml up -d --build
+#   docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.https.yaml \
+#     cp caddy:/data/caddy/pki/authorities/local/root.crt ./croffle-local-root.crt
+#
+# One Caddy serves plain HTTP as before and https://localhost:8443. Trust
+# the exported root explicitly; no ACME, redirect or trust-store install.
+# For a legacy profile install, follow the README's upgrade steps first.
+
+services:
+  caddy:
+    command:
+      - caddy
+      - run
+      - --config
+      - /etc/caddy/https.caddyfile
+      - --adapter
+      - caddyfile
+    # Replace, do not merge: no public listeners may survive a mode change.
+    ports: !override
+      - target: 8080
+        host_ip: ${CROFFLE_BIND_ADDR:-127.0.0.1}
+        published: "8080"
+        protocol: tcp
+      - target: 8443
+        host_ip: ${CROFFLE_BIND_ADDR:-127.0.0.1}
+        published: "8443"
+        protocol: tcp
+    volumes: !override
+      - ./caddy:/etc/caddy:ro
+      # Existing local CA, including the key of the root clients trust.
+      # Treat it as a secret; never use it in public mode.
+      - caddy-data:/data
+    # Remove the default /data tmpfs instead of shadowing the CA volume.
+    tmpfs: !override
+      - /config

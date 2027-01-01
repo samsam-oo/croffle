@@ -1,20 +1,42 @@
-# Public HTTPS ingress for https://$CROFFLE_DOMAIN (service `caddy-public`,
-# Compose profile `public`). Caddy gets and renews a publicly trusted
-# certificate for that name by itself, so the name must resolve directly to
-# this host and ports 80 and 443 must be reachable from the internet. Every
-# path of the engine is served.
+# Public HTTPS for https://$CROFFLE_DOMAIN and loopback plain HTTP in one
+# service `caddy` (compose.public.yaml). Caddy gets and renews a publicly
+# trusted certificate for that name by itself, so the name must resolve
+# directly to this host and ports 80 and 443 must be reachable from the
+# internet. Every path of the engine is served over HTTPS; port 8080 remains
+# the separate loopback-only plain HTTP app listener.
 {
 	# No admin API and no config autosave.
 	admin off
 	persist_config off
-	# Ports inside the container; compose.yaml publishes them as 80 and 443.
-	# Plain HTTP answers only certificate challenges and redirects to HTTPS.
-	http_port 8080
+	# Redirect explicitly below to the configured public destination,
+	# never to a client-supplied host or port.
+	auto_https disable_redirects
+	# Only the challenge/redirect listener is published as port 80. Never
+	# share its port with the app's separate plain HTTP listener.
+	http_port 8081
 	https_port 8443
-	servers {
+	servers :8080 {
+		# Cleartext HTTP/1.1 only (no h2c).
+		protocols h1
+	}
+	servers :8081 {
+		protocols h1
+	}
+	servers :8443 {
 		# TCP only; HTTP/3 would need an extra UDP listener.
 		protocols h1 h2
 	}
+}
+
+http://:8080 {
+	import engine-proxy.caddyfile
+}
+
+# Caddy handles HTTP-01 challenges before this route. Every other request,
+# including an unrecognized Host, goes to the configured name on public 443,
+# never to the engine or a client-supplied host/port.
+http://:8081 {
+	redir https://{$CROFFLE_DOMAIN}{uri} 308
 }
 
 # Without a scheme on purpose: an empty name is then a syntax error, while

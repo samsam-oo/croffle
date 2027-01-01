@@ -1,0 +1,53 @@
+# Public HTTPS for one domain, added to deploy/compose.yaml.
+# Requires Docker Compose >= 2.24.4 for !override. Choose this OR
+# compose.https.yaml, never both. Keep all unrelated overrides on every
+# command too (for example compose.browser.yaml).
+#
+#   docker compose --env-file .env -f deploy/compose.yaml \
+#     -f deploy/compose.public.yaml up -d --build
+#
+# Set CROFFLE_DOMAIN to one full DNS name and CROFFLE_ALLOW_PUBLIC=1 to
+# admit internet clients. This file never changes the engine's policy.
+# Host ports 80 and 443 must be free and reachable for automatic ACME.
+# For a legacy profile install, follow the README's upgrade steps first.
+
+services:
+  caddy:
+    environment:
+      CROFFLE_DOMAIN: ${CROFFLE_DOMAIN:-}
+    # Preserve the shell guard: only one full DNS name may start Caddy.
+    # Empty values, URLs, ports, wildcards, lists and IPs are not site names.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        case "$$CROFFLE_DOMAIN" in
+          "") problem="is empty" ;;
+          *[!A-Za-z0-9.-]* | .* | *. | *..*) problem="is not a bare DNS name" ;;
+          *.*[A-Za-z]*) exec caddy run --config /etc/caddy/public.caddyfile --adapter caddyfile ;;
+          *) problem="is not a full public DNS name" ;;
+        esac
+        echo "caddy: CROFFLE_DOMAIN $$problem; set it in the env file, for example CROFFLE_DOMAIN=engine.example.com" >&2
+        exit 1
+    # Replace even a wildcard/LAN base binding: app HTTP is loopback only.
+    # Container 8081 handles only ACME challenges and redirects to HTTPS.
+    ports: !override
+      - target: 8080
+        host_ip: 127.0.0.1
+        published: "8080"
+        protocol: tcp
+      - target: 8081
+        published: "80"
+        protocol: tcp
+      - target: 8443
+        published: "443"
+        protocol: tcp
+    # Replace the entire list, so the local CA key is never mounted here,
+    # even if the two ingress overrides were mistakenly supplied together.
+    volumes: !override
+      - ./caddy:/etc/caddy:ro
+      # Existing certificate keys and ACME account; treat as a secret.
+      - caddy-public-data:/data
+    # Remove the default /data tmpfs instead of shadowing the ACME volume.
+    tmpfs: !override
+      - /config
