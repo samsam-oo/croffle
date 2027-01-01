@@ -140,13 +140,18 @@ impl Engine {
         body: Option<&serde_json::Value>,
     ) -> Result<T, &'static str> {
         let body = Zeroizing::new(body.map_or_else(Vec::new, |body| body.to_string().into_bytes()));
+        // Which scopes this app knows. Engines refuse them with other methods.
+        let scopes = match method {
+            RpcMethod::NodesList | RpcMethod::NodeSetScopes => ALL,
+            _ => 0,
+        };
         let reply = self
             .client
             .invoke(
                 RpcInvoke {
                     method: method as i32,
                     target,
-                    scopes: ALL,
+                    scopes,
                     ..Default::default()
                 },
                 &body,
