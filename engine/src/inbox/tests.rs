@@ -52,7 +52,7 @@ async fn the_database_ends_a_read_over_its_limit() {
     let database = Database::create().await;
     let state = AppState::new(database.pool.clone());
     let mut blocker = database.pool.begin().await.expect("begin");
-    sqlx::query("LOCK TABLE croffle.event_records")
+    sqlx::query("LOCK TABLE croffle.events")
         .execute(&mut *blocker)
         .await
         .expect("lock the events");
