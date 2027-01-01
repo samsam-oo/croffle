@@ -67,16 +67,19 @@ pub(super) async fn stamp(state: &AppState) -> Result<Vec<u8>, Fault> {
 // Group members answer in parallel. Only the latest start by this bot in
 // this chat can identify the trigger of ending `e`. Empty means a message
 // sent right before the turn; a queued message names its earlier cursor.
+// The start itself yields that cursor as a number: an expression over its text
+// in the join would read every event once per ending instead of the index.
 macro_rules! turn {
     () => {
         " LEFT JOIN LATERAL ( \
-            SELECT cursor, text FROM croffle.events \
+            SELECT cursor, text, \
+                CASE WHEN text ~ '^[0-9]{1,18}$' THEN text::bigint END AS cause \
+            FROM croffle.events \
             WHERE session_id = e.session_id AND bot_id = e.bot_id \
                 AND kind = 'ai_started' AND cursor < e.cursor \
             ORDER BY cursor DESC LIMIT 1 \
         ) t ON e.kind <> 'reminder' \
-        LEFT JOIN croffle.events c ON c.cursor = \
-            CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END "
+        LEFT JOIN croffle.events c ON c.cursor = t.cause "
     };
 }
 

@@ -2005,6 +2005,10 @@ and offline cutover in the `chats` binary. They require the disposable
 Future migrations must install workspace scope, forced policies and invoker
 views **before** explicit runtime grants. There are no automatic future-table
 default grants; the all-table test is the regression guard.
+A migration that adds a column which a view or a frequent query filters on
+must end with `ANALYZE` of that table. Adding a column does not trigger
+autovacuum, and without statistics the planner can take a full table for a
+single row.
 
 **Operational gaps.** Automated isolation/cutover coverage is not proof of
 a real installation's backup, restoration, disk capacity, external profile
