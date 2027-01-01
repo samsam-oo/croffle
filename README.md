@@ -1655,12 +1655,15 @@ like tabs, in an order you set and your devices share (proposed
   On a phone, both open a sheet at the bottom. Choose **Selected** to see
   just the friends and bots you checked and uncheck any you don't want.
   In the owner-confirmed New chat design, the title and first text line stay
-  put while the field grows downward and the send button moves down. The
+  put on a wide screen while the field grows downward and the send button moves
+  down. On a phone the field sits at the bottom, right above the keyboard, and
+  grows upward. The
   text field grows to at most 384px on desktop or 352px on mobile; with less
   visible space, including above the keyboard, only the text scrolls earlier.
   After the first send, the existing chat layout and composer behavior stay
   unchanged (proposed
-  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
+  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md) and
+  [ADR 0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)).
   If no bot is selected, you start in the recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
@@ -2110,9 +2113,11 @@ On a phone the app keeps to the part of the screen the keyboard leaves
 visible, so the message field stays above it (proposed
 [ADR 0059](docs/adr/0059-phone-chat-in-the-visible-screen.md); on a real
 phone only the "New chat" screen of the native iPhone app has been seen
-with the keyboard open, and Safari is untried). Enter, the "Send" key on a phone
-keyboard, sends the message and Shift+Enter adds a line, so a phone
-keyboard alone cannot type a new line.
+with the keyboard open, and Safari is untried). Enter sends the message and
+Shift+Enter adds a line; on an Android keyboard the key reads "Send". On an
+iPhone or iPad Enter adds a line and the button sends; with a keyboard attached
+to an iPad, ⌘Enter sends too (proposed
+[ADR 0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)).
 
 While a bot replies and nothing is entered, the Send button is a Stop
 button. Once you type or attach something it is Send again, and your
@@ -3402,7 +3407,8 @@ has its own link.
 Opening the link shows the chat at that message and marks it for a
 moment. An older message is loaded from the chat's history first. If it
 cannot be loaded you can retry, and if it is not found croffle says so.
-"Jump to latest" returns to the end of the chat.
+"Jump to latest" returns to the end of the chat and leaves a phone's keyboard
+open.
 
 If the chat is archived or inside an archived folder, the notice tells
 you which to restore. Choose **Archived chats**, restore the chat or
