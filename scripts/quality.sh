@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# Root quality runner: runs every required gate from docs/quality.md for the
-# Rust workspace (engine, node, native shell, proto), the protobuf schema, the
-# web UI, and the image scripts, then the end-to-end app demo, and stops with
-# a non-zero exit status at the first failing gate.
+# Run the gates in docs/quality.md in order. Stop at the first failed gate.
+# The final gate runs the demo parts in parallel and reports all failures.
 #
-# Rust tests get a real, throwaway PostgreSQL cluster: it listens only on a
+# Rust tests and the demo share a throwaway PostgreSQL cluster. It uses a
 # Unix socket inside a fresh private temporary directory (no TCP), and is
 # stopped and deleted when this script exits. PostgreSQL binaries are looked
 # up in this order: $PG_BINDIR, `pg_config --bindir`, `initdb` on PATH, the
 # newest /usr/lib/postgresql/*/bin. Nothing is installed by this script.
 #
-# The end-to-end demo (web/e2e/demo.mjs) runs last, against the release
-# binaries and web/dist, on a fresh database in the same throwaway cluster,
-# with an empty environment, an isolated HOME and TMPDIR, and random loopback
-# ports. It needs the Playwright Chromium headless shell installed for the
+# Each part of web/e2e/demo.mjs uses the release binaries and web/dist,
+# a fresh database, a clean environment, its own HOME and TMPDIR, and random
+# loopback ports. CROFFLE_E2E_JOBS overrides the default of one part per
+# core (at least two). Install the Playwright Chromium headless shell for the
 # current user (`pnpm --dir web exec playwright install --only-shell
 # chromium`); a missing browser fails the gate.
 #
@@ -23,7 +21,7 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd -- "$repo_root"
 
-# Only the Rust test step receives a database URL. Clear inherited libpq
+# Only Rust tests and demo parts receive database URLs. Clear inherited libpq
 # settings so neither the cluster nor any client is redirected elsewhere.
 unset DATABASE_URL
 for var in "${!PG@}"; do
@@ -37,13 +35,18 @@ readonly pg_database=croffle_test
 readonly pg_port=5432
 # The major version the Compose stacks run; migration 0032 fails before 17.
 readonly pg_min_major=18
-readonly e2e_database=croffle_e2e
 pg_bin=""
 pg_tmp=""
 e2e_tmp=""
 
 cleanup() {
-  local status=$?
+  local status=$? pid
+  trap '' INT TERM
+  # Background jobs ignore Ctrl-C. Give them TERM and time to clean up.
+  for pid in $(jobs -pr); do
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  wait
   if [[ -n $e2e_tmp ]]; then
     rm -rf -- "$e2e_tmp"
   fi
@@ -106,23 +109,23 @@ find_pg_bindir() {
 
 start_postgres() {
   ((EUID != 0)) || fail "PostgreSQL refuses to run as root; run the quality gate as an unprivileged user"
-  pg_bin=$(find_pg_bindir)
+  pg_bin=$(find_pg_bindir) || exit 1
   local version major
-  version=$("$pg_bin/initdb" --version)
+  version=$("$pg_bin/initdb" --version) || fail "cannot run initdb"
   printf '    using %s (%s)\n' "$pg_bin" "$version"
   [[ $version =~ \(PostgreSQL\)\ ([0-9]+) ]] || fail "cannot read the PostgreSQL version from '$version'"
   major=${BASH_REMATCH[1]}
   ((major >= pg_min_major)) ||
     fail "PostgreSQL $major in $pg_bin is too old; the tests need $pg_min_major or later (set PG_BINDIR)"
 
-  pg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-pg.XXXXXX")
-  chmod 700 -- "$pg_tmp"
+  pg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-pg.XXXXXX") || exit 1
+  chmod 700 -- "$pg_tmp" || exit 1
   local data=$pg_tmp/data socket_dir=$pg_tmp/socket
   # The path is embedded in postgresql.conf and DATABASE_URL, and Unix socket
   # paths are limited to about 107 bytes.
   [[ $socket_dir =~ ^[A-Za-z0-9._/-]+$ ]] || fail "temporary path '$socket_dir' contains unsupported characters; set TMPDIR"
   ((${#socket_dir} + 16 < 104)) || fail "temporary path '$socket_dir' is too long for a Unix socket; set a shorter TMPDIR"
-  mkdir -m 700 -- "$socket_dir"
+  mkdir -m 700 -- "$socket_dir" || exit 1
 
   "$pg_bin/initdb" --pgdata="$data" --username="$pg_user" --auth=trust \
     --encoding=UTF8 --locale=C --no-sync >"$pg_tmp/initdb.log" 2>&1 ||
@@ -139,7 +142,7 @@ start_postgres() {
   # Every test runs one or more engines, each with a pool of its own. Together
   # they need more than the default of 100 connections; one refused (SQLSTATE
   # 53300) makes a test of linked servers time out now and then.
-  cat >>"$data/postgresql.conf" <<EOF
+  cat >>"$data/postgresql.conf" <<EOF || exit 1
 
 # croffle quality runner: throwaway local test cluster
 listen_addresses = ''
@@ -154,7 +157,8 @@ max_connections = 400
 EOF
   "$pg_bin/pg_ctl" --pgdata="$data" --log="$pg_tmp/postgres.log" --wait --timeout=60 --silent start ||
     fail "PostgreSQL did not start"
-  "$pg_bin/createdb" --host="$socket_dir" --port="$pg_port" --username="$pg_user" "$pg_database"
+  "$pg_bin/createdb" --host="$socket_dir" --port="$pg_port" --username="$pg_user" "$pg_database" ||
+    fail "could not create $pg_database"
 
   test_database_url="postgres://$pg_user@localhost:$pg_port/$pg_database?host=$socket_dir"
 }
@@ -182,29 +186,91 @@ playwright_browsers() {
   fi
 }
 
+# The launcher does setup in the foreground and starts one job with &.
+run_parallel() {
+  local limit=$1 log_dir=$2 launch=$3
+  shift 3
+  local -A running=() started=()
+  local name pid status elapsed failed=()
+  while (($# || ${#running[@]})); do
+    if (($# && ${#running[@]} < limit)); then
+      name=$1
+      shift
+      started[$name]=$SECONDS
+      if "$launch" "$name" >"$log_dir/$name.log" 2>&1; then
+        running[$!]=$name
+        continue
+      fi
+      status=1
+    else
+      # Bash 5.0 has wait -n but not -p. Collect each exit status by PID.
+      name=""
+      for pid in "${!running[@]}"; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+          name=${running[$pid]}
+          unset 'running[$pid]'
+          status=0
+          wait "$pid" || status=$?
+          break
+        fi
+      done
+      if [[ -z $name ]]; then
+        wait -n || true
+        continue
+      fi
+    fi
+
+    elapsed=$((SECONDS - started[$name]))
+    if ((status == 0)); then
+      printf '\n==> %s passed (%ds)\n' "$name" "$elapsed"
+      sed '/axe: no violations/d' "$log_dir/$name.log" || exit 1
+    else
+      failed+=("$name")
+      printf '\n==> %s FAILED (%ds)\n' "$name" "$elapsed" >&2
+      cat -- "$log_dir/$name.log" >&2 || exit 1
+    fi
+  done
+  ((${#failed[@]} == 0)) || fail "failed: ${failed[*]}"
+}
+
+start_e2e_part() {
+  local part=$1 database=croffle_e2e_$1 socket_dir=$pg_tmp/socket
+  local home=$e2e_tmp/home-$part tmp=$e2e_tmp/tmp-$part
+  mkdir -m 700 -- "$home" "$tmp" || return 1
+  "$pg_bin/createdb" --host="$socket_dir" --port="$pg_port" --username="$pg_user" "$database" || return 1
+  # Keep terminal signals away from Node and its children during cleanup.
+  setsid env -i "${env_vars[@]}" HOME="$home" TMPDIR="$tmp" CROFFLE_E2E_PART="$part" \
+    DATABASE_URL="postgres://$pg_user@localhost:$pg_port/$database?host=$socket_dir" \
+    node web/e2e/demo.mjs &
+}
+
 e2e() {
+  local listing parts part browsers jobs=${CROFFLE_E2E_JOBS:-}
+  listing=$(node web/e2e/demo.mjs --parts) || fail "could not list demo parts"
+  [[ -n $listing ]] || fail "no demo parts listed"
+  mapfile -t parts <<<"$listing"
+  for part in "${parts[@]}"; do
+    [[ $part =~ ^[a-zA-Z0-9_-]+$ ]] || fail "invalid demo part: $part"
+  done
+  if [[ -z $jobs ]]; then
+    jobs=$(nproc) || fail "could not count CPUs"
+    ((jobs >= 2)) || jobs=2
+  fi
+  if [[ ! $jobs =~ ^[1-9][0-9]*$ ]] || ((jobs <= 0)); then
+    fail "CROFFLE_E2E_JOBS must be a positive integer"
+  fi
+
   [[ -n $pg_tmp ]] || start_postgres
-  local socket_dir=$pg_tmp/socket browsers
-  browsers=$(playwright_browsers)
+  browsers=$(playwright_browsers) || exit 1
   [[ -d $browsers ]] ||
     fail "Playwright browsers not found in $browsers; run: pnpm --dir web exec playwright install --only-shell chromium"
-  "$pg_bin/createdb" --host="$socket_dir" --port="$pg_port" --username="$pg_user" "$e2e_database"
 
-  e2e_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-e2e.XXXXXX")
-  chmod 700 -- "$e2e_tmp"
-  mkdir -m 700 -- "$e2e_tmp/home" "$e2e_tmp/tmp"
-  local env_vars=(
-    PATH="$PATH"
-    HOME="$e2e_tmp/home"
-    TMPDIR="$e2e_tmp/tmp"
-    LANG=C.UTF-8
-    DATABASE_URL="postgres://$pg_user@localhost:$pg_port/$e2e_database?host=$socket_dir"
-    PLAYWRIGHT_BROWSERS_PATH="$browsers"
-  )
+  e2e_tmp=$(mktemp -d "${TMPDIR:-/tmp}/croffle-e2e.XXXXXX") || exit 1
+  local env_vars=(PATH="$PATH" LANG=C.UTF-8 PLAYWRIGHT_BROWSERS_PATH="$browsers")
   if [[ -n ${CROFFLE_E2E_SCREENSHOTS:-} ]]; then
     env_vars+=(CROFFLE_E2E_SCREENSHOTS="$CROFFLE_E2E_SCREENSHOTS")
   fi
-  env -i "${env_vars[@]}" node web/e2e/demo.mjs
+  run_parallel "$jobs" "$e2e_tmp" start_e2e_part "${parts[@]}"
 }
 
 cargo nextest --version >/dev/null 2>&1 ||

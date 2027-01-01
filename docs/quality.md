@@ -227,7 +227,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 11 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
 | 12 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
 | 13 | Build, web | `pnpm --dir web run build` |
-| 14 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
+| 14 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `CROFFLE_E2E_PART=<part> node web/e2e/demo.mjs` for every part (with the environment below) |
 
 - **Codegen.** `cargo build`/`test` generate the Rust protobuf types; the web
   `dev`, `build`, `typecheck`, `test`, and `lint` scripts first generate the
@@ -687,11 +687,18 @@ prints a summary of the gates that passed. Gates, in order:
 - **End-to-end demo (gate 14).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
   `croffle-engine` (with `croffle-channel` beside it), the standalone
-  `croffle` for the node, and `web/dist`. The runner creates a
-  fresh database `croffle_e2e` in the throwaway cluster and runs the
-  script with an empty environment (`env -i`) except `PATH`, `LANG`, a
+  `croffle` for the node, and `web/dist`. It is split into independent
+  parts, which `node web/e2e/demo.mjs --parts` lists; the runner runs them
+  at the same time, at most one per core (at least two, or
+  `CROFFLE_E2E_JOBS`), prints the output of each once it ends, and fails if
+  any of them fails. Each part gets a
+  fresh database `croffle_e2e_<part>` in the throwaway cluster and an empty
+  environment (`env -i`) except `CROFFLE_E2E_PART`, `PATH`, `LANG`, a
   private `HOME` and `TMPDIR` under a fresh 0700 directory, `DATABASE_URL`,
-  `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. The
+  `PLAYWRIGHT_BROWSERS_PATH`, and, if set, `CROFFLE_E2E_SCREENSHOTS`. Every
+  part but `setup` starts from an account made over the engine's RPC
+  (`web/e2e/seed.mjs`) instead of repeating the steps `setup` and `ai`
+  check. What follows describes the parts together. Each
   engine listens on a random loopback port without `CROFFLE_AI` (so its
   bot starts not connected) and with an empty private directory in the
   run directory as its whole `PATH`,

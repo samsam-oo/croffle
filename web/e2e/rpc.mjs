@@ -182,8 +182,11 @@ function replyCollector() {
   };
 }
 
-/** One real authenticated call; never replay a sent mutation. */
-export async function callRpc(origin, key, method, body) {
+/**
+ * One real authenticated call, on the node or device `target` if the method
+ * takes one; never replay a sent mutation.
+ */
+export async function callRpc(origin, key, method, body, target = 0) {
   const input = body === undefined ? new Uint8Array() : encodeValue(body);
   if (input.length > 64 * 1024 * 1024) throw new Error("RPC input too large");
   const socket = new WebSocket(
@@ -227,6 +230,7 @@ export async function callRpc(origin, key, method, body) {
                   case: "invoke",
                   value: {
                     method,
+                    target: BigInt(target),
                     size: input.length,
                     data: input.length <= CHUNK ? input : new Uint8Array(),
                   },

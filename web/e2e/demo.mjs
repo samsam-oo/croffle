@@ -1,7 +1,19 @@
 /**
  * End-to-end demo of the M4 app against the real release binaries.
  *
- *   DATABASE_URL=postgres://... node web/e2e/demo.mjs
+ *   CROFFLE_E2E_PART=<part> DATABASE_URL=postgres://... node web/e2e/demo.mjs
+ *   node web/e2e/demo.mjs --parts
+ *
+ * The demo runs in independent parts (`PARTS`; `--parts` lists them): each
+ * run has one, with an engine, a database, ports, and a directory of its
+ * own, so the parts can run at the same time, as `pnpm quality` runs them.
+ * `setup` is the first run up to a working node, `ai` the AI accounts and
+ * the bot's settings up to the browser restart and the bot list's width,
+ * `desk` approvals, the screen viewer and a second device, `phone` the
+ * narrow screens, and `chats` the helper model, the chat explorer, and the
+ * way back to a disconnected browser. All but `setup` start from an account
+ * made over the engine's RPC (web/e2e/seed.mjs). What follows describes all
+ * parts together.
  *
  * Needs: `cargo build --workspace --release` (target/release/croffle-engine
  * and croffle), `pnpm --dir web run build` (web/dist), an empty
@@ -174,7 +186,8 @@
  * leaves the engine origin, carries a key in its URL, or sends a usage
  * report.
  *
- * All short runs pair through the form and create the first bot.
+ * CROFFLE_E2E_ONLY chooses a short run instead of a part. All short runs pair
+ * through the form and create the first bot.
  * With CROFFLE_E2E_ONLY=explorer, the run signs in to the fake Claude Code
  * in Settings, opened from the first draft, runs only the chat explorer
  * journey, and ends. With CROFFLE_E2E_ONLY=learning, it runs only the
@@ -267,6 +280,7 @@ import {
   waitForRpc,
   watchRpc,
 } from "./rpc.mjs";
+import { seedAi, seedBot, seedGrant, seedOwner } from "./seed.mjs";
 import { checkMarkdownTables } from "./tables.mjs";
 import {
   closeOptions,
@@ -285,6 +299,9 @@ const BIN_DIR = path.join(REPO, "target", PROFILE);
 const ENGINE_BIN = path.join(BIN_DIR, `croffle-engine${EXE}`);
 const NODE_BIN = path.join(BIN_DIR, `croffle${EXE}`);
 const WEB_ROOT = path.join(REPO, "web/dist");
+/** The part of the demo to run; the short runs all belong to the first. */
+const PART =
+  process.env.CROFFLE_E2E_PART || (process.env.CROFFLE_E2E_ONLY ? "setup" : "");
 
 /**
  * Upper bound for the whole run, including startup and cleanup: a complete run
@@ -535,6 +552,10 @@ async function preflight() {
   check(
     ["release", "debug"].includes(PROFILE),
     "CROFFLE_E2E_PROFILE must be release or debug",
+  );
+  check(
+    Object.hasOwn(PARTS, PART),
+    `CROFFLE_E2E_PART must be one of ${Object.keys(PARTS).join(", ")}`,
   );
   const binaries = ["learning", "keyboard", "gestures"].includes(
     process.env.CROFFLE_E2E_ONLY,
@@ -7603,7 +7624,11 @@ async function launchPersistent(profile, origin) {
   return context;
 }
 
-async function demo(work) {
+/**
+ * Starts the engine, the mock VNC server, and the browser of device 1, which
+ * shows the sign-in page, in the private directory `work`.
+ */
+async function startApp(work) {
   const shots = await screenshotDir();
   childHome = path.join(work, "home");
   await fs.mkdir(childHome, { mode: 0o700 });
@@ -7636,15 +7661,109 @@ async function demo(work) {
     ),
   );
 
-  // Device 1 pairs through the form, in a browser profile that is reopened
-  // later to prove the key survives a restart.
+  // A browser profile that is reopened later to prove the key survives a
+  // restart.
   const profile = path.join(work, "profile");
-  let context = await launchPersistent(profile, origin);
+  const context = await launchPersistent(profile, origin);
   cleanups.push(() => context.close());
-  let page = context.pages()[0] ?? (await context.newPage());
+  const page = context.pages()[0] ?? (await context.newPage());
   diagnostics.push(() => pageNotes(page));
   await page.goto(origin);
   await visible(signInPage(page));
+  return {
+    shots,
+    tag,
+    tools,
+    aiHome,
+    engineEnv,
+    origin,
+    rfb,
+    profile,
+    context,
+    page,
+  };
+}
+
+/** Runs the paired node, whose screen is the mock VNC server `rfb`. */
+function startNode(rfb) {
+  const node = service(
+    "croffle run",
+    NODE_BIN,
+    ["run"],
+    childEnv({
+      CROFFLE_NODE_SCOPES: "shell,files,screen",
+      CROFFLE_VNC_PORT: String(rfb.port),
+    }),
+  );
+  cleanups.push(() => stopService(node));
+  return node;
+}
+
+/** Pairs the node with the one-time `link`; returns its ID and the output. */
+async function pairNode(link) {
+  const paired = await run("croffle pair", NODE_BIN, ["pair", "--no-daemon"], {
+    env: childEnv({}),
+    input: `${link}\n`,
+  });
+  const nodeId = Number(/paired node (\d+) /.exec(paired)?.[1]);
+  check(Number.isSafeInteger(nodeId) && nodeId > 0, "node id not reported");
+  return { nodeId, paired };
+}
+
+/**
+ * Pairs device 1 with an account that has the bot croffle and no chats, on
+ * the light theme with usage reports off: what the setup part checks step by
+ * step, made by a device that is revoked again. With `ai`, both fake accounts
+ * are signed in, the bot has `MODEL_ORDER` and Manual approvals, as the AI
+ * part leaves them, and the node runs with every scope.
+ */
+async function seedApp({ page, engineEnv, origin, tools, rfb }, { ai }) {
+  const link = (kind) => pairingLink(engineEnv, origin, kind);
+  const { id, key } = await seedOwner(await link("device"));
+  const botId = await seedBot(origin, key);
+  let node;
+  if (ai) {
+    await installFakeClis(tools);
+    await seedAi(origin, key, botId, tools, (claude, codex) => [
+      { provider: "claude", account_id: claude, model: "", effort: "high" },
+      { provider: "claude", account_id: claude, model: "e2e-model" },
+      {
+        provider: "codex",
+        account_id: codex,
+        model: CODEX_FAST.id,
+        effort: CODEX_TOP,
+        fast: true,
+      },
+    ]);
+    const { nodeId } = await pairNode(await link("node"));
+    node = { nodeId, process: startNode(rfb) };
+    await seedGrant(origin, key, nodeId);
+  }
+  await page.goto(await link("device"));
+  await ready(page, { draft: true });
+  await chooseTheme(page, "Light");
+  await run("croffle-engine revoke", ENGINE_BIN, ["revoke", String(id)], {
+    env: engineEnv,
+  });
+  log("the part starts from a seeded account");
+  return node;
+}
+
+/** Sends `text` on the bot's first model and waits for the one reply. */
+async function firstChat(page, text) {
+  await send(page, text);
+  await visible(
+    conversation(page).getByText(fakeReply(text, { effort: "high" }), {
+      exact: true,
+    }),
+  );
+}
+
+/** The first run up to a working node, before any AI account. */
+async function checkSetup(app) {
+  const { shots, tag, tools, aiHome, engineEnv, origin, rfb, context, page } =
+    app;
+  // Device 1 pairs through the form.
   check(
     (await pairingField(page).count()) === 0,
     "manual entry opened by default",
@@ -7785,12 +7904,7 @@ async function demo(work) {
   log("an unpaired browser refused the app's node link");
 
   const nodeState = defaultNodeState();
-  const paired = await run("croffle pair", NODE_BIN, ["pair", "--no-daemon"], {
-    env: childEnv({}),
-    input: `${nodeLink}\n`,
-  });
-  const nodeId = Number(/paired node (\d+) /.exec(paired)?.[1]);
-  check(Number.isSafeInteger(nodeId) && nodeId > 0, "node id not reported");
+  const { nodeId, paired } = await pairNode(nodeLink);
   const nodes = (await devices(engineEnv)).filter(
     (entry) => entry.kind === "node",
   );
@@ -7813,18 +7927,7 @@ async function demo(work) {
   await nodeSettings.close();
   await assertNoKeyInDom(page, "after Add node closed");
 
-  const keep = path.join(childHome, "e2e-keep.txt");
-  await fs.writeFile(keep, "kept until an approved removal\n");
-  const node = service(
-    "croffle run",
-    NODE_BIN,
-    ["run"],
-    childEnv({
-      CROFFLE_NODE_SCOPES: "shell,files,screen",
-      CROFFLE_VNC_PORT: String(rfb.port),
-    }),
-  );
-  cleanups.push(() => stopService(node));
+  startNode(rfb);
 
   const pendingNodes = await openPendingNodes(page, "the paired app");
   await settled(pendingNodes.dialog, "Settings from the badge");
@@ -7927,6 +8030,23 @@ async function demo(work) {
     "a risky command asked for approval by default",
   );
   log("a risky command ran without approval by default");
+}
+
+/**
+ * The AI accounts, the bot's models and policies, and what one chat picks of
+ * them, ending with a browser restart and the resized bot list.
+ */
+async function checkAi(app) {
+  const { shots, tag, tools, aiHome, origin, profile } = app;
+  let { context, page } = app;
+  await seedApp(app, { ai: false });
+  const chat = conversation(page);
+  await send(page, `e2e unanswered ${tag}`);
+  await visible(
+    chat
+      .getByText("No AI account could answer. Check AI Accounts in Settings.")
+      .first(),
+  );
 
   await installFakeClis(tools);
   await connectAi(page, context, origin, aiHome, shots);
@@ -8133,8 +8253,6 @@ async function demo(work) {
     "an account and model, effort, and Fast mode picked for the chat from the CLI's own list applied to it until Default was chosen",
   );
 
-  // Manual in Bot settings applies to the bot's next action: a risky action
-  // is denied first, then approved; only the approved one reaches the node.
   await setManualApprovals(page);
   await checkLearning(page, shots);
   await checkBotLook(page, {
@@ -8147,6 +8265,76 @@ async function demo(work) {
     screenshot: (target, name) => screenshot(target, shots, name),
   });
   log(`${LEAD}'s look was chosen, saved and taken off again`);
+
+  // Browser restart: the same profile is online again without pairing. A
+  // model picked for the chat is left in place, as only this page keeps it;
+  // the dark theme chosen before it is kept on this browser.
+  await pickChatModel(page, CHAT_CLAUDE, "E2E Claude", CLAUDE_PLAIN.label);
+  await chooseTheme(page, "Dark");
+  await assertTheme(page, "dark", "before restart");
+  await until("the chat's own model before restart", () => chatOnly(page));
+  assertNoProblems("before restart");
+  await context.close();
+  context = await launchPersistent(profile, origin);
+  cleanups.push(() => context.close());
+  page = context.pages()[0] ?? (await context.newPage());
+  diagnostics.push(() => pageNotes(page));
+  await page.goto(origin);
+  await ready(page);
+  check((await signInPage(page).count()) === 0, "restart asked to sign in");
+  await assertTheme(page, "dark", "after restart");
+  await assertKeyStored(page, "after restart");
+  await chooseTheme(page, "Light");
+  await assertTheme(page, "light", "after restart");
+  for (const text of [echo, fakeReply(echo, { effort: "high" })]) {
+    await countIs(
+      "the replayed conversation",
+      conversation(page).getByText(text, { exact: true }),
+      1,
+    );
+  }
+  await visible(
+    conversation(page).getByText(
+      fakeReply(picked, { model: CLAUDE_FAST.id, effort: "high" }),
+      { exact: true },
+    ),
+  );
+  await countIs(
+    "the replayed unanswered message",
+    conversation(page).getByText(`e2e unanswered ${tag}`, { exact: true }),
+    1,
+  );
+  // The chat's own model lived in the page's memory only.
+  await visible(chatPicker(page, `E2E Claude · ${AUTO}`));
+  check(
+    !(await chatOnly(page)),
+    "the chat's own model survived a browser restart",
+  );
+  log("device key and theme survived a browser restart; the chat replayed");
+
+  // The bot list is resized and put back on its default.
+  await checkPaneResize(page, {
+    stage: "the paired app",
+    ready: () => ready(page),
+    log,
+  });
+  await assertKeyStored(page, "after resizing the bot list");
+  assertNoProblems("after resizing the bot list");
+}
+
+/** Actions on the node, its screen on a wide window, and a second device. */
+async function checkDesk(app) {
+  const { shots, tag, engineEnv, origin, rfb, page } = app;
+  const chat = conversation(page);
+  await seedApp(app, { ai: true });
+  const firstDevices = await devices(engineEnv);
+  const echo = `e2e echo ${tag}`;
+  await firstChat(page, echo);
+
+  // The bot's approvals are Manual: a risky action is denied first, then
+  // approved; only the approved one reaches the node.
+  const keep = path.join(childHome, "e2e-keep.txt");
+  await fs.writeFile(keep, "kept until an approved removal\n");
   const removal = "/run rm -f e2e-keep.txt";
   const pending = chat.getByRole("article", {
     name: "Approval needed",
@@ -8320,60 +8508,13 @@ async function demo(work) {
   await deviceSettings.close();
   await second.close();
   log("device 2 was revoked from the app and lost access");
+}
 
-  // Browser restart: the same profile is online again without pairing. A
-  // model picked for the chat is left in place, as only this page keeps it;
-  // the dark theme chosen before it is kept on this browser.
-  await pickChatModel(page, CHAT_CLAUDE, "E2E Claude", CLAUDE_PLAIN.label);
-  await chooseTheme(page, "Dark");
-  await assertTheme(page, "dark", "before restart");
-  await until("the chat's own model before restart", () => chatOnly(page));
-  assertNoProblems("before restart");
-  await context.close();
-  context = await launchPersistent(profile, origin);
-  page = context.pages()[0] ?? (await context.newPage());
-  await page.goto(origin);
-  await ready(page);
-  check((await signInPage(page).count()) === 0, "restart asked to sign in");
-  await assertTheme(page, "dark", "after restart");
-  await assertKeyStored(page, "after restart");
-  await chooseTheme(page, "Light");
-  await assertTheme(page, "light", "after restart");
-  for (const text of [echo, fakeReply(echo, { effort: "high" })]) {
-    await countIs(
-      "the replayed conversation",
-      conversation(page).getByText(text, { exact: true }),
-      1,
-    );
-  }
-  await visible(
-    conversation(page).getByText(
-      fakeReply(picked, { model: CLAUDE_FAST.id, effort: "high" }),
-      { exact: true },
-    ),
-  );
-  await countIs(
-    "the replayed unanswered message",
-    conversation(page).getByText(`e2e unanswered ${tag}`, { exact: true }),
-    1,
-  );
-  // The chat's own model lived in the page's memory only.
-  await visible(chatPicker(page, `E2E Claude · ${AUTO}`));
-  check(
-    !(await chatOnly(page)),
-    "the chat's own model survived a browser restart",
-  );
-  log("device key and theme survived a browser restart; the chat replayed");
-
-  // The bot list is resized and put back on its default, so the checks and
-  // screenshots after this see the default layout.
-  await checkPaneResize(page, {
-    stage: "the paired app",
-    ready: () => ready(page),
-    log,
-  });
-  await assertKeyStored(page, "after resizing the bot list");
-  assertNoProblems("after resizing the bot list");
+/** The app on a 390px and a 320px screen. */
+async function checkPhone(app) {
+  const { shots, tag, rfb, page } = app;
+  await seedApp(app, { ai: true });
+  await firstChat(page, `e2e echo ${tag}`);
 
   // A narrow window shows the open chat; the list is behind it.
   await page.setViewportSize(NARROW);
@@ -8409,7 +8550,16 @@ async function demo(work) {
     shots,
     shot: "settings-model-order-320",
   });
-  await page.setViewportSize(DESKTOP);
+}
+
+/**
+ * Many chats with two bots, and then the way back: no AI accounts, no node,
+ * and a disconnected browser.
+ */
+async function checkChats(app) {
+  const { shots, tag, aiHome, engineEnv, rfb, page } = app;
+  const { nodeId, process: node } = await seedApp(app, { ai: true });
+  await firstChat(page, `e2e echo ${tag}`);
   await checkHelperModel(page, tag, shots);
   // The chat explorer while Claude Code answers; it adds the bot Scout and
   // ends on a chat of croffle.
@@ -8476,7 +8626,24 @@ async function demo(work) {
   await visible(signInPage(page));
   await assertTheme(page, "light", "after disconnect and reload");
   log("disconnect removed the stored key and kept the theme");
+}
 
+/**
+ * The parts of the demo. Each has an engine, a database, ports, and a
+ * directory of its own, so they can run at the same time.
+ */
+const PARTS = Object.freeze({
+  setup: checkSetup,
+  ai: checkAi,
+  desk: checkDesk,
+  phone: checkPhone,
+  chats: checkChats,
+});
+
+async function demo(work) {
+  const app = await startApp(work);
+  await PARTS[PART](app);
+  const { rfb } = app;
   check(rfb.stats.failure === null, `mock VNC: ${String(rfb.stats.failure)}`);
   assertNoProblems("end of run");
 }
@@ -8498,6 +8665,9 @@ async function cleanup() {
 
 async function report(error) {
   log(`FAILED: ${error instanceof Error ? error.message : String(error)}`);
+  if (problems.length > 0) {
+    log(`problems seen: ${[...new Set(problems)].join("; ")}`);
+  }
   for (const probe of diagnostics) {
     const note = await Promise.race([
       probe().catch(
@@ -8557,4 +8727,8 @@ async function main() {
   process.exit(status);
 }
 
-await main();
+if (process.argv[2] === "--parts") {
+  process.stdout.write(`${Object.keys(PARTS).join("\n")}\n`);
+} else {
+  await main();
+}
