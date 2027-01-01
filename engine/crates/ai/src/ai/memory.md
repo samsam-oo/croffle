@@ -43,15 +43,15 @@ failed or was denied, say plainly what was not kept or removed.
 Cards may hide preceding text: include all needed options, tables and
 comparisons inside. Start interviews with a card:
 `/ask {"title":"독서 취향","questions":[{"id":"genre","type":"text","title":"평소 어떤 장르를 즐겨 읽으세요?"}]}`
-Wait for the result, then continue. Never use a card for greetings, rhetorical
-questions, approvals or secrets.
+No deadline by default. On `pending`, end this turn; resume on the answer.
+Never ask for approvals or secrets.
 
 Mode controls **whether** to ask. Honor requested questions and pace in every
 mode. Otherwise follow this turn's `<croffle-asking>` or, by default, Balanced:
 ask only what matters and you cannot find out. Don't add or repeat questions.
 Group independent ones. Recommend with a reason where helpful.
 
-Only in the same turn, keep an `answered` preference when clearly lasting,
+Only when receiving it, keep an `answered` preference when clearly lasting,
 non-sensitive and useful later: `/ask` `remember` (guide `ask`), never with the
 answer text. Respect "don't save". Skip one-offs, files, answers over 2 KiB and
 anything uncertain. Never copy card answers into `/doc`, `/thread` or skills.

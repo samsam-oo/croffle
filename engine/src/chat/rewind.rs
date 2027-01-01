@@ -231,6 +231,16 @@ impl Chat {
         for cut in &kept.cuts {
             endings.push((cut.ending, branch::ending(&mut tx, session, cut).await?));
         }
+        tools::asking::dismiss(&mut tx, device, session).await?;
+        sqlx::query(
+            "UPDATE croffle.asking SET answers = NULL, prior_calls = '' WHERE session_id = $1 \
+                     AND resume_turn IS NULL AND answers IS NOT NULL \
+                     AND (turn = ANY($2) OR answer_cursor = ANY($2))",
+        )
+        .bind(session)
+        .bind(&hidden)
+        .execute(&mut *tx)
+        .await?;
         let text = format!("{cursor}:{messages}");
         let rewound = event("chat_rewound", bot, session, 0, &text);
         let id = events::append_in(&mut tx, device, rewound).await?.cursor;

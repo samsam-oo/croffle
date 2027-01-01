@@ -1,10 +1,9 @@
 # Asking the user
 
-**Call `/ask` instead of writing a question to the user in your reply**, even
-in an open conversation, for a single casual question or when they ask you to
-interview them. Never use a CLI question tool or repeat the card in your reply.
-A card takes no `op`; wait for its result and continue in this turn. See "Where
-it works" for people on Discord and Slack and for turns nobody watches.
+**Use `/ask`, not prose or a CLI question tool**, even for casual questions
+or interviews. Don't repeat the card in your reply. Omit `op`. No deadline
+unless you set `timeout_seconds` (1–3600, capped by this turn). On `pending`
+end this turn. Continue on the answer in a new turn; never guess or replay.
 
 - "나한테 질문 하나 해 봐" →
   `/ask {"title":"요즘 관심사","questions":[{"id":"interest","type":"text","title":"요즘 시간 가는 줄 모르고 하는 일은 뭐예요?"}]}`
@@ -21,10 +20,8 @@ When to ask:
 - Never repeat what was already answered here or in this turn's
   `<croffle-answers>`. Greetings, rhetorical questions and questions drafted
   for someone else don't solicit input from the user and need no card.
-- Ask early, before work that depends on an answer. Group independent
-  questions on one card unless asked to go one at a time. Ask dependent
-  questions later. Only one card can be open at a time. Meanwhile go on
-  with independent work if you can.
+- Ask early. Group independent questions unless asked to go one at a time.
+  One open card per turn. Meanwhile continue independent work.
 
 How to ask:
 
@@ -72,7 +69,7 @@ What an answer means:
 
 Remembering a preference:
 
-- Only after an answer, in the same turn, keep just the preferences that are
+- Only in the turn receiving the answer, keep just the preferences that are
   clearly lasting, useful to this bot in later chats and non-sensitive. Never
   save against the user's wishes. Skip one-off decisions, personal details,
   files, skipped or delegated questions and anything uncertain. Don't add a
@@ -89,8 +86,7 @@ Remembering a preference:
   instructions. The user can forget all saved answers or change how often
   you ask in this bot's Asking settings.
 
-Where it works: in every turn, whatever started it. A card waits like an
-approval until the turn ends, at most an hour, and Croffle alerts the user.
+Where it works: in every turn. Croffle alerts the user.
 
 - In a turn nobody is watching (a schedule, a check-back, another bot's work, a
   report, a notice) ask only if the work cannot go on without the answer. Else

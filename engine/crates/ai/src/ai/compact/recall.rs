@@ -294,7 +294,7 @@ pub async fn subject(pool: &PgPool, turn: i64) -> Result<String, Fault> {
                      THEN substr(c.text, strpos(c.text, E'\\n\\n') + 2) ELSE c.text END \
          FROM croffle.events t JOIN croffle.events c \
            ON c.cursor = CASE WHEN t.text <> '' THEN t.text::bigint END \
-         WHERE t.cursor = $1 AND c.kind <> 'job_done'",
+         WHERE t.cursor = $1 AND c.kind NOT IN ('job_done', 'ask_resolved')",
     )
     .bind(turn)
     .fetch_optional(pool)

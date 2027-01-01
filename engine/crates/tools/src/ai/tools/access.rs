@@ -143,6 +143,14 @@ impl Access {
         used.map_or(Self::Turn, Self::Lanes)
     }
 
+    /// A call not known to be safe to repeat after a question.
+    pub fn exclusive(&self) -> bool {
+        match self {
+            Self::Turn => true,
+            Self::Lanes(uses) => uses.iter().any(|lane| lane.alone),
+        }
+    }
+
     /// Whether the two may not run at the same time.
     pub fn conflicts(&self, other: &Self) -> bool {
         self.any(other, true, |one, two| {

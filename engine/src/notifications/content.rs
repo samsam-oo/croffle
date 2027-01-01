@@ -94,7 +94,9 @@ const SOURCE: &str = concat!(
         ON e.kind = 'ask_requested' AND q.request_id = e.text \
         AND q.session_id = e.session_id AND q.status = 'pending' \
         AND (q.room IS NOT NULL OR (q.bot_id = e.bot_id AND q.turn = t.cursor \
-            AND q.expires_at > now())) \
+            AND (q.expires_at IS NULL OR q.expires_at > now()) \
+            AND NOT (s.cancel_requested AND (q.turn IS NOT DISTINCT FROM s.ai_turn \
+                OR q.turn = ANY(s.parallel_turns))))) \
     LEFT JOIN LATERAL ( \
         SELECT i.text FROM croffle.events i \
         WHERE e.kind = 'assistant' AND e.text !~ '\\S' \

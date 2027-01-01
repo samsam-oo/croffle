@@ -36,7 +36,9 @@ pub(super) async fn retire(
              OR EXISTS (SELECT 1 FROM croffle.approvals \
                         WHERE session_id = ANY($2) AND state = 'pending') \
              OR EXISTS (SELECT 1 FROM croffle.asking \
-                        WHERE session_id = ANY($2) AND status = 'pending' AND expires_at > now())",
+                        WHERE (session_id = ANY($2) OR bot_id = $1) AND turn IS NOT NULL \
+                          AND ((status = 'pending' AND (expires_at IS NULL OR expires_at > now())) \
+                            OR (answers IS NOT NULL AND resume_turn IS NULL)))",
     )
     .bind(bot)
     .bind(sessions)
@@ -92,6 +94,9 @@ pub(super) async fn retire_chats(
     /// IDs start at 1.
     const NO_BOT: i64 = 0;
     for statement in [
+        "UPDATE croffle.asking SET status = 'interrupted', closed_at = now(), prior_calls = '' \
+         WHERE session_id = ANY ($1) AND turn IS NOT NULL AND status = 'pending'",
+        "UPDATE croffle.asking SET answers = NULL, prior_calls = '' WHERE session_id = ANY ($1) AND answers IS NOT NULL",
         "DELETE FROM croffle.skill_reviews WHERE session_id = ANY ($1)",
         "DELETE FROM croffle.schedules WHERE session_id = ANY ($1)",
     ] {

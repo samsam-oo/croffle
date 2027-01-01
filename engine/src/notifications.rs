@@ -78,8 +78,8 @@
 //! chats and delegated work included, since only a device can answer or decide
 //! them.
 //! A question is an `ask_requested` event, whose text names its row
-//! in `croffle.asking`, for as long as that row is `pending` and before its
-//! deadline: one that was answered on any device, cancelled, or expired
+//! in `croffle.asking`, for as long as that row is `pending` and before any
+//! explicit deadline: one that was answered on any device, cancelled, or expired
 //! sends nothing more. An approval is an `approval_requested` event.
 //! It is sent while it is `pending` and the AI turn it is bound to, if any,
 //! runs. The log is read from its end at startup, so nothing is ever sent
