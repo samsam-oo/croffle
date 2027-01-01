@@ -31,7 +31,7 @@ import { sameElements } from "./kept";
 import { looksLikeCode, MARKDOWN, PLACEHOLDER } from "./markdownOptions";
 import { PlainText } from "./PlainText";
 import { safeHref } from "./safeHref";
-import { TableBlock } from "./TableBlock";
+import { TableBlock, TableCorner } from "./TableBlock";
 import { tableContent } from "./tableContent";
 import { reveal } from "./text";
 
@@ -268,7 +268,7 @@ function table(node: Table, context: Context): ReactNode {
           key={index}
           scope="col"
           className={cn(
-            "bg-current/10 px-2 py-1 align-top markdown-strong",
+            "markdown-strong",
             align === "center" && "text-center",
             align === "right" && "text-right",
             align !== "center" && align !== "right" && "text-left",
@@ -280,7 +280,6 @@ function table(node: Table, context: Context): ReactNode {
         <td
           key={index}
           className={cn(
-            "px-2 py-1 align-top",
             align === "center" && "text-center",
             align === "right" && "text-right",
           )}
@@ -298,19 +297,23 @@ function table(node: Table, context: Context): ReactNode {
       }),
     );
   return (
-    <TableBlock closed={ended(node, context)} copy={copy}>
-      <table ref={tableSource(copy)} className="w-max border-collapse">
+    <TableBlock>
+      <table ref={tableSource(copy)} className="markdown-table w-max">
         {head === undefined ? null : (
           <thead>
-            <tr>{cells(head, true)}</tr>
+            <tr>
+              <TableCorner closed={ended(node, context)} copy={copy} />
+              {cells(head, true)}
+            </tr>
           </thead>
         )}
         {body.length === 0 ? null : (
           <tbody>
             {body.map((row, index) =>
               unseen(row, context) ? null : (
-                // Alternate rows take a tint instead of rules between them.
-                <tr key={index} className="even:bg-current/5">
+                <tr key={index}>
+                  {/* The number is drawn, not written: no copy has it. */}
+                  <td />
                   {cells(row, false)}
                 </tr>
               ),

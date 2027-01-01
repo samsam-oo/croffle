@@ -2300,12 +2300,131 @@
 }
 
 /*
- * Markdown tables in messages and documents share one native scroll viewport.
- * Leave room to read around a tall table, including in a short phone viewport.
- * Width and the copy button's gutter stay with TableBlock.
+ * Markdown tables in messages and documents, drawn as a sheet. `markdown-sheet`
+ * is the frame, around one native scroll viewport which leaves room to read
+ * around a tall table, including in a short phone viewport.
  */
+@utility markdown-sheet {
+  --sheet-line: color-mix(in oklab, var(--foreground) 20%, transparent);
+  --sheet-shade: color-mix(in oklab, var(--foreground) 16%, transparent);
+
+  position: relative;
+  width: max-content;
+  max-width: 100%;
+  overflow: clip;
+  border: 1px solid var(--sheet-line);
+  border-radius: var(--radius-lg);
+
+  /* More of the table lies past the right edge. */
+  &[data-after]::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    right: 0;
+    z-index: 3;
+    width: 0.5rem;
+    background: linear-gradient(to left, var(--sheet-shade), transparent);
+    pointer-events: none;
+  }
+
+  /* And past the numbers of its rows, which stay. */
+  &[data-before] tr > :first-child::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 100%;
+    width: 0.5rem;
+    background: linear-gradient(to right, var(--sheet-shade), transparent);
+    pointer-events: none;
+  }
+}
+
 @utility markdown-table-scroll {
   max-height: min(24rem, calc(var(--viewport-height, 100dvh) / 2));
+}
+
+/*
+ * Its cells draw the line on their right and below them: borders that collapse
+ * would not move with the head and the numbers, which stay at their edges.
+ */
+@utility markdown-table {
+  border-spacing: 0;
+  border-collapse: separate;
+  counter-reset: sheet-row;
+
+  & tr > * {
+    padding: 0.375rem 0.625rem;
+    vertical-align: top;
+    background-color: var(--background);
+    border: 0 solid var(--sheet-line);
+    border-right-width: 1px;
+    border-bottom-width: 1px;
+  }
+
+  & tr > :last-child {
+    border-right-width: 0;
+  }
+
+  & > :last-child > tr:last-child > * {
+    border-bottom-width: 0;
+  }
+
+  & thead > tr > * {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background-color: var(--secondary);
+  }
+
+  & tr > :first-child {
+    position: sticky;
+    left: 0;
+    min-width: 2.25rem;
+    text-align: center;
+    color: var(--muted-foreground);
+    background-color: var(--secondary);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  & thead > tr > :first-child {
+    z-index: 2;
+  }
+
+  & tbody > tr {
+    counter-increment: sheet-row;
+  }
+
+  & tbody > tr > :first-child::before {
+    content: counter(sheet-row);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/*
+ * The button that is the corner cell of such a table. A finger may press a
+ * little beside it as well, up to the usual 44px.
+ */
+@utility sheet-corner {
+  &[data-slot="button"] {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    border-radius: 0;
+    outline-offset: -2px;
+  }
+
+  @media (pointer: coarse) {
+    &::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+  }
 }
 
 /*

@@ -20,6 +20,14 @@ function html(element: Element | undefined): string {
   return (element?.innerHTML ?? "").replace(/_r_\w+_/gu, "");
 }
 
+/** The text written in the message, without the copy button of a table. */
+function written(container: Element): string {
+  const copy = container.cloneNode(true);
+  if (!(copy instanceof Element)) return "";
+  for (const corner of copy.querySelectorAll("thead td")) corner.remove();
+  return copy.textContent;
+}
+
 describe("Markdown while revealed", () => {
   it.each<readonly [string, string]>([
     ...BLOCKS,
@@ -35,7 +43,7 @@ describe("Markdown while revealed", () => {
     let before = "";
     for (let length = 1; length <= text.length; length += 1) {
       rerender(<Markdown text={text} length={length} />);
-      const now = container.textContent;
+      const now = written(container);
       expect(now.startsWith(before)).toBe(true);
       before = now;
     }
@@ -359,9 +367,7 @@ describe("Markdown with a leading mention", () => {
     expect(marks).toHaveLength(1);
     expect(marks[0]?.textContent).toBe(label);
     expect(container.querySelector("strong")).toBeNull();
-    // Beside a table is its copy button.
-    const written = container.querySelector("table") ?? container;
-    expect(written.textContent).toBe(shown);
+    expect(written(container)).toBe(shown);
   });
 
   it("keeps the rest of the message as Markdown", () => {
