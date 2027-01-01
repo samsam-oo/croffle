@@ -1752,10 +1752,11 @@ like tabs, in an order you set and your devices share (proposed
   and inline PNG or JPEG images, not linked files or a running agent. See
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).
 - **Titles** for private bot chats are made in the background from that
-  first message. Rename a chat with F2 or from "Actions for <title>";
-  your name always stays.
+  first message. Rename a chat with F2 or from its menu: right-click it, or
+  touch and hold it on a phone. Your name always stays.
 - **Order, pins, and folders:** drag a chat, shared room or folder to
-  reorder the list (long press first on a phone). Your order follows your
+  reorder the list (on a phone hold it until its menu opens, then move on), or
+  choose "Move to folder" in a chat's menu. Your order follows your
   account across devices. It doesn't change anyone else's list or post
   anything in a room. You can drop anywhere across the list,
   even in the indent beside nested chats. A line shows where it will go.
@@ -1793,8 +1794,8 @@ like tabs, in an order you set and your devices share (proposed
   "Undo" reverses both filing and ordering,
   even if only the order changed. Use it before the notice disappears.
 - **Archive** removes a private bot chat and its messages from the main list
-  and ordinary chat search without deleting them. Use the archive icon on its row or, on a
-  phone or touch screen, "Archive" in "Actions for <title>". "Undo" in the
+  and ordinary chat search without deleting them. Use the archive icon on its row or "Archive"
+  in its menu. "Undo" in the
   notice, shown for 2.5 seconds, or Settings → Archived chats brings
   it back; until then it cannot be opened.
   Archiving a folder hides its whole branch, including shared rooms,
@@ -3179,9 +3180,10 @@ with a real AI CLI.
 Right-click anywhere, or press Shift+F10 or the context-menu key, for a menu
 that fits the place (proposed
 [ADR 0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md)):
-a chat, a message, selected text, a link, a picture, a code block or table, a
-text field, or an empty place. On a touch screen, touch and hold a chat, a
-message, a link or a picture.
+a chat, a folder, a bot, a message, selected text, a link, a picture, a file, a
+code block or table, or a text field. An empty place has none
+([ADR 0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md), proposed). On a touch screen, touch and hold a chat, a folder, a message, a
+link or a picture.
 
 - "Paste" needs the browser's permission to read the clipboard. Without it, as
   over plain HTTP and in most app windows, a note names the keys to press.
@@ -3599,8 +3601,8 @@ scroll a long draft or its suggestions. The
 area around the page, the status bar, and the keyboard follow the app's
 light or dark theme. The page as a whole neither bounces nor, unless you
 zoom in, scrolls, while lists in it do. A long press on a
-chat or folder picks it up; its "…" button and the menu button of the
-chat list open their menus on a tap or a long press. The iPhone app asks
+chat or folder opens its menu, and a finger that moves on drags it instead; the
+menu button of the chat list opens its menu on a tap or a long press. The iPhone app asks
 for selection feedback on each bottom tab tap. Other haptics mark a
 message you send, a chat or folder picked up, a menu opened by touch,
 and the first pairing; the one for picking up is the firmest. The

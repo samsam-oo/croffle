@@ -230,8 +230,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   the "Quick actions" and right-click notes of 2026-12-20. Settings → Shortcuts
   lists and changes the keyboard shortcuts on this device, among them new ones
   for moving between chats, Inbox, pin, archive, model, screen and stop. In
-  control of a live browser a right click goes to its page. Not verified in the
-  real apps or on phones.
+  control of a live browser a right click goes to its page. Since [0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md)
+  (owner-confirmed, 2027-01-01) each place has only its own actions: a message, a
+  chat, a folder, a bot, the message field, a link, a picture or file, and code or
+  a table. An empty place has no menu. Not verified in the real apps or on phones.
 
 - **Titles first, tables to copy, failures of the last call**
   ([ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md),
@@ -1021,7 +1023,8 @@ tied to a single bot: one node holds separate sessions for several bots.
     bouncing or scrolling. In addition to bottom tab taps, haptics mark a message
     the user sends, a row picked up
     with a long press, a menu opened by touch (the chat list's menu button
-    and a row's "…" button also open on a long press), and the first
+    also opens on a long press, and since 0428 so does a row, which a finger that
+    moves on picks up), and the first
     pairing (approved by the owner on 2026-12-22; the missing bar, closing
     the keyboard, and its theme seen in the iOS 26.5 simulator; on a real
     iPhone the owner felt no haptic when picking up a row, which since has
@@ -2565,8 +2568,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   2026-12-30; proposed
   [0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)). An
   archive icon archives a chat, on mobile (narrower than 64rem, or touch)
-  only "Archive" in "Actions for <title>" (owner direction, 2026-12-22;
-  proposed [0103](docs/adr/0103-compact-mode-for-the-chat-list.md));
+  only "Archive" in its menu (owner direction, 2026-12-22;
+  proposed [0103](docs/adr/0103-compact-mode-for-the-chat-list.md)). On touch
+  screens the "…" button is gone: holding a chat or folder opens its menu and
+  moving on drags it, and the ring for a bot at work is on the chat's picture
+  ([0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md), owner-directed 2027-01-01);
   "Undo" in a notice that floats at the bottom of the list, directly above
   "Settings", brings it back, and `×` only dismisses the notice (owner
   correction, 2026-12-22). A bot's
@@ -2576,7 +2582,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   level; moving a folder can nest it up to eight levels deep.
   The engine keeps one manual order per account across devices. Drag
   shared rooms before or after other rooms, private chats or folders at
-  any level (long press on touch). Drop on the middle of a folder to
+  any level (on touch hold and move on), or choose "Move to folder" in a chat's
+  menu. Drop on the middle of a folder to
   move inside, or beside a top-level item to move back out. This changes
   no other account's list and posts nothing in the room
   ([0222](docs/adr/0222-private-order-for-shared-rooms.md) and
@@ -4753,6 +4760,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Several group members answering at once | proposed | Directed by the owner on 2026-12-20 ([0064](docs/adr/0064-several-group-members-answering-at-once.md)) after group chats felt too passive: `@all` and several leading mentions in one group message, with real concurrent replies chosen over sequential ones. The owner was unsure about messages without a mention. Drafted, not owner-approved: the lead stays the default and invites others with its own leading mentions when the request naturally calls for it, without announcing rules; `@all` exactly lowercase for every member, lead first, with a member named `all` reached by ID; mentions deduplicated in order; an unknown or ambiguous mention anywhere in the prefix refused with `invalid` before storing; one `user` event under the first addressed bot and one `ai_started` per member in one transaction; one live turn per bot as one batch under the single lease and queue, with migration `0031` `sessions.parallel_turns`; independent failures and time limits; Stop stopping the whole batch; one follow-up wave, from the reply to a single-member message only; a typed node command for several members refused; each member using its own saved model order, with any model choice refused, since the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md) also for a single addressed member; no new event or wire field. Open: opting a group out of `@all` or limiting how many answer at once. Amends 0037 items 2, 4, and 5, 0047 items 9 to 11, 0054 items 1 to 3, and 0063 items 3 and 4. Calling members without a mention added, and preferred in the guidance, by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md). |
 | Every permission in group chats | proposed | Owner direction, 2026-12-29: bots need every permission in group chats too, after one refused to rename itself there. [0290](docs/adr/0290-group-chats-with-every-permission.md) opens renaming, `/secrets`, the signed-in browser, `take_control`, `/friends`, `/history` `recall` and remembered answers to members of a private group. Guests, shared rooms and connected apps stay out. Members may send `/notify` notices to direct chats, but a group gets none (0278, proposed). Open: `/thread`. Guests and connected apps are let in by 0336. |
 | Mention any of your bots in any private chat | proposed | Owner direction, 2026-12-29: other bots can be mentioned in a chat they are not part of, and in one-to-one chats too. [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md) drafts the rest: the guest that answers once without joining, the rules for names, an unknown `@` staying text in one-to-one chats, what a guest sees and may do, the catch-up of the chat's own bot, no learning, and the list in the app. Not tried with a real AI CLI. Open: acceptance, and whether a guest should be easy to add to a group for good. Amends 0047, 0063 and 0064 in part. What a guest may start is widened by 0336. Direct-chat guest calls superseded in part by 0377: one-to-one mentions are references only, while private-group user prose supports mentions anywhere. |
+| The chat list by touch, and a menu for each place | proposed | Owner directions with confirmed drafts, 2027-01-01 ([0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md)): a bot at work as a ring on the chat's picture, a long press for the menu of a chat or folder and moving on to drag it, copy buttons that say themselves that they copied, and right-click menus per place with none on an empty one. Implemented in the web app. Real phones, screen readers and the app windows are unverified. |
 | New chat's composer and the phone's keyboard | proposed | Owner directions, 2027-01-01 ([0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)): on a phone New chat's large composer sits right above the keyboard; the "Send" key of an iPhone adds a line; "Jump to latest" keeps the keyboard. Implemented in the web app. A real iPhone and an iPad with a keyboard are unverified. |
 | Mentions anywhere and multiline answers | proposed | Owner-directed 2026-12-31 ([0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)): direct-chat mentions reference other bots while the chat's own bot and chosen model answer; picker/highlighting and eligible group/shared mentions work at any position, including after Korean text; text and free question-card answers accept several lines in growing fields. Owner-confirmed drafts 11 and 08: every in-app free-input question card, including Inbox, uses Enter/Shift+Enter for newlines and the send arrow to submit, without changing OS notification quick replies; New chat grows downward before the first send, keeping the title and first line in place, with 384px desktop / 352px mobile text-field ceilings, earlier text-only scrolling in short space and unchanged behavior after send. Drafted: exact punctuation boundaries, unchanged shared access/literal modes and explicit recipients, leading-only command and AI follow-up parsing, retained per-type limits and shared default validation. No migration. Open: acceptance of these drafted details, punctuation and whether limits fit. Amends 0047, 0064, 0116, 0202, 0209, 0288 and 0300 in part. |
 | Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |
