@@ -51,6 +51,10 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
   `index` for an image index, `scopes` for node scope negotiation, `etag` for
   conditional reads and `mime` for raw image upload. Native MCP flow
   metadata alone uses `port` and `cookie`; it is not a general header API.
+  Only `NodesList`, `NodeSetScopes` and `NodeSetName` take `scopes`; with
+  another method they are `invalid`, except exactly 31 with `LinkedNodeGet`,
+  `LinkedNodeInvite`, `BotsList` and `DeviceRevoke`, which the desktop app up
+  to 1.0.4 sends and the engine ignores.
 - `data` contains binary `RpcValue`, except raw image bytes for
   `ImageUpload`. No-input calls use empty data. `RpcValue` distinguishes
   null, boolean, signed integer, unsigned integer, finite real, text, array
