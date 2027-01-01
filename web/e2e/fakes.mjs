@@ -99,7 +99,7 @@ export const HOLD = "e2ehold";
 /** The first line of the engine's prompt naming a new chat (ai/assist). */
 const TITLE_PROMPT = "Name a new Croffle chat from its opening message.";
 /** The first line of the engine's prompt filing chats into folders. */
-const ORGANIZE_PROMPT = "Organize chats into folders.";
+const ORGANIZE_PROMPT = "This is a multi-chat organization batch,";
 
 /**
  * The name the fake Claude Code gives a chat opened with `opening`, with

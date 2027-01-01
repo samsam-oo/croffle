@@ -1753,7 +1753,16 @@ export async function checkChatExplorer(page, kit) {
   );
   const queuedWord = `${ROLL_CALL}queued${tag}`;
   await send(page, `@all ${queuedWord}`);
-  await stopAll.click();
+  // The first press asks, and the button keeps its place to confirm. One that
+  // follows within a double click is not taken for an answer.
+  const stopBox = await boxOf(stopAll, "Stop all replies");
+  const { x, y } = {
+    x: stopBox.x + stopBox.width / 2,
+    y: stopBox.y + stopBox.height / 2,
+  };
+  await page.mouse.click(x, y);
+  await pause(400);
+  await page.mouse.click(x, y);
   await until(
     "both replies of the batch to stop",
     async () =>
