@@ -1112,6 +1112,59 @@ async fn rpc_watch_invalidations_are_subscription_scoped_and_do_not_cross_worksp
 }
 
 #[tokio::test]
+async fn managers_refresh_active_invites_on_issue_and_cancel() {
+    use v1::RpcMethod::LinksList;
+    let (harness, _home) = accounts::start().await;
+    let owner = Device::owner(&harness).await;
+    let admin = owner.invite("manager").await;
+    owner
+        .post(
+            ACCOUNTS,
+            &json!({"op":"role","user":admin.user,"role":"admin"}),
+        )
+        .await;
+    let mut watcher = Client::connect(&admin).await;
+    watcher
+        .send(
+            1,
+            CALL_MS,
+            Payload::Subscribe(v1::RpcSubscribe {
+                recent: true,
+                ..Default::default()
+            }),
+        )
+        .await;
+    watcher.subscribed(1).await;
+    let issued = owner.invitation().await;
+    for id in [2, 3] {
+        if id == 3 {
+            owner
+                .post(
+                    ACCOUNTS,
+                    &json!({"op":"cancel_link","kind":"invite","id":issued["link"]["id"]}),
+                )
+                .await;
+        }
+        loop {
+            let frame = watcher.wire_next().await;
+            if let Some(Payload::Changed(changed)) = frame.payload
+                && changed.methods.contains(&(LinksList as i32))
+            {
+                break;
+            }
+        }
+        let listed = value(&watcher.invoke(id, LinksList, None).await);
+        if id == 2 {
+            assert_eq!(listed["links"], json!([issued["link"]]));
+        } else {
+            assert_eq!(listed["links"], json!([]));
+        }
+    }
+    watcher.close().await;
+    accounts::finish(harness).await;
+}
+
+#[tokio::test]
 async fn another_device_refreshes_remembered_answers_after_each_deletion() {
     use v1::RpcMethod::{AiAskingAnswerDelete, AiAskingAnswersList, AiAskingSet};
     let env = Env::start().await;

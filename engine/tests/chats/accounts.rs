@@ -11,6 +11,7 @@ use crate::support::mcp::pair;
 use crate::support::{self, Harness, TestDb, TestServer};
 
 mod bot_import;
+mod links;
 mod owner;
 mod social;
 
@@ -68,13 +69,15 @@ async fn revoking_a_device_invalidates_outstanding_device_and_node_links() {
                 &json!({}),
             )
             .await;
-        for (link, kind) in [
-            (&device, "device"),
-            (&node, "node"),
-            (&other_device, "device"),
-        ] {
+        for (link, kind) in [(&device, "device"), (&node, "node")] {
             assert_eq!(redeem(account.addr, &link["token"], kind).await.status, 401);
         }
+        assert_eq!(
+            redeem(account.addr, &other_device["token"], "device")
+                .await
+                .status,
+            200
+        );
         let fresh = second.post(ACCOUNTS, &json!({"op":"pair"})).await;
         assert_eq!(
             redeem(second.addr, &fresh["token"], "device").await.status,
@@ -208,7 +211,7 @@ async fn invitations_are_single_use_and_authority_follows_the_role_not_the_datab
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;
     let (_, node) = pair(&harness, Kind::Node).await;
-    for path in [ACCOUNTS, SOCIAL] {
+    for path in [ACCOUNTS, SOCIAL, "/api/links"] {
         assert_eq!(support::get(owner.addr, path).await.status, 401);
         let header = format!("Authorization: Bearer {node}");
         let response = support::request(owner.addr, "GET", path, &[&header]).await;
@@ -224,7 +227,13 @@ async fn invitations_are_single_use_and_authority_follows_the_role_not_the_datab
         assert_eq!(response.status, expected);
     }
     let link = owner.invitation().await;
-    assert_eq!(link.as_object().expect("invitation").len(), 1);
+    assert_eq!(link["link"]["kind"], "invite");
+    assert_eq!(link["link"]["reusable"], false);
+    assert_eq!(
+        link["link"]["expires_at_ms"].as_i64().expect("expiry")
+            - link["link"]["created_at_ms"].as_i64().expect("issued"),
+        300_000
+    );
     let token = &link["token"];
     let secret = token.as_str().expect("token");
     assert_eq!(secret.len(), 64);

@@ -634,6 +634,7 @@ fn method(verb: &str, path: &str) -> Option<RpcInvoke> {
     use RpcMethod::*;
     let value = match (verb, path) {
         ("GET", "/api/accounts") => AccountsGet,
+        ("GET", "/api/links") => LinksList,
         ("POST", "/api/accounts") => AccountsChange,
         ("GET", "/api/social") => SocialGet,
         ("POST", "/api/social") => SocialChange,

@@ -19,8 +19,16 @@ pub(crate) async fn pair(
     kind: Kind,
     profile: Option<(&str, &str)>,
     from: Contact,
+    claim_id: Option<&str>,
 ) -> Result<Option<Credentials>, directory::SignupError> {
     state.auth.admit(from.ip).await?;
+    let claim = match claim_id {
+        Some(id) if kind == Kind::Device && super::valid_id(id) => {
+            Some(auth::digest(id.as_bytes()))
+        }
+        Some(_) => return Err(Fault::Invalid.into()),
+        None => None,
+    };
     let hash = auth::decode(token).ok_or(Fault::Unauthorized)?;
     if kind == Kind::Device
         && let Some(invitation) = directory::pending(state.accounts.control(), &hash).await?
@@ -28,7 +36,7 @@ pub(crate) async fn pair(
         let Some((username, name)) = profile else {
             return Ok(None);
         };
-        return directory::join(state, invitation, &hash, username, name, from)
+        return directory::join(state, invitation, &hash, username, name, from, claim)
             .await
             .map(Some);
     }
@@ -42,7 +50,7 @@ pub(crate) async fn pair(
         .as_ref()
         .unwrap_or(state)
         .auth
-        .redeem_admitted(&hash, kind, from)
+        .redeem_admitted(&hash, kind, from, claim)
         .await
         .map(Some)
         .map_err(Into::into)

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::directory::{self, Action, SignupError};
+use super::links;
 use crate::http::{self, AppState};
 use crate::images::Picture;
 use crate::{Fault, api, guard};
@@ -105,8 +106,12 @@ enum Change {
         status: String,
         avatar: String,
     },
-    Invite {},
-    Pair {},
+    Invite(links::Options),
+    Pair(links::Options),
+    CancelLink {
+        kind: links::Kind,
+        id: String,
+    },
     Role {
         user: String,
         role: String,
@@ -123,7 +128,7 @@ enum Change {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Receipt {
-    Token { token: String },
+    Token { token: String, link: links::Link },
     Done {},
 }
 
@@ -207,13 +212,19 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             }
             return Ok(Receipt::Done {});
         }
-        Change::Invite {} => {
-            let token = directory::invite(state, device, &me).await?;
-            return Ok(Receipt::Token { token });
+        Change::Invite(options) => {
+            let (token, link) =
+                links::issue(state, device, &me, links::Kind::Invite, options).await?;
+            return Ok(Receipt::Token { token, link });
         }
-        Change::Pair {} => {
-            let token = directory::pair(state, device, &me).await?;
-            return Ok(Receipt::Token { token });
+        Change::Pair(options) => {
+            let (token, link) =
+                links::issue(state, device, &me, links::Kind::Device, options).await?;
+            return Ok(Receipt::Token { token, link });
+        }
+        Change::CancelLink { kind, id } => {
+            links::cancel(state, device, &me, kind, &id).await?;
+            return Ok(Receipt::Done {});
         }
         Change::Role { user, role } => (user, Action::Role(role)),
         Change::Transfer { user } => (user, Action::Transfer),

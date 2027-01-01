@@ -18,6 +18,7 @@ use crate::{Fault, ai, chat, documents, outbound, people, secrets, vault};
 pub(crate) mod api;
 mod database;
 pub(crate) mod directory;
+pub(crate) mod links;
 pub(crate) mod routing;
 pub(crate) mod social;
 
@@ -41,6 +42,8 @@ pub(crate) struct Live {
 struct Workspace {
     state: OnceCell<AppState>,
     workers: AsyncMutex<Option<JoinSet<()>>>,
+    expiry: OnceLock<JoinSet<()>>,
+    issued: Arc<tokio::sync::Notify>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -258,6 +261,15 @@ impl Workspaces for Accounts {
             return Ok(());
         }
         let state = self.open(id, &entry).await?;
+        // The primary scope also hosts other managers' invitations, even
+        // when its own account has been suspended after ownership transfer.
+        if live.initial.get().is_some() {
+            slot.expiry.get_or_init(|| {
+                let mut tasks = JoinSet::new();
+                tasks.spawn(links::expire(state.clone(), slot.issued.clone()));
+                tasks
+            });
+        }
         if entry.suspended {
             if let Some(mut running) = workers.take() {
                 running.shutdown().await;

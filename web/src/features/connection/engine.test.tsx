@@ -487,6 +487,12 @@ afterEach(() => {
 });
 
 describe("pairing and authentication", () => {
+  function claimId(): string {
+    const claim = /"claim_id":"([a-f0-9]{32})"/.exec(calls[0]?.body ?? "");
+    if (!claim?.[1]) throw new Error("Expected a pairing claim ID");
+    return claim[1];
+  }
+
   it("pairs, stores the key, and authenticates the socket in the first frame", async () => {
     const { engine, state } = client();
     engine.start();
@@ -502,7 +508,11 @@ describe("pairing and authentication", () => {
       method: "POST",
       url: "/api/pair",
       authorization: null,
-      body: JSON.stringify({ token: TOKEN, kind: "device" }),
+      body: JSON.stringify({
+        token: TOKEN,
+        kind: "device",
+        claim_id: claimId(),
+      }),
     });
     expect(saveKey).toHaveBeenCalledWith(KEY);
     expect(state()).toMatchObject({ status: "connecting", key: KEY });
@@ -632,6 +642,7 @@ describe("pairing and authentication", () => {
       body: JSON.stringify({
         token: TOKEN,
         kind: "device",
+        claim_id: claimId(),
         username: "new_river",
         name: "River",
       }),
@@ -821,7 +832,12 @@ describe("pairing and authentication", () => {
       await settle();
       expect(calls).toHaveLength(3);
       expect(calls.at(-1)?.body).toBe(
-        JSON.stringify({ token: TOKEN, kind: "device", ...profile }),
+        JSON.stringify({
+          token: TOKEN,
+          kind: "device",
+          claim_id: claimId(),
+          ...profile,
+        }),
       );
       expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
     },
@@ -867,7 +883,12 @@ describe("pairing and authentication", () => {
     expect(calls).toHaveLength(5);
     for (const call of calls.slice(1)) {
       expect(call.body).toBe(
-        JSON.stringify({ token: TOKEN, kind: "device", ...profile }),
+        JSON.stringify({
+          token: TOKEN,
+          kind: "device",
+          claim_id: claimId(),
+          ...profile,
+        }),
       );
     }
     expect(saveKey).toHaveBeenCalledExactlyOnceWith(KEY);
@@ -1333,14 +1354,16 @@ describe("pairing and authentication", () => {
     });
   });
 
-  it("connects with a stored key and forgets it on disconnect", async () => {
+  it("revokes the signed-in device before forgetting its key on logout", async () => {
+    route("POST", "/api/devices/2/revoke", 200, revoked(2));
     const { engine, state, socket } = await online([event(1n, "user")]);
     expect(calls.some((call) => call.url === "/api/pair")).toBe(false);
     expect(state().status).toBe("online");
 
-    engine.disconnect();
-    expect(socket.closed).toBe(true);
+    engine.logout();
     await settle();
+    expect(calls.at(-1)?.url).toBe("/api/devices/2/revoke");
+    expect(socket.closed).toBe(true);
     expect(clearKey).toHaveBeenCalledOnce();
     expect(state()).toMatchObject({
       status: "unpaired",

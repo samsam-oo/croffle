@@ -93,9 +93,9 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
 
 Chat-file uploads share six permits per account and twelve per process,
 held through validation and commit; cancel/disconnect/timeout releases them.
-Revoking a device, including signing it out, also invalidates the account's
-unredeemed device/node pairing links and member invitations. Issue fresh
-links from a remaining device when needed.
+`DeviceRevoke` on the calling device signs it out. Revocation ends links
+that device issued and pre-upgrade links of the account with unknown issuers,
+not links issued by another device.
 
 | Request/message                     | Reply or effect                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -321,6 +321,33 @@ fields can end older app connections; this is not an old-client fallback.
 This is a backend/tool and minimal decoder contract, not a reaction UI or
 verification claim. See proposed [ADR 0414](adr/0414-private-chat-reactions.md).
 
+## Active account links
+
+- `AccountsChange` with `op: "pair"` (this account) or `"invite"` (owner
+  or admin) accepts optional `reusable` (default false), `expiry` (`"5m"`
+  by default, `"1h"`, `"1d"`, `"7d"`, `"never"` or `"date"`). Only `"date"`
+  requires and accepts `expires_at_ms`: Unix milliseconds for the chosen
+  local date at 23:59, strictly in the future and at most 366 days ahead.
+  Returns `{token,link}`. Only this reply contains the bearer token.
+- `LinksList` (223, no arguments) returns `{links:[link,...]}` newest first.
+  A link has `id` (independent opaque 32-digit lowercase hex), `kind`
+  (`"device"` or `"invite"`), `created_at_ms`, `expires_at_ms` (null for
+  never), `reusable` and `use_count`. Own account's sign-in links only,
+  including ordinary operator device links. Owners and admins also see all
+  usable invitations. No setup links, nodes, history, hashes or addresses.
+  Refresh on `RpcChanged` for `LinksList` and on reconnect. Hide at expiry.
+- `AccountsChange` with `{op:"cancel_link",kind,id}` returns `{}`. Same
+  authority as issue. Bad choices or unknown IDs get `400`, missing
+  authority `403`, full directory or issuance limits `429`. App issuance
+  stops at 100 active device links per account or 100 invitations across
+  managers; at most five non-expiring sign-in links per account.
+- Bootstrap `POST /api/pair` accepts `claim_id` for `kind:"device"` only.
+  Generate 16 random bytes as 32 lowercase hex digits for each logical
+  pairing. Keep the same ID through explicit retries and profile submission.
+  Required to spend a reusable link, not to get a `422` profile challenge.
+  A missing required ID or a repeated successful claim gets `401`, not
+  another key. An invalid ID gets `400`. A lost reply can still mean success.
+
 ## Domain method inventory
 
 Names below are the `RpcMethod` names used in Rust. Protobuf uses the
@@ -335,7 +362,7 @@ this inventory does not invent new operation variants or permissions.
 | Accounts, social, federation             | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange`                                                                                                              |
 | Bots, people                             | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending`                                                                                                  |
 | Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                                              |
-| Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                                                  |
+| Devices                                  | `DevicesList`, `DeviceRevoke`, `LinksList`                                                                                                                                                                     |
 | Coding workers                           | `AcpList`, `AcpDetail`, `AcpBody`, `AcpLink`, `AcpAnswer`, `AcpDecide`, `AcpInstruct`, `AcpStop` |
 | Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                                                 |
 | Chat changes                             | `ChatReact`, `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                                             |

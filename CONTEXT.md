@@ -38,6 +38,14 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Active account links** (owner direction, item 44; proposed
+  [0440](docs/adr/0440-active-account-links.md)): app-issued device and
+  invitation links support selectable expiry, no expiry, reuse, active-only
+  listing and cancellation. Sign-in links belong to one account; all managers
+  share invitations. Disconnect revokes the active device and its links, not
+  other devices' links. [RPC](docs/rpc.md#active-account-links), migration
+  `0223` on the existing tables. Back up first. No management screens here.
+
 - **Explicit chat references and form mentions** (owner direction, items
   28/28b; details drafted in proposed
   [0418](docs/adr/0418-explicit-chat-mentions-and-form-references.md)):
@@ -796,14 +804,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0183](docs/adr/0183-first-owner-setup.md)): one engine, up to 16 people.
   The operator issues the first owner's setup link with `croffle-engine
   pair device`. Only the owner and admins can invite members from Settings →
-  Administration → Members. Both kinds of link work once, for five minutes:
+  Administration → Members. Both links default to one use for five minutes:
   choose a username and display name to finish signup and pair the first
   device. Extra devices pair without a profile step.
   Anyone signed in, including members, can choose **Settings → Connections →
   Devices → Pair another device** or search Settings for **Pair another
   device**. The same action is available under **Friends → Edit profile**.
   It shows a private [QR code and link](README.md#local-accounts) for the
-  same account, good once for five minutes. Scanning is optional
+  same account, by default good once for five minutes. Scanning is optional
   and local; check the address and confirm on the new device. This is
   not the public friend code. Camera use on real devices is unverified
   (proposed [0214](docs/adr/0214-device-pairing-qr.md)).
@@ -5300,7 +5308,7 @@ These items are not decided. Do not treat any of them as a requirement.
   ([0079](docs/adr/0079-browser-for-bots-on-a-node.md), proposed); every
   bot still shares the same nodes, grants, and desktop screens.
 - **pairing**: Joining a device or node to one account with a pairing link
-  (engine URL plus a random single-use token), after which a per-device key
+  (engine URL plus a random token, single-use by default), after which a per-device key
   is issued.
 - **device**: A client (app or browser) paired with a local account. Any
   active device can list and revoke that account's devices in the app.

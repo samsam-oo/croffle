@@ -1,6 +1,8 @@
 # 0020 — Pairing requests name the expected kind
 
 - Status: proposed
+- Item 1 extended by [0440](0440-active-account-links.md) (proposed):
+  a claim ID for device requests.
 - Date: 2026-12-20
 - Deciders: project owner
 - Item 1 amended by [0180](0180-member-invitations-in-settings.md)

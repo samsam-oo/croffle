@@ -1097,8 +1097,16 @@ separate from what your bots remember about you in [USER](docs/documents.md#user
 
 **Choose the right link.** All device pairing links grant
 access to a whole account. Send them privately only to the intended
-device. Each works once, for five minutes. Use an engine address the
-recipient can reach; `localhost` is their computer, not yours.
+device. The default is one use within five minutes. Use an engine address
+the recipient can reach; `localhost` is their computer, not yours.
+
+**Upgrade:** back up the database before migration `0223` and update the
+engine and web assets together. The [account link API](docs/rpc.md#active-account-links)
+supports longer lifetimes, no expiry, reuse and cancellation. This change
+does not add management screens. Keep a reusable link private even after
+use. Cancelling it won't undo access already granted. Revoke any unexpected
+devices separately. Links made by server commands and node links still
+work once for five minutes.
 
 - **Another person needs an account:** as owner or admin, open **Settings →
   Administration → Members** and choose **Invite member**. Copy the whole
@@ -1131,8 +1139,8 @@ Keep the screen private.
 Scanning is local. croffle doesn't upload camera images. Live scanning
 usually needs HTTPS or localhost in a browser. If the camera doesn't
 start, take a photo when offered or paste the link instead. Protect any
-saved photo like the link itself. The code and link share **one use
-within five minutes**. If either expires, choose **Pair another device**
+saved photo like the link itself. The code and link share the same limits:
+**one use within five minutes** by default. If either expires, choose **Pair another device**
 again.
 
 **Joining by invitation?** Check the engine address with the person who
@@ -1141,8 +1149,8 @@ whole link into the app's **Server address** field on iPhone, Mac or
 Windows. In an app that opens **Sign in to Croffle**, choose **Paste a
 link** instead. You don't need to install an engine.
 
-Choose your own **Username** and **Display name** and submit them within
-five minutes of issue. If the username is taken or a field is invalid,
+Choose your own **Username** and **Display name** and submit them before
+expiry (five minutes by default). If the username is taken or a field is invalid,
 correct it on the same screen. Opening the link doesn't use it or restart
 the clock. If it expires, ask the owner or an admin for a new invitation.
 Joining creates your private workspace, gives you the member role and pairs
@@ -1153,7 +1161,7 @@ and [send a friend request](#friends-on-this-engine) separately.
 stay on the page if the connection drops or the engine asks you to wait.
 Choose **Try again** when ready. You don't need to paste the link again
 or retype the names you submitted. **Cancel** or reloading the page
-discards the pending link. Retrying doesn't extend its five minutes.
+discards the pending link. Retrying doesn't extend the link's lifetime.
 If the response was lost, signup may already have succeeded. Check with
 the operator before requesting another invitation.
 
@@ -1643,8 +1651,10 @@ says so, and you then revoke the new device yourself: in Settings →
 Devices on another device, where its details show when it was paired, or
 with `croffle-engine revoke <ID>`; `croffle-engine devices` lists the
 newest entry last. The key survives closing the browser;
-"Disconnect" in the app forgets it on that browser, and revoking the
-device (in the app or with `croffle-engine revoke`) ends it everywhere.
+"Disconnect" revokes this active device on the engine before forgetting its
+key. This requires a connection and ends its outstanding links, including
+invitations, as well as older links with no known issuer. Make sure you
+have another way in. You can also use `croffle-engine revoke`.
 The key is bound to the exact address: open the app under the same
 scheme, host, and port you paired with. On `http://localhost` or
 `http://127.0.0.1` the browser keeps the key encrypted under a
@@ -6135,8 +6145,8 @@ and the confirmation. A permission
 that was withdrawn on the server is not silently turned on again. Your files
 stay where they are. The same review comes up if your home folder has changed.
 
-"Disconnect" in the app stops the node and forgets its key here, but both
-entries stay on the engine until you revoke the device. A node you set up with
+"Disconnect" signs out the active device and removes its linked node
+on the engine too. A node you set up with
 `croffle pair` is separate: the app does not see, start, or stop it, and both
 can run on one computer. What to watch out for is in
 [docs/security.md](docs/security.md#node-in-the-desktop-app).

@@ -334,7 +334,12 @@ export class EngineClient {
   #blocked: Blocked = null;
   #pairing = false;
   /** Shared by the first request, explicit retries and profile corrections. */
-  #link: { token: string; expiresAt: number; timer: number } | null = null;
+  #link: {
+    token: string;
+    claimId: string;
+    expiresAt: number;
+    timer: number;
+  } | null = null;
   #linkRetry: LinkRetry | null = null;
   #invitation: Invitation | null = null;
   /** Bumped on disconnect, so a pairing still in flight is discarded. */
@@ -549,6 +554,9 @@ export class EngineClient {
     }
     this.#link = {
       token: parsed.token,
+      claimId: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join(""),
       expiresAt: Date.now() + LINK_LIMIT_MS,
       timer: window.setTimeout(() => {
         // Discard the token, but don't interrupt a request that may already
@@ -560,7 +568,17 @@ export class EngineClient {
     void this.#redeem();
   };
 
-  /** Forgets the key on this device; the engine keeps the device listed. */
+  /** Require the engine's revocation receipt before dropping an active key. */
+  readonly logout = (): void => {
+    if (this.#replaced) return;
+    if (this.#key === "") {
+      this.disconnect();
+    } else if (this.#deviceId === 0n) {
+      this.#report("connection.notConnected");
+    } else {
+      this.revoke(Number(this.#deviceId));
+    }
+  };
   readonly disconnect = (): void => {
     if (!this.#replaced) this.#forget(null);
   };
@@ -1677,9 +1695,9 @@ export class EngineClient {
   }
 
   /** Also check the clock: a background tab's timer can be late. */
-  #currentToken(): string | null {
+  #currentLink() {
     return this.#link !== null && Date.now() < this.#link.expiresAt
-      ? this.#link.token
+      ? this.#link
       : null;
   }
 
@@ -1751,15 +1769,15 @@ export class EngineClient {
       this.#emit();
       return;
     }
-    const token = this.#currentToken();
-    if (token === null) {
+    const link = this.#currentLink();
+    if (link === null) {
       this.#pairing = false;
       this.#leaveLink(true);
       return;
     }
     let paired: api.Paired;
     try {
-      paired = await api.redeem(token, profile);
+      paired = await api.redeem(link.token, link.claimId, profile);
     } catch (error) {
       this.#pairing = false;
       if (epoch === this.#epoch) this.#pairingFailed(error);
@@ -1860,7 +1878,7 @@ export class EngineClient {
         ? !(error instanceof SyntaxError)
         : status === 429 || (status >= 500 && status < 600);
     if (
-      this.#currentToken() === null ||
+      this.#currentLink() === null ||
       status === 401 ||
       (status === 400 && this.#invitation === null)
     ) {

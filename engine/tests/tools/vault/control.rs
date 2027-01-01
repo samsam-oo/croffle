@@ -11,13 +11,19 @@ async fn upgrade_guards_preexisting_profiles_even_without_a_success_record() {
         .run_to(117, pool.raw())
         .await
         .expect("before lock");
-    let device = pair(&pool, Kind::Device, 1).await;
+    let device: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) \
+         VALUES ('device', decode(repeat('de', 32), 'hex')) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("legacy device");
     let add = async |name: &str| -> i64 {
         sqlx::query_scalar(
             "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
         )
         .bind(name)
-        .bind(device.id)
+        .bind(device)
         .fetch_one(&pool)
         .await
         .expect("bot")

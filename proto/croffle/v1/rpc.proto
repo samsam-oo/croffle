@@ -257,6 +257,9 @@ enum RpcMethod {
   RPC_METHOD_ACP_ANSWER = 215;
   RPC_METHOD_ACP_DECIDE = 216;
   RPC_METHOD_ACP_STOP = 217;
+  // Active device links of this account and invitations visible to managers.
+  // No bearer tokens or digests. Issue and cancel with AccountsChange.
+  RPC_METHOD_LINKS_LIST = 223;
 }
 
 message RpcInvoke {

@@ -745,15 +745,17 @@ function refusal(status: number, raw: string): RequestError {
  */
 export async function redeem(
   token: string,
+  claimId: string,
   profile?: JoinProfile,
 ): Promise<Paired> {
   const fields = record(
     await pair(
       profile === undefined
-        ? { token, kind: "device" }
+        ? { token, kind: "device", claim_id: claimId }
         : {
             token,
             kind: "device",
+            claim_id: claimId,
             username: profile.username,
             name: profile.name,
           },

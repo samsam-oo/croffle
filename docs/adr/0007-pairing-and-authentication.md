@@ -1,6 +1,8 @@
 # 0007 — Pairing and authentication
 
 - Status: accepted
+- Superseded in part by [0440](0440-active-account-links.md) (proposed):
+  expiry and reuse of app-issued account links.
 - Date: 2026-12-19
 - Deciders: project owner
 - Note: on 2026-12-19 the project owner clarified how paired devices keep

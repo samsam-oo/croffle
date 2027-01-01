@@ -805,6 +805,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; no activity UI |
 | [0437](adr/0437-ask-the-owner-by-tool.md) | Ask the owner by tool | proposed; owner-directed removal of the model's offer form, room-only `/ask_owner` with unchanged two-step consent drafted |
 | [0438](adr/0438-room-refusals-in-the-bots-own-words.md) | Room refusals in the bot's own words | proposed; owner-directed 2027-01-02: remove model-selected `decline` and fixed refusal text; ordinary conversation and refusals use `reply`, offers only for private information or owner decisions, never private-context extraction or bypass attempts; privacy guidance, internal-format blocking, engine failures and owner-selected Decline unchanged; would amend 0159 item 5 and 0403 section 6 in part; two authored refusal fixtures replace historical captures, not new CLI verification |
+| [0440](adr/0440-active-account-links.md) | Active account links | proposed; owner-directed expiry, reuse and cancellation, active links only. Limits and claim receipts drafted; [RPC](rpc.md#active-account-links), migration `0223`, no management UI |
 
 ## Adding an ADR
 

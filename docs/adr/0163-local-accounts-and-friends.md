@@ -1,6 +1,8 @@
 # 0163 — Local accounts, friends and shared chats
 
 - Status: proposed
+- Item 2 superseded in part by [0440](0440-active-account-links.md)
+  (proposed): expiry and reuse of account links.
 - Item 1's separate databases and related provisioning/backup consequences
   superseded in part by [0373](0373-workspace-row-security.md) (proposed):
   one shared database with forced workspace row security and offline import.
