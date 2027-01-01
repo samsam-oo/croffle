@@ -838,20 +838,16 @@ async fn depart(db: &mut PgConnection, room: &str, actor: &str) -> Result<(), Fa
 /// Hold the workspace room and device locks through publication. When the
 /// primary user posts, both sides of the operation use the same transaction.
 /// The engine keeps the files before the room is held, and nothing when the
-/// post is refused.
+/// post is refused. `control` is the directory's side, `None` for the primary
+/// user.
 pub(super) async fn publish(
-    state: &AppState,
+    mut control: Option<Transaction<'static, Postgres>>,
     tx: &mut PgConnection,
     local: &Local,
     publication: Publication,
     quote: Option<&str>,
     uploads: Option<Uploads>,
 ) -> Result<(), Fault> {
-    let mut control = if state.accounts.is_primary() {
-        None
-    } else {
-        Some(state.accounts.control().begin().await?)
-    };
     if let Some(Uploads { device, files }) = uploads {
         for file in &files {
             let data = files::take(tx, device, file).await?;

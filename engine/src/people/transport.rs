@@ -298,6 +298,10 @@ async fn attempt(
     let author = state.accounts.id().await?;
     // Other accounts hold two connections of the one pool for a post. All of
     // them could otherwise wait for a second one until they fail.
+    //
+    // They have both before they lock a row. Whoever waits for that row, such
+    // as the delivery of the post before, holds a connection too, and enough
+    // of those would leave none for the one that could release it.
     static POSTING: Semaphore = Semaphore::const_new(4);
     let _turn = if state.accounts.is_primary() {
         None
@@ -305,6 +309,11 @@ async fn attempt(
         Some(POSTING.acquire().await.map_err(|_| Fault::Unavailable)?)
     };
     let mut tx = state.pool.begin().await?;
+    let control = if state.accounts.is_primary() {
+        None
+    } else {
+        Some(state.accounts.control().begin().await?)
+    };
     if let Some(device) = device {
         super::device(&mut tx, device).await?;
     }
@@ -320,7 +329,7 @@ async fn attempt(
         if revision.is_some_and(|expected| expected != local.revision) {
             return Err(Fault::Conflict);
         }
-        local::publish(state, &mut tx, &local, publication, quote, uploads).await?;
+        local::publish(control, &mut tx, &local, publication, quote, uploads).await?;
         if let Err(error) = tx.commit().await {
             if state.accounts.is_primary() {
                 return Err(error.into());
@@ -334,6 +343,8 @@ async fn attempt(
             .publish(croffle_proto::v1::RpcMethod::PeopleChange);
         return Ok(());
     }
+    // Only the directory's rooms need it.
+    drop(control);
     // The exchange has no field for a quote. Never drop one silently.
     if quote.is_some() {
         return Err(Fault::Forbidden);
