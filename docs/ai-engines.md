@@ -938,10 +938,21 @@ persist after a reload.
   `/history` recall remains broader discovery. Excerpts identify another
   chat or a learned note with a safe title, honest date and explicit
   NOT-this-conversation begin/end boundaries. They go to the AI provider
-  that answers. Turned off, imported chats aren't quoted either,
+  that answers. Turned off, imported chats aren't automatically quoted either,
   the bot can't look in other chats with `/history` `recall`, it sends no
   [notices](documents.md#agent-tool-notify), from a group neither, and its chats
   get none.
+
+Explicit [`#` chat selection](documents.md#explicit-chat-references) is
+separate from that switch. In an eligible paired-user private direct turn,
+it attaches at most 6 KiB of marked other-chat data and permits turn-scoped
+`/history` `chat_id` pages after fresh visibility checks. A message with a
+valid chat token skips automatic recall so a stale picker label cannot widen
+lookup. Those excerpts and later reads reach the answering provider and may
+remain in its context; later hiding/archiving does not erase prior disclosure.
+Group/friend destinations retain only raw selected labels, not content or
+refreshed titles. The picker/link UI remains separate client work
+(proposed [0418](adr/0418-explicit-chat-mentions-and-form-references.md)).
 
 **Cost.** Compaction can send earlier text to the same AI account and
 use its quota or paid credits, even if you leave the chat or interrupt

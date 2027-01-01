@@ -43,6 +43,7 @@ use crate::support::{RawResponse, TestDb, TestServer, create_bot, request, reque
 mod asking;
 mod compact;
 mod isolation;
+mod mentions;
 mod parallel;
 mod reactions;
 mod runaway;
@@ -112,9 +113,31 @@ impl Env {
         Self::with(idle, max, ApprovalMode::default()).await
     }
 
+    async fn runtime() -> Self {
+        Self::with_database(IDLE, MAX, ApprovalMode::default(), true).await
+    }
+
     async fn with(idle: Duration, max: Duration, mode: ApprovalMode) -> Self {
+        Self::with_database(idle, max, mode, false).await
+    }
+
+    async fn with_database(
+        idle: Duration,
+        max: Duration,
+        mode: ApprovalMode,
+        runtime: bool,
+    ) -> Self {
         let db = TestDb::migrated().await;
-        let pool = db.pool().await;
+        let admin = db.pool().await;
+        let pool = if runtime {
+            let pool = croffle_engine::db::runtime(&admin)
+                .await
+                .expect("runtime role");
+            admin.close().await;
+            pool
+        } else {
+            admin
+        };
         let fakes = Fakes::new();
         fakes.install();
         // One engine per process: tests that run at the same time must not

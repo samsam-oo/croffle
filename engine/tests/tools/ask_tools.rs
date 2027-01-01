@@ -10,6 +10,8 @@
 use super::*;
 use crate::support::{self, RawResponse};
 
+#[path = "ask_tools/mentions.rs"]
+mod mentions;
 #[path = "ask_tools/photos.rs"]
 mod photos;
 

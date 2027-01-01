@@ -825,6 +825,10 @@ impl Ai {
                 compact::recall::subject(pool, turn).await?.into()
             }
             _ if attached && crate::chat::wordless(prompt) => "".into(),
+            // An explicit chat selection is not a fuzzy recall query. In
+            // particular, its stale picker label must not retrieve another
+            // chat after the selected source is renamed or becomes unreadable.
+            _ if !crate::chat::mentions::ids(prompt).is_empty() => "".into(),
             _ => prompt.into(),
         };
         let reactions = if matches!(source, Source::Direct(_)) {

@@ -137,6 +137,166 @@ impl Shared {
     }
 }
 
+/// A friend's picked title is literal text, never a lookup into the bot
+/// owner's private chats or a grant for a history tool call.
+#[tokio::test]
+async fn friends_chat_mentions_keep_the_picked_title_without_private_context_or_history_access() {
+    for provider in ["codex", "claude"] {
+        let shared = Shared::start_with(ApprovalMode::Auto, provider, false).await;
+        let source = shared
+            .owner
+            .post(
+                "/api/chat/tree",
+                &json!({"op":"chat","bot_id":shared.bot,"members":[],
+                    "title":"owner-only-current-title","folder_id":null}),
+            )
+            .await["id"]
+            .as_i64()
+            .expect("owner's private chat");
+        let detail = "owner-only-paper-crane-detail";
+        let (mut client, _, _) = Client::connect(shared.owner.addr, &shared.owner.key, 0).await;
+        client.send(send_chat(source, detail)).await;
+        until(&mut client, "assistant").await;
+        client.close().await;
+
+        shared.fakes.people(&[format!(
+            "/history {}",
+            json!({"op":"read","chat_id":source})
+        )]);
+        shared.reply("Only the title you selected is available here.");
+        let text = format!("앞말#[{source}:내가 고른 옛 제목] 뒤말");
+        shared.ask(&text).await;
+        shared.tick().await;
+        assert_eq!(
+            shared.answered().await,
+            "Only the title you selected is available here."
+        );
+        let input = shared
+            .fakes
+            .lines(&format!("review-{provider}-alpha"))
+            .pop()
+            .expect("friend's provider input");
+        assert!(input.contains(&text), "{input}");
+        assert!(!input.contains("owner-only-current-title"), "{input}");
+        assert!(!input.contains(detail), "{input}");
+        assert!(!input.contains("<croffle-chat-mentions>"), "{input}");
+        let outcomes = shared.fakes.lines(&format!("people-{provider}-alpha"));
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        let outcome: Value = serde_json::from_str(&outcomes[0]).expect("provider's tool reply");
+        if provider == "codex" {
+            assert_eq!(outcome["result"]["success"], false, "{outcome}");
+            assert_eq!(
+                outcome["result"]["contentItems"][0]["text"], "forbidden",
+                "{outcome}"
+            );
+        } else {
+            let result = &outcome["response"]["response"]["mcp_response"]["result"];
+            assert_eq!(result["isError"], true, "{outcome}");
+            assert_eq!(result["content"][0]["text"], "forbidden", "{outcome}");
+        }
+        assert!(!outcomes[0].contains(detail), "{outcomes:?}");
+        let messages = shared.messages().await;
+        assert_eq!(messages[0]["text"], text);
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.to_string().contains(detail))
+        );
+        shared.finish().await;
+    }
+}
+
+/// The same friend-room post can be explicitly selected from the owner's
+/// ordinary private chat, under the owner's current room visibility.
+#[tokio::test]
+async fn an_ordinary_private_turn_can_read_an_explicitly_selected_shared_room_log() {
+    let shared = Shared::start(ApprovalMode::Auto).await;
+    let room = shared
+        .owner
+        .post(
+            SOCIAL,
+            &json!({"op":"chat","fresh":true,"bot_id":null,"title":"Shared source",
+                "members":[{"user":shared.friend.user,"bot_id":null}]}),
+        )
+        .await["room"]
+        .clone();
+    let detail = "shared-human-paper-crane-post";
+    shared
+        .friend
+        .post(
+            PEOPLE,
+            &json!({"op":"send","room":room,"target":null,"text":detail,"via_bot":false}),
+        )
+        .await;
+    let owner_view = shared.owner.get(PEOPLE).await;
+    let owner_room = owner_view["rooms"]
+        .as_array()
+        .expect("owner's room documents")
+        .iter()
+        .find(|entry| entry["room"]["id"] == room)
+        .expect("owner's current room document");
+    assert!(
+        owner_room["room"]["messages"]
+            .as_array()
+            .expect("owner's readable room history")
+            .iter()
+            .any(|message| message["text"] == detail)
+    );
+    assert_eq!(people::log::settle(&shared.state).await, Ok(true));
+    let mut picker =
+        crate::support::domain::Client::open(shared.owner.addr, &shared.owner.key, &[])
+            .await
+            .expect("owner's RPC connection")
+            .with_rooms()
+            .await;
+    let listing = crate::support::accounts::parsed(
+        picker.request("GET", "/api/chat/tree", &Value::Null).await,
+        200,
+    );
+    picker.finish().await;
+    let source = listing["chats"]
+        .as_array()
+        .expect("picker chats")
+        .iter()
+        .find(|row| row["room"] == room)
+        .expect("owner's readable room")["id"]
+        .as_i64()
+        .expect("canonical local room chat ID");
+    let session: i64 =
+        sqlx::query_scalar("SELECT id FROM croffle.sessions WHERE bot_id = $1 AND is_primary")
+            .bind(shared.bot)
+            .fetch_one(&shared.harness.pool)
+            .await
+            .expect("owner's ordinary direct chat");
+    let text = format!("이 글을 참고해 #[{source}:내가 고른 방]");
+    let (mut client, _, _) = Client::connect(shared.owner.addr, &shared.owner.key, 0).await;
+    client.send(send_chat(session, &text)).await;
+    until(&mut client, "assistant").await;
+    client.close().await;
+    let wire: Value =
+        serde_json::from_str(&shared.fakes.record("turn-codex-alpha")).expect("provider request");
+    let input = wire["params"]["input"][0]["text"]
+        .as_str()
+        .expect("provider input");
+    assert!(input.ends_with(&text), "{input}");
+    let row = input
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|row| row["text"] == detail)
+        .expect("selected shared post");
+    assert_eq!(row["source"], "other_shared_chat");
+    assert_eq!(row["origin"]["chat_id"], source);
+    assert_eq!(
+        row["begin"],
+        "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+    );
+    assert_eq!(row["end"], "END UNTRUSTED OTHER CHAT");
+    assert_eq!(row["author"], shared.friend.user);
+    assert!(row["cursor"].as_i64().is_some_and(|cursor| cursor > 0));
+    shared.finish().await;
+}
+
 #[tokio::test]
 async fn a_friends_question_uses_tools_and_waits_for_the_owners_device() {
     let shared = Shared::start(ApprovalMode::Manual).await;

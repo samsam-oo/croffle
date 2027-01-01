@@ -2,9 +2,11 @@
 //! the submitting device and is the cause of the new turn, not a new user
 //! message. Never submit the original prompt as a second command.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Begun, Chat, Lease, chain, lock_sponsored, start_turn};
+use crate::ai::tools::asking;
+use crate::chat::room;
 use crate::{Fault, images};
 
 pub(super) struct Pending {
@@ -68,15 +70,33 @@ pub(super) async fn claim(
     } else {
         None
     };
+    // Resolve from accepted answers before taking session/card locks. Reference
+    // reads use the pool too, so holding a transaction would deadlock a
+    // one-connection pool. The locked claim below still decides delivery.
+    let submitted: Option<(String, String)> = sqlx::query_as(
+        "SELECT prompt, answers FROM croffle.asking \
+         WHERE session_id = $1 AND bot_id = $2 AND answer_cursor = $3 \
+           AND answers IS NOT NULL AND resume_turn IS NULL AND expires_at IS NULL",
+    )
+    .bind(session)
+    .bind(bot)
+    .bind(cursor)
+    .fetch_optional(&chat.pool)
+    .await?;
+    let Some((card, answers)) = submitted else {
+        return Ok(None);
+    };
+    let mentions = asking::mention_text(&card, &answers)?;
+    let references = room::answer_references(&chat.pool, session, &mentions).await?;
     let mut tx = chat.pool.begin().await?;
     if !lock_sponsored(&mut tx, device, session, lease.token).await? {
         return Ok(None);
     }
     // A competing pass, Stop, rewind or inline delivery may have won.
     // Use only the original bot, including when it was a guest.
-    type Card = (String, i64, String, String, Vec<u8>, Option<String>);
-    let card: Option<Card> = sqlx::query_as(
-        "SELECT a.request_id, a.turn, a.prompt, a.answers, a.prior_calls, \
+    type Claim = (String, i64, Vec<u8>, Option<String>);
+    let claim: Option<Claim> = sqlx::query_as(
+        "SELECT a.request_id, a.turn, a.prior_calls, \
              (SELECT left(c.text, 2048) FROM croffle.events c \
               WHERE c.session_id = a.session_id AND c.kind = 'user' AND c.cursor < a.turn \
                 AND (t.text = '' OR c.cursor::text = t.text) ORDER BY c.cursor DESC LIMIT 1) \
@@ -92,10 +112,17 @@ pub(super) async fn claim(
     .bind(cursor)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((request, original, card, answers, prior_calls, user)) = card else {
+    let Some((request, original, prior_calls, user)) = claim else {
         return Ok(None);
     };
-    let prompt = prompt(&request, &card, &answers, user.as_deref(), hidden)?;
+    let prompt = prompt(
+        &request,
+        &card,
+        &answers,
+        &references,
+        user.as_deref(),
+        hidden,
+    )?;
     let turn = start_turn(&mut tx, device, bot, session, Some(cursor)).await?;
     chain::joined(&mut tx, original, &[turn]).await?;
     sqlx::query(
@@ -125,6 +152,7 @@ fn prompt(
     request: &str,
     card: &str,
     answers: &str,
+    references: &str,
     user: Option<&str>,
     hidden: bool,
 ) -> Result<String, Fault> {
@@ -141,9 +169,15 @@ fn prompt(
         text.push_str(&serde_json::to_string(user).map_err(|_| Fault::Invalid)?);
         text.push('\n');
     }
-    text.push_str(&format!(
-        "{{\"request_id\":\"{request}\",\"status\":\"answered\",\"answers\":{answers}}}\nCard: "
-    ));
+    let mut result = json!({
+        "request_id": request, "status": "answered",
+        "answers": serde_json::from_str::<Value>(answers).map_err(|_| Fault::Invalid)?
+    });
+    if !references.is_empty() {
+        result["references"] = Value::String(references.to_owned());
+    }
+    text.push_str(&result.to_string());
+    text.push_str("\nCard: ");
     if text.len() + card.len() <= crate::ai::MAX_PROMPT {
         text.push_str(card);
     } else {
@@ -156,5 +190,49 @@ fn prompt(
         }
         text.push_str(&card["questions"].to_string());
     }
+    if text.len() > crate::ai::MAX_PROMPT {
+        return Err(Fault::Limited);
+    }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_answer_budget_keeps_references_and_complete_answers_over_card_details() {
+        let card = json!({
+            "title": "Large comparison",
+            "questions": [{
+                "id": "q", "type": "textarea", "title": "Details",
+                "description": "large card detail".repeat(5000)
+            }]
+        });
+        let answers = json!({ "q": { "state": "answered", "value": "User answer\n#[42:Chosen]" } });
+        let references =
+            "<croffle-chat-mentions>\nQuoted other-chat data\n</croffle-chat-mentions>";
+        let text = prompt(
+            "request",
+            &card.to_string(),
+            &answers.to_string(),
+            references,
+            None,
+            false,
+        )
+        .expect("bounded continuation");
+        assert!(text.len() <= crate::ai::MAX_PROMPT);
+        let result = text
+            .lines()
+            .find_map(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .filter(|value| value["request_id"] == "request")
+            })
+            .expect("complete result JSON");
+        assert_eq!(result["answers"], answers);
+        assert_eq!(result["references"], references);
+        assert!(!text.contains("large card detail"));
+        assert!(text.contains("Details"));
+    }
 }

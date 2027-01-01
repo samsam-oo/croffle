@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::support::{TestDb, rooms};
 
 mod files;
+mod mentions;
 
 /// A migrated database with a paired device and two bots with their
 /// sessions; the first bot's session gets a chat and a running turn.
@@ -184,10 +185,10 @@ impl Setup {
         };
         let action = format!("/history {request}");
         let answer = tools::execute(&context, &Focus::default(), &action).await?;
-        if request["op"] == "recall" {
+        if request["op"] == "recall" || request.get("chat_id").is_some() {
             assert!(
                 !answer.text.contains('<'),
-                "escaped explicit recall: {}",
+                "escaped other-chat data: {}",
                 answer.text
             );
         }
@@ -1181,6 +1182,20 @@ async fn malformed_history_requests_are_invalid() {
         json!({"op": "read", "id": asked, "before": 6}),
         json!({"op": "read", "id": asked, "after": -1}),
         json!({"op": "read", "id": asked, "q": "hi"}),
+        json!({"op": "read", "chat_id": 0}),
+        json!({"op": "read", "chat_id": -1}),
+        json!({"op": "read", "chat_id": "42"}),
+        json!({"op": "read", "chat_id": 1.5}),
+        json!({"op": "read", "chat_id": null}),
+        json!({"op": "read", "chat_id": 42, "before_cursor": 0}),
+        json!({"op": "read", "chat_id": 42, "before_cursor": -1}),
+        json!({"op": "read", "chat_id": 42, "before_cursor": "1"}),
+        json!({"op": "read", "chat_id": 42, "id": asked}),
+        json!({"op": "read", "chat_id": 42, "offset": 0}),
+        json!({"op": "read", "chat_id": 42, "before": 1}),
+        json!({"op": "read", "chat_id": 42, "after": 1}),
+        json!({"op": "search", "q": "hi", "chat_id": 42}),
+        json!({"op": "recall", "q": "hi", "chat_id": 42}),
         json!({"op": "list"}),
         json!({"op": "search", "q": "hi", "session_id": setup.session}),
     ] {

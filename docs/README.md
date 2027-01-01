@@ -11,6 +11,18 @@ Wire defaults remain proposed and integrated/real-device verification is
 not claimed. Endpoint-shaped paired API references elsewhere in feature
 docs are retired interface/body-shape references, not active HTTP routes.
 
+Explicit chat mentions and submitted form references are backend-only in
+proposed [ADR 0418](adr/0418-explicit-chat-mentions-and-form-references.md).
+The client stores `#[42:선택한 제목]` and reuses `ChatTreeGet.chats` with
+`RpcSubscribe.rooms:true`; the picker and title-link UI are separate work.
+Only a paired user's private one-to-one turn can read a selected, currently
+visible source. Group/friend destinations keep the picked raw label only.
+The [exact grammar and client contract](rpc.md#explicit-chat-mentions),
+[turn-scoped read-more tool](documents.md#explicit-chat-references) and
+[disclosure limits](security.md#explicit-chat-mentions) distinguish this
+explicit exception from ordinary recall/history. No migration or real-model
+verification is claimed.
+
 Question cards gain a backend-only picture/photo contract in proposed
 [ADR 0435](adr/0435-images-in-question-cards-and-photo-answers.md), following
 [0431](adr/0431-questions-without-a-deadline.md). The owner chose H option A
@@ -779,6 +791,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0413](adr/0413-strict-recall-and-explicit-context-provenance.md) | Strict recall and explicit context provenance | proposed; stricter automatic matches, unmistakable other-chat context and self-contained question cards owner-directed 2027-01-01; Korean-aware matching, source/title/date boundaries, saved-data labels and regression coverage of existing session isolation drafted. No new UI/table or real-model verification claimed |
 | [0414](adr/0414-private-chat-reactions.md) | Private chat reactions | proposed; private reactions, natural bot use and any emoji owner-directed; event-log/RPC/tool details drafted; `0207` index, coordinated client upgrade, no new UI |
 | [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; extends 0403; no new UI |
+| [0418](adr/0418-explicit-chat-mentions-and-form-references.md) | Explicit chat mentions and form references | proposed; items 28/28b owner-directed; plain-text grammar, existing chat-list picker contract, current visibility checks, bounded provenance and turn-scoped `/history` reads drafted. Narrow explicit-selection exception to 0403 §2; no automatic room recall, dispatch, resolved-summary persistence, UI or migration |
 | [0427](adr/0427-stable-channel-prompt-prefix.md) | Stable channel prompt prefix | proposed; fixed Discord/Slack guidance, owner instructions and permitted SOUL outside user input owner-directed 2027-01-01; Claude append/Codex fresh-thread developer delivery drafted, with pinned protocol evidence. MEMORY/USER and per-message data stay untrusted; no resume, app memory skill, migration or UI. Real cache savings unverified; owner rollout measurement and isolated rollback required |
 | [0428](adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md) | The chat list by touch, and a menu for each place | proposed; owner directions with confirmed drafts, 2027-01-01: the ring on a chat's picture for replies too, a long press instead of the "…" button, copy buttons that keep their size, a menu for each place and none on an empty one; the folder dialog, what a refused copy does and places outside the drafts drafted; amends 0355, 0366 and 0398 in part |
 | [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |

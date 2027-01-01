@@ -2,6 +2,10 @@
 
 - Status: proposed
 - Date: 2026-12-31
+- Narrow proposed amendment: [0418](0418-explicit-chat-mentions-and-form-references.md)
+  extends §2 only for a paired owner's explicit selection of a currently
+  visible source in a private one-to-one turn. Ordinary `/history` and
+  automatic recall still exclude rooms; the historical text below is unchanged.
 - Deciders: project owner (direction); everything not listed under "Owner
   direction" is drafted by an agent and not approved individually
 - Owner direction, 2026-12-31 (summarized from Korean): friend and group chats

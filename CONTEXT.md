@@ -38,6 +38,27 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Explicit chat references and form mentions** (owner direction, items
+  28/28b; details drafted in proposed
+  [0418](docs/adr/0418-explicit-chat-mentions-and-form-references.md)):
+  plain text `#[42:선택한 제목]` selects a chat by ID. Only genuine paired-user
+  input in an ordinary private one-to-one destination can disclose bounded
+  excerpts of a currently readable source, including visible private groups
+  and shared-room logs; permissions are rechecked at every read. Group/friend
+  destinations retain only the selected raw title link, never refreshed
+  metadata or content. Hidden/archive/connected-app sources and automatic or
+  model input grant no access. Up to four distinct IDs per message/form,
+  6 KiB of marked other-chat data; `/history` `read` with `chat_id` and optional
+  exclusive `before_cursor` reads more only for explicit selections in the
+  current turn. Ordinary history/automatic recall still exclude rooms.
+  Submitted text/textarea/location and allowed free `other` answers resolve
+  `@`/`#` references inline or on late delivery; unchanged bot-authored defaults,
+  option labels, files and photos grant nothing. No dispatch or resolved
+  excerpt/title persistence in answer summaries. No picker/UI, migration or
+  real-model verification here. See [exact grammar and picker RPC](docs/rpc.md#explicit-chat-mentions),
+  [model contract](docs/documents.md#explicit-chat-references) and
+  [disclosure limits](docs/security.md#explicit-chat-mentions).
+
 - **Discord and Slack prompt cache** (owner direction, 2027-01-01;
   details drafted in proposed
   [0427](docs/adr/0427-stable-channel-prompt-prefix.md)):
