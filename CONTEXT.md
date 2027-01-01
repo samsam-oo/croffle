@@ -267,8 +267,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   chosen when a skill is made, or promoted and demoted afterwards; the rest
   drafted in proposed [0359](docs/adr/0359-shared-skills.md)): a shared skill
   reaches every bot of the account, later ones too, and stays when its original
-  bot is deleted. A bot's own active skill of the same name wins. The app can now
-  make, edit, turn on and share skills in the profile. Settings → Skill management
+  bot is deleted. A bot's own active skill of the same name wins. The app can
+  make, edit and turn on skills in the profile; since 2027-01-02 it no longer
+  offers whom a skill is for: a new one is for its bot alone, an edit keeps what
+  a skill has ([0408](docs/adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md),
+  proposed, owner-directed). Settings → Skill management
   brings together one-bot, chosen-bot and all-bot skills (proposed
   [0384](docs/adr/0384-settings-as-a-wide-screen.md));
   bots do it with `/skill`, which asks only with "Skills" on Manual. On Auto one
@@ -279,8 +282,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   proposed; owner-directed 2026-12-31, details drafted). Grants govern ID
   reads and changes, prompt indexes, profiles and learning. Legacy app saves
   do not widen chosen audiences; older engines see them as owner-only.
-  Skill management lets the user choose recipients; selecting every current bot
-  still does not include future bots. It is one dense table with filters and bulk
+  Skill management is one dense table with filters and bulk
   actions (alternative A chosen by the owner 2026-12-31; details drafted in
   proposed [0402](docs/adr/0402-manage-many-skills.md)).
   Update the engine and web client together.
@@ -1470,7 +1472,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   Tool calls, approvals, and notes have none. The cursor is the message's
   event cursor, a positive decimal signed 64-bit integer without leading
   zeros. Opening the link loads the needed part of the chat's history,
-  centers the message, and marks it for a moment; a failed load offers
+  centers the message, and marks it for a moment (the mark fades, and no focus
+  ring stays unless the keyboard is in use; the same for a question or approval
+  that the inbox or a notification opens,
+  [0408](docs/adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md),
+  proposed); a failed load offers
   "Retry", and a message that is not found is reported. "Jump to latest"
   removes the message from the address. If the chat or its folder is
   known to be archived, the notice identifies which and links to Archived
