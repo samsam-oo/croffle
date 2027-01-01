@@ -191,6 +191,10 @@ impl Masks {
     }
 
     fn value(&self, value: Value, depth: usize) -> Value {
+        // Containers and decoded JSON strings share one stack-depth budget.
+        if depth >= MAX_LEVELS {
+            return guard::WITHHELD.into();
+        }
         match value {
             Value::String(text) => self.text(text, depth).into(),
             value @ (Value::Number(_) | Value::Bool(_) | Value::Null)
@@ -200,12 +204,12 @@ impl Masks {
             }
             Value::Array(items) => items
                 .into_iter()
-                .map(|value| self.value(value, depth))
+                .map(|value| self.value(value, depth + 1))
                 .collect(),
             Value::Object(fields) => Value::Object(
                 fields
                     .into_iter()
-                    .map(|(key, value)| (self.text(key, depth), self.value(value, depth)))
+                    .map(|(key, value)| (self.text(key, depth + 1), self.value(value, depth + 1)))
                     .collect(),
             ),
             value => value,
@@ -395,6 +399,46 @@ mod tests {
         let result = masks.redact(json!({"text":r#"{"keep":"\u0073afe"}"#, "safe":"retained"}));
         assert_eq!(result["text"], guard::WITHHELD);
         assert_eq!(result["safe"], "retained");
+    }
+
+    #[test]
+    fn masking_uses_one_nesting_budget_across_json_text_and_containers() {
+        let masks = Masks::new(&["secret-7".into()]).expect("compile response mask");
+        let mut text = String::from("safe\\");
+        // Each document is shallow enough for serde, but the combined walk
+        // must not receive a fresh nesting budget at each decoded string.
+        for _ in 0..3 {
+            text = format!(
+                "{}{}{}",
+                "[".repeat(60),
+                serde_json::to_string(&text).expect("encode nested text fixture"),
+                "]".repeat(60)
+            );
+        }
+        assert!(text.len() < MAX_RESULT);
+        let safe = masks.redact(json!({
+            "text": text,
+            "echo": "secret-7",
+            "retained": "ordinary"
+        }));
+        assert!(
+            safe["text"]
+                .as_str()
+                .expect("bounded text response")
+                .contains(guard::WITHHELD),
+            "a subtree beyond the combined nesting budget must be withheld"
+        );
+        assert_eq!(safe["echo"], guard::WITHHELD);
+        assert_eq!(safe["retained"], "ordinary");
+    }
+
+    #[test]
+    fn masking_preserves_json_text_within_the_combined_nesting_budget() {
+        let masks = Masks::new(&["secret-7".into()]).expect("compile response mask");
+        let document = serde_json::to_string(&json!([["safe\\"]]))
+            .expect("encode shallow text fixture");
+        let safe = masks.redact(json!({"text": document}));
+        assert_eq!(safe["text"], document);
     }
 
     #[test]
