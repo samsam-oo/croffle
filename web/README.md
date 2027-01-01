@@ -73,6 +73,10 @@ and in the center otherwise; press above a sheet or swipe down to close it.
 With unsaved changes the app asks first. Dialogs for secrets, codes and
 approvals close by their buttons only
 ([0404](../docs/adr/0404-one-dialog-and-one-bottom-sheet.md), proposed).
+What may grow longer than the screen is no dialog but a `DetailPage`: a page
+over the one it is opened from in Settings, and a drawer at the side of a chat,
+which fills a phone. Leaving one with unsaved changes asks first, also by Back
+([0430](../docs/adr/0430-settings-pages-drawers-and-asking-back.md), proposed).
 On phones, **Unread only** sits beside the **Inbox** title. Back from a
 conversation opened there restores the Inbox view and filter
 ([ADR 0204](../docs/adr/0204-mobile-conversation-details.md), proposed).
@@ -421,8 +425,9 @@ when disabled. `/settings/notifications` and its `reply-finished` and
 `auto-topic` for automatic topic folders, on by default.
 
 **Skill management** at `/settings/skills` lists skills for one bot, chosen bots
-and all bots, not just shared skills. Existing skill detail and new-skill links
-remain valid. Choosing every current bot remains a chosen selection; only
+and all bots, not just shared skills. A skill opens on a page that is edited in
+place (`src/features/skills/SkillDetail.tsx`). Existing skill detail and
+new-skill links remain valid. Choosing every current bot remains a chosen selection; only
 **All bots** includes future bots. Archive search matches titles, bots and folders
 by default; message search is opt-in and shows a short snippet of the newest
 matching message. A chat found there opens in its own place, read only

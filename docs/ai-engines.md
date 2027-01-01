@@ -1568,13 +1568,13 @@ when you press Enter or leave it
    first account that answers each; choose one
    ([0400](adr/0400-choose-the-bot-first-and-quieter-settings.md)). Each bot has four tabs: "General"
    ("Model order", "Image generation" ([who makes its
-   pictures](#image-generation)), "Asking" (step 7), and "Automatic
+   pictures](#image-generation)), "How often it asks back" (step 7), and "Automatic
    learning" (step 8)),
    "Access" (approvals and "Manage Croffle", step 6), "Channels" (what the
    bot may do on a Discord or Slack connection, step 6), and "Apps"
    (connected accounts, connected apps, and the app inbox). "All bots"
    returns to the list. Searching Settings for "Model order",
-   "Image generation", "Approvals", "Asking", or "Automatic learning" opens the
+   "Image generation", "Approvals", "How often it asks back", or "Automatic learning" opens the
    open chat's bot (else the first) at that section, on its tab. "Model
    order" applies to that bot only and is tried top to bottom
    ([ADR 0034](adr/0034-ordered-account-and-model-steps.md) and
@@ -1706,15 +1706,16 @@ when you press Enter or leave it
    separate from Auto and Manual. The "Channels" tab sets it for one
    connection at a time, with the same settings as the connection's
    **Bots** tab ([channels.md](channels.md#per-bot-tool-permissions)).
-7. **Asking.** "Asking mode" sets how often the bot asks you questions while
+7. **How often it asks back** sets how often the bot asks you questions while
    it works ([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed;
    reference in [documents.md](documents.md#how-often-a-bot-asks)):
-   "Autonomous", "Balanced" (the default), or "Collaborative". A change saves
+   "Rarely", "Normally" (the default), or "Often". A change saves
    at once with `POST /api/ai/asking`, applies from the bot's next reply, and
-   does not change its approvals. "Forget remembered answers" deletes, after
-   confirmation, every preference the bot saved from question cards in
-   private direct chats, not the summaries in chat history.
-8. **Automatic learning.** Below "Asking", "Automatic learning" sets
+   does not change its approvals. "Remembered answers" below it lists the
+   preferences the bot saved from question cards in private direct chats. Each
+   can be forgotten, or all of them, each time on a second press. The summaries
+   in chat history stay.
+8. **Automatic learning.** Below these, "Automatic learning" sets
    what the bot learns by itself, from its direct chats and from Discord
    ([ADR 0109](adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)
    and [ADR 0144](adr/0144-discord-learning-without-account-linking.md),

@@ -3955,14 +3955,14 @@ is consent, a delegation, or a sign to take the recommendation or a default.
 
 #### How often a bot asks
 
-Under Settings → Bots → the bot → "Asking". A change applies from the
+Under Settings → Bots → the bot → "How often it asks back". A change applies from the
 bot's next reply and does not touch its approvals.
 
 | Mode | The bot asks |
 |---|---|
-| Autonomous | When proceeding is impractical or a wrong guess would be costly or hard to reverse |
-| Balanced (default) | When the answer matters to the result and it cannot find it out |
-| Collaborative | Also about preferences and choices along the way |
+| Rarely (`autonomous`) | When proceeding is impractical or a wrong guess would be costly or hard to reverse |
+| Normally (`balanced`, default) | When the answer matters to the result and it cannot find it out |
+| Often (`collaborative`) | Also about preferences and choices along the way |
 
 Mode guides whether to ask, not how. The bot uses `/ask` rather
 than prose for any question to the user, even a single casual question or one
@@ -4002,9 +4002,8 @@ history ([ADR 0178](adr/0178-question-cards-and-remembered-preferences.md), prop
 
 A bot keeps its 64 newest answers, in words instead of the card's IDs. The
 newest that fit in 8 KiB come with each message as a `<croffle-answers>` block,
-marked as information, not instructions. "Forget remembered answers", in the
-bot's "Asking" settings, deletes all of them. A device can list them and
-forget a single save by [RPC](rpc.md). What the AI already read stays in
+marked as information, not instructions. "Remembered answers", in the bot's
+settings, lists them and forgets one or all of them, by [RPC](rpc.md). What the AI already read stays in
 the session of its CLI.
 
 ### Agent tools `/discord`, `/slack`, and `/webhook`

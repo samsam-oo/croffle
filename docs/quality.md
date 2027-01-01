@@ -1072,6 +1072,11 @@ No lint rule checks these:
   `aria-busy` for what must not be left halfway, and `dismiss="buttons"` for
   a secret, a code or an approval
   ([0404](adr/0404-one-dialog-and-one-bottom-sheet.md)).
+- **Pages and drawers.** What may grow longer than the screen is a `DetailPage`,
+  never a dialog that scrolls
+  ([0430](adr/0430-settings-pages-drawers-and-asking-back.md)). Set `dirty`, or
+  `useUnsaved` inside it, for a form, and `local` where the address does not name
+  it. Cover its way back, Escape, Back and the focus it returns.
 - **Chat entries.** Pass them only values that keep their identity between
   events. `ConversationRenders.test.tsx` counts what an event renders.
 - **Covered panes.** Use `useParked` for a pane under another. Don't toggle
