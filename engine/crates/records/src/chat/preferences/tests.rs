@@ -119,7 +119,7 @@ impl Engine {
 
     async fn remember(&self, prompt: &Value, answers: &Value, keep: &[&str]) -> Result<(), Fault> {
         let mut tx = self.state.pool.begin().await?;
-        remember(&mut tx, self.bot, prompt, answers, &ids(keep)).await?;
+        remember(&mut tx, self.bot, self.session, prompt, answers, &ids(keep)).await?;
         tx.commit().await?;
         Ok(())
     }

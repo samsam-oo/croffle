@@ -1117,6 +1117,111 @@ async fn pictures_and_bots_to_choose_from_are_real() {
     setup.harness.finish().await;
 }
 
+#[tokio::test]
+async fn remembered_answers_page_by_save_and_delete_only_that_version() {
+    use v1::RpcMethod::{AiAskingAnswerDelete as Delete, AiAskingAnswersList as List};
+    let setup = Setup::start().await;
+    let rpc = async |method: v1::RpcMethod, key: &str, body: Value| {
+        support::domain::invoke(
+            setup.harness.addr(),
+            key,
+            v1::RpcInvoke {
+                method: method.into(),
+                ..Default::default()
+            },
+            &croffle_proto::encode_value(body.to_string().as_bytes()).expect("arguments"),
+        )
+        .await
+    };
+    let list = async |body| {
+        let response = rpc(List, &setup.other.key, body).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        serde_json::from_str::<Value>(&response.body).expect("page")
+    };
+    let bot = setup.bot;
+    let card = Card::new(&setup, &form()).await;
+    let answer = card.answer(&filled());
+    let result = card.settle(&setup, &answer).await;
+    let request = result["request_id"].as_str().expect("request");
+    setup
+        .execute(&remember(request, &["rhythm", "budget"]))
+        .await
+        .expect("saved");
+    let first = list(json!({"bot_id":bot, "limit":1})).await;
+    assert_eq!(first["total"], 2);
+    let item = &first["answers"][0];
+    assert_eq!(item["session_id"], setup.session);
+    assert_eq!(item["answer"], "120 EUR");
+    assert!(item["saved_at_ms"].as_i64().expect("when") > 0);
+    assert_eq!(item["id"], first["next"]);
+    let second = list(json!({"bot_id":bot, "before":first["next"]})).await;
+    assert!(second["next"].is_null());
+    assert_eq!(second["answers"][0]["answer"], "Once a week");
+    let remove = json!({"bot_id":bot, "id":second["answers"][0]["id"]});
+    assert_eq!(
+        rpc(Delete, &setup.node.key, remove.clone()).await.status,
+        403
+    );
+    assert_eq!(
+        rpc(List, &setup.node.key, json!({"bot_id":bot}))
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        rpc(List, &setup.other.key, json!({"bot_id":bot,"limit":33}))
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        rpc(List, &setup.other.key, json!({"bot_id":bot,"before":"bad"}))
+            .await
+            .status,
+        400
+    );
+    let (other, ..) = setup.chat_of("Other").await;
+    rpc(
+        Delete,
+        &setup.other.key,
+        json!({"bot_id":other,"id":remove["id"]}),
+    )
+    .await
+    .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(remembered(&setup).await.len(), 2);
+    for _ in 0..2 {
+        rpc(Delete, &setup.other.key, remove.clone())
+            .await
+            .assert_json(200, r#"{"ok":true}"#);
+    }
+    let given = croffle_engine::chat::preferences::load(setup.pool(), bot, setup.session)
+        .await
+        .expect("turn");
+    assert!(given.contains("120 EUR") && !given.contains("Once a week"));
+    setup
+        .execute(&remember(request, &["budget"]))
+        .await
+        .expect("replacement");
+    rpc(
+        Delete,
+        &setup.other.key,
+        json!({"bot_id":bot,"id":item["id"]}),
+    )
+    .await
+    .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(remembered(&setup).await.len(), 1);
+    sqlx::query(
+        "UPDATE croffle.asking_preferences SET question = 'Verification code', session_id = NULL",
+    )
+    .execute(setup.pool())
+    .await
+    .expect("legacy code");
+    let masked = list(json!({"bot_id":bot})).await;
+    assert!(masked["answers"][0]["session_id"].is_null());
+    assert!(!masked.to_string().contains("120 EUR"));
+    setup.harness.finish().await;
+}
+
 /// The model selects by ID after the answer. No extra event or card is
 /// created, and another selection of the same question replaces its answer.
 #[tokio::test]

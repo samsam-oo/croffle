@@ -918,6 +918,66 @@ async fn rpc_watch_invalidations_are_subscription_scoped_and_do_not_cross_worksp
 }
 
 #[tokio::test]
+async fn another_device_refreshes_remembered_answers_after_each_deletion() {
+    use v1::RpcMethod::{AiAskingAnswerDelete, AiAskingAnswersList, AiAskingSet};
+    let env = Env::start().await;
+    let phone = Device::owner(&env.harness).await;
+    let mac = Device::owner(&env.harness).await;
+    let (_, bot) = env.chat(&phone, "Preferences").await;
+    sqlx::query(
+        "INSERT INTO croffle.asking_preferences (bot_id, key, topic, question, answer) \
+         SELECT $1, decode(repeat(c, 64), 'hex'), 'Report', c, 'true'::jsonb \
+         FROM (VALUES ('a'), ('b')) AS choices(c)",
+    )
+    .bind(bot)
+    .execute(&env.harness.pool)
+    .await
+    .expect("two preferences");
+    let mut watcher = Client::connect(&phone).await;
+    let mut writer = Client::connect(&mac).await;
+    watcher
+        .send(
+            1,
+            CALL_MS,
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: 0,
+                recent: true,
+                rooms: false,
+            }),
+        )
+        .await;
+    watcher.subscribed(1).await;
+    let query = json!({"bot_id":bot});
+    let first = value(&writer.invoke(1, AiAskingAnswersList, Some(&query)).await);
+    assert_eq!(first["total"], 2);
+    for (id, method, body, left) in [
+        (
+            2,
+            AiAskingAnswerDelete,
+            json!({"bot_id":bot,"id":first["answers"][0]["id"]}),
+            1,
+        ),
+        (3, AiAskingSet, json!({"bot_id":bot,"forget":true}), 0),
+    ] {
+        assert_eq!(writer.invoke(id, method, Some(&body)).await.status, 200);
+        loop {
+            let change = watcher.wire_next().await;
+            assert_eq!(change.id, 1);
+            if let Some(Payload::Changed(changed)) = change.payload
+                && changed.methods.contains(&(AiAskingAnswersList as i32))
+            {
+                break;
+            }
+        }
+        let page = watcher.invoke(id, AiAskingAnswersList, Some(&query)).await;
+        assert_eq!(value(&page)["total"], left);
+    }
+    watcher.close().await;
+    writer.close().await;
+    env.finish().await;
+}
+
+#[tokio::test]
 async fn rpc_default_browser_availability_pushes_nodes_list_changes() {
     let db = TestDb::migrated().await;
     let pool = db.pool().await;

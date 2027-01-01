@@ -418,6 +418,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
                 | AiModels
                 | NodeBotImport
                 | ChatArchived
+                | AiAskingAnswersList
                 | TelemetryReport
         )
     {
@@ -576,6 +577,10 @@ fn dispatch(
         AiPermissionsSet => Box::pin(data::set_permissions(State(state.ai_state()), request)),
         AiAskingGet => Box::pin(crate::chat::preferences::get(services(&state), headers!())),
         AiAskingSet => Box::pin(crate::chat::preferences::set(services(&state), request)),
+        AiAskingAnswersList => Box::pin(crate::chat::preferences::list(services(&state), request)),
+        AiAskingAnswerDelete => {
+            Box::pin(crate::chat::preferences::delete(services(&state), request))
+        }
         AiAccountRemove => Box::pin(data::remove(State(state.ai_state()), request)),
         AiModels => Box::pin(ai::catalog::handle(State(state.ai_state()), request)),
         AiLogin => Box::pin(ai::login::handle(State(state.ai_state()), request)),

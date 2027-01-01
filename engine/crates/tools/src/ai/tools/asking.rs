@@ -202,8 +202,17 @@ async fn remember(context: &Context<'_>, request: &str, questions: &[String]) ->
     .ok_or(Fault::Invalid)?;
     let prompt = serde_json::from_str(&prompt).map_err(|_| Fault::Unavailable)?;
     let answers = serde_json::from_str(&answers).map_err(|_| Fault::Unavailable)?;
-    preferences::remember(&mut tx, context.bot, &prompt, &answers, questions).await?;
+    preferences::remember(
+        &mut tx,
+        context.bot,
+        context.session,
+        &prompt,
+        &answers,
+        questions,
+    )
+    .await?;
     tx.commit().await?;
+    context.events.notify_of("answer_saved");
     Ok(())
 }
 
