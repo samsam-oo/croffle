@@ -162,7 +162,10 @@ export function LogFoot({
   );
 }
 
-/** Takes the reader back to the end of the log. */
+/**
+ * Takes the reader back to the end of the log. A press leaves the focus in the
+ * message field, and with it the on-screen keyboard open.
+ */
 export function JumpToLatest({
   log,
   arriving,
@@ -181,11 +184,16 @@ export function JumpToLatest({
         variant="secondary"
         size="sm"
         className="pointer-events-auto rounded-full shadow-sm"
+        onMouseDown={(event) => {
+          event.preventDefault();
+        }}
         onClick={() => {
           log.jumpToLatest();
           onJump?.();
           // The button goes away; the log keeps the keyboard's place.
-          log.focus();
+          if (document.activeElement?.matches("textarea, input") !== true) {
+            log.focus();
+          }
         }}
       >
         <ArrowDown aria-hidden="true" className="size-4" />
