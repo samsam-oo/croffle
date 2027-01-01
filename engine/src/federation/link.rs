@@ -149,6 +149,7 @@ struct Inner {
     reads: Mutex<HashMap<(String, String), i64>>,
     exchange: Notify,
     rescan: Notify,
+    limits: super::Limits,
 }
 
 struct Proof {
@@ -170,6 +171,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Links {
+    pub(super) fn limits(&self) -> &super::Limits {
+        &self.0.limits
+    }
+
     /// The secret behind `commitment`, if one of our links from `own` to
     /// `peer` rests on it.
     pub(super) fn key(&self, peer: &str, own: &str, commitment: &str) -> Option<[u8; 32]> {
@@ -836,7 +841,7 @@ async fn serve(
     let key = auth::digest(&hello);
     authorize(pool, &peer, &own).await?;
     let source = stranger.source;
-    authenticate(pool, &peer, &own, &key, source).await?;
+    authenticate(pool, &state.links, &peer, &own, &key, source).await?;
     drop(stranger);
     let seat = state.links.seat(&peer);
     let features = FEATURES.map(str::to_owned).to_vec();
@@ -870,7 +875,7 @@ async fn frames(
         let bytes = tokio::select! {
             bytes = read(socket) => bytes?,
             _ = reproof.tick() => {
-                match authenticate(pool, peer, own, key, source).await {
+                match authenticate(pool, &state.links, peer, own, key, source).await {
                     Ok(()) => proved = Instant::now(),
                     // Busy for a moment; never long enough to go unproved.
                     Err(Fault::Limited) if proved.elapsed() < 2 * REPROOF => {

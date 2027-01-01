@@ -19,7 +19,7 @@ mod transfers;
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::convert::Infallible;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::db::PgPool;
@@ -54,9 +54,22 @@ const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(12);
 /// First wait after a failed exchange, in seconds.
 const BACK_OFF: f64 = 2.0;
-static IN_FLIGHT: LazyLock<Slots> = LazyLock::new(|| Slots::new(32, 16));
-// Leave room to serve proofs even if every active callback is waiting.
-static CALLBACKS: LazyLock<Slots> = LazyLock::new(|| Slots::new(8, 4));
+
+/// What one engine takes from other servers at a time.
+struct Limits {
+    exchanges: Slots,
+    /// Fewer, to leave room to serve proofs while every callback waits.
+    callbacks: Slots,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            exchanges: Slots::new(32, 16),
+            callbacks: Slots::new(8, 4),
+        }
+    }
+}
 
 struct Slots {
     total: Semaphore,
@@ -322,7 +335,7 @@ pub(crate) async fn exchange(State(state): State<AppState>, request: Request) ->
         Err(fault) => return http::fault(fault),
     };
     let source = auth::source(client.ip());
-    let Ok(_permit) = IN_FLIGHT.acquire(source) else {
+    let Ok(_permit) = state.links.limits().exchanges.acquire(source) else {
         return http::fault(Fault::Limited);
     };
     let pool = state.accounts.control();
@@ -377,7 +390,7 @@ async fn handle(
             event.check()?;
             // Hash the original bytes, not a reserialization of a JSONB value.
             let key = auth::digest(bytes);
-            authenticate(pool, &event.from, &event.to, &key, source).await?;
+            authenticate(pool, links, &event.from, &event.to, &key, source).await?;
             let accepted = receive(pool, event).await?;
             Ok(api::respond(StatusCode::OK, &Receipt::new(&key, accepted)))
         }
@@ -387,12 +400,13 @@ async fn handle(
 /// Whether the server at `peer` really sent the bytes with the digest `key`.
 async fn authenticate(
     pool: &PgPool,
+    links: &link::Links,
     peer: &str,
     own: &str,
     key: &[u8],
     source: [u8; 16],
 ) -> Result<(), Fault> {
-    let _permit = CALLBACKS.acquire(source)?;
+    let _permit = links.limits().callbacks.acquire(source)?;
     let challenge = auth::secret()?;
     let query = Exchange::Verify(Challenge {
         from: own.to_owned(),
