@@ -1,4 +1,5 @@
-//! What a room sees while its bot answers: that it does, and, where the
+//! What the local bot owner sees in a shared room while their bot answers:
+//! tool categories and, where the
 //! engine allows it ([`Parts::new`]), the finished words of a reply.
 //!
 //! A part goes out only for a reply whose first line said so
@@ -14,13 +15,13 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::live::{Live, Signal};
+use super::live::{Live, Signal, WorkStatus};
 use super::{Local, Message, ai, transport};
 use crate::Fault;
 use crate::http::AppState;
 
 /// Shortest time between two parts of an answer.
-pub(super) const PACE: Duration = Duration::from_millis(250);
+pub(super) const PACE: Duration = Duration::from_millis(80);
 /// How often a room is told that a bot still answers, before any text. Pages
 /// drop what they show after [`SILENCE`] without a signal.
 const BEAT: Duration = Duration::from_secs(5);
@@ -48,6 +49,7 @@ pub(super) struct Parts {
     sent: usize,
     /// The latest signal; `None` before the first.
     heard: Option<Instant>,
+    calls: u32,
     over: bool,
 }
 
@@ -67,12 +69,46 @@ impl Parts {
             streams: state.stream_answers,
             sent: 0,
             heard: None,
-            over: local.local_policy.is_none(),
+            calls: 0,
+            over: local.local_policy.is_none() || local.room.direct,
         }
     }
 
     pub(super) fn streams(&self) -> bool {
         self.streams && !self.over
+    }
+
+    pub(super) fn start(&mut self, tool: &str) -> u32 {
+        self.calls += 1;
+        self.work(self.calls, tool, WorkStatus::Running);
+        self.calls
+    }
+
+    pub(super) fn finish(&mut self, call: u32, tool: &str, ok: bool) {
+        self.work(
+            call,
+            tool,
+            if ok {
+                WorkStatus::Ok
+            } else {
+                WorkStatus::Error
+            },
+        );
+    }
+
+    fn work(&mut self, call: u32, tool: &str, status: WorkStatus) {
+        if self.over {
+            return;
+        }
+        self.live.publish(Signal::Work {
+            room: self.room.clone(),
+            question: self.question.clone(),
+            author: self.author.clone(),
+            bot: self.bot,
+            call,
+            tool: tool.to_owned(),
+            status,
+        });
     }
 
     /// Shows what is new and may be shown of `raw`, all the turn wrote since
@@ -128,7 +164,7 @@ impl Parts {
 
     /// Takes back whatever is shown and shows nothing more.
     pub(super) fn gone(&mut self) {
-        if !std::mem::replace(&mut self.over, true) && self.heard.is_some() {
+        if !std::mem::replace(&mut self.over, true) && (self.heard.is_some() || self.calls > 0) {
             self.live.publish(Signal::Gone {
                 room: self.room.clone(),
                 question: self.question.clone(),
@@ -165,6 +201,7 @@ mod tests {
             streams: true,
             sent,
             heard: Some(Instant::now().checked_sub(ago).expect("a time before")),
+            calls: 0,
             over: false,
         }
     }

@@ -703,6 +703,8 @@ struct Asked {
     cursors: Option<Vec<i64>>,
     #[serde(default, deserialize_with = "crate::settings::present")]
     posts: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    replies: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -710,6 +712,60 @@ struct Asked {
 enum Answer {
     Quotes { quotes: Vec<Shown> },
     Posts { posts: Vec<ShownPost> },
+    Replies { replies: Vec<Reply> },
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Reply {
+    id: String,
+    reply_to: String,
+    adjacent: bool,
+    excerpt: String,
+}
+
+// Compare the previous visible message, not the previous sequence number.
+// Every target in a batch shares its first entry's edits and its place.
+const REPLIES: &str = concat!(
+    "SELECT a.post->>'id' AS id, q.post->>'id' AS reply_to, \
+       (p.room_seq = q.room_seq OR coalesce(p.post->>'batch' = q.post->>'batch', false)) AS adjacent, \
+       coalesce(",
+    posts::edited!("q.session_id", posts::first_entry!("q")),
+    ", q.text) AS excerpt \
+     FROM croffle.chat_sessions s \
+     JOIN croffle.chat_events a ON a.session_id = s.id AND a.kind = 'post' \
+       AND a.post->>'id' = ANY($2) AND a.author_bot <> 0 \
+       AND a.post->>'step' IN ('reply','offer') AND ",
+    posts::shown!("a"),
+    " JOIN croffle.chat_events q ON q.session_id = s.id AND q.kind = 'post' \
+       AND q.post->>'id' = a.post->>'answers' AND q.post->>'step' = 'message' \
+       AND q.room_seq < a.room_seq \
+     CROSS JOIN LATERAL (SELECT b.room_seq, b.post FROM croffle.chat_events b \
+       WHERE b.session_id = s.id AND b.room_seq > 0 AND b.room_seq < a.room_seq AND ",
+    posts::shown!("b"),
+    " ORDER BY b.room_seq DESC LIMIT 1) p \
+     WHERE s.id = $1 AND NOT s.channel_only ORDER BY a.room_seq"
+);
+
+fn excerpt(text: &str) -> String {
+    let mut line = String::new();
+    let mut left = 80;
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            if left <= 1 {
+                break;
+            }
+            line.push(' ');
+            left -= 1;
+        }
+        for c in word.chars() {
+            if left == 0 {
+                return line;
+            }
+            line.push(c);
+            left -= 1;
+        }
+    }
+    line
 }
 
 /// A post as devices get it.
@@ -793,19 +849,33 @@ async fn shown(
         session_id,
         cursors,
         posts: wanted,
+        replies,
     }: &Asked,
 ) -> Result<Answer, Fault> {
     if *session_id <= 0 {
         return Err(Fault::Invalid);
     }
-    match (cursors, wanted) {
-        (Some(cursors), None) if distinct(cursors) && cursors.iter().all(|cursor| *cursor > 0) => {
+    match (cursors, wanted, replies) {
+        (Some(cursors), None, None)
+            if distinct(cursors) && cursors.iter().all(|cursor| *cursor > 0) =>
+        {
             let quotes = load(pool, *session_id, cursors, SHOWN_CHARS).await?;
             Ok(Answer::Quotes {
                 quotes: quotes.into_iter().map(Shown::from).collect(),
             })
         }
-        (None, Some(ids)) if distinct(ids) && ids.iter().all(|id| accounts::valid_id(id)) => {
+        (None, None, Some(ids)) if distinct(ids) && ids.iter().all(|id| accounts::valid_id(id)) => {
+            let mut replies: Vec<Reply> = sqlx::query_as(REPLIES)
+                .bind(session_id)
+                .bind(ids)
+                .fetch_all(pool)
+                .await?;
+            for reply in &mut replies {
+                reply.excerpt = excerpt(&reply.excerpt);
+            }
+            Ok(Answer::Replies { replies })
+        }
+        (None, Some(ids), None) if distinct(ids) && ids.iter().all(|id| accounts::valid_id(id)) => {
             let rows: Vec<PostRow> = sqlx::query_as(POSTS)
                 .bind(session_id)
                 .bind(ids)

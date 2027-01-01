@@ -1,7 +1,6 @@
 //! A friend's question is a turn of the owner's bot with all of its tools:
 //! what needs an approval waits for the owner's device, the friend gets
-//! only the answer, or parts of it where the engine streams them, and the bot
-//! remembers nothing of it.
+//! only the final answer. A provider session is private to that room and bot.
 
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::documents::idle;
@@ -85,6 +84,19 @@ impl Shared {
             helper,
             room,
         }
+    }
+
+    async fn shared_room(provider: &str, stream: bool) -> Self {
+        let mut shared = Self::start_with(ApprovalMode::Auto, provider, stream).await;
+        shared.new_room().await;
+        shared
+    }
+
+    async fn new_room(&mut self) {
+        let chat = json!({"op":"chat","fresh":true,"title":"Trails","bot_id":null,
+            "members":[{"user":self.owner.user,"bot_id":self.bot}]});
+        self.room = self.friend.post(SOCIAL, &chat).await["room"].clone();
+        people::log::settle(&self.state).await.expect("room log");
     }
 
     async fn ask(&self, text: &str) {
@@ -587,13 +599,205 @@ async fn private_ask_user_reaction_changes_are_light_next_turn_context() {
 
 const PROVIDERS: [&str; 2] = ["codex", "claude"];
 
+async fn answered(shared: &Shared, question: &str) {
+    shared.ask(question).await;
+    shared.tick().await;
+    assert_eq!(shared.answered().await, "Ready.", "{question}");
+}
+
+#[tokio::test]
+async fn a_room_resumes_after_restart_but_never_uses_another_rooms_or_the_owners_session() {
+    const FIRST: &str = "12345678-1234-4234-8234-123456789001";
+    const OTHER: &str = "12345678-1234-4234-8234-123456789002";
+    const OWN: &str = "12345678-1234-4234-8234-123456789003";
+    for provider in PROVIDERS {
+        let mut shared = Shared::shared_room(provider, true).await;
+        let threads = format!("threads-{provider}");
+        shared.fakes.session(provider, TOKEN_A, FIRST);
+        shared.reply("Ready.");
+        answered(&shared, "First?").await;
+        let first_room = shared.room.clone();
+        shared.fakes.session(provider, TOKEN_A, OTHER);
+        shared.new_room().await;
+        answered(&shared, "Other room?").await;
+        answered(&shared, "Same room?").await;
+        shared.fakes.session(provider, TOKEN_A, OWN);
+        let session: i64 =
+            sqlx::query_scalar("SELECT id FROM croffle.sessions WHERE bot_id = $1 AND is_primary")
+                .bind(shared.bot)
+                .fetch_one(&shared.harness.pool)
+                .await
+                .expect("primary chat");
+        let (mut client, _, _) = Client::connect(shared.owner.addr, &shared.owner.key, 0).await;
+        client.send(send_chat(session, "Private question")).await;
+        until(&mut client, "assistant").await;
+        client.close().await;
+        let ai =
+            Ai::new(shared.fakes.home()).with_bins(shared.fakes.codex(), shared.fakes.claude());
+        shared.state = AppState::with_ai(shared.harness.pool.clone(), ai);
+        shared.room = first_room;
+        answered(&shared, "Back in the first room?").await;
+        assert_eq!(
+            shared.fakes.lines(&threads),
+            [
+                format!("alpha start {FIRST} -"),
+                format!("alpha start {OTHER} -"),
+                format!("alpha resume {OTHER} -"),
+                format!("alpha start {OWN} -"),
+                format!("alpha resume {FIRST} -")
+            ]
+        );
+        shared.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn room_continuations_handle_compaction_loss_unapproved_drafts_and_failed_turns() {
+    for provider in PROVIDERS {
+        let shared = Shared::shared_room(provider, true).await;
+        let threads = format!("threads-{provider}");
+        shared.reply("Ready.");
+        answered(&shared, "First?").await;
+        shared.fakes.plan(provider, TOKEN_A, "lost");
+        answered(&shared, "Missing thread?").await;
+        shared.fakes.plan(provider, TOKEN_A, "reply");
+        shared
+            .fakes
+            .people_pieces(&["@compact", "{\"kind\":\"reply\"}\nReady."]);
+        answered(&shared, "Compact?").await;
+        shared
+            .fakes
+            .people_pieces(&["{\"kind\":\"reply\"}\nReady."]);
+        answered(&shared, "Cold context?").await;
+        shared
+            .fakes
+            .people_pieces(&[r#"/ask_owner {"text":"Should I check?","draft":"Private draft"}"#]);
+        shared.ask("Could you ask?").await;
+        shared.tick().await;
+        assert_eq!(shared.answered().await, "Should I check?");
+        shared.fakes.people_pieces(&["not an answer"]);
+        shared.ask("Malformed?").await;
+        shared.tick().await;
+        assert_eq!(shared.answered().await, DECLINE);
+        shared
+            .fakes
+            .people_pieces(&["{\"kind\":\"reply\"}\nReady."]);
+        answered(&shared, "Fresh again?").await;
+        let lines = shared.fakes.lines(&threads);
+        let operations: Vec<_> = lines
+            .iter()
+            .map(|line| line.split_whitespace().nth(1).expect("operation"))
+            .collect();
+        assert_eq!(
+            operations,
+            [
+                "start", "lost", "start", "resume", "start", "resume", "start", "start"
+            ],
+            "{provider}"
+        );
+        shared.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn edits_deletes_changed_accounts_models_and_rosters_start_new_threads() {
+    let shared = Shared::shared_room("codex", true).await;
+    shared.reply("Ready.");
+    answered(&shared, "Original question?").await;
+    let question = &shared.messages().await[0]["id"];
+    let room = &shared.room;
+    shared
+        .friend
+        .post(
+            PEOPLE,
+            &json!({"op":"edit","room":room,"post":question,"text":"Edited question?"}),
+        )
+        .await;
+    answered(&shared, "After editing?").await;
+    let prompts = shared.fakes.lines(PROMPTS);
+    assert!(prompts[1].contains("Edited question?") && !prompts[1].contains("Original question?"));
+    shared
+        .friend
+        .post(PEOPLE, &json!({"op":"delete","room":room,"post":question}))
+        .await;
+    answered(&shared, "After deleting?").await;
+    assert!(!shared.fakes.lines(PROMPTS)[2].contains("Edited question?"));
+    let account = shared.count("SELECT id FROM croffle.ai_accounts").await;
+    shared
+        .owner
+        .post(
+            "/api/ai/settings",
+            &json!({"bot_id":shared.bot,
+        "steps":[{"provider":"codex","account_id":account,"model":"gpt-fake-1"}]}),
+        )
+        .await;
+    answered(&shared, "Different model?").await;
+    answered(&shared, "Same model?").await;
+    choose_from(
+        "codex",
+        &shared.owner,
+        shared.bot,
+        &shared.harness.pool,
+        &shared.fakes,
+        "",
+        TOKEN_B,
+    )
+    .await;
+    answered(&shared, "New account?").await;
+    answered(&shared, "Same account?").await;
+    let known = shared
+        .owner
+        .post(SOCIAL, &json!({"op":"roster","room":room}))
+        .await;
+    let more = json!({"op":"expand","room":room,"known":known["members"],"history":true,
+        "members":[{"user":shared.friend.user,"bot_ids":[]},
+                   {"user":shared.owner.user,"bot_ids":[shared.bot,shared.helper]}]});
+    shared.owner.post(SOCIAL, &more).await;
+    shared
+        .friend
+        .post(
+            PEOPLE,
+            &json!({"op":"send","room":room,"target":shared.owner.user,
+        "target_bot":shared.bot,"text":"New audience?","via_bot":false}),
+        )
+        .await;
+    shared.tick().await;
+    assert_eq!(shared.answered().await, "Ready.");
+    let threads = shared.fakes.lines("threads-codex");
+    let attempts: Vec<_> = threads
+        .iter()
+        .map(|line| {
+            let mut fields = line.split_whitespace();
+            (
+                fields.next().expect("account"),
+                fields.next().expect("operation"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            ("alpha", "start"),
+            ("alpha", "start"),
+            ("alpha", "start"),
+            ("alpha", "start"),
+            ("alpha", "resume"),
+            ("bravo", "start"),
+            ("bravo", "resume"),
+            ("bravo", "start")
+        ]
+    );
+    shared.finish().await;
+}
+
 /// Collects the text of parts until they say `text`, or nothing more comes.
 /// The first signal of an answer tells only that it began.
 async fn read(signals: &mut Receiver<(Origin, Signal)>, shown: &mut String, text: &str) {
     while shown != text {
         let signal = tokio::time::timeout(WAIT, signals.recv()).await;
         match signal.expect("a part in time").expect("a signal") {
-            (Origin::Here, Signal::Part { at, text: part, .. }) => {
+            (Origin::Owner, Signal::Work { .. }) => {}
+            (Origin::Owner, Signal::Part { at, text: part, .. }) => {
                 assert_eq!(usize::try_from(at), Ok(shown.len()));
                 shown.push_str(&part);
                 assert!(text.starts_with(shown.as_str()), "{shown}");
@@ -613,6 +817,7 @@ fn rest(signals: &mut Receiver<(Origin, Signal)>) -> (String, bool) {
         match signal {
             Signal::Part { text: part, .. } => text.push_str(&part),
             Signal::Gone { .. } => gone = true,
+            Signal::Work { .. } => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -620,9 +825,16 @@ fn rest(signals: &mut Receiver<(Origin, Signal)>) -> (String, bool) {
 }
 
 #[tokio::test]
-async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
+async fn only_the_local_owner_gets_steps_and_parts_and_only_the_whole_reply_is_stored() {
+    async fn page(device: &Device) -> crate::support::domain::Client {
+        crate::support::domain::Client::open(device.addr, &device.key, &[])
+            .await
+            .expect("page")
+            .with_rooms()
+            .await
+    }
     for provider in PROVIDERS {
-        let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
+        let shared = Shared::shared_room(provider, true).await;
         let look = format!("/doc {}", json!({"op":"context"}));
         shared.fakes.people(&[look]);
         shared.fakes.people_pieces(&[
@@ -637,11 +849,26 @@ async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
         ]);
         shared.fakes.hold_review();
         shared.ask("How many?").await;
+        let (mut owner, mut friend) = tokio::join!(page(&shared.owner), page(&shared.friend));
         let mut signals = shared.state.live.subscribe();
         let ((), ()) = tokio::join!(shared.tick(), async {
             let mut shown = String::new();
             read(&mut signals, &mut shown, "Three lanterns are left, all").await;
-            assert_eq!(shared.messages().await.len(), 1);
+            let messages = shared.messages().await;
+            assert_eq!(messages.len(), 1);
+            let wait = Duration::from_millis(350);
+            let (live, other) = tokio::join!(owner.heard(wait), friend.heard(wait));
+            assert!(other.is_empty(), "{other:?}");
+            assert!(live.iter().any(|s| s["kind"] == "part" && s["text"] != ""));
+            let steps: Vec<_> = live
+                .iter()
+                .filter(|s| s["kind"] == "work")
+                .cloned()
+                .collect();
+            assert_eq!(steps, ["running", "ok"].map(|status| json!({
+                "kind":"work","room":shared.room,"question":messages[0]["id"],
+                "author":shared.owner.user,"bot":shared.bot,"call":1,"tool":"/doc","status":status
+            })));
             fakes::assert_no_secret(&shared.harness.pool, &[], &["lanterns are"]).await;
             shared.fakes.release_review();
         });
@@ -651,6 +878,8 @@ async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
         );
         let (_, gone) = rest(&mut signals);
         assert!(!gone, "the post takes the place of the parts");
+        assert!(friend.heard(Duration::from_millis(100)).await.is_empty());
+        drop((owner, friend));
         shared.finish().await;
     }
 }
@@ -663,7 +892,7 @@ async fn captured_and_authored_answers_of_both_providers_grow_and_end_as_expecte
     let answers: Vec<Value> =
         serde_json::from_str(include_str!("../../fixtures/room_answers.json")).expect("answers");
     let replay = async |provider: &str| {
-        let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
+        let shared = Shared::shared_room(provider, true).await;
         shared
             .fakes
             .people(&[format!("/doc {}", json!({"op":"context"}))]);
@@ -710,9 +939,9 @@ async fn captured_and_authored_answers_of_both_providers_grow_and_end_as_expecte
 }
 
 #[tokio::test]
-async fn a_room_gets_at_most_four_parts_a_second() {
+async fn the_owner_gets_paced_parts_during_a_reply() {
     for provider in PROVIDERS {
-        let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
+        let shared = Shared::shared_room(provider, true).await;
         let mut pieces = vec!["{\"kind\":\"reply\"}\n"];
         for _ in 0..40 {
             pieces.extend(["lantern ", "@pause"]);
@@ -740,7 +969,7 @@ async fn a_room_gets_at_most_four_parts_a_second() {
         let gaps = u32::try_from(came.len() - 1).expect("few parts");
         assert!(gaps >= 3, "{provider}: {gaps}");
         // One of them may come late, which brings the next one closer.
-        let least = Duration::from_millis(250) * (gaps - 1);
+        let least = Duration::from_millis(80) * (gaps - 1);
         assert!(last.duration_since(*first) >= least, "{provider}: {gaps}");
         shared.finish().await;
     }
@@ -749,7 +978,7 @@ async fn a_room_gets_at_most_four_parts_a_second() {
 #[tokio::test]
 async fn a_tool_or_another_message_after_the_reply_line_ends_the_answer() {
     for provider in PROVIDERS {
-        let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
+        let shared = Shared::shared_room(provider, true).await;
         let look = format!("/doc {}", json!({"op":"context"}));
         for next in [look.as_str(), "@message"] {
             shared.fakes.people_pieces(&[
@@ -783,7 +1012,7 @@ async fn a_tool_or_another_message_after_the_reply_line_ends_the_answer() {
 
 #[tokio::test]
 async fn parts_disappear_when_the_audience_changes_or_the_whole_text_fails() {
-    let shared = Shared::start_with(ApprovalMode::Auto, "codex", true).await;
+    let shared = Shared::shared_room("codex", true).await;
     shared.fakes.people_pieces(&[
         "{\"kind\":\"reply\"}\n",
         "It opens with ",
@@ -819,9 +1048,9 @@ async fn parts_disappear_when_the_audience_changes_or_the_whole_text_fails() {
 }
 
 #[tokio::test]
-async fn without_streaming_a_room_sees_only_that_the_bot_answers() {
+async fn without_streaming_the_owner_still_sees_that_the_bot_answers() {
     for provider in PROVIDERS {
-        let shared = Shared::start_with(ApprovalMode::Auto, provider, false).await;
+        let shared = Shared::shared_room(provider, false).await;
         shared
             .fakes
             .people_pieces(&["{\"kind\":\"reply\"}\n", "Three ", "@hold", "are left."]);
@@ -843,6 +1072,21 @@ async fn without_streaming_a_room_sees_only_that_the_bot_answers() {
         assert_eq!(rest(&mut signals), (String::new(), false));
         shared.finish().await;
     }
+}
+
+#[tokio::test]
+async fn private_ask_has_no_live_answer_or_work_even_on_the_owner_engine() {
+    let shared = Shared::start_with(ApprovalMode::Auto, "codex", true).await;
+    shared
+        .fakes
+        .people(&[format!("/doc {}", json!({"op":"context"}))]);
+    shared.reply("All good.");
+    shared.ask("How are things?").await;
+    let mut signals = shared.state.live.subscribe();
+    shared.tick().await;
+    assert_eq!(shared.answered().await, "All good.");
+    assert!(signals.try_recv().is_err());
+    shared.finish().await;
 }
 
 /// The version and content of the MEMORY of Guide.

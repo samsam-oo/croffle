@@ -347,6 +347,37 @@ async fn bots_read_only_the_latest_text_and_answer_no_deleted_question() {
     assert_eq!(fakes.lines("review-codex-alpha").len(), 2);
     let answers = ordered(&harness.pool, id).await;
     assert_eq!(answers.iter().filter(|m| m["kind"] == "reply").count(), 2);
+    let session = chat(&harness.pool, id).await.expect("logged").id;
+    let bots: Vec<_> = answers.iter().filter(|m| m["kind"] == "reply").collect();
+    let ids = [&bots[0]["id"], &bots[1]["id"]];
+    let request = json!({"session_id":session,"replies":ids});
+    let previews = alice.post(QUOTES, &request).await;
+    for (i, answer) in bots.iter().enumerate() {
+        assert_eq!(
+            previews["replies"][i],
+            json!({
+                "id":answer["id"],"reply_to":answer["reply_to"],
+                "adjacent":i == 0,"excerpt":"Which wet trail?"
+            })
+        );
+    }
+    bob.post(
+        PEOPLE,
+        &edit(
+            id,
+            &second,
+            &format!("First\nsecond   {}", "가".repeat(100)),
+        ),
+    )
+    .await;
+    people::tick(&state).await.expect("project edit");
+    let updated = alice.post(QUOTES, &request).await;
+    assert_eq!(
+        updated["replies"][1]["excerpt"],
+        format!("First second {}", "가".repeat(67))
+    );
+    let wrong = json!({"session_id":session + 1000,"replies":ids});
+    assert_eq!(alice.post(QUOTES, &wrong).await, json!({"replies":[]}));
     // The owner takes back what their bot said, but does not rewrite it.
     let reply = answers
         .iter()
@@ -356,6 +387,13 @@ async fn bots_read_only_the_latest_text_and_answer_no_deleted_question() {
     alice.deny(PEOPLE, &edit(id, &reply, "Another")).await;
     bob.deny(PEOPLE, &delete(id, &reply)).await;
     alice.post(PEOPLE, &delete(id, &reply)).await;
+    people::tick(&state).await.expect("project withdrawn reply");
+    let remaining = alice.post(QUOTES, &request).await;
+    assert_eq!(remaining["replies"][0]["id"], ids[1].clone());
+    assert_eq!(remaining["replies"][0]["adjacent"], true);
+    bob.post(PEOPLE, &delete(id, &second)).await;
+    people::tick(&state).await.expect("project deletion");
+    assert_eq!(alice.post(QUOTES, &request).await, json!({"replies":[]}));
 
     // Deleted before a bot began.
     let count = ordered(&harness.pool, id).await.len();

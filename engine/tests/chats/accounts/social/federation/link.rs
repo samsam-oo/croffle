@@ -742,32 +742,48 @@ async fn signals_cross_only_for_people_of_the_sending_server() {
     until("asked", async || b.texts(&room).await == ["When?"]).await;
     let view = b.owner().get(PEOPLE).await;
     let question = super::room(&view, &room)["messages"][0]["id"].clone();
-    until("the answer starts", async || {
-        from_b.publish(part(&question, 0, ""));
+    until("return link open", async || {
+        from_b.publish(typing(&room, &bob));
         tokio::time::timeout(Duration::from_millis(100), heard(&mut at_a))
             .await
-            .is_ok_and(|signal| signal == part(&question, 0, ""))
+            .is_ok_and(|signal| signal == typing(&room, &bob))
     })
     .await;
-    from_b.publish(part(&json!("cd".repeat(16)), 0, "Unasked"));
-    from_b.publish(part(&question, 0, "On Friday. "));
-    from_b.publish(part(&question, 50, "After a gap"));
-    let (credential, rest) = (["The key is sk-", "proj-"].concat(), "a1B2c3D4".repeat(8));
-    from_b.publish(part(&question, 11, &credential));
-    from_b.publish(part(&question, 11 + credential.len() as i64, &rest));
-    let mut shown = Vec::new();
-    loop {
-        match heard(&mut at_a).await {
-            Signal::Part { text, .. } => shown.push(text),
-            Signal::Gone { question: of, .. } => {
-                assert_eq!(of, question);
-                break;
-            }
-            other => panic!("unexpected {other:?}"),
-        }
+    let mut sent = from_b.subscribe();
+    for signal in [
+        part(&question, 0, ""),
+        Signal::Work {
+            room: room.as_str().expect("room").into(),
+            question: question.as_str().expect("question").into(),
+            author: bob.clone(),
+            bot: guide.as_i64().expect("bot"),
+            call: 1,
+            tool: "/doc".into(),
+            status: croffle_engine::people::live::WorkStatus::Running,
+        },
+        part(&question, 0, "Unfinished"),
+        Signal::Gone {
+            room: room.as_str().expect("room").into(),
+            question: question.as_str().expect("question").into(),
+            author: bob.clone(),
+            bot: guide.as_i64().expect("bot"),
+        },
+    ] {
+        from_b.publish(signal.clone());
+        // Even before the receive filter, none enters the forwarding path.
+        assert_eq!(
+            sent.recv().await.expect("local signal"),
+            (Origin::Owner, signal)
+        );
     }
-    shown.retain(|text| !text.is_empty());
-    assert_eq!(shown, ["On Friday. ", &credential]);
+    from_b.publish(read(&room, &bob, 1));
+    loop {
+        let next = heard(&mut at_a).await;
+        if next == read(&room, &bob, 1) {
+            break;
+        }
+        assert_eq!(next, typing(&room, &bob));
+    }
     a.finish().await;
     b.finish().await;
 }

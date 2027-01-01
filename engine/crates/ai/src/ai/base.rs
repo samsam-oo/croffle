@@ -537,10 +537,12 @@ pub enum Source {
     /// A channel prompt with caller-supplied context and a fresh provider
     /// session.
     Channel,
-    /// A friend's direct question ([`Ai::run_people`]): like a channel
-    /// prompt, but its sign-in checks do not advance what the owner's app
-    /// shows of the account.
-    Private,
+    /// A room supplies its own prompt and one-use session. Private Ask
+    /// sign-in checks must not update the account status in the owner's app.
+    People {
+        private: bool,
+        previous: Option<super::review::Continuation>,
+    },
 }
 
 /// A prepared run shared by direct, group, and channel turns.
@@ -880,7 +882,7 @@ impl Ai {
             session: Some(session),
             turn: started,
         };
-        let private = matches!(source, Source::Private);
+        let private = matches!(source, Source::People { private: true, .. });
         let signed_in = async |profile: &Profile| {
             if private {
                 login::status(self, profile).await.map(|(ok, _)| ok)
@@ -975,9 +977,23 @@ impl Ai {
                             .await?
                     }
                     Source::Group(room) => (Cow::Owned(room.prompt(&prompt)), false),
-                    Source::Channel | Source::Private => (Cow::Borrowed(prompt.as_ref()), false),
+                    Source::Channel | Source::People { .. } => {
+                        (Cow::Borrowed(prompt.as_ref()), false)
+                    }
                 };
-                let remote = resume.remote(recovering);
+                let remote = match &source {
+                    Source::People { previous, .. } => previous
+                        .as_ref()
+                        .filter(|prev| {
+                            !recovering
+                                && prev.account == profile.id
+                                && prev.dir == profile.dir
+                                && prev.model == model
+                                && data::is_uuid(&prev.remote)
+                        })
+                        .map(|prev| prev.remote.as_str()),
+                    _ => resume.remote(recovering),
+                };
                 let mut turn = Turn::new(&text, model, remote, &tx, self.settings.idle);
                 if matches!(source, Source::Direct(_)) {
                     Arc::get_mut(&mut turn.meter)
@@ -989,7 +1005,8 @@ impl Ai {
                 turn.effort = effort;
                 turn.fast = attempt.fast;
                 turn.group = matches!(source, Source::Group(_));
-                turn.channel = matches!(source, Source::Channel | Source::Private);
+                turn.people = matches!(source, Source::People { .. });
+                turn.channel = turn.people || matches!(source, Source::Channel);
                 turn.live = live;
                 turn.web = web::enabled(pool, bot, approvals).await?;
                 turn.painter = painting.native(profile.id).then_some(profile.id);
@@ -1027,14 +1044,19 @@ impl Ai {
                     let _ = data::checked(pool, profile.id, true, Some(label)).await;
                 }
                 let fault = match (outcome, &source) {
-                    (Ok(Ok(remote)), Source::Direct(context)) => {
+                    (Ok(Ok(remote)), Source::Direct(_) | Source::People { .. }) => {
                         if !data::is_uuid(&remote) {
                             return Err(Fault::Invalid);
                         }
                         let reading = turn.meter.snapshot();
                         // Native compaction can drop the documents, chat
                         // notes and lists.
-                        let stamp = (!reading.compacted).then(|| context.stamp().to_vec());
+                        let stamp = match &source {
+                            Source::Direct(context) if !reading.compacted => {
+                                Some(context.stamp().to_vec())
+                            }
+                            _ => None,
+                        };
                         return Ok(Some(compact::Completion {
                             _hold: hold,
                             profile,
@@ -1512,8 +1534,10 @@ pub struct Turn<'a> {
     /// A group chat turn ([`group`]): the group guidance after the memory
     /// skill, and a provider session that is never resumed or stored.
     pub group: bool,
-    /// A channel turn: fresh provider session, no app context, full tools.
+    /// Caller-supplied context, full tools, no private chat context.
     pub channel: bool,
+    /// Only People turns can resume within that scope.
+    people: bool,
     /// A channel turn whose text comes as it is written, each message after a
     /// [`Piece::Another`]. Any other gets its last message once it is whole.
     pub live: bool,
@@ -1577,6 +1601,7 @@ impl<'a> Turn<'a> {
             lookup: None,
             group: false,
             channel: false,
+            people: false,
             live: false,
             tx,
             inbox: None,
@@ -1600,7 +1625,7 @@ impl<'a> Turn<'a> {
 
     /// Whether the CLI must not keep the provider session of this turn.
     pub fn unsaved(&self) -> bool {
-        self.isolated || self.group || self.channel
+        self.isolated || self.group || (self.channel && !self.people)
     }
 
     /// Whether only the last message counts, and only once it is whole.

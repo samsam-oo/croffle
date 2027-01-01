@@ -360,7 +360,7 @@ pub(super) async fn subscribe(
             }
             heard = heard(&mut signals) => {
                 match heard {
-                    Ok((_, signal)) => told(state, device, signal, replies).await?,
+                    Ok((origin, signal)) => told(state, device, origin, signal, replies).await?,
                     // They are for the moment: what was missed is no use now.
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => signals = None,
@@ -404,10 +404,11 @@ async fn heard(
 async fn told(
     state: &AppState,
     device: i64,
+    origin: Origin,
     signal: Signal,
     replies: &Replies,
 ) -> Result<(), &'static str> {
-    if !shows(state, &signal).await.map_err(Fault::code)? {
+    if !shows(state, origin, &signal).await.map_err(Fault::code)? {
         return Ok(());
     }
     check(state, device).await?;
@@ -417,16 +418,24 @@ async fn told(
         .await
 }
 
-async fn shows(state: &AppState, signal: &Signal) -> Result<bool, Fault> {
-    let (Signal::Typing { room, author }
-    | Signal::Read { room, author, .. }
-    | Signal::Part { room, author, .. }
-    | Signal::Gone { room, author, .. }) = signal;
-    let own = matches!(signal, Signal::Typing { .. });
-    // The copy that a bot answers from is no chat of its owner.
+async fn shows(state: &AppState, origin: Origin, signal: &Signal) -> Result<bool, Fault> {
+    let (room, author, own) = match signal {
+        Signal::Typing { room, author } => (room, author, Some(false)),
+        Signal::Read { room, author, .. } => (room, author, None),
+        Signal::Part { room, author, .. }
+        | Signal::Work { room, author, .. }
+        | Signal::Gone { room, author, .. } => {
+            if origin != Origin::Owner {
+                return Ok(false);
+            }
+            (room, author, Some(true))
+        }
+    };
+    // The copy that a bot answers from is no chat of its owner in private Ask.
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.people_rooms \
-         WHERE id = $1 AND status = 'active' AND NOT direct_owner AND NOT ($2 AND me = $3))",
+         WHERE id = $1 AND status = 'active' AND NOT direct_owner \
+           AND ($2::boolean IS NULL OR (me = $3) = $2))",
     )
     .bind(room)
     .bind(own)

@@ -957,15 +957,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafted in proposed
   [0403](docs/adr/0403-friend-and-group-chats-in-the-chat-log.md)): these chats
   use the same list, screen, search, folders, pins, hiding and archive as chats
-  with bots. They show how many have not read a post, who is typing and a bot's
-  reply as it is written. People can name the chat, reply, send images and files,
+  with bots. They show how many have not read a post and who is typing.
+  The engine now sends live bot text and work only to the bot owner's devices
+  in shared rooms. It supplies reply previews for the client; presentation
+  is separate (proposed [0416](docs/adr/0416-owner-only-room-progress.md)).
+  People can name the chat, reply, send images and files,
   edit, delete and react. Every new post alerts unless the chat is muted; in a
   private chat with a friend's bot, its answers follow the choice for replies.
   Up to 16 people can take part, eight with an older server. Whoever left
   can be invited again. Servers push posts over a live link and tell each other
   what they support; with an older server in the chat the app names whose it is.
-  No bot recalls or learns from these chats, and a turn that a friend or a room
-  started changes nothing a bot remembers.
+  A bot can resume its provider session only within the same room
+  (proposed [0417](docs/adr/0417-room-provider-sessions.md)). These chats
+  do not feed learning or cross-chat recall. A turn that a friend or a room
+  started changes nothing in bot memory.
   The earlier documents stay the truth. The engine copies them into the log and
   reads that only while all copies agree;
   [`rooms-in-log off`](README.md#pairing-and-operator-commands) goes back. Rooms

@@ -51,6 +51,16 @@ pub enum Stop {
     Next(Fault),
 }
 
+/// A provider thread of one hidden room chat. Never put it in the bot's
+/// ordinary chat resumption or recall tables.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct Continuation {
+    pub(super) remote: String,
+    pub(super) account: i64,
+    pub(super) dir: String,
+    pub(super) model: String,
+}
+
 /// The turn that [`Ai::run_people`] answers.
 pub struct PeopleTurn<'a> {
     pub pool: &'a PgPool,
@@ -59,6 +69,7 @@ pub struct PeopleTurn<'a> {
     /// Cursor of its `ai_started` event.
     pub turn: i64,
     pub approval_mode: ApprovalMode,
+    pub previous: Option<Continuation>,
 }
 
 /// What a [`PeopleTurn`] gets of the files of its question besides the prompt.
@@ -107,20 +118,20 @@ impl Ai {
     }
 
     /// Runs the `turn` that answers a friend or a shared room, with the
-    /// bot's model choices and every tool, in a provider session that is
-    /// never resumed or stored. A `private` question must not advance
+    /// bot's model choices and every tool. Only the caller may retain the
+    /// continuation once it checks the answer. A `private` question must not advance
     /// `last_check` in the owner's app. With `live` the text comes as it is
     /// written, and an account that wrote any is the last one tried. The
     /// question came with what is `attached`.
     pub async fn run_people(
         &self,
-        turn: &PeopleTurn<'_>,
+        turn: PeopleTurn<'_>,
         prompt: &str,
         attached: Attached,
         private: bool,
         live: bool,
         tx: mpsc::Sender<Piece>,
-    ) -> Result<(), Fault> {
+    ) -> Result<Option<Continuation>, Fault> {
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
@@ -135,10 +146,9 @@ impl Ai {
             query: "".into(),
             attempts: data::choices(turn.pool, turn.bot).await?,
             overridden: None,
-            source: if private {
-                Source::Private
-            } else {
-                Source::Channel
+            source: Source::People {
+                private,
+                previous: turn.previous,
             },
             live,
             kind: Kind::People,
@@ -154,7 +164,15 @@ impl Ai {
                 compactions: None,
             },
         };
-        self.run_attempts(turn.pool, run).await.map(drop)
+        let completed = self.run_attempts(turn.pool, run).await?;
+        Ok(completed
+            .filter(|done| !done.reading.compacted)
+            .map(|done| Continuation {
+                remote: done.remote,
+                account: done.profile.id,
+                dir: done.profile.dir,
+                model: done.attempt.model,
+            }))
     }
 
     /// [`Ai::answer`] with one tool, which asks `requests` for the

@@ -2294,6 +2294,15 @@ output. Report which scenarios were actually exercised:
   [ADR 0403](adr/0403-friend-and-group-chats-in-the-chat-log.md#the-check-with-the-real-ai-clis).
   This checks parsing and streaming, not the model's choice of an answer.
   Report any real CLI comparison of the changed guidance separately.
+- Hold a shared answer after a tool and some words. Only the bot owner's
+  devices receive status and text, never the arguments, result or draft.
+  Inspect the federation sender as well as the receiving page. Private Ask
+  has no live progress. Check the one-line preview after a batch, an edit
+  and a deletion, including across a page boundary.
+- With both providers check room resumption after restart, separation from
+  another room and the owner's chat, and cold starts after compaction,
+  missing threads, edits, membership changes, model or account switches
+  and an unconfirmed proposal.
 - Use distinct private facts per bot. Inspect fake AI
   input for the right bot and full audience even on an owner's question.
   Delegate through the second of two bots to a friend's second bot.

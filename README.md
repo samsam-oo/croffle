@@ -5025,11 +5025,16 @@ Names are not verified. Joining does not give anyone your device key, AI
 credentials, screen, computer controls or private chats. To talk to a bot
 without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 
-When a bot is asked, the room sees that it is answering and then its reply as
-it is written. Someone can read words that the finished check would have held
-back. To show a reply only once it is finished, set
-`CROFFLE_STREAM_ROOM_ANSWERS=0` in the engine's environment
-([details](docs/security.md#who-can-do-what)).
+Friends receive the finished reply, not work in progress. In a shared room,
+only the bot owner's devices receive tool names and the reply as it grows.
+Even words the final check would reject may reach those devices. To turn off
+live text set `CROFFLE_STREAM_ROOM_ANSWERS=0` on the engine. Private Ask
+has no live stream. A bot can continue its AI session in that room only.
+Protect the AI profiles as well as the database: even after an edit or
+deletion, a provider may keep earlier text
+([details](docs/security.md#who-can-do-what)). Back up both before upgrading;
+migration `0218` runs automatically. Update both ends of a federation link
+to stop older engines sending partial replies.
 
 #### Friends on this engine
 
