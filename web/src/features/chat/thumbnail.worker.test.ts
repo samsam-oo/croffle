@@ -34,6 +34,8 @@ it.each<
   ["a wide screenshot", picture("png", 4730, 2604), 448],
   // Lying on its side or not, both sides of the copy are long enough.
   ["a photo", picture("jpeg", 4000, 3000), 597],
+  // Lying on its side, a copy this high would be far larger than the picture.
+  ["a narrow panorama", picture("jpeg", 8000, 641), null],
   ["a picture hardly larger than its tile", picture("png", 500, 500), null],
   ["what states no size", new Blob(["?"], { type: "image/png" }), null],
 ])("opens %s only as large as its copy", async (_, image, height) => {

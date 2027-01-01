@@ -22,12 +22,15 @@ async function heightFor({
   if (size === null) return null;
   const { width, height } = size;
   const upright = image.type === "image/png";
-  const scale = upright
-    ? Math.max(minWidth / width, minHeight / height)
-    : Math.max(minWidth, minHeight) / Math.min(width, height);
-  return scale > MAX_SCALE
-    ? null
-    : Math.round(scale * (upright ? height : Math.max(width, height)));
+  if (upright) {
+    const scale = Math.max(minWidth / width, minHeight / height);
+    return scale > MAX_SCALE ? null : Math.round(scale * height);
+  }
+  const long = Math.max(width, height);
+  const short = Math.min(width, height);
+  const scale = Math.max(minWidth, minHeight) / short;
+  // Lying on its side, the copy is larger by as much as the sides differ.
+  return (scale * long) / short > MAX_SCALE ? null : Math.round(scale * long);
 }
 
 /** Opens the picture at the size of the copy, never all of it beside that. */
