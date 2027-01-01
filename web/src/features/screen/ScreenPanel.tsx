@@ -50,6 +50,7 @@ import { nodeLabel } from "./nodeLabel";
 import { useRaise } from "./raise";
 import { BROWSER, openTo, SCREEN } from "./scopes";
 import { ScreenViewer } from "./ScreenViewer";
+import { useWorkFrame } from "../work/WorkPanel";
 import type { Place as Rest } from "./useCorner";
 import {
   ViewerContent,
@@ -399,6 +400,19 @@ function ChatScreen({
   /** When the time after which the view closes by itself began. */
   const closingSince = useRef<number | null>(null);
   const turnKey = (turn: bigint) => `${String(log)}:${String(turn)}`;
+  const work = useWorkFrame(sessionId, () => {
+    // What is under it comes back as large as the window is.
+    setHeld((current) =>
+      current.viewing === null
+        ? current
+        : {
+            ...current,
+            viewing: { ...current.viewing, expanded: true, closingSince: null },
+          },
+    );
+  });
+  /** Something of the work is in front of whatever the window shows. */
+  const covered = !away && work !== null && work.content !== null;
   /** The turns at work on what `shown` shows, or showed before a switch. */
   const turnsIn = (shown: Viewing) =>
     [...shown.left, ...turnsOn(held, shown.target)].map(turnKey);
@@ -581,6 +595,7 @@ function ChatScreen({
     }
   };
   const leave = () => {
+    work?.onLeave();
     dismiss();
     update({ pinned: false, choosing: false, viewing: null });
     locate(null);
@@ -593,7 +608,7 @@ function ChatScreen({
     updateViewing(({ attempt }) => ({ attempt: attempt + 1, inactive: false }));
   };
   useLocalAction("close_screen", () => {
-    if (viewing === null && !choosing) {
+    if (viewing === null && !choosing && !covered) {
       throw new Error(t("screen.act.notOpen"));
     }
     leave();
@@ -744,7 +759,11 @@ function ChatScreen({
   });
   /** What the Screen button does: each press shows in the window. */
   const press = () => {
-    if (viewing !== null) {
+    if (covered) {
+      // Back to the screen under it, or to the chat alone.
+      focus.current = "wanted";
+      work.onLeave();
+    } else if (viewing !== null) {
       if (shown === null && !inactive) {
         // What it waits for cannot be shown, but another may be.
         choose(null, [...viewing.left, ...turnsOn(state, viewing.target)]);
@@ -856,7 +875,8 @@ function ChatScreen({
   const viewer: ViewerProps = {
     title,
     deviceKey: engine.key,
-    expanded,
+    // Under the work nobody controls it.
+    expanded: expanded && !covered,
     onRetry: reconnect,
     worker,
   };
@@ -1095,12 +1115,19 @@ function ChatScreen({
       : []),
   ];
 
+  const shows = open !== "none" || covered;
+
   return (
     <div
       className="flex shrink-0"
       onKeyDown={(event) => {
         // Escape that cancels a resize in the window is used up.
-        if (choosing && event.key === "Escape" && !event.defaultPrevented) {
+        if (
+          choosing &&
+          !covered &&
+          event.key === "Escape" &&
+          !event.defaultPrevented
+        ) {
           event.preventDefault();
           event.stopPropagation();
           close();
@@ -1114,8 +1141,8 @@ function ChatScreen({
         aria-label={t("screen.label")}
         title={t("screen.label")}
         aria-pressed={pinned}
-        aria-expanded={open !== "none"}
-        aria-controls={open === "none" ? undefined : frameId}
+        aria-expanded={shows}
+        aria-controls={shows ? frameId : undefined}
         aria-keyshortcuts={shortcuts.aria("screen")}
         onClick={press}
         className="
@@ -1133,7 +1160,7 @@ function ChatScreen({
           "
         />
       </Button>
-      {open === "none" ? null : (
+      {shows ? (
         <div
           className="contents"
           onFocus={() => {
@@ -1187,7 +1214,8 @@ function ChatScreen({
             previewPlace={previewPlace}
             onPreviewPlace={setPreviewPlace}
             source={source}
-            sources={available}
+            // With nothing but the work there is no screen to switch to.
+            sources={open === "none" ? NO_SOURCES : available}
             onSwitch={onSwitch}
             choices={choices}
             computers={{
@@ -1203,14 +1231,17 @@ function ChatScreen({
                 />
               ),
             }}
+            work={work}
           >
-            {content}
+            {open === "none" ? null : content}
           </ViewerFrame>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
+
+const NO_SOURCES: readonly Source[] = [];
 
 /**
  * What the bots of the open chat work on, over or beside that chat: the

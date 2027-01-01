@@ -18,6 +18,10 @@ export const OpenLogContext = createContext<
   (id: number, opener: HTMLElement) => void
 >(() => undefined);
 
+export function useOpenLog(): (id: number, opener: HTMLElement) => void {
+  return useContext(OpenLogContext);
+}
+
 const never = () => () => undefined;
 const NONE: readonly Job[] = [];
 
@@ -43,6 +47,15 @@ export function useChatJobs(sessionId: bigint): readonly Job[] {
   return useSyncExternalStore(
     store?.subscribe ?? never,
     useCallback(() => store?.chat(sessionId) ?? NONE, [store, sessionId]),
+  );
+}
+
+/** The commands that run in any chat, newest first. */
+export function useRunningJobs(): readonly Job[] {
+  const store = useContext(JobsContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? never,
+    store?.running ?? (() => NONE),
   );
 }
 

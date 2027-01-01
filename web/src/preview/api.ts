@@ -31,6 +31,7 @@ import { installFixtureRpc } from "./rpc";
 import { schedules } from "./schedules";
 import { botProfile, skills } from "./skills";
 import { usage } from "./usage";
+import { work } from "./work";
 
 /**
  * Static stand-in for the engine's JSON API inside the DEV design preview
@@ -1541,14 +1542,16 @@ export function installFixtureApi(): void {
                             ? botProfile(init?.body)
                             : url.pathname === "/api/schedules"
                               ? schedules(method, init?.body)
-                              : url.pathname.startsWith("/api/jobs")
-                                ? jobs(method, url.pathname, url.searchParams)
-                                : method === "POST" &&
-                                    url.pathname === "/api/manage"
-                                  ? manage(init?.body)
-                                  : url.pathname === "/api/chat/hidden"
-                                    ? hiddenChats(init?.body)
-                                    : inbox(method, url.pathname, init);
+                              : url.pathname.startsWith("/api/acp/")
+                                ? work(url.pathname, init?.body)
+                                : url.pathname.startsWith("/api/jobs")
+                                  ? jobs(method, url.pathname, url.searchParams)
+                                  : method === "POST" &&
+                                      url.pathname === "/api/manage"
+                                    ? manage(init?.body)
+                                    : url.pathname === "/api/chat/hidden"
+                                      ? hiddenChats(init?.body)
+                                      : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

@@ -1,6 +1,9 @@
 import {
+  ArrowRight,
   Check,
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   CircleAlert,
   EyeOff,
   Globe,
@@ -11,6 +14,7 @@ import {
   Minimize2,
   Monitor,
   Pin,
+  ShieldAlert,
   Unplug,
   X,
 } from "lucide-react";
@@ -38,6 +42,7 @@ import { Button, WindowDragStrip, cn, place as placePopup } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useLocalAction } from "../chat/manageLocal";
 import type { Bot } from "../connection";
+import { bringIntoSight, useOutOfSight } from "../work/useOutOfSight";
 import { takeDock, useDock } from "./dock";
 import type { Source } from "./lifecycle";
 import { FIRST, type Place, useCorner } from "./useCorner";
@@ -123,7 +128,18 @@ type Part =
   | "tools"
   | "address"
   | "cards"
-  | "newTab";
+  | "newTab"
+  | "add";
+
+/** A tab of the viewer, as the list of everything open has it. */
+export interface ListedTab {
+  readonly key: string;
+  readonly title: string;
+  /** What it is, and the chat it is of. */
+  readonly detail: string;
+  readonly current: boolean;
+  readonly show: () => void;
+}
 
 /** What the window has to know of the viewer in it. */
 interface Content {
@@ -131,13 +147,46 @@ interface Content {
   readonly leave: (() => void) | null;
   /** The number of tabs its overview has; null without one. */
   readonly count: number | null;
+  /** Its tabs for the list; empty where it has none. */
+  readonly listed: readonly ListedTab[];
 }
 
-const NO_CONTENT: Content = { leave: null, count: null };
+const NO_CONTENT: Content = { leave: null, count: null, listed: [] };
+
+/**
+ * The work that shares the window with the viewer: its tabs stand beside the
+ * viewer's, and what is in front of the viewer covers the page.
+ */
+export interface FrameWork {
+  /** Null while the viewer shows. */
+  readonly content: ((listed: readonly ListedTab[]) => ReactNode) | null;
+  /** What that is called. */
+  readonly title: string;
+  readonly tabs: ReactNode;
+  /** The tabs that wait for the user, in the order of the row. */
+  readonly waiting: readonly {
+    /** Its `data-sight` in `tabs`. */
+    readonly sight: string;
+    readonly open: () => void;
+  }[];
+  /** The list of everything; null where there is nothing but the viewer. */
+  readonly list: {
+    readonly open: boolean;
+    /** How much is in it, without the viewer's tabs. */
+    readonly count: number;
+    readonly onPress: () => void;
+  } | null;
+  /** Shows the viewer again, or what there is without the work. */
+  readonly onLeave: () => void;
+}
 
 /** The window around a viewer. */
 interface Shell {
   readonly layout: ViewerLayout;
+  /** The work is in front of the viewer. */
+  readonly covered: boolean;
+  /** Brings the viewer to the front again. */
+  readonly uncover: () => void;
   /** The bot whose browser is shown, or that works on the computer shown. */
   readonly face: Bot | null;
   readonly parts: Readonly<Partial<Record<Part, HTMLElement | null>>>;
@@ -161,6 +210,14 @@ function useShell(): Shell {
     throw new Error("ViewerContent is only for the inside of a ViewerFrame.");
   }
   return shell;
+}
+
+/**
+ * Whether something lies in front of the viewer, and what brings the viewer
+ * back. Inside a `ViewerFrame`.
+ */
+export function useViewerCover(): Pick<Shell, "covered" | "uncover"> {
+  return useShell();
 }
 
 /** How the window around it lies on the page. Inside a `ViewerFrame`. */
@@ -221,6 +278,15 @@ const CHOSEN_ON_WINDOW = `
   aria-pressed:active:bg-background
 `;
 
+/** One of the tabs, whose own box has the look of the chosen one. */
+const CHOSEN_TAB = `
+  hover:bg-foreground/8
+  active:bg-foreground/12
+  aria-pressed:bg-transparent aria-pressed:text-foreground
+  aria-pressed:hover:bg-transparent aria-pressed:hover:text-foreground
+  aria-pressed:active:bg-transparent
+`;
+
 /** While `active`, only `layer` of the page takes focus and input. */
 function useModalLayer(layer: RefObject<HTMLElement | null>, active: boolean) {
   useLayoutEffect(() => {
@@ -271,22 +337,26 @@ function Closing({
 
 /** Stands in for the tabs where a viewer has none, as a computer's. */
 function BrowserTab() {
-  const { source, showBrowser } = useShell();
+  const { source, showBrowser, covered, uncover } = useShell();
+  const shown = source === "browser" && !covered;
   return showBrowser === null ? null : (
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-pressed={source === "browser"}
-      className={cn("gap-2 rounded-lg text-sm", CHOSEN_ON_WINDOW)}
-      onClick={() => {
-        if (source !== "browser") {
-          showBrowser();
-        }
-      }}
-    >
-      <Globe aria-hidden="true" className="size-4" />
-      {t("screen.browser")}
-    </Button>
+    <div data-shown={shown} className="flex window-tab items-stretch">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-pressed={shown}
+        className={cn("gap-2 window-tab-fill text-sm", CHOSEN_TAB)}
+        onClick={() => {
+          if (source !== "browser") {
+            showBrowser();
+          }
+          uncover();
+        }}
+      >
+        <Globe aria-hidden="true" className="size-4" />
+        {t("screen.browser")}
+      </Button>
+    </div>
   );
 }
 
@@ -335,6 +405,8 @@ export function ViewerContent({
   interactive,
   onExit,
   tabs,
+  add,
+  listed = NO_CONTENT.listed,
   navigation,
   control,
   tools,
@@ -347,8 +419,12 @@ export function ViewerContent({
   /** The user controls what is shown, only while expanded. */
   readonly interactive: boolean;
   readonly onExit: () => void;
-  /** On a desktop, right of the computer's tab: the tabs and "+". */
+  /** On a desktop, right of the computer's tab: the tabs. */
   readonly tabs?: ReactNode;
+  /** On a desktop, right of all tabs: "+". */
+  readonly add?: ReactNode;
+  /** The same tabs, for the list of everything open. */
+  readonly listed?: readonly ListedTab[];
   /** On a desktop, takes the free width under it: back, forward, address. */
   readonly navigation?: ReactNode;
   /** The button that takes or returns control; never while small. */
@@ -363,6 +439,18 @@ export function ViewerContent({
   const { parts, setContent, closeOverview } = useShell();
   const leave = useEffectEvent(onExit);
   const count = overview?.count ?? null;
+  const show = useEffectEvent((key: string) => {
+    listed.find((tab) => tab.key === key)?.show();
+  });
+  /** What the list shows of the tabs, which a viewer makes anew each time. */
+  const rows = JSON.stringify(
+    listed.map(({ key, title, detail, current }) => ({
+      key,
+      title,
+      detail,
+      current,
+    })),
+  );
 
   useLayoutEffect(() => {
     setContent({
@@ -372,11 +460,17 @@ export function ViewerContent({
           }
         : null,
       count,
+      listed: (JSON.parse(rows) as Omit<ListedTab, "show">[]).map((tab) => ({
+        ...tab,
+        show: () => {
+          show(tab.key);
+        },
+      })),
     });
     return () => {
       setContent(NO_CONTENT);
     };
-  }, [interactive, count, setContent]);
+  }, [interactive, count, rows, setContent]);
 
   const inPart = (part: Part, content: () => ReactNode) => {
     const element = parts[part] ?? null;
@@ -425,6 +519,7 @@ export function ViewerContent({
         </p>
       ))}
       {inPart("tabs", () => tabs ?? <BrowserTab />)}
+      {inPart("add", () => add)}
       {inPart("navigation", () => navigation)}
       {inPart("control", () => control)}
       {inPart("tools", () => tools)}
@@ -695,6 +790,124 @@ function SourceSwitch({
   );
 }
 
+/** What is in front of the viewer, which gets the viewer's tabs. */
+function Cover({
+  content,
+  listed,
+}: {
+  readonly content: (listed: readonly ListedTab[]) => ReactNode;
+  readonly listed: readonly ListedTab[];
+}) {
+  return content(listed);
+}
+
+const NOBODY: FrameWork["waiting"] = [];
+
+/**
+ * All tabs in one row that scrolls sideways, with the wheel too, over a line
+ * that shows where in it one is. While a tab that waits for the user is
+ * scrolled away, their number stands at its end and goes to the first.
+ */
+function TabRow({
+  waiting,
+  children,
+}: {
+  readonly waiting: FrameWork["waiting"];
+  readonly children: ReactNode;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLSpanElement>(null);
+  const away = useOutOfSight(row, waiting.map(({ sight }) => sight).join());
+  const missed = waiting.filter(({ sight }) => away.has(sight));
+  const [first] = missed;
+
+  useEffect(() => {
+    const element = row.current;
+    if (element === null) {
+      return;
+    }
+    const draw = () => {
+      const { scrollLeft, scrollWidth, clientWidth } = element;
+      const mark = line.current;
+      if (mark === null || scrollWidth <= 0) {
+        return;
+      }
+      const share = clientWidth / scrollWidth;
+      mark.style.setProperty("width", `${String(share * 100)}%`);
+      mark.style.setProperty(
+        "left",
+        `${String((scrollLeft / scrollWidth) * 100)}%`,
+      );
+      mark.style.setProperty("opacity", share < 0.999 ? "1" : "0");
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (
+        event.ctrlKey ||
+        Math.abs(event.deltaY) <= Math.abs(event.deltaX) ||
+        element.scrollWidth <= element.clientWidth
+      ) {
+        return;
+      }
+      event.preventDefault();
+      element.scrollLeft += event.deltaY;
+    };
+    draw();
+    element.addEventListener("scroll", draw, { passive: true });
+    element.addEventListener("wheel", onWheel, { passive: false });
+    const sizes =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(draw);
+    sizes?.observe(element);
+    const tabs = new MutationObserver(draw);
+    tabs.observe(element, { childList: true, subtree: true });
+    return () => {
+      element.removeEventListener("scroll", draw);
+      element.removeEventListener("wheel", onWheel);
+      sizes?.disconnect();
+      tabs.disconnect();
+    };
+  }, []);
+
+  return (
+    <>
+      <div className="relative flex min-w-0 flex-1">
+        <div
+          ref={row}
+          className="flex min-w-0 flex-1 window-tabs items-stretch"
+        >
+          {children}
+        </div>
+        <span
+          ref={line}
+          aria-hidden="true"
+          className="
+            pointer-events-none absolute bottom-0 h-0.5 rounded-full
+            bg-foreground/50 opacity-0
+          "
+        />
+      </div>
+      {first === undefined ? null : (
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={t("work.missed", { count: missed.length })}
+          className="
+            window-tab-fill bg-warning/15 px-3 text-sm text-warning
+            hover:bg-warning/15 hover:text-warning
+          "
+          onClick={() => {
+            first.open();
+            bringIntoSight(row, first.sight);
+          }}
+        >
+          <ShieldAlert aria-hidden="true" className="size-4" />
+          {missed.length}
+          <ArrowRight aria-hidden="true" className="size-4" />
+        </Button>
+      )}
+    </>
+  );
+}
+
 /**
  * The window of the Screen panel. It is one from standby through every
  * connection: only its `children` change, a viewer that fills in its parts
@@ -709,6 +922,9 @@ function SourceSwitch({
  * - `full`: expanded without that room, or by hand from `beside`: over a scrim.
  * - `phone`: expanded on a phone, it fills the screen, with every control at
  *   the bottom and the tabs in an overview over the picture.
+ *
+ * With `work` in front of the viewer, the window is expanded as well, whatever
+ * the viewer under it was.
  *
  * Only an expanded view can be controlled, which gives the window a tint.
  * Opening it never moves the focus; expanding and minimizing it does. What
@@ -737,6 +953,7 @@ export function ViewerFrame({
   onSwitch,
   choices,
   computers,
+  work = null,
   children,
 }: {
   readonly id: string;
@@ -780,6 +997,8 @@ export function ViewerFrame({
     readonly count: number;
     readonly cards: (close: () => void) => ReactNode;
   };
+  readonly work?: FrameWork | null;
+  /** The viewer; null where there is only the work. */
   readonly children: ReactNode;
 }) {
   const hintId = useId();
@@ -805,8 +1024,10 @@ export function ViewerFrame({
   const phone = usePhoneStage();
   const dock = useDock();
 
-  const standby = live === null;
-  const expanded = live?.expanded ?? false;
+  const cover = work?.content ?? null;
+  const covered = cover !== null;
+  const standby = live === null && !covered;
+  const expanded = covered || (live?.expanded ?? false);
   let layout: ViewerLayout = "small";
   if (expanded) {
     layout = phone
@@ -819,7 +1040,7 @@ export function ViewerFrame({
   const beside = layout === "beside";
   const desktop = beside || layout === "full";
   const covering = !small && !beside;
-  const { leave, count } = content;
+  const { leave, count, listed: viewerTabs } = content;
   const controlled = leave !== null;
 
   if (filled && !expanded) {
@@ -856,9 +1077,14 @@ export function ViewerFrame({
   }, []);
 
   const withBrowser = sources.includes("browser");
+  const onLeave = work?.onLeave;
   const shell = useMemo(
     () => ({
       layout,
+      covered,
+      uncover: () => {
+        if (covered) onLeave?.();
+      },
       face,
       parts,
       setPart,
@@ -874,6 +1100,8 @@ export function ViewerFrame({
     }),
     [
       layout,
+      covered,
+      onLeave,
       face,
       parts,
       setPart,
@@ -992,6 +1220,9 @@ export function ViewerFrame({
   const shrink = () => {
     if (layout === "full" && dock.width !== null) {
       fill(false);
+    } else if (covered) {
+      // Beside the chat it is no smaller, and nothing is under it there.
+      if (layout === "full") work?.onLeave();
     } else {
       expand(false);
     }
@@ -1079,6 +1310,8 @@ export function ViewerFrame({
       </Button>
     );
   const listed = source === "computer" ? computers.count : count;
+  const list = work?.list ?? null;
+  const ListChevron = list?.open === true ? ChevronUp : ChevronDown;
 
   return createPortal(
     <div
@@ -1128,7 +1361,13 @@ export function ViewerFrame({
         id={id}
         role={covering ? "dialog" : beside ? "region" : "group"}
         aria-modal={covering ? true : undefined}
-        aria-label={standby ? t("screen.label") : t("screen.preview")}
+        aria-label={
+          covered
+            ? work?.title
+            : standby
+              ? t("screen.label")
+              : t("screen.preview")
+        }
         tabIndex={-1}
         data-slot="viewer-window"
         data-corner={small ? corner : undefined}
@@ -1152,9 +1391,9 @@ export function ViewerFrame({
           `,
           !controlled && "outline-none",
           small && "screen-float z-sticky rounded-xl screen-card shadow-md",
-          beside && "screen-docked z-sticky rounded-xl p-2",
+          beside && "screen-docked z-sticky rounded-xl",
           layout === "full" &&
-            "relative screen-inset min-w-0 flex-1 rounded-xl p-2 shadow-md",
+            "relative screen-inset min-w-0 flex-1 rounded-xl shadow-md",
           layout === "phone" && "relative screen-inset min-w-0 flex-1",
         )}
         onKeyDownCapture={(event) => {
@@ -1182,49 +1421,76 @@ export function ViewerFrame({
         <span className="sr-only">{title}</span>
         {/* Above the page, over which a hint of a button here may reach. */}
         {desktop ? (
-          <div
-            className="
-              relative z-sticky flex shrink-0 animate-fade-in flex-col
-              screen-bars pb-2
-            "
-          >
-            <div className="flex min-w-0 items-center gap-1">
+          <div className="relative z-sticky shrink-0 animate-fade-in">
+            <div
+              className={cn(
+                "flex min-w-0 items-stretch overflow-hidden rounded-t-xl",
+                !controlled && "bg-sidebar",
+              )}
+            >
               {sources.includes("computer") ? (
-                <>
+                <div
+                  data-shown={source === "computer" && !covered}
+                  className="flex window-tab items-center"
+                >
                   <Button
                     variant="ghost"
                     size="icon"
                     aria-label={t("screen.computer")}
                     title={t("screen.computer")}
-                    aria-pressed={source === "computer"}
-                    className={cn("screen-button rounded-lg", CHOSEN_ON_WINDOW)}
+                    aria-pressed={source === "computer" && !covered}
+                    className={cn("screen-button window-tab-fill", CHOSEN_TAB)}
                     onClick={() => {
                       if (source !== "computer") {
                         onSwitch("computer");
                       }
+                      shell.uncover();
                     }}
                   >
                     <Monitor aria-hidden="true" className="size-4" />
                   </Button>
-                  {withBrowser ? (
-                    <span
-                      aria-hidden="true"
-                      className="mr-0.5 screen-divider shrink-0"
-                    />
-                  ) : null}
-                </>
+                </div>
               ) : null}
-              <PartPlace part="tabs" setPart={setPart} />
+              <TabRow waiting={work?.waiting ?? NOBODY}>
+                <PartPlace part="tabs" setPart={setPart} />
+                {work?.tabs}
+              </TabRow>
+              <div className="flex shrink-0 items-center px-1">
+                <PartPlace part="add" setPart={setPart} />
+                {list === null ? null : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-expanded={list.open}
+                    className="
+                      font-normal text-foreground
+                      hover:bg-foreground/8
+                      active:bg-foreground/12
+                    "
+                    onClick={list.onPress}
+                  >
+                    {t("work.allCount", {
+                      count: list.count + viewerTabs.length,
+                    })}
+                    <ListChevron aria-hidden="true" className="size-4" />
+                  </Button>
+                )}
+                {sizeButton}
+                {closeButton}
+              </div>
             </div>
-            <div className="flex min-w-0 items-center gap-2">
+            {/* It stays, hidden, for the viewer that goes on under the work. */}
+            <div
+              hidden={covered}
+              className={cn(
+                "min-w-0 p-2",
+                !covered && "flex items-center gap-2",
+              )}
+            >
               <div className="flex min-w-0 flex-1 items-center">
                 <PartPlace part="navigation" setPart={setPart} />
               </div>
               <PartPlace part="control" setPart={setPart} />
-              <div className="flex shrink-0">
-                {sizeButton}
-                {closeButton}
-              </div>
             </div>
           </div>
         ) : null}
@@ -1234,17 +1500,31 @@ export function ViewerFrame({
           className={cn(
             "relative flex min-h-0 flex-col transition-none",
             !small && "flex-1",
+            desktop && !covered && "mx-2 mb-2",
             layout === "phone" && controlled && "mx-2 mt-2",
           )}
         >
+          {cover === null ? null : (
+            <div
+              className="
+                absolute inset-0 z-sticky flex min-w-0 flex-col overflow-hidden
+                rounded-b-xl bg-background
+              "
+            >
+              <Cover content={cover} listed={viewerTabs} />
+            </div>
+          )}
           {/* Small, it is always 16:9, however tall a canvas in it still is
               (`min-h-0`): `screen-float` narrows on a short viewport. Only a
               long notice makes it taller. */}
           <div
             ref={media}
             data-layout={layout}
+            // Under the work it goes on, unseen and out of reach.
+            inert={covered}
             className={cn(
               "relative flex flex-col screen-page transition-none",
+              covered && "invisible",
               small ? "aspect-video w-full shrink-0" : "flex-1",
               !standby && "min-h-0",
             )}
@@ -1324,7 +1604,7 @@ export function ViewerFrame({
             ) : null}
           </div>
           {/* In control it takes no press, so it never blocks the page. */}
-          {desktop || (layout === "phone" && controlled) ? (
+          {(desktop && !covered) || (layout === "phone" && controlled) ? (
             <div
               className="
                 pointer-events-none absolute inset-x-2 bottom-4 flex

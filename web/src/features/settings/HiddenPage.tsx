@@ -20,7 +20,7 @@ import type {
   MessageHit,
   TreeChange,
 } from "../connection";
-import { useJobCounts } from "../jobs/useJobs";
+import { useRunningCounts } from "../work/useWork";
 import { botLabels } from "../labels";
 import { chatTitle, isUnusedPrimary } from "../roster/explorer";
 import {
@@ -203,7 +203,7 @@ export function HiddenPage({
   readonly online: boolean;
 }) {
   const t = useT();
-  const jobs = useJobCounts();
+  const jobs = useRunningCounts();
   const [query, setQuery] = useState("");
   const messages = useMessageSearch(online ? searchMessages : undefined, query);
   const items = useMemo(

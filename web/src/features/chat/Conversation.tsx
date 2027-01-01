@@ -61,7 +61,6 @@ import {
   type MenuEvent,
 } from "../../ui";
 import { JobLogs } from "../jobs/JobLogs";
-import { JobStrip } from "../jobs/JobStrip";
 import { actorName } from "./actors";
 import { settleArchive } from "./archive";
 import { trackPaneSize } from "./paneSize";
@@ -105,6 +104,7 @@ import {
 import { attachmentsOf } from "./attachments";
 import { answering, ChatGuests } from "./guests";
 import { ChatSchedules } from "../schedules/ChatSchedules";
+import { WorkChips } from "../work/WorkChips";
 import { dayBreaks, dayKey } from "./days";
 import { JobNote } from "./JobNote";
 import { Kept, KeptList } from "./kept";
@@ -2953,7 +2953,7 @@ export function Conversation({
                 );
               })
             : null}
-          <JobStrip
+          <WorkChips
             sessionId={bot.sessionId}
             bot={group ? null : bot.name}
             nameOf={nameOf}

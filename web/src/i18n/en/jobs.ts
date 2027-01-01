@@ -1,17 +1,10 @@
 import type { Area } from "../messages";
 
 export default {
-  "jobs.title": "Background tasks",
-  "jobs.strip": {
-    one: "{count} background task running",
-    other: "{count} background tasks running",
-  },
   "jobs.running": {
     one: "{count} task running",
     other: "{count} tasks running",
   },
-  "jobs.keepTalking": "You can keep chatting with {name} while they run.",
-  "jobs.keepTalkingGroup": "You can keep chatting while they run.",
   "jobs.unnamed": "Background task {id}",
   "jobs.runs": "Running",
   "jobs.stopping": "Stopping",

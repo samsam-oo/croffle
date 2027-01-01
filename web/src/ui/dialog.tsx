@@ -466,6 +466,7 @@ const WIDTHS: Record<DialogSize, string> = {
 function DialogPanel({
   sheet,
   handle = true,
+  stops,
   className,
   children,
   ...props
@@ -473,6 +474,7 @@ function DialogPanel({
   readonly sheet: boolean;
   /** Whether a swipe down may dismiss the sheet. */
   readonly handle?: boolean;
+  readonly stops?: SheetStops | undefined;
 }) {
   const busy = isBusy(props["aria-busy"]);
   return (
@@ -499,6 +501,9 @@ function DialogPanel({
       )}
       <Panel
         data-variant={sheet ? "bottom-sheet" : undefined}
+        data-stop={
+          stops === undefined ? undefined : stops.full ? "full" : "half"
+        }
         className={cn(
           sheet
             ? `
@@ -514,6 +519,7 @@ function DialogPanel({
               bg-surface-raised wrap-break-word text-foreground
               motion-safe:state-closed:animate-dialog-out
             `,
+          stops !== undefined && "dialog-sheet-stops",
           className,
         )}
         {...props}
@@ -526,7 +532,7 @@ function DialogPanel({
           props.onInteractOutside?.(event);
         }}
       >
-        {sheet && handle && <SheetHandle />}
+        {sheet && handle && <SheetHandle stops={stops} />}
         {children}
         <DiscardQuestion />
       </Panel>
@@ -802,12 +808,25 @@ export function SideSheetContent({
  * `DialogContent` otherwise. The caller places `scroll-bottom` on the final
  * scroller or `safe-bottom` below fixed actions. The sheet's surface runs on
  * behind the keyboard, whose corners may be round; its content ends above. A
- * height set on it includes that part.
+ * height set on it includes that part. With `stops` it has two heights.
  */
 export function BottomSheetContent(
-  props: ComponentProps<typeof DialogPrimitive.Content>,
+  props: ComponentProps<typeof DialogPrimitive.Content> & {
+    readonly stops?: SheetStops | undefined;
+  },
 ) {
   return <DialogPanel sheet {...props} />;
+}
+
+/**
+ * For a sheet that first takes about half of the screen and the whole of it
+ * once it is pulled up by its handle, or by what carries `data-sheet-grip`. A
+ * swipe down leads back to half before it closes the sheet. Its height is then
+ * its own, whatever it shows.
+ */
+export interface SheetStops {
+  readonly full: boolean;
+  readonly onFull: (full: boolean) => void;
 }
 
 /** A swipe closes the sheet from this many pixels on. */
@@ -822,6 +841,8 @@ interface Pull {
   readonly startY: number;
   /** Where the sheet was. */
   readonly offset: number;
+  /** How high it was. */
+  readonly height: number;
   /** The last moves, for the speed. */
   readonly trail: { readonly y: number; readonly at: number }[];
 }
@@ -864,7 +885,7 @@ function takesPull(target: Element, panel: HTMLElement): boolean {
  * may start it anywhere: in what scrolls once that is at its top. A mouse has
  * the handle only.
  */
-function SheetHandle() {
+function SheetHandle({ stops }: { readonly stops: SheetStops | undefined }) {
   const { close } = useContext(DialogContext);
   const held = useRef<Pull | null>(null);
 
@@ -881,6 +902,7 @@ function SheetHandle() {
       pointerId,
       startY: y,
       offset: Number.parseFloat(translate.split(" ")[1] ?? "0") || 0,
+      height: panel.offsetHeight,
       trail: [{ y, at }],
     };
     panel.style.setProperty("transition", "none");
@@ -892,8 +914,13 @@ function SheetHandle() {
     while (pull.trail.length > 2 && at - (pull.trail[0]?.at ?? at) > 100) {
       pull.trail.shift();
     }
-    const distance = Math.max(0, pull.offset + y - pull.startY);
-    panel.style.setProperty("translate", `0 ${String(distance)}px`);
+    const by = pull.offset + y - pull.startY;
+    panel.style.setProperty("translate", `0 ${String(Math.max(0, by))}px`);
+    if (stops !== undefined && !stops.full) {
+      // Pulled up it grows, as far as the sheet may (`max-height`).
+      const height = pull.height - Math.min(0, by);
+      panel.style.setProperty("height", `${String(height)}px`);
+    }
   };
 
   /** Lets go at `y`, or returns to rest if that is null. */
@@ -910,14 +937,35 @@ function SheetHandle() {
     const elapsed = first === undefined ? 0 : Math.max(1, at - first.at);
     const speed =
       first === undefined || y === null ? 0 : (y - first.y) / elapsed;
+    const settle = () => {
+      panel.style.removeProperty("transition");
+      panel.style.removeProperty("translate");
+      panel.style.removeProperty("height");
+    };
+    if (
+      stops !== undefined &&
+      !stops.full &&
+      y !== null &&
+      (pull.startY - y >= PULLED ||
+        (pull.startY - y >= FLICKED && -speed >= FLICK_SPEED))
+    ) {
+      settle();
+      stops.onFull(true);
+      return;
+    }
     const dismissed =
       y !== null &&
       (y - pull.startY >= PULLED ||
         (y - pull.startY >= FLICKED && speed >= FLICK_SPEED)) &&
       panel.getAttribute("aria-busy") !== "true";
     if (!dismissed) {
-      panel.style.removeProperty("transition");
-      panel.style.removeProperty("translate");
+      settle();
+      return;
+    }
+    // All the way down in one go still closes it.
+    if (stops?.full === true && y - pull.startY < pull.height / 2) {
+      settle();
+      stops.onFull(false);
       return;
     }
     // Let go where the finger did. The exit starts there (`markLeave`), also
@@ -967,11 +1015,14 @@ function SheetHandle() {
         const down = finger.clientY - start.y;
         const across = Math.abs(finger.clientX - start.x);
         if (down === 0 && across === 0) return;
+        const grip =
+          panel.dataset["stop"] === "half" &&
+          target.closest("[data-sheet-grip]") !== null;
         if (
-          down > across &&
+          (down > across || (grip && -down > across)) &&
           event.cancelable &&
           held.current === null &&
-          !scrolled(target, panel)
+          (grip || !scrolled(target, panel))
         ) {
           pulls.current.grab(panel, null, start.y, start.at);
         }
@@ -1011,6 +1062,7 @@ function SheetHandle() {
       if (held.current) {
         panel.style.removeProperty("transition");
         panel.style.removeProperty("translate");
+        panel.style.removeProperty("height");
         held.current = null;
       }
     };

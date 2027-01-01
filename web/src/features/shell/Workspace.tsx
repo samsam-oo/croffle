@@ -75,6 +75,7 @@ import { useRestoring } from "../chat/restoring";
 import { ClosedChats } from "../settings/ArchivePage";
 import { openArchive } from "../settings/archivePlace";
 import { canAdminister, settingsPageTitle } from "../settings/SettingsDialog";
+import { WorkProvider } from "../work/WorkProvider";
 import { t, useLocale, useT, type Locale } from "../../i18n";
 import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
@@ -2726,7 +2727,9 @@ export function Workspace({
     <ProfileContext value={profiles}>
       <ChatDetailsContext value={hasDetails ? details.history : null}>
         <AskingContext value={asking}>
-          <JobsProvider engine={engine}>{content}</JobsProvider>
+          <JobsProvider engine={engine}>
+            <WorkProvider engine={engine}>{content}</WorkProvider>
+          </JobsProvider>
         </AskingContext>
       </ChatDetailsContext>
       <DialogExit>

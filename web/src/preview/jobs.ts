@@ -21,7 +21,11 @@ const [GROUP_LEAD, GROUP_MEMBER] = [1, 3];
 
 const LOADED = Date.now();
 const SECOND = 1000;
-const DONE = new URLSearchParams(window.location.search).get("jobs") === "done";
+/** Read at once: the app keeps no query in its addresses. */
+const OPTIONS = new URLSearchParams(window.location.search);
+const DONE = OPTIONS.get("jobs") === "done";
+/** An engine without coding sessions, as `./work` has it. */
+const CODING = OPTIONS.get("work") !== "off";
 
 const WORDS = {
   en: {
@@ -351,6 +355,7 @@ export function jobs(
           ? jobOf(sample).endedAtMs === null
           : String(sample.chat) === chat,
       ).map(answerOf),
+      ...(CODING ? { acp: true } : {}),
     };
   }
   const sample = SAMPLES.find(({ id }) => String(id) === digits);

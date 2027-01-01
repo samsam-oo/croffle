@@ -30,7 +30,7 @@ import { Kept } from "../chat/kept";
 import { localError, useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
 import { useSettled } from "../chat/useMoods";
-import { useJobCounts } from "../jobs/useJobs";
+import { useRunningCounts, useWaitingChats } from "../work/useWork";
 import type {
   ChatFolder,
   ChatRoom,
@@ -482,13 +482,23 @@ export function Roster({
       ),
     [events, tree.chats, bots, deviceId, last, say, threads],
   );
+  const waiting = useWaitingChats();
   const states = useMemo(() => {
     const shown = new Map<number, ChatState>();
     for (const [id, { state }] of summaries) {
-      shown.set(id, asking.has(id) && state !== "waiting" ? "asking" : state);
+      // Its coding work may wait while the bot itself has nothing to do.
+      const work = waiting.get(id);
+      shown.set(
+        id,
+        state === "waiting" || work === "waiting"
+          ? "waiting"
+          : asking.has(id) || work === "asking"
+            ? "asking"
+            : state,
+      );
     }
     return last.states.of(shown);
-  }, [summaries, asking, last]);
+  }, [summaries, asking, waiting, last]);
 
   // The caller renders with each event and makes these anew. They act as it
   // last rendered, without the list having to render for that.
@@ -902,7 +912,7 @@ const RosterList = memo(function RosterList({
     missing: unmapped,
   } = useRosterRooms(engine, heldApart, tree.rooms, explorer.rooms);
   useUnreadBadge(appBadge, explorer.chats, unread, threads);
-  const jobs = useJobCounts();
+  const jobs = useRunningCounts();
   /** What each folder holds at any depth, of the chats listed in it. */
   const totals = useMemo(() => {
     const unreadIn = new Map<number, number>();

@@ -60,7 +60,7 @@ function missing({ job, output, withheld, online }: JobLog) {
 }
 
 /** The command and its output, or why that is not there. */
-function LogBody({
+export function LogBody({
   log,
   problem,
   onRetry,

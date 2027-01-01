@@ -34,6 +34,7 @@ import skills from "./skills";
 import ui from "./ui";
 import usage from "./usage";
 import vault from "./vault";
+import work from "./work";
 
 /** Every text of the app in English, which names the keys. */
 export const en = {
@@ -73,4 +74,5 @@ export const en = {
   ...ui,
   ...usage,
   ...vault,
+  ...work,
 };
