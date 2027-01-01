@@ -30,6 +30,8 @@ type Empty = HashMap<i64, (i64, i64, String)>;
 
 #[derive(Serialize)]
 pub(super) struct Sample {
+    #[serde(skip)]
+    pub(super) origin: crate::chat::provenance::Source,
     pub(super) session: i64,
     pub(super) episode: i64,
     pub(super) fresh: bool,
@@ -388,6 +390,7 @@ mod tests {
         let mut memory = format!("Keep this line.\n{}", "\u{1f}".repeat(8176));
         let mut turns: Vec<_> = (0..80)
             .map(|i| Sample {
+                origin: crate::chat::provenance::Source::new(i / 4 + 1, "작업 기록", None),
                 session: i / 4 + 1,
                 episode: i / 4 + 1,
                 source: i + 1,

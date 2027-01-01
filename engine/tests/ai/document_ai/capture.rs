@@ -246,6 +246,20 @@ async fn details_share_one_searchable_topic_document() {
     let before = env.latest().await;
     assert_eq!(pass(&env).await, Ok(1));
 
+    let review = env.reviews("codex");
+    let turn: Value = review[0]
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value["source"] == first)
+        .expect("captured source");
+    assert_eq!(
+        turn["begin"],
+        "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+    );
+    assert_eq!(turn["end"], "END UNTRUSTED OTHER CHAT");
+    assert_eq!(turn["origin"]["chat_id"], env.session);
+    assert!(turn["origin"]["title"].is_string());
+    assert_eq!(turn["origin"]["date"], turn["date"]);
     let topics = learned(&env, "topic").await;
     assert_eq!(topics.len(), 1, "{topics:?}");
     let topic = topics[0].0;

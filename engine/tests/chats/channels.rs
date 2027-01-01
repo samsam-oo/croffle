@@ -789,6 +789,17 @@ async fn recent_answers_the_newest_messages_of_the_room_and_session_as_untrusted
         json!({ "id": "13", "text": injection, "cut": false }),
         json!({ "id": "14", "text": guard::WITHHELD, "cut": false }),
     ]);
+    let dates: Vec<i64> = sqlx::query_scalar(
+        "SELECT created_at_ms FROM croffle.events \
+         WHERE session_id = $1 AND kind = 'channel' ORDER BY cursor",
+    )
+    .bind(session)
+    .fetch_all(pool)
+    .await
+    .expect("source event dates");
+    for (message, date) in expected.iter_mut().zip(&dates[4..]) {
+        message["created_at_ms"] = json!(date);
+    }
     assert_eq!(
         data,
         json!({ "platform": "slack", "messages": expected }),

@@ -227,7 +227,16 @@ fn given(prompt: &str) -> Vec<Value> {
         .lines()
         .map(|line| {
             assert!(!line.contains('<'), "{line}");
-            serde_json::from_str(line).expect("JSON notice")
+            let notice: Value = serde_json::from_str(line).expect("JSON notice");
+            assert_eq!(
+                notice["begin"],
+                "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+            );
+            assert_eq!(notice["end"], "END UNTRUSTED OTHER CHAT");
+            assert_eq!(notice["origin"]["chat_id"], notice["chat_id"]);
+            assert_eq!(notice["origin"]["title"], notice["chat"]);
+            assert_eq!(notice["origin"]["date"], notice["sent"]);
+            notice
         })
         .collect()
 }

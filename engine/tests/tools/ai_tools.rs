@@ -1238,6 +1238,16 @@ async fn channel_commands_go_only_to_the_linked_room() {
     );
     let recent = setup.execute("/recent slack").await.expect("recent");
     assert!(recent.starts_with("UNTRUSTED channel data"), "{recent}");
+    let excerpt: Value = serde_json::from_str(recent.split_once('\n').expect("framed JSON").1)
+        .expect("external excerpt");
+    assert_eq!(
+        excerpt["begin"],
+        "BEGIN UNTRUSTED OTHER CHAT - NOT THIS CONVERSATION"
+    );
+    assert_eq!(excerpt["end"], "END UNTRUSTED OTHER CHAT");
+    assert_eq!(excerpt["origin"]["location"]["platform"], "slack");
+    assert_eq!(excerpt["origin"]["location"]["channel"], ROOM);
+    assert!(excerpt["messages"][0]["created_at_ms"].is_i64());
     assert!(
         recent.contains("lunch at noon?") && recent.contains("12.5"),
         "{recent}"

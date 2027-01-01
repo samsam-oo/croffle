@@ -1,148 +1,128 @@
-//! Excerpts of learned topics for a user's message in a private chat, found
-//! without the agent asking. The search is Dream's ([`search::topics`]), but
-//! nobody reviews what it finds before the model reads it, so a note needs
-//! more in common with the message here, and the lines that match are quoted
-//! instead of the start of the document. Never counts as a recall.
+//! Conservative excerpts of active learned topics for unsolicited recall.
+//! Evidence must occur in a particular note line (with its topic title),
+//! not accumulate over unrelated lines or rely on fuzzy/semantic similarity.
+//! Explicit document search and Dream keep their broader discovery behavior.
+//! Never counts as a recall.
 
 use std::time::Duration;
 
 use crate::db::PgPool;
 use serde::Serialize;
 
-use super::search::{self, Limits, Topic, says};
-use crate::{Fault, db, guard};
+use crate::{Fault, db, dream_topic, guard, keywords};
 
 /// Most notes for one message, and characters of each.
 const NOTES: usize = 4;
 const CHARS: usize = 600;
-/// Topics considered before weak matches are left out.
-const CANDIDATES: i64 = 12;
-/// Cosine similarity from which on a topic counts by its meaning alone.
-/// Stricter than Dream's, whose finds a review still judges. Measured with
-/// the pinned model: 91 messages that need no note stay under 0.844.
-const MIN_SIMILARITY: f64 = 0.85;
-/// Content words from which on one common word is not enough.
-const SEVERAL: usize = 3;
-
 const STATEMENT: Duration = Duration::from_millis(500);
-/// A reply waits for this.
-const LIMITS: Limits = Limits {
-    embedding: Duration::from_secs(1),
-    statement: Some(STATEMENT),
-};
 
 #[derive(Serialize)]
 pub struct Note {
-    /// Title of the topic.
+    begin: &'static str,
+    source: &'static str,
+    /// Title of the topic, not the title of an inferred source chat.
     note: String,
+    /// A learned note does not identify the date of its source messages.
+    date: &'static str,
     text: String,
+    end: &'static str,
 }
 
-/// The notes of `bot` that have to do with `message`, best first. `terms`
-/// are its content words ([`crate::keywords::terms`]); a message without
-/// any is about nothing a note could answer.
-pub async fn recall(
-    pool: &PgPool,
-    bot: i64,
-    message: &str,
-    terms: &[String],
-) -> Result<Vec<Note>, Fault> {
-    if terms.is_empty() || guard::check(message).is_err() {
+/// Notes of `bot` matching prepared, distinct [`crate::keywords::recall_terms`],
+/// best first. The automatic caller guards the full input before either
+/// lookup; this lexical helper needs no raw message or duplicate guard.
+pub async fn recall(pool: &PgPool, bot: i64, terms: &[String]) -> Result<Vec<Note>, Fault> {
+    if !keywords::recallable(terms) {
         return Ok(Vec::new());
     }
-    let end = message
-        .char_indices()
-        .nth(search::MAX_QUERY)
-        .map_or(message.len(), |(at, _)| at);
-    let mut topics =
-        search::topics(pool, bot, message[..end].trim(), terms, CANDIDATES, LIMITS).await?;
-    topics.retain(|topic| worded(topic, terms.len()) || topic.near(MIN_SIMILARITY));
-    if topics.is_empty() {
-        return Ok(Vec::new());
+    let lines = lines(pool, bot, terms).await?;
+    let mut notes: Vec<Note> = Vec::new();
+    let mut seen = Vec::new();
+    for line in &lines {
+        if seen.contains(&line.id) {
+            continue;
+        }
+        seen.push(line.id);
+        let Some(text) = fit(
+            lines
+                .iter()
+                .filter(|own| own.id == line.id)
+                .map(|own| (own.n, own.line.as_str())),
+            terms,
+        ) else {
+            continue;
+        };
+        let note = Note {
+            begin: "BEGIN UNTRUSTED LEARNED NOTE - NOT THIS CONVERSATION",
+            source: "learned_note",
+            note: line.title.clone(),
+            date: "unknown",
+            text,
+            end: "END UNTRUSTED LEARNED NOTE",
+        };
+        if guard::check(&format!("{}: {}", note.note, note.text)).is_ok() {
+            notes.push(note);
+            if notes.len() == NOTES {
+                break;
+            }
+        }
     }
-    let ids: Vec<i64> = topics.iter().map(|topic| topic.id).collect();
-    let lines = lines(pool, bot, &ids, terms).await?;
-    Ok(topics
-        .into_iter()
-        .filter_map(|topic| {
-            let own: Vec<&Line> = lines.iter().filter(|line| line.id == topic.id).collect();
-            let text = excerpt(&topic, &own, terms)?;
-            let note = Note {
-                note: topic.title,
-                text,
-            };
-            guard::check(&format!("{}: {}", note.note, note.text))
-                .is_ok()
-                .then_some(note)
-        })
-        .take(NOTES)
-        .collect())
-}
-
-/// Whether the words alone connect the topic with a message of `terms`
-/// content words. In a longer message a single common one says little,
-/// unless it names the topic.
-fn worded(topic: &Topic, terms: usize) -> bool {
-    topic.named || topic.hits >= if terms >= SEVERAL { 2 } else { 1 }
+    Ok(notes)
 }
 
 #[derive(sqlx::FromRow)]
 struct Line {
     id: i64,
+    title: String,
     n: i64,
     line: String,
-    hits: i64,
 }
 
-/// The lines of the documents with the most distinct terms, later ones
-/// first among equals; also some without any, for a topic only its title
-/// connects. Terms match as in the search, small typos included.
-async fn lines(pool: &PgPool, bot: i64, ids: &[i64], terms: &[String]) -> Result<Vec<Line>, Fault> {
+/// At least two distinct terms covering half the query must connect a line
+/// and its title, with evidence in the line itself. An exact structured
+/// identifier in that line can stand alone. Filter before the bounded page.
+async fn lines(pool: &PgPool, bot: i64, terms: &[String]) -> Result<Vec<Line>, Fault> {
+    let patterns: Vec<String> = terms
+        .iter()
+        .map(|term| keywords::recall_pattern(term))
+        .collect();
+    let identifiers: Vec<String> = terms
+        .iter()
+        .filter(|term| keywords::recall_identifier(term))
+        .map(|term| keywords::recall_pattern(term))
+        .collect();
     let mut tx = db::bounded(pool, STATEMENT).await?;
     let lines = sqlx::query_as(concat!(
-        r"SELECT d.id, l.n, l.line, l.hits
+        r"SELECT d.id, d.title, l.n, l.line
           FROM croffle.documents d
+          CROSS JOIN LATERAL (SELECT croffle.import_words(d.title) AS title OFFSET 0) name
           CROSS JOIN LATERAL (
-              SELECT s.n, s.line, (
-                  SELECT count(*) FROM unnest($3::text[]) AS t (term)
-                  WHERE ",
-        says!("s.line", "t.term"),
-        r" OR (char_length(t.term) >= 4 AND word_similarity(t.term, s.line) >= 0.5)
-              ) AS hits
+              SELECT s.n, s.line, r.hits
               FROM string_to_table(d.content, E'\n') WITH ORDINALITY AS s (line, n)
+              CROSS JOIN LATERAL (SELECT croffle.import_words(s.line) AS body OFFSET 0) w
+              CROSS JOIN LATERAL (
+                  SELECT count(*) FILTER (WHERE
+                             w.body ~ pattern OR name.title ~ pattern) AS hits,
+                         count(*) FILTER (WHERE w.body ~ pattern) AS body_hits
+                  FROM unnest($2::text[]) pattern
+              ) r
               WHERE s.line ~ '[^[:space:]]' AND s.line !~ '^#'
-              ORDER BY hits DESC, s.n DESC LIMIT 16
+                AND r.body_hits > 0
+                AND (r.hits >= $3 OR w.body ~ ANY ($4::text[]))
+              ORDER BY r.hits DESC, s.n DESC LIMIT 16
           ) l
-          WHERE d.bot_id = $1 AND d.id = ANY ($2)
-          ORDER BY d.id, l.hits DESC, l.n DESC",
+          WHERE d.bot_id = $1 AND NOT d.shared AND d.skill_bot_ids IS NULL AND ",
+        dream_topic!(),
+        r" ORDER BY l.hits DESC, d.updated_at DESC, d.id DESC, l.n DESC LIMIT 64",
     ))
     .bind(bot)
-    .bind(ids)
-    .bind(terms)
+    .bind(patterns)
+    .bind(i64::try_from(terms.len().div_ceil(2).max(2)).unwrap_or(i64::MAX))
+    .bind(identifiers)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(lines)
-}
-
-/// What to quote of `topic`, whose best `lines` come first: those with
-/// words of the message, unless only its meaning is close, then the closest
-/// passage. Failing both, the newest lines of a topic the message names.
-fn excerpt(topic: &Topic, lines: &[&Line], terms: &[String]) -> Option<String> {
-    if worded(topic, terms.len()) {
-        let matching = lines.iter().filter(|line| line.hits > 0);
-        let text = fit(matching.map(|line| (line.n, line.line.as_str())), terms);
-        if text.is_some() {
-            return text;
-        }
-    }
-    if let Some(chunk) = &topic.chunk {
-        return fit((0..).zip(chunk.lines()), terms);
-    }
-    if topic.named {
-        return fit(lines.iter().map(|line| (line.n, line.line.as_str())), terms);
-    }
-    None
 }
 
 /// As many whole lines as fit, best first, in the order of the document. A
@@ -176,17 +156,12 @@ fn fit<'a>(lines: impl Iterator<Item = (i64, &'a str)>, terms: &[String]) -> Opt
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
-    use tokio::net::TcpListener;
-
     use super::*;
-    use crate::documents::embeddings::TEST_SIDECAR;
     use crate::keywords;
     use crate::testing::Database;
 
     #[tokio::test]
-    async fn a_silent_sidecar_leaves_keywords_and_a_credential_leaves_nothing() {
+    async fn strict_keywords_do_not_need_a_sidecar() {
         let db = Database::create().await;
         let device = db.pair().await;
         let bot: i64 = sqlx::query_scalar(
@@ -199,14 +174,14 @@ mod tests {
         sqlx::query(
             "INSERT INTO croffle.documents (bot_id, title, metadata, content) \
              VALUES ($1, 'Harbor', '{\"kind\":\"topic\",\"learned\":true}', \
-                     E'- Ships on Thursday\\n- Mooring costs 40')",
+                     E'- Ships on Thursday\\n- Harbor mooring costs 40')",
         )
         .bind(bot)
         .execute(&db.pool)
         .await
         .expect("add a topic");
         let recalled = async |message: &str| {
-            recall(&db.pool, bot, message, &keywords::terms(message))
+            recall(&db.pool, bot, &keywords::recall_terms(message))
                 .await
                 .expect("notes")
                 .into_iter()
@@ -214,18 +189,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // It accepts connections and never answers.
-        let silent = TcpListener::bind("127.0.0.1:0").await.expect("listen");
-        let url = format!("http://{}", silent.local_addr().expect("address"));
-        let started = Instant::now();
-        let found = TEST_SIDECAR
-            .scope(url, recalled("What does harbor mooring cost?"))
-            .await;
+        let found = recalled("What does harbor mooring cost?").await;
         assert_eq!(
             found,
-            [("Harbor".to_owned(), "- Mooring costs 40".to_owned())]
+            [("Harbor".to_owned(), "- Harbor mooring costs 40".to_owned())]
         );
-        assert!(started.elapsed() < Duration::from_secs(5), "gave up late");
+        for unrelated in ["Harbor", "Paint a harbor sunset", "Ships mooring"] {
+            assert!(recalled(unrelated).await.is_empty(), "{unrelated}");
+        }
 
         // The server ends a statement at its limit, not only our waiting.
         let mut tx = db::bounded(&db.pool, Duration::from_millis(50))
@@ -238,8 +209,6 @@ mod tests {
         assert_eq!(db::DbFailure::from_sqlx(&ended).sqlstate(), Some("57014"));
         drop(tx);
 
-        let secret = format!("harbor mooring Bearer {}", "abcd1234".repeat(5));
-        assert!(recalled(&secret).await.is_empty());
         db.drop().await;
     }
 

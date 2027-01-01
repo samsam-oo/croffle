@@ -265,6 +265,14 @@ pub async fn execute(
                 Some(c) => c,
             };
             registry::current(context.pool, &c).await?;
+            let mut framed = crate::chat::provenance::external(
+                "External channel (title unavailable)",
+                json!("Each quoted recent.messages[].at is its date in Unix seconds"),
+                json!({"platform": provider, "connection_id": c.id, "channel": request.channel}),
+                json!({"recent": ""}),
+            );
+            let outer_bytes =
+                super::size(&framed).saturating_sub(super::size(&json!({"recent": ""})));
             let recent = kept::recent(
                 context.pool,
                 &c,
@@ -273,10 +281,12 @@ pub async fn execute(
                     limit: request.limit,
                     query: request.query.as_deref(),
                     cursor: request.cursor.as_deref(),
+                    outer_bytes,
                 },
             )
             .await?;
-            Ok(json!({ "recent": recent }))
+            framed["recent"] = recent.into();
+            Ok(framed)
         }
         _ if history::supports(op) => {
             let past: Past = parse(body)?;
@@ -294,7 +304,15 @@ pub async fn execute(
                 in_thread: false,
                 direct: None,
             };
-            history::read(context.pool, &c, target, &query).await
+            let messages = history::read(context.pool, &c, target, &query).await?;
+            let mut framed = crate::chat::provenance::external(
+                "External channel (title unavailable)",
+                json!("Each messages[].at is its date in Unix seconds"),
+                json!({"platform": provider, "connection_id": c.id, "channel": past.channel, "thread": past.thread}),
+                messages,
+            );
+            fit_history(&mut framed);
+            Ok(framed)
         }
         _ if approval => approved(context, verb, provider, op, body).await,
         _ => {
@@ -596,6 +614,31 @@ fn approval_text(verb: &str, c: &Connection, op: &Operation) -> Result<String, F
     Ok(text)
 }
 
+/// Keep the live-history page's existing 16 KiB cap including model-only
+/// provenance. Shorten text, never identity, dates, entries or cursors.
+fn fit_history(page: &mut Value) {
+    const BYTES: usize = 16 * 1024;
+    if super::size(page) <= BYTES {
+        return;
+    }
+    page["partial"] = true.into();
+    let mut over = super::size(page).saturating_sub(BYTES);
+    for message in page["messages"].as_array_mut().expect("history messages") {
+        if over == 0 {
+            break;
+        }
+        let before = super::size(&message["text"]);
+        if before <= 5 {
+            continue;
+        }
+        let text = message["text"].as_str().expect("history text");
+        let keep = before.saturating_sub(2 + over + "…".len());
+        let shortened = format!("{}…", super::cut(text, keep));
+        message["text"] = shortened.into();
+        over = over.saturating_sub(before - super::size(&message["text"]));
+    }
+}
+
 /// `Ok` while no managed connection of `platform`, enabled or not, covers
 /// `room`, so that the fixed-room commands cannot go around its grants;
 /// `Forbidden` otherwise. One to all rooms covers every room, also those it
@@ -609,5 +652,42 @@ pub async fn legacy(pool: &PgPool, platform: &str, room: &str) -> Result<(), Fau
         Err(Fault::Forbidden)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framed_history_keeps_entries_dates_and_cursor_inside_its_existing_cap() {
+        let messages: Vec<Value> = (0..15)
+            .map(|id| {
+                json!({
+                    "id": id, "at": 1234, "text": "\"\n".repeat(600),
+                })
+            })
+            .collect();
+        let mut page = crate::chat::provenance::external(
+            "외부 대화",
+            json!("messages[].at"),
+            json!({"channel":"example-channel"}),
+            json!({"messages":messages,"next_cursor":"next-page","partial":false}),
+        );
+        fit_history(&mut page);
+        assert!(super::super::size(&page) <= 16 * 1024);
+        assert_eq!(page["next_cursor"], "next-page");
+        assert_eq!(page["partial"], true);
+        for (id, message) in page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(message["id"], id);
+            assert_eq!(message["at"], 1234);
+        }
+        assert_eq!(page["begin"], crate::chat::provenance::BEGIN);
+        assert_eq!(page["end"], crate::chat::provenance::END);
     }
 }

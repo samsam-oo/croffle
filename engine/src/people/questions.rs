@@ -743,14 +743,19 @@ pub(crate) fn outcome<'a>(
             .iter()
             .find(|member| Some(&member.id) == asked.target.as_ref())
             .ok_or(Fault::Conflict)?;
-        let answer = match answer {
+        let (answer, sent_at) = match answer {
             Some(id) => {
                 let answer = find(id).ok_or(Fault::Conflict)?;
-                Some((latest.text(answer).to_owned(), answer.via_bot))
+                (
+                    Some((latest.text(answer).to_owned(), answer.via_bot)),
+                    answer.sent_at,
+                )
             }
-            None => None,
+            None => (None, None),
         };
         Ok(Outcome {
+            title: timeline.title.clone(),
+            sent_at,
             owner: owner.name.clone(),
             bot: owner
                 .bot_name(asked.target_bot)

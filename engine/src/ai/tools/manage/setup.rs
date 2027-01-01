@@ -92,7 +92,8 @@ pub(super) async fn alone(context: &Context<'_>, plan: &Plan) -> Result<Option<S
         tx.commit().await?;
         let found = Box::pin(async {
             let account = accounts::for_pool(context.pool).ok_or(Fault::Unavailable)?;
-            plan.look_up(&account.state()?, context.device).await
+            plan.look_up(&account.state()?, context.device, context.session)
+                .await
         })
         .await;
         let Some(still) = allowed(context, registry, mode).await? else {

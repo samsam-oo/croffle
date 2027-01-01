@@ -375,13 +375,9 @@ async fn an_ask_is_an_ordinary_direct_chat_turn() {
     let asker = env.connect(env.alpha, &CHAT).await;
     let asked = env.ask(&asker.access, QUESTION).await;
     assert_eq!(asked.text, "Hello from alpha");
-    let mut runs = env.fakes.runs();
-    // The app's chat is another one, so the bot recalls what was typed.
-    let (from, to) = ("<croffle-recall>", "</croffle-recall>\n\n");
-    let start = runs[0].0.find(from).expect("an excerpt");
-    let end = start + runs[0].0[start..].find(to).expect("its end") + to.len();
-    assert!(runs[0].0[start..end].contains(QUESTION), "{runs:?}");
-    runs[0].0.replace_range(start..end, "");
+    let runs = env.fakes.runs();
+    // Another chat exists, but this generic request has no shared subject.
+    assert!(!runs[0].0.contains("<croffle-recall>"), "{runs:?}");
     assert_eq!(runs, typed);
     assert_eq!(offered(), typed_tools);
     assert_eq!(

@@ -21,6 +21,7 @@ pub mod chat {
     pub mod job;
     pub mod notice;
     pub mod preferences;
+    pub mod provenance;
     pub mod quote;
     pub mod reply;
     pub mod room;

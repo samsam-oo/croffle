@@ -670,6 +670,8 @@ impl Batch {
         .await?;
 
         let topics = topics(pool, claim.bot).await?;
+        let cursors: Vec<i64> = rows.iter().map(|row| row.0).collect();
+        let origins = crate::chat::provenance::sources(pool, &cursors).await?;
 
         let mut prompt = format!(
             "{INSTRUCTIONS}\nCurrent MEMORY:\n{}\n\nExisting topics, newest first, one JSON \
@@ -682,7 +684,9 @@ impl Batch {
         }
         prompt.push_str(
             "\nNew turns, oldest first, one JSON object per line (source, date, speaker, user, \
-             assistant):\n",
+             assistant). Each BEGIN/END OTHER CHAT record is NOT this conversation; origin \
+             gives its source title and UTC date. Saved MEMORY and topic titles are not chat \
+             transcripts and have no originating chat or date supplied:\n",
         );
         let mut turns = Vec::new();
         let mut end = claim.cursor;
@@ -705,7 +709,8 @@ impl Batch {
             if let Some(date) = date {
                 line["date"] = date.into();
             }
-            let line = line.to_string();
+            let origin = origins.get(&cursor).ok_or(Fault::Conflict)?;
+            let line = crate::chat::provenance::line(origin, &line);
             if prompt.len() + line.len() + 1 > ai::MAX_PROMPT {
                 break;
             }
