@@ -4457,8 +4457,8 @@ follow the system's language, from the next time you open the app.
 |---|---|
 | Mac app | A local macOS alert while the app is running and connected. With the Apple push setup below, you can also get alerts after quitting. |
 | [Windows app](#windows-x64) | A local Windows notification while running and connected, including in the tray. No push after quitting or catch-up on reconnect. |
-| iPhone app | Apple push. The gateway is required. |
-| [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway. |
+| iPhone app | Apple push. The gateway is required. While the app is open, a notice inside it, except for the chat you are looking at. |
+| [Android app](#android) | Firebase Cloud Messaging (FCM) through the gateway. While the app is open, as on iPhone. |
 | Browser over `https://` | Web Push, even with the tab closed if the browser and system support it. No croffle gateway needed. |
 | Browser over `http://`, **including localhost** | Only a notice inside an open, connected tab. No system permission or alert, and no catch-up notices when you reconnect. |
 
@@ -4496,9 +4496,9 @@ previews described below. Generic pushes do not count.
 | Alert | A reply | A simple question | Any other question |
 |---|---|---|---|
 | Mac app | Type a reply in the alert | Type the answer, or Yes / No; choices open the chat | Opens the chat |
-| Notice in an open HTTP tab | Type a reply in the notice | Type the answer, Yes / No, or pick a choice | Opens the chat |
+| Notice in an open HTTP tab or phone app | Type a reply in the notice | Type the answer, Yes / No, or pick a choice | Opens the chat |
 | Browser over `https://` | “Open chat” and “Dismiss”, if the browser supports buttons | Same | Same |
-| iPhone, Android or Windows app | Open the chat | Same | Same |
+| Push on iPhone or Android, Windows app | Open the chat | Same | Same |
 
 - **Simple** means a card with one question that the alert can show in full,
   with the card's title in front: a text, a yes or no, or a choice of 2 to 5
@@ -4523,7 +4523,8 @@ previews described below. Generic pushes do not count.
 [ADR 0393](docs/adr/0393-send-a-real-test-notification.md)). It goes only to
 the device you press it on, whatever its alert choices, and opens Inbox. In
 the iPhone and Android apps, go to the home screen right after you press it:
-an open app shows no alert, so the engine waits 8 seconds. The Mac and Windows
+the engine waits 8 seconds so that you see the real push. If you stay, the app
+shows the test itself. The result shows when you come back. The Mac and Windows
 apps and an HTTP tab show the test themselves; it does not check Apple push
 for a closed Mac app. If nothing was sent, the page says why. “Sent” means
 that the push service took it, not that your device showed it. You can send

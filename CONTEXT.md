@@ -4076,9 +4076,17 @@ tied to a single bot: one node holds separate sessions for several bots.
     Settings → Notifications sends one real push to the calling device through
     its stored registration, whatever its alert choices, and says why one was
     not sent. "Sent" means the push service took it, not that it was shown.
-    Phone apps show no push while open, so the engine waits 8 seconds. At most
+    An open phone app drops pushes, so the engine waits 8 seconds; who stays
+    sees it in the app, who left learns the result on return (0411). At most
     one every 30 seconds per device. A Mac or Windows app and an HTTP tab show
     the test themselves. Not tried on real devices.
+  - **Alerts in an open phone app** (owner directions, 2027-01-01; details
+    drafted in proposed
+    [0411](docs/adr/0411-alerts-in-an-open-phone-app.md)): the iPhone and
+    Android apps show what comes in with the notice of an open tab, except for
+    the chat on screen. The view of a phone that keeps its chat quiet ends with
+    its connection, so a reply after going to the home screen is pushed.
+    Not tried on real devices.
   - **Phone after the computer** (owner direction, 2026-12-29; details
     drafted in proposed
     [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md)):
@@ -4355,6 +4363,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0207](docs/adr/0207-mobile-activity-dots.md)). A slow or failed start
   still offers a reload ([0124](docs/adr/0124-open-the-saved-server-directly.md)).
   The indicator and error screen use the saved theme when available.
+  The page never gives up reconnecting: each step has a limit that leads to the
+  next attempt, and being used again or back online starts one at once. Only a
+  refused key or a suspended account ends it. A page the updated engine no
+  longer understands offers the reload of
+  [0319](docs/adr/0319-suggest-a-reload-after-an-update.md)
+  (owner directions, 2027-01-01; limits drafted in proposed
+  [0410](docs/adr/0410-a-connection-that-always-comes-back.md); real iPhone and
+  a sleeping computer unverified).
 - Not implemented: per-bot node sessions, automatic learning from Slack,
   showing or posting the results of incoming webhooks,
   Telegram as a channel connection, server streams or

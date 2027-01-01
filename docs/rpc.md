@@ -88,6 +88,14 @@ is local to the adapter; no JSON message is sent on the app RPC wire.
   an invoke, `SendChat` or `Decide`; a lost answer, timeout or cancel is not
   proof of no effect. Existing safe read-mark and token-deduplicated
   chat-file retry policies retain their original total deadline.
+- The web client never gives up its subscription
+  ([ADR 0410](adr/0410-a-connection-that-always-comes-back.md), proposed).
+  Connecting with authentication has 10 seconds, catching up 30 seconds for each
+  attempt and a ping echo 10 seconds; then it connects again after 1 to 30
+  seconds. After an ID-0 `invalid` or another error it starts over after 30
+  seconds. Only `unauthorized` and `forbidden` end it. The engine answers
+  `unavailable`, not `unauthorized`, when authentication took 10 seconds. An app
+  in the background opens no connection.
 
 ## Typed actions, files, log and media
 
@@ -396,7 +404,11 @@ device and answers `{"result":…}` with status 200
 ([ADR 0393](adr/0393-send-a-real-test-notification.md), proposed; values in
 [security.md](security.md#notifications)). It may take up to 25 seconds. An
 engine without a method closes the connection over it, so a client first looks
-for `"test":true` in the answer of `NotificationsGet`.
+for `"test":true` in the answer of `NotificationsGet`. That answer also has
+`"tested"`, the result of this device's last test, for 10 minutes: a phone app
+loses its connection, and with it the answer, when the user leaves it to see the
+test. It is absent while the test is on its way
+([ADR 0411](adr/0411-alerts-in-an-open-phone-app.md), proposed).
 
 ### Questions and saved answers
 
