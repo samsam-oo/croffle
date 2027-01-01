@@ -99,7 +99,7 @@ export function ApprovalFrame({
       aria-labelledby={task === undefined ? titleId : `${taskId} ${titleId}`}
       className={cn(
         `
-          flex min-w-0 flex-col gap-3 rounded-xl px-4 py-3
+          flex min-w-0 flex-col gap-3 rounded-xl px-4 py-3 select-text
           focus-visible:outline-2 focus-visible:outline-offset-2
           focus-visible:outline-ring
         `,

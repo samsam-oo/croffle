@@ -248,7 +248,7 @@ export function Suggestions({
       <ul className="mt-2 flex min-w-0 flex-col gap-3">
         {batch.ideas.map((idea) => (
           <li key={idea} className="flex flex-col gap-2">
-            <p className="wrap-anywhere text-foreground">{idea}</p>
+            <p className="wrap-anywhere text-foreground select-text">{idea}</p>
             {editing?.idea === idea ? (
               <IdeaEditor
                 draft={editing.draft}

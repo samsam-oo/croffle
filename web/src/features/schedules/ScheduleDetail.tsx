@@ -384,7 +384,11 @@ export function ScheduleDetail({
         <BotAvatar name={name} botId={bot_id} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-sm text-muted-foreground">{name}</span>
-          <p className="text-base wrap-anywhere whitespace-pre-wrap">{text}</p>
+          <p
+            className="text-base wrap-anywhere whitespace-pre-wrap select-text"
+          >
+            {text}
+          </p>
         </div>
       </div>
       <dl className="flex flex-col gap-2 rounded-lg bg-surface p-3 text-base">
