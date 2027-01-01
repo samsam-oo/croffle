@@ -28,6 +28,53 @@ fn invocation(method: RpcMethod) -> RpcInvoke {
 }
 
 #[test]
+fn private_reactions_use_body_ids_without_transport_metadata_or_refresh_storms() {
+    let body = br#"{"session_id":7,"cursor":300,"emoji":"ok","on":true}"#;
+    let meta = RpcInvoke {
+        size: body.len() as u32,
+        ..invocation(RpcMethod::ChatReact)
+    };
+    assert_eq!(validate(RpcMethod::ChatReact, &meta, body.len()), Ok(()));
+    assert!(!read_only(RpcMethod::ChatReact));
+    assert!(!changes(RpcMethod::ChatReact, body));
+    for invalid in [
+        RpcInvoke {
+            target: 7,
+            ..meta.clone()
+        },
+        RpcInvoke {
+            index: 1,
+            ..meta.clone()
+        },
+        RpcInvoke {
+            scopes: 1,
+            ..meta.clone()
+        },
+        RpcInvoke {
+            etag: "tag".to_owned(),
+            ..meta.clone()
+        },
+        RpcInvoke {
+            mime: "image/png".to_owned(),
+            ..meta.clone()
+        },
+        RpcInvoke {
+            port: 4000,
+            ..meta.clone()
+        },
+        RpcInvoke {
+            cookie: "flow=binding".to_owned(),
+            ..meta.clone()
+        },
+    ] {
+        assert_eq!(
+            validate(RpcMethod::ChatReact, &invalid, body.len()),
+            Err(Fault::Invalid)
+        );
+    }
+}
+
+#[test]
 fn targets_and_image_indices_cannot_be_ignored_or_narrowed() {
     let mut create = invocation(RpcMethod::BotCreate);
     create.target = 7;

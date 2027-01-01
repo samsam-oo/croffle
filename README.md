@@ -1277,6 +1277,21 @@ between workspaces. Device keys, pairing and the HTTP/WebSocket API do not
 change. **This is an offline upgrade, not a rolling deployment.** Startup
 refuses to serve while any provisioned member is not imported.
 
+##### Reaction protocol upgrade
+
+Back up before migration `0207` (an event-log index, no new table). Deploy the
+matching engine, web assets and installed clients together, then reload tabs:
+old strict decoders can close on new reaction fields/events. Do not run an
+older engine against the newer database.
+
+Federated peers may upgrade separately. Legacy human reactions retain `edits`
+compatibility; other emoji and bot reactions require `reactions` on every
+participant server and the ordering host, including compatible history.
+Unsupported changes are refused, never skipped. See proposed
+[0414](docs/adr/0414-private-chat-reactions.md),
+[0415](docs/adr/0415-room-reactions.md) and [RPC contract](docs/rpc.md).
+No new reaction UI is included.
+
 ##### PostgreSQL roles
 
 Fresh Compose volumes, including Dokploy, create:

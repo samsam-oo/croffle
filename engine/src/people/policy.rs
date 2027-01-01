@@ -203,6 +203,15 @@ fn check_bot(member: &Member, id: Option<i64>, at: usize) -> Result<(), Fault> {
     }
 }
 
+/// Reaction entries always name their bot, even for a single-bot seat. Its
+/// exact singleton ID is checked against directory seats by the transport.
+pub(super) fn reaction_bot(member: &Member, id: Option<i64>, at: usize) -> Result<(), Fault> {
+    if member.bot.is_some() && at >= member.joined_after && id.is_some_and(|id| id > 0) {
+        return Ok(());
+    }
+    check_bot(member, id, at)
+}
+
 fn sender(
     room: &Timeline,
     author: &str,
@@ -580,7 +589,9 @@ fn append_one(room: &mut Timeline, msg: Message, scope: Scope) -> Result<(), Fau
     };
     if edits::is_change(&msg) && scope != Scope::Exchange {
         let earlier = changes(msg.of.as_deref().unwrap_or_default());
-        edits::check(room, &msg, true, prior, earlier)?;
+        if !edits::check(room, &msg, true, room.count(), prior, earlier)? {
+            return Ok(());
+        }
     } else {
         transition(room, &msg, scope, room.count(), prior)?;
         // Nobody hears more of a question that its author deleted.
@@ -748,7 +759,10 @@ fn validate_in(room: &Timeline, scope: Scope) -> Result<(), Fault> {
         if edits::is_change(msg) && scope != Scope::Exchange {
             let earlier = changes.entry(msg.of.as_deref().unwrap_or_default());
             let earlier = earlier.or_default();
-            edits::check(room, msg, false, prior, earlier.iter().copied())?;
+            if !edits::check(room, msg, false, position, prior, earlier.iter().copied())? {
+                // Numbered histories must never contain a redundant delta.
+                return Err(Fault::Conflict);
+            }
             earlier.push(msg);
         } else {
             transition(room, msg, scope, position, prior)?;
@@ -1709,9 +1723,8 @@ mod tests {
             change(4, GUEST, "edit", 3),
             change(4, OTHER, "edit", 9),
             change(4, OTHER, "edit", 4),
-            reaction(4, HOST, 1, false),
             Message {
-                emoji: Some("🍩".into()),
+                emoji: Some("not emoji".into()),
                 ..reaction(4, HOST, 1, true)
             },
             Message {
@@ -1742,7 +1755,11 @@ mod tests {
             reject_local(&mut room, refused);
         }
         append_local(&mut room, reaction(4, HOST, 1, true)).expect("a reaction");
-        reject_local(&mut room, reaction(5, HOST, 1, true));
+        append_local(&mut room, reaction(5, HOST, 1, true)).expect("idempotent add");
+        assert_eq!(room.messages.last().expect("one delta").id, message_id(4));
+        let mut duplicate = room.clone();
+        duplicate.messages.push(reaction(5, HOST, 1, true));
+        assert_eq!(validate_local(&duplicate), Err(Fault::Conflict));
         append_local(&mut room, change(5, OTHER, "edit", 1)).expect("an edit");
         reject_local(&mut room, change(6, OTHER, "edit", 5));
         append_local(&mut room, change(6, GUEST, "delete", 3)).expect("their bot's answer");
@@ -1755,6 +1772,89 @@ mod tests {
             reject_local(&mut room, refused);
         }
         validate_local(&room).expect("history");
+    }
+
+    #[test]
+    fn room_reaction_bots_are_explicit_separate_actors_and_cannot_impersonate_people() {
+        let mut room = room();
+        append_local(&mut room, post(1, OTHER, "message", None)).expect("post");
+        let human = reaction(2, HOST, 1, true);
+        append_local(&mut room, human.clone()).expect("owner reacts");
+        let bot = Message {
+            id: message_id(3),
+            author_bot: Some(7),
+            via_bot: true,
+            ..human.clone()
+        };
+        append_local(&mut room, bot.clone()).expect("singleton bot reacts separately");
+        validate_local(&room).expect("received history keeps exact bot identity");
+        let seats = [(HOST.into(), vec![7])];
+        edits::check_seats(&room, &room.messages, &seats, 0).expect("exact singleton");
+        assert_eq!(
+            edits::check_seats(&room, &room.messages, &[(HOST.into(), vec![8])], 0),
+            Err(Fault::Forbidden)
+        );
+        for refused in [
+            Message {
+                author_bot: None,
+                ..bot.clone()
+            },
+            Message {
+                via_bot: false,
+                ..bot.clone()
+            },
+            Message {
+                author: OTHER.into(),
+                ..bot.clone()
+            },
+            Message {
+                kind: "delete".into(),
+                emoji: None,
+                on: None,
+                ..bot.clone()
+            },
+        ] {
+            let mut copy = room.clone();
+            copy.messages.pop();
+            reject_local(&mut copy, refused);
+        }
+        // In a private friend's exchange only the addressed bot participates:
+        // its owner's person and another bot of theirs cannot react.
+        room.direct = true;
+        room.members.retain(|member| member.id != GUEST);
+        room.messages.remove(1);
+        room.messages[0].target = Some(HOST.into());
+        validate_local(&room).expect("addressed singleton bot in private exchange");
+        let mut human = room.clone();
+        human.messages.pop();
+        reject_local(&mut human, reaction(4, HOST, 1, true));
+        let mut other_bot = room.clone();
+        other_bot.members[0].bot = None;
+        other_bot.members[0].bots = vec![
+            RoomBot {
+                id: 7,
+                name: "Guide".into(),
+                allow_bots: false,
+            },
+            RoomBot {
+                id: 8,
+                name: "Maps".into(),
+                allow_bots: false,
+            },
+        ];
+        other_bot.messages[0].target_bot = Some(8);
+        assert_eq!(validate_local(&other_bot), Err(Fault::Forbidden));
+        other_bot.messages.pop();
+        assert_eq!(append_local(&mut other_bot, bot), Err(Fault::Forbidden));
+    }
+
+    #[test]
+    fn paged_room_reactions_use_local_indices_for_the_canonical_post() {
+        let mut room = room();
+        room.past = 100;
+        append_local(&mut room, post(1, OTHER, "message", None)).expect("recent post");
+        append_local(&mut room, reaction(2, HOST, 1, true)).expect("react beyond archived prefix");
+        assert_eq!(room.count(), 102);
     }
 
     #[test]

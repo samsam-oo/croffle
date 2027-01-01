@@ -24,6 +24,7 @@ pub mod ai {
         pub mod mcp;
         pub mod nodes;
         pub mod notify;
+        pub mod reactions;
         pub mod room;
         pub mod schedule;
         pub mod secret_input;

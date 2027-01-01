@@ -960,6 +960,52 @@ async fn extend(
     Ok(())
 }
 
+/// Check bot IDs and capability at the receiving engine as well as the
+/// submitting workspace. A singleton label never authenticates a bot ID.
+async fn check_reactions(
+    db: &mut PgConnection,
+    timeline: &Timeline,
+    messages: &[Message],
+    from: usize,
+) -> Result<(), Fault> {
+    if (messages.iter().any(edits::is_change)
+        && !crate::federation::room_supports(db, &timeline.id, edits::FEATURE).await?)
+        || (messages.iter().any(edits::needs_reactions)
+            && !crate::federation::room_supports(db, &timeline.id, edits::REACTIONS).await?)
+    {
+        return Err(Fault::Forbidden);
+    }
+    if messages.iter().any(|m| m.kind == edits::REACT && m.via_bot) {
+        let seats: Vec<(String, Vec<i64>)> =
+            sqlx::query_as("SELECT user_id, bot_ids FROM croffle.local_members WHERE room = $1")
+                .bind(&timeline.id)
+                .fetch_all(&mut *db)
+                .await?;
+        edits::check_seats(timeline, messages, &seats, from)?;
+        for message in messages
+            .iter()
+            .filter(|m| m.kind == edits::REACT && m.via_bot)
+        {
+            let denied: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM croffle.local_members p \
+                 WHERE p.room = $1 AND p.user_id <> $2 AND NOT p.departed \
+                   AND NOT EXISTS (SELECT FROM croffle.local_grants($4) g \
+                       WHERE g.owner_id = $2 AND g.friend_id = p.user_id AND g.bot_id = $3))",
+            )
+            .bind(&timeline.id)
+            .bind(&message.author)
+            .bind(message.author_bot)
+            .bind((!timeline.direct).then_some(timeline.id.as_str()))
+            .fetch_one(&mut *db)
+            .await?;
+            if denied {
+                return Err(Fault::Forbidden);
+            }
+        }
+    }
+    Ok(())
+}
+
 enum Authority<'a> {
     Workspace(&'a Local),
     /// A device approved the exact text for the exact place ([`questions`]).
@@ -1030,6 +1076,7 @@ async fn append_as(
     .fetch_all(&mut *db)
     .await?;
     check_members(&timeline, &members)?;
+    check_reactions(db, &timeline, added, timeline.count()).await?;
     // Whether every server in the room takes notes, quotes and times inside a
     // message.
     let capable = crate::federation::room_supports(db, room, "room_log").await?;
@@ -1057,10 +1104,7 @@ async fn append_as(
     let before = timeline.messages.len();
     match publication {
         Publication::Single(mut msg) => {
-            if msg.author != author
-                || (edits::is_change(&msg)
-                    && !crate::federation::room_supports(db, room, edits::FEATURE).await?)
-            {
+            if msg.author != author {
                 return Err(Fault::Forbidden);
             }
             policy::equip(std::slice::from_mut(&mut *msg), capable, files, quote, now)?;

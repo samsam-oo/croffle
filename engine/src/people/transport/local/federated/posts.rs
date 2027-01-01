@@ -230,6 +230,7 @@ pub(super) async fn append(
         (Json(timeline), _) = current(db, room).await?;
     }
     let (from, sent_count) = (timeline.messages.len(), messages.len());
+    super::super::check_reactions(db, &timeline, &messages, timeline.count()).await?;
     // The author's proof is about the original, whatever is stored here.
     let original = messages
         .iter()

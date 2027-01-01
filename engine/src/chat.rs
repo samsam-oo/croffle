@@ -979,6 +979,7 @@ impl Chat {
                 images,
                 files,
                 reply,
+                ..
             } = Attached::load(&self.pool, session, user, uploads, reply_to, Some(turn)).await?;
             steer::Input::with_images(user, &format!("{references}{reply}{files}{text}"), images)
         };
@@ -1297,6 +1298,7 @@ impl Chat {
             images,
             files,
             reply: mut answered,
+            mut question_cursor,
         } = match running.attached {
             Ok(attached) => attached.clone(),
             Err(fault) => return End::Failed(fault),
@@ -1311,24 +1313,29 @@ impl Chat {
             }
         }
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
-        let mut run = Box::pin(self.ai.run_interactive(
-            &self.pool,
-            running.bot,
-            running.session,
-            running.prompt,
-            running.model,
-            steer::Stream {
-                tx: sender,
-                inbox,
-                images,
-                files,
-                reply: answered,
-                approvals: self.approval_mode,
-                kind: running.kind,
-                turn: Some(running.turn),
-                compactions: Some(compactions.clone()),
-            },
-        ));
+        // Erase the adapter future here so callers don't have to prove Send
+        // through the entire prompt, recall and HTTP stack.
+        let mut run = self
+            .ai
+            .run_interactive(
+                &self.pool,
+                running.bot,
+                running.session,
+                running.prompt,
+                running.model,
+                steer::Stream {
+                    tx: sender,
+                    inbox,
+                    images,
+                    files,
+                    reply: answered,
+                    approvals: self.approval_mode,
+                    kind: running.kind,
+                    turn: Some(running.turn),
+                    compactions: Some(compactions.clone()),
+                },
+            )
+            .boxed();
         let deadline = time::sleep(MAX_TURN);
         tokio::pin!(deadline);
         // Check before polling the adapter at all. Keep later checks in the
@@ -1393,6 +1400,7 @@ impl Chat {
                         action,
                         access,
                         answer,
+                        question_cursor,
                     } => {
                         if let Err(fault) = calls.beside(self.boundary(running, reply, at)).await {
                             return End::Failed(fault);
@@ -1401,7 +1409,7 @@ impl Chat {
                         let call = tools::Call::default();
                         let logged = call.logged();
                         let identity = tools::identity(&action);
-                        let tool = self.tool(running, &focus, call, action);
+                        let tool = self.tool(running, &focus, call, action, question_cursor);
                         calls.start(tool, access, logged, identity, answer);
                     }
                     Step::Web { label, failed } => {
@@ -1499,6 +1507,7 @@ impl Chat {
                         }
                         Some(Piece::Steered(steered)) => {
                             flush_at = None;
+                            question_cursor = Some(steered.user());
                             calls.beside(self.steered(running, reply, steered)).await
                         }
                         Some(Piece::Ended) => {
@@ -1523,6 +1532,7 @@ impl Chat {
                                         action,
                                         access,
                                         answer,
+                                        question_cursor,
                                     };
                                     steps.push_back((step, reply.units));
                                     calls.beside(self.flush(running, reply)).await
@@ -1625,6 +1635,7 @@ impl Chat {
         focus: &'a tools::Focus,
         call: tools::Call,
         action: String,
+        question_cursor: Option<i64>,
     ) -> ToolCall<'a> {
         Box::pin(async move {
             if running.connection.is_some() && self.check(running).await?.is_some() {
@@ -1642,6 +1653,8 @@ impl Chat {
                 turn: running.turn,
                 approval_mode: self.approval_mode,
                 calls: running.calls,
+                question_cursor,
+                reaction_room: None,
                 call: Some(&call),
             };
             tools::execute(&context, focus, &action).await
@@ -2233,6 +2246,8 @@ async fn ask(
 /// What a message gives its turns besides its text.
 #[derive(Clone, Default)]
 struct Attached {
+    /// The current human message; automatic turns have no default target.
+    question_cursor: Option<i64>,
     images: Arc<[Picture]>,
     /// The block on its files; empty without any.
     files: Arc<str>,
@@ -2252,7 +2267,10 @@ impl Attached {
         reply_to: i64,
         running: Option<i64>,
     ) -> Result<Self, Fault> {
-        let mut attached = Self::default();
+        let mut attached = Self {
+            question_cursor: Some(user),
+            ..Self::default()
+        };
         if !uploads.images.is_empty() {
             attached.images = images::load(pool, user).await?.into();
         }
@@ -2498,6 +2516,8 @@ enum Step {
         /// everything.
         access: Option<Access>,
         answer: Answer,
+        /// The current question when the CLI issued this call.
+        question_cursor: Option<i64>,
     },
     Web {
         label: String,

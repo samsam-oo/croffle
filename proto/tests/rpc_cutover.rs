@@ -35,6 +35,21 @@ fn reject(frame: &v1::RpcFrame, field: &'static str) {
 }
 
 #[test]
+fn private_reaction_method_uses_its_assigned_noncontiguous_wire_number() {
+    let request = frame(
+        7,
+        5000,
+        Payload::Invoke(v1::RpcInvoke {
+            method: v1::RpcMethod::ChatReact.into(),
+            ..Default::default()
+        }),
+    );
+    let bytes = encode_rpc(&request).expect("private reaction invoke");
+    assert_eq!(decode_rpc(&bytes), Ok(request));
+    assert_eq!(i32::from(v1::RpcMethod::ChatReact), 200);
+}
+
+#[test]
 fn connection_frames_cannot_be_disguised_as_calls() {
     for payload in [
         Payload::Authenticate(v1::Authenticate {

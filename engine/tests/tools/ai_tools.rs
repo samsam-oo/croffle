@@ -239,6 +239,8 @@ impl Setup {
             turn: self.turn,
             approval_mode: self.mode,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         }
     }
@@ -312,6 +314,8 @@ impl Setup {
                 turn,
                 approval_mode,
                 calls: None,
+                question_cursor: None,
+                reaction_room: None,
                 call: Some(&call),
             };
             tools::execute(&context, &focus, &action).await

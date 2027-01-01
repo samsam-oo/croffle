@@ -48,6 +48,7 @@ import {
   isUploadId,
 } from "./protocol";
 import { isPlacement, validFolders } from "./tree";
+import { validChatReactions } from "./chatReactions";
 
 /** Largest response body read. */
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -1043,6 +1044,7 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const fileCount = count(fields["file_count"] ?? 0n);
   const replyTo = int64(fields["reply_to"] ?? 0n, 0n);
   const post = fields["post"];
+  const chatReactions = fields["chat_reactions"];
   if (
     !CODE.test(kind) ||
     !isReplyTo(kind, replyTo) ||
@@ -1067,8 +1069,16 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
     fileCount,
     replyTo,
     ...(post === undefined ? {} : { post: chatPost(post) }),
+    ...(chatReactions === undefined
+      ? {}
+      : {
+          chatReactions: {
+            changed: int64(record(chatReactions)["changed"], 1n),
+            reactions: chatReactionList(record(chatReactions)["reactions"]),
+          },
+        }),
   });
-  if (!isPost(event)) throw invalid();
+  if (!isPost(event) || !validChatReactions(event)) throw invalid();
   return event;
 }
 
@@ -1102,14 +1112,18 @@ function chatPost(value: Json): MessageInitShape<typeof PostSchema> {
     deleted: flag(fields["deleted"] ?? false),
     edited: flag(fields["edited"] ?? false),
     changed: int64(fields["changed"] ?? 0n, 0n),
-    reactions: list(fields["reactions"] ?? []).map((entry) => {
-      const reaction = record(entry);
-      return {
-        emoji: text(reaction["emoji"]),
-        by: list(reaction["by"] ?? null).map(text),
-      };
-    }),
+    reactions: chatReactionList(fields["reactions"] ?? []),
   };
+}
+
+function chatReactionList(value: Json | undefined) {
+  return list(value ?? null).map((entry) => {
+    const reaction = record(entry);
+    return {
+      emoji: text(reaction["emoji"]),
+      by: list(reaction["by"] ?? null).map(text),
+    };
+  });
 }
 
 /**

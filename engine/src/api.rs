@@ -218,6 +218,8 @@ struct HistoryEvent {
     /// Only for an entry of a room.
     #[serde(skip_serializing_if = "Option::is_none")]
     post: Option<HistoryPost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_reactions: Option<HistoryChatReactions>,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -236,6 +238,7 @@ impl From<v1::Event> for HistoryEvent {
             file_count: event.file_count,
             reply_to: event.reply_to,
             post: event.post.map(|post| HistoryPost::from(*post)),
+            chat_reactions: event.chat_reactions.map(HistoryChatReactions::from),
         }
     }
 }
@@ -553,4 +556,47 @@ pub(crate) async fn history(
         events: events.into_iter().map(HistoryEvent::from).collect(),
         more,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_reaction_history_keeps_snake_case_projection_and_empty_removals() {
+        for reactions in [
+            Vec::new(),
+            vec![v1::PostReaction {
+                emoji: "👩🏽‍💻".to_owned(),
+                by: vec!["user".to_owned(), "bot".to_owned()],
+            }],
+        ] {
+            let expected = serde_json::json!({
+                "changed": 302,
+                "reactions": reactions.iter().map(|reaction| serde_json::json!({
+                    "emoji": reaction.emoji,
+                    "by": reaction.by,
+                })).collect::<Vec<_>>(),
+            });
+            let event = HistoryEvent::from(v1::Event {
+                cursor: 300,
+                kind: "user".to_owned(),
+                bot_id: 1,
+                session_id: 2,
+                actor_id: 9,
+                chat_reactions: Some(v1::ChatReactions {
+                    changed: 302,
+                    reactions,
+                }),
+                ..v1::Event::default()
+            });
+            let value = serde_json::to_value(event).expect("history JSON");
+            assert_eq!(value["chat_reactions"], expected);
+            assert!(value.get("chatReactions").is_none());
+            assert!(value.get("post").is_none());
+        }
+        let absent = serde_json::to_value(HistoryEvent::from(v1::Event::default()))
+            .expect("history without reactions");
+        assert!(absent.get("chat_reactions").is_none());
+    }
 }

@@ -38,9 +38,12 @@ const CALL_MS: u32 = 10_000;
 static UPLOAD_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+mod reactions;
+
 struct Env {
     harness: Harness,
     events: Events,
+    services: croffle_engine_services::services::Services,
 }
 
 impl Env {
@@ -49,10 +52,12 @@ impl Env {
         let pool = db.pool().await;
         let state = AppState::new(pool.clone());
         let events = state.events().clone();
+        let services = (*state).clone();
         let server = TestServer::serve(http::router(state), IngressPolicy::default()).await;
         Self {
             harness: Harness { db, pool, server },
             events,
+            services,
         }
     }
 

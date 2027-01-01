@@ -260,6 +260,8 @@ impl Engine {
                 turn: turn.cursor,
                 approval_mode: mode,
                 calls: None,
+                question_cursor: None,
+                reaction_room: None,
                 call: None,
             };
             let output = tools::execute(&context, &focus, &action).await?;

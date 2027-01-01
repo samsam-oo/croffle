@@ -31,6 +31,8 @@ croffle-provider = { path = "node/provider" }
 croffle-proto = { path = "proto" }
 croner = { version = "5.1.0", default-features = false, features = ["chrono"] }
 data-encoding = "2"
+# Unicode's emoji sequences, including minimally qualified spellings.
+emojis = "0.9.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 hex = "0.4.3"
@@ -69,6 +71,7 @@ tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "pro
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "json", "std"] }
+unicode-segmentation = "1.14.0"
 url = "2.5.9"
 # Mozilla's roots compiled in: outbound TLS never reads a system CA store.
 webpki-roots = "1.0.11"

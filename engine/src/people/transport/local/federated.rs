@@ -120,6 +120,18 @@ fn needs(messages: &Value) -> Vec<&'static str> {
     let mut needs = vec!["room_log"];
     needs.extend(with("files").then_some(files::FEATURE));
     needs.extend(with("of").then_some(edits::FEATURE));
+    needs.extend(
+        messages
+            .iter()
+            .any(|message| {
+                message["kind"] == edits::REACT
+                    && (!message["author_bot"].is_null()
+                        || message["emoji"]
+                            .as_str()
+                            .is_some_and(|emoji| !edits::legacy_emoji(emoji)))
+            })
+            .then_some(edits::REACTIONS),
+    );
     needs
 }
 
@@ -474,7 +486,15 @@ mod tests {
         let mut reaction = message();
         reaction["kind"] = json!("react");
         reaction["of"] = json!("a");
+        reaction["emoji"] = json!("👍");
         assert_eq!(needs(&json!([reaction])), ["room_log", "edits"]);
+        let mut unicode = reaction.clone();
+        unicode["emoji"] = json!("👩🏽‍💻");
+        assert_eq!(needs(&json!([unicode])), ["room_log", "edits", "reactions"]);
+        let mut bot = reaction.clone();
+        bot["via_bot"] = json!(true);
+        bot["author_bot"] = json!(7);
+        assert_eq!(needs(&json!([bot])), ["room_log", "edits", "reactions"]);
         assert_eq!(
             needs(&json!([with_files, reaction])),
             ["room_log", "files", "edits"]

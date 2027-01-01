@@ -23,6 +23,7 @@ pub mod chat {
     pub mod preferences;
     pub mod provenance;
     pub mod quote;
+    pub mod reactions;
     pub mod reply;
     pub mod room;
     pub mod search;

@@ -133,6 +133,8 @@ impl Turn {
             turn: self.turn,
             approval_mode: self.approval_mode,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: Some(call),
         }
     }

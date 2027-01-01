@@ -1074,6 +1074,8 @@ async fn nodes_to_choose_from_are_those_open_to_the_bot() {
         bot,
         turn: 0,
         approval_mode: ApprovalMode::Auto,
+        question_cursor: None,
+        reaction_room: None,
         calls: None,
         call: None,
     };

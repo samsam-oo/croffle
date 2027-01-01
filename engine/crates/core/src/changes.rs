@@ -283,12 +283,19 @@ mod tests {
     fn streamed_deltas_do_not_invalidate_reads() {
         let changes = Changes::default();
         let mut receiver = changes.subscribe();
-        for kind in ["ai_delta", "ai_tool", "ai_screen", "chat_tree"] {
+        for kind in [
+            "ai_delta",
+            "ai_tool",
+            "ai_screen",
+            "chat_tree",
+            "chat_react",
+        ] {
             changes.event(kind);
         }
         changes.publish(RpcMethod::Unspecified);
         changes.publish(RpcMethod::ImageUpload);
         changes.publish(RpcMethod::TelemetryReport);
+        changes.publish(RpcMethod::ChatReact);
         assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
         // Reading a chat changes nothing in the list.
         changes.event("chat_read");

@@ -4900,6 +4900,60 @@ describe("chat tree", () => {
     expect(lastOf(state(), 2)).toBeUndefined();
   });
 
+  it("keeps private reactions quiet, ordered and resumable across cursor gaps", async () => {
+    const reaction = (cursor: bigint, on = true): Payload =>
+      event(cursor, "chat_react", {
+        text: `{"of":1,"emoji":"👍🏽","on":${String(on)},"by":"user"}`,
+      });
+    const { state, socket } = await online([
+      event(1n, "user", { text: "Hi" }),
+      reaction(5n),
+    ]);
+    const before = state().tree?.chats[0];
+    const loads = treeLoads();
+    expect(
+      state()
+        .chatReactionChanges.get(1n)
+        ?.map(({ cursor }) => cursor),
+    ).toEqual([5n]);
+    const notify = vi.fn();
+    const unsubscribe = subscribeLiveNotifications(notify);
+    onTestFinished(unsubscribe);
+    socket.receive(reaction(9n, false));
+    socket.receive(reaction(9n, false));
+    socket.receive(
+      event(10n, "chat_react", {
+        sessionId: 7n,
+        text: '{"of":2,"emoji":"🎉","on":true,"by":"bot"}',
+      }),
+    );
+    published();
+    await settle();
+    expect(
+      state()
+        .chatReactionChanges.get(1n)
+        ?.map(({ cursor }) => cursor),
+    ).toEqual([5n, 9n]);
+    expect(state().tree?.chats[0]).toEqual(before);
+    expect(treeLoads()).toBe(loads);
+    expect(notify).not.toHaveBeenCalled();
+
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 10n },
+    });
+    latest().receive(ready(2n, 10n));
+    await settle();
+    expect(
+      state()
+        .chatReactionChanges.get(1n)
+        ?.map(({ cursor }) => cursor),
+    ).toEqual([5n, 9n]);
+  });
+
   it("counts what happens in a chat as activity, but not its creation", async () => {
     const { state, socket } = await online();
     socket.receive(event(1n, "bot", { sessionId: 0n }));
@@ -6289,6 +6343,55 @@ describe("chat history", () => {
   function reply(events: unknown[], more = false): string {
     return JSON.stringify({ events, more });
   }
+
+  it("decodes private reaction snapshots and indexes historical deltas without moving the live cursor", async () => {
+    const { engine, state, socket } = await online([event(50n, "user")]);
+    route(
+      "POST",
+      HISTORY,
+      200,
+      reply([
+        row(1, {
+          chat_reactions: {
+            changed: 9,
+            reactions: [{ emoji: "🧑🏽‍❤️‍💋‍🧑🏻", by: ["user", "bot"] }],
+          },
+        }),
+        row(9, {
+          kind: "chat_react",
+          text: '{"of":1,"emoji":"🧑🏽‍❤️‍💋‍🧑🏻","on":true,"by":"bot"}',
+        }),
+      ]),
+    );
+    const page = await engine.history(1n, { before: 50n });
+    expect(page.events[0]?.chatReactions).toMatchObject({
+      changed: 9n,
+      reactions: [{ emoji: "🧑🏽‍❤️‍💋‍🧑🏻", by: ["user", "bot"] }],
+    });
+    expect(
+      state()
+        .chatReactionChanges.get(1n)
+        ?.map(({ cursor }) => cursor),
+    ).toEqual([9n]);
+    expect(page.events.map(({ cursor }) => cursor)).toEqual([1n, 9n]);
+    for (const chat_reactions of [
+      { changed: 1, reactions: [] },
+      { changed: 9, reactions: [{ emoji: "👍", by: ["other"] }] },
+      { changed: 9, reactions: [{ emoji: "👍", by: ["bot", "bot"] }] },
+    ]) {
+      route("POST", HISTORY, 200, reply([row(1, { chat_reactions })]));
+      await expect(engine.history(1n, { before: 50n })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 50n },
+    });
+  });
 
   it("loads a page with exact IDs and leaves the live stream and resume cursor alone", async () => {
     const big = "9007199254740993";

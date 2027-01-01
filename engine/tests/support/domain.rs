@@ -653,6 +653,7 @@ fn method(verb: &str, path: &str) -> Option<RpcInvoke> {
         ("POST", "/api/nodes/linked") => LinkedNodeInvite,
         ("GET", "/api/devices") => DevicesList,
         ("POST", "/api/chat/history") => ChatHistory,
+        ("POST", "/api/chat/react") => ChatReact,
         ("POST", "/api/chat/context") => ChatContext,
         ("POST", "/api/chat/compact") => ChatCompact,
         ("POST", "/api/chat/context/settings") => ChatContextSettings,

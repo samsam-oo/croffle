@@ -169,16 +169,31 @@ event only. `ImageDownload`, `RpcListFiles` and `RpcDownload` read them by that
 event, and answer `conflict` while they are on their way.
 
 A post is changed by these operations, which also answer `old_server` while
-`can` has no `edits`. Of one message to several bots `post` may be any entry.
+`can` has no `edits`. New emoji or bot-authored reactions additionally need
+`reactions` on every participant server and the ordering host. Of one message
+to several bots `post` may be any entry.
 
 | `op`     | Fields                        | Effect                                                                                          |
 | -------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
 | `edit`   | `room`, `post`, `text`        | Another text for the caller's own message. `forbidden` for any other, and for what a bot wrote. |
 | `delete` | `room`, `post`                | Deletes the caller's message, or an answer of their bot, for everyone and for good.             |
-| `react`  | `room`, `post`, `emoji`, `on` | Adds (`on: true`) or takes back a reaction, one of 👍 👎 ❤️ 😂 😮 😢 🎉 🙏.                     |
+| `react`  | `room`, `post`, `emoji`, `on` | Adds (`on: true`) or takes back one validated emoji grapheme, up to 64 UTF-8 bytes. Without peer `reactions`, only human 👍 👎 ❤️ 😂 😮 😢 🎉 🙏 reactions are permitted. |
 
-One person can edit and react to one post at most 64 times (`limited`);
-deleting it always works. On a deleted post all but deleting answer `conflict`.
+One actor can edit/react to one room post at most 64 times (`limited`);
+deleting it always works. Reactions allow eight active emoji per actor, 128
+distinct emoji and 512 total active actor/emoji pairs per post. On a deleted
+post all but deleting answer `conflict`. `PostReaction.by` stays `string[]`:
+a person is their 32 lowercase hex owner ID, a bot is
+`<32hex-owner>:<positive-decimal-bot-id>`, derived from the reaction post's
+`author` and `author_bot`. No caller chooses another actor. Unsupported
+advanced reactions are refused, never skipped in numbered room history.
+[ADR 0415](adr/0415-room-reactions.md) details validation and peer admission.
+
+Private Ask exchanges with a friend's bot also use this room reaction
+protocol, not `ChatReact`. The actually answering bot may react there; the
+human bot owner remains excluded from seeing or acting in the exchange.
+User reaction changes enter the next direct Ask turn as context and do not
+start a turn themselves.
 
 Subscribers with `rooms: true` get them as events `post_edit` (with the new
 text), `post_delete` and `post_react`, whose `post.of` is the post. A `post`
@@ -193,6 +208,46 @@ them and must not skip unapplied visible events. `Ready` carries snapshot
 capabilities and the device identity. Channel-only history stays excluded.
 Notification receipts keep their existing suppression behavior; an
 invalidation is not a new user notification.
+
+### Private chat reactions
+
+`ChatReact` takes exactly
+`{"session_id":i64,"cursor":i64,"emoji":string,"on":bool}` through the domain
+`RpcInvoke` (`RPC_METHOD_CHAT_REACT = 200`) and returns status 200 with
+`{"ok":true}`. It acts as the paired user on a visible user or bot message
+in that account's own private one-bot chat, not a private multiple-bot group
+or a private Ask exchange with a friend's bot; it cannot target another
+session, a room, a rewound message or an archived chat. Hidden chats remain
+hidden. Reply aliases canonicalize to the displayed part's start:
+`ai_started`, a split marker or a legacy delta start, not the whole-turn root.
+An ending cursor reported by `/history` maps to the last displayed part.
+Split parts remain independently targetable; user, imported and image-upload
+messages keep their own cursors. Aliases share active limits and removals.
+The bot tool uses the same backend as the current bot, not a caller-supplied
+identity. Existing add/missing remove is a no-op with no new event. Private
+reactions share emoji and active-capacity bounds with rooms but have no
+64-change lifetime limit.
+
+A change appends `chat_react`, with the session's `bot_id`, initiating device
+`actor_id`, `session_id` and JSON `text`:
+`{"of":i64,"emoji":string,"on":bool,"by":"user"|"bot"}`.
+`of` is the canonical target message-part cursor, not a room post ID. This event
+starts no turn. Only that canonical target event in recent snapshots, history
+and replay has optional
+`chat_reactions: {changed:i64,reactions:PostReaction[]}`; private `by` values
+are `user`/`bot`, not owner IDs. On protobuf `Event`, this is optional message
+`ChatReactions {int64 changed = 1; repeated PostReaction reactions = 2;}`
+at `Event` field 14. `ChatHistory` uses those same snake_case domain names.
+Apply a delta only when its event cursor exceeds the target's
+`chat_reactions.changed`, so replayed older changes cannot undo a newer
+projection. Keep raw delta cursors for pagination/resume without rendering
+them as messages or treating them as activity/notifications; changes to an
+out-of-page target still apply when that target loads.
+
+Engine and clients must update together; reload web tabs. Unknown protobuf
+fields can end older app connections; this is not an old-client fallback.
+This is a backend/tool and minimal decoder contract, not a reaction UI or
+verification claim. See proposed [ADR 0414](adr/0414-private-chat-reactions.md).
 
 ## Domain method inventory
 
@@ -210,7 +265,7 @@ this inventory does not invent new operation variants or permissions.
 | Nodes                                    | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog`                                                                              |
 | Devices                                  | `DevicesList`, `DeviceRevoke`                                                                                                                                                                                  |
 | Chat history/context                     | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes`                                                                                                                 |
-| Chat changes                             | `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                                             |
+| Chat changes                             | `ChatReact`, `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange`                                                                                             |
 | Images                                   | `ImageUpload`, `ImageDownload`                                                                                                                                                                                 |
 | Archive and automatic filing             | `AutoOrganizeGet`, `AutoOrganizeSet`, `ChatArchived`                                                                                                                                                           |
 | Bot waits and full replies               | `BotWaitsList`, `BotWaitReply`                                                                                                                                                                                 |

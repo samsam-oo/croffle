@@ -486,6 +486,151 @@ pub async fn answered(
     load(pool, session, &cursors, MARK_CHARS).await
 }
 
+/// The displayed message start behind a quote cursor, for reaction identity.
+/// A transcript's ending ID names the last worded part, while streamed
+/// cursors and markers may name that same part. They must not create extra
+/// actor/emoji budgets. User messages, imports and image galleries are their
+/// own starts.
+pub async fn reaction_target(pool: &PgPool, session: i64, cursor: i64) -> Result<i64, Fault> {
+    let named: Named = sqlx::query_as(NAMED)
+        .bind(session)
+        .bind(&[cursor][..])
+        .bind(0_i32)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(Fault::Invalid)?;
+    if !named.is_part() {
+        return Ok(cursor);
+    }
+    let part: Part = sqlx::query_as(PARTS)
+        .bind(session)
+        .bind(&[cursor][..])
+        .fetch_optional(pool)
+        .await?
+        .ok_or(Fault::Invalid)?;
+    let markers: Vec<(i64, i64)> = sqlx::query_as(concat!(
+        "WITH deltas AS MATERIALIZED ( \
+            SELECT e.cursor, sum(",
+        units!("e.text"),
+        ") OVER (ORDER BY e.cursor)::bigint AS offset \
+            FROM croffle.events e WHERE e.session_id = $1 AND e.bot_id = $2 \
+                AND e.cursor > $3 AND e.cursor <= $4 AND e.kind = 'ai_delta' \
+        ) SELECT e.cursor, CASE e.kind WHEN 'ai_boundary' THEN e.text::bigint \
+            WHEN 'ai_steered' THEN split_part(e.text, ':', 2)::bigint ELSE d.offset END \
+        FROM croffle.events e LEFT JOIN deltas d ON d.cursor = e.cursor \
+        LEFT JOIN LATERAL (SELECT f.kind, ",
+        super::reply::splitting!("f"),
+        " AS splits FROM croffle.events f \
+            WHERE f.session_id = $1 AND f.bot_id = $2 AND f.cursor > e.cursor \
+                AND f.cursor <= $4 AND (f.kind IN ('ai_delta', 'ai_boundary', 'ai_steered', \
+                    'assistant_part', 'assistant', 'ai_failed', 'ai_cancelled') OR ",
+        super::reply::splitting!("f"),
+        ") ORDER BY f.cursor LIMIT 1) following ON e.kind IN ('ai_delta', 'ai_boundary') \
+        WHERE e.session_id = $1 AND e.bot_id = $2 AND e.cursor > $3 AND e.cursor <= $4 \
+            AND (e.kind = 'ai_steered' OR e.kind IN ('ai_boundary', 'ai_delta') \
+                AND following.splits AND following.kind NOT IN ('ai_boundary', 'ai_steered')) \
+        ORDER BY e.cursor"
+    ))
+    .bind(session)
+    .bind(part.bot_id)
+    .bind(part.turn)
+    .bind(part.ended)
+    .fetch_all(pool)
+    .await?;
+    if markers.is_empty() {
+        return Ok(part.turn);
+    }
+    // Only split replies need their text to collapse blank parts. Keep one
+    // reply, not a session transcript, and inspect slices without copying it
+    // into another buffer.
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT string_agg(e.text, '' ORDER BY e.cursor) FROM croffle.events e \
+         WHERE e.session_id = $1 AND e.bot_id = $2 AND e.cursor > $3 AND e.cursor <= $4 \
+             AND CASE WHEN $5 THEN e.kind IN ('assistant_part', 'assistant') \
+                      ELSE e.kind = 'ai_delta' END",
+    )
+    .bind(session)
+    .bind(part.bot_id)
+    .bind(part.turn)
+    .bind(part.ended)
+    .bind(part.whole)
+    .fetch_one(pool)
+    .await?;
+    let at = markers
+        .iter()
+        .find(|(marker, _)| *marker == cursor)
+        .map_or_else(|| part.start.unwrap_or_default(), |(_, offset)| *offset);
+    Ok(reaction_start(
+        part.turn,
+        at,
+        text.as_deref().unwrap_or_default(),
+        &markers,
+    ))
+}
+
+/// Resolve a UTF-16 position without rescanning or copying the reply for each
+/// boundary. Blank parts share the next worded part's earliest start; a
+/// trailing blank part names the last message that actually showed.
+fn reaction_start(turn: i64, at: i64, text: &str, markers: &[(i64, i64)]) -> i64 {
+    let mut starts = vec![(0, turn, 0)];
+    for &(cursor, offset) in markers {
+        let &(previous, _, from) = starts.last().expect("reply start");
+        if offset > previous {
+            starts.push((
+                offset,
+                cursor,
+                from + byte(&text[from..], offset - previous),
+            ));
+        }
+    }
+    let index = starts
+        .iter()
+        .rposition(|(offset, _, _)| *offset <= at)
+        .unwrap_or_default();
+    let mut anchor = turn;
+    let mut last_worded = turn;
+    for (i, &(_, _, from)) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).map_or(text.len(), |(_, _, byte)| *byte);
+        if !text[from..end].trim().is_empty() {
+            if i >= index {
+                return anchor;
+            }
+            last_worded = anchor;
+            if let Some((_, next, _)) = starts.get(i + 1) {
+                anchor = *next;
+            }
+        }
+    }
+    last_worded
+}
+
+#[cfg(test)]
+mod reaction_identity_tests {
+    use super::reaction_start;
+
+    #[test]
+    fn aliases_and_blank_splits_share_the_displayed_message_budget() {
+        let markers = [(20, 2), (21, 3), (22, 5), (23, 7)];
+        let text = "ab   cd  ";
+        assert_eq!(reaction_start(10, 0, text, &markers), 10);
+        assert_eq!(reaction_start(10, 1, text, &markers), 10);
+        for at in 2..=9 {
+            assert_eq!(reaction_start(10, at, text, &markers), 20);
+        }
+        assert_eq!(reaction_start(10, 0, "   ", &[(20, 1)]), 10);
+    }
+
+    #[test]
+    fn utf16_offsets_and_duplicate_boundaries_keep_the_first_anchor() {
+        let text = "😀ab🦀cd";
+        let markers = [(20, 4), (21, 4)];
+        assert_eq!(reaction_start(10, 3, text, &markers), 10);
+        for at in 4..=8 {
+            assert_eq!(reaction_start(10, at, text, &markers), 20);
+        }
+    }
+}
+
 /// `Invalid` unless `cursor` names a message that shows in `session`, or is
 /// zero for none.
 pub async fn check(pool: &PgPool, session: i64, cursor: i64) -> Result<(), Fault> {

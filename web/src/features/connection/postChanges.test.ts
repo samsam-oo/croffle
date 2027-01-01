@@ -60,6 +60,36 @@ describe("posts as later entries leave them", () => {
     ]);
   });
 
+  it("keeps a person's reactions separate from each of their bots", () => {
+    const post = event("post", 1, "Hi");
+    const react = (seq: number, authorBot: bigint, on = true) =>
+      change("post_react", seq, "", {
+        author: "owner",
+        authorBot,
+        emoji: "🧑🏽‍❤️‍💋‍🧑🏻",
+        on,
+      });
+    const now = shown(
+      post,
+      react(2, 0n),
+      react(3, 7n),
+      react(4, 8n),
+      react(5, 7n, false),
+    );
+    expect(now?.post?.reactions).toMatchObject([
+      { emoji: "🧑🏽‍❤️‍💋‍🧑🏻", by: ["owner", "owner:8"] },
+    ]);
+  });
+
+  it("does not reorder actors for a duplicate add", () => {
+    const post = event("post", 1, "Hi");
+    const react = (seq: number, author: string) =>
+      change("post_react", seq, "", { author, emoji: "👍", on: true });
+    expect(
+      shown(post, react(2, "a"), react(3, "b"), react(4, "a"))?.post?.reactions,
+    ).toMatchObject([{ emoji: "👍", by: ["a", "b"] }]);
+  });
+
   it("keeps nothing of a deleted post, whatever comes after", () => {
     const post = event("post", 1, "Secret", { quote: "p0" });
     const now = shown(

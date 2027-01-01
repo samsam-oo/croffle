@@ -6,6 +6,7 @@ import {
   RpcFrameSchema,
   RpcMethod,
 } from "../../generated/croffle/v1/rpc_pb";
+import { validChatReactions } from "./chatReactions";
 import {
   MAX_TIME_MS,
   isFileCount,
@@ -35,6 +36,7 @@ function validEvent(event: Event): boolean {
     event.approvalId >= 0n &&
     event.callId >= 0n &&
     isPost(event) &&
+    validChatReactions(event) &&
     event.createdAtMs >= 0n &&
     event.createdAtMs <= MAX_TIME_MS &&
     isImageCount(event.kind, event.imageCount) &&

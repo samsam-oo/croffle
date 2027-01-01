@@ -46,13 +46,14 @@ macro_rules! arrived {
 /// Whether the entry `e` is somebody's first reaction to a post of the user.
 macro_rules! reacted {
     () => {
-        "(e.kind = 'post_react' AND e.post->>'on' = 'true' AND e.author <> r.me \
+        "(e.kind = 'post_react' AND e.post->>'on' = 'true' \
+          AND (e.author <> r.me OR e.author_bot <> 0) \
           AND EXISTS (SELECT 1 FROM croffle.chat_events p \
               WHERE p.session_id = e.session_id AND p.room_seq > 0 AND p.room_seq = e.of_seq \
                   AND p.author = r.me AND p.author_bot = 0) \
           AND NOT EXISTS (SELECT 1 FROM croffle.chat_events p \
               WHERE p.session_id = e.session_id AND p.of_seq > 0 AND p.of_seq = e.of_seq \
-                  AND p.kind = 'post_react' AND p.author = e.author \
+                  AND p.kind = 'post_react' AND p.author = e.author AND p.author_bot = e.author_bot \
                   AND p.room_seq < e.room_seq))"
     };
 }

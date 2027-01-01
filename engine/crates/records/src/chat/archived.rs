@@ -63,7 +63,7 @@ const LIST: &str = concat!(
                 WHERE e.session_id = s.id AND e.cursor <= $3 AND e.hidden_by = 0 \
                     AND CASE WHEN e.room_seq = 0 \
                         THEN e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', 'notice', \
-                            'notice_sent', 'job_state', 'chat_rewound', 'chat_restored') \
+                            'notice_sent', 'job_state', 'chat_rewound', 'chat_restored', 'chat_react') \
                         ELSE ",
     posts::shown!("e"),
     " END), 0) AS activity \

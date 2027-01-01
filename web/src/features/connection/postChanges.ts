@@ -1,5 +1,6 @@
 /** What later entries of a friend or group chat make of its posts. */
 import type { ChatEvent } from "./types";
+import { reacted } from "./chatReactions";
 
 /** The changes of posts told since the page loaded, by post, oldest first. */
 export type PostChanges = ReadonlyMap<string, readonly ChatEvent[]>;
@@ -12,25 +13,6 @@ export function isPostChange({ kind }: Pick<ChatEvent, "kind">): boolean {
 }
 
 type Post = NonNullable<ChatEvent["post"]>;
-
-function reacted(
-  reactions: Post["reactions"],
-  { author, emoji, on }: Post,
-): Post["reactions"] {
-  const known = reactions.find((reaction) => reaction.emoji === emoji);
-  if (known === undefined)
-    return on
-      ? [
-          ...reactions,
-          { $typeName: "croffle.v1.PostReaction", emoji, by: [author] },
-        ]
-      : reactions;
-  const by = known.by.filter((user) => user !== author);
-  if (on) by.push(author);
-  return reactions.flatMap((reaction) =>
-    reaction !== known ? [reaction] : by.length === 0 ? [] : [{ ...known, by }],
-  );
-}
 
 function changed(event: ChatEvent, post: Post, change: ChatEvent): ChatEvent {
   const by = change.post;
@@ -48,7 +30,14 @@ function changed(event: ChatEvent, post: Post, change: ChatEvent): ChatEvent {
         post: {
           ...post,
           changed: by.roomSeq,
-          reactions: reacted(post.reactions, by),
+          reactions: reacted(
+            post.reactions,
+            by.emoji,
+            by.authorBot > 0n
+              ? `${by.author}:${String(by.authorBot)}`
+              : by.author,
+            by.on,
+          ),
         },
       };
     default:
@@ -98,7 +87,7 @@ export function withChanges(
     for (const change of changes.get(id) ?? []) {
       const at = now.post;
       if (at === undefined || at.deleted) break;
-      if ((change.post?.roomSeq ?? 0n) > at.changed)
+      if ((change.post?.roomSeq ?? 0n) > (at.changed || at.roomSeq))
         now = changed(now, at, change);
     }
     shown.push(now);

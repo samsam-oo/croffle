@@ -10,6 +10,7 @@ import {
   SendChatSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import { problemText } from "./problems";
+import { isReactionEmoji } from "./chatReactions";
 
 /** Largest RPC frame either side may send. */
 export const MAX_FRAME_BYTES = 64 * 1024;
@@ -180,13 +181,22 @@ export function isPost(
 }
 
 const CHANGE = /^post_(?:edit|delete|react)$/u;
-const MAX_EMOJI_BYTES = 32;
+const REACTION_ACTOR = /^[0-9a-f]{32}(?::([1-9][0-9]*))?$/u;
+
+function isReactionActor(actor: string): boolean {
+  const match = REACTION_ACTOR.exec(actor);
+  return (
+    match !== null &&
+    (match[1] === undefined ||
+      (match[1].length <= 19 && BigInt(match[1]) <= (1n << 63n) - 1n))
+  );
+}
 
 /** Whether `post` has what an entry of `kind` can have besides. */
 function hasChanges(kind: string, post: Post): boolean {
   const { of, emoji, on, deleted, edited, changed, reactions } = post;
-  const isEmoji = (text: string) =>
-    text !== "" && encoder.encode(text).length <= MAX_EMOJI_BYTES;
+  const isEmoji = isReactionEmoji;
+  const counts = new Map<string, number>();
   return (
     (CHANGE.test(kind) ? isUploadId(of) : of === "") &&
     (kind === "post_react" ? isEmoji(emoji) : emoji === "" && !on) &&
@@ -197,10 +207,20 @@ function hasChanges(kind: string, post: Post): boolean {
       (kind === "post" && post.files.length === 0 && post.quote === "")) &&
     new Set(reactions.map((reaction) => reaction.emoji)).size ===
       reactions.length &&
+    reactions.length <= 128 &&
+    reactions.reduce((count, { by }) => count + by.length, 0) <= 512 &&
     reactions.every(
       ({ emoji: name, by }) =>
-        isEmoji(name) && by.length > 0 && by.every(isUploadId),
-    )
+        isEmoji(name) &&
+        by.length > 0 &&
+        new Set(by).size === by.length &&
+        by.every((actor) => {
+          const count = (counts.get(actor) ?? 0) + 1;
+          counts.set(actor, count);
+          return count <= 8 && isReactionActor(actor);
+        }),
+    ) &&
+    (kind !== "post_react" || post.authorBot >= 0n)
   );
 }
 

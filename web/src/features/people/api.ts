@@ -219,7 +219,19 @@ function applyChanges(
         delete entry.reactions;
       } else if (fields["kind"] === "react") {
         const emoji = text(fields["emoji"]);
-        const user = identifier(fields["author"]);
+        const owner = identifier(fields["author"]);
+        const bot = fields["author_bot"];
+        const user =
+          fields["via_bot"] === true ? `${owner}:${String(id(bot))}` : owner;
+        const on = flag(fields["on"]);
+        if (
+          on &&
+          entry.reactions?.some(
+            (reaction) =>
+              reaction.emoji === emoji && reaction.by.includes(user),
+          )
+        )
+          continue;
         const others = (entry.reactions ?? []).map((reaction) => ({
           emoji: reaction.emoji,
           by:
@@ -227,7 +239,7 @@ function applyChanges(
               ? reaction.by.filter((id) => id !== user)
               : reaction.by,
         }));
-        if (flag(fields["on"])) {
+        if (on) {
           const known = others.find((reaction) => reaction.emoji === emoji);
           if (known === undefined) others.push({ emoji, by: [user] });
           else known.by = [...known.by, user];

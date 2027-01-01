@@ -315,6 +315,8 @@ impl Engine {
                 turn,
                 approval_mode: ApprovalMode::Auto,
                 calls: None,
+                question_cursor: None,
+                reaction_room: None,
                 call: None,
             };
             execute_channel(&context, &action).await
@@ -355,6 +357,8 @@ impl Engine {
             turn: self.turn,
             approval_mode: ApprovalMode::Auto,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         };
         let waited = signed_in(&context, self.person.id, ended);
@@ -382,6 +386,8 @@ impl Engine {
                 turn,
                 approval_mode: ApprovalMode::Auto,
                 calls: None,
+                question_cursor: None,
+                reaction_room: None,
                 call: None,
             };
             tools::execute(&context, &Focus::default(), &action)

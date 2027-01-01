@@ -8,6 +8,7 @@ import type {
 } from "../connection";
 
 import { compactTurn } from "../connection";
+import { chatReaction, withChatReactions } from "../connection/chatReactions";
 import type { ChatHistories, HeldHistory } from "./histories";
 import { messageAt } from "./linked";
 import { takenBack } from "./takenBack";
@@ -1454,9 +1455,30 @@ export function useChatHistory(
     );
   }, []);
   const seeking = state.seek?.status ?? "done";
+  const events = useMemo(() => {
+    if (engine.chatReactionChanges !== undefined)
+      return withChatReactions(view.events, engine.chatReactionChanges);
+    // Lightweight engines without an index still project their loaded pages.
+    const changes = new Map<bigint, readonly ChatEvent[]>();
+    for (const source of [view.all, engine.events]) {
+      for (const event of source) {
+        const delta = chatReaction(event);
+        if (delta === null) continue;
+        const previous = changes.get(delta.of) ?? [];
+        if (previous.some(({ cursor }) => cursor === event.cursor)) continue;
+        changes.set(
+          delta.of,
+          [...previous, event].sort((a, b) =>
+            a.cursor < b.cursor ? -1 : a.cursor > b.cursor ? 1 : 0,
+          ),
+        );
+      }
+    }
+    return withChatReactions(view.events, changes);
+  }, [view, engine.events, engine.chatReactionChanges]);
 
   return {
-    events: view.events,
+    events,
     older: view.older,
     olderCursor: view.lower,
     newer: paged && state.newer,

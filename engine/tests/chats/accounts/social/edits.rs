@@ -101,7 +101,7 @@ async fn every_reader_gets_the_latest_text_and_a_deleted_post_never_comes_back()
         (&bob, edit(id, first, " ")),
         (&bob, edit(id, first, &credential)),
         (&bob, edit(id, &json!("f".repeat(32)), "Hi")),
-        (&alice, react(id, first, "🍩", true)),
+        (&alice, react(id, first, "plain text", true)),
     ] {
         person.deny(PEOPLE, &refused).await;
     }
@@ -401,6 +401,176 @@ async fn bots_read_only_the_latest_text_and_answer_no_deleted_question() {
     let messages = ordered(&harness.pool, id).await;
     assert!(messages.iter().all(|m| m["kind"] != "decision"));
     assert_eq!(log::settle(&state).await, Ok(true));
+    drop(state);
+    finish(harness).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unicode_and_singleton_bot_reactions_keep_distinct_authority_and_survive_archiving() {
+    let (harness, _fakes, state) = answers::with_worker().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    friends(&alice, &bob, "bob").await;
+    let [guide, absent] = bots(&alice, ["Guide", "Absent"]).await;
+    let bot = guide.as_i64().expect("bot");
+    let mut group = dm(&bob);
+    group["fresh"] = json!(true);
+    group["bot_id"] = guide.clone();
+    let id = &alice.post(SOCIAL, &group).await["room"];
+    bob.post(PEOPLE, &send(id, None, "Thanks for the map", false))
+        .await;
+    assert_eq!(log::settle(&state).await, Ok(true));
+    let first = post_id(&bob, id, 0).await;
+    let room_id = id.as_str().expect("room");
+    let post = first.as_str().expect("post");
+    let emoji = ["👩🏽‍💻", "🇰🇷", "🫶🏾", "🍩", "🧑‍🚀", "❤️‍🔥", "🏳️‍🌈", "1️⃣"];
+    for emoji in emoji {
+        alice.post(PEOPLE, &react(id, &first, emoji, true)).await;
+    }
+    let limited = alice.write(PEOPLE, &react(id, &first, "🐈", true)).await;
+    assert_eq!(limited.status, 429, "{}", limited.body);
+    for invalid in ["plain", "👍👍", "🏽", "🇰", "a", ""] {
+        alice.deny(PEOPLE, &react(id, &first, invalid, true)).await;
+        alice.deny(PEOPLE, &react(id, &first, invalid, false)).await;
+    }
+    assert!(
+        people::edits::react_as_bot(
+            &state,
+            alice.number,
+            room_id,
+            absent.as_i64().expect("absent"),
+            post,
+            emoji[0],
+            true,
+        )
+        .await
+        .is_err()
+    );
+    people::edits::react_as_bot(&state, alice.number, room_id, bot, post, emoji[0], true)
+        .await
+        .expect("bot reacts as itself");
+    people::edits::react_as_bot(&state, alice.number, room_id, bot, post, emoji[0], true)
+        .await
+        .expect("idempotent");
+    people::edits::react_as_bot(&state, alice.number, room_id, bot, post, emoji[1], false)
+        .await
+        .expect("removing an absent bot pair is idempotent");
+    alice.post(PEOPLE, &react(id, &first, emoji[0], true)).await;
+    let entry = ordered(&harness.pool, id)
+        .await
+        .pop()
+        .expect("bot reaction");
+    assert_eq!(
+        (entry["author_bot"].clone(), entry["via_bot"].clone()),
+        (guide.clone(), json!(true))
+    );
+    for on in [true, true, false, false] {
+        bob.post(PEOPLE, &react(id, &first, emoji[0], on)).await;
+    }
+    let bot_actor = format!("{}:{bot}", alice.user);
+    let bobs = workspace(&harness, &alice, &bob);
+    for (person, pool) in [(&alice, &harness.pool), (&bob, &bobs)] {
+        let shown = events(person, pool, id).await;
+        let reactions = shown[0]["post"]["reactions"].as_array().expect("reactions");
+        let shared = reactions
+            .iter()
+            .find(|reaction| reaction["emoji"] == emoji[0])
+            .expect("emoji");
+        assert_eq!(shared["by"], json!([alice.user, bot_actor]));
+    }
+
+    // Archiving is presentation, not leaving. A reaction neither restores nor
+    // moves the chat, and bot removal cannot erase the person's reaction.
+    let session = chat(&harness.pool, id).await.expect("chat").id;
+    let mut app = Client::open(alice.addr, &alice.key, &[])
+        .await
+        .expect("page")
+        .with_rooms()
+        .await;
+    let archive = json!({"op":"archive","kind":"chat","id":session,"archived":true});
+    assert_eq!(app.request("POST", TREE, &archive).await.status, 200);
+    drop(app);
+    people::edits::react_as_bot(&state, alice.number, room_id, bot, post, emoji[0], false)
+        .await
+        .expect("remove only bot's pair");
+    people::edits::react_as_bot(&state, alice.number, room_id, bot, post, emoji[0], false)
+        .await
+        .expect("idempotent removal under the publication lock");
+    assert!(chat(&harness.pool, id).await.expect("chat").archived);
+    let shown = events(&bob, &bobs, id).await;
+    let reactions = shown[0]["post"]["reactions"].as_array().expect("reactions");
+    let shared = reactions
+        .iter()
+        .find(|reaction| reaction["emoji"] == emoji[0])
+        .expect("emoji");
+    assert_eq!(shared["by"], json!([alice.user]));
+    alice
+        .post(PEOPLE, &react(id, &first, emoji[0], false))
+        .await;
+    alice.post(PEOPLE, &react(id, &first, "🐈", true)).await;
+
+    // Only the bot, not its owner, participates in this private exchange.
+    // Its reaction stays as private from its owner as the original question.
+    alice.post(SOCIAL, &grant(&bob, &[&guide])).await;
+    let private = bob
+        .post(
+            SOCIAL,
+            &json!({"op":"chat","direct":true,"title":"","bot_id":null,
+        "members":[{"user":alice.user,"bot_id":guide}]}),
+        )
+        .await["room"]
+        .clone();
+    bob.post(
+        PEOPLE,
+        &send(&private, Some(&alice), "Private question", false),
+    )
+    .await;
+    let private_post = post_id(&bob, &private, 0).await;
+    bob.post(PEOPLE, &react(&private, &private_post, "🍩", true))
+        .await;
+    people::edits::react_as_bot(
+        &state,
+        alice.number,
+        private.as_str().expect("room"),
+        bot,
+        private_post.as_str().expect("post"),
+        "🍩",
+        true,
+    )
+    .await
+    .expect("private answering bot");
+    alice
+        .deny(PEOPLE, &react(&private, &private_post, "🍩", true))
+        .await;
+    let private_events = events(&bob, &bobs, &private).await;
+    assert_eq!(
+        private_events[0]["post"]["reactions"],
+        json!([{"emoji":"🍩","by":[bob.user, bot_actor]}])
+    );
+    assert_eq!(log::settle(&state).await, Ok(true));
+    assert!(
+        chat(&harness.pool, &private)
+            .await
+            .expect("private replica")
+            .channel_only
+    );
+    for view in [alice.get(PEOPLE).await, alice.get(TREE).await] {
+        assert!(!view.to_string().contains("Private question"), "{view}");
+        assert!(
+            !view
+                .to_string()
+                .contains(private_post.as_str().expect("post")),
+            "{view}"
+        );
+    }
+
+    bob.post(PEOPLE, &rejoin::close(id)).await;
+    assert!(
+        people::edits::react_as_bot(&state, alice.number, room_id, bot, post, "🍩", true)
+            .await
+            .is_err()
+    );
+    alice.deny(PEOPLE, &react(id, &first, "🍩", true)).await;
     drop(state);
     finish(harness).await;
 }

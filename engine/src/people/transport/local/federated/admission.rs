@@ -404,6 +404,22 @@ pub(super) async fn install(
         return Err(Fault::Conflict);
     }
     let end = at + messages.len();
+    let needed = super::needs(&json!(messages));
+    let users: Vec<&str> = proposal
+        .header
+        .members
+        .iter()
+        .filter(|member| member.left_after.is_none())
+        .map(|member| member.id.as_str())
+        .collect();
+    if !super::behind(tx, &users, &needed).await?.is_empty() {
+        return Err(Fault::Forbidden);
+    }
+    for feature in needed {
+        if !super::supports(tx, domain, feature).await? {
+            return Err(Fault::Forbidden);
+        }
+    }
     if !messages.is_empty() {
         for msg in &mut messages {
             posts::withhold(msg);
@@ -473,6 +489,7 @@ pub(super) async fn install(
         .await?;
         timeline.messages = resume(old.messages, history, &seats)?;
         policy::validate_local(&timeline)?;
+        crate::people::edits::check_seats(&timeline, &timeline.messages, &proposal.seats, 0)?;
         reseat(tx, room, &proposal.seats, &approved.active).await?;
         sqlx::query(
             "UPDATE croffle.local_rooms SET timeline = $2, past = '[]', past_count = 0, dm = NULL, federation_epoch = $3 \
@@ -496,6 +513,7 @@ pub(super) async fn install(
         }
         timeline.messages = history;
         policy::validate_local(&timeline)?;
+        crate::people::edits::check_seats(&timeline, &timeline.messages, &proposal.seats, 0)?;
         let inserted = sqlx::query(
             "INSERT INTO croffle.local_rooms (id, origin, federation_epoch, timeline, dm) \
              SELECT $1, $2, $3, $4, CASE WHEN NOT EXISTS ( \

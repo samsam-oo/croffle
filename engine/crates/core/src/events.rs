@@ -71,7 +71,9 @@ use crate::node_wire::Image;
 use crate::{Fault, guard};
 use posts::RoomFile;
 
+pub mod chat_reactions;
 pub mod posts;
+pub mod reactions;
 mod shot;
 
 pub use shot::Shot;
@@ -527,6 +529,7 @@ impl Events {
     async fn shown_now(&self, rows: Vec<Row>) -> Result<Vec<v1::Event>, Fault> {
         let mut events: Vec<v1::Event> = rows.into_iter().map(event).collect();
         posts::revise(&self.pool, &mut events).await?;
+        chat_reactions::revise(&self.pool, &mut events).await?;
         Ok(events)
     }
 
@@ -776,6 +779,7 @@ fn event(
         post: post.map(|Json(post)| {
             Box::new(post.wire(room_seq, author.unwrap_or_default(), author_bot))
         }),
+        chat_reactions: None,
     }
 }
 
