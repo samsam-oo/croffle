@@ -1,3 +1,4 @@
+import { Check, Folder, Folders } from "lucide-react";
 import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import { t } from "../../i18n";
@@ -20,7 +21,7 @@ import { changeProblem, titleProblem } from "./TreeDialogModel";
 
 /**
  * Which tree dialog is open: a new folder, or renaming one chat or folder.
- * Chats move by dragging or by cut and paste, never in a dialog.
+ * Where a chat goes is asked by `MoveDialog`.
  */
 export type TreeDialog =
   | { readonly op: "folder" }
@@ -255,6 +256,76 @@ function RenameDialog({
       }
       onDone={onClose}
     />
+  );
+}
+
+/** What a folder in `MoveDialog` is called, those around it first. */
+export interface MoveTarget {
+  /** Null for the place outside all folders. */
+  readonly id: number | null;
+  readonly label: string;
+}
+
+/**
+ * Asks where a chat goes: a press on a place moves it there. Not where it is
+ * already.
+ */
+export function MoveDialog({
+  targets,
+  current,
+  onMove,
+  onClose,
+}: {
+  readonly targets: readonly MoveTarget[];
+  /** The place it is in; undefined where that is none of them, as pinned. */
+  readonly current: number | null | undefined;
+  readonly onMove: (folderId: number | null) => void;
+  readonly onClose: () => void;
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent size="confirm" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle>{t("menu.moveToFolder")}</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <ul className="flex flex-col">
+            {targets.map(({ id, label }) => {
+              const here = id === current;
+              const Icon = here ? Check : id === null ? Folders : Folder;
+              return (
+                <li key={id}>
+                  <Button
+                    variant="ghost"
+                    className="w-full justify-start gap-3 px-3 text-foreground"
+                    aria-current={here || undefined}
+                    disabled={here}
+                    onClick={() => {
+                      onClose();
+                      onMove(id);
+                    }}
+                  >
+                    <Icon
+                      aria-hidden="true"
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                    <span className="truncate">{label}</span>
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </DialogBody>
+        <DialogFooter>
+          <DialogCancel />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

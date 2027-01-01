@@ -7499,7 +7499,7 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   // The node reads the link the way the commands do: from the clipboard
   // the dialog's button wrote, never from the page. It is cleared after.
   await copyLink.click();
-  await visible(dialog.getByRole("status").filter({ hasText: "Link copied" }));
+  await visible(dialog.getByRole("status").filter({ hasText: "Copied." }));
   const link = await page.evaluate(() =>
     globalThis.navigator.clipboard.readText(),
   );

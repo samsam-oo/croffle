@@ -2,7 +2,6 @@ import {
   Check,
   ClipboardCopy,
   Clock,
-  Copy,
   Eye,
   EyeOff,
   Monitor,
@@ -16,6 +15,7 @@ import { t, tx, type PlainKey } from "../../i18n";
 import type { Engine } from "../connection";
 import {
   Button,
+  CopyButton,
   Dialog,
   DialogBody,
   DialogCancel,
@@ -117,11 +117,11 @@ function Choices<T extends string>({
 function Command({
   label,
   command,
-  onCopy,
+  canCopy,
 }: {
   readonly label: string;
   readonly command: string;
-  readonly onCopy: ((command: string) => void) | null;
+  readonly canCopy: boolean;
 }) {
   const labelId = useId();
   return (
@@ -134,21 +134,18 @@ function Command({
         <p id={labelId} className="min-w-0 text-sm font-medium">
           {label}
         </p>
-        {onCopy === null ? null : (
-          <Button
+        {canCopy ? (
+          <CopyButton
             variant="ghost"
             size="sm"
             className="-my-1 -mr-2 px-2"
-            onClick={() => {
-              onCopy(command);
-            }}
+            text={command}
+            narrow
+            failed={t("screen.add.command.notCopied")}
           >
-            <Copy aria-hidden="true" className="size-4" />
-            <span className="max-sm:sr-only">
-              {t("screen.add.command.copy")}
-            </span>
-          </Button>
-        )}
+            {t("screen.add.command.copy")}
+          </CopyButton>
+        ) : null}
       </div>
       <pre
         className="
@@ -220,7 +217,6 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
     () => new Set(engine.nodes.map((node) => node.id)),
   );
   const [shown, setShown] = useState(false);
-  const [notice, setNotice] = useState<PlainKey | null>(null);
   // Browsers offer the clipboard only on HTTPS or localhost.
   const canCopy = window.isSecureContext && "clipboard" in navigator;
   const loopback = isLoopback(window.location.hostname);
@@ -233,7 +229,6 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
   ) {
     setInvite({ phase: "paired", nodeId: fresh.id });
     setShown(false);
-    setNotice(null);
   }
 
   useEffect(() => {
@@ -290,30 +285,8 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
   const renew = () => {
     setKnown(new Set(engine.nodes.map((node) => node.id)));
     setInvite({ phase: "loading" });
-    setNotice(null);
     setAttempt((value) => value + 1);
   };
-
-  const copy = (value: string, done: PlainKey, failed: PlainKey) => {
-    navigator.clipboard.writeText(value).then(
-      () => {
-        setNotice(done);
-      },
-      () => {
-        setNotice(failed);
-      },
-    );
-  };
-
-  const copyCommand = canCopy
-    ? (command: string) => {
-        copy(
-          command,
-          "screen.add.command.copied",
-          "screen.add.command.notCopied",
-        );
-      }
-    : null;
 
   const link =
     invite.phase === "ready"
@@ -380,10 +353,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             label={t("screen.add.os")}
             options={OPERATING_SYSTEMS}
             value={os}
-            onChange={(next) => {
-              setOs(next);
-              setNotice(null);
-            }}
+            onChange={setOs}
           />
           {os === "macos" ? (
             <Choices
@@ -393,10 +363,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 label: t(label),
               }))}
               value={ai}
-              onChange={(next) => {
-                setAi(next);
-                setNotice(null);
-              }}
+              onChange={setAi}
             />
           ) : null}
           <Choices
@@ -406,10 +373,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
               label: t(label),
             }))}
             value={method}
-            onChange={(next) => {
-              setMethod(next);
-              setNotice(null);
-            }}
+            onChange={setMethod}
           />
           {method === "clipboard" && os === "linux" ? (
             <p className="text-xs text-muted-foreground">
@@ -435,12 +399,12 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
               <Command
                 label={t("screen.add.command.first")}
                 command={MACOS_BUNDLE_PAIR[method]}
-                onCopy={copyCommand}
+                canCopy={canCopy}
               />
               <Command
                 label={t("screen.add.command.paired")}
                 command={MACOS_BUNDLE_SERVICE}
-                onCopy={copyCommand}
+                canCopy={canCopy}
               />
             </>
           ) : (
@@ -448,12 +412,12 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
               <Command
                 label={t("screen.add.command.install")}
                 command={installAndPairCommand(os, method)}
-                onCopy={copyCommand}
+                canCopy={canCopy}
               />
               <Command
                 label={t("screen.add.command.pair")}
                 command={pairCommand(os, method)}
-                onCopy={copyCommand}
+                canCopy={canCopy}
               />
             </>
           )}
@@ -497,15 +461,6 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             }}
           />
         ) : null}
-        <p
-          role="status"
-          className="
-            text-sm text-foreground
-            empty:hidden
-          "
-        >
-          {notice && t(notice)}
-        </p>
       </div>
       <DialogFooter className="border-t-0">
         {paired ? null : <DialogCancel>{t("screen.done")}</DialogCancel>}
@@ -525,22 +480,15 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           {t(shown ? "screen.add.link.hide" : "screen.add.link.show")}
         </Button>
         {canCopy ? (
-          <Button
+          <CopyButton
             variant={ended ? "secondary" : "default"}
             disabled={link === null}
-            onClick={() => {
-              if (link !== null) {
-                copy(
-                  link,
-                  "screen.add.link.copied",
-                  "screen.add.link.notCopied",
-                );
-              }
-            }}
+            text={link ?? ""}
+            icon={ClipboardCopy}
+            failed={t("screen.add.link.notCopied")}
           >
-            <ClipboardCopy aria-hidden="true" className="size-4" />
             {t("screen.add.link.copy")}
-          </Button>
+          </CopyButton>
         ) : null}
         {ended ? (
           <Button variant={paired ? "secondary" : "default"} onClick={renew}>

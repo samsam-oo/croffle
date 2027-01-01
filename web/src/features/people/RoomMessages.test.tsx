@@ -226,8 +226,8 @@ describe("what is written in a chat between people", () => {
   it("offers to copy it as written, but no link to it", async () => {
     const text = "**Lunch**\n\n- at _noon_";
     const { user } = open([post("kai", text)]);
-    expect(menuOf("Lunch")).toEqual(["Copy"]);
-    await user.click(screen.getByRole("menuitem", { name: "Copy" }));
+    expect(menuOf("Lunch")).toEqual(["Copy message"]);
+    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
     await expect(navigator.clipboard.readText()).resolves.toBe(text);
   });
 });
@@ -245,7 +245,7 @@ describe("answering a post", () => {
       replies: true,
     });
     await user.type(field(), "@Echo Who comes?");
-    expect(menuOf("Lunch")).toEqual(["Reply", "Copy"]);
+    expect(menuOf("Lunch")).toEqual(["Reply", "Copy message"]);
     await user.click(screen.getByRole("menuitem", { name: "Reply" }));
     const form = screen.getByRole("form");
     expect(form).toHaveTextContent("Reply to KaiLunch at noon?");
@@ -311,14 +311,14 @@ describe("answering a post", () => {
     await user.click(screen.getByRole("menuitem", { name: "Reply" }));
     for (const beside of [{ replies: false }, {}]) {
       show([lunch], undefined, beside);
-      expect(menuOf("Lunch?")).toEqual(["Copy"]);
+      expect(menuOf("Lunch?")).toEqual(["Copy message"]);
       await user.keyboard("{Escape}");
       expect(screen.getByRole("form")).not.toHaveTextContent("Reply to");
     }
     await user.type(field(), "Yes{Enter}");
     expect(run.mock.calls[0]?.[0]).not.toHaveProperty("quote");
     show([lunch], undefined, { replies: true });
-    expect(menuOf("Yes")).toEqual(["Copy"]);
+    expect(menuOf("Yes")).toEqual(["Copy message"]);
   });
 
   it("goes to the post on a press, each time, and says where it is gone", () => {

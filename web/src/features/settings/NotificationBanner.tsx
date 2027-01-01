@@ -514,7 +514,6 @@ function AlertCard({
                 ? "notifications.reply"
                 : "notifications.yourAnswer",
             )}
-            enterKeyHint="send"
             readOnly={sending}
             value={draft}
             onChange={(event) => {

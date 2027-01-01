@@ -175,7 +175,6 @@ export function FieldInput<T>({
         data-workspace-shortcuts=""
         data-chat-composer=""
         rows={large ? 3 : 1}
-        enterKeyHint="send"
         value={text}
         {...inputProps}
         {...props}

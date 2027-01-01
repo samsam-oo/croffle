@@ -5982,9 +5982,11 @@ describe("login dialog", () => {
     await user.click(
       within(codexDialog()).getByRole("button", { name: "Copy code" }),
     );
-    expect(
-      await within(codexDialog()).findByText(/The browser refused to copy/u),
-    ).toBeInTheDocument();
+    // Over the page, so that nothing in the dialog moves.
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /The browser refused to copy/u,
+    );
+    expect(codexDialog()).not.toHaveTextContent(/refused to copy/u);
     expect(window.getSelection()?.toString()).toBe(DEVICE_CODE);
   });
 

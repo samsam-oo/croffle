@@ -270,6 +270,11 @@ async function menuOf(user: UserEvent, title: string) {
   return within(screen.getByRole("menu", { name: "Quick actions" }));
 }
 
+const labelsOf = (menu: Awaited<ReturnType<typeof menuOf>>) =>
+  menu.getAllByRole("menuitem").map(({ textContent }) => textContent);
+/** What the menu of an unpinned chat has where there is a folder. */
+const ROW_MENU = ["Rename", "Move to folder", "Pin", "Hide", "Archive"];
+
 describe("a question that waits", () => {
   it("shows on its chat, and on the folder that hides it", async () => {
     const user = userEvent.setup();
@@ -322,48 +327,18 @@ describe("forks", () => {
     );
   });
 
-  it("are made from a row's menu and open, but not of a connected app's chat", async () => {
+  it("are left to the menu of the chat's name", async () => {
     const user = userEvent.setup();
-    const fork = vi.fn<Branches["fork"]>(() => Promise.resolve(60n));
-    const { onSelect } = show(
+    show(
       undefined,
       forked,
       bots,
       [],
       new Map(),
       {},
-      { fork, rewind: vi.fn(), restore: vi.fn() },
+      { fork: vi.fn(), rewind: vi.fn(), restore: vi.fn() },
     );
-    const items = (menu: Awaited<ReturnType<typeof menuOf>>) =>
-      menu.getAllByRole("menuitem").map(({ textContent }) => textContent);
-    expect(items(await menuOf(user, "Launch plan"))).toEqual([
-      "Open chat",
-      "Rename",
-      "Unpin",
-      "Hide",
-      "Archive",
-    ]);
-    await user.keyboard("{Escape}");
-    const menu = await menuOf(user, "Trip");
-    expect(items(menu)).toEqual([
-      "Open chat",
-      "Rename",
-      "Fork this chat",
-      "Pin",
-      "Hide",
-      "Archive",
-    ]);
-    await user.click(menu.getByRole("menuitem", { name: "Fork this chat" }));
-    expect(fork).toHaveBeenCalledExactlyOnceWith(41n, 0n);
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith(60, false);
-
-    fork.mockRejectedValueOnce(new RequestError(429, "limited"));
-    await user.click(
-      (await menuOf(user, "Trip")).getByRole("menuitem", {
-        name: "Fork this chat",
-      }),
-    );
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Too many/u);
+    expect(labelsOf(await menuOf(user, "Trip"))).toEqual(ROW_MENU);
   });
 });
 
@@ -832,9 +807,7 @@ describe("Roster", () => {
       await user.click(row(/^Weekend,\s*Kai/u));
       expect(onSelect).toHaveBeenCalledExactlyOnceWith(60, true);
       const menu = await menuOf(user, "Weekend");
-      expect(
-        menu.getAllByRole("menuitem").map((item) => item.textContent),
-      ).toEqual(["Open chat", "Rename", "Pin", "Hide", "Archive"]);
+      expect(labelsOf(menu)).toEqual(["Rename", "Pin", "Hide", "Archive"]);
       await user.click(menu.getByRole("menuitem", { name: "Pin" }));
       expect(changeTree).toHaveBeenCalledExactlyOnceWith({
         op: "pin",
@@ -878,15 +851,73 @@ describe("Roster", () => {
     });
   });
 
-  it("pins from the row's actions, which offer no move", async () => {
+  it("moves a chat to the folder chosen from its actions, and out again", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(30));
+    const nestedTree = {
+      ...tree,
+      folders: [
+        ...tree.folders,
+        { id: 7, parentId: 5, title: "Plans", archived: false },
+      ],
+    };
+    show(changeTree, nestedTree);
+    const choose = async (title: string, place: string) => {
+      const menu = await menuOf(user, title);
+      await user.click(menu.getByRole("menuitem", { name: "Move to folder" }));
+      const dialog = within(screen.getByRole("dialog"));
+      const places = dialog
+        .getAllByRole("listitem")
+        .map(({ textContent }) => textContent);
+      expect(places).toEqual(["Outside folders", "Work", "Work / Plans"]);
+      await user.click(dialog.getByRole("button", { name: place }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    };
+    await choose("Trip", "Work / Plans");
+    expect(changeTree).toHaveBeenLastCalledWith({
+      op: "move",
+      kind: "chat",
+      id: 41,
+      folder_id: 7,
+    });
+    await choose("Notes", "Outside folders");
+    expect(changeTree).toHaveBeenLastCalledWith({
+      op: "move",
+      kind: "chat",
+      id: 40,
+      folder_id: null,
+    });
+    const menu = await menuOf(user, "Notes");
+    await user.click(menu.getByRole("menuitem", { name: "Move to folder" }));
+    expect(screen.getByRole("button", { name: "Work" })).toBeDisabled();
+  });
+
+  it("starts a chat, renames, organizes and archives from a folder's actions", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    const { onNewChat } = show(changeTree);
+    const menu = await menuOf(user, "Work");
+    expect(labelsOf(menu)).toEqual([
+      "New chat",
+      "Rename",
+      "Organize",
+      "Archive",
+    ]);
+    await user.click(menu.getByRole("menuitem", { name: "New chat" }));
+    expect(onNewChat).toHaveBeenCalledOnce();
+    await user.click(
+      (await menuOf(user, "Work")).getByRole("menuitem", { name: "Organize" }),
+    );
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({ op: "organize" });
+  });
+
+  it("pins from the row's actions", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(30));
     show(changeTree);
 
     const menu = await menuOf(user, "Standup");
-    expect(
-      menu.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Open chat", "Rename", "Pin", "Hide", "Archive"]);
+    expect(labelsOf(menu)).toEqual(ROW_MENU);
     await user.click(menu.getByRole("menuitem", { name: "Pin" }));
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({
       op: "pin",
@@ -1822,28 +1853,49 @@ describe("Roster long press", () => {
     });
   };
 
-  it("lifts a row off the list with one haptic, and has it follow the finger", () => {
-    show();
+  const held = () => screen.queryByRole("menu", { name: "Quick actions" });
+
+  it("opens the row's menu, which a finger that lifts leaves open", () => {
+    const { onSelect } = show();
     touchAt("touchStart", trip(), 10);
     wait(399);
     expect(haptic).not.toHaveBeenCalled();
-    expect(lifted()).toBeNull();
+    expect(held()).toBeNull();
     wait(1);
-    // Felt and seen at once, before the finger moves.
-    expect(haptic).toHaveBeenCalledExactlyOnceWith("lift");
+    expect(haptic).toHaveBeenCalledExactlyOnceWith("selection");
+    expect(lifted()).toBeNull();
+    // The pin first, near the finger, and no fork.
+    expect(
+      screen.getAllByRole("menuitem").map(({ textContent }) => textContent),
+    ).toEqual(["Pin", "Rename", "Move to folder", "Hide", "Archive"]);
+    // A trembling finger is none that moves the row.
+    expect(touchAt("touchMove", trip(), 14)).toBe(false);
+    expect(held()).toBeVisible();
+    // Nor does letting go open the chat.
+    expect(touchAt("touchEnd", trip(), 14)).toBe(false);
+    expect(held()).toBeVisible();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("closes the menu as the finger moves on, and has the row follow it", () => {
+    show();
+    touchAt("touchStart", trip(), 10);
+    wait(400);
+    touchAt("touchMove", trip(), 40);
+    expect(held()).toBeNull();
+    expect(haptic).toHaveBeenLastCalledWith("lift");
     expect(lifted()).toHaveTextContent(/^Trip/u);
-    expect(liftedAt()).toBe("10px");
+    expect(liftedAt()).toBe("40px");
     // Its place in the list stays.
     expect(trip()).toHaveAttribute("data-source", "true");
-    touchAt("touchMove", trip(), 40);
-    expect(liftedAt()).toBe("40px");
     wait(1000);
     touchAt("touchMove", trip(), 80);
     expect(liftedAt()).toBe("80px");
     touchAt("touchEnd", trip(), 80);
     expect(trip()).not.toHaveAttribute("data-source");
     expect(lifted()).toBeNull();
-    expect(haptic).toHaveBeenCalledOnce();
+    expect(held()).toBeNull();
+    expect(haptic).toHaveBeenCalledTimes(2);
   });
 
   it("lifts nothing for a tap or a swipe that scrolls", () => {
@@ -1921,7 +1973,9 @@ describe("Roster long press", () => {
     ];
     const { update } = show(changeTree, tree, bots, replying);
     layOut();
-    const icon = within(trip()).getByTitle("Replying").querySelector("svg");
+    const icon = within(trip())
+      .getByTitle("Replying")
+      .querySelector(".text-thinking");
     if (icon === null) throw new Error("no icon");
     touchAt("touchStart", icon, 70);
     wait(400);
@@ -1974,8 +2028,8 @@ describe("Roster long press", () => {
     layOut();
     touchAt("touchStart", work(), 30);
     wait(400);
-    expect(lifted()).toHaveTextContent("Work");
     touchAt("touchMove", work(), 76);
+    expect(lifted()).toHaveTextContent("Work");
     touchAt("touchMove", work(), 4);
     touchAt("touchEnd", work(), 4);
     expect(changeTree).toHaveBeenCalledExactlyOnceWith({
@@ -2758,7 +2812,7 @@ function liftByMouse(source: HTMLElement, offset = 5): Lifted {
   };
 }
 
-/** Needs fake timers, for the long press. */
+/** Needs fake timers, for the long press. The menu it opens gives way. */
 function liftByFinger(source: HTMLElement, offset = 5): Lifted {
   layOut(true);
   let x = 100;
@@ -2767,6 +2821,7 @@ function liftByFinger(source: HTMLElement, offset = 5): Lifted {
   act(() => {
     vi.advanceTimersByTime(400);
   });
+  touchAt("touchMove", source, y, { x: x + 10 });
   return {
     over: (target, at = 100) => {
       layOut(true);

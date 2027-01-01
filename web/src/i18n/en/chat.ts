@@ -73,8 +73,6 @@ export default {
   "chat.context.usedOnly": "{used} tokens used · Limit unknown",
   "chat.context.waiting": "Waiting for the reply…",
   "chat.copy.code": "Copy code",
-  "chat.copy.done": "Copied.",
-  "chat.copy.failed": "Copy failed.",
   "chat.copy.table": "Copy table",
   "chat.details.back": "Back to chat",
   "chat.details.lead": "Lead",

@@ -1,4 +1,4 @@
-import type { LucideIcon } from "lucide-react";
+import { ChevronRight, type LucideIcon } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -24,9 +24,11 @@ import {
   joined,
   leftToBrowser,
   notePress,
+  ownSections,
   selectedAt,
   selects,
   targetSections,
+  type Section,
 } from "./menu-targets";
 import type { MenuEvent } from "./menu-trigger";
 import { liftOff, visiblePart, type Lift } from "./lift";
@@ -44,6 +46,8 @@ export type QuickAction = {
   readonly shortcut?: string | undefined;
   /** Begins another group, below a line. */
   readonly apart?: boolean | undefined;
+  /** Opens more to choose from, which an arrow at the right end tells. */
+  readonly more?: boolean | undefined;
 } & (
   | { readonly onSelect: () => void }
   | { readonly copy: string | (() => Promise<boolean>) }
@@ -89,6 +93,12 @@ const TOUCH_GAP = 8;
 const SETTLE_MS = 500;
 /** How far a finger may wander before the press counts as a scroll. */
 const SLOP_PX = 8;
+
+/** Where the menu of a `trigger` goes that a finger rests on. */
+function besideFinger(trigger: HTMLElement): Anchor {
+  const { left, right, top, bottom } = visiblePart(trigger);
+  return { left, right, top: top - TOUCH_GAP, bottom: bottom + TOUCH_GAP };
+}
 
 /**
  * Follows the finger of a `touchstart` on a trigger until it lifts, and calls
@@ -588,6 +598,12 @@ function Popup({
                   {action.shortcut}
                 </kbd>
               )}
+              {action.more === true && !touch ? (
+                <ChevronRight
+                  aria-hidden="true"
+                  className="ml-auto size-4 shrink-0 text-muted-foreground"
+                />
+              ) : null}
             </button>
           </Fragment>
         );
@@ -604,6 +620,7 @@ function Popup({
  */
 export function useMenu(): {
   readonly show: (session: Session) => void;
+  readonly close: () => void;
   readonly notify: (text: PlainKey) => void;
   readonly menu: ReactNode;
 } {
@@ -677,7 +694,7 @@ export function useMenu(): {
     </>
   );
 
-  return { show, notify: setNotice, menu };
+  return { show, close, notify: setNotice, menu };
 }
 
 /**
@@ -711,9 +728,11 @@ export function useLongPress(): (
  * focusable with `aria-haspopup="menu"`), from a menu button's `onClick`
  * (opens under it), and from `onPointerDown` where the
  * trigger's text is selectable. `open` handles `contextmenu`, the ContextMenu
- * key and Shift+F10 and calls `getActions` only then. The menu starts with
- * what is under the pointer inside the trigger (`targetSections`): selected
- * text, a link, a picture, code, or a table; a click has none of that. A
+ * key and Shift+F10 and calls `getActions` only then. A link, a picture, a
+ * file, code or a table under the pointer inside the trigger has a menu of its
+ * own instead (`ownSections`). Under a finger, or for selected text, the menu
+ * starts with it (`targetSections`) and goes on with the actions; a click has
+ * none of that. A
  * field inside is left to the menu of the page (`ContextMenu`), and so is all
  * for which there are no actions; a right click with Shift is the browser's.
  * `getActions` hears whether there is any of it, so that what it adds can tell
@@ -730,6 +749,10 @@ export function useLongPress(): (
  * returns to the trigger
  * before an action runs. Copy actions report "Copied." or "Copy failed." in a
  * status message.
+ * Where a long press may go on to something else, as to drag the row, `hold`
+ * opens the same menu by the trigger the finger rests on. It returns what closes
+ * the menu again, or null if there is nothing in it, and leaves the touch to the
+ * caller.
  */
 export function useQuickActions(): {
   open: (
@@ -737,9 +760,14 @@ export function useQuickActions(): {
     getActions: (beside: boolean) => readonly QuickAction[],
     options?: QuickActionsOptions,
   ) => void;
+  hold: (
+    trigger: HTMLElement,
+    getActions: () => readonly QuickAction[],
+    lift: QuickActionsOptions["lift"],
+  ) => (() => void) | null;
   menu: ReactNode;
 } {
-  const { show, menu } = useMenu();
+  const { show, close, menu } = useMenu();
   const followTouch = useLongPress();
 
   const open = useCallback(
@@ -762,14 +790,21 @@ export function useQuickActions(): {
         selected = "",
         focus = trigger,
       ): boolean => {
+        const beside = (sections: readonly Section[]) =>
+          sections.some((section) => section.length > 0);
+        // A link, a picture or the like has a menu of its own. Under a finger
+        // it may be all there is of a message, which then has no other.
+        const own =
+          event.type === "click" || by === "touch" || selected !== ""
+            ? []
+            : ownSections(target, trigger);
         const under =
           event.type === "click"
             ? []
             : targetSections(target, trigger, selected);
-        const actions = joined([
-          ...under,
-          getActions(under.some((section) => section.length > 0)),
-        ]);
+        const actions = joined(
+          beside(own) ? own : [...under, getActions(beside(under))],
+        );
         if (actions.length === 0) {
           return false;
         }
@@ -793,11 +828,7 @@ export function useQuickActions(): {
       if ("touches" in event) {
         notePress({ pointerType: "touch", button: 0, ctrlKey: false });
         followTouch(event, () => {
-          const { left, right, top, bottom } = visiblePart(trigger);
-          return offer(
-            { left, right, top: top - TOUCH_GAP, bottom: bottom + TOUCH_GAP },
-            "touch",
-          );
+          return offer(besideFinger(trigger), "touch");
         });
         return;
       }
@@ -849,5 +880,29 @@ export function useQuickActions(): {
     [show, followTouch],
   );
 
-  return { open, menu };
+  const hold = useCallback(
+    (
+      trigger: HTMLElement,
+      getActions: () => readonly QuickAction[],
+      lift: QuickActionsOptions["lift"],
+    ) => {
+      const actions = getActions();
+      if (actions.length === 0) {
+        return null;
+      }
+      show({
+        actions,
+        trigger,
+        layer: dialogAt(trigger) ?? document.body,
+        anchor: besideFinger(trigger),
+        by: "touch",
+        lift,
+      });
+      haptic("selection");
+      return close;
+    },
+    [show, close],
+  );
+
+  return { open, hold, menu };
 }

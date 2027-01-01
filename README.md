@@ -1692,12 +1692,15 @@ like tabs, in an order you set and your devices share (proposed
   On a phone, both open a sheet at the bottom. Choose **Selected** to see
   just the friends and bots you checked and uncheck any you don't want.
   In the owner-confirmed New chat design, the title and first text line stay
-  put while the field grows downward and the send button moves down. The
+  put on a wide screen while the field grows downward and the send button moves
+  down. On a phone the field sits at the bottom, right above the keyboard, and
+  grows upward. The
   text field grows to at most 384px on desktop or 352px on mobile; with less
   visible space, including above the keyboard, only the text scrolls earlier.
   After the first send, the existing chat layout and composer behavior stay
   unchanged (proposed
-  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
+  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md) and
+  [ADR 0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)).
   If no bot is selected, you start in the recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
@@ -1786,10 +1789,11 @@ like tabs, in an order you set and your devices share (proposed
   and inline PNG or JPEG images, not linked files or a running agent. See
   [supported files, limits and what the AI sees](docs/documents.md#import-a-bot).
 - **Titles** for private bot chats are made in the background from that
-  first message. Rename a chat with F2 or from "Actions for <title>";
-  your name always stays.
+  first message. Rename a chat with F2 or from its menu: right-click it, or
+  touch and hold it on a phone. Your name always stays.
 - **Order, pins, and folders:** drag a chat, shared room or folder to
-  reorder the list (long press first on a phone). Your order follows your
+  reorder the list (on a phone hold it until its menu opens, then move on), or
+  choose "Move to folder" in a chat's menu. Your order follows your
   account across devices. It doesn't change anyone else's list or post
   anything in a room. You can drop anywhere across the list,
   even in the indent beside nested chats. A line shows where it will go.
@@ -1833,8 +1837,8 @@ like tabs, in an order you set and your devices share (proposed
   remains available to API clients for one hour; a changed result can
   conflict rather than overwrite your changes.
 - **Archive** removes a private bot chat and its messages from the main list
-  and ordinary chat search without deleting them. Use the archive icon on its row or, on a
-  phone or touch screen, "Archive" in "Actions for <title>". "Undo" in the
+  and ordinary chat search without deleting them. Use the archive icon on its row or "Archive"
+  in its menu. "Undo" in the
   notice, shown for 2.5 seconds, or Settings → Archived chats brings
   it back; until then it cannot be opened.
   Archiving a folder hides its whole branch, including shared rooms,
@@ -2163,9 +2167,11 @@ On a phone the app keeps to the part of the screen the keyboard leaves
 visible, so the message field stays above it (proposed
 [ADR 0059](docs/adr/0059-phone-chat-in-the-visible-screen.md); on a real
 phone only the "New chat" screen of the native iPhone app has been seen
-with the keyboard open, and Safari is untried). Enter, the "Send" key on a phone
-keyboard, sends the message and Shift+Enter adds a line, so a phone
-keyboard alone cannot type a new line.
+with the keyboard open, and Safari is untried). Enter sends the message and
+Shift+Enter adds a line; on an Android keyboard the key reads "Send". On an
+iPhone or iPad Enter adds a line and the button sends; with a keyboard attached
+to an iPad, ⌘Enter sends too (proposed
+[ADR 0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)).
 
 While a bot replies and nothing is entered, the Send button is a Stop
 button. Once you type or attach something it is Send again, and your
@@ -3227,9 +3233,10 @@ with a real AI CLI.
 Right-click anywhere, or press Shift+F10 or the context-menu key, for a menu
 that fits the place (proposed
 [ADR 0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md)):
-a chat, a message, selected text, a link, a picture, a code block or table, a
-text field, or an empty place. On a touch screen, touch and hold a chat, a
-message, a link or a picture.
+a chat, a folder, a bot, a message, selected text, a link, a picture, a file, a
+code block or table, or a text field. An empty place has none
+([ADR 0428](docs/adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md), proposed). On a touch screen, touch and hold a chat, a folder, a message, a
+link or a picture.
 
 - "Paste" needs the browser's permission to read the clipboard. Without it, as
   over plain HTTP and in most app windows, a note names the keys to press.
@@ -3455,7 +3462,8 @@ has its own link.
 Opening the link shows the chat at that message and marks it for a
 moment. An older message is loaded from the chat's history first. If it
 cannot be loaded you can retry, and if it is not found croffle says so.
-"Jump to latest" returns to the end of the chat.
+"Jump to latest" returns to the end of the chat and leaves a phone's keyboard
+open.
 
 If the chat is archived or inside an archived folder, the notice tells
 you which to restore. Choose **Archived chats**, restore the chat or
@@ -3646,8 +3654,8 @@ scroll a long draft or its suggestions. The
 area around the page, the status bar, and the keyboard follow the app's
 light or dark theme. The page as a whole neither bounces nor, unless you
 zoom in, scrolls, while lists in it do. A long press on a
-chat or folder picks it up; its "…" button and the menu button of the
-chat list open their menus on a tap or a long press. The iPhone app asks
+chat or folder opens its menu, and a finger that moves on drags it instead; the
+menu button of the chat list opens its menu on a tap or a long press. The iPhone app asks
 for selection feedback on each bottom tab tap. Other haptics mark a
 message you send, a chat or folder picked up, a menu opened by touch,
 and the first pairing; the one for picking up is the firmest. The

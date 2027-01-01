@@ -1,4 +1,4 @@
-import { Camera, Copy, Smartphone, UserRoundCog } from "lucide-react";
+import { Camera, Smartphone, UserRoundCog } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -10,8 +10,8 @@ import {
 } from "react";
 import { renderSVG } from "uqr";
 
-import { t, tx, type PlainKey } from "../../i18n";
-import { Button, Checkbox, Input } from "../../ui";
+import { t, tx } from "../../i18n";
+import { Button, Checkbox, CopyButton, Input } from "../../ui";
 import { pairingToken } from "../connection/protocol";
 import { validUsername } from "./address";
 import { ProfileAvatar } from "./ProfileAvatar";
@@ -83,36 +83,18 @@ function DevicePairingCode({ url }: { readonly url: string }) {
 /** What copies a one-use link, for beside or below its `PairingDetails`. */
 export function usePairingCopy(token: string | null) {
   const field = useRef<HTMLInputElement>(null);
-  const [notice, setNotice] = useState<PlainKey | null>(null);
-  const manual = () => {
-    field.current?.select();
-    setNotice("people.pair.copyFailed");
-  };
   return {
     field,
     button: token !== null && (
-      <Button
-        onClick={() => {
-          if ("clipboard" in navigator) {
-            navigator.clipboard.writeText(pairingUrl(token)).then(() => {
-              setNotice("people.pair.copied");
-            }, manual);
-          } else manual();
+      <CopyButton
+        text={pairingUrl(token)}
+        failed={t("people.pair.copyFailed")}
+        onRefused={() => {
+          field.current?.select();
         }}
       >
-        <Copy aria-hidden="true" className="size-4" /> {t("people.pair.copy")}
-      </Button>
-    ),
-    status: token !== null && (
-      <p
-        role="status"
-        className="
-          text-sm text-muted-foreground
-          empty:sr-only
-        "
-      >
-        {notice && t(notice)}
-      </p>
+        {t("people.pair.copy")}
+      </CopyButton>
     ),
   };
 }
@@ -210,7 +192,7 @@ function PairingLink({
   readonly expire: () => void;
   readonly close: () => void;
 }) {
-  const { field, button, status } = usePairingCopy(token);
+  const { field, button } = usePairingCopy(token);
   return (
     <div
       className="
@@ -230,7 +212,6 @@ function PairingLink({
           {t("people.pair.done")}
         </Button>
       </div>
-      {status}
     </div>
   );
 }

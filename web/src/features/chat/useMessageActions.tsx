@@ -65,6 +65,29 @@ function entryOf({ label, icon, run }: MessageAction): QuickAction {
   return { label, icon, onSelect: run };
 }
 
+/** What takes a message, or what follows it, away. */
+const TAKES_BACK = new Set(["rewind", "delete", "discard"]);
+
+/**
+ * The menu of a message: reactions first, and what takes it back set apart.
+ * A bot's chat is edited from the bar, which a finger has not.
+ */
+function entriesOf(
+  actions: readonly MessageAction[],
+  touch: boolean,
+): readonly QuickAction[] {
+  const offered = touch
+    ? actions
+    : actions.filter(({ id, bar }) => !(id === "edit" && bar === true));
+  const first = offered.filter(({ id }) => id === "react");
+  return [...first, ...offered.filter(({ id }) => id !== "react")].map(
+    (action) => ({
+      ...entryOf(action),
+      apart: !touch && TAKES_BACK.has(action.id),
+    }),
+  );
+}
+
 /**
  * What can be done with a chat's messages. Render `overlays` once. `open`
  * takes what a message's bubble reports and opens the menu, and `barOf` is
@@ -106,13 +129,21 @@ export function useMessageActions<T extends MessageTarget>({
   );
   /**
    * All of them. `held` is the bubble a finger rests on. In a menu `beside`
-   * the copying of something in the message, the names say what is copied.
+   * the copying of something in the message, the names say what is copied, as
+   * that of the text always does on a right click (`clicked`).
    */
   const actionsOf = useCallback(
     (
       target: T,
-      held: HTMLElement | null = null,
-      beside = false,
+      {
+        held = null,
+        beside = false,
+        clicked = false,
+      }: {
+        readonly held?: HTMLElement | null;
+        readonly beside?: boolean;
+        readonly clicked?: boolean;
+      } = {},
     ): readonly MessageAction[] => {
       const { key, text, unsent } = target;
       const url = key === undefined ? null : (urlOf?.(key) ?? null);
@@ -149,7 +180,9 @@ export function useMessageActions<T extends MessageTarget>({
           : [
               {
                 id: "copy",
-                label: t(beside ? "menu.copyMessage" : "chat.message.copy"),
+                label: t(
+                  beside || clicked ? "menu.copyMessage" : "chat.message.copy",
+                ),
                 icon: Copy,
                 bar: true,
                 run: () => {
@@ -261,16 +294,22 @@ export function useMessageActions<T extends MessageTarget>({
     (event: MessageMenuEvent, target: T) => {
       // A long press takes the place of the browser's own, which selects
       // text; a button, as an image or a file is, has none to select.
+      const touch = "touches" in event;
       const held =
-        "touches" in event &&
-        !(event.currentTarget instanceof HTMLButtonElement)
+        touch && !(event.currentTarget instanceof HTMLButtonElement)
           ? event.currentTarget
           : null;
       openActions(
         event,
-        (beside) => actionsOf(target, held, beside).map(entryOf),
+        (beside) =>
+          entriesOf(
+            actionsOf(target, { held, beside, clicked: !touch }),
+            touch,
+          ),
         {
-          heading: target.at === undefined ? undefined : exactTime(target.at),
+          // A mouse has it at the time below the message.
+          heading:
+            touch && target.at !== undefined ? exactTime(target.at) : undefined,
           lift:
             event.currentTarget.closest("li[data-mine]") === null
               ? "start"

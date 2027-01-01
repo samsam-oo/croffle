@@ -1,6 +1,6 @@
 import { place, roomFor, type Anchor } from "./place";
 
-/** How much larger a lifted message gets, but by no more than this many px. */
+/** How much larger a lifted message or row gets, but no more than so many px. */
 const GROWTH = 0.03;
 const GROWTH_PX = 10;
 const DROP_MS = 150;
@@ -141,7 +141,7 @@ export function liftOff(
     }
     const whole = bubble.getBoundingClientRect();
     const { left, right, top, height } = whole;
-    const { ceiling, floor } = roomFor(popup);
+    const { start, ceiling, end, floor } = roomFor(popup);
     const part = height <= (floor - ceiling) / 2 ? whole : visiblePart(bubble);
     const upper = part.top;
     const lower = part.bottom;
@@ -174,7 +174,15 @@ export function liftOff(
       { left, right, top: upper + rise, bottom },
       { align, gap },
     );
-    const grown = 1 + Math.min(GROWTH, GROWTH_PX / Math.max(width, tall, 1));
+    // No further than the edge of the screen, which a chat's row reaches.
+    const beside = Math.max(0, align === "end" ? left - start : end - right);
+    const grown =
+      1 +
+      Math.min(
+        GROWTH,
+        GROWTH_PX / Math.max(width, tall, 1),
+        beside / Math.max(width, 1),
+      );
     style.setProperty("--lift-scale", String(grown));
     style.setProperty("--lift-y", `${String(rise)}px`);
     // It grows away from the menu and from the edge of the screen.

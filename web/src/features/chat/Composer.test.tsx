@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Bot, Engine, ModelOverride } from "../connection";
 import { RequestError } from "../connection/http";
@@ -1801,6 +1801,70 @@ describe("Composer sending", () => {
     await user.type(field, "one{Shift>}{Enter}{/Shift}two{Enter}");
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "one\ntwo");
     expect(field).toHaveValue("");
+  });
+
+  describe("on an iPhone or iPad", () => {
+    beforeEach(() => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X)",
+      );
+    });
+
+    it.each([
+      ["a chat", false],
+      ["a new chat", true],
+    ])(
+      "breaks the line on Enter in %s, and sends by the button",
+      async (_, large) => {
+        const engine = engineWith();
+        render(<Composer engine={engine} bot={bot} turn={0n} large={large} />);
+        const user = userEvent.setup();
+        const field = screen.getByRole("textbox", { name: "Message" });
+        expect(field).toHaveAttribute("enterkeyhint", "enter");
+        await user.type(field, "one{Enter}two");
+        expect(field).toHaveValue("one\ntwo");
+        expect(engine.send).not.toHaveBeenCalled();
+        await user.click(screen.getByRole("button", { name: "Send message" }));
+        expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "one\ntwo");
+      },
+    );
+
+    it("leaves every Enter around a composition to the browser", () => {
+      const { engine, field } = setup();
+      field.focus();
+      fireEvent.compositionStart(field);
+      fireEvent.change(field, { target: { value: "안녕" } });
+      expect(
+        fireEvent.keyDown(field, { key: "Enter", isComposing: true }),
+      ).toBe(true);
+      fireEvent.compositionEnd(field, { data: "안녕" });
+      fireEvent.keyUp(field, { key: "Enter" });
+      expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(true);
+      fireEvent.keyUp(field, { key: "Enter" });
+      expect(engine.send).not.toHaveBeenCalled();
+    });
+
+    it("sends with the keys only an attached keyboard has", async () => {
+      const { engine, field, user } = setup();
+      await user.type(field, "hello{Meta>}{Enter}{/Meta}");
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "hello");
+    });
+  });
+
+  it("treats an iPad that calls itself a Macintosh alike", () => {
+    macUserAgent();
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      value: 5,
+      configurable: true,
+    });
+    try {
+      const { engine, field } = setup();
+      fireEvent.change(field, { target: { value: "hello" } });
+      expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(true);
+      expect(engine.send).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "maxTouchPoints");
+    }
   });
 
   it("leaves Chromium's composing Enter to the input method, then sends on the real Enter", () => {

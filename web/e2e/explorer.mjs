@@ -87,9 +87,9 @@
  * go, and Ctrl+V takes it out of its folder, puts it below a chat, or into
  * another folder. A
  * finger, through Chrome's own touch input: a quick swipe over a row moves
- * nothing (and scrolls the list when it overflows), and a long press lifts
- * a chat that a drag carries onto a folder, with no chat opened and no
- * quick actions shown by the touch. Every move is announced. A tap on
+ * nothing (and scrolls the list when it overflows), and a long press opens
+ * a chat's quick actions, which close as a drag carries it onto a folder,
+ * with no chat opened. Every move is announced. A tap on
  * Organize asks within the screen, and a tap elsewhere takes the question
  * back. New chat on
  * the list, with the group chat still the open one, is to both its bots and
@@ -2165,15 +2165,15 @@ export async function checkChatExplorer(page, kit) {
     await gone(confirmButton);
     await visible(organizeButton);
 
-    // A long press lifts the chat, small tremors included; a drag carries
-    // it onto Travel.
+    // A long press opens the chat's menu, small tremors included; moving on
+    // closes it and carries the chat onto Travel.
     await finger.down(tripRow);
     await pause(150);
     const { x: startX, y: startY } = finger.where();
     await finger.slide({ x: startX + 3, y: startY + 2 }, 1);
     await pause(450);
-    await until("a long press to lift the chat", () =>
-      marked(tripRow, "source"),
+    await visible(
+      page.getByRole("menu", { name: "Quick actions", exact: true }),
     );
     await until("Travel to take the lifted chat", async () => {
       if (await marked(travel, "drop")) {
@@ -2197,7 +2197,7 @@ export async function checkChatExplorer(page, kit) {
   await visible(row(travelContents, "Trip plans"));
   await pause(500);
   await none(
-    "quick actions from a long press",
+    "the menu of a row that was dragged",
     page.getByRole("menu", { name: "Quick actions", exact: true }),
   );
   check(

@@ -1,4 +1,3 @@
-import { Copy } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -12,6 +11,7 @@ import { dateFormat, t, type PlainKey } from "../../i18n";
 import {
   Badge,
   Button,
+  CopyButton,
   SettingsGroup,
   SettingsRow,
   SettingsSection,
@@ -636,7 +636,6 @@ export function ConnectedApps({
   /** The error code of the newest load, if it failed. */
   const [failure, setFailure] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [copy, setCopy] = useState<"idle" | "copied" | "refused">("idle");
   /** The newest request; the next one waits for it. It never rejects. */
   const queue = useRef<Promise<string | null>>(Promise.resolve(null));
   const refresh = useRef<HTMLButtonElement>(null);
@@ -750,38 +749,21 @@ export function ConnectedApps({
               url === null ? (
                 t("connect.url.insecure")
               ) : (
-                <>
-                  <code className="break-all text-foreground select-all">
-                    {url}
-                  </code>
-                  {copy === "refused" ? (
-                    <span role="alert"> {t("connect.url.refused")}</span>
-                  ) : null}
-                </>
+                <code className="break-all text-foreground select-all">
+                  {url}
+                </code>
               )
             }
             control={
               url === null || !canCopy ? null : (
-                <Button
+                <CopyButton
                   size="sm"
                   variant="secondary"
-                  onClick={() => {
-                    navigator.clipboard.writeText(url).then(
-                      () => {
-                        setCopy("copied");
-                        setNote(t("connect.url.copied.note"));
-                      },
-                      () => {
-                        setCopy("refused");
-                      },
-                    );
-                  }}
+                  text={url}
+                  failed={t("connect.url.refused")}
                 >
-                  <Copy aria-hidden="true" className="size-4" />
-                  {copy === "copied"
-                    ? t("connect.url.copied")
-                    : t("connect.url.copy")}
-                </Button>
+                  {t("connect.url.copy")}
+                </CopyButton>
               )
             }
           />

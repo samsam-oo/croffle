@@ -50,7 +50,6 @@ export default {
   "people.add.placeholder": "사용자 이름 또는 name@example.com",
   "people.add.send": "요청 보내기",
 
-  "people.address.copied": "주소를 복사했어요.",
   "people.address.copy": "주소 복사",
   "people.address.copyFailed":
     "자동으로 복사하지 못했어요. 선택된 글을 직접 복사해 주세요.",
@@ -58,7 +57,6 @@ export default {
   "people.address.copyLink": "링크 복사",
   "people.address.copyManually": "직접 복사하기",
   "people.address.failed": "내 친구 추가 주소를 불러오지 못했어요.",
-  "people.address.linkCopied": "친구 링크를 복사했어요.",
   "people.address.linkOf": "{address} 친구 링크",
   "people.address.qr": "내 QR 코드",
   "people.address.share": "링크 공유",
@@ -87,7 +85,6 @@ export default {
   "people.profile.username.placeholder": "@username",
 
   "people.pair": "다른 기기 연결",
-  "people.pair.copied": "복사했어요.",
   "people.pair.copy": "링크 복사",
   "people.pair.copyFailed":
     "자동으로 복사하지 못했어요. 선택된 링크를 직접 복사해 주세요.",
@@ -230,6 +227,8 @@ export default {
     "아직 여기에 이미지와 파일을 보낼 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.edit": "수정",
   "people.edit.hint": "Enter로 저장, Shift+Enter로 줄바꿈, Esc로 취소해요.",
+  "people.edit.hint.return":
+    "Enter로 줄을 바꿔요. 저장하려면 저장 버튼을 누르세요.",
   "people.edit.older":
     "아직 여기서는 메시지를 수정하거나 삭제하거나 반응을 남길 수 없어요. 먼저 {names} 님의 Croffle 서버를 업데이트해야 해요.",
   "people.edit.save": "저장",

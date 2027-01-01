@@ -9,7 +9,6 @@ export default {
   "channels.name.taken": "Another channel already has this name.",
   "channels.copy": "Copy",
   "channels.copyOf": "Copy {label}",
-  "channels.copied": "Copied.",
   "channels.copyFailed": "Could not copy. The text is selected.",
   "channels.saving": "Saving…",
   "channels.checking": "Checking…",

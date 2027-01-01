@@ -1,4 +1,4 @@
-import { Copy, Link, QrCode, Share2 } from "lucide-react";
+import { Link, QrCode, Share2 } from "lucide-react";
 import {
   useId,
   useLayoutEffect,
@@ -12,6 +12,8 @@ import { renderSVG } from "uqr";
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
+  cn,
+  CopyButton,
   Dialog,
   DialogBody,
   DialogContent,
@@ -21,6 +23,7 @@ import {
   DialogTrigger,
   Input,
   Tooltip,
+  useCopy,
 } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { friendInput, friendLink } from "./address";
@@ -87,47 +90,55 @@ function ShareAddress({
     const svg = renderSVG(link, { border: 4, ecc: "M" });
     return `data:image/svg+xml,${encodeURIComponent(svg)}`;
   }, [link]);
-  const [notice, setNotice] = useState<PlainKey | null>(null);
+  /** What the browser did not copy, to copy by hand in place of the address. */
   const [manual, setManual] = useState("");
-  async function copy(value: string) {
-    setNotice(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      setManual("");
-      setNotice(
-        value === address
-          ? "people.address.copied"
-          : "people.address.linkCopied",
-      );
-    } catch {
-      setManual(value);
-      setNotice("people.address.copyFailed");
-    }
-  }
-  async function share() {
-    setNotice(null);
-    try {
-      await navigator.share({
-        title: t("people.address.shareTitle"),
-        url: link,
-      });
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      setNotice("people.address.shareFailed");
-    }
-  }
+  const share = useCopy(
+    async () => {
+      try {
+        await navigator.share({
+          title: t("people.address.shareTitle"),
+          url: link,
+        });
+      } catch (error) {
+        return error instanceof DOMException && error.name === "AbortError";
+      }
+      return true;
+    },
+    { done: null, failed: t("people.address.shareFailed") },
+  );
   return (
     <>
       <DialogBody>
         <div className="flex items-center gap-3">
           <ProfileAvatar name={me.name} avatar={me.avatar} size="lg" />
-          <div className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
-            <bdi className="text-lg font-semibold">
-              <PlainText text={me.name} strict />
-            </bdi>
-            <bdi dir="ltr" className="text-base text-muted-foreground">
-              {address}
-            </bdi>
+          {/* The field lies over the name and address, which keep the height. */}
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <div
+              className={cn(
+                "flex min-w-0 flex-col gap-0.5 wrap-anywhere",
+                manual !== "" && "invisible",
+              )}
+            >
+              <bdi className="text-lg font-semibold">
+                <PlainText text={me.name} strict />
+              </bdi>
+              <bdi dir="ltr" className="text-base text-muted-foreground">
+                {address}
+              </bdi>
+            </div>
+            {manual === "" ? null : (
+              <Input
+                key={manual}
+                className="absolute"
+                aria-label={t("people.address.copyManually")}
+                value={manual}
+                readOnly
+                autoFocus
+                onFocus={(event) => {
+                  event.currentTarget.select();
+                }}
+              />
+            )}
           </div>
         </div>
         <img
@@ -135,58 +146,37 @@ function ShareAddress({
           alt={t("people.address.linkOf", { address })}
           className="aspect-square w-2/3 self-center rounded-xl"
         />
-        {manual ? (
-          <Input
-            key={manual}
-            aria-label={t("people.address.copyManually")}
-            value={manual}
-            readOnly
-            autoFocus
-            onFocus={(event) => {
-              event.currentTarget.select();
-            }}
-          />
-        ) : null}
-        <p
-          role="status"
-          className="
-            text-center text-sm text-muted-foreground
-            empty:sr-only
-          "
-        >
-          {notice && t(notice)}
-        </p>
       </DialogBody>
       <DialogFooter>
-        <Button
+        <CopyButton
           variant="secondary"
-          onClick={() => {
-            void copy(address);
+          text={address}
+          failed={t("people.address.copyFailed")}
+          onRefused={() => {
+            setManual(address);
           }}
         >
-          <Copy aria-hidden="true" className="size-4 shrink-0" />{" "}
           {t("people.address.copy")}
-        </Button>
-        <Button
+        </CopyButton>
+        <CopyButton
           variant="secondary"
           aria-label={t("people.address.copyFriendLink")}
-          onClick={() => {
-            void copy(link);
+          text={link}
+          icon={Link}
+          failed={t("people.address.copyFailed")}
+          onRefused={() => {
+            setManual(link);
           }}
         >
-          <Link aria-hidden="true" className="size-4 shrink-0" />{" "}
           {t("people.address.copyLink")}
-        </Button>
+        </CopyButton>
         {"share" in navigator ? (
-          <Button
-            onClick={() => {
-              void share();
-            }}
-          >
+          <Button onClick={share.press}>
             <Share2 aria-hidden="true" className="size-4" />{" "}
             {t("people.address.share")}
           </Button>
         ) : null}
+        {share.feedback}
       </DialogFooter>
     </>
   );

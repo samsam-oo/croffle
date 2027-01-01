@@ -30,7 +30,7 @@ export function PairingDialog({
   /** Shown above the link. */
   readonly children?: ReactNode;
 }) {
-  const { field, button, status } = usePairingCopy(token);
+  const { field, button } = usePairingCopy(token);
   return (
     <DetailDialog
       instant
@@ -57,7 +57,6 @@ export function PairingDialog({
         field={field}
         expire={onExpire}
       />
-      {status}
     </DetailDialog>
   );
 }

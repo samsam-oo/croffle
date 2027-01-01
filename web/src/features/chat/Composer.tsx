@@ -166,7 +166,7 @@ export interface ComposerHandle {
 /**
  * The message field of a chat with bots, as every kind of chat has it
  * (useMessageField, MessageField.tsx), with what only bots take: images and
- * files, commands, a model, and Stop. Enter sends also while a reply is on its way:
+ * files, commands, a model, and Stop. A message is sent also while a reply is on its way:
  * the engine answers follow-ups after it, in order. A press on Send or Stop
  * leaves focus, and with it the on-screen keyboard, where it was. The draft
  * is kept until the engine accepts the message, and belongs to one session.
@@ -472,14 +472,6 @@ export function Composer({
               : attachedCommand
                 ? "composer.hint.commandAttached"
                 : blocked))));
-  const hint = tooLong
-    ? t("composer.hint.tooLong", {
-        bytes: String(bytes),
-        max: String(MAX_MESSAGE_BYTES),
-      })
-    : refusal !== null
-      ? t(refusal)
-      : (cut ?? t("composer.hint.keys"));
   // About attachments, where focus need not be in the field it describes.
   const alerting = !invalid && attached.problem !== null;
   const field = useMessageField<MentionTarget | Command>({
@@ -535,6 +527,15 @@ export function Composer({
     onStep,
   });
   const { options } = field;
+  const hint = tooLong
+    ? t("composer.hint.tooLong", {
+        bytes: String(bytes),
+        max: String(MAX_MESSAGE_BYTES),
+      })
+    : refusal !== null
+      ? t(refusal)
+      : (cut ??
+        t(field.breaksLines ? "composer.hint.return" : "composer.hint.keys"));
   const commands =
     options !== null && options.length > 0 && options.every(isCommand)
       ? options

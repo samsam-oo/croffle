@@ -66,6 +66,8 @@ export default {
   "roster.move.first": "이미 맨 위에 있어요: {title}",
   "roster.move.into": "{place} 폴더로 옮겼어요: {title}",
   "roster.move.last": "이미 맨 아래에 있어요: {title}",
+  "roster.move.out": "폴더 밖으로 옮겼어요: {title}",
+  "roster.move.outside": "폴더 밖",
   "roster.move.pinned": "고정했어요: {title}",
   "roster.move.refused": "여기로는 옮길 수 없어요: {title}",
   "roster.move.thisItem": "이 항목",

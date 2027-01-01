@@ -5,6 +5,9 @@ import { BotAvatar } from "../bots/BotAvatar";
 import type { Mood } from "../bots/mood";
 import { JobIcon } from "../jobs/JobIcon";
 
+/** Bots at work on a reply, or commands that run in the background. */
+export type Work = "thinking" | "working";
+
 const NO_MOODS: ReadonlyMap<number, Mood> = new Map();
 
 /**
@@ -19,7 +22,7 @@ export function ChatAvatar({
   mood = "idle",
   moods = NO_MOODS,
   alive = false,
-  running = false,
+  work,
 }: {
   /** The bots' names, the lead first. */
   readonly names: readonly string[];
@@ -32,8 +35,8 @@ export function ChatAvatar({
   readonly moods?: ReadonlyMap<number, Mood>;
   /** Whether they move, or by bot ID which of them do. */
   readonly alive?: boolean | ReadonlySet<number>;
-  /** Whether background commands run in the chat, whatever its bots do. */
-  readonly running?: boolean;
+  /** What goes on in the chat, as a ring that turns. */
+  readonly work?: Work | undefined;
 }) {
   const [first = "", second] = names;
   const size = large && second === undefined ? "md" : "sm";
@@ -53,7 +56,7 @@ export function ChatAvatar({
       large={large}
       first={avatar(first, botIds?.[0])}
       second={second === undefined ? undefined : avatar(second, botIds?.[1])}
-      running={running}
+      work={work}
     />
   );
 }
@@ -62,12 +65,12 @@ export function AvatarStack({
   large,
   first,
   second,
-  running = false,
+  work,
 }: {
   readonly large: boolean;
   readonly first: ReactNode;
   readonly second?: ReactNode;
-  readonly running?: boolean;
+  readonly work?: Work | undefined;
 }) {
   return (
     <span
@@ -100,16 +103,22 @@ export function AvatarStack({
           </span>
         </>
       )}
-      {running ? (
+      {work === undefined ? null : (
         <span
           className={cn(
             "absolute flex rounded-full cut-fill",
             large ? "avatar-ring" : "avatar-ring-small",
           )}
         >
-          <JobIcon state="running" className="h-full w-full" />
+          <JobIcon
+            state="running"
+            className={cn(
+              "h-full w-full",
+              work === "thinking" && "text-thinking",
+            )}
+          />
         </span>
-      ) : null}
+      )}
     </span>
   );
 }

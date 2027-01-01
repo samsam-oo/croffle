@@ -2,10 +2,8 @@ import {
   Archive,
   CircleAlert,
   CircleCheck,
-  Cog,
   Ellipsis,
   GitFork,
-  LoaderCircle,
   MessageCircleQuestionMark,
   ShieldAlert,
   type LucideIcon,
@@ -25,6 +23,7 @@ import { createPortal } from "react-dom";
 import { t, type PlainKey } from "../../i18n";
 import { Badge, Button, cn, type QuickAction } from "../../ui";
 import { JobIcon } from "../jobs/JobIcon";
+import type { Work } from "./ChatAvatar";
 import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
 import { FolderEnd, FolderHead } from "./FolderHead";
@@ -46,17 +45,20 @@ const stateLabels: Readonly<Record<ShownState, PlainKey>> = {
 };
 
 /**
- * The icon's color; its shape keeps the state off color alone. A bot at
- * work turns its icon, held still with reduced motion.
+ * Whether a bot is at work, which shows as the ring on the avatar. What waits
+ * for the user, or ended, shows at the end of the row instead.
  */
+export function isWork(state: ChatState | undefined): state is Work {
+  return state === "thinking" || state === "working";
+}
+
+/** The icon's color; its shape keeps the state off color alone. */
 const stateIcons: Readonly<
-  Record<ShownState, { readonly Icon: LucideIcon; readonly className: string }>
+  Record<
+    Exclude<ShownState, Work>,
+    { readonly Icon: LucideIcon; readonly className: string }
+  >
 > = {
-  thinking: {
-    Icon: LoaderCircle,
-    className: "sign-in-spinner text-thinking",
-  },
-  working: { Icon: Cog, className: "sign-in-spinner text-working" },
   asking: { Icon: MessageCircleQuestionMark, className: "text-waiting" },
   waiting: { Icon: ShieldAlert, className: "text-waiting" },
   blocked: { Icon: CircleAlert, className: "text-blocked" },
@@ -64,7 +66,7 @@ const stateIcons: Readonly<
 };
 
 /** A chat's live state at the end of its row, named for hover and readers. */
-function StateIcon({ state }: { readonly state: ShownState }) {
+function StateIcon({ state }: { readonly state: Exclude<ShownState, Work> }) {
   const { Icon, className } = stateIcons[state];
   const label = t(stateLabels[state]);
   return (
@@ -229,6 +231,9 @@ export type QuickEvent =
   | KeyboardEvent<HTMLElement>
   | TouchEvent<HTMLElement>;
 
+/** What a row's menu has, in the order of the one a finger opens if `touch`. */
+export type RowActions = (touch: boolean) => readonly QuickAction[];
+
 /**
  * One row of the list as a button: its icon, what it is called, and what it
  * is doing. Its accessible name starts with the `title`; `aside` follows,
@@ -238,8 +243,9 @@ export type QuickEvent =
  * commands run, the time, and the message are read as the row's description.
  *
  * Those commands go on while the bot rests, so their number stands before the
- * message, and gives way to it while the bot replies. The ring for them is on
- * the avatar, and at the head of a folder that is closed over them.
+ * message, and gives way to it while the bot replies. The ring for them and for
+ * a bot at work is on the avatar, and for them at the head of a folder that is
+ * closed over them.
  *
  * A forked chat has an icon before its title, and is indented where it stands
  * `under` its source.
@@ -249,15 +255,15 @@ export type QuickEvent =
  * is only its head, without a fill at rest, like a chat's row; opening it adds
  * its rows below and moves nothing else.
  *
- * A right click, the context-menu key, Shift+F10, or its "Actions for"
- * button opens its actions, that button also on a long press, while one on
- * the row drags it; F2 renames it, and a chat's archive button
- * archives it. The two buttons cover the row's end on hover and focus, but
- * for the icon of what a chat is doing, and the badge and chevron of a
- * folder. On touch, and where the list fills a narrow screen, every row
- * always shows its actions button in room of its own, and no archive button:
- * the actions archive too. A folder's chats follow in a labelled group, only
- * while expanded.
+ * A right click, the context-menu key, Shift+F10, a long press, or its "Actions
+ * for" button opens its actions; a finger that moves on after the long press
+ * drags the row instead. F2 renames it, and a chat's archive button archives it.
+ * The two buttons cover the row's end on hover and focus, but for the icon of
+ * what a chat waits for, and the badge and chevron of a folder. Where the list
+ * fills a narrow screen beside a mouse, every row always shows its actions
+ * button in room of its own, and no archive button: the actions archive too. On
+ * touch the actions button shows only to a keyboard, and is there for a screen
+ * reader. A folder's chats follow in a labelled group, only while expanded.
  */
 export function TreeRow({
   rowKey,
@@ -330,13 +336,11 @@ export function TreeRow({
   /** Whether a lifted copy leaves a faint row here. */
   readonly lifted?: boolean | undefined;
   readonly drag?: TreeDragProps | undefined;
-  readonly actions: () => readonly QuickAction[];
+  /** Absent for a row without any. */
+  readonly actions?: RowActions | undefined;
   readonly groupLabel?: string | undefined;
   readonly onActivate: (mouseClick: boolean) => void;
-  readonly onQuick: (
-    event: QuickEvent,
-    actions: () => readonly QuickAction[],
-  ) => void;
+  readonly onQuick: (event: QuickEvent, actions: RowActions) => void;
   readonly onRename?: (() => void) | undefined;
   /** Archives the chat; absent where it cannot be. */
   readonly onClose?: (() => void) | undefined;
@@ -367,7 +371,10 @@ export function TreeRow({
   const tooltip = [title, aside, time]
     .filter((part) => part !== null && part !== undefined)
     .join(", ");
-  const shown = state === undefined || state === "idle" ? null : state;
+  const shown =
+    state === undefined || state === "idle" || isWork(state) ? null : state;
+  /** What the ring on the avatar stands for. */
+  const doing = isWork(state) ? t(stateLabels[state]) : (running ?? undefined);
   const dropping = mark === "into";
   const status = (
     <>
@@ -381,6 +388,9 @@ export function TreeRow({
           {tag}
         </span>
       )}
+      {isWork(state) ? (
+        <span className="sr-only">, {t(stateLabels[state])}</span>
+      ) : null}
       {unread > 0 ? <UnreadBadge count={unread} /> : null}
       {shown !== null ? (
         <StateIcon state={shown} />
@@ -435,13 +445,17 @@ export function TreeRow({
           aria-expanded={expanded}
           aria-current={current ? "true" : undefined}
           aria-describedby={described === "" ? undefined : descriptionId}
-          aria-haspopup="menu"
+          aria-haspopup={actions === undefined ? undefined : "menu"}
           data-drop-key={drag?.["data-drop-key"]}
           draggable={false}
           onDragStart={(event) => {
             event.preventDefault();
           }}
-          onTouchStart={drag?.onTouchStart}
+          onTouchStart={(event) => {
+            // A row that can move opens its menu as part of the drag.
+            if (drag?.onTouchStart !== undefined) drag.onTouchStart(event);
+            else if (actions !== undefined) onQuick(event, actions);
+          }}
           onPointerDown={(event) => {
             mousePress.current =
               event.pointerType === "mouse" && event.button === 0;
@@ -457,7 +471,7 @@ export function TreeRow({
           }}
           onContextMenu={(event) => {
             mousePress.current = false;
-            onQuick(event, actions);
+            if (actions !== undefined) onQuick(event, actions);
           }}
           onKeyDown={(event) => {
             // Cut, paste, and reorder keys belong to the drag.
@@ -468,7 +482,7 @@ export function TreeRow({
               onRename();
               return;
             }
-            onQuick(event, actions);
+            if (actions !== undefined) onQuick(event, actions);
           }}
           // The line above it fades the fill; the text swaps at once.
           className={cn(
@@ -507,7 +521,9 @@ export function TreeRow({
             />
           ) : details === undefined ? (
             <>
-              {icon}
+              <span title={doing} className="flex shrink-0">
+                {icon}
+              </span>
               <RowName
                 title={title}
                 tooltip={tooltip}
@@ -519,6 +535,7 @@ export function TreeRow({
           ) : (
             <>
               <span
+                title={doing}
                 className="
                   shrink-0
                   max-lg:mx-2 max-lg:scale-150
@@ -574,9 +591,7 @@ export function TreeRow({
                       max-lg:text-base
                     "
                   >
-                    {running === null ||
-                    state === "thinking" ||
-                    state === "working" ? null : (
+                    {running === null || isWork(state) ? null : (
                       <>
                         <span className="font-medium text-working">
                           {running}
@@ -601,6 +616,7 @@ export function TreeRow({
             folder
               ? `
                 flex items-center
+                pointer-coarse:not-has-focus-visible:sr-only
                 lg:pointer-fine:pointer-events-none lg:pointer-fine:absolute
                 lg:pointer-fine:inset-y-0 lg:pointer-fine:right-0
                 lg:pointer-fine:roster-folder-tools
@@ -611,37 +627,40 @@ export function TreeRow({
                 group-focus-within:flex
                 group-hover:flex
                 motion-safe:animate-fade-in
-                max-lg:static max-lg:flex max-lg:animate-none
-                max-lg:bg-transparent
-                pointer-coarse:static pointer-coarse:flex
-                pointer-coarse:animate-none pointer-coarse:bg-transparent
+                pointer-coarse:flex
+                pointer-coarse:not-has-focus-visible:sr-only
+                max-lg:pointer-fine:static max-lg:pointer-fine:flex
+                max-lg:pointer-fine:animate-none
+                max-lg:pointer-fine:bg-transparent
                 lg:pointer-fine:row-fade
               `,
             !folder && (shown !== null || busy !== undefined) && "right-8",
           )}
         >
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t("roster.actionsFor", { title })}
-            aria-haspopup="menu"
-            onTouchStart={(event) => {
-              onQuick(event, actions);
-            }}
-            onClick={(event) => {
-              onQuick(event, actions);
-            }}
-            className={cn(
-              "hover:bg-secondary",
-              folder &&
-                `
-                  lg:pointer-fine:pointer-events-auto
-                  lg:pointer-fine:short-control lg:pointer-fine:w-6
-                `,
-            )}
-          >
-            <Ellipsis aria-hidden="true" className="size-4" />
-          </Button>
+          {actions === undefined ? null : (
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={t("roster.actionsFor", { title })}
+              aria-haspopup="menu"
+              onTouchStart={(event) => {
+                onQuick(event, actions);
+              }}
+              onClick={(event) => {
+                onQuick(event, actions);
+              }}
+              className={cn(
+                "hover:bg-secondary",
+                folder &&
+                  `
+                    lg:pointer-fine:pointer-events-auto
+                    lg:pointer-fine:short-control lg:pointer-fine:w-6
+                  `,
+              )}
+            >
+              <Ellipsis aria-hidden="true" className="size-4" />
+            </Button>
+          )}
           {/* As wide as the end of the head below, however long its number,
               so the button stands right before it. */}
           {folder ? (

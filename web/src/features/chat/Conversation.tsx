@@ -25,7 +25,7 @@ import {
   type PendingSend,
 } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
-import { useBotMenu } from "../bots/useBotMenu";
+import { BotMenuContext, useBotMenu } from "../bots/useBotMenu";
 import type { Item as InboxItem } from "../inbox/api";
 import {
   botLabels,
@@ -137,7 +137,7 @@ import { PlainText } from "./PlainText";
 import { repliesOf } from "./replies";
 import { Reply } from "./Reply";
 import { ReplyQuote } from "./ReplyQuote";
-import { RowAvatar } from "./RowAvatar";
+import { RowAvatar, WithBotMenu } from "./RowAvatar";
 import type { ChatHistories } from "./histories";
 import { ImageGallery } from "./ImageGallery";
 import {
@@ -818,7 +818,7 @@ const Entry = memo(function Entry({
         >
           {start ? (
             <Sender mine={false} shown={named}>
-              {nameOf(item.botId)}
+              <WithBotMenu bot={by}>{nameOf(item.botId)}</WithBotMenu>
             </Sender>
           ) : null}
           {item.images === 0 ? null : (
@@ -2890,7 +2890,9 @@ export function Conversation({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col chat-container">
-      <JobLogs visible={visible && !details.open}>{chat}</JobLogs>
+      <BotMenuContext value={openBotMenu}>
+        <JobLogs visible={visible && !details.open}>{chat}</JobLogs>
+      </BotMenuContext>
       {participants !== undefined ? (
         <ChatDetails
           open={details.open}

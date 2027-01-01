@@ -1,9 +1,14 @@
-import { MessageCirclePlus, Settings, UserRound } from "lucide-react";
-import { useCallback, useContext, type ReactNode } from "react";
+import { MessageCirclePlus, Settings } from "lucide-react";
+import { createContext, useCallback, useContext, type ReactNode } from "react";
 
 import { t } from "../../i18n";
 import { useQuickActions, type MenuEvent } from "../../ui";
 import { navigate, newChatPage, ProfileContext } from "../shell/navigation";
+
+/** Opens that menu for a bot's picture or name in a log; null for none. */
+export const BotMenuContext = createContext<
+  ((event: MenuEvent, botId: number) => void) | null
+>(null);
 
 /**
  * The quick actions of the user's own bots, wherever one is listed or named.
@@ -29,20 +34,13 @@ export function useBotMenu(): {
         if (!profiles?.online) return [settings];
         return [
           {
-            label: t("menu.openProfile"),
-            icon: UserRound,
-            onSelect: () => {
-              profiles.show(botId);
-            },
-          },
-          settings,
-          {
             label: t("menu.newChatWithBot"),
             icon: MessageCirclePlus,
             onSelect: () => {
               navigate("workspace", newChatPage([botId]));
             },
           },
+          settings,
         ];
       });
     },

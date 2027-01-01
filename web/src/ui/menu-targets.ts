@@ -10,7 +10,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  ImageIcon,
   Link2,
   Maximize2,
   Table,
@@ -310,43 +309,44 @@ function pictureAt(
     : null;
 }
 
-function pictureActions(image: HTMLImageElement): Section {
+/** `alone` in its menu, the picture needs no naming. */
+function pictureActions(image: HTMLImageElement, alone: boolean): Section {
   const opener = image.closest<HTMLElement>("button, a[href]");
   return [
-    ...(copiesItems()
-      ? [
-          {
-            label: t("menu.copyImage"),
-            icon: ImageIcon,
-            // Handed over before it is drawn: Safari takes it only in the
-            // click itself.
-            copy: () => copyItem({ "image/png": pngOf(image) }),
-          },
-        ]
-      : []),
-    // The app's window refuses every download (native/src/lib.rs).
-    ...(isTauri()
-      ? []
-      : [
-          {
-            label: t("menu.saveImage"),
-            icon: Download,
-            onSelect: () => {
-              savePicture(image);
-            },
-          },
-        ]),
     ...(opener === null
       ? []
       : [
           {
-            label: t("menu.openImage"),
+            label: t(alone ? "menu.view" : "menu.openImage"),
             icon: Maximize2,
             onSelect: () => {
               opener.click();
             },
           },
         ]),
+    // The app's window refuses every download (native/src/lib.rs).
+    ...(isTauri()
+      ? []
+      : [
+          {
+            label: t(alone ? "menu.save" : "menu.saveImage"),
+            icon: Download,
+            onSelect: () => {
+              savePicture(image);
+            },
+          },
+        ]),
+    ...(copiesItems()
+      ? [
+          {
+            label: t(alone ? "menu.copy" : "menu.copyImage"),
+            icon: Copy,
+            // Handed over before it is drawn: Safari takes it only in the
+            // click itself.
+            copy: () => copyItem({ "image/png": pngOf(image) }),
+          },
+        ]
+      : []),
   ];
 }
 
@@ -384,17 +384,67 @@ export function codeSource(text: string | null) {
   };
 }
 
+/** What a file of a message offers; see `fileSource`. */
+const files = new WeakMap<Element, () => Section>();
+
+/**
+ * A `ref` for the button of a file `name`, whose press saves it: its menu
+ * offers that and to copy the name.
+ */
+export function fileSource(name: string) {
+  return (button: HTMLButtonElement | null): void => {
+    if (button === null) return;
+    files.set(button, () => [
+      // The app's window refuses every download (native/src/lib.rs).
+      ...(isTauri()
+        ? []
+        : [
+            {
+              label: t("menu.save"),
+              icon: Download,
+              onSelect: () => {
+                button.click();
+              },
+            },
+          ]),
+      { label: t("menu.copyName"), icon: Copy, copy: name },
+    ]);
+  };
+}
+
 /** For the link and the picture at `target`, not beyond `within`. */
 export function linkSections(
   target: Element,
   within: Element | null,
+  alone = false,
 ): readonly Section[] {
   const link = around(target, "a", within);
   const picture = pictureAt(target, within);
   return [
     link === null ? [] : linkActions(link),
-    picture === null ? [] : pictureActions(picture),
+    picture === null ? [] : pictureActions(picture, alone),
   ];
+}
+
+/**
+ * For the one thing at `target`, not beyond `within`: a link or a picture, a
+ * file, code or a table. It has a menu of its own, whatever is around it;
+ * empty where there is none.
+ */
+export function ownSections(
+  target: Element,
+  within: Element | null,
+): readonly Section[] {
+  const button = around(target, "button", within);
+  const own = [
+    ...linkSections(target, within, true),
+    (button === null ? undefined : files.get(button))?.() ?? [],
+  ];
+  return own.some((section) => section.length > 0)
+    ? own
+    : targetSections(target, within, "")
+        .filter((section) => section.length > 0)
+        .slice(0, 1);
 }
 
 /**

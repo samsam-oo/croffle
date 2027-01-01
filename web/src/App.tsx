@@ -1,4 +1,3 @@
-import { Check, Copy } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { inDesktopApp, subscribeShowNode } from "./desktop";
@@ -49,7 +48,7 @@ import { useTheme, type ThemeControls } from "./features/theme/useTheme";
 import { t, useLocale } from "./i18n";
 import { useEngineLanguage } from "./language";
 import { setupTakesPairingLink, useServerReady } from "./server";
-import { Button, ContextMenu, Input, WindowDragStrip } from "./ui";
+import { ContextMenu, CopyButton, Input, WindowDragStrip } from "./ui";
 
 /**
  * The bots of the chat a live alert is about, named as in the chat list, the
@@ -144,15 +143,7 @@ export default function App({
 /** A shared address may open on the other person's server. Never ask for
  * pairing credentials there to send a request from a different server. */
 function FriendAddress({ address }: { readonly address: string }) {
-  const [state, setState] = useState<"ready" | "copied" | "manual">("ready");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(address);
-      setState("copied");
-    } catch {
-      setState("manual");
-    }
-  }
+  const [manual, setManual] = useState(false);
   return (
     <main
       className="
@@ -181,7 +172,7 @@ function FriendAddress({ address }: { readonly address: string }) {
             {t("app.friend.hint")}
           </p>
         </div>
-        {state === "manual" ? (
+        {manual ? (
           <Input
             aria-label={t("app.friend.copyManually")}
             autoFocus
@@ -192,25 +183,15 @@ function FriendAddress({ address }: { readonly address: string }) {
             }}
           />
         ) : (
-          <Button
-            aria-live="polite"
+          <CopyButton
+            text={address}
             className="w-full rounded-xl text-base"
-            onClick={() => {
-              void copy();
+            onRefused={() => {
+              setManual(true);
             }}
           >
-            {state === "copied" ? (
-              <>
-                <Check aria-hidden="true" className="size-4" />{" "}
-                {t("app.friend.copied")}
-              </>
-            ) : (
-              <>
-                <Copy aria-hidden="true" className="size-4" />{" "}
-                {t("app.friend.copy")}
-              </>
-            )}
-          </Button>
+            {t("app.friend.copy")}
+          </CopyButton>
         )}
       </div>
     </main>

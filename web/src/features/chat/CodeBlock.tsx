@@ -2,7 +2,7 @@ import { createContext, use, type ReactNode } from "react";
 
 import { codeSource } from "../../ui";
 import { copyText } from "../../copyText";
-import { CopyButton } from "./CopyButton";
+import { CornerCopyButton } from "./CornerCopyButton";
 
 /** Whether more of the message around may still come, or is still to show. */
 export const Writing = createContext(false);
@@ -42,7 +42,7 @@ export function CodeBlock({
         <code>{children}</code>
       </pre>
       {text !== null && text !== "" && (closed || !use(Writing)) ? (
-        <CopyButton label="chat.copy.code" copy={() => copyText(text)} />
+        <CornerCopyButton label="chat.copy.code" copy={() => copyText(text)} />
       ) : null}
     </div>
   );

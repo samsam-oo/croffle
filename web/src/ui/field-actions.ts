@@ -139,7 +139,7 @@ function usual(letter: string): string {
 }
 
 /**
- * Cut, Copy, Paste and Select all, as far as `field` allows them now. A
+ * Cut, Copy and Paste, and but for a message Select all, as far as `field` allows them now. A
  * password, or a field marked `data-secret`, is never copied from, also while
  * it shows. `notify` tells what did not work.
  */
@@ -200,7 +200,8 @@ export function fieldActions(
           },
         ]
       : []),
-    ...(filled
+    // A message is short enough to do without it, or has its keys.
+    ...(filled && !field.matches("[data-chat-composer]")
       ? [
           {
             label: t("menu.selectAll"),

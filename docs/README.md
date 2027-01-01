@@ -764,6 +764,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; extends 0403; no new UI |
 | [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |
 | [0431](adr/0431-questions-without-a-deadline.md) | Questions without a deadline | proposed; owner direction 2027-01-01; durable cards and late answers |
+| [0428](adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md) | The chat list by touch, and a menu for each place | proposed; owner directions with confirmed drafts, 2027-01-01: the ring on a chat's picture for replies too, a long press instead of the "…" button, copy buttons that keep their size, a menu for each place and none on an empty one; the folder dialog, what a refused copy does and places outside the drafts drafted; amends 0355, 0366 and 0398 in part |
+| [0438](adr/0438-new-chat-composer-and-the-phone-keyboard.md) | New chat's composer at the bottom, and the phone's keyboard | proposed; owner directions 2027-01-01: on a phone New chat's large composer right above the keyboard, Enter adds a line on an iPhone and iPad, "Jump to latest" keeps the keyboard; an attached iPad keyboard, further fields and the place of errors drafted; amends 0377 and 0059 in part |
 
 ## Adding an ADR
 

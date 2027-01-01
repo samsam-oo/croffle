@@ -4,10 +4,11 @@ import {
   CircleAlert,
   Folder,
   FolderPlus,
-  MessageSquare,
+  MessageCirclePlus,
   MessageSquarePlus,
   Pencil,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
 import {
@@ -55,9 +56,8 @@ import {
   useQuickActions,
   useShortcuts,
   useWorkspaceShortcut,
-  type QuickAction,
 } from "../../ui";
-import { canFork, chatActions } from "./chatActions";
+import { chatActions } from "./chatActions";
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatListOptions, ListOption } from "./ChatListOptions";
 import { FolderFaces } from "./FolderHead";
@@ -83,6 +83,7 @@ import {
   keyItem,
   recipients,
   search,
+  landingChanges,
   type ChatState,
   type RowKey,
   type Section,
@@ -97,13 +98,23 @@ import {
 } from "./summary";
 import {
   changeProblem,
-  forkProblem,
   organizeProblem,
   searchKey,
   undoProblem,
 } from "./TreeDialogModel";
-import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
-import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
+import {
+  MoveDialog,
+  TreeDialogs,
+  type MoveTarget,
+  type TreeDialog,
+} from "./TreeDialogs";
+import {
+  isWork,
+  LiftedRow,
+  TreeRow,
+  type QuickEvent,
+  type RowActions,
+} from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
 import { UpdateNotice } from "./UpdateNotice";
 import { useTreeDrag, type Mark, type TreeDragProps } from "./useTreeDrag";
@@ -394,7 +405,8 @@ function Slot({ name }: { readonly name: keyof Slots }) {
  * folders by topic and put folders first at every level. It, archiving and
  * hiding can be undone from the notice they leave at the bottom of the list;
  * that no chats were related goes away by itself.
- * Rows open chats; their actions rename, fork, pin, hide, and archive.
+ * Rows open chats; their actions rename, move, pin, hide, and archive. A chat
+ * is forked from the menu of its name.
  * A fork stands right under the chat it was copied from while both are in
  * the same place, and moves with it.
  * Dragging reorders rows and moves chats, shared rooms and folders.
@@ -589,11 +601,12 @@ interface RowActs {
     section: Section | null,
     mouseClick: boolean,
   ) => void;
-  readonly quick: (
-    event: QuickEvent,
-    actions: () => readonly QuickAction[],
-  ) => void;
-  readonly actions: (chat: ChatRoom, key: RowKey) => readonly QuickAction[];
+  readonly quick: (event: QuickEvent, actions: RowActions) => void;
+  readonly actions: (
+    chat: ChatRoom,
+    key: RowKey,
+    touch: boolean,
+  ) => ReturnType<RowActions>;
   readonly rename: (chat: ChatRoom) => void;
   readonly archive: (chat: ChatRoom, key: RowKey) => void;
   readonly bind: (item: ChatRoot) => TreeDragProps;
@@ -660,6 +673,11 @@ const ChatRow = memo(function ChatRow({
       : { heading: thread.title, aside: thread.aside };
   const log = summary?.moods ?? NO_MOODS;
   const settled = useSettled({ chat: chat.id, log, offline });
+  const work = isWork(state)
+    ? state
+    : jobs === undefined
+      ? undefined
+      : "working";
   return (
     <TreeRow
       rowKey={key}
@@ -679,10 +697,10 @@ const ChatRow = memo(function ChatRow({
             {...recipients(chat, names)}
             large={!compact && !under}
             {...rowFaces(log, asking, settled, offline)}
-            running={jobs !== undefined}
+            work={work}
           />
         ) : (
-          <ThreadAvatar thread={thread} large={!compact} />
+          <ThreadAvatar thread={thread} large={!compact} work={work} />
         )
       }
       current={current}
@@ -713,7 +731,9 @@ const ChatRow = memo(function ChatRow({
               "data-drop-key": key,
             }
       }
-      actions={() => acts.actions(chat, key)}
+      actions={
+        canChange ? (touch) => acts.actions(chat, key, touch) : undefined
+      }
       onActivate={(mouseClick) => {
         acts.activate(chat, section, mouseClick);
       }}
@@ -787,6 +807,8 @@ const RosterList = memo(function RosterList({
   const scroller = useRef<HTMLDivElement>(null);
   const firstPin = useRef<HTMLHeadingElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
+  /** The chat whose folder is being chosen. */
+  const [moving, setMoving] = useState<number | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   /** Counts the notices: a new one starts its strip from the beginning. */
@@ -1240,28 +1262,6 @@ const RosterList = memo(function RosterList({
     run([{ op: "pin", id, pinned: !pinned }]);
   };
 
-  const forking = useRef(false);
-  /** Copies all of a chat and opens the copy. */
-  const fork = ({ id }: ChatRoom) => {
-    const { branches } = engine;
-    if (branches === undefined || branches === null || forking.current) return;
-    forking.current = true;
-    setProblem(null);
-    void branches
-      .fork(BigInt(id), 0n)
-      .then(
-        (forked) => {
-          onSelect(Number(forked), wide);
-        },
-        (error: unknown) => {
-          setProblem({ error, explain: forkProblem });
-        },
-      )
-      .finally(() => {
-        forking.current = false;
-      });
-  };
-
   // Only the chat on screen.
   const reading =
     canChange && readingId !== null
@@ -1292,63 +1292,115 @@ const RosterList = memo(function RosterList({
         },
   );
 
-  const rowActions = (chat: ChatRoom, key: RowKey): readonly QuickAction[] => {
-    const open: QuickAction = {
-      label: t("menu.openChat"),
-      icon: MessageSquare,
-      onSelect: () => {
-        onSelect(chat.id);
+  /** Moves a chat to the end of a folder, or with null out of all of them. */
+  const moveTo = (item: ChatRoot, folderId: number | null) => {
+    const folder = folderId === null ? null : explorer.folders.get(folderId);
+    const changes = landingChanges(explorer, item, {
+      section: folderId ?? "loose",
+      beside: null,
+      after: true,
+    });
+    if (folder === undefined || changes.length === 0) return;
+    run(changes, {
+      text: () => {
+        const title = explorer.titleOf(item) ?? t("roster.move.thisItem");
+        return folder === null
+          ? t("roster.move.out", { title })
+          : t("roster.move.into", { title, place: folder.title });
       },
-    };
-    if (!canChange) return [open];
+    });
+    if (folderId !== null) reveal(folderId);
+  };
+
+  const movingFrom =
+    moving === null ? null : explorer.sectionOf({ kind: "chat", id: moving });
+  /** Every folder in the order of the list, after the place outside them. */
+  const moveTargets = (): readonly MoveTarget[] => {
+    const within = (section: Section, around: string): readonly MoveTarget[] =>
+      explorer.items(section).flatMap(({ kind, id }) => {
+        const folder = kind === "folder" ? explorer.folders.get(id) : undefined;
+        if (folder === undefined) return [];
+        const label = `${around}${folder.title}`;
+        return [{ id, label }, ...within(id, `${label} / `)];
+      });
     return [
-      open,
-      ...chatActions(chat, {
-        rename: () => {
-          rename("chat", chat.id);
-        },
-        fork: canFork(chat, engine)
-          ? () => {
-              fork(chat);
-            }
-          : undefined,
-        togglePin: () => {
-          togglePin(chat);
-        },
-        relist: () => {
-          relist(chat, chat.hidden !== true, key);
-        },
-        archive: () => {
-          archiveChat(chat, key);
-        },
-      }),
+      { id: null, label: t("roster.move.outside") },
+      ...within("loose", ""),
     ];
   };
 
-  const folderActions = (folder: ChatFolder) => (): readonly QuickAction[] =>
-    canChange
+  const rowActions = (
+    chat: ChatRoom,
+    key: RowKey,
+    touch: boolean,
+  ): ReturnType<RowActions> => {
+    const actions = chatActions(chat, {
+      rename: () => {
+        rename("chat", chat.id);
+      },
+      move:
+        explorer.folders.size > 0 &&
+        explorer.sectionOf({ kind: "chat", id: chat.id }) !== null
+          ? () => {
+              setMoving(chat.id);
+            }
+          : undefined,
+      togglePin: () => {
+        togglePin(chat);
+      },
+      relist: () => {
+        relist(chat, chat.hidden !== true, key);
+      },
+      archive: () => {
+        archiveChat(chat, key);
+      },
+    });
+    const pin = touch ? actions.findIndex(({ id }) => id === "pin") : -1;
+    // Under a finger the pin comes first and nothing stands apart.
+    return touch
       ? [
-          {
-            label: t("menu.rename"),
-            icon: Pencil,
-            onSelect: () => {
-              rename("folder", folder.id);
-            },
-          },
-          {
-            label: t("menu.archive"),
-            icon: Archive,
-            onSelect: () => {
-              archive(
-                "folder",
-                folder.id,
-                () => folder.title,
-                folderKey(folder.id),
-              );
-            },
-          },
+          ...actions.slice(Math.max(pin, 0), pin + 1),
+          ...actions.filter((_, at) => at !== pin),
         ]
-      : [];
+      : actions.map((action) =>
+          action.id === "archive" ? { ...action, apart: true } : action,
+        );
+  };
+
+  const folderActions =
+    (folder: ChatFolder): RowActions =>
+    (touch) => [
+      ...(canStart
+        ? [
+            {
+              label: t("roster.newChat"),
+              icon: MessageCirclePlus,
+              onSelect: onNewChat,
+            },
+          ]
+        : []),
+      {
+        label: t("menu.rename"),
+        icon: Pencil,
+        onSelect: () => {
+          rename("folder", folder.id);
+        },
+      },
+      { label: t("roster.organize"), icon: Sparkles, onSelect: organize },
+      {
+        label: t("menu.archive"),
+        icon: Archive,
+        apart: !touch,
+        onSelect: () => {
+          archive(
+            "folder",
+            folder.id,
+            () => folder.title,
+            folderKey(folder.id),
+          );
+        },
+      },
+    ];
 
   const results = query.trim() === "" ? null : search(explorer, names, query);
   const drag = useTreeDrag({
@@ -1359,6 +1411,21 @@ const RosterList = memo(function RosterList({
     closed,
     expand: reveal,
     apply: run,
+    hold: (item, row) => {
+      const chat = item.kind === "chat" && explorer.chats.get(item.id);
+      const folder = item.kind === "folder" && explorer.folders.get(item.id);
+      if (chat) {
+        return quick.hold(
+          row,
+          () => rowActions(chat, itemKey(item), true),
+          "start",
+        );
+      }
+      if (folder) {
+        return quick.hold(row, () => folderActions(folder)(true), "start");
+      }
+      return null;
+    },
   });
   /** A list row's drag state and props. */
   const dragOf = (item: ChatRoot) => {
@@ -1371,11 +1438,8 @@ const RosterList = memo(function RosterList({
     };
   };
 
-  const openQuick = (
-    event: QuickEvent,
-    actions: () => readonly QuickAction[],
-  ) => {
-    quick.open(event, actions);
+  const openQuick = (event: QuickEvent, actions: RowActions) => {
+    quick.open(event, () => actions("touches" in event), { lift: "start" });
   };
 
   const now: RowActs = {
@@ -1488,15 +1552,6 @@ const RosterList = memo(function RosterList({
           openRoom(id, mouseClick);
         }}
         onQuick={openQuick}
-        actions={() => [
-          {
-            label: t("menu.openChat"),
-            icon: MessageSquare,
-            onSelect: () => {
-              openRoom(id);
-            },
-          },
-        ]}
       />
     );
   };
@@ -1579,7 +1634,7 @@ const RosterList = memo(function RosterList({
         jobs={open ? undefined : totals.jobs.get(folder.id)}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
-        actions={folderActions(folder)}
+        actions={canChange ? folderActions(folder) : undefined}
         groupLabel={t("roster.folder.contents", { folder: folder.title })}
         onActivate={() => {
           fold(folder.id, !open);
@@ -2449,6 +2504,26 @@ const RosterList = memo(function RosterList({
             shared={sharedRename(dialog)}
             onClose={() => {
               setDialog(null);
+            }}
+          />
+        )}
+      </DialogExit>
+      <DialogExit>
+        {movingFrom === null || moving === null ? null : (
+          <MoveDialog
+            targets={moveTargets()}
+            current={
+              movingFrom === "loose"
+                ? null
+                : movingFrom === "pinned"
+                  ? undefined
+                  : movingFrom
+            }
+            onMove={(folderId) => {
+              moveTo({ kind: "chat", id: moving }, folderId);
+            }}
+            onClose={() => {
+              setMoving(null);
             }}
           />
         )}

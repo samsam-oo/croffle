@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
@@ -728,6 +729,22 @@ describe("Conversation history", () => {
     fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
     expect(log()).toHaveFocus();
+  });
+
+  it("goes back to the latest messages without closing the keyboard", async () => {
+    const loaded = history({ events: messages(101, 110), newer: true });
+    render(<Conversation engine={engineWith(messages(301, 302))} bot={bot} />);
+    scrollTo(300);
+    const field = screen.getByRole("textbox", { name: "Message" });
+    field.focus();
+    const lost = vi.fn();
+    field.addEventListener("blur", lost);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Jump to latest" }));
+    expect(loaded.jumpToLatest).toHaveBeenCalledTimes(1);
+    expect(field).toHaveFocus();
+    expect(lost).not.toHaveBeenCalled();
   });
 
   it("steps once per edge in a full short log, even when another page leaves both ends in reach", () => {
@@ -1909,7 +1926,11 @@ describe("Conversation opened by a link to a message", () => {
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       return items;
     };
-    expect(menuOf("It is noon.")).toEqual(["Reply", "Copy", "Copy link"]);
-    expect(menuOf("Checking.")).toEqual(["Copy"]);
+    expect(menuOf("It is noon.")).toEqual([
+      "Reply",
+      "Copy message",
+      "Copy link",
+    ]);
+    expect(menuOf("Checking.")).toEqual(["Copy message"]);
   });
 });

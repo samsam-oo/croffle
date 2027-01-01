@@ -1,4 +1,4 @@
-import { Check, CircleQuestionMark, Copy, ExternalLink } from "lucide-react";
+import { Check, CircleQuestionMark, ExternalLink } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -13,6 +13,7 @@ import {
   Button,
   buttonVariants,
   Checkbox,
+  CopyButton,
   cn,
   DialogBody,
   DialogCancel,
@@ -90,10 +91,10 @@ function secretsFailure(
 }
 
 /**
- * Copies `value` where the browser allows it, and says so; otherwise there is
- * no button. `onSelect` selects the text when the browser refuses.
+ * Copies `value` where the browser allows it; otherwise there is no button.
+ * `onSelect` selects the text when the browser refuses.
  */
-function CopyButton({
+function CopyValue({
   label,
   value,
   onSelect,
@@ -102,33 +103,19 @@ function CopyButton({
   readonly value: string;
   readonly onSelect: () => void;
 }) {
-  const [notice, setNotice] = useState<PlainKey | null>(null);
   if (!window.isSecureContext || !("clipboard" in navigator)) return null;
   return (
-    <span className="flex shrink-0 flex-wrap items-center gap-2">
-      <Button
-        variant="secondary"
-        size="sm"
-        aria-label={label}
-        onClick={() => {
-          navigator.clipboard.writeText(value).then(
-            () => {
-              setNotice("channels.copied");
-            },
-            () => {
-              onSelect();
-              setNotice("channels.copyFailed");
-            },
-          );
-        }}
-      >
-        <Copy aria-hidden="true" className="size-4" />
-        {t("channels.copy")}
-      </Button>
-      <span role="status" className="text-xs text-muted-foreground">
-        {notice === null ? null : t(notice)}
-      </span>
-    </span>
+    <CopyButton
+      variant="secondary"
+      size="sm"
+      className="self-start"
+      aria-label={label}
+      text={value}
+      failed={t("channels.copyFailed")}
+      onRefused={onSelect}
+    >
+      {t("channels.copy")}
+    </CopyButton>
   );
 }
 
@@ -159,7 +146,7 @@ export function CopyText({
       >
         {value}
       </code>
-      <CopyButton
+      <CopyValue
         label={t("channels.copyOf", { label: label.toLowerCase() })}
         value={value}
         onSelect={select}
@@ -411,7 +398,7 @@ export function SecretFields({
         }}
       />
       {hook && value.token !== "" ? (
-        <CopyButton
+        <CopyValue
           // A new secret has not been copied yet.
           key={value.token}
           label={t("channels.secret.signing.copy")}

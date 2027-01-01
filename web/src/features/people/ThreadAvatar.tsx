@@ -1,5 +1,5 @@
 import { BotAvatar } from "../bots/BotAvatar";
-import { AvatarStack, ChatAvatar } from "../roster/ChatAvatar";
+import { AvatarStack, ChatAvatar, type Work } from "../roster/ChatAvatar";
 import { ProfileAvatar } from "./ProfileAvatar";
 import type { SharedThread } from "./threads";
 
@@ -7,13 +7,21 @@ import type { SharedThread } from "./threads";
 export function ThreadAvatar({
   thread,
   large = false,
+  work,
 }: {
   readonly thread: SharedThread;
   readonly large?: boolean;
+  /** What goes on in the chat; see `ChatAvatar`. */
+  readonly work?: Work | undefined;
 }) {
   if (thread.directOwner !== undefined && thread.bots !== undefined)
     return (
-      <ChatAvatar names={thread.bots} botIds={thread.botIds} large={large} />
+      <ChatAvatar
+        names={thread.bots}
+        botIds={thread.botIds}
+        large={large}
+        work={work}
+      />
     );
   const { peers } = thread;
   const bot = thread.bots?.[0];
@@ -42,6 +50,7 @@ export function ThreadAvatar({
           />
         ) : undefined
       }
+      work={work}
     />
   );
 }

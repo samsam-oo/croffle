@@ -64,6 +64,8 @@ export default {
   "roster.move.first": "{title} is already first.",
   "roster.move.into": "Moved {title} into {place}.",
   "roster.move.last": "{title} is already last.",
+  "roster.move.out": "Moved {title} out of its folder.",
+  "roster.move.outside": "Outside folders",
   "roster.move.pinned": "Pinned {title}.",
   "roster.move.refused": "Can't move {title} here.",
   "roster.move.thisItem": "This item",
