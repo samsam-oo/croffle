@@ -1,11 +1,7 @@
 import type { Area } from "../messages";
 
 export default {
-  "jobs.title": "백그라운드 작업",
-  "jobs.strip": "백그라운드 작업 {count}개 실행 중",
   "jobs.running": "작업 {count}개 실행 중",
-  "jobs.keepTalking": "작업 중에도 {name} 계속 대화할 수 있어요.",
-  "jobs.keepTalkingGroup": "작업 중에도 계속 대화할 수 있어요.",
   "jobs.unnamed": "백그라운드 작업 {id}",
   "jobs.runs": "실행 중",
   "jobs.stopping": "멈추는 중",

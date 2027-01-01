@@ -45,6 +45,7 @@ export {
   useUnsaved,
   type DialogContentProps,
   type DialogSize,
+  type SheetStops,
 } from "./dialog";
 export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";

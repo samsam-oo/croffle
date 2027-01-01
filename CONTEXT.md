@@ -123,7 +123,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   authority. The engine schedules questions and unread completions; devices
   have [RPC actions and paged progress](docs/rpc.md#coding-workers).
   Migration `0210`; [upgrade and node setup](README.md#coding-workers).
-  This is the backend, not the activity panel.
+  The screens (owner directions with confirmed drafts, details in proposed
+  [0436](docs/adr/0436-coding-work-beside-and-below-the-chat.md)): chips above
+  the message field that open a sheet on a phone, and tabs beside the browser's
+  on a computer. Approval, questions, further instructions and Stop are only in
+  the work itself; changed files and output are folded and read when opened.
+  Needs a new engine; with an older one nothing is shown. An approval sends no
+  push message. Not verified with a real Claude Code login, on real phones, in
+  Safari or in the native apps.
 
 - **Reading in chats** (owner-directed 2027-01-01 with confirmed drafts; details
   drafted in proposed [0432](docs/adr/0432-archived-chats-open-read-only.md) and
@@ -433,8 +440,9 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 - **Background commands in the app** (owner-directed 2026-12-30 with an approved
   picture; Stop and names decided by the owner; details drafted in proposed
-  [0366](docs/adr/0366-background-commands-in-the-app.md)): a strip above the
-  message field lists what runs in the chat with its log and Stop, a line says
+  [0366](docs/adr/0366-background-commands-in-the-app.md)): chips above the
+  message field show what runs in the chat and open its log with Stop
+  ([0436](docs/adr/0436-coding-work-beside-and-below-the-chat.md)), a line says
   how each ended, and the chat list shows a ring and the number. The bot names
   each command in `/job start`; the name and times are in `job_state` events, the
   command and output are not. Stop in the app starts no turn. Migration `0169`.

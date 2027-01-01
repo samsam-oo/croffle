@@ -36,7 +36,7 @@ function update(update){send({method:'session/update',params:{sessionId:'s',upda
  update({...edit,status:'completed',title:'Edit'});
  const patch={...edit,content:[{type:'diff',path:'a',oldText:'a\nb\nc',newText:'a\nx\ny\nc'}]};
  update(patch);update(patch);
- update({...edit,content:[{type:'content',content:{type:'text',text:'가'.repeat(10000)}}]});
+ update({...edit,content:[{type:'content',content:{type:'text',text:'가'.repeat(10000)+'end'}}]});
  for(const text of ['all',' done'])update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
  process.stdout.write('{"jsonrpc":');process.stdout.write('"2.0","id":'+task.id+',"result":{"stopReason":"end_turn"}}\n');
  const follow=await read();assert.match(follow.params.prompt[0].text,/second$/);assert.equal(follow.params.sessionId,'s');
@@ -102,7 +102,8 @@ async fn real_stdio_permissions_questions_diffs_and_warm_follow_up() {
         );
         let output = event(&mut w, "output").await;
         assert_eq!(output["cut"], true);
-        assert_eq!(output["size"], 30000);
+        assert_eq!(output["size"], 30003);
+        assert!(output["text"].as_str().expect("text").ends_with("가end"));
         assert!(output.to_string().len() <= 24576);
         assert_eq!(event(&mut w, "done").await["text"], "all done");
         w.input

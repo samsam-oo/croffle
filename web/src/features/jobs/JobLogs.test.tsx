@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { ChatEvent } from "../connection";
+import { WorkChips } from "../work/WorkChips";
 import { JobLogs } from "./JobLogs";
 import type { JobState } from "./jobs";
-import { JobStrip } from "./JobStrip";
 import { JobStore } from "./store";
 import { POLL_MS } from "./useJobLog";
 import { JobsContext } from "./useJobs";
@@ -39,7 +39,7 @@ function show(store: JobStore) {
   return render(
     <JobsContext value={store}>
       <JobLogs visible>
-        <JobStrip sessionId={10n} bot="Scout" nameOf={() => "Scout"} visible />
+        <WorkChips sessionId={10n} bot="Scout" nameOf={() => "Scout"} visible />
       </JobLogs>
     </JobsContext>,
   );
@@ -70,7 +70,7 @@ const wait = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
-const strip = () => screen.queryByRole("region", { name: "Background tasks" });
+const strip = () => screen.queryByRole("region", { name: "Work" });
 const press = (name: string) => {
   fireEvent.click(screen.getByRole("button", { name }));
   return wait(0);
@@ -88,56 +88,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("the strip", () => {
-  it("lists what runs with what ended since, and goes with the last", async () => {
+describe("the chips", () => {
+  const chips = () =>
+    screen.getAllByRole("listitem").map((row) => row.textContent);
+
+  it("show what runs with what ended since, and go with the last", async () => {
     const store = new JobStore("key");
     tell(store, 1, "running");
     tell(store, 2, "running", { name: "Images", started: NOW - 3000 });
     tell(store, 3, "succeeded", { name: "Texts", started: NOW - 43_000 });
     tell(store, 4, "failed", { name: "Old", ended: NOW - 90_000 });
     show(store);
-    expect(strip()).toHaveTextContent("2 background tasks running1m 00s");
-    await press("2 background tasks running");
-    expect(
-      screen.getAllByRole("listitem").map((row) => row.textContent),
-    ).toEqual([
-      "Links1m 00sView logStopConfirm",
-      "Images3sView logStopConfirm",
-      "TextsDone · 38sView logStopConfirm",
-    ]);
+    expect(chips()).toEqual(["Links1m 00s", "Images3s", "TextsDone · 38s"]);
     await wait(1000);
     expect(strip()).toHaveTextContent("1m 01s");
     tell(store, 1, "succeeded");
     tell(store, 2, "stopped");
     expect(strip()).toBeNull();
-    // The next one finds it closed.
-    tell(store, 5, "running");
-    expect(screen.queryByRole("listitem")).toBeNull();
-  });
-
-  it("stops once after asking, and tells a failure in the row", async () => {
-    const store = new JobStore("key");
-    tell(store, 1, "running");
-    show(store);
-    await press("1 background task running");
-    answers = () => Response.json({ error: "unavailable" }, { status: 503 });
-    await press("Stop: Links");
-    expect(fetched).not.toHaveBeenCalled();
-    await wait(300);
-    await press("Confirm: Stop: Links");
-    const row = screen.getByRole("listitem");
-    expect(within(row).getByRole("alert")).toHaveTextContent(
-      "Could not stop it. Try again.",
-    );
-    answers = () => Response.json(job("stopping"));
-    await press("Stop: Links");
-    await wait(300);
-    await press("Confirm: Stop: Links");
-    expect(screen.queryByRole("alert")).toBeNull();
-    const button = screen.getByRole("button", { name: "Stopping: Links" });
-    expect(button).toHaveAttribute("aria-disabled", "true");
-    fireEvent.click(button);
-    expect(fetched).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -147,8 +114,8 @@ describe("the log", () => {
   async function open(store: JobStore) {
     tell(store, 1, "running");
     show(store);
-    await press("1 background task running");
-    await press("View log: Links");
+    fireEvent.click(screen.getByRole("button", { name: /^Links/u }));
+    await wait(0);
   }
 
   it("goes on while it runs in sight, and stays when the strip goes", async () => {
@@ -200,6 +167,26 @@ describe("the log", () => {
     answers = () => Response.json(answer);
     await open(new JobStore("key"));
     expect(within(dialog()).getByText(text)).toBeVisible();
+  });
+
+  it("stops the command once after asking, and tells a failure", async () => {
+    await open(new JobStore("key"));
+    fetched.mockClear();
+    answers = () => Response.json({ error: "unavailable" }, { status: 503 });
+    await press("Stop: Links");
+    expect(fetched).not.toHaveBeenCalled();
+    await wait(300);
+    await press("Confirm: Stop: Links");
+    expect(within(dialog()).getAllByRole("alert").at(-1)).toHaveTextContent(
+      "Could not stop it. Try again.",
+    );
+    answers = () => Response.json(job("stopping"));
+    await press("Stop: Links");
+    await wait(300);
+    await press("Confirm: Stop: Links");
+    expect(
+      screen.getByRole("button", { name: "Stopping: Links" }),
+    ).toHaveAttribute("aria-disabled", "true");
   });
 
   it("keeps what it has when an update fails, and can try again", async () => {

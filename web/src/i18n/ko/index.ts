@@ -35,6 +35,7 @@ import skills from "./skills";
 import ui from "./ui";
 import usage from "./usage";
 import vault from "./vault";
+import work from "./work";
 
 /** Loaded only for Korean; see ../locale.ts. */
 export const ko = {
@@ -74,4 +75,5 @@ export const ko = {
   ...ui,
   ...usage,
   ...vault,
+  ...work,
 } satisfies Catalog;

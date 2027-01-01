@@ -1,37 +1,6 @@
-import { useContext } from "react";
-
 import { useT } from "../../i18n";
-import { Button, cn, ConfirmButton } from "../../ui";
-import { OpenLogContext, useJobLogs, type Stopping } from "./useJobs";
-
-/** Opens the log of a command; nothing where the engine has none to show. */
-export function LogButton({
-  id,
-  name,
-  className,
-}: {
-  readonly id: number;
-  /** What the command is called, for assistive technology. */
-  readonly name: string;
-  readonly className?: string;
-}) {
-  const t = useT();
-  const openLog = useContext(OpenLogContext);
-  return useJobLogs() ? (
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-haspopup="dialog"
-      aria-label={t("jobs.viewLogOf", { name })}
-      onClick={(event) => {
-        openLog(id, event.currentTarget);
-      }}
-      className={cn("font-normal", className)}
-    >
-      {t("jobs.viewLog")}
-    </Button>
-  ) : null;
-}
+import { cn, ConfirmButton } from "../../ui";
+import type { Stopping } from "./useJobs";
 
 /**
  * Asks a running command to stop, on the second press. It keeps the focus

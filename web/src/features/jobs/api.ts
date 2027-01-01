@@ -21,6 +21,8 @@ export interface JobList {
   /** The answer is at least as new as this event. */
   readonly cursor: bigint;
   readonly jobs: readonly Job[];
+  /** The engine has coding sessions (features/work); absent from older ones. */
+  readonly coding: boolean;
 }
 
 export interface JobLog {
@@ -72,6 +74,7 @@ export async function listJobs(
   return {
     cursor: int64(fields["cursor"]),
     jobs: list(fields["jobs"] ?? null).map(job),
+    coding: flag(fields["acp"] ?? false),
   };
 }
 

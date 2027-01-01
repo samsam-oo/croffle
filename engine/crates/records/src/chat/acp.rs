@@ -51,6 +51,7 @@ enum Action {
         id: i64,
         before: Option<i64>,
         limit: Option<i64>,
+        files: Option<i64>,
     },
     Body {
         id: i64,
@@ -74,6 +75,10 @@ enum Action {
         id: i64,
         request_id: i64,
     },
+    Delegate {
+        id: i64,
+        request_id: i64,
+    },
     Decide {
         id: i64,
         request_id: i64,
@@ -86,7 +91,7 @@ enum Action {
 
 pub async fn post(State(state): State<Services>, method: RpcMethod, request: Request) -> Response {
     use RpcMethod::*;
-    let op = match method {
+    let mut op = match method {
         AcpList => "list",
         AcpDetail => "detail",
         AcpBody => "body",
@@ -101,10 +106,17 @@ pub async fn post(State(state): State<Services>, method: RpcMethod, request: Req
         Ok(d) => d,
         Err(e) => return http::fault(e),
     };
-    let value = match api::read_json_within(request, MAX_BYTES).await {
+    let mut value: Value = match api::read_json_within(request, MAX_BYTES).await {
         Ok(v) => v,
         Err(response) => return response,
     };
+    // The user's answer may be that the bot answers.
+    if op == "answer"
+        && let Some(fields) = value.as_object_mut()
+        && fields.remove("delegate").is_some_and(|v| v == true)
+    {
+        op = "delegate";
+    }
     match execute(&state.pool, &state.nodes, device, None, op, value).await {
         Ok(body) => api::respond(StatusCode::OK, &body),
         Err(e) => http::fault(e),
@@ -231,7 +243,8 @@ pub async fn execute(
         | Action::Stop { id }
         | Action::Link { id, .. }
         | Action::Instruct { id, .. }
-        | Action::Escalate { id, .. } => id,
+        | Action::Escalate { id, .. }
+        | Action::Delegate { id, .. } => id,
     };
     let row:Session=sqlx::query_as("SELECT bot_id,node_id,state,pending,bot_answers,cardinality(queued) AS queued, ended_at > now()-interval '9 minutes' AS warm FROM croffle.acp_sessions WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?.ok_or(Fault::Invalid)?;
@@ -274,6 +287,13 @@ pub async fn execute(
         .await?;
     }
     let result = match action {
+        Action::Detail {
+            files: Some(offset),
+            before: None,
+            limit: None,
+            ..
+        } if origin.is_none() => return read::files(&mut tx, id, offset).await,
+        Action::Detail { files: Some(_), .. } => return Err(Fault::Invalid),
         Action::Detail { before, limit, .. } => {
             let answer = read::detail(&mut tx, id, before, limit, origin.is_some()).await?;
             if origin.is_some() && matches!(row.state.as_str(), "done" | "failed") {
@@ -336,6 +356,14 @@ pub async fn execute(
             escalate(&mut tx, id).await?;
             json!({"ok":true})
         }
+        Action::Delegate { request_id, .. } => {
+            if origin.is_some() {
+                return Err(Fault::Forbidden);
+            }
+            row.request("question", request_id)?;
+            sqlx::query("UPDATE croffle.acp_sessions SET state='bot_question',pending=pending||'{\"delegated\":true}',wake=true,wake_turn=NULL,updated_at=now() WHERE id=$1").bind(id).execute(&mut *tx).await?;
+            json!({"ok":true})
+        }
         Action::Answer {
             request_id,
             text,
@@ -344,12 +372,17 @@ pub async fn execute(
         } => {
             checked(&text, 4096)?;
             let by_bot = origin.is_some();
-            row.request(if by_bot { "bot_question" } else { "question" }, request_id)?;
+            let request =
+                row.request(if by_bot { "bot_question" } else { "question" }, request_id)?;
+            // The user left this one to the bot, whatever it is about.
+            let delegated = request["delegated"] == true;
             let mut step = Step::plain(if by_bot { "bot_answer" } else { "user_answer" }, &text);
             if by_bot {
                 let why = reason.as_deref().ok_or(Fault::Invalid)?;
                 checked(why, 512)?;
-                if row.bot_answers >= 3 || driver::protected(&text) || driver::protected(why) {
+                if !delegated
+                    && (row.bot_answers >= 3 || driver::protected(&text) || driver::protected(why))
+                {
                     return Err(Fault::Forbidden);
                 }
                 step.reason = reason;
@@ -357,7 +390,13 @@ pub async fn execute(
                 return Err(Fault::Invalid);
             }
             step.save(&mut tx, id).await?;
-            dispatch(&mut tx, id, json!({"op":"answer","text":text}), by_bot).await?;
+            dispatch(
+                &mut tx,
+                id,
+                json!({"op":"answer","text":text}),
+                by_bot && !delegated,
+            )
+            .await?;
             json!({"ok":true})
         }
         Action::Decide {

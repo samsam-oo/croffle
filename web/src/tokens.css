@@ -1587,6 +1587,29 @@
   }
 }
 
+/*
+ * A sheet that stops at two heights (`SheetStops`): about half of the screen,
+ * and then all of it. Half leaves room for what it is about above an open
+ * keyboard. Bound to the sheet, so it outweighs the sheet's own `max-h-full`.
+ */
+@utility dialog-sheet-stops {
+  &:is([data-variant="bottom-sheet"]) {
+    --whole: calc(100% - 0.5rem);
+    height: min(var(--whole), max(62%, 18rem + var(--keyboard-inset)));
+    max-height: var(--whole);
+
+    &[data-stop="full"] {
+      height: var(--whole);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        translate 300ms cubic-bezier(0.32, 0.72, 0, 1),
+        height 300ms cubic-bezier(0.32, 0.72, 0, 1);
+    }
+  }
+}
+
 /* A very long title scrolls beyond a fifth of the visible viewport. */
 @utility dialog-title-scroll {
   max-height: clamp(1.5rem, var(--viewport-height) * 0.2, 6rem);
@@ -1929,6 +1952,37 @@
     translate: 0 calc(50% + 1rem);
     scale: 1;
   }
+}
+
+/* Readable width of the work beside or over a chat (features/work). */
+@utility work-column {
+  width: 100%;
+  max-width: 52rem;
+}
+
+/* A button that is a whole line of a card, and the one at its foot. */
+@utility card-line {
+  &:is([data-slot="button"]) {
+    border-radius: 0;
+  }
+}
+
+@utility card-last-line {
+  &:is([data-slot="button"]) {
+    border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  }
+}
+
+/* The name on a chip of that row. */
+@utility chip-name {
+  max-width: 11rem;
+}
+
+/* The work over a message field as one row that scrolls sideways. */
+@utility chip-row {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
 
 /* Readable width of the chat thread and composer. */
@@ -2343,8 +2397,19 @@
  * the visible viewport where that is less, so the buttons below stay near.
  */
 @utility exact-request {
-  max-height: min(var(--exact-height, 16rem), var(--viewport-height) / 2);
+  max-height: min(
+    var(--exact-height, 16rem),
+    var(--viewport-height) * var(--exact-share, 0.5)
+  );
   scrollbar-gutter: stable;
+}
+
+/* The log of a command in a sheet over all of the screen takes the room. */
+@utility job-page {
+  &[data-full] {
+    --exact-height: calc(var(--viewport-height) - 16rem);
+    --exact-share: 1;
+  }
 }
 
 /*
@@ -2898,17 +2963,6 @@
   min-height: 2.75rem;
 }
 
-/* The two rows above the page, and the line right of the computer's tab. */
-@utility screen-bars {
-  row-gap: 0.375rem;
-}
-
-@utility screen-divider {
-  width: 1px;
-  height: 1rem;
-  background-color: color-mix(in srgb, var(--foreground) 16%, transparent);
-}
-
 /* An icon's button in the window: no larger on touch than a target has to be. */
 @utility screen-button {
   &:is(button) {
@@ -2967,23 +3021,48 @@
 }
 
 /*
- * A tab of the browser: the one in the picture is wider. Tabs shrink to a
- * readable rest, and only then their row scrolls.
+ * A tab in the window beside the chat, of the browser or of the work: as wide
+ * as its names, up to a limit. Tabs never shrink; their row scrolls.
  */
-@utility browser-tab {
-  flex: 0 1 auto;
-  width: 8.75rem;
-  min-width: 6rem;
+@utility window-tab {
+  flex: 0 0 auto;
+  max-width: 18rem;
+  height: 2.5rem;
+  border-top: 2px solid transparent;
+  border-right: 1px solid var(--border);
 
   &[data-shown="true"] {
-    width: 14rem;
-    min-width: 9rem;
+    border-top-color: var(--state-working);
+    background-color: var(--screen-window);
+
+    [data-control] & {
+      border-top-color: var(--warning);
+      background-color: transparent;
+    }
+  }
+
+  /* One of the work, whose page is the canvas of the app. */
+  &[data-work][data-shown="true"] {
+    background-color: var(--background);
+  }
+
+  @media (pointer: coarse) {
+    height: 2.75rem;
   }
 }
 
-/* The row of the browser's tabs: scrolls sideways, without a bar under it. */
-@utility browser-tabs {
+/* A button that fills such a tab, or the row of them, from edge to edge. */
+@utility window-tab-fill {
+  &:is([data-slot="button"]) {
+    align-self: stretch;
+    border-radius: 0;
+  }
+}
+
+/* The row of all tabs: scrolls sideways, without a scrollbar under it. */
+@utility window-tabs {
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 

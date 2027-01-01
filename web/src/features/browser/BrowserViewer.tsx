@@ -804,21 +804,41 @@ export function BrowserViewer({
         : layout === "small"
           ? {}
           : {
-              tabs:
-                page === null ? undefined : (
-                  <TabStrip
-                    {...tabActions}
-                    entering={forNewTab}
-                    onNew={() => {
-                      if (forNewTab) {
-                        stopEntering();
-                      } else {
-                        enterNewTab();
-                        address.current?.focus();
-                      }
-                    }}
-                  />
-                ),
+              ...(page === null
+                ? {}
+                : {
+                    tabs: <TabStrip {...tabActions} ownChat={chat} />,
+                    add: (
+                      <Tool
+                        icon={Plus}
+                        label={t("browser.newTab")}
+                        reason={reason}
+                        pressed={forNewTab}
+                        strong={held}
+                        onPress={() => {
+                          if (forNewTab) {
+                            stopEntering();
+                          } else {
+                            enterNewTab();
+                            address.current?.focus();
+                          }
+                        }}
+                      />
+                    ),
+                    listed: tabs.map((one) => ({
+                      key: one.id ?? String(one.index),
+                      title: tabName(one),
+                      detail: [t("screen.browser"), chatOf(one)]
+                        .filter((word) => word !== null)
+                        .join(" · "),
+                      current: one === tab,
+                      show: () => {
+                        if (one !== tab && tabActions.canShow) {
+                          showTab(one);
+                        }
+                      },
+                    })),
+                  }),
               navigation: (
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div

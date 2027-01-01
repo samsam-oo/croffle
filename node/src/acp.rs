@@ -299,6 +299,8 @@ impl Agent {
                 .len()
                 .max(value["size"].as_u64().unwrap_or(0) as usize)
                 .into();
+            // How a command ended tells more than how it began.
+            let ending = value["kind"] == "output";
             while value.to_string().len() > 24576 {
                 let Some(Value::String(text)) = value.get_mut("text") else {
                     return Err(INVALID);
@@ -306,7 +308,12 @@ impl Agent {
                 if text.is_empty() {
                     return Err("frame_limit");
                 }
-                text.truncate(text.floor_char_boundary(text.len() / 2));
+                let half = text.len() / 2;
+                if ending {
+                    text.drain(..text.ceil_char_boundary(half.max(1)));
+                } else {
+                    text.truncate(text.floor_char_boundary(half));
+                }
             }
         }
         self.events.send(value).await.map_err(|_| CRASH)

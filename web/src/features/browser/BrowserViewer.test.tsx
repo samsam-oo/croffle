@@ -1408,10 +1408,11 @@ describe("tabs of chats", () => {
       strip().getByRole("button", {
         name: "Example, Weekend trip, Working",
       }),
-    ).toHaveTextContent("ExampleWeekend trip");
+    ).toHaveTextContent(/^EExample$/);
+    // Only a tab of another chat shows whose it is.
     expect(
       strip().getByRole("button", { name: "Other, Rental car" }),
-    ).toBeInTheDocument();
+    ).toHaveTextContent("OtherRental car");
     expect(status()).toHaveTextContent("Ada Weekend trip Working");
     cleanup();
 

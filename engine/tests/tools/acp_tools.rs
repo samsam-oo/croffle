@@ -450,3 +450,99 @@ async fn acp_old_node_lost_worker_and_withdrawn_grant_are_terminal() {
     );
     s.harness.finish().await;
 }
+
+#[tokio::test]
+async fn acp_changed_files_are_summed_and_paged_apart_from_the_steps() {
+    let mut s = Setup::start_in(ApprovalMode::Auto).await;
+    let id = s.worker().await;
+    s.exchange("start", json!({})).await;
+    let edit = |file: &str, added: i64, removed: i64| json!({"kind":"diff","text":"+x\n","added":added,"removed":removed,"file":file});
+    let mut events = vec![edit("a.rs", 2, 1)];
+    events.extend((0..5).map(|n| edit(&format!("b{n}.rs"), 1, 0)));
+    events.push(edit("a.rs", 3, 4));
+    events.push(json!({"kind":"output","text":"one\ntwo"}));
+    events.push(json!({"kind":"output","text":"one\ntwo\n"}));
+    events.push(json!({"kind":"output","text":"end","size":90000,"cut":true}));
+    s.progress(json!(events)).await;
+    let detail = s.detail(id).await;
+    assert_eq!(detail["changed"], json!({"files":6,"added":10,"removed":5}));
+    let files = detail["files"].as_array().expect("files");
+    assert_eq!(files.len(), 4);
+    // The file of the latest edit comes first, with its edits in order.
+    let steps = detail["steps"].as_array().expect("steps");
+    assert_eq!(
+        files[0],
+        json!({"file":"a.rs","added":5,"removed":5,"edits":2,"steps":[steps[0]["id"],steps[6]["id"]]})
+    );
+    assert_eq!(files[1]["file"], "b4.rs");
+    let lines: Vec<_> = steps.iter().skip(7).map(|v| v["lines"].clone()).collect();
+    assert_eq!(lines, [json!(2), json!(2), Value::Null]);
+    let page = s
+        .device_action("detail", json!({"id":id,"files":4}))
+        .await
+        .expect("more files");
+    assert_eq!(page["files"][0]["file"], "b1.rs");
+    assert_eq!(page["files"].as_array().expect("page").len(), 2);
+    assert_eq!(page["more"], false);
+    // An older page repeats none of it, and the bot is told neither.
+    let older = s
+        .device_action("detail", json!({"id":id,"before":steps[9]["id"]}))
+        .await
+        .expect("older");
+    assert!(older.get("files").is_none());
+    let told = s.coding(json!({"op":"detail","id":id})).await;
+    assert!(told.get("files").is_none() && told["session"].get("chats").is_none());
+    assert!(
+        s.execute(&format!(
+            "/acp {}",
+            json!({"op":"detail","id":id,"files":0})
+        ))
+        .await
+        .is_err()
+    );
+    s.harness.finish().await;
+}
+
+#[tokio::test]
+async fn acp_user_may_leave_one_question_to_the_bot() {
+    let mut s = Setup::start_in(ApprovalMode::Auto).await;
+    let id = s.worker().await;
+    s.exchange("start", json!({})).await;
+    sqlx::query("UPDATE croffle.acp_sessions SET bot_answers=3 WHERE id=$1")
+        .bind(id)
+        .execute(s.pool())
+        .await
+        .expect("cap reached");
+    s.progress(json!([{"kind":"question","text":"What color?"}]))
+        .await;
+    let request = s.detail(id).await["session"]["pending"]["id"].clone();
+    let choice = json!({"id":id,"request_id":request});
+    assert!(
+        s.execute(&format!(
+            "/acp {}",
+            json!({"op":"delegate","id":id,"request_id":request})
+        ))
+        .await
+        .is_err()
+    );
+    s.device_action("delegate", choice.clone())
+        .await
+        .expect("left to the bot");
+    assert_eq!(
+        s.device_action("delegate", choice).await,
+        Err(Fault::Conflict)
+    );
+    assert_eq!(s.detail(id).await["session"]["state"], "bot_question");
+    assert_eq!(acp::pending(s.pool()).await.expect("wakes").len(), 1);
+    s.coding(json!({"op":"answer","id":id,"request_id":request,"text":"The brand color","reason":"Design guide"}))
+        .await;
+    assert_eq!(
+        s.exchange("answer", json!({})).await["text"],
+        "The brand color"
+    );
+    // The next one is the user's again.
+    s.progress(json!([{"kind":"question","text":"What color?"}]))
+        .await;
+    assert_eq!(s.detail(id).await["session"]["state"], "question");
+    s.harness.finish().await;
+}

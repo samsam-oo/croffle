@@ -1,10 +1,11 @@
-import { Plus, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { particle, t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
+import { useViewerCover } from "../screen/ViewerFrame";
 import type { BrowserTab } from "./session";
 import { TabIcon } from "./TabIcon";
 import { tabLabel, tabName } from "./tabs";
@@ -28,24 +29,26 @@ export interface TabActions {
   readonly onClose: (tab: BrowserTab) => void;
 }
 
-/** The browser's tabs beside each other, and the button for another one. */
+/**
+ * The browser's tabs beside each other, in the one row of the window's tabs,
+ * which scrolls. None is the current one while the work is in front.
+ */
 export function TabStrip({
   tabs,
   pictured,
   bot,
   chatOf,
+  ownChat,
   held,
   canShow,
   reason,
-  entering,
   onShow,
   onClose,
-  onNew,
 }: TabActions & {
-  /** The address for a new tab is being entered. */
-  readonly entering: boolean;
-  readonly onNew: () => void;
+  /** The chat the window is with, which its own tabs need not name. */
+  readonly ownChat: string;
 }) {
+  const { covered, uncover } = useViewerCover();
   const shown = useRef<HTMLDivElement>(null);
   const place = pictured === undefined ? -1 : tabs.indexOf(pictured);
 
@@ -53,89 +56,96 @@ export function TabStrip({
     const element = shown.current;
     if (
       place >= 0 &&
+      !covered &&
       element !== null &&
       typeof element.scrollIntoView === "function"
     ) {
       element.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
-  }, [place]);
+  }, [place, covered]);
 
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-1">
-      <div
-        role="group"
-        aria-label={t("browser.tabs")}
-        // Room for the outline of a focused tab, which scrolling cuts off.
-        className="-m-1 flex min-w-0 browser-tabs gap-1 p-1"
-      >
-        {tabs.map((tab) => {
-          const current = tab === pictured;
-          const name = tabName(tab);
-          const chat = chatOf(tab);
-          return (
-            <div
-              key={tab.id ?? tab.index}
-              ref={current ? shown : undefined}
-              data-shown={current}
+    <div
+      role="group"
+      aria-label={t("browser.tabs")}
+      className="flex shrink-0 items-stretch"
+    >
+      {tabs.map((tab) => {
+        const pictures = tab === pictured;
+        const current = pictures && !covered;
+        const name = tabName(tab);
+        const chat = chatOf(tab);
+        const usable = canShow || pictures;
+        return (
+          <div
+            key={tab.id ?? tab.index}
+            ref={pictures ? shown : undefined}
+            data-shown={current}
+            className="flex window-tab items-stretch"
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-current={current || undefined}
+              aria-disabled={!usable || undefined}
+              aria-label={chat === null ? undefined : tabLabel(tab, chat)}
+              title={
+                !usable
+                  ? t("browser.needsUpdate")
+                  : chat === null
+                    ? name
+                    : tabLabel(tab, chat)
+              }
               className={cn(
-                "flex browser-tab items-center rounded-lg",
-                current && "bg-background",
-                // The same room around the button to close as beside it.
-                chat !== null && current && tabs.length > 1 && "pr-1",
-              )}
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-current={current || undefined}
-                aria-disabled={(!canShow && !current) || undefined}
-                aria-label={chat === null ? undefined : tabLabel(tab, chat)}
-                title={
-                  !canShow && !current
-                    ? t("browser.needsUpdate")
-                    : chat === null
-                      ? name
-                      : tabLabel(tab, chat)
-                }
-                className={cn(
+                `
+                  min-w-0 flex-1 justify-start gap-2 window-tab-fill px-3
+                  text-sm
+                  aria-disabled:cursor-default
+                `,
+                current
+                  ? `
+                    text-foreground
+                    hover:bg-transparent
+                    active:bg-transparent
                   `
-                    min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 text-sm
-                    aria-disabled:cursor-default
+                  : `
+                    font-normal
+                    hover:bg-foreground/8
+                    active:bg-foreground/12
+                    aria-disabled:hover:bg-transparent
+                    aria-disabled:hover:text-muted-foreground
+                    aria-disabled:active:bg-transparent
                   `,
-                  current
-                    ? `
-                      text-foreground
-                      hover:bg-transparent
-                      active:bg-transparent
-                    `
-                    : `
-                      font-normal
-                      hover:bg-foreground/8
-                      active:bg-foreground/12
-                      aria-disabled:hover:bg-transparent
-                      aria-disabled:hover:text-muted-foreground
-                      aria-disabled:active:bg-transparent
-                    `,
-                )}
-                onClick={() => {
-                  if (canShow && !current) {
-                    onShow(tab);
-                  }
-                }}
-              >
-                {chat === null ? (
-                  <>
-                    <TabIcon tab={tab} />
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {name}
-                    </span>
-                    {tab.active && !held ? <BotMark bot={bot} /> : null}
-                  </>
-                ) : (
-                  <ChatTab name={name} chat={chat} busy={tab.busy} bot={bot} />
-                )}
-              </Button>
-              {current && tabs.length > 1 ? (
+              )}
+              onClick={() => {
+                if (!usable) {
+                  return;
+                }
+                if (!pictures) {
+                  onShow(tab);
+                }
+                uncover();
+              }}
+            >
+              <TabIcon tab={tab} />
+              <span className="min-w-0 truncate">{name}</span>
+              {tab.busy && chat !== null ? <BusyDot /> : null}
+              {chat === null || tab.chat === ownChat ? null : (
+                <span
+                  className="
+                    max-w-24 min-w-0 shrink truncate font-normal
+                    text-muted-foreground
+                  "
+                >
+                  {chat}
+                </span>
+              )}
+              {tab.active && !held && chat === null ? (
+                <BotMark bot={bot} />
+              ) : null}
+            </Button>
+            {current && tabs.length > 1 ? (
+              <span className="flex items-center pr-1">
                 <Tool
                   icon={X}
                   label={t("browser.closeTab", { tab: name })}
@@ -144,48 +154,12 @@ export function TabStrip({
                     onClose(tab);
                   }}
                 />
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
-      <Tool
-        icon={Plus}
-        label={t("browser.newTab")}
-        reason={reason}
-        pressed={entering}
-        strong={held}
-        onPress={onNew}
-      />
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
     </div>
-  );
-}
-
-/** What a tab says that a chat has: the bot, and under its name the chat. */
-function ChatTab({
-  name,
-  chat,
-  busy,
-  bot,
-}: {
-  readonly name: string;
-  readonly chat: string;
-  readonly busy: boolean;
-  readonly bot: Bot;
-}) {
-  return (
-    <>
-      <BotAvatar name={bot.name} botId={bot.id} size="tile" />
-      <span className="min-w-0 flex-1 py-1 text-left leading-tight">
-        <span className="block truncate">{name}</span>
-        <span className="flex items-center gap-1 text-xs">
-          {busy ? <BusyDot /> : null}
-          <span className="truncate font-normal text-muted-foreground">
-            {chat}
-          </span>
-        </span>
-      </span>
-    </>
   );
 }
 

@@ -7220,8 +7220,9 @@ tooling defaults.
 ## Coding workers
 
 Upgrade the engine (migration `0210`), clients and node together. The bot's
-`/acp` tool is optional; the activity and decision screens are not included.
-Do not enable it without a client that can handle pending requests.
+`/acp` tool is optional. The app shows the work above the message field and in
+the window beside the chat, where you approve, answer and stop. An older client
+can't, so update it before you enable the tool.
 
 On the node, use a dedicated OS account and trusted projects. Install Node.js
 22 or newer and `npm install -g @agentclientprotocol/claude-agent-acp@0.120.1`.

@@ -42,6 +42,8 @@ export class JobStore {
   /** What `chat` answered, until one of its commands changes. */
   readonly #chats = new Map<bigint, readonly Job[]>();
   #counts = NO_COUNTS;
+  #coding = false;
+  #running = NONE;
   /** Generation of the event log that the cursors here belong to. */
   #log = 0;
   /** Newest event taken. */
@@ -83,6 +85,9 @@ export class JobStore {
   /** Running commands by chat; the same map until a number changes. */
   readonly counts = (): ReadonlyMap<bigint, number> => this.#counts;
 
+  /** Whether the engine last connected to has coding sessions. */
+  readonly coding = (): boolean => this.#coding;
+
   /** Known commands of a chat, oldest first; the same until one changes. */
   chat(sessionId: bigint): readonly Job[] {
     let jobs = this.#chats.get(sessionId);
@@ -96,6 +101,9 @@ export class JobStore {
     }
     return jobs;
   }
+
+  /** What runs in any chat, newest first; the same until one changes. */
+  readonly running = (): readonly Job[] => this.#running;
 
   job(id: number): Job | undefined {
     return this.#jobs.get(id)?.job;
@@ -254,8 +262,9 @@ export class JobStore {
     );
   }
 
-  #answer(list: bigint | null, { cursor, jobs }: JobList): void {
+  #answer(list: bigint | null, { cursor, jobs, coding }: JobList): void {
     if (list === null) {
+      this.#coding = coding;
       const running = new Set(jobs.map(({ id }) => id));
       for (const [id, { job, seen }] of this.#jobs) {
         // It ended while no event could tell so here.
@@ -337,6 +346,16 @@ export class JobStore {
       }
     }
     if (!sameCounts(counts, this.#counts)) this.#counts = counts;
+    const running = [...this.#jobs.values()]
+      .map(({ job }) => job)
+      .filter(({ state }) => !hasEnded(state))
+      .sort((a, b) => b.startedAtMs - a.startedAtMs || b.id - a.id);
+    if (
+      running.length !== this.#running.length ||
+      running.some((job, index) => job !== this.#running[index])
+    ) {
+      this.#running = running;
+    }
     for (const listener of this.#listeners) listener();
   }
 }
