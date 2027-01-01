@@ -6,7 +6,7 @@ import {
   LoaderCircle,
   ShieldAlert,
 } from "lucide-react";
-import { Fragment, memo, useState, type ReactNode } from "react";
+import { Fragment, memo, useState } from "react";
 
 import { t, tx, useLocale, type PlainKey } from "../../i18n";
 import { cn } from "../../ui";
@@ -34,19 +34,16 @@ import {
 } from "./text";
 import {
   agentErrorMessage,
-  COMMAND,
   failedText,
   mcpFailed,
   phraseText,
   programsOf,
-  scopeName,
   shellEnd,
   shellErrorMessage,
   targetOf,
   toolKind,
   type ToolKind,
 } from "./tool";
-import { changeText } from "./toolDetail";
 import { ToolCount } from "./ToolCount";
 
 /**
@@ -149,21 +146,21 @@ function informs(text: string, action: string, kind: ToolKind): boolean {
 }
 
 /**
- * What the AI gave the action, in full: the file's path and new contents, or
- * the message for a room. Null for any other call, whose request is internal
- * or, like a shell command, may be private, and is never shown.
+ * What the AI gave the action, in full: the new contents of a file, whose path
+ * is on the line, or the message for a room, or a change of croffle itself as
+ * it was asked for. Null for any other call, whose request is internal or,
+ * like a shell command, may be private, and is never shown.
  */
 function givenOf(tool: Tool, { action }: ToolKind): string | null {
   if (action === null) {
     const command = parseChannelCommand(tool.action);
-    return command?.verb === "say" ? command.text : null;
+    return command?.verb === "say"
+      ? command.text
+      : (tool.detail?.request ?? null);
   }
-  if (action.verb === "computer" || action.verb === "browser") {
-    return null;
-  }
-  return action.contents === null
-    ? action.target
-    : `${action.target}\n${action.contents}`;
+  return action.verb === "computer" || action.verb === "browser"
+    ? null
+    : action.contents;
 }
 
 /** What the line says of the call, without what is missing about it. */
@@ -217,18 +214,6 @@ const SUFFIX: Readonly<Partial<Record<State, PlainKey>>> = {
   ended: "chatTools.suffix.unclear",
 };
 
-/** How a call stands, among the facts of an opened one. */
-const STATUS: Readonly<Record<State, PlainKey>> = {
-  running: "chatTools.state.running",
-  done: "chatTools.state.done",
-  failed: "chatTools.state.failed",
-  stopped: "chatTools.state.stopped",
-  interrupted: "chatTools.state.replyFailed",
-  unknown: "chatTools.state.noResult",
-  ended: "chatTools.state.unclear",
-  clipped: "chatTools.state.clipped",
-};
-
 /** "850 ms", "2.3 s", or "2 min 5 s". */
 function duration(ms: number): string {
   if (ms < 1000) {
@@ -247,163 +232,82 @@ function duration(ms: number): string {
   });
 }
 
-function Fact({
-  label,
-  children,
-}: {
-  readonly label: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 items-baseline gap-3">
-      <dt className="w-16 shrink-0">{label}</dt>
-      <dd className="min-w-0 wrap-anywhere text-foreground">{children}</dd>
-    </div>
-  );
-}
-
 /** Who made a picture, who did not and why, and whether it was changed. */
-function PictureFacts({
-  tool: { action, outcome },
-  accounts,
-}: {
-  readonly tool: Tool;
-  readonly accounts: ReadonlyMap<number, string>;
-}) {
+function pictureFacts(
+  { action, outcome }: Tool,
+  accounts: ReadonlyMap<number, string>,
+): string[] {
   if (action !== DRAW || outcome === null) {
-    return null;
+    return [];
   }
   const end = pictureEnd(outcome);
   const tried = triedAccounts(end, accounts);
-  return (
-    <>
-      {end.account === null ? null : (
-        <Fact label={t("chat.picture.fact.account")}>
-          {pictureAccount(end.account, accounts)}
-        </Fact>
-      )}
-      {tried === null ? null : (
-        <Fact
-          label={t(
+  return [
+    ...(end.account === null
+      ? []
+      : [
+          t("chat.picture.fact.account", {
+            account: pictureAccount(end.account, accounts),
+          }),
+        ]),
+    ...(tried === null
+      ? []
+      : [
+          t(
             end.why === null
               ? "chat.picture.fact.passed"
               : "chat.picture.fact.tried",
-          )}
-        >
-          {tried}
-        </Fact>
-      )}
-      {end.reduced ? (
-        <Fact label={t("chat.picture.fact.size")}>
-          {t("chat.picture.reduced")}
-        </Fact>
-      ) : null}
-    </>
-  );
+            { accounts: tried },
+          ),
+        ]),
+    ...(end.reduced ? [t("chat.picture.reduced")] : []),
+  ];
 }
 
-/** What the log safely tells of a call, one fact a line. */
+/**
+ * What the log safely tells of a call beyond its line, which already says what
+ * it did, what for or to what (see `targetOf`), and how it went: the sites a
+ * search found, the programs of a command with a purpose, and who made a
+ * picture.
+ */
+function factsOf(tool: Tool, accounts: ReadonlyMap<number, string>): string[] {
+  const { detail = {} } = tool;
+  const programs =
+    detail.purpose === undefined ? undefined : programsOf(detail);
+  return [
+    ...(detail.query === undefined ? [] : (detail.sources ?? [])),
+    ...(programs === undefined ? [] : [programs]),
+    ...pictureFacts(tool, accounts),
+  ];
+}
+
+/** Those on one line, then how long it took. */
 function Facts({
-  tool,
-  accounts,
-  action,
-  state,
+  facts,
+  elapsedMs,
 }: {
-  readonly tool: Tool;
-  readonly accounts: ReadonlyMap<number, string>;
-  /** What it does, as a plain request; null when the other facts say more. */
-  readonly action: string | null;
-  readonly state: State;
+  readonly facts: readonly string[];
+  readonly elapsedMs: number | undefined;
 }) {
-  const { detail = {}, elapsedMs } = tool;
-  const {
-    service,
-    tool: mcpTool,
-    scope,
-    host,
-    query,
-    sources,
-    page,
-    continued,
-    purpose,
-    change,
-    request,
-  } = detail;
-  const memory = scope === undefined ? undefined : scopeName(scope);
-  const programs = programsOf(detail);
   return (
-    <dl className="flex min-w-0 flex-col gap-1">
-      {action === null ? null : (
-        <Fact label={t("chatTools.fact.action")}>{action}</Fact>
-      )}
-      {service === undefined ? null : (
-        <Fact label={t("chatTools.fact.service")}>
-          <PlainText text={service} strict />
-        </Fact>
-      )}
-      {mcpTool === undefined ? null : (
-        <Fact label={t("chatTools.fact.tool")}>
-          <span className="font-mono">
-            <PlainText text={mcpTool} strict />
+    <p data-slot="tool-facts" className="min-w-0 wrap-anywhere">
+      {facts.map((fact, index) => (
+        <Fragment key={fact}>
+          {index === 0 ? null : " · "}
+          <span className="font-medium text-foreground">
+            <PlainText text={fact} strict />
           </span>
-        </Fact>
-      )}
-      {memory === undefined ? null : (
-        <Fact label={t("chatTools.fact.memory")}>{memory}</Fact>
-      )}
-      {host === undefined ? null : (
-        <Fact label={t("chatTools.fact.site")}>
-          <PlainText text={host} strict />
-        </Fact>
-      )}
-      {query === undefined ? null : (
-        <Fact label={t("chatTools.fact.query")}>
-          <PlainText text={query} strict />
-        </Fact>
-      )}
-      {sources === undefined ? null : (
-        <Fact label={t("chatTools.fact.sources")}>{sources.join(", ")}</Fact>
-      )}
-      {page === undefined ? null : (
-        <Fact label={t("chatTools.fact.page")}>{page}</Fact>
-      )}
-      {continued === true ? (
-        <Fact label={t("chatTools.fact.page")}>
-          {t("chatTools.fact.continued")}
-        </Fact>
-      ) : null}
-      {purpose === undefined ? null : (
-        <Fact label={t("chatTools.fact.purpose")}>
-          <PlainText text={purpose} strict />
-        </Fact>
-      )}
-      {programs === undefined ? null : (
-        <Fact label={t("chatTools.fact.programs")}>
-          <span className="font-mono">
-            <PlainText text={programs} strict />
-          </span>
-        </Fact>
-      )}
-      {change === undefined ? null : (
-        <Fact label={t("chatTools.fact.change")}>
-          <PlainText text={changeText(change)} strict />
-        </Fact>
-      )}
-      {request === undefined ? null : (
-        <Fact label={t("chatTools.fact.request")}>
-          <span className="font-mono whitespace-pre-wrap">
-            <PlainText text={request} strict />
-          </span>
-        </Fact>
-      )}
-      <PictureFacts tool={tool} accounts={accounts} />
-      <Fact label={t("chatTools.fact.status")}>{t(STATUS[state])}</Fact>
+        </Fragment>
+      ))}
       {elapsedMs === undefined ? null : (
-        <Fact label={t("chatTools.fact.time")}>
-          <span className="tabular-nums">{duration(elapsedMs)}</span>
-        </Fact>
+        <>
+          {facts.length === 0 ? null : " · "}
+          <span className="tabular-nums">
+            {t("chatTools.took", { time: duration(elapsedMs) })}
+          </span>
+        </>
       )}
-    </dl>
+    </p>
   );
 }
 
@@ -455,11 +359,12 @@ interface CallProps {
  * line that says what it is doing or did, and to what: a file, or the
  * service, tool, page, memory, site, or changed setting the engine logs with it. Of a shell
  * command that is what the AI says it is for, else the programs the engine
- * recognized in it. It opens only when there is more to read: those facts and
- * how long it took, the file or message it was given, with hidden characters
- * revealed, its output, or why it failed. How the AI asked for it is never
- * shown, nor is a shell command itself or its output, also from logs that
- * still hold them.
+ * recognized in it. It opens only when there is more to read, which then never
+ * repeats the line: what else is known of it and how long it took, the contents
+ * or message it was given, with hidden characters revealed, its output, or why
+ * it failed. A line too long for the screen shows whole once it is open. How
+ * the AI asked for it is never shown, nor is a shell command itself or its
+ * output, also from logs that still hold them.
  * A screenshot the AI got from it is among what there is to read, and loads
  * only while the call and the list it is in are both open.
  * Messages read from a room are marked as untrusted. Tools whose answers the
@@ -490,34 +395,29 @@ export function ToolCall({
   const ending = SUFFIX[state];
   const suffix = ending === undefined ? undefined : `· ${t(ending)}`;
   const { detail, elapsedMs } = tool;
-  const known =
-    detail !== undefined ||
-    elapsedMs !== undefined ||
-    (tool.action === DRAW && outcome !== null);
-  if (
-    !known &&
-    given === null &&
-    !failure &&
-    output === null &&
-    shot === undefined
-  ) {
-    return (
-      // It opens nothing, so it wraps rather than hide a part.
-      <p data-slot="tool-status" className="flex text-xs text-muted-foreground">
-        <ActivityLine icon={icon}>
-          <span className={cn("min-w-0 py-2 wrap-break-word", named)}>
-            {suffix === undefined ? label : `${label} ${suffix}`}
-          </span>
-        </ActivityLine>
-      </p>
-    );
-  }
-  // The path, or what else it was about, on one line; all of it is inside.
-  const path = action === null || given === null ? null : action.target;
+  const facts = factsOf(tool, accounts);
+  // The path, or what else it was about, on one line.
+  const path =
+    action === null || action.verb === "computer" || action.verb === "browser"
+      ? null
+      : action.target;
   const target = path ?? (detail === undefined ? null : targetOf(detail));
   const mono =
     path !== null ||
     (detail?.programs !== undefined && detail.purpose === undefined);
+  const words = (
+    <>
+      <span className={cn(named)}>{label}</span>
+      {target === null ? null : (
+        <>
+          {" "}
+          <span className={cn("ml-1", mono && "font-mono")}>
+            <PlainText text={target} strict />
+          </span>
+        </>
+      )}
+    </>
+  );
   // The whole line, hidden characters spelled out, for a pointer on a cut one.
   const line = [
     label,
@@ -530,6 +430,34 @@ export function ToolCall({
         ]),
     ...(suffix === undefined ? [] : [suffix]),
   ].join(" ");
+  if (
+    facts.length === 0 &&
+    elapsedMs === undefined &&
+    given === null &&
+    !failure &&
+    output === null &&
+    shot === undefined
+  ) {
+    // While it runs it may yet get something to open, so it is as high as then.
+    const cut = state === "running" && target !== null;
+    return (
+      // It opens nothing, so it wraps rather than hide a part.
+      <p
+        data-slot="tool-status"
+        title={cut ? line : undefined}
+        className="flex text-xs text-muted-foreground"
+      >
+        <ActivityLine icon={icon}>
+          <span
+            className={cn("min-w-0 py-2", cut ? "truncate" : "wrap-anywhere")}
+          >
+            {words}
+            {suffix === undefined ? null : ` ${suffix}`}
+          </span>
+        </ActivityLine>
+      </p>
+    );
+  }
   return (
     <Disclosure
       row
@@ -538,16 +466,13 @@ export function ToolCall({
       summary={
         // The target is cut first: what happened to it stays whole beside it.
         <>
-          <span className="min-w-0 truncate">
-            <span className={cn(named)}>{label}</span>
-            {target === null ? null : (
-              <>
-                {" "}
-                <span className={cn("ml-1", mono && "font-mono")}>
-                  <PlainText text={target} strict />
-                </span>
-              </>
-            )}
+          <span
+            className="
+              min-w-0 truncate py-2
+              group-open:wrap-anywhere group-open:whitespace-normal
+            "
+          >
+            {words}
           </span>
           {suffix === undefined ? null : (
             <>
@@ -560,19 +485,9 @@ export function ToolCall({
     >
       {() => (
         <>
-          {known ? (
-            <Facts
-              tool={tool}
-              accounts={accounts}
-              // "Run a command" adds nothing to what it was for or ran.
-              action={
-                detail !== undefined && kind.phrase === COMMAND
-                  ? null
-                  : phraseText(kind, "base")
-              }
-              state={state}
-            />
-          ) : null}
+          {facts.length === 0 && elapsedMs === undefined ? null : (
+            <Facts facts={facts} elapsedMs={elapsedMs} />
+          )}
           {given === null ? null : (
             <pre
               className="
@@ -598,7 +513,7 @@ export function ToolCall({
           ) : null}
           {output === null ? null : (
             // Always verbatim: text read from a room may look like a delivery.
-            <Outcome outcome={{ ...output, channel: false }} />
+            <Outcome outcome={{ ...output, channel: false }} heading={false} />
           )}
           {shot === undefined ? null : <ShotStrip shot={shot} />}
         </>

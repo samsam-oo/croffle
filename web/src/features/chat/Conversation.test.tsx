@@ -1208,8 +1208,7 @@ describe("Conversation", () => {
     ).toBeInTheDocument();
     expect(within(card).queryByRole("button")).toBeNull();
     // An action still waiting for its outcome keeps the session running.
-    const reading = toolCall("Reading file…");
-    expect(reading).toHaveTextContent("Reading file… /etc/hostname");
+    expect(shownCalls().at(-1)).toBe("Reading file… /etc/hostname");
     expect(screen.getByText("Running")).toBeInTheDocument();
   });
 
@@ -3074,7 +3073,7 @@ describe("Conversation with tool calls in a row", () => {
     ]);
   });
 
-  it("updates an opened call in place as its result and more calls arrive", async () => {
+  it("keeps an opened call as it is while more calls arrive", async () => {
     const user = userEvent.setup();
     const at = december(22, 9);
     const show = growing([
@@ -3082,13 +3081,14 @@ describe("Conversation with tool calls in a row", () => {
       event("ai_tool", { text: "/read notes.txt", at }),
     ]);
     await openRuns(user);
-    const step = within(log()).getByTitle("Reading file… notes.txt");
-    await user.click(step);
-    step.focus();
+    // There is nothing to open yet that its line does not say.
+    expect(shownCalls()).toEqual(["Reading file… notes.txt"]);
 
     show(event("result", { text: "The latest notes", at: at + 840 }));
-    expect(step).toHaveAttribute("title", "Read file notes.txt");
-    expect(within(log()).getByText("840 ms")).toBeVisible();
+    const step = within(log()).getByTitle("Read file notes.txt");
+    await user.click(step);
+    step.focus();
+    expect(within(log()).getByText("took 840 ms")).toBeVisible();
     expect(within(log()).getByText("The latest notes")).toBeVisible();
     show(event("ai_tool", { text: "/schedule list", at: at + 900 }));
     expect(step).toHaveFocus();
@@ -3702,7 +3702,7 @@ describe("Conversation with tool calls in a row", () => {
       "MCP tool failed Gmail · GMAIL_FETCH_EMAILS",
     ]);
     await user.click(within(log()).getByText("MCP tool failed"));
-    expect(within(log()).getByText("1.2 s")).toBeVisible();
+    expect(within(log()).getByText("took 1.2 s")).toBeVisible();
     expect(log().outerHTML).not.toMatch(/\/(?:mcp|memory)\b|"scope"/u);
   });
 

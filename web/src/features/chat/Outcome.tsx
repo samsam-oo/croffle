@@ -2,6 +2,7 @@ import { CircleAlert, CircleCheck, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
+import { cn } from "../../ui";
 import { DRAW } from "./pictures";
 import { PlainText } from "./PlainText";
 import { browserErrorMessage, errorMessage } from "./text";
@@ -34,6 +35,7 @@ export function Outcome({
   connection,
   defaultBrowser = false,
   mcpFailure = false,
+  heading = true,
 }: {
   readonly outcome: OutcomeData;
   /** Who the action ran for, already named; without it, no one is. */
@@ -47,6 +49,8 @@ export function Outcome({
   readonly defaultBrowser?: boolean;
   /** It tells that the MCP tool called ran and failed. */
   readonly mcpFailure?: boolean;
+  /** Whether output is named as that for the eye too. */
+  readonly heading?: boolean;
 }) {
   if (mcpFailure) {
     return <ErrorLine>{t("chatTools.outcome.mcpFailed")}</ErrorLine>;
@@ -85,7 +89,12 @@ export function Outcome({
   }
   return (
     <div className="flex max-w-full min-w-0 flex-col gap-1">
-      <span className="flex items-center gap-1 text-xs text-muted-foreground">
+      <span
+        className={cn(
+          "flex items-center gap-1 text-xs text-muted-foreground",
+          !heading && "sr-only",
+        )}
+      >
         <SquareTerminal aria-hidden="true" className="size-4 shrink-0" />
         <span>
           <span className="font-medium text-foreground">
