@@ -131,6 +131,7 @@
 //! Failures are logged with the schedule or work ID and fault code only,
 //! never text.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::{Postgres, Transaction};
@@ -148,6 +149,7 @@ use crate::ai::tools;
 use crate::channels::Channels;
 use crate::events;
 use crate::http::AppState;
+use crate::images::Picture;
 use crate::inbox;
 use crate::people::questions;
 
@@ -541,6 +543,7 @@ struct Begun {
     bot: i64,
     prompt: String,
     prior_calls: Vec<u8>,
+    images: Option<Arc<[Picture]>>,
     /// The event it answers.
     cause: i64,
     turn: i64,
@@ -586,6 +589,7 @@ async fn launch(
         bot,
         prompt,
         prior_calls,
+        images,
         cause,
         turn,
         lease,
@@ -604,7 +608,10 @@ async fn launch(
     let follow = !matches!(job, Job::Answer(_));
     turns.spawn(async move {
         let _pass = pass;
-        let attached = Attached::default();
+        let mut attached = Attached::default();
+        if let Some(images) = images {
+            attached.images = images;
+        }
         let calls = tools::Calls::default();
         let running = Running {
             device,
@@ -649,6 +656,9 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         Err(Fault::Conflict | Fault::Invalid) => return Ok(None),
         Err(fault) => return Err(fault),
     };
+    if let Job::Answer(answer) = job {
+        return answers::claim(chat, answer, lease).await;
+    }
     let mut tx = chat.pool.begin().await?;
     let mut manual = false;
     let claimed = match job {
@@ -668,7 +678,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
             }
         }
         Job::Command(pending) => claim_command(&mut tx, pending, lease.token).await?,
-        Job::Answer(answer) => return answers::claim(chat, tx, answer, lease).await,
+        Job::Answer(_) => unreachable!("answers claim their own continuation"),
     };
     let Some(start) = claimed else {
         drop(tx);
@@ -696,6 +706,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         bot: start.bot,
         prompt: start.prompt,
         prior_calls: Vec::new(),
+        images: None,
         cause,
         turn,
         lease,
@@ -737,6 +748,7 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
         bot: start.bot,
         prompt: start.prompt,
         prior_calls: Vec::new(),
+        images: None,
         cause,
         turn,
         lease,

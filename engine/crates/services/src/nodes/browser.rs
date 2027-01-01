@@ -1264,7 +1264,7 @@ impl Hub {
                 Way::Refused(why) => {
                     return Ok(ToolOutput {
                         text: why.to_owned(),
-                        image: None,
+                        images: Vec::new(),
                         observation: true,
                     });
                 }
@@ -1291,7 +1291,7 @@ impl Hub {
         let Some(mut output) = answer.read(action.imaged())? else {
             return Ok(ToolOutput {
                 text: NO_PROXY.to_owned(),
-                image: None,
+                images: Vec::new(),
                 observation: true,
             });
         };

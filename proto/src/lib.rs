@@ -527,8 +527,8 @@ fn is_key(key: &str) -> bool {
 }
 
 /// At most [`MAX_CHAT_ATTACHMENTS`] distinct IDs of [`UPLOAD_ID_BYTES`]
-/// lowercase hexadecimal characters.
-fn are_upload_ids(ids: &[String]) -> bool {
+/// lowercase hexadecimal characters. An empty list is valid.
+pub fn are_upload_ids(ids: &[String]) -> bool {
     ids.len() <= MAX_CHAT_ATTACHMENTS
         && ids
             .iter()
@@ -1216,6 +1216,13 @@ mod tests {
             (event_images("assistant_images", 7), invalid("image_count")),
             (event_images("assistant", 1), invalid("image_count")),
             (event_images("ai_tool", 1), invalid("image_count")),
+            (event_images("ask_resolved", 0), Ok(())),
+            (event_images("ask_resolved", 1), invalid("image_count")),
+            (event_images("ask_resolved", 6), invalid("image_count")),
+            (
+                event_images("ask_resolved", u32::MAX),
+                invalid("image_count"),
+            ),
             (event_files("user", 0, 6), Ok(())),
             (event_files("user", 6, 0), Ok(())),
             (event_files("user", 2, 4), Ok(())),

@@ -170,6 +170,19 @@ the sign-in prompt is unverified until the
   or "Browser action failed", and, once an action was sent, an
   [`ai_screen`](adr/0082-one-screen-for-computer-and-browser.md) naming
   the turn and, if there is one, the node.
+- **Question-answer photos.** The backend `photo` question type
+  ([0435](adr/0435-images-in-question-cards-and-photo-answers.md), proposed)
+  returns an ordered list of answer images, not a single-image result.
+  Both adapters accept at most six, 4 MiB each and 8 MiB together.
+  Normalized answer JSON identifies contiguous `image_start`/`image_count`
+  ranges in prompt order; prompt gallery images are not returned.
+  Inline answers carry all photos with the tool result. A late answer
+  loads them from its resolution cursor before claiming a continuation
+  and attaches them only for the originally asking bot. They are private
+  answer input, not screen observations: no live screenshot or focus
+  capture publishes them. They still reach the provider and its CLI
+  session, unfiltered. This is backend work, not a photo-answer UI or a
+  real-provider verification claim.
 - **Screen images.** A `/computer` screen observation
   ([ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md),
   proposed) answers the tool call with the guarded text and one
@@ -185,8 +198,9 @@ the sign-in prompt is unverified until the
   image input gets a placeholder. CLI output lines stay capped at
   2 MiB, except that after an image in a turn, in either direction, or once
   Codex announced a generated one, later lines of that turn
-  may reach 13 MiB, since the CLIs echo the image; longer ones fail the
-  attempt as `unavailable`, or, while Codex draws, only that picture as too
+  may reach 24 MiB, since Claude can echo the 8 MiB image payload twice
+  as base64 in one line; longer ones fail the attempt as `unavailable`,
+  or, while Codex draws, only that picture as too
   large. The image reaches the vendor unfiltered and stays in the CLI's
   session transcript in the account's profile directory; the event log
   records only "Screen observed" or "Screen observation failed". The same

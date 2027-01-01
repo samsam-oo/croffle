@@ -3,23 +3,23 @@
 //! message. Never submit the original prompt as a second command.
 
 use serde_json::Value;
-use sqlx::{Postgres, Transaction};
 
 use super::{Begun, Chat, Lease, chain, lock_sponsored, start_turn};
-use crate::Fault;
+use crate::{Fault, images};
 
 pub(super) struct Pending {
     pub session: i64,
     pub cursor: i64,
     pub hidden: bool,
+    photos: bool,
     device: i64,
     bot: i64,
 }
 
 pub(super) async fn pending(chat: &Chat) -> Result<Vec<(i64, Pending)>, Fault> {
-    let rows: Vec<(i64, i64, i64, bool, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(i64, i64, i64, bool, i64, i64, bool)> = sqlx::query_as(
         "SELECT (extract(epoch FROM a.closed_at) * 1000000)::bigint, a.session_id, \
-             e.cursor, s.channel_only, e.actor_id, a.bot_id \
+             e.cursor, s.channel_only, e.actor_id, a.bot_id, e.image_count > 0 \
          FROM croffle.asking a JOIN croffle.sessions s ON s.id = a.session_id \
          JOIN croffle.events e ON e.cursor = a.answer_cursor \
          JOIN croffle.bots b ON b.id = a.bot_id \
@@ -31,13 +31,14 @@ pub(super) async fn pending(chat: &Chat) -> Result<Vec<(i64, Pending)>, Fault> {
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(since, session, cursor, hidden, device, bot)| {
+        .map(|(since, session, cursor, hidden, device, bot, photos)| {
             (
                 since,
                 Pending {
                     session,
                     cursor,
                     hidden,
+                    photos,
                     device,
                     bot,
                 },
@@ -48,7 +49,6 @@ pub(super) async fn pending(chat: &Chat) -> Result<Vec<(i64, Pending)>, Fault> {
 
 pub(super) async fn claim(
     chat: &Chat,
-    mut tx: Transaction<'_, Postgres>,
     answer: &Pending,
     lease: Lease,
 ) -> Result<Option<Begun>, Fault> {
@@ -58,7 +58,17 @@ pub(super) async fn claim(
         device,
         bot,
         hidden,
+        photos,
     } = answer;
+    // Load only this resolution's answer photos, never prompt galleries.
+    // Do it before opening a transaction, so it needs no second connection
+    // while holding locks and cannot fail after consuming the answer.
+    let images = if photos {
+        Some(images::load(&chat.pool, cursor).await?.into())
+    } else {
+        None
+    };
+    let mut tx = chat.pool.begin().await?;
     if !lock_sponsored(&mut tx, device, session, lease.token).await? {
         return Ok(None);
     }
@@ -101,6 +111,7 @@ pub(super) async fn claim(
         bot,
         prompt,
         prior_calls,
+        images,
         cause: cursor,
         turn,
         lease,

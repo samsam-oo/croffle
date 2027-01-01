@@ -38,6 +38,33 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Question-card pictures and photo answers** (owner approved H option A
+  for both, 2027-01-01; details drafted in proposed
+  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)):
+  question pictures below the question, small pictures beside choices, a
+  selection action in the enlarged view, and a separate photo-answer
+  question are the approved direction. This work is **backend only**, after
+  [0431](docs/adr/0431-questions-without-a-deadline.md); it adds no UI.
+  `questions[].images` and choice `image`/`gallery` references can use
+  several visible chat galleries from the same bot, chat and turn, never
+  channel-only ones, not only the newest six pictures. New `photo` answers
+  use existing device-bound uploads, six
+  per card, 4 MiB each and 8 MiB together. Both providers receive all answer
+  photos inline or with a late-answer continuation; prompt pictures are not
+  returned. Ordinary `QuestionsGet.requests` stay unchanged; photo cards
+  use additive `photo_requests`. Missing, expired, used, foreign or oversized
+  submissions fail clearly without closing the card; only exact
+  same-device retries of a successful photo answer are idempotent.
+  `ask_resolved` keeps wire `Event.image_count` zero; its JSON `text`
+  carries an additive `image_count` only for photo answers. No protobuf
+  tag is added. Migration `0221` changes `events_image_kind` and adds a
+  nullable retry digest on `asking`, **no new table**. Back up existing
+  databases including images before upgrading. Photos stay in chat history
+  and backups, may contain unfiltered secrets or metadata, and go to the
+  bot's provider and CLI session. This is not a secure form or an erasure
+  feature. [Contract](docs/rpc.md#questions-and-saved-answers);
+  [privacy](docs/security.md#questions-to-the-user).
+
 - **Reactions** (owner-directed 2027-01-01; details drafted in proposed
   [0414](docs/adr/0414-private-chat-reactions.md) and
   [0415](docs/adr/0415-room-reactions.md)): own private one-bot chats gain
@@ -1948,8 +1975,11 @@ tied to a single bot: one node holds separate sessions for several bots.
 - Asking (the user agreed to the design on 2026-12-22; names on the wire,
   limits, storage, and wording drafted in the proposed
   [0116](docs/adr/0116-the-ai-asks-the-user-with-ask.md)): with `/ask` a bot
-  puts one card with 1 to 12 questions into the chat, in 17 input types and six
-  presentations, and its turn goes on with the answer. It works in every turn,
+  puts one card with 1 to 12 questions into the chat, with the original 17
+  input types and six presentations, and its turn goes on with the answer.
+  The backend adds the separate `photo` type in
+  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md), without
+  new client controls. It works in every turn,
   whatever started it (proposed 0336); a card from a channel, webhook or friend's
   turn shows in the app under "Channel approvals", and people there are asked in
   plain text. An
@@ -1976,8 +2006,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   checkbox ([0178](docs/adr/0178-question-cards-and-remembered-preferences.md),
   proposed). Each bot has an **asking mode**, "Balanced" by default. Routes
   `GET`/`POST /api/asking` and `/api/ai/asking`, migrations `0065`, `0066`
-  and `0220`. Paired devices can list a bot's saved answers and forget one
-  by [RPC](docs/rpc.md) (owner direction 2027-01-01;
+  and `0220`, plus `0221` for photo answers. Paired devices can list a bot's
+  saved answers and forget one by [RPC](docs/rpc.md) (owner direction 2027-01-01;
   [0429](docs/adr/0429-individual-remembered-answers.md), proposed).
   The list and hiding the timer on untimed cards are separate client work.
   Not run with a real AI CLI.

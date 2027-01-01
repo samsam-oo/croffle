@@ -1,6 +1,11 @@
 # 0113 — Images in chat, in both directions
 
 - Status: proposed
+- Extended by proposed
+  [0435](0435-images-in-question-cards-and-photo-answers.md): existing
+  uploads also supply photo answers, retained under `ask_resolved`.
+  Its database count, text-only wire count, retry and privacy contract
+  amend these image rules only for question answers; no new table or UI.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): Codex's image generation and `/images` also in channels and chats
   of connected apps.

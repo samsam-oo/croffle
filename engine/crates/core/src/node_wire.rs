@@ -51,13 +51,13 @@ use prost::Message;
 pub use croffle_proto::v1::NodeFrame as Frame;
 
 /// What an agent tool call answered: the tool's text (prefixed with
-/// `error: ` when the tool failed) and, for a screen observation or a
-/// browser action, whether it was one and the image it captured. `Debug`
-/// shows sizes only.
+/// `error: ` when the tool failed) and its images in order. Only an
+/// observation's images are screen or browser captures; other images are
+/// private tool results, such as answer photos. `Debug` shows sizes only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ToolOutput {
     pub text: String,
-    pub image: Option<Image>,
+    pub images: Vec<Image>,
     /// Whether this answers a screen observation or a browser action. Its
     /// text is for the agent only. An image the agent gets is also shown to
     /// the devices that have the chat open at that moment, never stored
@@ -65,7 +65,7 @@ pub struct ToolOutput {
     pub observation: bool,
 }
 
-/// An image a screen observation or the browser captured.
+/// A PNG or JPEG image returned to the agent by a tool.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Image {
     /// `image/png` or `image/jpeg`, from the image bytes.
@@ -78,7 +78,7 @@ impl From<String> for ToolOutput {
     fn from(text: String) -> Self {
         Self {
             text,
-            image: None,
+            images: Vec::new(),
             observation: false,
         }
     }
@@ -89,7 +89,7 @@ impl fmt::Debug for ToolOutput {
         formatter
             .debug_struct("ToolOutput")
             .field("text_len", &self.text.len())
-            .field("image", &self.image)
+            .field("images", &self.images)
             .field("observation", &self.observation)
             .finish()
     }

@@ -935,11 +935,11 @@ async fn screen_observations_reach_the_cli_and_only_a_fixed_summary_is_logged() 
     );
     assert!(output.observation);
     assert_eq!(
-        output.image,
-        Some(Image {
+        output.images,
+        vec![Image {
             mime: "image/png",
             data: STANDARD.encode(&image),
-        })
+        }]
     );
 
     // A window list is text only; titles never reach the event log.
@@ -959,8 +959,8 @@ async fn screen_observations_reach_the_cli_and_only_a_fixed_summary_is_logged() 
     setup.link.answer(id, titles, false).await;
     let output = finished(task).await.expect("list windows");
     assert_eq!(
-        (output.text.as_str(), output.image, output.observation),
-        (titles, None, true)
+        (output.text.as_str(), output.images, output.observation),
+        (titles, Vec::new(), true)
     );
 
     // The driver's refusal reaches the CLI; the log says only that it failed.
@@ -976,8 +976,8 @@ async fn screen_observations_reach_the_cli_and_only_a_fixed_summary_is_logged() 
         .await;
     let output = finished(task).await.expect("window state");
     assert_eq!(
-        (output.text.as_str(), output.image, output.observation),
-        ("error: window 7 of Bank is gone", None, true)
+        (output.text.as_str(), output.images, output.observation),
+        ("error: window 7 of Bank is gone", Vec::new(), true)
     );
 
     // A denied observation reaches no node.
@@ -1039,8 +1039,8 @@ async fn only_observations_carry_images_within_the_node_grant() {
     setup.link.answer(id, "clicked", false).await;
     let output = finished(task).await.expect("click");
     assert_eq!(
-        (output.text.as_str(), output.image, output.observation),
-        ("clicked", None, false)
+        (output.text.as_str(), output.images, output.observation),
+        ("clicked", Vec::new(), false)
     );
 
     // A screenshot without its image is no success.
@@ -1106,8 +1106,8 @@ async fn a_window_state_without_a_screenshot_answers_its_tree_alone() {
     setup.link.answer(id, tree, false).await;
     let output = finished(task).await.expect("window tree");
     assert_eq!(
-        (output.text.as_str(), output.image, output.observation),
-        (tree, None, true)
+        (output.text.as_str(), output.images, output.observation),
+        (tree, Vec::new(), true)
     );
 
     // A picture nobody asked for is refused with its tree.

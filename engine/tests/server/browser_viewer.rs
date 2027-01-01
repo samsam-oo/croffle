@@ -498,7 +498,7 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
         assert_eq!(sent, action);
         link.reply(call, "done", false, &[]).await;
         let output = running.await.expect("joined").expect("answered");
-        assert_eq!((output.text.as_str(), output.image), ("done", None));
+        assert_eq!((output.text.as_str(), output.images), ("done", Vec::new()));
     }
 }
 

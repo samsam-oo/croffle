@@ -1177,10 +1177,26 @@ reinstatement reload the app. Closed shared chats stay closed.
 
 #### Upgrade and operation
 
-For question cards, run the normal engine migration (`0220`) and update the
-app together: a client expecting a numeric deadline cannot read untimed
-cards. Existing timed cards keep their deadline. Earlier saved preferences
-have no link back to a chat.
+For question cards, run the normal engine migrations (`0220` and `0221`)
+and update the app together: a client expecting a numeric deadline cannot
+read untimed cards. Existing timed cards keep their deadline. Earlier saved
+preferences have no link back to a chat.
+
+Before `0221`, stop writers and back up the database, including stored
+image bytes, with the existing profiles and keys. This migration widens
+`events_image_kind` to allow answer photos on `ask_resolved` and adds a
+nullable retry digest to `asking`; it creates no table. The digest keeps an
+exact same-device successful photo submission retryable after transient
+answer cleanup. A pre-0221 engine does not understand these resolutions;
+do not downgrade it onto a database containing them. Restore the matching
+pre-upgrade backup and engine together if rolling back, losing any newer
+writes. See proposed
+[ADR 0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md) and
+the [RPC contract](docs/rpc.md#questions-and-saved-answers). This is
+backend-only work: no new card, photo-picker or enlarged-view controls ship
+here. Ordinary question requests retain their shape; photo cards use a
+separate additive `photo_requests` collection. Reload matching web assets
+and update clients when their photo UI is supplied.
 
 ##### App 1.0.3 coordinated upgrade
 
@@ -2434,7 +2450,12 @@ for a card: "Ask me before you choose the colors."
   KiB of text in them. An Excel file is turned into CSV on your device: hidden
   sheets are left out, but **hidden rows and columns are sent**. Open "Text the
   bot gets" to see exactly what goes out. Old `.xls` files and files with a
-  password do not work. To show a picture, attach it to a message.
+  password do not work. To show a picture in the current UI, attach it to a
+  message. A separate photo-answer backend is documented in
+  [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md); it
+  adds no photo-answer UI in this scope. Photo answers have at most six
+  pictures per card, 4 MiB each and 8 MiB together, and remain in chat
+  history and backups. They are not text-only files or a secure form.
 - **After you answer**, the chat keeps a summary that can include what you
   typed, but not file contents. In a direct chat or a private group, the bot may also
   remember a lasting preference for later direct chats with it, without asking

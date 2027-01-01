@@ -25,6 +25,7 @@ enum Answer<'a> {
     Options(&'a Value),
     Other(&'a str),
     Value(&'a Value),
+    Photos(Vec<String>),
     Delegated,
     Skipped,
 }
@@ -32,7 +33,7 @@ enum Answer<'a> {
 /// Checks `answers`, an object by question ID, against a prompt that
 /// [`prepare`](super::prepare) made, and answers a summary of at most
 /// [`MAX_SUMMARY`] bytes, one line per question, never with the contents of
-/// a file.
+/// a file or upload IDs of photos.
 ///
 /// Every question that shows needs an entry, also one left out on purpose
 /// (`skipped`), and a hidden one must have none. Anything else, or text that
@@ -44,6 +45,7 @@ pub fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
     guarded(answers)?;
     let answers = answers.as_object().ok_or(Fault::Invalid)?;
     let mut shown: Vec<(&Question, Answer<'_>)> = Vec::with_capacity(prompt.questions.len());
+    let mut photos: Vec<&str> = Vec::new();
     for question in &prompt.questions {
         if let Some(when) = &question.visible_when
             && !shown
@@ -57,7 +59,61 @@ pub fn validate(prompt: &Value, answers: &Value) -> Result<String, Fault> {
         shown.push((question, answer));
     }
     ensure(shown.len() == answers.len())?;
+    for (_, answer) in &shown {
+        if let Answer::Photos(ids) = answer {
+            for id in ids {
+                ensure(!photos.contains(&id.as_str()))?;
+                photos.push(id);
+            }
+        }
+    }
+    ensure(photos.len() <= croffle_proto::MAX_CHAT_ATTACHMENTS)?;
     Ok(summary(&shown))
+}
+
+/// After [`validate`], extracts upload IDs in prompt/question order and replaces
+/// each answered photo with its contiguous range in the returned images.
+/// Skipped and delegated answers are unchanged. Nothing is changed on error.
+pub fn take_photos(prompt: &Value, answers: &mut Value) -> Result<Vec<String>, Fault> {
+    let questions = prompt["questions"].as_array().ok_or(Fault::Invalid)?;
+    let answers = answers.as_object_mut().ok_or(Fault::Invalid)?;
+    let mut photos = Vec::new();
+    for question in questions {
+        if question["type"] != "photo" {
+            continue;
+        }
+        let id = question["id"].as_str().ok_or(Fault::Invalid)?;
+        if let Some(answer) = answers.get(id)
+            && answer["state"] == "answered"
+        {
+            let ids = photo_ids(&answer["image_ids"])?;
+            photos.extend(ids);
+        }
+    }
+    ensure(croffle_proto::are_upload_ids(&photos))?;
+    let mut start = 0;
+    for question in questions {
+        if question["type"] != "photo" {
+            continue;
+        }
+        let id = question["id"].as_str().ok_or(Fault::Invalid)?;
+        if let Some(answer) = answers.get_mut(id)
+            && answer["state"] == "answered"
+        {
+            let count = answer["image_ids"].as_array().ok_or(Fault::Invalid)?.len();
+            *answer = serde_json::json!({
+                "state": "answered", "image_start": start, "image_count": count,
+            });
+            start += count;
+        }
+    }
+    Ok(photos)
+}
+
+fn photo_ids(value: &Value) -> Result<Vec<String>, Fault> {
+    let ids = Vec::<String>::deserialize(value).map_err(|_| Fault::Invalid)?;
+    ensure(!ids.is_empty() && croffle_proto::are_upload_ids(&ids))?;
+    Ok(ids)
 }
 
 impl<'a> Answer<'a> {
@@ -68,6 +124,9 @@ impl<'a> Answer<'a> {
             (Some("delegated"), 1) => Ok(Self::Delegated),
             (Some("skipped"), 1) => Ok(Self::Skipped),
             (Some("answered"), 2) => {
+                if let Some(ids) = fields.get("image_ids") {
+                    return photo_ids(ids).map(Self::Photos);
+                }
                 let text = |name| fields.get(name).and_then(Value::as_str);
                 text("option")
                     .map(Self::Option)
@@ -90,7 +149,7 @@ impl<'a> Answer<'a> {
                 (Some(value), Some(equals)) => value == equals,
                 _ => *value == equals,
             },
-            Self::Other(_) | Self::Delegated | Self::Skipped => false,
+            Self::Other(_) | Self::Photos(_) | Self::Delegated | Self::Skipped => false,
         }
     }
 }
@@ -109,6 +168,7 @@ impl Question {
                     && legible(text, true),
             ),
             Answer::Value(value) => self.plain(value),
+            Answer::Photos(_) => ensure(self.kind == Kind::Photo),
             Answer::Delegated => ensure(self.allow_delegate == Some(true)),
             Answer::Skipped => ensure(self.allow_skip == Some(true)),
             Answer::Option(_) | Answer::Options(_) => Err(Fault::Invalid),
@@ -168,7 +228,8 @@ impl Question {
             Kind::File => {
                 pair(value, "name", "content").is_some_and(|(name, content)| file(name, content))
             }
-            Kind::SingleSelect
+            Kind::Photo
+            | Kind::SingleSelect
             | Kind::MultiSelect
             | Kind::Ranking
             | Kind::ImageSelect
@@ -213,6 +274,10 @@ impl Question {
             Answer::Options(ids) if self.kind == Kind::Ranking => labels(ids, " > "),
             Answer::Options(ids) => labels(ids, ", "),
             Answer::Other(text) => one_line(text),
+            Answer::Photos(ids) => match ids.len() {
+                1 => "1 photo".to_owned(),
+                count => format!("{count} photos"),
+            },
             Answer::Delegated => "Left to the bot".to_owned(),
             Answer::Skipped => "Skipped".to_owned(),
             Answer::Value(value) => match (value, self.kind) {

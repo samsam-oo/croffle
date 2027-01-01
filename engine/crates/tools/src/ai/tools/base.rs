@@ -551,7 +551,7 @@ async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<T
             .map(Into::into);
     }
     if let Some(body) = asking::split(action) {
-        return asking::execute(context, focus, body).await.map(Into::into);
+        return asking::execute(context, focus, body).await;
     }
     if let Some(body) = images::split(action) {
         // It may hold a whole run of another AI.
@@ -1562,16 +1562,20 @@ impl Context<'_> {
         .await
     }
 
-    /// Shows the image `outcome` still carries to the CLI, if any, beside
-    /// the call's first event to the devices that watch the chat. Call once
-    /// the outcome is stored and settled in the turn's [`Focus`].
+    /// Shows capture images `outcome` still carries to the CLI beside the
+    /// call's first event. Private tool photos are never screenshots. Call
+    /// once the outcome is stored and settled in the turn's [`Focus`].
     pub fn show(&self, allowed: Allowed, browser: bool, outcome: &Result<ToolOutput, Fault>) {
         if let Ok(ToolOutput {
-            image: Some(image), ..
+            images,
+            observation: true,
+            ..
         }) = outcome
         {
-            self.events
-                .screenshot(self.session, allowed.cursor, browser, image);
+            for image in images {
+                self.events
+                    .screenshot(self.session, allowed.cursor, browser, image);
+            }
         }
     }
 

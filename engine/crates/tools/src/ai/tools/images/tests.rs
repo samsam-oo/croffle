@@ -51,10 +51,10 @@ fn capture(focus: &Focus, cursor: i64, image: &[u8]) {
     let action = classify(r#"{"type":"screenshot"}"#).expect("action");
     let mut outcome = Ok(ToolOutput {
         text: "{}".to_owned(),
-        image: Some(nodes::Image {
+        images: vec![nodes::Image {
             mime: sniff(image),
             data: STANDARD.encode(image),
-        }),
+        }],
         observation: true,
     });
     focus.settle(1, &action, cursor, &mut outcome);

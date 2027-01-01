@@ -9,9 +9,11 @@
 //!   with `413`, and bytes [`Picture::decode`] refuses with `invalid`.
 //! - `GET /api/chat/images/{cursor}/{index}` answers with the bytes of
 //!   picture `index`, from 0, of the event at `cursor`, which says how many
-//!   it has (`Event.image_count`). Like the event, every paired device may
-//!   read it; one that does not exist, or whose chat only a channel uses,
-//!   is `invalid`. One of a chat with friends that has yet to come from
+//!   it has (`Event.image_count`, or `image_count` in `ask_resolved` JSON).
+//!   Like the event, every paired device may read it; one that does not exist
+//!   is `invalid`. In a chat only a channel uses, only a visible
+//!   `ask_resolved` event's answer photos may be read, never its galleries.
+//!   One of a chat with friends that has yet to come from
 //!   another server is `conflict`.
 //!
 //! Both need `Authorization: Bearer <key>` of an active device; node keys
@@ -322,10 +324,11 @@ pub async fn read(
 async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Option<Picture>, Fault> {
     let row = sqlx::query_as(concat!(
         "SELECT i.mime, i.data FROM croffle.chat_events e \
-         JOIN croffle.chat_sessions s ON s.id = e.session_id AND NOT s.channel_only \
+         JOIN croffle.chat_sessions s ON s.id = e.session_id \
          JOIN croffle.chat_images i ON i.event_cursor = ",
         original!("e"),
-        " WHERE e.cursor = $1 AND i.position = $2",
+        " WHERE e.cursor = $1 AND i.position = $2 \
+             AND (NOT s.channel_only OR e.kind = 'ask_resolved')",
     ))
     .bind(cursor)
     .bind(index)
@@ -456,17 +459,20 @@ pub async fn restage(
     Ok(ids)
 }
 
-/// Moves the uploads `ids` of `device` to its `user` event at `cursor`, in
-/// that order, each for good. An ID that is unknown, expired, already used,
-/// repeated, or of another device, or more than [`MAX_TOTAL`] bytes, is
-/// `Invalid`; the caller then rolls `tx` back, which leaves the others
-/// usable. The event's `image_count` must be the number of `ids`.
+/// Moves the uploads `ids` of `device` to its `user` or `ask_resolved` event
+/// at `cursor`, in that order, each for good. An ID that is unknown, expired,
+/// already used, repeated, or of another device, or more than [`MAX_TOTAL`]
+/// bytes, is `Invalid`; the caller then rolls `tx` back, which leaves the
+/// others usable. The event's stored `image_count` must be the number of `ids`.
 pub async fn attach(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     cursor: i64,
     ids: &[String],
 ) -> Result<(), Fault> {
+    if !croffle_proto::are_upload_ids(ids) {
+        return Err(Fault::Invalid);
+    }
     if ids.is_empty() {
         return Ok(());
     }

@@ -242,11 +242,11 @@ async fn an_approval_holds_for_its_node_and_shows_no_private_text() {
     let asked = setup.newest("approval_requested").await;
     offers(&output.text, "Private page", asked);
     assert_eq!(
-        output.image,
-        Some(Image {
+        output.images,
+        vec![Image {
             mime: "image/png",
             data: STANDARD.encode(&image),
-        })
+        }]
     );
 
     let filled_text = format!(
@@ -636,11 +636,11 @@ async fn the_default_browser_needs_an_approval_but_no_node() {
     let asked = setup.newest("approval_requested").await;
     offers(&output.text, "Private page", asked);
     assert_eq!(
-        output.image,
-        Some(Image {
+        output.images,
+        vec![Image {
             mime: "image/png",
             data: STANDARD.encode(&image),
-        })
+        }]
     );
 
     let filled_text = format!(
@@ -680,7 +680,7 @@ async fn watching_devices_get_the_screenshots_of_both_browsers_with_their_calls(
     let task = setup.spawn_output(SCREENSHOT);
     let call = service_call(&service, bot).await;
     call.answer("page", false, &png()).await;
-    assert!(finished(task).await.expect("screenshot").image.is_some());
+    assert!(!finished(task).await.expect("screenshot").images.is_empty());
     let called = setup.newest("ai_tool").await;
     assert_eq!(shots.next().await, (called, 1, png()));
 
@@ -693,7 +693,7 @@ async fn watching_devices_get_the_screenshots_of_both_browsers_with_their_calls(
         let task = setup.spawn_output(action);
         let call = service_call(&service, bot).await;
         call.answer("page", failed, &image).await;
-        assert_eq!(finished(task).await.expect("an answer").image, None);
+        assert!(finished(task).await.expect("an answer").images.is_empty());
     }
 
     setup.store_approvals(bot, &["computer"]).await;
@@ -705,7 +705,7 @@ async fn watching_devices_get_the_screenshots_of_both_browsers_with_their_calls(
     );
     let (id, _) = browser_task(&mut link, bot).await;
     link.answer_with(id, "page", false, JPEG.to_vec()).await;
-    assert!(finished(task).await.expect("screenshot").image.is_some());
+    assert!(!finished(task).await.expect("screenshot").images.is_empty());
     let asked = setup.newest("approval_requested").await;
     assert_eq!(shots.next().await, (asked, 1, JPEG.to_vec()));
     setup.harness.finish().await;

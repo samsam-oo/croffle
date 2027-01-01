@@ -10,6 +10,9 @@
 use super::*;
 use crate::support::{self, RawResponse};
 
+#[path = "ask_tools/photos.rs"]
+mod photos;
+
 const ASKING: &str = "/api/asking";
 const MODES: &str = "/api/ai/asking";
 /// Slack between the clocks of two database statements, in milliseconds.
@@ -343,6 +346,10 @@ async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
     assert_eq!(record["request_id"], json!(id));
     assert_eq!(record["status"], "answered");
     assert_eq!(record["title"], "Plan the launch");
+    assert!(
+        record.get("image_count").is_none(),
+        "text-only cards keep their old record"
+    );
     let summary = record["summary"].as_str().expect("summary");
     assert!(summary.len() <= 1024, "{}", summary.len());
     assert!(summary.contains("Once a week"), "labels: {summary}");
@@ -1107,6 +1114,9 @@ async fn pictures_and_bots_to_choose_from_are_real() {
     let shown = open(&setup).await;
     let questions = &shown[0]["prompt"]["questions"];
     assert_eq!(questions[0]["image_cursor"], json!(newest.to_string()));
+    for option in questions[0]["options"].as_array().expect("options") {
+        assert_eq!(option["image_cursor"], json!(newest.to_string()));
+    }
     assert!(questions[1].get("image_cursor").is_none(), "{questions}");
     let offered = questions[1]["options"].as_array().expect("bots");
     assert!(
@@ -1125,6 +1135,136 @@ async fn pictures_and_bots_to_choose_from_are_real() {
     let refused = post(&setup, &setup.other.key, &unknown).await;
     assert_eq!(refused.status, 400, "{refused:?}");
     let answer = card.answer(&answers(other.to_string()));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    setup.harness.finish().await;
+}
+
+/// Gallery offsets count backwards only through this bot's galleries in
+/// this chat and this turn, not through another bot or an earlier turn.
+#[tokio::test]
+async fn a_card_can_show_pictures_from_several_galleries_of_its_own_turn() {
+    let setup = Setup::start().await;
+    let (other, elsewhere, _) = setup.chat_of("Elsewhere").await;
+    let gallery = async |bot: i64, session: i64, count: u32| {
+        let cursor = setup
+            .events
+            .append(
+                setup.device.id,
+                v1::Event {
+                    kind: "assistant_images".to_owned(),
+                    bot_id: bot,
+                    session_id: session,
+                    image_count: count,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("gallery")
+            .cursor;
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC").expect("PNG");
+        for position in 0..count {
+            sqlx::query(
+                "INSERT INTO croffle.chat_images (event_cursor, position, mime, data) \
+                 VALUES ($1, $2, 'image/png', $3)",
+            )
+            .bind(cursor)
+            .bind(position as i16)
+            .bind(&png)
+            .execute(setup.pool())
+            .await
+            .expect("gallery picture");
+        }
+        cursor
+    };
+    // A gallery before this turn must never become offset 2.
+    gallery(setup.bot, setup.session, 6).await;
+    let turn = appended(&setup, setup.session, "ai_started", "").await;
+    setup.update(turn, false, HOUR).await;
+    let older = gallery(setup.bot, setup.session, 2).await;
+    let newest = gallery(setup.bot, setup.session, 1).await;
+    gallery(other, setup.session, 6).await;
+    gallery(setup.bot, elsewhere, 6).await;
+    let prompt = json!({ "title": "Compare drafts", "questions": [
+        { "id": "single", "type": "single_select", "title": "Which layout?",
+          "images": [{ "image": 0, "gallery": 1 }, { "image": 0 }],
+          "options": [{ "id": "old", "label": "Earlier", "image": 1, "gallery": 1 },
+                      { "id": "new", "label": "Latest", "image": 0, "gallery": 0 }] },
+        { "id": "multi", "type": "multi_select", "title": "Keep which details?",
+          "options": [{ "id": "old", "label": "Earlier", "image": 0, "gallery": 1 },
+                      { "id": "new", "label": "Latest", "image": 0 }] },
+        { "id": "compare", "type": "image_select", "title": "Which picture?",
+          "options": [{ "id": "old", "label": "Earlier", "image": 1, "gallery": 1 },
+                      { "id": "new", "label": "Latest", "image": 0 }] },
+        { "id": "legacy", "type": "image_select", "title": "Earlier gallery?",
+          "images": [{ "image": 0 }],
+          "options": [{ "id": "a", "label": "Left", "image": 0, "gallery": 1 },
+                      { "id": "b", "label": "Right", "image": 1, "gallery": 1 }] },
+    ] });
+    for (field, value) in [
+        ("gallery", json!(2)),
+        ("gallery", json!(-1)),
+        ("gallery", json!(1.5)),
+        ("image", json!(2)),
+    ] {
+        let mut invalid = prompt.clone();
+        invalid["questions"][0]["images"][0][field] = value;
+        let refused =
+            finished(setup.spawn_in(setup.bot, setup.session, turn, &action(&invalid))).await;
+        assert_eq!(refused, Err(Fault::Invalid), "{invalid}");
+    }
+    let card = Card::of(&setup, (setup.bot, setup.session, turn), &prompt).await;
+    let shown = open(&setup).await;
+    let questions = &shown[0]["prompt"]["questions"];
+    assert_eq!(questions[0]["images"][0]["image_cursor"], older.to_string());
+    assert_eq!(
+        questions[0]["images"][1]["image_cursor"],
+        newest.to_string()
+    );
+    for question in &questions.as_array().expect("questions")[..3] {
+        assert!(question.get("image_cursor").is_none(), "{question}");
+        assert_eq!(question["options"][0]["image_cursor"], older.to_string());
+        assert_eq!(question["options"][1]["image_cursor"], newest.to_string());
+    }
+    assert_eq!(questions[3]["image_cursor"], older.to_string());
+    assert_eq!(
+        questions[3]["images"][0]["image_cursor"],
+        newest.to_string()
+    );
+    for option in questions[3]["options"].as_array().expect("options") {
+        assert_eq!(option["image_cursor"], older.to_string());
+    }
+    for reference in [
+        &questions[0]["images"][0],
+        &questions[0]["images"][1],
+        &questions[0]["options"][0],
+        &questions[0]["options"][1],
+    ] {
+        let cursor = reference["image_cursor"]
+            .as_str()
+            .expect("cursor")
+            .parse()
+            .expect("numeric cursor");
+        let picture = support::domain::invoke(
+            setup.harness.addr(),
+            &setup.other.key,
+            v1::RpcInvoke {
+                method: v1::RpcMethod::ImageDownload.into(),
+                target: cursor,
+                index: reference["image"].as_u64().expect("index") as u32,
+                ..Default::default()
+            },
+            &[],
+        )
+        .await;
+        assert_eq!(picture.status, 200, "{picture:?}");
+        assert_eq!(picture.header("content-type"), Some("image/png"));
+    }
+    let answer = card.answer(&json!({
+        "single": { "state": "answered", "option": "old" },
+        "multi": { "state": "answered", "options": ["new", "old"] },
+        "compare": { "state": "answered", "option": "new" },
+        "legacy": { "state": "answered", "option": "b" },
+    }));
     assert_eq!(card.settle(&setup, &answer).await, answer);
     setup.harness.finish().await;
 }

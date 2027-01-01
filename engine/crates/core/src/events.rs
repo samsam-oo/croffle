@@ -26,8 +26,10 @@
 //! Pictures the AI gets are not events: `Events::screenshot` hands them to
 //! the connected pages only (see `screenshots.rs`) and stores nothing.
 //! Images a user sends or the AI shows are stored next to the log (see
-//! `images.rs`); their event carries only their number, `image_count`. So
-//! are files a user sends (see `files.rs`), counted by `file_count`. A `user`
+//! `images.rs`); their event carries only their number, `image_count`. Answer
+//! photos use the `image_count` in an `ask_resolved` event's JSON text instead:
+//! the protobuf field stays zero for older clients. Files a user sends are
+//! stored alongside them (see `files.rs`), counted by `file_count`. A `user`
 //! event names the message it answers, if any, in `reply_to`, and holds
 //! nothing of its text (see `chat/quote.rs`).
 //!
@@ -704,13 +706,23 @@ pub fn schedules_changed() -> v1::Event {
 /// event with an `image_count` or `file_count` gets exactly that many images
 /// and files inside `tx` (see `images.rs` and `files.rs`), and one with a
 /// `reply_to` names a message that shows in its session (see
-/// `chat/quote.rs`), which the caller checked.
+/// `chat/quote.rs`), which the caller checked. For `ask_resolved` only, the
+/// caller's `image_count` is an internal storage count, at most six: the wire
+/// field is cleared before validation and return. Its JSON text names the
+/// number of answer photos instead.
 pub async fn append_in(
     tx: &mut Transaction<'_, Postgres>,
     actor_id: i64,
     mut event: v1::Event,
 ) -> Result<v1::Event, Fault> {
     guard::check(&event.text)?;
+    let image_count = event.image_count;
+    if event.kind == "ask_resolved" {
+        if image_count as usize > croffle_proto::MAX_CHAT_IMAGES {
+            return Err(Fault::Invalid);
+        }
+        event.image_count = 0;
+    }
     event.actor_id = actor_id;
     // The real cursor and time are not known before the insert. The largest
     // ones have the longest encodings, so the check also bounds the stored
@@ -733,7 +745,7 @@ pub async fn append_in(
     .bind(event.session_id)
     .bind(event.approval_id)
     .bind(&event.text)
-    .bind(event.image_count.cast_signed())
+    .bind(image_count.cast_signed())
     .bind(event.call_id)
     .bind(event.file_count.cast_signed())
     .bind(event.reply_to)
@@ -765,6 +777,11 @@ fn event(
 ) -> v1::Event {
     v1::Event {
         cursor,
+        image_count: if kind == "ask_resolved" {
+            0
+        } else {
+            image_count.cast_unsigned()
+        },
         kind,
         bot_id,
         session_id,
@@ -772,7 +789,6 @@ fn event(
         approval_id,
         actor_id,
         created_at_ms,
-        image_count: image_count.cast_unsigned(),
         call_id,
         file_count: file_count.cast_unsigned(),
         reply_to,
@@ -793,5 +809,44 @@ fn checked(event: v1::Event) -> Result<v1::Event, Fault> {
     match envelope.payload {
         Some(Payload::Event(event)) => Ok(event),
         _ => Err(Fault::Invalid),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answer_photos_keep_their_json_count_but_not_the_legacy_wire_count() {
+        for count in 0..=croffle_proto::MAX_CHAT_IMAGES as i32 {
+            let text = if count == 0 {
+                r#"{"request_id":"card","status":"answered","title":"","summary":""}"#.to_owned()
+            } else {
+                format!(
+                    r#"{{"request_id":"card","status":"answered","title":"","summary":"","image_count":{count}}}"#
+                )
+            };
+            let stored = event((
+                1,
+                1,
+                "ask_resolved".to_owned(),
+                1,
+                0,
+                0,
+                text.clone(),
+                0,
+                count,
+                0,
+                0,
+                0,
+                0,
+                None,
+                0,
+                None,
+            ));
+            assert_eq!(stored.image_count, 0);
+            assert_eq!(stored.text, text);
+            assert_eq!(checked(stored.clone()), Ok(stored));
+        }
     }
 }

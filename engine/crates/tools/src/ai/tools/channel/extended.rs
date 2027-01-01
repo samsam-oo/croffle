@@ -467,10 +467,10 @@ pub fn image_output(text: &str) -> Option<ToolOutput> {
     };
     Some(ToolOutput {
         text: json!({"name":value.get("name")?,"size":value.get("size")?}).to_string(),
-        image: Some(crate::nodes::Image {
+        images: vec![crate::nodes::Image {
             mime,
             data: image.get("data")?.as_str()?.to_owned(),
-        }),
+        }],
         observation: false,
     })
 }

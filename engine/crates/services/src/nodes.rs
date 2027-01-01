@@ -1937,10 +1937,14 @@ impl Captured {
     fn output(self, limit: usize) -> ToolOutput {
         ToolOutput {
             text: shown(self.text, self.failed, limit),
-            image: self.image.map(|(mime, data)| Image {
-                mime,
-                data: STANDARD.encode(data),
-            }),
+            images: self
+                .image
+                .map(|(mime, data)| Image {
+                    mime,
+                    data: STANDARD.encode(data),
+                })
+                .into_iter()
+                .collect(),
             observation: true,
         }
     }
@@ -2333,21 +2337,27 @@ mod tests {
             png,
             ToolOutput {
                 text: "seen".to_owned(),
-                image: Some(Image {
+                images: vec![Image {
                     mime: "image/png",
                     data: STANDARD.encode(PNG),
-                }),
+                }],
                 observation: true,
             }
         );
         let jpeg = observed(7, &reply(7, OK), JPEG.to_vec(), true).expect("jpeg");
-        assert_eq!(jpeg.image.map(|image| image.mime), Some("image/jpeg"));
+        assert_eq!(
+            jpeg.images
+                .iter()
+                .map(|image| image.mime)
+                .collect::<Vec<_>>(),
+            ["image/jpeg"]
+        );
         // list_windows answers text only.
         assert_eq!(
             observed(7, &reply(7, OK), Vec::new(), false),
             Ok(ToolOutput {
                 text: "seen".to_owned(),
-                image: None,
+                images: Vec::new(),
                 observation: true,
             })
         );
@@ -2357,7 +2367,7 @@ mod tests {
                 observed(7, &reply(7, FAILED), Vec::new(), imaged),
                 Ok(ToolOutput {
                     text: "error: no window".to_owned(),
-                    image: None,
+                    images: Vec::new(),
                     observation: true,
                 })
             );
@@ -2427,10 +2437,10 @@ mod tests {
     fn debug_never_shows_tool_text_or_image_bytes() {
         let output = ToolOutput {
             text: "secret window title".to_owned(),
-            image: Some(Image {
+            images: vec![Image {
                 mime: "image/png",
                 data: STANDARD.encode(PNG),
-            }),
+            }],
             observation: true,
         };
         let shown = format!("{output:?}");

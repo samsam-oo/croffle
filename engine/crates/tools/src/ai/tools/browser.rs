@@ -1218,7 +1218,7 @@ fn observation(text: &str, state: &str) -> Option<(Observed, String, String)> {
 fn answered(text: String) -> ToolOutput {
     ToolOutput {
         text,
-        image: None,
+        images: Vec::new(),
         observation: true,
     }
 }

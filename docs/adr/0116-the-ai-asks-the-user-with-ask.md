@@ -2,6 +2,11 @@
 
 - Status: proposed
 - Extended by proposed
+  [0435](0435-images-in-question-cards-and-photo-answers.md): owner-approved
+  H option A for question pictures, several galleries and a separate photo
+  answer type. Backend fields, retained photos, retries and compatibility
+  are drafted there; that scope adds no UI. Historical text below is unchanged.
+- Extended by proposed
   [0413](0413-strict-recall-and-explicit-context-provenance.md), item 37:
   the built-in ask guide requires self-contained cards, because a card can
   hide preceding prose or tables. No card UI or request limit is changed.

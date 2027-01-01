@@ -16,6 +16,8 @@ use super::{Env, POLL, Turn, WAIT, pair_device, wait_until};
 use crate::fakes::{TOKEN_A, escaped};
 use crate::support::{RawResponse, request};
 
+mod photos;
+
 const ASKING: &str = "/api/asking";
 
 /// The label of the answer that these tests have remembered.

@@ -283,7 +283,7 @@ async fn forget(pool: &PgPool, bot: i64, id: Option<&str>) -> Result<(), Fault> 
 /// the caller validated with `ai::tools::asking`.
 ///
 /// `Invalid`, and nothing may be committed, for an ID that is unknown or
-/// repeated, a question not answered (hidden, skipped, or delegated), a file,
+/// repeated, a question not answered (hidden, skipped, or delegated), a file or photo,
 /// or an answer longer than [`MAX_ANSWER`].
 pub async fn remember(
     tx: &mut Transaction<'_, Postgres>,
@@ -346,7 +346,7 @@ fn folded(text: &str) -> String {
 /// `answer` to `question` as it still makes sense without the card.
 fn words(question: &Value, answer: &Value) -> Result<Value, Fault> {
     if answer["state"] != "answered"
-        || question["type"] == "file"
+        || matches!(question["type"].as_str(), Some("file" | "photo"))
         || answer.to_string().len() > MAX_ANSWER
     {
         return Err(Fault::Invalid);
