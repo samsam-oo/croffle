@@ -21,6 +21,7 @@ import {
   endOf,
   nearEnd,
   pendingScroll,
+  reducedMotion,
 } from "./followEnd";
 
 /** Distance from an end of the log for filling, paging down and short logs. */
@@ -40,6 +41,11 @@ export function askKey(id: string): string {
   return `${ASK}${id}`;
 }
 
+/** Whether the log ends with open questions. */
+function asks(keys: readonly string[]): boolean {
+  return keys.at(-1)?.startsWith(ASK) === true;
+}
+
 /**
  * Pixels between the bottom of the view and the latest there is to read: the
  * first open question, however long its card, or else the end of the log.
@@ -52,6 +58,58 @@ function latestGap(element: HTMLElement): number {
     : ask.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
         element.clientHeight;
+}
+
+/** The room over a question gone to, for the way back to what is before it. */
+const ASK_ROOM = 36;
+/** How far off a question may stand and still count as gone to. */
+const ASK_SLACK = 48;
+
+/**
+ * Where the reader is with the first open question: `ahead`, what the bot said
+ * before it is in view and the card goes on below; `within`, the card is, and
+ * that is out of view above; null with all in view, or nothing to tell.
+ */
+export type AskPlace = "ahead" | "within" | null;
+
+/** The first open question of the log, where questions show. */
+function askOf(scroller: HTMLElement): Element | null {
+  return scroller.querySelector('[data-slot="ask"]');
+}
+
+/**
+ * What the bot said right before the question `ask`, which the card must not
+ * push out of view; null where that is the user's own message, or nothing.
+ */
+function beforeAsk(ask: Element): Element | null {
+  let at = ask.previousElementSibling;
+  while (at !== null) {
+    if (at.hasAttribute("data-mine")) return null;
+    if (
+      at.querySelector('[data-slot="bubble"], [data-slot="message-images"]') !==
+      null
+    ) {
+      return at;
+    }
+    at = at.previousElementSibling;
+  }
+  return null;
+}
+
+function askPlace(scroller: HTMLElement, keys: readonly string[]): AskPlace {
+  const ask = asks(keys) ? askOf(scroller) : null;
+  if (ask === null) return null;
+  const before = beforeAsk(ask);
+  const card = ask.getBoundingClientRect();
+  const start = scroller.getBoundingClientRect().top;
+  const end = start + scroller.clientHeight;
+  const head = start + covered(scroller);
+  const said = before?.getBoundingClientRect().top ?? card.top;
+  if (card.top > head + ASK_ROOM + ASK_SLACK) {
+    // A reader farther up has the way to the latest messages.
+    return card.bottom > end + ASK_SLACK && said < end ? "ahead" : null;
+  }
+  return said < Math.min(head, card.top) ? "within" : null;
 }
 
 /** The runway is room to scroll, not loaded history. */
@@ -90,7 +148,9 @@ function covered(scroller: HTMLElement): number {
  */
 function center(scroller: HTMLElement, entry: Element) {
   const { top, height } = entry.getBoundingClientRect();
-  const start = covered(scroller);
+  const start =
+    covered(scroller) +
+    (entry === askOf(scroller) && beforeAsk(entry) !== null ? ASK_ROOM : 0);
   scroller.scrollTop +=
     top -
     scroller.getBoundingClientRect().top -
@@ -142,6 +202,11 @@ export interface MessageLogView {
   /** The latest messages are out of view, and the reader is not on the way. */
   readonly away: boolean;
   readonly jumpToLatest: () => void;
+  readonly ask: AskPlace;
+  /** Goes to the open question, and the focus with it. */
+  readonly goToAsk: () => void;
+  /** Goes back to the start of what the bot said before it. */
+  readonly goBeforeAsk: () => void;
   /** The ref of a message just sent from here: the thread sets off for it. */
   readonly onSendMount: (entry: HTMLLIElement | null) => void;
   /** Lets go of the message a link opened, kept in the middle until then. */
@@ -156,7 +221,8 @@ export interface MessageLogView {
  * The scrolling of a chat's log, of every kind of chat. It opens at its end
  * and follows it as messages come in, a message grows, or the view gets
  * smaller, for as long as the reader is there; a reader elsewhere stays at
- * what they read, whatever comes or goes around it. The message asked for
+ * what they read, whatever comes or goes around it. A question at the end never
+ * moves what the bot said before it out of view. The message asked for
  * (`goal`) is gone to once. The view of it is in MessageLog.tsx.
  */
 export function useMessageLog({
@@ -239,6 +305,10 @@ export function useMessageLog({
     readonly view: number;
     readonly content: number;
   } | null>(null);
+  // The question that came last while the end was followed, by its key, until
+  // the reader moves: what is before it may still be growing into view.
+  const asked = useRef<string | null>(null);
+  const [ask, setAsk] = useState<AskPlace>(null);
   const [awayFrom, setAwayFrom] = useState<bigint | string | null>(null);
   const away = awayFrom === chat;
   const newer = pages?.newer ?? false;
@@ -284,6 +354,39 @@ export function useMessageLog({
     [follower],
   );
 
+  /** `followEnd`, but no further than where what is before a question starts. */
+  const followAsk = useCallback(
+    (
+      element: HTMLElement,
+      shown: readonly string[],
+      options?: Parameters<typeof followEnd>[2],
+    ) => {
+      const key = asked.current;
+      const card =
+        key === null
+          ? null
+          : (list.current?.children.item(shown.indexOf(key)) ?? null);
+      if (card === null) asked.current = null;
+      followEnd(
+        element,
+        shown,
+        card === null ? options : { ...options, smooth: false },
+      );
+      if (card === null) return;
+      const above =
+        (beforeAsk(card) ?? card).getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        covered(element);
+      if (above < 0) {
+        element.scrollTop += above;
+        following.current = nearEnd(element);
+        // From here on the entries in view stay put by themselves.
+        if (!following.current) asked.current = null;
+      }
+    },
+    [followEnd],
+  );
+
   // Tells whether the reader is at the end, from how far the log `moved` since
   // it was last looked at, and returns how much of that was their doing. If it
   // `changed` its size meanwhile, a moment of being shorter may have taken it
@@ -312,6 +415,7 @@ export function useMessageLog({
 
   const jumpToLatest = () => {
     centered.current = null;
+    asked.current = null;
     setAwayFrom(null);
     pages?.latest();
     const element = scroller.current;
@@ -327,9 +431,40 @@ export function useMessageLog({
     }
   };
 
+  /** Brings `entry` under the header, with `room` left over it. */
+  const goTo = (entry: Element, room: number) => {
+    const element = scroller.current;
+    if (element === null) return;
+    centered.current = null;
+    asked.current = null;
+    element.scrollTo({
+      top:
+        element.scrollTop +
+        entry.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        covered(element) -
+        room,
+      behavior: reducedMotion() ? "auto" : "smooth",
+    });
+  };
+  const goToAsk = () => {
+    const card = scroller.current === null ? null : askOf(scroller.current);
+    if (card === null) return;
+    goTo(card, beforeAsk(card) === null ? 0 : ASK_ROOM);
+    // The button goes away; the keyboard goes on from the question.
+    focusQuietly(card.querySelector<HTMLElement>('article[tabindex="-1"]'));
+  };
+  const goBeforeAsk = () => {
+    const card = scroller.current === null ? null : askOf(scroller.current);
+    const before = card === null ? null : beforeAsk(card);
+    if (before !== null) goTo(before, 0);
+    focus();
+  };
+
   // Another chat opens at its latest message.
   useLayoutEffect(() => {
     named.current = null;
+    asked.current = null;
     landing.current = false;
     centered.current = null;
     following.current = true;
@@ -394,6 +529,7 @@ export function useMessageLog({
     latestSend.current = null;
     if (sent !== null) {
       sending.current = performance.now() + TRAIL;
+      asked.current = null;
     }
     if (linkedKey === null) {
       centered.current = null;
@@ -414,6 +550,7 @@ export function useMessageLog({
         };
         landed?.(element, runway.current);
         setAwayFrom(latestGap(element) > EDGE ? chat : null);
+        setAsk(askPlace(element, keys));
         lastTop.current = element.scrollTop;
         lastEnd.current = endOf(element);
         shownKeys.current = keys;
@@ -452,26 +589,14 @@ export function useMessageLog({
     if (following.current && pin) {
       pending = 0;
       anchorRemainder.current = 0;
-      // A question taller than the view just came: it reads from its start.
-      const at = keys.findIndex(
-        (key) => key.startsWith(ASK) && !shownKeys.current.includes(key),
-      );
-      const card = at === -1 ? null : (entries?.item(at) ?? null);
-      followEnd(element, keys, {
-        smooth: card === null,
+      asked.current =
+        keys.find(
+          (key) => key.startsWith(ASK) && !shownKeys.current.includes(key),
+        ) ?? asked.current;
+      followAsk(element, keys, {
         pushed: sent !== null,
         arrived: glides && keys.at(-1) !== shownKeys.current.at(-1),
       });
-      if (card !== null) {
-        const above =
-          card.getBoundingClientRect().top -
-          element.getBoundingClientRect().top -
-          covered(element);
-        if (above < 0) {
-          element.scrollTop += above;
-          following.current = nearEnd(element);
-        }
-      }
     } else if (entries !== undefined) {
       anchorRemainder.current = restoreAnchors(
         element,
@@ -488,6 +613,7 @@ export function useMessageLog({
     if (following.current) {
       setAwayFrom(null);
     }
+    setAsk(askPlace(element, keys));
     // The next event should see the reader's movement but not our correction.
     lastTop.current = element.scrollTop - pending;
     lastEnd.current = endOf(element);
@@ -496,7 +622,7 @@ export function useMessageLog({
       entries === undefined ? [] : captureAnchors(element, entries, keys);
   }, [
     follower,
-    followEnd,
+    followAsk,
     forgetTurn,
     heed,
     keys,
@@ -589,7 +715,7 @@ export function useMessageLog({
       } else if (following.current && pinned.current && !toggled) {
         pending = 0;
         anchorRemainder.current = 0;
-        followEnd(element, shownKeys.current);
+        followAsk(element, shownKeys.current);
       } else if (entries !== undefined) {
         anchorRemainder.current = restoreAnchors(
           element,
@@ -608,6 +734,7 @@ export function useMessageLog({
       setAwayFrom(
         !following.current && latestGap(element) > EDGE ? chat : null,
       );
+      setAsk(askPlace(element, shownKeys.current));
       lastTop.current = element.scrollTop - pending;
       lastEnd.current = endOf(element);
       fitted.current = {
@@ -630,7 +757,7 @@ export function useMessageLog({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [chat, blank, newer, follower, followEnd, heed]);
+  }, [chat, blank, newer, follower, followAsk, heed]);
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
@@ -663,6 +790,7 @@ export function useMessageLog({
       if (heed(element, moved, changed) === 0) {
         return;
       }
+      asked.current = null;
       const entries = list.current?.children;
       anchorRemainder.current = 0;
       if (entries !== undefined) {
@@ -670,14 +798,12 @@ export function useMessageLog({
       }
     }
     lastTop.current = element.scrollTop;
-    const latest =
-      keys.at(-1)?.startsWith(ASK) === true
-        ? latestGap(element)
-        : bottomGap(element);
+    const latest = asks(keys) ? latestGap(element) : bottomGap(element);
     const showJump = !following.current && latest > EDGE;
     if (away !== showJump) {
       setAwayFrom(showJump ? chat : null);
     }
+    setAsk(askPlace(element, keys));
     pages?.scrolled(element, runway.current, {
       moved,
       short,
@@ -699,6 +825,9 @@ export function useMessageLog({
     joining,
     away,
     jumpToLatest,
+    ask,
+    goToAsk,
+    goBeforeAsk,
     onSendMount,
     release: () => {
       centered.current = null;

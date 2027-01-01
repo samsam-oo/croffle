@@ -1,4 +1,11 @@
-const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+/** Whether what scrolls by itself is to be there at once. */
+export function reducedMotion(): boolean {
+  return (
+    !("matchMedia" in window) ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 /** Stiffness of the spring, per second: a line is there in about 300 ms. */
 const RATE = 16;
 /** Share of full speed the thread sets off with after a send, not from rest. */
@@ -180,8 +187,7 @@ export class EndFollower {
       Math.abs(by) > FAR * scroller.clientHeight ||
       document.hidden ||
       typeof list.animate !== "function" ||
-      !("matchMedia" in window) ||
-      window.matchMedia(REDUCED_MOTION).matches
+      reducedMotion()
     ) {
       this.#land();
       return;

@@ -44,6 +44,8 @@ export default {
   "chatAsking.card.send": "답 보내기",
   "chatAsking.card.sendAll": "답 보내기",
   "chatAsking.card.sending": "보내는 중…",
+  "chatAsking.guide.answer": "답하기",
+  "chatAsking.guide.before": "앞 글 보기",
   "chatAsking.channel.close": "닫기",
   "chatAsking.channel.loadFailed": "봇의 질문을 불러오지 못했어요.",
   "chatAsking.channel.noApproval": "이제 승인을 기다리지 않는 요청이에요.",

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { Bot, ChatEvent, Engine } from "../connection";
+import type { AskRequest } from "./asking/types";
+import type { AskingView } from "./asking/useAsking";
 import { Conversation } from "./Conversation";
 import * as chatHistory from "./useChatHistory";
 
@@ -294,7 +296,7 @@ beforeEach(() => {
           index * ROW -
           scroller.scrollTop +
           drawn;
-        size = ROW;
+        size = index === count - 1 ? ROW + grown : ROW;
       }
       return {
         x: 0,
@@ -1498,6 +1500,104 @@ describe("Following a reply being written", () => {
     wrap();
     expect(log().scrollTop).toBe(end());
     expect(drawn).toBe(0);
+  });
+});
+
+describe("An open question below what the bot said before it", () => {
+  const question: AskRequest = {
+    request_id: "0a".repeat(16),
+    session_id: bot.sessionId.toString(),
+    bot_id: String(bot.id),
+    turn: "10",
+    expires_at_ms: null,
+    prompt: {
+      title: "Which plan?",
+      questions: [{ id: "plan", type: "text", title: "Which plan?" }],
+    },
+  };
+  const asking = (requests: readonly AskRequest[]): AskingView => ({
+    requests,
+    cards: [],
+    missed: new Set(),
+    submit: vi.fn(() => Promise.resolve()),
+    reload: vi.fn(() => Promise.resolve()),
+  });
+  const said = [
+    ...messages(1, 9),
+    event(10n, "ai_started"),
+    event(11n, "assistant", { text: "The plans, compared." }),
+    event(12n, "ask_requested", { text: question.request_id }),
+  ];
+  /** Where in the log the bot's message starts. */
+  const before = 9 * ROW;
+
+  beforeEach(() => {
+    // jsdom scrolls nothing by itself.
+    Element.prototype.scrollTo = function (this: Element, to?: unknown) {
+      this.scrollTop = (to as ScrollToOptions).top ?? 0;
+      fireEvent.scroll(this);
+    };
+  });
+
+  it("leaves that in view, with a way to the answer and back", async () => {
+    const user = userEvent.setup();
+    const { events } = history({ events: said });
+    const engine = engineWith(events);
+    const { rerender } = render(
+      <Conversation engine={engine} bot={bot} asking={asking([])} />,
+    );
+    expect(readingTop()).toBe(before + ROW - VIEW);
+
+    // The card alone is taller than the view.
+    grown = 2 * VIEW;
+    rerender(
+      <Conversation engine={engine} bot={bot} asking={asking([question])} />,
+    );
+    expect(readingTop()).toBe(before);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    const card = screen.getByRole("article", { name: "Which plan?" });
+    expect(card).toHaveFocus();
+    expect(readingTop()).toBeGreaterThan(before);
+    expect(readingTop()).toBeLessThanOrEqual(before + ROW);
+    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Back to the message" }),
+    );
+    expect(readingTop()).toBe(before);
+    expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  });
+
+  it("offers neither way while both are in view", () => {
+    const { events } = history({ events: said });
+    render(
+      <Conversation
+        engine={engineWith(events)}
+        bot={bot}
+        asking={asking([question])}
+      />,
+    );
+    expect(readingTop()).toBe(before + 2 * ROW - VIEW);
+    expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Back to the message" }),
+    ).toBeNull();
+  });
+
+  it("does not move a reader who is elsewhere", () => {
+    const { events } = history({ events: said });
+    const engine = engineWith(events);
+    const { rerender } = render(
+      <Conversation engine={engine} bot={bot} asking={asking([])} />,
+    );
+    scrollTo(ROW);
+    grown = 2 * VIEW;
+    rerender(
+      <Conversation engine={engine} bot={bot} asking={asking([question])} />,
+    );
+    expect(readingTop()).toBe(ROW);
   });
 });
 

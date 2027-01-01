@@ -66,6 +66,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
 import { AskEntry } from "./asking/AskEntry";
+import { AskGuide } from "./asking/AskGuide";
 import { AskSummary } from "./asking/AskSummary";
 import { AskingContext } from "./asking/cards";
 import { FriendCard } from "./asking/FriendCard";
@@ -2226,7 +2227,9 @@ export function Conversation({
     showEarlier,
     pages,
   });
-  const { short, away, onSendMount, focus: focusLog, list } = log;
+  const { short, ask, onSendMount, focus: focusLog, list } = log;
+  // The way to an open question has a row of its own.
+  const away = log.away && ask !== "ahead";
   const shared = useMemo<LogProps>(
     () => ({
       bot,
@@ -2740,6 +2743,13 @@ export function Conversation({
               ) : null}
             </div>
           ) : null}
+          <AskGuide
+            place={ask}
+            title={asks[0]?.prompt.title ?? ""}
+            arriving={visible}
+            onAnswer={log.goToAsk}
+            onBefore={log.goBeforeAsk}
+          />
           {history.failed === "newer" || history.newer || away ? (
             <LogFoot short={short}>
               {history.failed === "newer" ? (

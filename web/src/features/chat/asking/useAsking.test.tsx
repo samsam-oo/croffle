@@ -347,6 +347,25 @@ describe("a bot's open questions", () => {
     expect(within(question).queryByText(/min(ute)? left|Time is/u)).toBeNull();
   });
 
+  it("stay to be answered once the turn that asked is over", async () => {
+    const user = userEvent.setup();
+    server.requests = [ask(FIRST, "Where to?", { expires_at_ms: null })];
+    render(
+      <Chat
+        engine={engineWith([
+          ...started,
+          event(3, "assistant", "I'll go on once you answer."),
+        ])}
+      />,
+    );
+    const question = await card("Where to?");
+    await user.click(within(question).getByRole("button", { name: "Busan" }));
+    await noCard("Where to?");
+    expect(server.answers).toMatchObject([
+      { request_id: FIRST, status: "answered" },
+    ]);
+  });
+
   it("load with limits that are fractions", async () => {
     server.requests = [
       ask(FIRST, "How much?", {
