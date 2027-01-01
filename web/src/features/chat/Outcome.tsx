@@ -17,9 +17,7 @@ const channelResults: Readonly<Record<string, PlainKey>> = {
 /** Why an action failed. */
 export function ErrorLine({ children }: { readonly children: ReactNode }) {
   return (
-    <p
-      className="flex items-start gap-2 text-sm text-destructive select-text"
-    >
+    <p className="flex items-start gap-2 text-sm text-destructive select-text">
       <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
       <span className="min-w-0 wrap-break-word">
         <span className="font-medium">{t("chatTools.outcome.error")}</span> ·{" "}

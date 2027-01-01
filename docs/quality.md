@@ -325,7 +325,7 @@ prints a summary of the gates that passed. Gates, in order:
     keeps the title and first text line in place, grows the field downward
     and moves the send button down; on a phone the composer is at the bottom
     and grows upward, and the first send moves neither its bottom edge nor the
-    model row (0438). Cover desktop (384px text-field maximum),
+    model row (0442). Cover desktop (384px text-field maximum),
     mobile (352px maximum), short windows, the reduced visible viewport above
     a keyboard, attachments and model controls. Where space is short, only
     the text scrolls earlier and the send controls remain reachable. After

@@ -1,4 +1,4 @@
-# 0438 — New chat's composer at the bottom, and the phone's keyboard
+# 0442 — New chat's composer at the bottom, and the phone's keyboard
 
 - Status: proposed
 - Date: 2027-01-02

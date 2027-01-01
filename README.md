@@ -1700,7 +1700,7 @@ like tabs, in an order you set and your devices share (proposed
   After the first send, the existing chat layout and composer behavior stay
   unchanged (proposed
   [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md) and
-  [ADR 0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)).
+  [ADR 0442](docs/adr/0442-new-chat-composer-and-the-phone-keyboard.md)).
   If no bot is selected, you start in the recipient list. A message you had not sent
   yet stays, with the bots and model chosen for it. The chat is
   created when you send the first message, and it is always a new one
@@ -2171,7 +2171,7 @@ with the keyboard open, and Safari is untried). Enter sends the message and
 Shift+Enter adds a line; on an Android keyboard the key reads "Send". On an
 iPhone or iPad Enter adds a line and the button sends; with a keyboard attached
 to an iPad, ⌘Enter sends too (proposed
-[ADR 0438](docs/adr/0438-new-chat-composer-and-the-phone-keyboard.md)).
+[ADR 0442](docs/adr/0442-new-chat-composer-and-the-phone-keyboard.md)).
 
 While a bot replies and nothing is entered, the Send button is a Stop
 button. Once you type or attach something it is Send again, and your
