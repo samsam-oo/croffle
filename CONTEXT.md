@@ -1009,9 +1009,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0403](docs/adr/0403-friend-and-group-chats-in-the-chat-log.md)): these chats
   use the same list, screen, search, folders, pins, hiding and archive as chats
   with bots. They show how many have not read a post and who is typing.
-  The engine now sends live bot text and work only to the bot owner's devices
-  in shared rooms. It supplies reply previews for the client; presentation
-  is separate (proposed [0416](docs/adr/0416-owner-only-room-progress.md)).
+  The engine sends live bot text and work only to the bot owner's devices
+  in shared rooms (proposed [0416](docs/adr/0416-owner-only-room-progress.md)).
+  They show there as in a one-to-one chat; friends see the finished answer.
+  An answer quotes its question on one line, and not at all right below it
+  (proposed [0443](docs/adr/0443-room-answers-look-like-one-to-one.md)).
   People can name the chat, reply, send images and files,
   edit, delete and react. Every new post alerts unless the chat is muted; in a
   private chat with a friend's bot, its answers follow the choice for replies.

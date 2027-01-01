@@ -5037,7 +5037,8 @@ credentials, screen, computer controls or private chats. To talk to a bot
 without its owner joining, use [Ask in Friends](#ask-a-friends-bot-one-to-one).
 
 Friends receive the finished reply, not work in progress. In a shared room,
-only the bot owner's devices receive tool names and the reply as it grows.
+only the bot owner's devices receive tool names and the reply as it grows,
+which look as in a one-to-one chat and go once the reply is posted.
 Even words the final check would reject may reach those devices. To turn off
 live text set `CROFFLE_STREAM_ROOM_ANSWERS=0` on the engine. Private Ask
 has no live stream. A bot can continue its AI session in that room only.
