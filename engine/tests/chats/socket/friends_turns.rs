@@ -364,7 +364,7 @@ async fn a_reply_grows_in_the_room_and_only_the_whole_of_it_is_stored() {
 async fn recorded_answers_of_both_providers_grow_and_end_as_they_did() {
     let recorded: Vec<Value> =
         serde_json::from_str(include_str!("../../fixtures/room_answers.json")).expect("answers");
-    for provider in PROVIDERS {
+    let replay = async |provider: &str| {
         let shared = Shared::start_with(ApprovalMode::Auto, provider, true).await;
         shared
             .fakes
@@ -401,7 +401,9 @@ async fn recorded_answers_of_both_providers_grow_and_end_as_they_did() {
             }
         }
         shared.finish().await;
-    }
+    };
+    let [codex, claude] = PROVIDERS;
+    tokio::join!(replay(codex), replay(claude));
 }
 
 #[tokio::test]

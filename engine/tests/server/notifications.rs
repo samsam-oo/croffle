@@ -194,10 +194,10 @@ impl Engine {
     async fn start() -> Self {
         let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        Self::start_with(db, pool).await
+        Self::start_with(db, pool, TIMING).await
     }
 
-    async fn start_with(db: TestDb, pool: PgPool) -> Self {
+    async fn start_with(db: TestDb, pool: PgPool, timing: Timing) -> Self {
         secrets::initialize(&pool).await.expect("engine keys");
         let (sender, calls) = mpsc::unbounded_channel();
         let answers = Arc::new(Mutex::default());
@@ -209,7 +209,7 @@ impl Engine {
             });
         let gateway = TestServer::serve(app, IngressPolicy::default()).await;
         let origin = format!("http://{}", gateway.addr());
-        let state = with_gateway(&pool, &origin);
+        let state = with_gateway(&pool, &origin, timing);
         let engine = TestServer::serve(http::router(state.clone()), IngressPolicy::default()).await;
         Self {
             db,
@@ -406,6 +406,17 @@ impl std::ops::Deref for Fixture {
 impl Fixture {
     async fn start() -> Self {
         Self::with_chat(Engine::start().await).await
+    }
+
+    /// No device needs time to send a receipt or report input before delivery.
+    async fn short_grace() -> Self {
+        let db = TestDb::migrated().await;
+        let pool = db.pool().await;
+        let timing = Timing {
+            grace: TIMING.poll,
+            ..TIMING
+        };
+        Self::with_chat(Engine::start_with(db, pool, timing).await).await
     }
 
     async fn with_chat(service: Engine) -> Self {
@@ -631,10 +642,10 @@ impl Fixture {
 }
 
 /// The engine state of `pool` with the gateway at `origin`.
-fn with_gateway(pool: &PgPool, origin: &str) -> AppState {
+fn with_gateway(pool: &PgPool, origin: &str, timing: Timing) -> AppState {
     let client = outbound::client().expect("outbound client");
     let mut state = AppState::new(pool.clone());
-    state.notifications = Notifications::new(client, origin, TIMING).expect("gateway origin");
+    state.notifications = Notifications::new(client, origin, timing).expect("gateway origin");
     state
 }
 
@@ -926,7 +937,7 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
         // pairing's migrated preference survives loss of its token.
         sqlx::query("DELETE FROM croffle.notifications WHERE device_id = $1")
             .bind(phone.id).execute(&pool).await.expect("forget old registration");
-        let fx = Fixture::with_chat(Engine::start_with(db, pool).await).await;
+        let fx = Fixture::with_chat(Engine::start_with(db, pool, TIMING).await).await;
         let mac = pair(&fx.pool, Kind::Device).await;
         let all = json!({"important":true,"replies":true,"scheduled":true,"chats":{},"phone_after":3});
         assert_eq!(fx.alerts(&phone, json!({"legacy":false})).await, all);
@@ -1265,7 +1276,7 @@ async fn inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items() 
     isolated(
         "inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items",
         async {
-            let mut fx = Fixture::start().await;
+            let mut fx = Fixture::short_grace().await;
             let phone = pair(&fx.pool, Kind::Device).await;
             let tab = pair(&fx.pool, Kind::Device).await;
             fx.post(&phone, &json!({"send_token":token('a'),"preview_key":hex::encode(PREVIEW_KEY)}))
@@ -1427,7 +1438,7 @@ async fn opted_in_vault_reads_follow_delivery_policy_and_do_not_replay_after_tog
     isolated(
         "opted_in_vault_reads_follow_delivery_policy_and_do_not_replay_after_toggling",
         async {
-            let mut fx = Fixture::start().await;
+            let mut fx = Fixture::short_grace().await;
             let phone = fx.phone(&token('a')).await;
             let tab = pair(&fx.pool, Kind::Device).await;
             let path = "/api/notifications/security";
@@ -1939,7 +1950,7 @@ async fn posts_are_pushed_once_in_the_language_of_the_phone_without_their_text()
     isolated(
         "posts_are_pushed_once_in_the_language_of_the_phone_without_their_text",
         async {
-            let mut fx = Fixture::start().await;
+            let mut fx = Fixture::short_grace().await;
             let group = Group::start(&fx).await;
             let phone = fx.phone(&token('a')).await;
             fx.alerts(&phone, json!({"language":"ko"})).await;
@@ -2328,7 +2339,7 @@ async fn tokens_are_sealed_and_bound_to_their_device_and_gateway() {
             assert_ne!(second, first);
 
             // Another gateway never gets a token stored for this one.
-            let moved = with_gateway(&fx.pool, "https://gateway.example.com");
+            let moved = with_gateway(&fx.pool, "https://gateway.example.com", TIMING);
             let engine = TestServer::serve(http::router(moved), IngressPolicy::default()).await;
             support::request(engine.addr(), "GET", ROUTE, &[&bearer(&phone.key)])
                 .await
@@ -2392,7 +2403,7 @@ async fn an_upgrade_drops_tokens_of_the_earlier_format() {
 
         db::migrate(&pool).await.expect("migrate test database");
         secrets::initialize(&pool).await.expect("engine keys");
-        let state = with_gateway(&pool, GATEWAY);
+        let state = with_gateway(&pool, GATEWAY, TIMING);
         let engine = TestServer::serve(http::router(state), IngressPolicy::default()).await;
         let auth = bearer(&phone.key);
         let migrated = support::request(engine.addr(), "GET", BINDING, &[&auth]).await;
@@ -2574,7 +2585,7 @@ async fn a_device_that_received_the_reply_gets_no_notification() {
 #[tokio::test]
 async fn retries_keep_the_id_and_end_with_the_registration() {
     isolated("retries_keep_the_id_and_end_with_the_registration", async {
-        let mut fx = Fixture::start().await;
+        let mut fx = Fixture::short_grace().await;
         let phone = fx.register(&token('a')).await;
         fx.watch().await;
 
@@ -2636,7 +2647,7 @@ async fn questions_notify_only_while_they_wait_for_an_answer() {
     isolated(
         "questions_notify_only_while_they_wait_for_an_answer",
         async {
-            let mut fx = Fixture::start().await;
+            let mut fx = Fixture::short_grace().await;
             let phone = fx.register(&token('a')).await;
             // Paired, but notifications were never turned on for it.
             pair(&fx.pool, Kind::Device).await;
@@ -2737,7 +2748,7 @@ async fn a_hidden_chat_alerts_only_when_it_needs_the_user() {
 #[tokio::test]
 async fn questions_of_any_turn_notify() {
     isolated("questions_of_any_turn_notify", async {
-        let mut fx = Fixture::start().await;
+        let mut fx = Fixture::short_grace().await;
         let phone = pair(&fx.pool, Kind::Device).await;
         let binding = fx.binding(&phone).await;
         fx.post(
@@ -2835,7 +2846,7 @@ async fn a_device_that_received_the_question_gets_no_notification() {
 #[tokio::test]
 async fn approvals_notify_only_while_they_can_be_decided() {
     isolated("approvals_notify_only_while_they_can_be_decided", async {
-        let mut fx = Fixture::start().await;
+        let mut fx = Fixture::short_grace().await;
         let phone = pair(&fx.pool, Kind::Device).await;
         let binding = fx.binding(&phone).await;
         fx.post(
@@ -2971,7 +2982,7 @@ async fn a_device_that_received_a_request_gets_no_notification() {
 #[tokio::test]
 async fn phones_wait_while_a_computer_is_in_use() {
     isolated("phones_wait_while_a_computer_is_in_use", async {
-        let mut fx = Fixture::start().await;
+        let mut fx = Fixture::short_grace().await;
         let phone = fx.phone(&token('a')).await;
         fx.register(&token('b')).await;
         fx.watch().await;
@@ -3085,7 +3096,7 @@ async fn only_later_input_confirms_an_alert() {
 #[tokio::test]
 async fn what_ended_while_withheld_is_not_sent() {
     isolated("what_ended_while_withheld_is_not_sent", async {
-        let mut fx = Fixture::start().await;
+        let mut fx = Fixture::short_grace().await;
         let phone = fx.phone(&token('a')).await;
         fx.watch().await;
         let computer = fx.computer().await;
@@ -3241,7 +3252,7 @@ async fn withheld_alerts_survive_a_restart() {
         earlier
             .spawn(async move {
                 let pool = db::connect(options).await.expect("another pool");
-                let state = with_gateway(&pool, &origin);
+                let state = with_gateway(&pool, &origin, TIMING);
                 let started = state.notifications.start(&state).await;
                 started.expect("start notifications");
             })

@@ -124,9 +124,29 @@ async fn a_waiting_action_ends_with_its_turn_its_time_or_the_users_control() {
     let theirs = setup.spawn_in(bot, session, turn, SNAPSHOT);
     let running = service_call(&service, bot).await;
 
+    // The call logs its start just before it queues behind the running one.
+    let queued = async |session, turn| {
+        let after = setup.events.latest().await.expect("latest cursor");
+        let mut changes = setup.events.subscribe();
+        let waiting = setup.spawn_in(bot, session, turn, OPEN);
+        tokio::time::timeout(WAIT, async {
+            loop {
+                changes.recv().await.expect("event");
+                let events = setup.events.page(after).await.expect("read events");
+                if events
+                    .iter()
+                    .any(|event| event.session_id == session && event.kind == "ai_tool")
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the action starts");
+        waiting
+    };
     let ended = setup.beside().await;
-    let waiting = setup.spawn_in(bot, ended.0, ended.1, OPEN);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting = queued(ended.0, ended.1).await;
     sqlx::query("UPDATE croffle.sessions SET ai_turn = NULL WHERE id = $1")
         .bind(ended.0)
         .execute(setup.pool())
@@ -137,13 +157,15 @@ async fn a_waiting_action_ends_with_its_turn_its_time_or_the_users_control() {
     assert!(start.elapsed() < QUEUE_TIMEOUT / 2);
 
     let start = tokio::time::Instant::now();
-    let waited = setup.execute(OPEN).await;
+    let waiting = queued(setup.session, setup.turn).await;
+    // Leave the end of the wait to the queue's own timer.
+    pass(QUEUE_TIMEOUT - MARGIN).await;
+    let waited = finished(waiting).await;
     assert_eq!(waited, Err(Fault::Limited));
     assert!(start.elapsed() >= QUEUE_TIMEOUT);
 
     let mut viewer = Viewer::open(&setup, Target::Default).await;
-    let waiting = setup.spawn(setup.turn, OPEN);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting = queued(setup.session, setup.turn).await;
     let start = tokio::time::Instant::now();
     viewer.send("take").await;
     assert_eq!(finished(waiting).await, Err(Fault::Conflict));

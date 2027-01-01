@@ -449,8 +449,9 @@ searches|spent)
   # As many searches as `$REC/searches` says, all reported at once; the
   # first five fail. `spent` then makes the croffle call of `$REC/action`,
   # whose answer is appended to the record.
+  searches=$(cat "$REC/searches")
   n=0
-  while [ "$n" -lt "$(cat "$REC/searches")" ]; do
+  while [ "$n" -lt "$searches" ]; do
     n=$((n + 1))
     state=completed
     [ "$n" -gt 5 ] || state=failed
@@ -1005,8 +1006,9 @@ searches|spent)
   # As many searches as `$REC/searches` says, all reported at once; the
   # first five fail. `spent` then makes the croffle call of `$REC/action`,
   # whose answer is appended to the record.
+  searches=$(cat "$REC/searches")
   n=0
-  while [ "$n" -lt "$(cat "$REC/searches")" ]; do
+  while [ "$n" -lt "$searches" ]; do
     n=$((n + 1))
     failed=false
     [ "$n" -gt 5 ] || failed=true

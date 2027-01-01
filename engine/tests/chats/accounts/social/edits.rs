@@ -131,7 +131,7 @@ async fn every_reader_gets_the_latest_text_and_a_deleted_post_never_comes_back()
         alice.post(PEOPLE, &react(id, first, "👍", on)).await;
     }
     bob.post(PEOPLE, &react(id, first, "👍", true)).await;
-    for (person, pool) in [(&alice, alices), (&bob, &bobs)] {
+    let edited = async |person: &Device, pool: &PgPool| {
         let shown = events(person, pool, id).await;
         assert_eq!(shown.len(), 2, "changes are no posts: {shown:?}");
         assert_eq!(shown[0]["text"], "Bring halva, @owner");
@@ -153,7 +153,8 @@ async fn every_reader_gets_the_latest_text_and_a_deleted_post_never_comes_back()
         assert!(found(person, "marzipan").await.is_empty());
         // The post is what was found, not the edit.
         assert_eq!(found(person, "halva").await, [place(pool, person).await]);
-    }
+    };
+    tokio::join!(edited(&alice, alices), edited(&bob, &bobs));
     let inbox = alice.get(INBOX).await.to_string();
     assert!(inbox.contains("halva"), "{inbox}");
     assert_eq!(activity(&list(&alice).await), before, "nothing moved");
@@ -173,7 +174,7 @@ async fn every_reader_gets_the_latest_text_and_a_deleted_post_never_comes_back()
     alice.post(SOCIAL, &joining).await;
     let carols = workspace(&harness, &alice, &carol);
     let gone = async || {
-        for (person, pool) in [(&alice, alices), (&bob, &bobs), (&carol, &carols)] {
+        let deleted = async |person: &Device, pool: &PgPool| {
             let shown = events(person, pool, id).await;
             assert_eq!(shown.len(), 2);
             assert_eq!(
@@ -189,7 +190,12 @@ async fn every_reader_gets_the_latest_text_and_a_deleted_post_never_comes_back()
             for word in words {
                 assert!(found(person, word).await.is_empty(), "{word}");
             }
-        }
+        };
+        tokio::join!(
+            deleted(&alice, alices),
+            deleted(&bob, &bobs),
+            deleted(&carol, &carols),
+        );
         // The engine's own copy is as hidden as the others.
         for pool in [alices, &bobs, &carols] {
             let left: i64 = sqlx::query_scalar(

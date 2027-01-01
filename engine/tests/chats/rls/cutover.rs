@@ -127,11 +127,7 @@ impl Fixture {
                 .fetch_one(&pool)
                 .await
                 .expect("legacy original identity");
-        let mut members = Vec::new();
-        for (username, suspended, high_water) in [
-            ("active_member", false, 20_000),
-            ("suspended_member", true, HIGH_WATER),
-        ] {
+        let member = async |username: &str, suspended: bool, high_water: i64| {
             let id: String = sqlx::query_scalar(
                 "INSERT INTO croffle.users \
                  (username, name, status, provisioned, suspended, invited_by) \
@@ -162,17 +158,21 @@ impl Fixture {
             .execute(&pool)
             .await
             .expect("bind fixture source to original and member");
-            members.push(Member {
+            Member {
                 id,
                 name,
                 pool: source,
-            });
-        }
+            }
+        };
+        let (active, suspended) = tokio::join!(
+            member("active_member", false, 20_000),
+            member("suspended_member", true, HIGH_WATER),
+        );
         Self {
             original,
             pool,
             primary_id,
-            members,
+            members: vec![active, suspended],
         }
     }
 

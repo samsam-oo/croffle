@@ -133,9 +133,9 @@ async fn an_endless_loop_is_ended_and_the_next_message_answered() {
 /// More calls than may start at once wait and then run, all of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_beyond_the_burst_waits_and_runs() {
-    let env = Env::start().await;
-    env.fakes.actions(&vec![LISTS.to_owned(); BURST + 4]);
-    for provider in ["codex", "claude"] {
+    let run = async |provider: &str| {
+        let env = Env::start().await;
+        env.fakes.actions(&vec![LISTS.to_owned(); BURST + 4]);
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
         env.fakes.plan(provider, TOKEN_A, "parallel");
@@ -146,18 +146,19 @@ async fn a_batch_beyond_the_burst_waits_and_runs() {
         assert_eq!(turn.texts("result"), ["ok"; BURST + 4], "{provider}");
         assert!(turn.texts("error").is_empty(), "{provider}");
         assert_eq!(told(&env, provider).len(), BURST + 4, "{provider}");
-    }
-    env.finish(&[]).await;
+        env.finish(&[]).await;
+    };
+    tokio::join!(run("codex"), run("claude"));
 }
 
 /// Calls that wait hold up neither the text of the reply nor Stop, and never
 /// run after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn text_and_stop_get_past_calls_that_wait() {
-    // The CLI is silent for far longer than it may be: its calls wait.
-    let env = Env::with_limits(Duration::from_secs(3), croffle_engine::ai::MAX).await;
-    env.fakes.actions(&vec![LISTS.to_owned(); 100]);
-    for provider in ["codex", "claude"] {
+    let run = async |provider: &str| {
+        // The CLI is silent for far longer than it may be: its calls wait.
+        let env = Env::with_limits(Duration::from_secs(3), croffle_engine::ai::MAX).await;
+        env.fakes.actions(&vec![LISTS.to_owned(); 100]);
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
         env.fakes.plan(provider, TOKEN_A, "parallel");
@@ -193,18 +194,19 @@ async fn text_and_stop_get_past_calls_that_wait() {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let later = Turn::after(&env.events, before, env.session).await;
         assert_eq!(later.kinds(), ran.kinds(), "{provider}");
-    }
-    env.finish(&[]).await;
+        env.finish(&[]).await;
+    };
+    tokio::join!(run("codex"), run("claude"));
 }
 
 /// A node that is offline fails every call, which the model may work around
 /// for as long as it tries something else.
 #[tokio::test(flavor = "multi_thread")]
 async fn different_failures_in_a_row_go_on_with_a_note() {
-    let env = Env::start().await;
     let actions: Vec<String> = (0..BURST + 4).map(|n| format!("/run ls {n}")).collect();
-    env.fakes.actions(&actions);
-    for provider in ["codex", "claude"] {
+    let run = async |provider: &str| {
+        let env = Env::start().await;
+        env.fakes.actions(&actions);
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
         env.fakes.plan(provider, TOKEN_A, "tools");
@@ -221,8 +223,9 @@ async fn different_failures_in_a_row_go_on_with_a_note() {
             );
         }
         assert_eq!(answers.len(), actions.len(), "{provider}");
-    }
-    env.finish(&[]).await;
+        env.finish(&[]).await;
+    };
+    tokio::join!(run("codex"), run("claude"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -283,9 +286,9 @@ async fn loops_that_stop_when_told_and_ordinary_turns_finish() {
 /// ends the turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn searches_count_toward_the_total_which_leaves_a_last_answer() {
-    let env = Env::start().await;
-    env.fakes.action(&escaped(LISTS));
-    for provider in ["codex", "claude"] {
+    let run = async |provider: &str| {
+        let env = Env::start().await;
+        env.fakes.action(&escaped(LISTS));
         let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
         env.choose(env.bot, &[(provider, alpha, "")]).await;
         env.fakes.plan(provider, TOKEN_A, "searches");
@@ -310,8 +313,9 @@ async fn searches_count_toward_the_total_which_leaves_a_last_answer() {
         turn.assert_failed("runaway");
         assert!(turn.texts("ai_tool").len() <= 1200, "{provider}");
         env.fakes.assert_stopped(provider, "alpha").await;
-    }
-    env.finish(&[]).await;
+        env.finish(&[]).await;
+    };
+    tokio::join!(run("codex"), run("claude"));
 }
 
 /// In a group, the member that runs away ends alone; its sibling answers.
