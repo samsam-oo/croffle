@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { listSize } from "../bots/listSizes";
 import type { Mood } from "../bots/mood";
 import { JobIcon } from "../jobs/JobIcon";
 
@@ -12,13 +13,15 @@ const NO_MOODS: ReadonlyMap<number, Mood> = new Map();
 
 /**
  * Who a chat talks to, as a 24px mark, or 32px when `large`: its bot's
- * avatar, or a group's first two overlapping. Decorative: the names always
+ * avatar, or a group's first two overlapping. In the chat `list` it is 28px or
+ * 36px. Decorative: the names always
  * follow as text.
  */
 export function ChatAvatar({
   names,
   botIds,
   large = false,
+  list = false,
   mood = "idle",
   moods = NO_MOODS,
   alive = false,
@@ -29,6 +32,7 @@ export function ChatAvatar({
   /** Local bot IDs in the same order; absent for other people's bots. */
   readonly botIds?: readonly (number | undefined)[] | undefined;
   readonly large?: boolean | undefined;
+  readonly list?: boolean | undefined;
   /** What the bots show that `moods` says nothing else of. */
   readonly mood?: Mood;
   /** By bot ID, so that of a group only the ones it is about show it. */
@@ -39,7 +43,8 @@ export function ChatAvatar({
   readonly work?: Work | undefined;
 }) {
   const [first = "", second] = names;
-  const size = large && second === undefined ? "md" : "sm";
+  const paired = second !== undefined;
+  const size = list ? listSize(large, paired) : large && !paired ? "md" : "sm";
   const avatar = (name: string, id: number | undefined) => (
     <BotAvatar
       name={name}
@@ -54,6 +59,7 @@ export function ChatAvatar({
   return (
     <AvatarStack
       large={large}
+      list={list}
       first={avatar(first, botIds?.[0])}
       second={second === undefined ? undefined : avatar(second, botIds?.[1])}
       work={work}
@@ -63,11 +69,14 @@ export function ChatAvatar({
 
 export function AvatarStack({
   large,
+  list = false,
   first,
   second,
   work,
 }: {
   readonly large: boolean;
+  /** In a row of the chat list, whose avatars come in the size they show. */
+  readonly list?: boolean | undefined;
   readonly first: ReactNode;
   readonly second?: ReactNode;
   readonly work?: Work | undefined;
@@ -77,7 +86,13 @@ export function AvatarStack({
       aria-hidden="true"
       className={cn(
         "relative flex shrink-0 items-center justify-center",
-        large ? "h-8 w-8" : "h-6 w-6",
+        list
+          ? large
+            ? "avatar-list"
+            : "avatar-list-slot"
+          : large
+            ? "h-8 w-8"
+            : "h-6 w-6",
       )}
     >
       {second === undefined ? (
@@ -87,7 +102,7 @@ export function AvatarStack({
           <span
             className={cn(
               "absolute top-0 left-0 origin-top-left",
-              !large && "scale-80",
+              !large && !list && "scale-80",
             )}
           >
             {first}
@@ -96,7 +111,7 @@ export function AvatarStack({
           <span
             className={cn(
               "absolute right-0 bottom-0 origin-bottom-right avatar-cut",
-              !large && "scale-80",
+              !large && !list && "scale-80",
             )}
           >
             {second}

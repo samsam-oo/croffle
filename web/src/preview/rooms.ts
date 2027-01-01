@@ -179,7 +179,7 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
           quote: OFFER,
           edited: true,
           reactions: [
-            { emoji: "👍", by: [ME, NOOR] },
+            { emoji: "👍", by: [ME, NOOR, `${ROWAN}:${String(FERN)}`] },
             { emoji: "🙏", by: [ROWAN] },
           ],
         },
@@ -429,7 +429,7 @@ export function roomHeads(): readonly unknown[] {
         last_seq: last(id),
         reads: {},
         named: true,
-        can: ["room_log", "live", "files", "edits"],
+        can: ["room_log", "live", "files", "edits", "reactions"],
         behind: [],
         pending: [],
         ...fields,

@@ -375,7 +375,7 @@ export function Room({
           >
             <HeadingPill
               ref={title}
-              avatar={<ThreadAvatar thread={thread} large={!wide} />}
+              avatar={<ThreadAvatar thread={thread} large={!wide} alive />}
               title={
                 <span id={titleId}>
                   <PlainText text={thread.title} strict />

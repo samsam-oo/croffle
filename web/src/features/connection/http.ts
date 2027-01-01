@@ -1498,6 +1498,28 @@ export async function forkChat(
 }
 
 /**
+ * `ChatReact`: the user's reaction to the message at `cursor`, given or taken
+ * back. The log tells of it, unless it was so already.
+ */
+export async function reactChat(
+  key: string,
+  sessionId: bigint,
+  cursor: bigint,
+  emoji: string,
+  on: boolean,
+): Promise<void> {
+  checkCursors([sessionId, 1n], [cursor, 1n]);
+  record(
+    await request(RpcMethod.CHAT_REACT, key, {
+      session_id: sessionId,
+      cursor,
+      emoji,
+      on,
+    }),
+  );
+}
+
+/**
  * `ChatRewind`: takes back the user message at `cursor` and all
  * after it. The engine refuses it when another device wrote in the chat after
  * `seen`, the newest event known here.

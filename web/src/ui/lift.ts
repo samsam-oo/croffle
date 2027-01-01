@@ -78,6 +78,12 @@ export interface Lift {
   readonly drop: () => void;
 }
 
+/** What stands over a lifted message, and how far it reaches past its end. */
+export interface Over {
+  readonly element: HTMLElement;
+  readonly reach: number;
+}
+
 /**
  * Dims and blurs the page behind `popup`, the menu of the message `bubble`,
  * and shows a copy of the message over it, slightly larger, with the menu
@@ -85,13 +91,15 @@ export interface Lift {
  * no part in the page: moving the bubble itself would change the log around
  * it. Of a message longer than half the screen, only what the page shows of it
  * is lifted. One that leaves the menu no room on either side moves up for it, and
- * one too tall for that has the menu over its lower end.
+ * one too tall for that has the menu over its lower end. With something `over`
+ * the message, that is above it and the menu always below.
  */
 export function liftOff(
   bubble: HTMLElement,
   popup: HTMLElement,
   align: "start" | "end",
   gap: number,
+  over: Over | null = null,
 ): Lift {
   const stage = document.createElement("div");
   stage.dataset["slot"] = "menu-lift";
@@ -115,13 +123,21 @@ export function liftOff(
   }
   card.append(copy);
   stage.append(scrim, card);
-  popup.before(stage);
+  (over?.element ?? popup).before(stage);
   if ("showPopover" in stage) {
     stage.popover = "manual";
     stage.showPopover();
     // The menu goes back above it.
     popup.hidePopover();
     popup.showPopover();
+  }
+  if (over !== null && "showPopover" in over.element) {
+    over.element.popover = "manual";
+    // Open from before, it would stay under the stage.
+    if (over.element.matches(":popover-open")) {
+      over.element.hidePopover();
+    }
+    over.element.showPopover();
   }
   bubble.dataset["lifted"] = "";
 
@@ -141,7 +157,10 @@ export function liftOff(
     }
     const whole = bubble.getBoundingClientRect();
     const { left, right, top, height } = whole;
-    const { start, ceiling, end, floor } = roomFor(popup);
+    const room = roomFor(popup);
+    const { start, end, floor } = room;
+    const ceiling =
+      room.ceiling + (over === null ? 0 : over.element.offsetHeight + gap);
     const part = height <= (floor - ceiling) / 2 ? whole : visiblePart(bubble);
     const upper = part.top;
     const lower = part.bottom;
@@ -161,7 +180,10 @@ export function liftOff(
     // Off the notch, or off a keyboard that came over it.
     let rise = Math.max(ceiling - upper, Math.min(0, floor - lower));
     let bottom = lower + rise;
-    if (bottom + menu > floor && upper + rise - menu < ceiling) {
+    if (
+      bottom + menu > floor &&
+      (over !== null || upper + rise - menu < ceiling)
+    ) {
       // In whole px, as rounding must not turn the menu to the other side.
       const under = Math.floor(floor - menu);
       if (under - tall >= ceiling) {
@@ -174,6 +196,18 @@ export function liftOff(
       { left, right, top: upper + rise, bottom },
       { align, gap },
     );
+    if (over !== null) {
+      place(
+        over.element,
+        {
+          left: left - (align === "start" ? over.reach : 0),
+          right: right + (align === "end" ? over.reach : 0),
+          top: upper + rise,
+          bottom,
+        },
+        { side: "above", align, gap },
+      );
+    }
     // No further than the edge of the screen, which a chat's row reaches.
     const beside = Math.max(0, align === "end" ? left - start : end - right);
     const grown =

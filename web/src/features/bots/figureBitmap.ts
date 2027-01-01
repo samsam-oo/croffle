@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 import type { Detail } from "./body";
-import { faceParts } from "./face";
+import { faceParts, shines } from "./face";
 import { drawFigure, placedAbout } from "./figure";
 import { flatPastry, framed } from "./flat";
 import type { Mood } from "./mood";
@@ -23,6 +23,11 @@ const WIDTHS = {
   thread: [32, 24],
   header: [32, 24],
   row: [40, 36],
+  // As they show: a phone enlarges those of a row with two lines by half.
+  list: [54, 36],
+  "list-small": [36, 24],
+  "list-pair": [33.75, 22.5],
+  "list-pair-small": [28.5, 19],
 } as const;
 const WIDE = "(min-width: 64rem)";
 
@@ -108,7 +113,7 @@ export function sheetOf(
   detail: Detail,
   mood: Mood,
 ): Promise<Sheet> {
-  const key = `${detail} ${mood} ${words}`;
+  const key = `${detail} ${mood} ${String(shines(detail))} ${words}`;
   let sheet = sheets.get(key);
   if (!sheet) {
     sheet = drawing.then(() => drawSheet(words, detail, mood));

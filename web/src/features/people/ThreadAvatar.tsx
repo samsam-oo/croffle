@@ -1,4 +1,5 @@
 import { BotAvatar } from "../bots/BotAvatar";
+import { listSize } from "../bots/listSizes";
 import { AvatarStack, ChatAvatar, type Work } from "../roster/ChatAvatar";
 import { ProfileAvatar } from "./ProfileAvatar";
 import type { SharedThread } from "./threads";
@@ -7,10 +8,16 @@ import type { SharedThread } from "./threads";
 export function ThreadAvatar({
   thread,
   large = false,
+  list = false,
+  alive = false,
   work,
 }: {
   readonly thread: SharedThread;
   readonly large?: boolean;
+  /** In a row of the chat list; see `ChatAvatar`. */
+  readonly list?: boolean;
+  /** Whether its bots move. */
+  readonly alive?: boolean;
   /** What goes on in the chat; see `ChatAvatar`. */
   readonly work?: Work | undefined;
 }) {
@@ -20,6 +27,8 @@ export function ThreadAvatar({
         names={thread.bots}
         botIds={thread.botIds}
         large={large}
+        list={list}
+        alive={alive}
         work={work}
       />
     );
@@ -28,10 +37,11 @@ export function ThreadAvatar({
   const first = peers?.[0];
   const second = peers?.[1];
   const paired = bot !== undefined || second !== undefined;
-  const size = large && !paired ? "md" : "sm";
+  const size = list ? listSize(large, paired) : large && !paired ? "md" : "sm";
   return (
     <AvatarStack
       large={large}
+      list={list}
       first={
         <ProfileAvatar
           name={first?.name ?? thread.title}
@@ -41,7 +51,12 @@ export function ThreadAvatar({
       }
       second={
         bot !== undefined ? (
-          <BotAvatar name={bot} botId={thread.botIds?.[0]} size={size} />
+          <BotAvatar
+            name={bot}
+            botId={thread.botIds?.[0]}
+            size={size}
+            alive={alive}
+          />
         ) : second !== undefined ? (
           <ProfileAvatar
             name={second.name}

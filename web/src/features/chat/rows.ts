@@ -4,6 +4,7 @@ import type { BotWaitNotes } from "./botWaitRows";
 import type { ForkLink } from "./fork";
 import { same, sameElements } from "./kept";
 import type { Dim } from "./LogItem";
+import type { Reaction } from "./reactionState";
 import type { Quoted } from "./ReplyQuote";
 import type { Item, Notice } from "./timeline";
 
@@ -160,6 +161,8 @@ export interface RowView
   readonly pending: PendingSend | undefined;
   /** The message that `item` answers, if any. */
   readonly quoted: Quoted | undefined;
+  /** What was given it, if anything. */
+  readonly reactions: readonly Reaction[] | undefined;
   readonly dim: Dim;
   /** What a forked chat has from its source ends above it. */
   readonly forked: boolean;
@@ -195,6 +198,7 @@ function sameView(a: RowView, b: RowView): boolean {
     a.forked === b.forked &&
     a.goes === b.goes &&
     same(a.quoted, b.quoted) &&
+    same(a.reactions, b.reactions) &&
     same(a.forks, b.forks) &&
     same(a.botWaits, b.botWaits) &&
     sameElements(a.tools, b.tools) &&

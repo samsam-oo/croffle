@@ -678,6 +678,17 @@ export interface Engine {
    * message back. Absent (fixtures): as null.
    */
   readonly branches?: Branches | null;
+  /**
+   * Gives the message at `cursor` of a chat with one bot of the user's own a
+   * reaction, or takes it back; the log tells of it. Rejects as `history`
+   * does. Absent in older fixtures: nothing offers it.
+   */
+  readonly react?: (
+    sessionId: bigint,
+    cursor: bigint,
+    emoji: string,
+    on: boolean,
+  ) => Promise<void>;
   decide: (approvalId: bigint, approve: boolean) => void;
   /**
    * Asks the engine to stop the AI turn that `ai_started` event `turn`

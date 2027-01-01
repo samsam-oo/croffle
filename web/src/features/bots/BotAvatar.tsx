@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { cn } from "../../ui";
+import { isListSize, LIST_SIZES, type ListSize } from "./listSizes";
 import { botFigure, figureWords } from "./botFigure";
 import { useBotPicture } from "./BotPictures";
 import { useBitmap, type BitmapSize } from "./figureBitmap";
@@ -22,6 +23,14 @@ interface Shown {
   /** As elements, also while it comes to rest or just changes its mood. */
   readonly live: boolean;
 }
+
+/** So small that all but the eyes is left out. */
+const LOW: ReadonlySet<string> = new Set([
+  "sm",
+  "list-small",
+  "list-pair",
+  "list-pair-small",
+]);
 
 /**
  * A bot's own photo when available, otherwise its name's own pastry with what
@@ -53,11 +62,12 @@ export function BotAvatar({
   readonly photo?: string;
   readonly look?: string;
   /**
-   * `tile` has a word below it in a choice, `thread` stands beside a message,
-   * `header` above the chat, `row` before an item of the Inbox.
+   * `tile` has a word beside or below it, `thread` stands beside a message,
+   * `header` above the chat, `row` before an item of the Inbox; see
+   * `ListSize` for the others.
    */
   readonly size?:
-    "sm" | "tile" | "md" | "lg" | "xl" | "thread" | "header" | "row";
+    "sm" | "tile" | "md" | "lg" | "xl" | "thread" | "header" | "row" | ListSize;
 }) {
   const target = useRef<HTMLSpanElement>(null);
   const own = useBotPicture(
@@ -66,7 +76,9 @@ export function BotAvatar({
   );
   const picture = photo ?? own.photo;
   const drawn = picture === "";
-  const detail = size === "sm" ? "low" : size === "xl" ? "high" : "medium";
+  const detail = LOW.has(size) ? "low" : size === "xl" ? "high" : "medium";
+  // Beside a message nothing moves, not even into another mood.
+  const calm = size === "thread" || size === "tile";
   const parts = look ?? own.look;
   const words = figureWords(name, parts);
   const [last, setShown] = useState<Shown>({
@@ -89,7 +101,7 @@ export function BotAvatar({
   // A still picture comes alive for as long as it changes its mood.
   useLayoutEffect(() => {
     if (shown.live || shown.from === shown.mood || !drawn) return;
-    const stirs = target.current !== null && mayStir(target.current);
+    const stirs = !calm && target.current !== null && mayStir(target.current);
     setShown((now) =>
       now === shown
         ? stirs
@@ -97,7 +109,7 @@ export function BotAvatar({
           : { ...now, from: now.mood }
         : now,
     );
-  }, [shown, drawn]);
+  }, [shown, drawn, calm]);
   const still = useRef<HTMLImageElement>(null);
   const onStill = useCallback(() => {
     setShown((now) => ({ ...now, from: now.mood, live: false }));
@@ -117,6 +129,7 @@ export function BotAvatar({
         size === "lg" && "h-10 w-10",
         size === "xl" && "h-20 w-20",
         size === "row" && "avatar-row",
+        isListSize(size) && LIST_SIZES[size],
         size === "thread" &&
           `
             h-8 w-8

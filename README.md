@@ -462,8 +462,8 @@ In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. A bot without a photo is a small drawn pastry. Choose
 its shape, color and personality, and accessories such as glasses, a hat or a bow
-tie. Its face shows when it works, waits for you or is stopped, and it moves in
-the chat list while it is at work.
+tie. Its face shows when it works, waits for you or is stopped. It moves at the
+top of the chat, and in the chat list while it is at work.
 In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
 conversation when available, or correct the text. **About you** is shared
@@ -1319,7 +1319,7 @@ participant server and the ordering host, including compatible history.
 Unsupported changes are refused, never skipped. See proposed
 [0414](docs/adr/0414-private-chat-reactions.md),
 [0415](docs/adr/0415-room-reactions.md) and [RPC contract](docs/rpc.md).
-No new reaction UI is included.
+The app then offers every emoji; where a server is older, the eight it knows.
 
 ##### PostgreSQL roles
 

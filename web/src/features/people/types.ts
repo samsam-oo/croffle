@@ -1,4 +1,5 @@
 import type { PlainKey } from "../../i18n";
+import type { Reaction } from "../chat/reactionState";
 import type { ChatFile } from "../connection";
 import { displayLabels } from "../labels";
 
@@ -260,15 +261,8 @@ export interface Message {
   edited?: true;
   /** Only its place is left: it has no text and nothing attached. */
   deleted?: true;
-  /** Absent without any. */
+  /** By account, and by `<account>:<bot>` for a bot. Absent without any. */
   reactions?: readonly Reaction[];
-}
-
-/** An emoji that people added to a post, first those who did first. */
-export interface Reaction {
-  readonly emoji: string;
-  /** Their accounts. */
-  readonly by: readonly string[];
 }
 
 /** The images and files of a post. */
@@ -288,7 +282,13 @@ export interface Timeline {
 }
 
 /** What every server in a room supports, as far as the app shows it. */
-export type RoomAbility = "room_log" | "live" | "files" | "edits";
+export type RoomAbility =
+  | "room_log"
+  | "live"
+  | "files"
+  | "edits"
+  /** Any emoji, and reactions of bots. */
+  | "reactions";
 
 /**
  * A post of mine, or an edit or deletion of one, that another server has yet to

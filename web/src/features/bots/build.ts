@@ -10,6 +10,8 @@ export interface Built {
   /** What moves, each on its own. One element is the rig and its squash. */
   readonly moving: ReadonlyMap<Part, Element>;
   readonly stance: HTMLElement;
+  /** Around all but the ground, for what it does besides its mood (Life). */
+  readonly puppet: HTMLElement;
   /** Of a large figure; in any other it is part of the drawing. */
   readonly head: HTMLElement | undefined;
   /** What is painted once, to be moved as it is. */
@@ -83,7 +85,8 @@ function flat(id: string, figure: Figure, face: FaceParts): Built {
   const { feet } = figure;
   const pastry = sharpen(drawing(flatPastry(id, figure, face, "")));
   const rig = span(feet, pastry);
-  const stance = span(feet, rig);
+  const puppet = span(feet, rig);
+  const stance = span(feet, puppet);
   return {
     moving: new Map([
       ["stance", stance],
@@ -91,6 +94,7 @@ function flat(id: string, figure: Figure, face: FaceParts): Built {
       ["squash", rig],
     ]),
     stance,
+    puppet,
     head: undefined,
     layers: [pastry],
     parts: partsOf(pastry),
@@ -116,7 +120,8 @@ function large(id: string, figure: Figure, face: FaceParts): Built {
   const head = span(middle, drift);
   const hat = span(feet, ...worn(figure.hat));
   const rig = span(feet, layer(framed(figure, figure.body)), head, hat);
-  const stance = span(feet, rig);
+  const puppet = span(feet, rig);
+  const stance = span(feet, puppet);
   const ground = span(feet, layer(framed(figure, figure.ground)));
   const moving = new Map<Part, Element>([
     ["ground", ground],
@@ -131,7 +136,7 @@ function large(id: string, figure: Figure, face: FaceParts): Built {
     const part = parts.get(name);
     if (part) moving.set(name, part);
   }
-  return { moving, stance, head, layers, parts, all: [ground, stance] };
+  return { moving, stance, puppet, head, layers, parts, all: [ground, stance] };
 }
 
 /** The bitmaps of a flat figure, to stand in for its drawings. */

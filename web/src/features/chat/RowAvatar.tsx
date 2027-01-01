@@ -10,16 +10,10 @@ import { FaceContext } from "./moods";
  * row, so that a change of it renders no message again.
  */
 export function RowAvatar({ bot }: { readonly bot: Pick<Bot, "id" | "name"> }) {
-  const { mood, alive } = useContext(FaceContext);
+  const mood = useContext(FaceContext);
   return (
     <WithBotMenu bot={bot}>
-      <BotAvatar
-        name={bot.name}
-        botId={bot.id}
-        size="thread"
-        mood={mood}
-        alive={alive}
-      />
+      <BotAvatar name={bot.name} botId={bot.id} size="thread" mood={mood} />
     </WithBotMenu>
   );
 }

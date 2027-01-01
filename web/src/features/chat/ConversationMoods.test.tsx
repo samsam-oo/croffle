@@ -158,15 +158,15 @@ describe("the avatars of a direct chat", () => {
     expect(header()).toEqual(["Scout idle alive"]);
     chat.log(event("ai_started"));
     expect(header()).toEqual(["Scout thinking alive"]);
-    expect(rows()).toEqual(["Scout thinking alive"]);
+    expect(rows()).toEqual(["Scout thinking"]);
 
     chat.log(event("ai_tool", "/time"));
     expect(header()).toEqual(["Scout working alive"]);
-    expect(rows()).toEqual(["Scout working alive"]);
+    expect(rows()).toEqual(["Scout working"]);
 
     chat.log(event("result", "ok"), event("assistant", "Noon"));
     expect(header()).toEqual(["Scout done alive"]);
-    expect(rows()).toEqual(["Scout done alive"]);
+    expect(rows()).toEqual(["Scout done"]);
     wait(SETTLED_MS - 1);
     expect(header()).toEqual(["Scout done alive"]);
     wait(1);
@@ -187,7 +187,7 @@ describe("the avatars of a direct chat", () => {
     chat.log(event("user", "And now?"), event("ai_started"));
     chat.show({ status: "offline" });
     expect(header()).toEqual(["Scout offline alive"]);
-    expect(rows()).toEqual(["Scout idle", "Scout offline alive"]);
+    expect(rows()).toEqual(["Scout idle", "Scout offline"]);
     chat.log(event("assistant", "Now"));
     chat.show({ status: "online" });
     expect(header()).toEqual(["Scout idle alive"]);
@@ -200,7 +200,7 @@ describe("the avatars of a direct chat", () => {
   ])("keep what %s left until something new happens", (kind, mood) => {
     const chat = open([event("user", "Hello"), event("ai_started")]);
     chat.log(event(kind));
-    expect(rows()).toEqual([`Scout ${mood} alive`]);
+    expect(rows()).toEqual([`Scout ${mood}`]);
     wait(SETTLED_MS);
     expect(header()).toEqual([`Scout ${mood} alive`]);
     expect(rows()).toEqual([`Scout ${mood}`]);
@@ -209,7 +209,7 @@ describe("the avatars of a direct chat", () => {
     expect(header()).toEqual(["Scout idle alive"]);
     expect(rows()).toEqual(["Scout idle"]);
     chat.log(event("ai_started"));
-    expect(rows()).toEqual(["Scout idle", "Scout thinking alive"]);
+    expect(rows()).toEqual(["Scout idle", "Scout thinking"]);
   });
 
   it("show a question over the turn that asks it, and an approval over both", () => {
@@ -241,7 +241,7 @@ describe("the avatars of a direct chat", () => {
     const chat = open([event("user", "@Ada Hello", 2n)]);
     chat.log(event("ai_started", "", 2n));
     expect(header()).toEqual(["Scout idle alive"]);
-    expect(rows()).toEqual(["Ada thinking alive"]);
+    expect(rows()).toEqual(["Ada thinking"]);
   });
 });
 
@@ -250,13 +250,13 @@ describe("the avatars of a group", () => {
     const chat = open([event("user", "@Ada Hello", 2n)], crew);
     chat.log(event("ai_started", "", 2n));
     expect(header()).toEqual(["Scout idle alive", "Ada thinking alive"]);
-    expect(rows()).toEqual(["Ada thinking alive"]);
+    expect(rows()).toEqual(["Ada thinking"]);
     chat.log(event("ai_started", "", 1n));
     chat.show({ asks: [question(1)] });
     expect(header()).toEqual(["Scout asking alive", "Ada thinking alive"]);
 
     chat.log(event("assistant", "Hi", 2n));
     expect(header()).toEqual(["Scout asking alive", "Ada done alive"]);
-    expect(rows()).toEqual(["Ada done alive", "Scout asking alive"]);
+    expect(rows()).toEqual(["Ada done", "Scout asking"]);
   });
 });

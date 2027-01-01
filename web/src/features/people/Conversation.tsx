@@ -1,4 +1,4 @@
-import { Eye, Pencil, SmilePlus, Trash2, Users } from "lucide-react";
+import { Eye, Pencil, Trash2, Users } from "lucide-react";
 import {
   Activity,
   Fragment,
@@ -60,6 +60,8 @@ import {
 } from "../chat/MessageText";
 import { PlainText } from "../chat/PlainText";
 import { quoteText } from "../chat/quoteText";
+import { ReactionChips, type Reacting } from "../chat/Reactions";
+import { OLD_REACTIONS } from "../chat/reactionState";
 import { ReplyQuote, type Quoted } from "../chat/ReplyQuote";
 import { NotSent, Sending, SendProblem } from "../chat/SendState";
 import { attachmentsLabel, reveal } from "../chat/text";
@@ -72,15 +74,17 @@ import {
 } from "../chat/useMessageActions";
 import { useMessageLog } from "../chat/useMessageLog";
 import { useChatDrop } from "../chat/useFileDrop";
+import type { ReactionSource } from "../chat/useReacting";
 import { pendingId, type Attachments, type Engine } from "../connection";
 import { messageUrl, navigate, useRouteParam } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
+import { problem } from "./api";
 import { BriefField } from "./BriefField";
 import { RoomDrafts } from "./drafts";
 import { QUIET, type RoomNow } from "./live";
 import { DeletePost, PostEditor } from "./PostEditor";
 import { ProfileAvatar } from "./ProfileAvatar";
-import { ReactedBy, ReactionChips, ReactionPicker } from "./Reactions";
+import { ReactedBy, reactedNames } from "./Reactions";
 import { ReadBy, UnreadCount } from "./ReadBy";
 import { RoomField, type RoomFieldHandle } from "./RoomField";
 import {
@@ -385,9 +389,6 @@ interface Unsent {
 
 /** What changes the posts that are there. */
 interface Changing {
-  /** Undefined while nobody can. */
-  readonly react:
-    ((post: string, emoji: string, on: boolean) => void) | undefined;
   /** By post, an edit or deletion that another server has yet to take. */
   readonly pending: ReadonlyMap<string, PendingPost>;
   /** Sends such a one again, or lets go of it. */
@@ -446,6 +447,7 @@ function PendingChange({
 interface PostContext extends Controls {
   readonly unsent: Unsent;
   readonly changing: Changing;
+  readonly reacting: Reacting;
   /** Where images and files are read; undefined where no post has any. */
   readonly source: Pick<Engine, "key" | "log"> | undefined;
   /** Asks for those that have not come once more. */
@@ -549,6 +551,7 @@ const Post = memo(function Post({
   onOpen,
   unsent,
   changing,
+  reacting,
   source,
   onFetch,
   onReaders,
@@ -768,6 +771,18 @@ const Post = memo(function Post({
           ))
         ) : null
       }
+      reactions={
+        sending === undefined && live === undefined && !deleted ? (
+          <ReactionChips
+            id={message.id}
+            reactions={message.reactions}
+            reacting={reacting}
+            namesOf={(by) => reactedNames(by, local.me, members)}
+            counts={direct ? !oneToOne : activeMembers(members).length > 2}
+            mine={mine}
+          />
+        ) : undefined
+      }
       barOf={live === undefined && !deleted ? () => barOf(target) : undefined}
       onSwipe={
         onReply === undefined ||
@@ -907,19 +922,6 @@ const Post = memo(function Post({
           className={cn(bubble(mine, end), outlined && "message-editor")}
         />
       )}
-      <ReactionChips
-        post={message}
-        me={local.me}
-        members={members}
-        mine={mine}
-        onReact={
-          changing.react === undefined
-            ? undefined
-            : (emoji, on) => {
-                changing.react?.(message.id, emoji, on);
-              }
-        }
-      />
     </MessageRow>
   );
 });
@@ -1666,7 +1668,7 @@ function Messages({
   const [reading, setReading] = useState<string | null>(null);
   /** What is being done with a post, by its ID. */
   const [doing, setDoing] = useState<{
-    readonly what: "edit" | "delete" | "react" | "who";
+    readonly what: "edit" | "delete" | "who";
     readonly post: string;
   } | null>(null);
   const done = () => {
@@ -1682,17 +1684,8 @@ function Messages({
   const editing =
     doing?.what === "edit" && status === "active" ? chosen : undefined;
   const waiting = local.log?.pending;
-  const reacts = editsBlocked(local) === null;
   const changing = useMemo<Changing>(
     () => ({
-      react: reacts
-        ? (target, emoji, on) => {
-            // The room shell reports failures.
-            run({ op: "react", room: id, post: target, emoji, on }).catch(
-              () => undefined,
-            );
-          }
-        : undefined,
       pending: new Map(
         waiting?.flatMap((change) =>
           change.of === undefined ? [] : [[change.of, change]],
@@ -1702,7 +1695,7 @@ function Messages({
         run({ op, room: id, id: change }).catch(() => undefined);
       },
     }),
-    [reacts, run, id, waiting],
+    [run, id, waiting],
   );
   // Only a public message answers a post, and only while one can be written.
   const writing = status === "active" && !brief && editing === undefined;
@@ -1761,23 +1754,11 @@ function Messages({
       const post = room.room.messages.find((message) => message.id === key);
       const refusal = editsBlocked(room, say);
       const blocked = refusal ?? undefined;
-      const act = (what: "edit" | "delete" | "react" | "who") => () => {
+      const act = (what: "edit" | "delete" | "who") => () => {
         setDoing({ what, post: key });
       };
       const changes = post !== undefined && refusal !== undefined;
       return [
-        ...(changes
-          ? [
-              {
-                id: "react",
-                label: say("people.react"),
-                icon: SmilePlus,
-                bar: true,
-                blocked,
-                run: act("react"),
-              },
-            ]
-          : []),
         ...(post?.reactions === undefined
           ? []
           : [
@@ -1826,12 +1807,55 @@ function Messages({
     },
     [logged, say],
   );
+  const reachable = useRef(engine?.status === "online");
+  useLayoutEffect(() => {
+    reachable.current = engine?.status === "online";
+  });
+  const onReact = stream?.onReact;
+  const { me } = local;
+  const reactable = onReact !== undefined && editsBlocked(local) !== undefined;
+  const reactions = useMemo<ReactionSource>(
+    () => ({
+      me,
+      open: reactable,
+      of: (key) => {
+        const post = pressed.current.room.messages.find(
+          (message) => message.id === key,
+        );
+        return post === undefined || post.deleted === true
+          ? null
+          : (post.reactions ?? []);
+      },
+      blocked: () =>
+        editsBlocked(pressed.current, say) ??
+        (reachable.current ? null : say("chat.react.offline")),
+      limit: () =>
+        pressed.current.log?.can.has("reactions") === true
+          ? undefined
+          : { only: OLD_REACTIONS, why: say("people.react.older") },
+      send: async (key, emoji, on) => {
+        await onReact?.(key, emoji, on);
+      },
+      explain: (error) =>
+        say(
+          problem(error, {
+            op: "react",
+            room: id,
+            post: "",
+            emoji: "",
+            on: true,
+          }),
+        ),
+    }),
+    [me, reactable, onReact, id, say],
+  );
   const {
     open: onActions,
     barOf,
     copy,
+    reacting,
     overlays,
-  } = useMessageActions({ onReply, urlOf, others });
+  } = useMessageActions({ onReply, urlOf, reactions, others });
   const timeline = (
     <>
       <RoomLog
@@ -1845,6 +1869,7 @@ function Messages({
         sent={sent}
         unsent={unsent}
         changing={changing}
+        reacting={reacting}
         edited={editing?.id}
         source={source}
         onFetch={stream?.onFetch}
@@ -1870,13 +1895,6 @@ function Messages({
         <DeletePost
           busy={busy}
           onDelete={() => run({ op: "delete", room: id, post: chosen.id })}
-          onClose={done}
-        />
-      ) : doing?.what === "react" ? (
-        <ReactionPicker
-          post={chosen}
-          me={local.me}
-          onReact={(emoji, on) => changing.react?.(chosen.id, emoji, on)}
           onClose={done}
         />
       ) : doing?.what === "who" ? (

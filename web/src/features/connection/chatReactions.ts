@@ -136,6 +136,12 @@ export function reacted(
   );
 }
 
+/** What came of an event last, for the same changes: rows compare it. */
+const overlaid = new WeakMap<
+  Event,
+  { readonly changes: readonly Event[]; readonly now: Event }
+>();
+
 /** Overlay newer deltas even when a target is in a separately paged window. */
 export function withChatReactions(
   events: readonly Event[],
@@ -149,8 +155,10 @@ export function withChatReactions(
       shown ??= events.slice(0, index);
       continue;
     }
-    let now = event;
-    for (const change of changes.get(event.cursor) ?? []) {
+    const own = changes.get(event.cursor);
+    const known = overlaid.get(event);
+    let now = known !== undefined && known.changes === own ? known.now : event;
+    for (const change of now === event ? (own ?? []) : []) {
       if (
         change.sessionId !== event.sessionId ||
         change.cursor <= (now.chatReactions?.changed ?? event.cursor)
@@ -172,7 +180,10 @@ export function withChatReactions(
         },
       };
     }
-    if (now !== event) shown ??= events.slice(0, index);
+    if (now !== event) {
+      shown ??= events.slice(0, index);
+      if (own !== undefined) overlaid.set(event, { changes: own, now });
+    }
     shown?.push(now);
   }
   return shown ?? events;

@@ -8,6 +8,7 @@ import {
   type Pose,
   type Rest,
 } from "./poses";
+import tones from "./tones.json";
 
 /** What a face has to fit. */
 export interface FaceRoom {
@@ -119,7 +120,7 @@ export function faceParts(
     let eye = by > 0 ? closed(own, by) : own;
     if (low) {
       // At 20px eyes are larger and lines heavier, or neither would show.
-      const size = rims === undefined ? 1.42 / EYE_SIZE : 1;
+      const size = rims === undefined ? 1.62 / EYE_SIZE : 1;
       eye = {
         ...eye,
         w: Math.max(2.1, eye.w * size),
@@ -133,6 +134,21 @@ export function faceParts(
       transform: text`translate(${side * gap + p.gx * look} ${p.gy * look}) rotate(${eye.tilt * side})`,
     };
     parts[`ball${n}`] = { d: outline(eye) };
+    // Light from the upper left, on both eyes alike; gone as an eye closes.
+    const round = Math.min(eye.w, (eye.up + eye.down) / 2);
+    const shine = text`${Math.max(0, openness(eye) * 1.5 - 0.5)}`;
+    parts[`glint${n}`] = {
+      opacity: shine,
+      cx: text`${-eye.w * 0.3}`,
+      cy: text`${-eye.up * 0.4}`,
+      r: text`${round * (low ? 0.46 : 0.4)}`,
+    };
+    parts[`spark${n}`] = {
+      opacity: shine,
+      cx: text`${eye.w * 0.36}`,
+      cy: text`${eye.down * 0.42}`,
+      r: text`${round * 0.19}`,
+    };
     hollow(
       `bed${n}`,
       eye.w,
@@ -148,7 +164,7 @@ export function faceParts(
       transform: text`translate(${side * (gap + 0.1)} ${above}) rotate(${p.browA * side})`,
     };
     parts[`cheek${n}`] = {
-      transform: text`translate(${side * (gap + 1.7) + p.gx * look * 0.6} ${p.drop * 0.72 + p.gy * look * 0.6})`,
+      transform: text`translate(${side * (gap + 2.3) + p.gx * look * 0.6} ${p.drop * 0.72 + p.gy * look * 0.6})`,
     };
   }
   parts["cheeks"] = { opacity: text`${p.cheek}` };
@@ -175,6 +191,13 @@ export function faceParts(
   return parts;
 }
 
+/** A screen with fewer pixels to a CSS one draws a small glint as a smudge. */
+const SHARP = 1.5;
+
+/** Whether the eyes of a figure this large catch the light. */
+export const shines = (detail: Detail): boolean =>
+  detail === "high" || window.devicePixelRatio >= SHARP;
+
 /**
  * A face around the middle between its eyes, with the attributes of `parts`.
  * What changes them later finds each part by `data-part`. Without the eyes
@@ -189,6 +212,7 @@ export function face(
 ): string {
   const { ink, lower, bottom, deep, lit, rim, blush } = glaze;
   const low = detail === "low";
+  const glints = shines(detail);
   const part = (name: string) =>
     ` data-part="${name}"` +
     Object.entries(parts[name] ?? {})
@@ -206,7 +230,12 @@ export function face(
     .filter((_, index) => !covered.includes(index))
     .map(
       (n) =>
-        `<g${part(`eye${n}`)}>${bed(`bed${n}`)}<path${part(`ball${n}`)} fill="url(#${id}ink)"/></g>`,
+        `<g${part(`eye${n}`)}>${bed(`bed${n}`)}<path${part(`ball${n}`)} fill="url(#${id}ink)"/>` +
+        (glints ? `<circle${part(`glint${n}`)} fill="${tones.light}"/>` : "") +
+        (glints && !low
+          ? `<circle${part(`spark${n}`)} fill="${tones.light}" fill-opacity=".8"/>`
+          : "") +
+        "</g>",
     );
   const cheek = (name: string) =>
     `<ellipse${part(name)} rx="4.4" ry="3" fill="url(#${id}cheek)"/>`;
@@ -214,16 +243,16 @@ export function face(
     `<path${part(name)} d="M-1.7 .35Q0 -.75 1.7 .35"/>`;
   return (
     `<defs><linearGradient id="${id}ink" x1=".2" y1="0" x2=".7" y2="1"><stop stop-color="${dark}"/><stop offset="1" stop-color="${mix(dark, deep, 0.25)}"/></linearGradient>` +
+    `<radialGradient id="${id}cheek">${fade(mix(blush, lower, 0.06), low ? 0.8 : 0.74, 0.12)}</radialGradient>` +
     (low
       ? ""
-      : `<radialGradient id="${id}cheek">${fade(mix(blush, lower, 0.25), 0.32)}</radialGradient>` +
-        `<radialGradient id="${id}hollow">${fade(mix(lower, bottom, 0.7), 0.36, 0.45)}</radialGradient>` +
+      : `<radialGradient id="${id}hollow">${fade(mix(lower, bottom, 0.7), 0.36, 0.45)}</radialGradient>` +
         `<radialGradient id="${id}edge">${fade(mix(lit, rim, 0.4), 0.26, 0.5)}</radialGradient>`) +
     "</defs>" +
+    `<g${part("cheeks")}>${cheek("cheek0")}${cheek("cheek1")}</g>` +
     (low
       ? ""
-      : `<g${part("cheeks")}>${cheek("cheek0")}${cheek("cheek1")}</g>` +
-        `<g fill="none" stroke="${mix(bottom, deep, 0.3)}" stroke-linecap="round" stroke-width="1.75">${brow("brow0")}${brow("brow1")}</g>`) +
+      : `<g fill="none" stroke="${mix(bottom, deep, 0.3)}" stroke-linecap="round" stroke-width="1.75">${brow("brow0")}${brow("brow1")}</g>`) +
     `<g data-part="gaze">${eyes.join("")}</g>` +
     `<g data-part="say"><g${part("mouth")}>${bed("bed2")}<path${part("lips")} fill="${dark}" stroke="${dark}" stroke-width="${low ? "1.9" : "1.25"}" stroke-linejoin="round" stroke-linecap="round"/></g></g>`
   );

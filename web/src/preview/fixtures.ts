@@ -336,7 +336,11 @@ function readTree(demo: Demo): ChatTree {
   const firsts = new Map<number, string>();
   for (const event of demo.events) {
     const id = Number(event.sessionId);
-    if (event.kind === "chat_rewound" || event.kind === "chat_restored") {
+    if (
+      event.kind === "chat_rewound" ||
+      event.kind === "chat_restored" ||
+      event.kind === "chat_react"
+    ) {
       continue;
     }
     latest.set(id, Number(event.cursor));
@@ -1467,7 +1471,43 @@ function withRooms(demo: Demo): Demo {
   };
 }
 
-const DEMO = withRooms(withFork(UNFORKED));
+/** A reaction to the event at `of`, as the engine logs one. */
+function reaction(
+  sessionId: bigint,
+  of: bigint,
+  by: "user" | "bot",
+  emoji: string,
+  on = true,
+): Draft {
+  return {
+    kind: "chat_react",
+    sessionId,
+    text: `{"of":${String(of)},"emoji":${JSON.stringify(emoji)},"on":${String(on)},"by":"${by}"}`,
+  };
+}
+
+/** The chat whose last question the bot liked, and its answer the user. */
+const REACTED = 9n;
+
+function withReactions(demo: Demo): Demo {
+  const last = (kind: string) =>
+    demo.events.findLast(
+      (event) => event.sessionId === REACTED && event.kind === kind,
+    )?.cursor ?? 0n;
+  return {
+    ...demo,
+    events: append(
+      demo.events,
+      [
+        reaction(REACTED, last("user"), "bot", "🫡"),
+        reaction(REACTED, last("ai_started"), "user", "🎉"),
+      ],
+      demo.chats,
+    ),
+  };
+}
+
+const DEMO = withReactions(withRooms(withFork(UNFORKED)));
 
 /** The newest event of a chat as the preview starts, for links to it. */
 export function lastCursor(chat: number): number {
@@ -1641,6 +1681,10 @@ function createDemo() {
           update({ ...state, ...log });
         },
       ),
+      react: (sessionId, cursor, emoji, on) => {
+        add([reaction(sessionId, cursor, "user", emoji, on)]);
+        return Promise.resolve();
+      },
       retrySend: (id) => {
         const message = state.pending.find((known) => known.id === id);
         if (message === undefined) return Promise.resolve(false);

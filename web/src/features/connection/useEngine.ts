@@ -61,6 +61,7 @@ function forPairing(client: EngineClient, key: string): Actions {
     uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),
     uploadFile: (file) => (current() ? client.uploadFile(file) : stale()),
     quotes: (...args) => (current() ? client.quotes(...args) : stale()),
+    react: (...args) => (current() ? client.react(...args) : stale()),
     posts: (...args) => (current() ? client.posts(...args) : stale()),
     branches: {
       fork: (...args) => (current() ? client.fork(...args) : stale()),

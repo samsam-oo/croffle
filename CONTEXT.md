@@ -133,7 +133,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   legacy human reactions; advanced reactions need negotiated support.
   [RPC fields and limits](docs/rpc.md#private-chat-reactions).
   Migration `0207` adds an index, no table. Update engine and clients together
-  and reload tabs. No private multiple-bot groups or new UI.
+  and reload tabs. No private multiple-bot groups. The app has six quick
+  reactions and a panel with every emoji in both kinds of chat.
 
 - **Persona-aware Organize and automatic filing** (owner direction,
   2027-01-01; details drafted in proposed
@@ -1693,9 +1694,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0328](docs/adr/0328-bots-show-how-they-feel.md) (look approved by the owner,
   2026-12-30) the pastries are matte, have one of six personalities, from the name
   or chosen, and show what the bot is doing. They move in the chat header,
-  beside the reply being written, in the profile and, while the bot is at work
-  in that chat, in the chat list
+  in the profile and, while the bot is at work in that chat, in the chat list
   ([0352](docs/adr/0352-motion-that-carries-on.md), proposed). Status text and icons stay.
+  Livelier since the proposed [0441](docs/adr/0441-livelier-characters.md)
+  (owner-directed 2027-01-01, drafts confirmed), with larger eyes and rosy
+  cheeks, they hold still beside messages, and are larger in the chat list:
+  36 pixels in a row with two lines (54 on a phone), 24 in one with a single line.
   Not verified in Safari or on real phones.
 - Model choice (owner direction, 2026-12-20; defaults in the proposed
   [0029](docs/adr/0029-per-conversation-model-choice.md)): a bot's
@@ -4723,6 +4727,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Live Dashlane logins | proposed | [0245](docs/adr/0245-live-dashlane-logins.md): connect a dedicated account for live lookup and one-use secure forms, never saved links or unattended submission. Extends 0239, 0243 and 0244. |
 | Vault over local HTTP | proposed | [0246](docs/adr/0246-vault-over-local-http.md): allow paired devices to use Vault over HTTP from local addresses under 0015. Amends only device transport in 0237 item 1. |
 | All bots for the Vault | proposed | User direction, 2026-12-30: an "All" for Bot access in Vault that includes bots created later, not a button that selects the current ones. [0334](docs/adr/0334-all-bots-for-the-vault.md) drafts `bots: null` for connections and saved items, and that an item with a connection can be on "All" only if the connection is. Extends 0145; amends 0237, 0243 and 0245 in part. Open: acceptance. |
+| Livelier characters, larger in the chat list | proposed | Owner direction, 2027-01-01 and 2027-01-02 ([0441](docs/adr/0441-livelier-characters.md)): cuter and livelier at the middle of three rendered steps, moderately larger in the chat list, still beside messages and moving only by the title. Drafted: what each personality does now and then, the answer to a pointer, taking turns in a crowd, and simpler eyes on low-density screens. Amends 0103, 0300, 0328 and 0352 in part. Not tried in Safari or on a real phone. |
 | Motion that carries on | proposed | Owner direction, 2026-12-30: characters that hop in the chat list too while they work, no cut when a character changes what it does, and an Inbox that sweeps over from left to right. [0352](docs/adr/0352-motion-that-carries-on.md) drafts that only thinking and working move in the list, Done for 4 seconds, only the bots at work in a group, what a crowd of moving pictures leaves out, and the Inbox sliding within the rail on wide screens and over Chats or Friends on phones. Amends 0268, 0327 and 0328 in part. Not tried in Safari or on a real phone. |
 | Background commands for days | proposed | Directed by the owner on 2026-12-30 ([0353](docs/adr/0353-background-commands-for-days.md)): background commands can run for more than an hour. Drafted, not owner-approved: `hours` of 1 to 168 with a default of 24, the limit on the approval card, a node remembering an ended command for a day, and one hour with a note to the bot on nodes from before this. Not verified with a real older node or a real AI CLI |
 | Markdown while you write | proposed | Owner direction, 2026-12-30: the message field should look like Markdown too, with bullets and the like. [0354](docs/adr/0354-markdown-while-you-write.md) drafts the rest: the field stays a plain `textarea` under a layer that draws the same characters in place, so what is sent is unchanged; Shift+Enter goes on with a list or quote and ends it at an empty item; Tab and Shift+Tab move an item, amending 0298 in part. Implemented in the web app. Not verified with a real input method, on a phone, or with a screen reader. |

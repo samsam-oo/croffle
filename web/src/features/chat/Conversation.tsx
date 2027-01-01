@@ -20,11 +20,14 @@ import {
   isPendingId,
   useLive,
   type Bot,
+  type ChatEvent,
   type ChatRoom,
   type Engine,
   type PendingSend,
 } from "../connection";
+import { RequestError } from "../connection/http";
 import { BotAvatar } from "../bots/BotAvatar";
+import type { Mood } from "../bots/mood";
 import { BotMenuContext, useBotMenu } from "../bots/useBotMenu";
 import type { Item as InboxItem } from "../inbox/api";
 import {
@@ -130,11 +133,13 @@ import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
-import { FaceContext, facesOf, RESTING, type Face } from "./moods";
+import { FaceContext, facesOf } from "./moods";
 import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
 import { PictureNote } from "./PictureNote";
 import { PlainText } from "./PlainText";
+import { ReactionChips, type Reacting } from "./Reactions";
+import { MAX_OWN_REACTIONS, type Reaction } from "./reactionState";
 import { repliesOf } from "./replies";
 import { Reply } from "./Reply";
 import { ReplyQuote } from "./ReplyQuote";
@@ -181,6 +186,7 @@ import {
   type Branching,
   type MessageTarget,
 } from "./useMessageActions";
+import type { ReactionSource } from "./useReacting";
 import { useMoods } from "./useMoods";
 import { useQuotes } from "./useQuotes";
 import { useTakeBack } from "./useTakeBack";
@@ -209,8 +215,9 @@ const andList = listFormat();
 
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
 const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
-const NO_FACES: ReadonlyMap<string, Face> = new Map();
+const NO_FACES: ReadonlyMap<string, Mood> = new Map();
 const NONE_SENT: readonly PendingSend[] = [];
+const NONE_GIVEN: ReadonlyMap<string, readonly Reaction[]> = new Map();
 const NO_FORKS: ReadonlyMap<string, readonly ForkLink[]> = new Map();
 /** Stands for the end of what a fork has from its source among the keys. */
 const FORKED = "forked";
@@ -555,6 +562,7 @@ interface LogProps {
   ) => void;
   /** The bar below it. */
   readonly barOf: (target: MessageTarget) => MessageBar;
+  readonly reacting: Reacting;
   /** Has the draft answer it; undefined where the engine takes no answers. */
   readonly onReply: ((target: MessageTarget) => void) | undefined;
   /** Goes to the message at that cursor. */
@@ -600,6 +608,7 @@ const Entry = memo(function Entry({
   approving,
   pending,
   quoted,
+  reactions,
   resending,
   start,
   end,
@@ -620,6 +629,7 @@ const Entry = memo(function Entry({
   botWaits,
   onQuickActions,
   barOf,
+  reacting,
   onReply,
   onOpenQuote,
   readOnly,
@@ -658,6 +668,20 @@ const Entry = memo(function Entry({
     botWaits === undefined ? null : (
       <BotNotes notes={botWaits} engine={engine} sessionId={bot.sessionId} />
     );
+  const chips =
+    pending === undefined ? (
+      <ReactionChips
+        id={item.key}
+        reactions={reactions}
+        reacting={reacting}
+        namesOf={(by) =>
+          by.map((actor) =>
+            actor === reacting.me ? t("chat.reply.you") : bot.name,
+          )
+        }
+        mine={item.type === "user" || item.type === "import_user"}
+      />
+    ) : null;
   const swipe = (text: string) =>
     onReply === undefined || pending !== undefined
       ? undefined
@@ -759,6 +783,7 @@ const Entry = memo(function Entry({
               <SendProblem text={pending?.problem ?? ""} />
             )
           }
+          reactions={chips}
           onQuickActions={openActions}
           barOf={() => barOf(targetOf(caption ? item.text : ""))}
           onSwipe={swipe(item.text)}
@@ -793,6 +818,7 @@ const Entry = memo(function Entry({
               </>
             )
           }
+          reactions={chips}
           onQuickActions={openActions}
           barOf={() => barOf(targetOf(item.text))}
           onSwipe={swipe(item.text)}
@@ -817,6 +843,7 @@ const Entry = memo(function Entry({
             last && time !== 0 ? <MessageTime time={time} mine={false} /> : null
           }
           note={branches}
+          reactions={chips}
           barOf={() => barOf(targetOf(caption ? item.text : ""))}
           onSwipe={swipe(item.text)}
         >
@@ -1149,7 +1176,7 @@ const Entries = memo(function Entries({
   readonly rows: readonly RowView[];
   readonly shared: LogProps;
   /** What the avatars that are not still and idle show, by row key. */
-  readonly faces: ReadonlyMap<string, Face>;
+  readonly faces: ReadonlyMap<string, Mood>;
   /** The key of the message a link just opened. */
   readonly linkedKey: string | null;
   /** Stands for `arrivals` among the messages that wait for their events. */
@@ -1165,7 +1192,7 @@ const Entries = memo(function Entries({
   return rows.map(({ key, day, dim, forked, goes, ...row }) => {
     const { item, pending } = row;
     return (
-      <FaceContext key={key} value={faces.get(key) ?? RESTING}>
+      <FaceContext key={key} value={faces.get(key) ?? "idle"}>
         {forked && source !== null ? <ForkDivider source={source} /> : null}
         {goes ? <GoneDivider count={going} /> : null}
         <DimContext value={dim}>
@@ -1330,8 +1357,9 @@ export function Conversation({
     keys: new Kept<readonly string[]>(),
     source: new Kept<ForkSource | null>(),
     forks: new Kept<ReadonlyMap<string, readonly ForkLink[]>>(),
+    given: new Kept<ReadonlyMap<string, readonly Reaction[]>>(),
     groups: new RowGroups(),
-    faces: new Kept<ReadonlyMap<string, Face>>(),
+    faces: new Kept<ReadonlyMap<string, Mood>>(),
   }));
   const say = useT();
   const title = room === undefined ? bot.name : shownTitle(room.title);
@@ -1958,11 +1986,32 @@ export function Conversation({
     visible: visible && !details.open,
   });
   const drop = useChatDrop(composer);
+  // By the key of the message each was given.
+  const given = useMemo(() => {
+    const found = new Map<string, readonly Reaction[]>();
+    for (const { cursor, chatReactions } of history.events) {
+      if (chatReactions === undefined || chatReactions.reactions.length === 0) {
+        continue;
+      }
+      const message = messageAt(items, history.events, cursor);
+      if (message === null) continue;
+      found.set(
+        message.key,
+        chatReactions.reactions.map(({ emoji, by }) => ({ emoji, by })),
+      );
+    }
+    return kept.given.of(found);
+  }, [kept, items, history.events]);
   // The log as shown, for what a row asks of it only once it is pressed.
-  const pressed = useRef({ items, events: history.events });
+  const pressed = useRef<{
+    readonly items: readonly Item[];
+    readonly events: readonly ChatEvent[];
+    readonly given: ReadonlyMap<string, readonly Reaction[]>;
+    readonly online: boolean;
+  }>({ items, events: history.events, given: NONE_GIVEN, online });
   useLayoutEffect(() => {
-    pressed.current = { items, events: history.events };
-  }, [items, history.events]);
+    pressed.current = { items, events: history.events, given, online };
+  }, [items, history.events, given, online]);
   const { seekAgain } = history;
   const names = useCallback((entry: string) => {
     // Of two parts of a cut reply that read as the same cursor, it names the
@@ -2038,16 +2087,51 @@ export function Conversation({
       },
     };
   }, [branches, takenKey, names, takeBacks, bot.sessionId]);
+  // The engine takes them in a chat with one bot of the user's own.
+  const { react } = engine;
+  const reactable =
+    react !== undefined && !readOnly && !group && room?.connected !== true;
+  const reactionSource = useMemo<ReactionSource>(
+    () => ({
+      me: "user",
+      open: reactable,
+      of: (entry) => {
+        const { items: all, given: known } = pressed.current;
+        const type = names(entry)
+          ? all.find((item) => item.key === entry)?.type
+          : undefined;
+        return type === "user" ||
+          type === "reply" ||
+          type === "images" ||
+          type === "import_user" ||
+          type === "import_assistant"
+          ? (known.get(entry) ?? [])
+          : null;
+      },
+      blocked: () =>
+        pressed.current.online ? null : say("chat.react.offline"),
+      send: async (entry, emoji, on) => {
+        await react?.(bot.sessionId, BigInt(entry), emoji, on);
+      },
+      explain: (error) =>
+        error instanceof RequestError && error.code === "limited"
+          ? say("chat.react.full", { count: MAX_OWN_REACTIONS })
+          : say("chat.react.failed"),
+    }),
+    [reactable, react, names, bot.sessionId, say],
+  );
   const {
     open: openMessageActions,
     barOf,
     copy: copyMessage,
+    reacting,
     overlays,
   } = useMessageActions({
     urlOf,
     answers: names,
     onReply,
     branching,
+    reactions: reactionSource,
   });
   const onOpenQuote = useCallback(
     (cursor: bigint) => {
@@ -2135,6 +2219,7 @@ export function Conversation({
             item.type === "user"
               ? quotes.get(item.replyTo.toString())
               : undefined,
+          reactions: given.get(item.key),
           dim: goes(item.key)
             ? "gone"
             : copied !== null && BigInt(item.key) <= copied
@@ -2156,6 +2241,7 @@ export function Conversation({
     confirmed,
     sent,
     quotes,
+    given,
     group,
     speaker,
     bot,
@@ -2270,6 +2356,7 @@ export function Conversation({
       clipped,
       onQuickActions: openMessageActions,
       barOf,
+      reacting,
       onReply,
       onOpenQuote,
       readOnly,
@@ -2292,6 +2379,7 @@ export function Conversation({
       clipped,
       openMessageActions,
       barOf,
+      reacting,
       onReply,
       onOpenQuote,
       readOnly,

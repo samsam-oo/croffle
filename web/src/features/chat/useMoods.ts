@@ -4,7 +4,7 @@ import type { Mood } from "../bots/mood";
 import type { ChatEvent } from "../connection";
 import type { AskRequest } from "./asking/types";
 import { Kept } from "./kept";
-import { busy, moodsIn, type Face } from "./moods";
+import { busy, moodsIn } from "./moods";
 import type { Item } from "./timeline";
 
 /** How long a bot shows that its turn just ended. */
@@ -85,7 +85,7 @@ export interface ChatMoods {
   readonly moods: ReadonlyMap<number, Mood>;
   readonly rest: Mood;
   /** By bot ID, for the avatar beside the bot's latest messages. */
-  readonly turns: ReadonlyMap<number, Face>;
+  readonly turns: ReadonlyMap<number, Mood>;
 }
 
 /**
@@ -135,12 +135,9 @@ export function useMoods({
         moods.set(id, "asking");
       }
     }
-    const turns = new Map<number, Face>();
+    const turns = new Map<number, Mood>();
     for (const [id, mood] of moods) {
-      turns.set(id, {
-        mood: offline && busy(mood) ? "offline" : mood,
-        alive: busy(mood) || settled.has(id),
-      });
+      turns.set(id, offline && busy(mood) ? "offline" : mood);
     }
     return offline
       ? { moods: NO_MOODS, rest: "offline", turns }

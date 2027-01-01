@@ -1162,6 +1162,70 @@
   top: 100%;
 }
 
+/* Emoji in color, ahead of the plain glyphs that text fonts have for some. */
+@utility emoji-glyph {
+  font-family:
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", var(--font-sans);
+}
+
+/*
+ * The emoji picker: nine to a row in its popover, eight on a phone, where the
+ * part of the sheet behind the keyboard comes on top. A cell is as large as an
+ * icon button and the gap after it.
+ */
+@utility emoji-panel {
+  --emoji-cell: 2.25rem;
+
+  @media (pointer: coarse) {
+    --emoji-cell: 2.75rem;
+  }
+}
+
+@utility emoji-popover {
+  width: calc(9 * var(--emoji-cell) + 1.75rem);
+  height: 25rem;
+}
+
+@utility emoji-sheet {
+  height: calc(36rem + var(--keyboard-inset));
+  max-height: min(100%, max(100% - 1.5rem, 20rem + var(--keyboard-inset)));
+}
+
+/* The cells of the picker and of the strip over a message: 44px to a finger,
+ * not an icon button's 48. Bound to the element, so that they outweigh it. */
+@utility emoji-button {
+  &:is(button) {
+    /* Inside its cell, where the rows do not cut it off. */
+    &:focus-visible {
+      outline-offset: 0;
+    }
+
+    @media (pointer: coarse) {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+  }
+}
+
+/* The way to a group of emoji, of which nine share a phone's width. */
+@utility emoji-tab {
+  &:is(button) {
+    @media (pointer: coarse) {
+      flex: 1 1 0;
+      width: auto;
+      height: 2.75rem;
+    }
+  }
+}
+
+/* Some rows of the list take their room also before they are drawn
+ * (`--emoji-rows`), and nothing is laid out of those out of sight. */
+@utility emoji-rows {
+  content-visibility: auto;
+  grid-auto-rows: var(--emoji-cell);
+  min-height: calc(var(--emoji-rows, 1) * var(--emoji-cell));
+}
+
 /* A quote in a message is at least as wide, so it can be read over a word. */
 @utility quote-width {
   width: 18rem;
@@ -1960,6 +2024,37 @@
     drop-shadow(0 calc(-1 * var(--gap)) 0 var(--cut, var(--sidebar)));
 }
 
+/*
+ * Pictures in a row of the chat list (features/bots/listSizes.ts), on a phone
+ * enlarged by 1.5 where the row has two lines. Each of a pair is five eighths
+ * of the two, or a little more where they are small.
+ */
+@utility avatar-list {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+@utility avatar-list-small {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+/* What a small one or a small pair stands in. */
+@utility avatar-list-slot {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+@utility avatar-list-pair {
+  width: 1.40625rem;
+  height: 1.40625rem;
+}
+
+@utility avatar-list-pair-small {
+  width: 1.1875rem;
+  height: 1.1875rem;
+}
+
 /* The ring of a chat's running commands on the lower right of its avatar,
  * inside a disc of the tone behind both (`cut-fill`). On a phone it is 16px
  * there, before the 1.5 that a row with two lines enlarges its avatar by. */
@@ -2177,6 +2272,15 @@
 @utility roster-folder-tools {
   gap: 0.5rem;
   padding-right: var(--row-end, 0.625rem);
+}
+
+/* The avatar of a row with two lines, enlarged on a phone into room of its
+ * own. */
+@utility roster-avatar {
+  @media (width < 64rem) {
+    margin-inline: 0.5625rem;
+    scale: 1.5;
+  }
 }
 
 /* The first line of a chat's row over its preview. */
@@ -3805,6 +3909,8 @@
    * top-left corner, where it is measured.
    */
   [data-slot="quick-actions"],
+  [data-slot="quick-actions-strip"],
+  [data-slot="emoji-picker"],
   [data-slot="format-tools"],
   [data-slot="viewer-options"],
   [data-slot="settings-select-list"],
@@ -3821,6 +3927,8 @@
    * scroll within the visible viewport above a phone keyboard.
    */
   [data-slot="quick-actions"],
+  [data-slot="quick-actions-strip"],
+  [data-slot="emoji-picker"],
   [data-slot="viewer-options"] {
     /* Undo a popover's own `inset: 0`. */
     right: auto;

@@ -65,7 +65,7 @@ export const openness = ({ up, down }: Pick<Eye, "up" | "down">) =>
   Math.min(1, Math.max(0, (up + down - 1.7) / 1.6));
 
 /** How large eyes are against the numbers below. */
-export const EYE_SIZE = 0.88;
+export const EYE_SIZE = 1.08;
 
 const eye = (
   w: number,
@@ -90,8 +90,8 @@ const eye = (
 const both = (own: Eye): readonly [left: Eye, right: Eye] => [own, own];
 
 const rest = (own: Partial<Rest>): Rest => ({
-  gap: 7.35,
-  drop: 4.95,
+  gap: 8.3,
+  drop: 4.5,
   gx: 0,
   gy: 0,
   brow0: 0,
@@ -104,7 +104,7 @@ const rest = (own: Partial<Rest>): Rest => ({
   mb: 1.35,
   smirk: 0,
   cat: 0,
-  cheek: 0.6,
+  cheek: 0.9,
   ...own,
 });
 

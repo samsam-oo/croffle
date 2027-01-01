@@ -5,20 +5,8 @@ import type { ChatEvent } from "../connection";
 import type { RowGroup, RowView } from "./rows";
 import { openReplies, underWay, type Item } from "./timeline";
 
-/** What the avatar beside a bot's messages shows. */
-export interface Face {
-  readonly mood: Mood;
-  readonly alive: boolean;
-}
-
-/** What most of them show. */
-export const RESTING: Face = { mood: "idle", alive: false };
-
-/** The face of the avatar in one row of a log. */
-export const FaceContext = createContext(RESTING);
-
-/** How many avatars of a log move at once; the others hold still. */
-const MOST_ALIVE = 3;
+/** The mood of the avatar in one row of a log. It never moves. */
+export const FaceContext = createContext<Mood>("idle");
 
 /** Whether a bot in this mood still has something to do or to wait for. */
 export function busy(mood: Mood | undefined): boolean {
@@ -164,21 +152,20 @@ function* fromEnd(groups: readonly RowGroup[]): Iterable<RowView> {
 }
 
 /**
- * What the avatars of a log's rows show, by row key, where that is not a still
- * and idle picture. Each bot of `turns` shows it where the latest messages in
+ * What the avatars of a log's rows show, by row key, where that is not
+ * idle. Each bot of `turns` shows it where the latest messages in
  * a row that it sent begin, since only there is an avatar. One whose turn is
  * over has none if it said nothing since the latest message.
  */
 export function facesOf(
   groups: readonly RowGroup[],
-  turns: ReadonlyMap<number, Face>,
-): ReadonlyMap<string, Face> {
-  const faces = new Map<string, Face>();
+  turns: ReadonlyMap<number, Mood>,
+): ReadonlyMap<string, Mood> {
+  const faces = new Map<string, Mood>();
   const left = new Map(turns);
-  let alive = 0;
   let latest = true;
   // Of the messages whose first row is still to come.
-  let face: Face | undefined;
+  let face: Mood | undefined;
   for (const { key, item, notices, start } of fromEnd(groups)) {
     if (face === undefined) {
       if (left.size === 0) {
@@ -205,11 +192,7 @@ export function facesOf(
       }
     }
     if (face !== undefined && start) {
-      alive += face.alive ? 1 : 0;
-      faces.set(
-        key,
-        face.alive && alive > MOST_ALIVE ? { ...face, alive: false } : face,
-      );
+      faces.set(key, face);
       face = undefined;
     }
   }

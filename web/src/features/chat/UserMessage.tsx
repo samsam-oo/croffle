@@ -40,6 +40,7 @@ export function UserMessage({
   outlined = false,
   state,
   note,
+  reactions,
   onQuickActions,
   barOf,
   onSwipe,
@@ -79,6 +80,8 @@ export function UserMessage({
   /** Its time, or what became of sending it, and more about that. */
   readonly state: ReactNode;
   readonly note?: ReactNode;
+  /** See MessageRow. */
+  readonly reactions?: ReactNode;
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
   /** See MessageRow. */
   readonly barOf?: (() => MessageBar) | undefined;
@@ -95,6 +98,7 @@ export function UserMessage({
       effect={from === null ? "send" : "rise"}
       state={editor === undefined ? state : null}
       note={note}
+      reactions={reactions}
       barOf={editor === undefined ? barOf : undefined}
       onSwipe={onSwipe}
     >
