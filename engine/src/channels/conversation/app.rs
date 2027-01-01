@@ -11,7 +11,8 @@
 //! model could not draw or that was not posted is mentioned at the end of the
 //! answer with the reason ([`Loss`]). What the
 //! connection withholds of MEMORY and USER no other action reads
-//! ([`scoped_documents`], [`recalls`]).
+//! through the shared tool dispatcher, including delayed answers and work
+//! those turns start.
 //!
 //! The event of an incoming webhook has no such place: a request has to name
 //! its channel, and a picture has nowhere to go: `/images` tells the bot so.
@@ -28,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -37,6 +38,7 @@ use super::context::{Context, Source};
 use super::commands::{self, Operation};
 use super::registry;
 use super::typing::{Step, Typing, WAIT};
+use crate::Fault;
 use crate::ai::tools::Loss;
 use crate::ai::{ChannelPrompt, Piece, silence, tools};
 use crate::chat::channel::Turn;
@@ -44,7 +46,6 @@ use crate::chat::runaway::{Limits, Verdict};
 use crate::documents::Unique;
 use crate::http::AppState;
 use crate::images::Picture;
-use crate::{Fault, guard};
 
 /// What [`notice`] posts, in Korean for a message with Hangul in it.
 const NOTICE: &str = "This needs an OK in the Croffle app. Open Croffle on a paired device to \
@@ -79,7 +80,21 @@ pub(super) async fn run(
 ) -> Result<Option<Answer>, Fault> {
     let lease = begin(state, source).await?;
     // With a tool call in it, too large for the futures around it.
-    let run = run_leased(state, source, prompt, refresh, lookups, typing, &lease);
+    let run = async {
+        let (memory, profile) = super::memory::shared(source.c, source.m, source.rules);
+        let origin = crate::chat::chain::Origin::Channel {
+            connection: source.c.id.clone(),
+            revision: Some(source.c.revision),
+            memory,
+            profile,
+            documents: source.rules.memory || source.rules.user_profile,
+        };
+        let call = tools::Call::default();
+        let mut tx = source.pool.begin().await?;
+        crate::chat::chain::set_origin(&mut tx, lease.context(&call).turn, &origin).await?;
+        tx.commit().await?;
+        run_leased(state, source, prompt, refresh, lookups, typing, &lease).await
+    };
     let result = Box::pin(run).await;
     lease
         .finish(result.as_ref().map(|_| ()).map_err(|fault| *fault))
@@ -185,27 +200,6 @@ fn reads_skill(action: &str) -> bool {
     serde_json::from_str::<Value>(body).is_ok_and(|request| request["op"] == "read")
 }
 
-/// Whether `action` looks through the user's private chats or the bot's
-/// notes: no card stands between a sender and these.
-fn recalls(action: &str) -> bool {
-    let Some((verb, body)) = action.split_once(char::is_whitespace) else {
-        return false;
-    };
-    let private: &[&str] = match verb {
-        "/history" => &["recall"],
-        "/manage" => &["chats", "history"],
-        "/notify" => &["list"],
-        _ => return false,
-    };
-    serde_json::from_str::<Value>(body)
-        .is_ok_and(|request| private.iter().any(|op| request["op"] == *op))
-}
-
-/// Whether the sender of the question gets both MEMORY and USER.
-fn shares_memory(source: &Source<'_>) -> bool {
-    super::memory::shared(source.c, source.m, source.rules) == (true, true)
-}
-
 /// Without platform history, a request that names no channel may inspect only
 /// the files attached to the message being answered.
 fn readable_file_request(
@@ -302,84 +296,6 @@ async fn notice(source: &Source<'_>) {
             fault = fault.code(),
             "channel approval notice not posted"
         );
-    }
-}
-
-/// In channel turns without USER-profile permission, `/doc context` must not
-/// smuggle that shared document into the model. Reads and edits remain the
-/// ordinary guarded document tools, restricted to this bot's exact documents.
-async fn scoped_documents(
-    context: &tools::Context<'_>,
-    source: &Source<'_>,
-    focus: &tools::Focus,
-    action: &str,
-) -> Result<Option<crate::nodes::ToolOutput>, Fault> {
-    if shares_memory(source) {
-        return Ok(None);
-    }
-    let Some((verb, body)) = action.split_once(char::is_whitespace) else {
-        return Ok(None);
-    };
-    if verb != "/doc" {
-        return Ok(None);
-    }
-    let Ok(Value::Object(request)) = serde_json::from_str(body) else {
-        return Ok(None);
-    };
-    let Some(op) = request.get("op").and_then(Value::as_str).map(str::to_owned) else {
-        return Ok(None);
-    };
-    if !source.rules.memory && !source.rules.user_profile {
-        return Err(Fault::Forbidden);
-    }
-    let (shares_memory, shares_profile) = super::memory::shared(source.c, source.m, source.rules);
-    guard::check(action)?;
-    let (soul, memory_id) = super::memory::document_ids(context.pool, context.bot).await?;
-    let memory = shares_memory.then_some(memory_id);
-    let user = if shares_profile {
-        super::memory::profile_document_id(context.pool).await?
-    } else {
-        None
-    };
-    match op.as_str() {
-        "context" => {
-            if request
-                .keys()
-                .any(|key| !matches!(key.as_str(), "op" | "scope"))
-                || request
-                    .get("scope")
-                    .is_some_and(|scope| scope.as_str() != Some("context"))
-            {
-                return Err(Fault::Invalid);
-            }
-            let mut docs = Map::new();
-            let mut ids = vec![("soul", soul)];
-            if let Some(memory) = memory {
-                ids.push(("memory", memory));
-            }
-            if let Some(user) = user {
-                ids.push(("user", user));
-            }
-            for (role, id) in ids {
-                let read = format!("/doc {}", json!({"op":"read","id":id}));
-                let output = tools::execute(context, focus, &read).await?;
-                let document = serde_json::from_str(&output.text).map_err(|_| Fault::Invalid)?;
-                docs.insert(role.to_owned(), document);
-            }
-            let text = Value::Object(docs).to_string();
-            guard::check(&text)?;
-            Ok(Some(text.into()))
-        }
-        "read" | "edit" => {
-            let Some(id) = request.get("id").and_then(Value::as_i64) else {
-                return Err(Fault::Invalid);
-            };
-            if id != soul && memory != Some(id) && user != Some(id) {
-                return Err(Fault::Forbidden);
-            }
-            tools::execute(context, focus, action).await.map(Some)
-        }
-        _ => Err(Fault::Forbidden),
     }
 }
 
@@ -517,9 +433,6 @@ async fn run_leased(
                         let execute = pin!(async {
                             registry::current(pool, c).await?;
                             lease.check().await?;
-                            if recalls(&action) && !shares_memory(source) {
-                                return Err(Fault::Forbidden);
-                            }
                             if let Some(request) = as_in_app(source, &action) {
                                 once(&mut writes, &request)?;
                                 return tools::execute(&lease.context(&call), &focus, &request).await;
@@ -530,19 +443,10 @@ async fn run_leased(
                             readable_file_request(source, &action, lookups.platform())?;
                             once(&mut writes, &action)?;
                             if verb == Some("/manage") {
+                                tools::check_origin(&lease.context(&call), &action).await?;
                                 return tools::manage::execute_channel(&lease.context(&call), &action)
                                     .await
                                     .map(Into::into);
-                            }
-                            if let Some(output) = scoped_documents(
-                                &lease.context(&call),
-                                source,
-                                &focus,
-                                &action,
-                            )
-                            .await?
-                            {
-                                return Ok(output);
                             }
                             if let Some(destination) = destination(source) {
                                 let context = lease.context(&call);

@@ -72,7 +72,7 @@ async fn deliver(live: &Live, hook: &Connection, m: &Incoming) -> Result<(), Fau
 async fn places(live: &Live) -> Vec<Option<(bool, i16)>> {
     let rows: Vec<(Option<bool>, Option<i16>)> = sqlx::query_as(
         "SELECT c.root = e.cursor, c.depth FROM croffle.events e \
-         LEFT JOIN croffle.turn_chains c ON c.turn = e.cursor \
+         LEFT JOIN croffle.turn_chains c ON c.turn = e.cursor AND c.person IS NOT TRUE \
          WHERE e.kind = 'ai_started' ORDER BY e.cursor",
     )
     .fetch_all(&live.db.pool)

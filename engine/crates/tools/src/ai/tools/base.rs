@@ -305,6 +305,7 @@ use crate::text::escape_len;
 pub use access::{Access, MAX_SHARED};
 pub use channel::{PlatformDestination, platform_action, post_drawn};
 
+pub use super::origin::check as check_origin;
 pub use browser::{BROWSE_FAILED, BROWSED};
 pub use focus::Focus;
 pub use images::{Drawing, Loss, post as post_images};
@@ -532,7 +533,7 @@ pub async fn execute_classified(
     // A definite failure releases the card's reservation, not the turn's
     // restart fence. Lost replies and uncertain deliveries keep both.
     let failed = match &outcome {
-        Err(fault) => *fault != Fault::Unavailable,
+        Err(fault) => *fault == Fault::Forbidden,
         Ok(output) => match action.split_ascii_whitespace().next() {
             Some(verb) if verb == "/run" || verb.starts_with("/run@") => {
                 shell::proves_failure(&output.text)
@@ -548,6 +549,9 @@ pub async fn execute_classified(
 }
 
 async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<ToolOutput, Fault> {
+    if let Some(output) = check_origin(context, action).await? {
+        return Ok(output);
+    }
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
         | "/nodes" | "/job" | "/acp" | "/bots" | "/notify" | "/friends" | "/mcp"

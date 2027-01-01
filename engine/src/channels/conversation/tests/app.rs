@@ -815,6 +815,246 @@ async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
     live.db.drop().await;
 }
 
+async fn delayed_channel_card(live: &Live) -> String {
+    live.look_up(&[
+        r#"/ask {"title":"Report","questions":[{"id":"tone","type":"text","title":"Tone?"}]}"#,
+    ]);
+    let incoming = connect_request("680");
+    let (processed, request) = tokio::join!(live.process(&live.state, &incoming), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let request: Option<String> = sqlx::query_scalar(
+                    "SELECT request_id FROM croffle.asking WHERE status = 'pending'",
+                )
+                .fetch_optional(&live.db.pool)
+                .await
+                .expect("open card");
+                if let Some(request) = request {
+                    sqlx::query(
+                        "UPDATE croffle.asking SET created_at = now() - interval '2 minutes' \
+                         WHERE request_id = $1",
+                    )
+                    .bind(&request)
+                    .execute(&live.db.pool)
+                    .await
+                    .expect("release card");
+                    return request;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a question in time")
+    });
+    processed.expect("channel answer");
+    request
+}
+
+fn channel_answer(request: &str) -> Value {
+    json!({"request_id":request,"status":"answered",
+        "answers":{"tone":{"state":"answered","value":"Dry"}}})
+}
+
+#[tokio::test]
+async fn delayed_channel_answers_keep_the_senders_private_read_policy() {
+    for (memory, profile) in [(false, false), (false, true), (true, false)] {
+        let live = Live::with(
+            "Done.",
+            "discord",
+            json!({
+                "receive_only":false, "reply":"thread", "typing":false, "app_tools":true,
+                "memory":memory, "user_profile":profile, "memory_scope":"all",
+                "memory_in_rooms":true,
+            }),
+        )
+        .await;
+        let person = Person::of(&live).await;
+        let request = delayed_channel_card(&live).await;
+        person
+            .post(RpcMethod::QuestionAnswer, &channel_answer(&request))
+            .await;
+        let (memory_id,): (i64,) =
+            sqlx::query_as("SELECT memory_document_id FROM croffle.bot_contexts WHERE bot_id = $1")
+                .bind(live.c.config.owner)
+                .fetch_one(&live.db.pool)
+                .await
+                .expect("memory");
+        let user_id: i64 =
+            sqlx::query_scalar("SELECT id FROM croffle.documents WHERE bot_id IS NULL")
+                .fetch_one(&live.db.pool)
+                .await
+                .expect("profile");
+        let read = format!(
+            "/doc {}",
+            json!({
+                "op":"read","id":if memory { user_id } else { memory_id },
+            })
+        );
+        live.look_up(&[
+            r#"/history {"op":"recall","q":"report"}"#,
+            r#"/manage {"op":"chats"}"#,
+            &read,
+            DOC_CONTEXT,
+        ]);
+        assert_eq!(
+            crate::chat::schedule::pass(&live.state.chat, &crate::channels::Channels::default())
+                .await,
+            Ok(1),
+        );
+        let replies = live.replies();
+        let replies = &replies[replies.len() - 4..];
+        for reply in &replies[..3] {
+            assert_eq!(reply, &Err("forbidden".to_owned()));
+        }
+        if !memory && !profile {
+            assert_eq!(replies[3], Err("forbidden".to_owned()));
+        } else {
+            let context: Value =
+                serde_json::from_str(replies[3].as_ref().expect("scoped context")).expect("JSON");
+            assert_eq!(context.get("memory").is_some(), memory);
+            assert_eq!(context.get("user").is_some(), profile);
+        }
+        live.db.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn channel_schedules_outlive_connection_changes_and_keep_private_read_policy() {
+    for shared in [false, true] {
+        let live = Live::with(
+            "Done.",
+            "discord",
+            json!({
+                "receive_only":false, "reply":"thread", "typing":false, "app_tools":true,
+                "memory":shared, "user_profile":shared, "memory_scope":"all",
+                "memory_in_rooms":true,
+            }),
+        )
+        .await;
+        approve(&live, "schedules", "auto").await;
+        live.look_up(&[
+            r#"/schedule {"op":"create","kind":"prompt","text":"Check the report","after_seconds":60}"#,
+        ]);
+        live.process(&live.state, &connect_request("690"))
+            .await
+            .expect("schedule created in a channel turn");
+        let created: Value =
+            serde_json::from_str(live.replies()[0].as_ref().expect("schedule creation"))
+                .expect("schedule JSON");
+        let schedule = created["id"].as_i64().expect("schedule ID");
+        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1 WHERE id = $1")
+            .bind(&live.c.id)
+            .execute(&live.db.pool)
+            .await
+            .expect("change the connection");
+        sqlx::query(
+            "UPDATE croffle.schedules SET due_at = now() - interval '1 second' WHERE id = $1",
+        )
+        .bind(schedule)
+        .execute(&live.db.pool)
+        .await
+        .expect("schedule is due");
+        // Fully shared schedules use the ordinary saved-chat runner.
+        let cli = live.dir.path().join("claude");
+        let script = fs::read_to_string(&cli).expect("fake CLI");
+        fs::write(
+            &cli,
+            script
+                .replace(
+                    "[ \"$unsaved$strict$bare\" = 111 ] || exit 3",
+                    "[ \"$strict$bare\" = 11 ] || exit 3",
+                )
+                .replace(" | *system-prompt*", "")
+                .replace(
+                    r#"\"result\":\"$answer\"}"#,
+                    r#"\"result\":\"$answer\",\"session_id\":\"12345678-1234-4234-8234-123456789abc\"}"#,
+                ),
+        )
+        .expect("allow saved and unsaved runs");
+        live.look_up(&[r#"/history {"op":"recall","q":"report"}"#, DOC_CONTEXT]);
+        assert_eq!(
+            crate::chat::schedule::pass(&live.state.chat, &crate::channels::Channels::default())
+                .await,
+            Ok(1),
+        );
+        let replies = live.replies();
+        let terminal: (String, String) = sqlx::query_as(
+            "SELECT kind, text FROM croffle.events WHERE kind IN ('assistant', 'ai_failed') \
+             ORDER BY cursor DESC LIMIT 1",
+        )
+        .fetch_one(&live.db.pool)
+        .await
+        .expect("scheduled reply");
+        assert_eq!(
+            terminal.0, "assistant",
+            "shared={shared}; terminal={terminal:?}",
+        );
+        let replies = &replies[replies.len() - 2..];
+        for reply in replies {
+            if shared {
+                assert!(reply.is_ok(), "{reply:?}");
+            } else {
+                assert_eq!(reply, &Err("forbidden".to_owned()));
+            }
+        }
+        live.db.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn delayed_channel_answers_require_an_unchanged_enabled_connection() {
+    for remove in [false, true] {
+        for answered_first in [false, true] {
+            let live = with_setup(true, "auto").await;
+            let person = Person::of(&live).await;
+            let request = delayed_channel_card(&live).await;
+            if answered_first {
+                person
+                    .post(RpcMethod::QuestionAnswer, &channel_answer(&request))
+                    .await;
+            }
+            if remove {
+                sqlx::query("DELETE FROM croffle.channel_connections WHERE id = $1")
+                    .bind(&live.c.id)
+                    .execute(&live.db.pool)
+                    .await
+                    .expect("remove connection");
+            } else {
+                sqlx::query(
+                    "UPDATE croffle.channel_connections SET config = jsonb_set(config, '{enabled}', 'false') WHERE id = $1",
+                ).bind(&live.c.id).execute(&live.db.pool).await.expect("disable connection");
+            }
+            if !answered_first {
+                let response = crate::rpc::testing::invoke(
+                    person.addr,
+                    &person.key,
+                    RpcMethod::QuestionAnswer,
+                    Some(&channel_answer(&request)),
+                )
+                .await;
+                assert_eq!(response.status, 409);
+            }
+            assert_eq!(
+                crate::chat::schedule::pass(
+                    &live.state.chat,
+                    &crate::channels::Channels::default()
+                )
+                .await,
+                Ok(0),
+            );
+            let (status, answers): (String, Option<String>) =
+                sqlx::query_as("SELECT status, answers FROM croffle.asking WHERE request_id = $1")
+                    .bind(&request)
+                    .fetch_one(&live.db.pool)
+                    .await
+                    .expect("closed card");
+            assert_eq!(status, "interrupted");
+            assert_eq!(answers, None);
+            live.db.drop().await;
+        }
+    }
+}
+
 /// More calls than may start at once wait, and failures leave the answer to be
 /// posted, also after a refusal the model heeds. One that repeats a failing
 /// call against every refusal is ended without a post, and the next message is

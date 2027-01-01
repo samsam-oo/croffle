@@ -269,6 +269,162 @@ async fn acp_large_bodies_are_guarded_and_completion_read_consumes_only_the_fina
 }
 
 #[tokio::test]
+async fn acp_inputs_keep_the_first_memory_restriction_through_completion() {
+    for operation in ["start", "link", "instruct", "queued", "answer"] {
+        let mut s = Setup::start_in(ApprovalMode::Auto).await;
+        let original_chat = s.session;
+        let original_turn = s.turn;
+        let mut id = None;
+        if operation != "start" {
+            let worker = s.worker().await;
+            s.exchange("start", json!({})).await;
+            if operation == "instruct" {
+                s.progress(json!([{"kind":"done","text":"Initial work complete"}]))
+                    .await;
+            } else if operation == "answer" {
+                s.progress(json!([{"kind":"question","text":"Which test runner?"}]))
+                    .await;
+            }
+            id = Some(worker);
+        }
+        if operation == "link" {
+            s.session = sqlx::query_scalar(
+                "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, false) RETURNING id",
+            )
+            .bind(s.bot)
+            .fetch_one(s.pool())
+            .await
+            .expect("second chat");
+        }
+        s.turn = s.start_turn(s.bot, s.session).await;
+        let restricted = s.turn;
+        sqlx::query(
+            "INSERT INTO croffle.turn_chains (turn,root,depth,memory_restricted) \
+             VALUES ($1,$1,1,true)",
+        )
+        .bind(restricted)
+        .execute(s.pool())
+        .await
+        .expect("restricted source");
+        let id = if let Some(id) = id {
+            match operation {
+                "link" => {
+                    s.coding(json!({"op":"link","id":id})).await;
+                }
+                "answer" => {
+                    let pending = s.detail(id).await["session"]["pending"].clone();
+                    assert!(
+                        s.execute(&format!(
+                            "/acp {}",
+                            json!({"op":"answer","id":id,"request_id":pending["id"],"text":"Deploy","reason":"Existing tests"})
+                        ))
+                        .await
+                        .is_err()
+                    );
+                    let source: i64 =
+                        sqlx::query_scalar("SELECT turn FROM croffle.acp_sessions WHERE id=$1")
+                            .bind(id)
+                            .fetch_one(s.pool())
+                            .await
+                            .expect("rejected input leaves source unchanged");
+                    assert_eq!(source, original_turn);
+                    s.coding(json!({"op":"answer","id":id,"request_id":pending["id"],"text":"Vitest","reason":"Existing tests"})).await;
+                    assert_eq!(s.exchange("answer", json!({})).await["text"], "Vitest");
+                }
+                _ => {
+                    s.coding(json!({"op":"instruct","id":id,"text":"Check tests"}))
+                        .await;
+                    if operation == "instruct" {
+                        assert_eq!(
+                            s.exchange("instruct", json!({})).await["text"],
+                            "Check tests"
+                        );
+                    } else {
+                        s.progress(json!([{"kind":"done","text":"Initial work complete"}]))
+                            .await;
+                        assert_eq!(
+                            s.exchange("instruct", json!({})).await["text"],
+                            "Check tests"
+                        );
+                    }
+                }
+            }
+            id
+        } else {
+            let id = s.worker().await;
+            s.exchange("start", json!({})).await;
+            id
+        };
+        s.progress(json!([{"kind":"done","text":"Restricted work complete"}]))
+            .await;
+
+        // Neither another restricted turn nor an unrestricted turn may replace
+        // the first restricted source, including after a warm restart.
+        s.turn = s.start_turn(s.bot, s.session).await;
+        sqlx::query(
+            "INSERT INTO croffle.turn_chains (turn,root,depth,memory_restricted) \
+             VALUES ($1,$1,1,true)",
+        )
+        .bind(s.turn)
+        .execute(s.pool())
+        .await
+        .expect("another restricted source");
+        s.coding(json!({"op":"instruct","id":id,"text":"Check formatting"}))
+            .await;
+        s.exchange("instruct", json!({})).await;
+        s.progress(json!([{"kind":"done","text":"Formatting checked"}]))
+            .await;
+        s.turn = s.start_turn(s.bot, s.session).await;
+        s.coding(json!({"op":"instruct","id":id,"text":"Check types"}))
+            .await;
+        s.exchange("instruct", json!({})).await;
+        s.progress(json!([{"kind":"done","text":"Types checked"}]))
+            .await;
+        s.device_action("instruct", json!({"id":id,"text":"Check owner request"}))
+            .await
+            .expect("owner instruction remains available");
+        assert_eq!(
+            s.exchange("instruct", json!({})).await["text"],
+            "Check owner request"
+        );
+        s.progress(json!([{"kind":"done","text":"Owner request checked"}]))
+            .await;
+        let (source, answers): (i64, i32) =
+            sqlx::query_as("SELECT turn,bot_answers FROM croffle.acp_sessions WHERE id=$1")
+                .bind(id)
+                .fetch_one(s.pool())
+                .await
+                .expect("completion source");
+        assert_eq!(source, restricted, "{operation}");
+        assert_eq!(answers, i32::from(operation == "answer"), "{operation}");
+        sqlx::query(
+            "UPDATE croffle.sessions SET ai_turn=NULL,lease=NULL,lease_expires=NULL \
+             WHERE id=$1 OR id=$2",
+        )
+        .bind(original_chat)
+        .bind(s.session)
+        .execute(s.pool())
+        .await
+        .expect("idle chats");
+        assert_eq!(schedule::pass(&s.chat, &s.channels).await, Ok(1));
+        let (root, depth, restricted_wake): (i64, i16, bool) = sqlx::query_as(
+            "SELECT c.root,c.depth,c.memory_restricted FROM croffle.acp_sessions a \
+             JOIN croffle.turn_chains c ON c.turn=a.wake_turn WHERE a.id=$1",
+        )
+        .bind(id)
+        .fetch_one(s.pool())
+        .await
+        .expect("completion chain");
+        assert_eq!(
+            (root, depth, restricted_wake),
+            (restricted, 1, true),
+            "{operation}"
+        );
+        s.harness.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn acp_old_node_lost_worker_and_withdrawn_grant_are_terminal() {
     let mut s = Setup::start_in(ApprovalMode::Auto).await;
     let id = s.worker().await;

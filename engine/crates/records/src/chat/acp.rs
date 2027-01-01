@@ -253,6 +253,26 @@ pub async fn execute(
                 .await?;
         }
     }
+    if let Some(o) = origin
+        && matches!(
+            action,
+            Action::Link { .. } | Action::Instruct { .. } | Action::Answer { .. }
+        )
+    {
+        // Inputs and links share the worker's future wake source. Keep the
+        // first restricted source, even after later owner or bot inputs.
+        // The session row is locked, and a rejected action rolls this back.
+        sqlx::query(concat!(
+            "UPDATE croffle.acp_sessions a SET turn=$2 WHERE a.id=$1 AND ",
+            crate::forbids_memory!("$2"),
+            " AND NOT ",
+            crate::forbids_memory!("a.turn"),
+        ))
+        .bind(id)
+        .bind(o.turn)
+        .execute(&mut *tx)
+        .await?;
+    }
     let result = match action {
         Action::Detail { before, limit, .. } => {
             let answer = read::detail(&mut tx, id, before, limit, origin.is_some()).await?;

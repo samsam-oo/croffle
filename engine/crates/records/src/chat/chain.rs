@@ -33,6 +33,83 @@ use sqlx::{PgConnection, Postgres, Transaction};
 
 use crate::Fault;
 
+/// Where an app's or a channel's turn came from, never supplied by the model.
+/// A late answer to its question runs under it. What such a turn starts on
+/// its own keeps only what a channel withholds, not the connection: a
+/// schedule goes on when its connection changes.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    App {
+        grant: i64,
+        epoch: i64,
+    },
+    Channel {
+        connection: String,
+        /// Missing in work that outlives the connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
+        memory: bool,
+        profile: bool,
+        documents: bool,
+    },
+}
+
+/// SQL predicate for an engine-written origin; missing origins predate this
+/// provenance or belong to ordinary owner turns.
+#[macro_export]
+macro_rules! origin_live {
+    ($origin:literal) => {
+        concat!(
+            "(",
+            $origin,
+            " IS NULL OR CASE ",
+            $origin,
+            "->>'kind' \
+             WHEN 'app' THEN EXISTS (SELECT 1 FROM croffle.connect_grants g \
+                 WHERE g.id = (",
+            $origin,
+            "->>'grant')::bigint \
+                   AND g.chat_epoch = (",
+            $origin,
+            "->>'epoch')::bigint \
+                   AND g.expires_at > now() AND 'questions:ask' = ANY(g.scopes)) \
+             WHEN 'channel' THEN NOT ",
+            $origin,
+            " ? 'revision' OR EXISTS (SELECT 1 FROM croffle.channel_connections c \
+                 WHERE c.id = ",
+            $origin,
+            "->>'connection' \
+                   AND c.revision = (",
+            $origin,
+            "->>'revision')::bigint \
+                   AND c.config->'enabled' = 'true'::jsonb \
+                   AND EXISTS (SELECT 1 FROM croffle.devices d \
+                       WHERE d.id = c.sponsor AND d.kind <> 'node')) \
+             ELSE false END)"
+        )
+    };
+}
+pub use crate::origin_live;
+
+/// Record the live turn's authority before allowing it to use tools. A turn
+/// without a row was started by a person and stays outside of every limit.
+pub async fn set_origin(
+    tx: &mut Transaction<'_, Postgres>,
+    turn: i64,
+    origin: &Origin,
+) -> Result<(), Fault> {
+    sqlx::query(
+        "INSERT INTO croffle.turn_chains (turn, root, depth, origin, person) VALUES ($1, $1, 0, $2, true) \
+         ON CONFLICT (workspace_id, turn) DO UPDATE SET origin = EXCLUDED.origin",
+    )
+    .bind(turn)
+    .bind(sqlx::types::Json(origin))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Depth at which an automatic turn may start nothing more.
 pub const MAX_DEPTH: i16 = 4;
 /// Most schedules, bot jobs, waking notices, and background commands all
@@ -59,11 +136,12 @@ pub async fn started(
     step: Step,
 ) -> Result<(), Fault> {
     sqlx::query(concat!(
-        "INSERT INTO croffle.turn_chains (turn, root, depth, memory_restricted) \
+        "INSERT INTO croffle.turn_chains (turn, root, depth, memory_restricted, origin) \
          SELECT $1, CASE WHEN $3 THEN $1 ELSE coalesce(c.root, $2, $1) END, \
                 coalesce(c.depth, 0) + $4, CASE WHEN $2::bigint IS NOT NULL THEN ",
         crate::forbids_memory!("$2"),
-        " END FROM (SELECT 1) one LEFT JOIN croffle.turn_chains c ON c.turn = $2",
+        " END, CASE WHEN c.origin->>'kind' = 'channel' THEN c.origin - 'revision' END \
+         FROM (SELECT 1) one LEFT JOIN croffle.turn_chains c ON c.turn = $2",
     ))
     .bind(turn)
     .bind(source)
@@ -82,8 +160,8 @@ pub async fn joined(
     turns: &[i64],
 ) -> Result<(), Fault> {
     sqlx::query(
-        "INSERT INTO croffle.turn_chains (turn, root, depth) \
-         SELECT t.turn, c.root, c.depth \
+        "INSERT INTO croffle.turn_chains (turn, root, depth, memory_restricted, origin, person) \
+         SELECT t.turn, c.root, c.depth, c.memory_restricted, c.origin, c.person \
          FROM croffle.turn_chains c, unnest($2::bigint[]) t (turn) WHERE c.turn = $1",
     )
     .bind(caller)
@@ -110,7 +188,8 @@ async fn room(db: &mut PgConnection, turn: i64, items: usize, end: i16) -> Resul
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.turn_chains c \
              LEFT JOIN croffle.chain_roots r ON r.root = c.root \
-             WHERE c.turn = $1 AND (c.depth >= $2 OR coalesce(r.started, 0) + $4 > $3))",
+             WHERE c.turn = $1 AND c.person IS NOT TRUE \
+               AND (c.depth >= $2 OR coalesce(r.started, 0) + $4 > $3))",
     )
     .bind(turn)
     .bind(end)
@@ -144,11 +223,12 @@ async fn count(
     items: usize,
     end: i16,
 ) -> Result<(), Fault> {
-    let place: Option<(i64, i16)> =
-        sqlx::query_as("SELECT root, depth FROM croffle.turn_chains WHERE turn = $1")
-            .bind(turn)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let place: Option<(i64, i16)> = sqlx::query_as(
+        "SELECT root, depth FROM croffle.turn_chains WHERE turn = $1 AND person IS NOT TRUE",
+    )
+    .bind(turn)
+    .fetch_optional(&mut **tx)
+    .await?;
     let Some((root, depth)) = place else {
         return Ok(());
     };
@@ -186,10 +266,11 @@ pub async fn own_schedules(
     most: i64,
 ) -> Result<(), Fault> {
     let full: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.turn_chains WHERE turn = $1) \
+        "SELECT EXISTS (SELECT 1 FROM croffle.turn_chains \
+                       WHERE turn = $1 AND person IS NOT TRUE) \
             AND (SELECT count(*) FROM croffle.schedules s \
                  JOIN croffle.approvals a ON a.id = s.approval_id \
-                 JOIN croffle.turn_chains c ON c.turn = a.ai_turn \
+                 JOIN croffle.turn_chains c ON c.turn = a.ai_turn AND c.person IS NOT TRUE \
                  WHERE s.bot_id = $2) >= $3",
     )
     .bind(turn)

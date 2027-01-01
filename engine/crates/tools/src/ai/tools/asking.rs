@@ -75,7 +75,7 @@ use crate::images;
 use crate::nodes::{Image, ToolOutput};
 use crate::services::Services;
 
-use crate::chat::{preferences, room};
+use crate::chat::{chain, preferences, room};
 pub mod schema;
 
 /// Largest accepted body of `POST /api/asking`, in bytes: the largest
@@ -85,6 +85,11 @@ pub const MAX_BYTES: usize = 64 * 1024;
 const MAX_ANSWERS: usize = 32 * 1024;
 /// Most bytes of a stored prompt, as compact JSON.
 const MAX_PROMPT: usize = 256 * 1024;
+/// Separate account-wide budgets for hidden and owner-visible chats reserve
+/// room for the owner's cards. Four MiB of prompts leaves ample JSON headroom.
+const MAX_OPEN_SESSION: i64 = 48;
+const MAX_OPEN_ACCOUNT: i64 = 128;
+const MAX_OPEN_BYTES: i64 = 2 * 1024 * 1024;
 /// Random bytes of a request ID.
 const ID_BYTES: usize = 16;
 
@@ -329,10 +334,11 @@ pub(super) async fn execute(
                 }
                 let mut tx = context.pool.begin().await?;
                 running(&mut *tx, context).await?;
-                let claim = sqlx::query(
+                let claim = sqlx::query(concat!(
                     "UPDATE croffle.asking SET resume_turn = turn, prior_calls = '' \
-                     WHERE request_id = $1 AND resume_turn IS NULL AND answers IS NOT NULL",
-                )
+                     WHERE request_id = $1 AND resume_turn IS NULL AND answers IS NOT NULL AND ",
+                    chain::origin_live!("origin"),
+                ))
                 .bind(&request)
                 .execute(&mut *tx)
                 .await?;
@@ -432,7 +438,29 @@ async fn request(
         None
     };
     let mut tx = context.pool.begin().await?;
+    // Serialize admission across sessions of this account, not just this turn.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('croffle.asking:' || croffle.workspace(), 0))",
+    )
+    .execute(&mut *tx)
+    .await?;
     running(&mut *tx, context).await?;
+    let (session_count, account_count, bytes): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE a.session_id = $1), count(*), \
+             coalesce(sum(octet_length(a.prompt)), 0)::bigint \
+         FROM croffle.asking a JOIN croffle.sessions s ON s.id = a.session_id \
+         WHERE a.status = 'pending' AND a.turn IS NOT NULL \
+           AND s.channel_only = (SELECT channel_only FROM croffle.sessions WHERE id = $1)",
+    )
+    .bind(context.session)
+    .fetch_one(&mut *tx)
+    .await?;
+    if session_count >= MAX_OPEN_SESSION
+        || account_count >= MAX_OPEN_ACCOUNT
+        || bytes + text.len() as i64 > MAX_OPEN_BYTES
+    {
+        return Err(Fault::Limited);
+    }
     let prior = checkpoint
         .as_ref()
         .map_or(&[][..], |effects| effects.calls.as_slice());
@@ -440,9 +468,10 @@ async fn request(
     // another account took over, is past that: then only the wait counts.
     let stored = sqlx::query(
         "INSERT INTO croffle.asking \
-         (request_id, session_id, bot_id, turn, requested_by, title, prompt, prior_calls, expires_at) \
+         (request_id, session_id, bot_id, turn, requested_by, title, prompt, prior_calls, expires_at, origin) \
          SELECT $1, $2, $3, $4, $5, $6, $7, $10, CASE WHEN $8::bigint IS NOT NULL \
-             THEN least(now() + $8 * interval '1 second', CASE WHEN t.ends > now() THEN t.ends END) END \
+             THEN least(now() + $8 * interval '1 second', CASE WHEN t.ends > now() THEN t.ends END) END, \
+             (SELECT origin FROM croffle.turn_chains WHERE turn = $4) \
          FROM (SELECT to_timestamp(created_at_ms / 1000.0) + $9 * interval '1 second' AS ends \
                FROM croffle.events WHERE cursor = $4) t \
          ON CONFLICT (workspace_id, turn) WHERE status = 'pending' DO NOTHING",
@@ -882,23 +911,43 @@ async fn settle(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Conflict)?;
-    type CardState = (String, String, String, bool, Option<Vec<u8>>);
-    let (title, prompt, current, eligible, replay): CardState = sqlx::query_as(
-        "SELECT title, prompt, status, \
-             (expires_at IS NULL OR ($2 AND expires_at > now())), photo_replay_digest \
-         FROM croffle.asking WHERE request_id = $1 FOR UPDATE",
-    )
-    .bind(&request)
-    .bind(live)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(Fault::Conflict)?;
+    type CardState = (String, String, String, bool, Option<Vec<u8>>, bool);
+    let (title, prompt, current, eligible, replay, authorized): CardState =
+        sqlx::query_as(concat!(
+            "SELECT title, prompt, status, \
+             (expires_at IS NULL OR ($2 AND expires_at > now())), photo_replay_digest, ",
+            chain::origin_live!("a.origin"),
+            " FROM croffle.asking a WHERE request_id = $1 FOR UPDATE",
+        ))
+        .bind(&request)
+        .bind(live)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Fault::Conflict)?;
     if current != "pending" {
         if let (Some(replay), Some(answers)) = (replay, answers.as_ref())
             && replay.as_slice() == photo_digest(device, &request, answers)
         {
             return Ok(());
         }
+        return Err(Fault::Conflict.into());
+    }
+    if !authorized {
+        sqlx::query(
+            "UPDATE croffle.asking SET status = 'interrupted', closed_at = now(), \
+                 answers = NULL, prior_calls = '' WHERE request_id = $1",
+        )
+        .bind(&request)
+        .execute(&mut *tx)
+        .await?;
+        let event = resolved(
+            session,
+            bot,
+            resolution(&request, INTERRUPTED, &title, "", 0),
+        );
+        events::append_in(&mut tx, device, event).await?;
+        tx.commit().await?;
+        state.events.notify();
         return Err(Fault::Conflict.into());
     }
     if !eligible || cancelled {

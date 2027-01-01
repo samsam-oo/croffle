@@ -78,8 +78,12 @@ call. A successful `/skill` `read` counts as a lookup: if a message is edited
 after it, the bot can still start the answer over once with the change, where
 [**Keep up while answering**](#what-the-bot-reads-along) is on. Once it has
 tried any other app action, it does not start over.
-Channel app tools cannot bypass a memory/profile opt-out. Platform
-bots and webhooks that get an answer have the same tools, with an
+Channel app tools cannot bypass a memory/profile opt-out, including in a late
+question answer or work started by that turn (schedules and background jobs
+included). Removing, disabling or changing the connection also ends an open
+question from it, as it stops a running answer; answering it returns
+`conflict`. Schedules and jobs go on.
+Platform bots and webhooks that get an answer have the same tools, with an
 [hourly limit](#what-stays-different).
 
 The bot gets its SOUL together with its MEMORY, where [the settings allow

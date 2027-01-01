@@ -954,6 +954,150 @@ async fn any_turn_can_ask() {
     setup.harness.finish().await;
 }
 
+/// Leave a real untimed card open after its calling turn has gone away.
+async fn detached_card(setup: &Setup, session: i64, prompt: &Value) -> String {
+    let turn = setup.start_turn(setup.bot, session).await;
+    let card = Card::of(setup, (setup.bot, session, turn), prompt).await;
+    card.call.abort();
+    let _ = card.call.await;
+    card.id
+}
+
+async fn hidden_chat(setup: &Setup) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only) \
+         VALUES ($1, false, true) RETURNING id",
+    )
+    .bind(setup.bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("hidden chat")
+}
+
+#[tokio::test]
+async fn open_cards_have_a_serialized_session_limit_and_reserve_owner_capacity() {
+    let setup = Setup::start().await;
+    let hidden = hidden_chat(&setup).await;
+    for _ in 0..47 {
+        detached_card(&setup, hidden, &pick()).await;
+    }
+    let first = setup.start_turn(setup.bot, hidden).await;
+    let second = setup.start_turn(setup.bot, hidden).await;
+    sqlx::query("UPDATE croffle.sessions SET parallel_turns = ARRAY[$2::bigint] WHERE id = $1")
+        .bind(hidden)
+        .bind(first)
+        .execute(setup.pool())
+        .await
+        .expect("parallel turns");
+    let a = setup.spawn_in(setup.bot, hidden, first, &action(&pick()));
+    let b = setup.spawn_in(setup.bot, hidden, second, &action(&pick()));
+    tokio::time::timeout(WAIT, async {
+        while !a.is_finished() && !b.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("one admission is refused");
+    let (refused, waiting) = if a.is_finished() { (a, b) } else { (b, a) };
+    assert_eq!(finished(refused).await, Err(Fault::Limited));
+    waiting.abort();
+    let _ = waiting.await;
+    assert_eq!(open(&setup).await.len(), 48);
+    let owner = Card::new(&setup, &pick()).await;
+    let answer = owner.answer(&picked("daily"));
+    owner.settle(&setup, &answer).await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn open_cards_have_an_account_limit_across_hidden_sessions() {
+    let setup = Setup::start().await;
+    let mut last = 0;
+    for count in [48, 48, 32] {
+        last = hidden_chat(&setup).await;
+        for _ in 0..count {
+            detached_card(&setup, last, &pick()).await;
+        }
+    }
+    let turn = setup.start_turn(setup.bot, last).await;
+    assert_eq!(
+        finished(setup.spawn_in(setup.bot, last, turn, &action(&pick()))).await,
+        Err(Fault::Limited),
+    );
+    let owner = Card::new(&setup, &pick()).await;
+    let answer = owner.answer(&picked("weekly"));
+    owner.settle(&setup, &answer).await;
+    assert!(read(&setup, ASKING).await.to_string().len() < 5 * 1024 * 1024);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn open_prompt_bytes_leave_the_question_list_below_the_client_limit() {
+    let setup = Setup::start().await;
+    let hidden = hidden_chat(&setup).await;
+    let options: Vec<Value> = (0..30)
+        .map(|n| {
+            json!({
+                "id": format!("option{n}"), "label": format!("Option {n}"),
+                "description": "x".repeat(450),
+            })
+        })
+        .collect();
+    let questions: Vec<Value> = (0..4)
+        .map(|n| {
+            json!({
+                "id":format!("question{n}"), "type":"single_select", "title":"Choose",
+                "options": options,
+            })
+        })
+        .collect();
+    let prompt = json!({"title":"Details", "questions":questions});
+    for _ in 0..34 {
+        detached_card(&setup, hidden, &prompt).await;
+    }
+    let turn = setup.start_turn(setup.bot, hidden).await;
+    assert_eq!(
+        finished(setup.spawn_in(setup.bot, hidden, turn, &action(&prompt))).await,
+        Err(Fault::Limited),
+    );
+    let shown = read(&setup, ASKING).await;
+    assert_eq!(shown["requests"].as_array().expect("cards").len(), 34);
+    assert!(shown.to_string().len() < 3 * 1024 * 1024);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn an_inline_card_keeps_checkpointing_an_earlier_undelivered_answer() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let first = Card::new(&setup, &pick()).await;
+    let request = first.id.clone();
+    let answer = first.answer(&picked("daily"));
+    sqlx::query("UPDATE croffle.asking SET created_at = now() - interval '2 minutes'")
+        .execute(setup.pool())
+        .await
+        .expect("release the first call");
+    assert_eq!(first.result().await["status"], "pending");
+    post(&setup, &setup.other.key, &answer)
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    let second = Card::new(&setup, &pick()).await;
+    let answer = second.answer(&picked("weekly"));
+    second.settle(&setup, &answer).await;
+    let action = r#"/task {"op":"create","title":"Deliver the report"}"#;
+    setup.execute(action).await.expect("one task");
+    let prior: Vec<u8> =
+        sqlx::query_scalar("SELECT prior_calls FROM croffle.asking WHERE request_id = $1")
+            .bind(request)
+            .fetch_one(setup.pool())
+            .await
+            .expect("checkpoint");
+    let mut resumed = Focus::default();
+    resumed.resume_after(&prior);
+    let repeated = tools::execute(&setup.context(), &resumed, action).await;
+    assert_eq!(repeated.map(|output| output.text), Err(Fault::Conflict));
+    setup.harness.finish().await;
+}
+
 #[tokio::test]
 async fn only_explicit_deadlines_are_capped_by_the_turn() {
     let setup = Setup::start().await;
