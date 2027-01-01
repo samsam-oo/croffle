@@ -3,6 +3,8 @@
 //! only the answer, or parts of it where the engine streams them, and the bot
 //! remembers nothing of it.
 
+use croffle_engine::channels::Channels;
+use croffle_engine::chat::{Chat, schedule};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::documents::idle;
 use croffle_engine::people;
@@ -906,6 +908,61 @@ async fn a_post_that_says_remember_this_changes_no_memory() {
         assert_eq!(memory(&shared).await.2, "- marmot");
         shared.finish().await;
     }
+}
+
+#[tokio::test]
+async fn cancelling_a_schedule_keeps_its_runs_memory_restriction() {
+    let shared = Shared::start(ApprovalMode::Auto).await;
+    let before = memory(&shared).await;
+    let create = json!({
+        "op":"create", "kind":"prompt", "text":"Check in.", "repeat":"interval",
+        "every_seconds":60, "after_seconds":60, "new_chat":true
+    });
+    shared.fakes.people(&[format!("/schedule {create}")]);
+    shared.reply("Scheduled.");
+    shared.ask("Check in later in a separate chat.").await;
+    shared.tick().await;
+    let id: i64 = sqlx::query_scalar("SELECT id FROM croffle.schedules")
+        .fetch_one(&shared.harness.pool)
+        .await
+        .expect("created schedule");
+    sqlx::query("UPDATE croffle.schedules SET due_at = now() - interval '1 second' WHERE id = $1")
+        .bind(id)
+        .execute(&shared.harness.pool)
+        .await
+        .expect("make schedule due");
+    let cancel = json!({"op":"cancel", "id":id});
+    let edit = json!({"op":"edit", "id":before.0, "version":before.1, "content":"- marmot"});
+    shared.fakes.plan("codex", TOKEN_A, "tools");
+    shared
+        .fakes
+        .actions(&[format!("/schedule {cancel}"), format!("/doc {edit}")]);
+    let state = &shared.state;
+    let chat = Chat::new(
+        shared.harness.pool.clone(),
+        state.events().clone(),
+        state.ai().clone(),
+        state.nodes().clone(),
+    )
+    .with_approval_mode(ApprovalMode::Auto);
+    assert_eq!(
+        schedule::pass(&chat, &Channels::default())
+            .await
+            .expect("schedule pass"),
+        1
+    );
+    let answers = shared.fakes.lines("tool-codex-alpha");
+    let [cancelled, edited] = answers.as_slice() else {
+        panic!("cancel and edit replies: {answers:?}");
+    };
+    assert!(cancelled.contains(r#"\"cancelled\":true"#), "{cancelled}");
+    assert!(edited.contains("error: forbidden"), "{edited}");
+    assert_eq!(
+        shared.count("SELECT count(*) FROM croffle.schedules").await,
+        0
+    );
+    assert_eq!(memory(&shared).await, before);
+    shared.finish().await;
 }
 
 #[tokio::test]

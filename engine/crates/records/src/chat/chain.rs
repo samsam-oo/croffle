@@ -58,12 +58,13 @@ pub async fn started(
     source: Option<i64>,
     step: Step,
 ) -> Result<(), Fault> {
-    sqlx::query(
-        "INSERT INTO croffle.turn_chains (turn, root, depth) \
+    sqlx::query(concat!(
+        "INSERT INTO croffle.turn_chains (turn, root, depth, memory_restricted) \
          SELECT $1, CASE WHEN $3 THEN $1 ELSE coalesce(c.root, $2, $1) END, \
-                coalesce(c.depth, 0) + $4 \
-         FROM (SELECT 1) one LEFT JOIN croffle.turn_chains c ON c.turn = $2",
-    )
+                coalesce(c.depth, 0) + $4, CASE WHEN $2::bigint IS NOT NULL THEN ",
+        crate::forbids_memory!("$2"),
+        " END FROM (SELECT 1) one LEFT JOIN croffle.turn_chains c ON c.turn = $2",
+    ))
     .bind(turn)
     .bind(source)
     .bind(step == Step::Repeat)
