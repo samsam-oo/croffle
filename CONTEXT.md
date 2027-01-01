@@ -38,6 +38,18 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Reactions** (owner-directed 2027-01-01; details drafted in proposed
+  [0414](docs/adr/0414-private-chat-reactions.md) and
+  [0415](docs/adr/0415-room-reactions.md)): own private one-bot chats gain
+  reactions in the existing log; bots use `/reaction`, not platform `/react`.
+  Shared/friend rooms and the actually answering bot in private Ask use room
+  reactions; Ask never admits the human bot owner. Any recognized emoji
+  grapheme up to 64 bytes, eight active per actor/message. Older peers retain
+  legacy human reactions; advanced reactions need negotiated support.
+  [RPC fields and limits](docs/rpc.md#private-chat-reactions).
+  Migration `0207` adds an index, no table. Update engine and clients together
+  and reload tabs. No private multiple-bot groups or new UI.
+
 - **A browser proxy per bot** (owner-directed 2027-01-01; details drafted in
   proposed [ADR 0405](docs/adr/0405-a-browser-proxy-per-bot.md)): each bot's
   browser can have its own `http`, `https` or `socks5` proxy, set in Settings →

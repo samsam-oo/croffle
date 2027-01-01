@@ -269,7 +269,8 @@ use std::time::Duration;
 
 use super::{
     access, asking, bots, browser, channel, command_secret, files, focus, history, images, job,
-    mcp, nodes, notify, room, schedule, secret_input, shell, skill, streak, task, thread,
+    mcp, nodes, notify, reactions, room, schedule, secret_input, shell, skill, streak, task,
+    thread,
 };
 use crate::approvals::preapproved;
 use crate::db::PgPool;
@@ -373,6 +374,15 @@ pub trait Engine: Send + Sync {
         request: Value,
     ) -> BoxFuture<'a, Result<Value, Fault>>;
 
+    /// Adds or removes the current bot's reaction in the turn's own conversation.
+    fn reaction<'a>(
+        &self,
+        context: &'a Context<'a>,
+        target: Option<&'a str>,
+        emoji: &'a str,
+        on: bool,
+    ) -> BoxFuture<'a, Result<(), Fault>>;
+
     /// The cards of the engine itself ([`asking`]) in the account of `pool`.
     fn cards<'a>(&self, pool: &'a PgPool) -> BoxFuture<'a, Result<Vec<asking::Card>, Fault>>;
 
@@ -412,6 +422,10 @@ pub struct Context<'a> {
     pub bot: i64,
     /// Cursor of the turn's `ai_started` event, as in `sessions.ai_turn`.
     pub turn: i64,
+    /// Current private user message, if this turn answers one.
+    pub question_cursor: Option<i64>,
+    /// Public conversation bound by the engine, never the model's hidden chat.
+    pub reaction_room: Option<reactions::Room<'a>>,
     /// Whether risky actions, SOUL changes, skill activations, schedule
     /// creations, and bot handoffs wait for a device's decision, for a bot
     /// without a stored approval policy; a stored one always wins.
@@ -486,6 +500,9 @@ pub async fn execute(
     {
         // The large calls are on the heap: every turn has room for them.
         return Box::pin(structured(context, focus, action, verb, body)).await;
+    }
+    if let Some(("/reaction", body)) = action.split_once(char::is_whitespace) {
+        return reactions::execute(context, body).await.map(Into::into);
     }
     if let Some(("/secrets", body)) = action.split_once(char::is_whitespace) {
         return Box::pin(secret_input::execute(context, focus, body))

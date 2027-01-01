@@ -585,6 +585,8 @@ mod tests {
             bot,
             turn,
             approval_mode: crate::config::ApprovalMode::Auto,
+            question_cursor: None,
+            reaction_room: None,
             calls: None,
             call: None,
         };
@@ -668,6 +670,8 @@ mod tests {
             bot: 1,
             turn: 1,
             approval_mode: crate::config::ApprovalMode::Auto,
+            question_cursor: None,
+            reaction_room: None,
             calls: None,
             call: None,
         };
@@ -701,6 +705,8 @@ mod tests {
             bot,
             turn: 1,
             approval_mode: crate::config::ApprovalMode::Auto,
+            question_cursor: None,
+            reaction_room: None,
             calls: None,
             call: None,
         };

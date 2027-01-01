@@ -104,6 +104,8 @@ impl Asker<'_> {
             bot: turn.bot,
             approval_mode: ApprovalMode::Auto,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         };
         let output = tools::execute(&context, &tools::Focus::default(), action).await?;

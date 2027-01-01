@@ -241,24 +241,22 @@ const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// which work is the memory skill's to say. One line, since
 /// [`context::Context::prompt`] also quotes it, and short, since every
 /// request to the model carries it.
-pub(super) const APP_DESCRIPTION: &str = "One croffle action string per call: verb then arguments. \
-Send independent calls together, max 8; first await any result or effect a call needs. \
-Ask the user via /ask, not prose: JSON card without op; op remember \
-keeps an answer. Never ask for or send passwords, keys, tokens or recovery codes; \
-a one-time sign-in code is fine. /secrets \
-{\"op\":\"login\"} signs in on the page open in the default browser, then do what next says; op \
-catalog lists live 1Password or Dashlane metadata. For other secure fills or forms read the \
-browser guide. Emails, names and other values that are no secrets you enter yourself with \
-/browser, also those saved in Vault. \
+pub(super) const APP_DESCRIPTION: &str = "One action string per call: verb and arguments. \
+Batch up to 8 independent calls; await dependencies first. \
+Ask via /ask, not prose: JSON card without op; op remember keeps an answer. \
+Never ask for or send passwords, keys, tokens or recovery codes; one-time sign-in codes OK. \
+/secrets {\"op\":\"login\"} signs in on the default browser's current page; follow next. \
+Op catalog lists live 1Password or Dashlane metadata. Other secure fills/forms: read browser guide. \
+Enter nonsecrets (names, emails, even from Vault) yourself via /browser. \
 JSON with op: /doc, /thread, /history, /files, /task, /schedule, /bots, /notify, /friends, /skill, \
 /nodes, /job, \
 /mcp, /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with \
 type: /computer, /browser; neither: /images, whose op generate makes a picture. \
-Also /run # <purpose> (a short sentence in the user's \
-language, shown in chat, no secrets), newline, <shell command>, 10 s at most, longer ones \
-with /job (guide nodes); /read <path>; /write <path> then \
-newline and contents; \
-/room call <bot id>... or all; /say <platform> <text>; /react <platform> \
+/run # <purpose> (short sentence in user's language, public in chat, no secrets), \
+newline, <shell command>, max 10 s; longer: /job (guide nodes); /read <path>; \
+/write <path> then newline and contents; /room call <bot id>... or all; \
+/reaction add|remove <emoji> [cursor] (guide reactions): sparingly, never instead of a needed answer; \
+/say <platform> <text>; /react <platform> \
 <message-id> <emoji>; \
 /recent <platform>. @<node-id> after /run, /read, /write, /computer or \
 /browser picks a node. \
@@ -285,7 +283,8 @@ a plain answer needs none, nor does a request your channel instructions spell ou
 approval and grant nothing. Never guess fields; after invalid, read the guide. \
 Guides by name: mcp for /mcp, data and actions in connected services; memory for /doc, notes and \
 documents; discord or slack for that platform's /discord or /slack, messages and files; channels \
-for /webhook and the operator's fixed rooms (/say, /react, /recent); nodes for /nodes and, on the \
+for /webhook and the operator's fixed rooms (/say, /react, /recent); reactions for \
+/reaction in a friend's room only; nodes for /nodes and, on the \
 user's computers, /job, /run <shell command>, /read <path>, and /write <path>, a newline, and the \
 contents; start a /run with the line # <purpose>, one short sentence in the user's language that \
 the user sees in the chat, without secrets, and put the command on the next line; computer for \
@@ -801,7 +800,12 @@ impl Ai {
             _ if attached && crate::chat::wordless(prompt) => "".into(),
             _ => prompt.into(),
         };
-        let before = notes + &asking + &stream.reply + &stream.files;
+        let reactions = if matches!(source, Source::Direct(_)) {
+            super::reactions::block(pool, bot, session, stream.turn).await?
+        } else {
+            String::new()
+        };
+        let before = notes + &asking + &reactions + &stream.reply + &stream.files;
         let prompt: Cow<'_, str> = if before.is_empty() {
             prompt.into()
         } else {

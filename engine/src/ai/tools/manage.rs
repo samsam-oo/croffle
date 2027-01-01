@@ -262,6 +262,8 @@ impl Caller {
             turn: self.turn,
             approval_mode: ApprovalMode::Manual,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         }
     }

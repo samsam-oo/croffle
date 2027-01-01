@@ -1343,6 +1343,8 @@ async fn restarted(order: &str) {
         turn: number("turn"),
         approval_mode: ApprovalMode::Auto,
         calls: None,
+        question_cursor: None,
+        reaction_room: None,
         call: None,
     };
     let hi = json!({ "text": "hi" });

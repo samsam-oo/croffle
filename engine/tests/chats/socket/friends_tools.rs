@@ -325,6 +325,8 @@ async fn ask_from_a_channel(
         bot,
         approval_mode: ApprovalMode::Auto,
         calls: None,
+        question_cursor: None,
+        reaction_room: None,
         call: None,
     };
     let question = "Are you free at noon?";
@@ -428,6 +430,8 @@ async fn any_turn_can_discover_friends_but_ask_only_what_they_share() {
             bot,
             approval_mode: ApprovalMode::Auto,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         };
         for action in [

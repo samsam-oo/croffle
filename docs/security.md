@@ -6251,6 +6251,20 @@ TLS checks of the exchange.
   audience changed first, it is never sent to the new one by itself; its author
   sends it again or discards it.
 
+### Private and room reactions
+
+[The RPC contract](rpc.md#private-chat-reactions) and proposed
+[0414](adr/0414-private-chat-reactions.md)/[0415](adr/0415-room-reactions.md)
+define reaction validation, limits and peer compatibility. Existing workspace,
+device, visibility, membership, block and archive checks remain; bots act only
+as themselves in their current scope. Private Ask permits its actually
+answering bot, never its human owner, through the room protocol.
+
+Reaction deltas persist in clear with history/backups; removing one is not
+erasure. User changes become untrusted next-turn context, not a new turn,
+approval or automatic memory write. Quiet success must not hide failures or
+replace needed answers. No new approval category/card or UI is added.
+
 ### Contacts and conversations
 
 - A request to `mina@chat.example.com` resolves the exact username at

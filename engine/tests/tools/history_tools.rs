@@ -178,6 +178,8 @@ impl Setup {
             turn,
             approval_mode: ApprovalMode::default(),
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         };
         let action = format!("/history {request}");

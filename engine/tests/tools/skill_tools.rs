@@ -1015,7 +1015,13 @@ async fn skills_and_soul_follow_their_own_categories() {
 #[tokio::test]
 async fn built_in_guides_are_read_by_their_exact_name() {
     let setup = Setup::start().await;
-    for name in ["channels", "croffle-help", "verify-project", "mcp"] {
+    for name in [
+        "channels",
+        "croffle-help",
+        "verify-project",
+        "mcp",
+        "reactions",
+    ] {
         let mut request = json!({"op": "read", "name": name});
         let mut content = String::new();
         loop {

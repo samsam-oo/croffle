@@ -1559,7 +1559,9 @@ followed by one JSON object with an `op`, as the
 action of its `croffle` tool, like `/doc`. Only the agent uses them; they
 are not commands a user types. [`/room call`](#agent-tool-room), for
 group chats, takes bot IDs instead of JSON and has its own rules, and so
-does [`/manage`](#agent-tool-manage). Common rules:
+does [`/manage`](#agent-tool-manage).
+[`/reaction`](#agent-tool-reaction) also uses positional arguments and quiet
+reaction events rather than the JSON/`ai_tool` convention below. Common rules:
 
 - The turn's bot is the only scope, apart from
   [shared skills](#shared-skills); `bot_id` and `session_id` are
@@ -2959,6 +2961,24 @@ without being asked. For work or a question to another bot there is
   the latest text, which opens to a list.
 - A notice sends no alert and marks nothing unread. The reply of a woken turn
   is treated like the reply to a `/bots send` message.
+
+### Agent tool `/reaction`
+
+`/reaction add|remove <emoji> [<cursor-or-post-id>]` acts as the running bot,
+with no extra approval card. Runtime defaults to the current question,
+including steering; explicit targets stay in the current scope. Use cursors in
+own private one-bot chats, post IDs in shared/friend rooms or private Ask where
+the bot is actually answering. Ask never admits the human bot owner. Private
+multiple-bot groups and channel-only chats are excluded. Platform `/react`
+stays separate.
+
+Use sparingly for thanks, agreement, humor or acknowledgement, never instead
+of a needed answer or on every message. Success is quiet; disclose relevant
+failures. Own-chat `NO_REPLY` can finish a reaction-only response; private Ask
+keeps its existing answer protocol. Detailed guidance is on demand to preserve
+the `memory.md` 12 KiB cap. User changes reach the next turn as bounded,
+untrusted context, never start one. See [RPC targets and limits](rpc.md#private-chat-reactions)
+and proposed [0414](adr/0414-private-chat-reactions.md)/[0415](adr/0415-room-reactions.md).
 
 ### Agent tool `/room`
 

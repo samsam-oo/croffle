@@ -121,6 +121,8 @@ fn spawn_in(setup: &Setup, thread: Thread, request: &Value) -> JoinHandle<Result
             turn: thread.turn,
             approval_mode,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         };
         tools::execute(&context, &Focus::default(), &action)

@@ -100,3 +100,103 @@ async fn a_silent_codex_turn_keeps_its_steps() {
 async fn a_silent_claude_turn_keeps_its_steps() {
     keeps_its_steps("claude").await;
 }
+
+/// A reaction-only answer has its real effect but no tool step or reply text.
+async fn reacts_without_reply(provider: &str) {
+    let env = env_on(provider).await;
+    env.fakes.deltas(&["/reaction add 👩🏽‍💻", "NO_REPLY"]);
+    let turn = env.say("Thanks, that is all!").await;
+    unmarked(&turn);
+    assert_eq!(
+        turn.kinds(),
+        ["user", "ai_started", "chat_react", "assistant"]
+    );
+    assert_eq!(ending(&turn), ("assistant", ""));
+    let question = turn
+        .events
+        .iter()
+        .find(|event| event.kind == "user")
+        .expect("question");
+    let reaction = turn
+        .events
+        .iter()
+        .find(|event| event.kind == "chat_react")
+        .expect("reaction");
+    assert_eq!(reaction.bot_id, env.bot);
+    assert_eq!(reaction.actor_id, env.device);
+    let payload: Value = serde_json::from_str(&reaction.text).expect("reaction delta");
+    assert_eq!(
+        payload,
+        json!({"of":question.cursor, "emoji":"👩🏽‍💻", "on":true, "by":"bot"})
+    );
+
+    let remove = format!("/reaction remove 👩🏽‍💻 {}", question.cursor);
+    env.fakes.deltas(&[&remove, "NO_REPLY"]);
+    let removed = env.say("Take that reaction back, no reply needed.").await;
+    assert_eq!(
+        removed.kinds(),
+        ["user", "ai_started", "chat_react", "assistant"]
+    );
+    let reaction = removed
+        .events
+        .iter()
+        .find(|event| event.kind == "chat_react")
+        .expect("removal");
+    let payload: Value = serde_json::from_str(&reaction.text).expect("removal delta");
+    assert_eq!(
+        payload,
+        json!({"of":question.cursor, "emoji":"👩🏽‍💻", "on":false, "by":"bot"})
+    );
+    assert_eq!(ending(&removed), ("assistant", ""));
+
+    // An explicit cursor is still confined to this session.
+    let other = env
+        .chat
+        .create(env.device, "Other")
+        .await
+        .expect("other chat");
+    let bot = env
+        .chat
+        .session_bot(env.device, other)
+        .await
+        .expect("other bot");
+    let foreign = env
+        .events
+        .append(
+            env.device,
+            v1::Event {
+                kind: "user".to_owned(),
+                bot_id: bot,
+                session_id: other,
+                text: "Unrelated conversation".to_owned(),
+                ..v1::Event::default()
+            },
+        )
+        .await
+        .expect("foreign message");
+    let forbidden = format!("/reaction add 👍 {}", foreign.cursor);
+    env.fakes
+        .deltas(&[&forbidden, "I could not add that reaction."]);
+    let refused = env.say("React to that other message.").await;
+    assert!(
+        refused
+            .events
+            .iter()
+            .all(|event| event.kind != "chat_react")
+    );
+    assert_eq!(
+        ending(&refused),
+        ("assistant", "I could not add that reaction.")
+    );
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_reacts_without_a_reply_or_tool_step() {
+    reacts_without_reply("codex").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_reacts_without_a_reply_or_tool_step() {
+    reacts_without_reply("claude").await;
+}

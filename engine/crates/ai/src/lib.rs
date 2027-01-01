@@ -20,6 +20,7 @@ pub mod ai {
     pub mod ledger;
     pub mod login;
     pub mod lookup;
+    mod reactions;
     pub mod review;
     pub mod silence;
     pub mod state;

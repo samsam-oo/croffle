@@ -139,6 +139,8 @@ impl Engine {
             bot: self.bot,
             turn: self.turn,
             approval_mode: mode,
+            question_cursor: None,
+            reaction_room: None,
             calls: None,
             call: None,
         };
@@ -355,6 +357,8 @@ async fn pictures_that_need_no_download_are_bounded_together() {
         bot: 1,
         turn: 1,
         approval_mode: ApprovalMode::Auto,
+        question_cursor: None,
+        reaction_room: None,
         calls: None,
         call: None,
     };

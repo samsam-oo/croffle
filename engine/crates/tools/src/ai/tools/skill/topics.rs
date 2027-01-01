@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use crate::Fault;
 use crate::ai::tools::asking::schema;
 use crate::ai::tools::{
-    bots, browser, channel, files, history, images, job, manual, mcp, nodes, notify, page, room,
-    schedule, task, thread,
+    bots, browser, channel, files, history, images, job, manual, mcp, nodes, notify, page,
+    reactions, room, schedule, task, thread,
 };
 use crate::documents;
 
@@ -38,7 +38,7 @@ macro_rules! topic {
     };
 }
 
-static TOPICS: [Topic; 17] = [
+static TOPICS: [Topic; 18] = [
     topic!(
         "memory",
         "Remember, recall, correct, and forget with /doc.",
@@ -60,6 +60,11 @@ static TOPICS: [Topic; 17] = [
         [files::HELP]
     ),
     topic!("task", "Track work to be done with /task.", [task::HELP]),
+    topic!(
+        "reactions",
+        "Quietly add or remove your reaction in this conversation with /reaction.",
+        [reactions::HELP]
+    ),
     topic!(
         "schedule",
         "Set reminders and routines with /schedule.",
@@ -173,6 +178,7 @@ mod tests {
             "history",
             "files",
             "task",
+            "reactions",
             "schedule",
             "bots",
             "skill",

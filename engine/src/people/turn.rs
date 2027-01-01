@@ -79,6 +79,7 @@ pub(super) async fn run(
     state: &AppState,
     local: &Local,
     bot: i64,
+    question: &str,
     (prompt, attached): (&str, Attached),
     parts: &mut Parts,
 ) -> Result<Said, Fault> {
@@ -91,7 +92,7 @@ pub(super) async fn run(
         chain::started(&mut tx, id, None, chain::Step::Next).await?;
         tx.commit().await?;
         let asked = (prompt, attached);
-        time::timeout(MAX_TURN, drive(state, &turn, asked, local, parts))
+        time::timeout(MAX_TURN, drive(state, &turn, asked, local, question, parts))
             .await
             .map_err(|_| Fault::Unavailable)?
     }
@@ -181,6 +182,7 @@ async fn drive(
     turn: &Turn,
     (prompt, attached): (&str, Attached),
     local: &Local,
+    question: &str,
     parts: &mut Parts,
 ) -> Result<Said, Fault> {
     let call = tools::Call::default();
@@ -239,7 +241,8 @@ async fn drive(
                         Verdict::End => return Err(turn.overrun(&limits)),
                     }
                     let result = {
-                        let mut call = pin!(execute(turn, &focus, &mut limits, &action));
+                        let room = tools::reactions::Room { id: &local.room.id, question };
+                        let mut call = pin!(execute((state, local), turn, room, &focus, &mut limits, &action));
                         loop {
                             tokio::select! {
                                 result = &mut call => break result,
@@ -297,16 +300,39 @@ async fn drive(
 /// Runs one tool call while the turn may go on, however long it waits for its
 /// place in the pace of `limits` or for a device.
 async fn execute(
+    (state, local): (&AppState, &Local),
     turn: &Turn,
+    room: tools::reactions::Room<'_>,
     focus: &tools::Focus,
     limits: &mut Limits,
     action: &str,
 ) -> Result<ToolOutput, Fault> {
     turn.check().await?;
     let call = tools::Call::default();
-    let context = turn.context(&call);
+    let context = tools::Context {
+        reaction_room: Some(room),
+        ..turn.context(&call)
+    };
     let mut execute = pin!(async {
         limits.paced().await;
+        if action.split_whitespace().next() == Some("/reaction") {
+            super::transport::authorize_audience(state, local, context.bot).await?;
+            if local.room.direct {
+                let question = local
+                    .room
+                    .messages
+                    .iter()
+                    .find(|message| message.id == room.question)
+                    .ok_or(Fault::Forbidden)?;
+                if question.kind != "message"
+                    || question.author == local.me
+                    || question.target.as_deref() != Some(local.me.as_str())
+                    || question.target_bot.is_some_and(|bot| bot != context.bot)
+                {
+                    return Err(Fault::Forbidden);
+                }
+            }
+        }
         tools::execute(&context, focus, action).await
     });
     let mut poll = time::interval(POLL);

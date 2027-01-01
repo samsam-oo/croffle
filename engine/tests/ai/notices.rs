@@ -136,6 +136,8 @@ fn spawn(env: &Env, thread: Thread, action: String) -> JoinHandle<Result<String,
             turn: thread.turn,
             approval_mode: mode,
             calls: None,
+            question_cursor: None,
+            reaction_room: None,
             call: None,
         };
         tools::execute(&context, &Focus::default(), &action)
