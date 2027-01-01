@@ -330,15 +330,23 @@ mod tests {
         assert!(!matches(&turn));
     }
 
-    fn waiting(ai: &Ai, program: &str, slots: &Arc<Semaphore>, lifetime: Duration) -> PathBuf {
-        let helper = Helper::with_program(&std::env::current_exe().expect("binary"), 7, 8)
+    fn waiting(
+        ai: &Ai,
+        session: i64,
+        program: &str,
+        slots: &Arc<Semaphore>,
+        lifetime: Duration,
+    ) -> PathBuf {
+        let helper = Helper::with_program(&std::env::current_exe().expect("binary"), 7, session)
             .expect("private helper");
         let bin = helper.bin().to_owned();
         let mut cmd = Command::new(program);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         let child = spawn(cmd).expect("start child");
+        let mut key = key(ai);
+        key.session = session;
         ai.warm.put(
-            key(ai),
+            key,
             child,
             helper,
             slots.clone().try_acquire_owned().expect("free slot"),
@@ -351,7 +359,7 @@ mod tests {
     async fn checkout_is_one_use_and_login_and_opt_out_reclaim_capacity() {
         let limit = Arc::new(Semaphore::new(1));
         let ai = Ai::new(PathBuf::new());
-        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
+        let bin = waiting(&ai, 8, "/bin/cat", &limit, LIFETIME);
         assert!(limit.try_acquire().is_err());
         assert!(ai.warm.take(9).is_none());
         let (tx, _) = mpsc::channel(1);
@@ -364,19 +372,50 @@ mod tests {
         drop(running);
         assert!(!bin.exists());
 
-        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
+        let bin = waiting(&ai, 8, "/bin/cat", &limit, LIFETIME);
         ai.warm.evict(6);
         assert!(bin.exists());
         let lock = ai.exclusive(5).expect("idle CLI cannot block removal");
         assert!(!bin.exists());
         drop(lock);
-        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
+        let bin = waiting(&ai, 8, "/bin/cat", &limit, LIFETIME);
         ai.warm.evict_bot(7);
         assert!(!bin.exists());
-        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
+        let bin = waiting(&ai, 8, "/bin/cat", &limit, LIFETIME);
         drop(ai);
         assert!(!bin.exists());
         assert!(limit.try_acquire().is_ok());
+    }
+
+    #[tokio::test]
+    async fn independent_same_bot_chats_and_workspaces_keep_their_own_warm_children() {
+        let root = tempfile::tempdir().expect("AI root");
+        let ai = Ai::new(root.path().join("ai"));
+        let member = ai.for_member(&"a".repeat(32)).expect("member workspace");
+        let limit = Arc::new(Semaphore::new(3));
+        // Even the same remote ID, bot and account cannot cross the local
+        // session or workspace boundary.
+        let first = waiting(&ai, 8, "/bin/cat", &limit, LIFETIME);
+        let second = waiting(&ai, 9, "/bin/cat", &limit, LIFETIME);
+        let other = waiting(&member, 8, "/bin/cat", &limit, LIFETIME);
+        let (tx, _) = mpsc::channel(1);
+        let mut turn = Turn::new("next prompt", "model", Some("remote"), &tx, IDLE);
+        turn.effort = Some("high");
+        turn.fast = true;
+
+        drop(ai.checkout(&profile(), 7, 9, &turn).expect("second chat"));
+        assert!(!second.exists() && first.exists() && other.exists());
+        assert!(ai.checkout(&profile(), 7, 9, &turn).is_none());
+
+        drop(ai.checkout(&profile(), 7, 8, &turn).expect("first chat"));
+        assert!(!first.exists() && other.exists());
+        drop(
+            member
+                .checkout(&profile(), 7, 8, &turn)
+                .expect("member chat"),
+        );
+        assert!(!other.exists());
+        assert_eq!(limit.available_permits(), 3);
     }
 
     #[tokio::test]
@@ -388,7 +427,7 @@ mod tests {
             ("/bin/true", LIFETIME),
             ("/bin/cat", LIFETIME),
         ] {
-            let bin = waiting(&ai, program, &limit, lifetime);
+            let bin = waiting(&ai, 8, program, &limit, lifetime);
             // Keep stdin open: the last child must be discarded for its
             // unsolicited output alone, not because it saw EOF and exited.
             let _input = if program == "/bin/cat" && !lifetime.is_zero() {

@@ -42,6 +42,7 @@ use crate::support::{RawResponse, TestDb, TestServer, create_bot, request, reque
 
 mod asking;
 mod compact;
+mod isolation;
 mod parallel;
 mod runaway;
 mod silence;

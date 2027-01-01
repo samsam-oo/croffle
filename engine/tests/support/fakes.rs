@@ -289,6 +289,7 @@ bearer) email="\"Bearer $token\"" ;;
 esac
 say "{\"id\":$(rid "$line"),\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":$email,\"planType\":\"plus\"},\"requiresOpenaiAuth\":true}}"
 case "$tag" in alpha) thread=@CODEX_ALPHA@ ;; *) thread=@CODEX_BRAVO@ ;; esac
+thread=$(cat "$REC/session-codex-$tag" 2>/dev/null || printf '%s' "$thread")
 review=
 take
 model=$(printf '%s\n' "$line" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
@@ -807,6 +808,7 @@ case "$effort" in
   exit 1 ;;
 esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
+session=$(cat "$REC/session-claude-$tag" 2>/dev/null || printf '%s' "$session")
 # The only allowed addition to the croffle server is the pair of web
 # tools, which a fork has to refuse. A lookup may have the server, but like a
 # review has no helper.
@@ -1392,6 +1394,17 @@ impl Fakes {
             plan,
         )
         .expect("write plan");
+    }
+
+    /// The ID a new session reports for this account, without changing the
+    /// ID an explicit resume asks for. Defaults to the per-account fixture.
+    pub fn session(&self, provider: &str, token: &str, remote: &str) {
+        fs::write(
+            self.rec()
+                .join(format!("session-{provider}-{}", tag(token))),
+            remote,
+        )
+        .expect("write session ID");
     }
 
     /// Like [`Fakes::plan`], for runs of `model` only (empty for the CLI's
