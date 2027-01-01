@@ -4,9 +4,11 @@
 //!
 //! The supervisor compares the running tasks with the stored connections
 //! when a `settings_changed` event names them and every [`REFRESH`], which
-//! also notices a revoked sponsor. A changed, disabled, or deleted
-//! connection's task, a reply in progress included, has ended before a new
-//! one starts.
+//! also notices a revoked sponsor. Policy changes keep the provider session
+//! and inbox worker; both read the latest configuration before new work.
+//! Replacing credentials restarts only that connection's provider session,
+//! with the old session ended before the replacement starts. Disabling,
+//! deleting, or transferring a connection stops its running work.
 //!
 //! [`accept`] stores a message (`croffle.channel_inbox`, migration `0044`)
 //! before the provider is told that it arrived, once however often it is
@@ -150,8 +152,20 @@ impl Inbox for Open<'_> {
         connected(self.state, &self.c.id);
     }
 
-    async fn accept(&self, message: Incoming) -> Result<(), Fault> {
-        accept(self.state, self.c, message).await
+    async fn connection(&self) -> Result<Connection, Fault> {
+        let latest = registry::get(&self.state.pool, &self.c.id).await?;
+        registry::current(&self.state.pool, &latest).await?;
+        if latest.generation != self.c.generation
+            || latest.sponsor != self.c.sponsor
+            || latest.config.owner != self.c.config.owner
+        {
+            return Err(Fault::Conflict);
+        }
+        Ok(latest)
+    }
+
+    async fn accept(&self, c: &Connection, message: Incoming) -> Result<(), Fault> {
+        accept(self.state, c, message).await
     }
 }
 
@@ -203,8 +217,10 @@ async fn changed(pool: &PgPool, seen: &mut i64) -> Result<bool, Fault> {
 struct Running {
     id: String,
     managed: Arc<Managed>,
-    revision: i64,
+    connection: Connection,
     task: JoinHandle<()>,
+    listener: Option<JoinHandle<()>>,
+    wake: Arc<Notify>,
     changes: crate::changes::Changes,
 }
 
@@ -213,6 +229,10 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some(listener) = &self.listener {
+            listener.abort();
+        }
+        self.managed.sessions.forget(&self.id);
         if live(&self.managed).remove(&self.id).is_some() {
             self.changes
                 .publish(croffle_proto::v1::RpcMethod::ChannelsGet);
@@ -244,28 +264,62 @@ async fn refresh(state: &AppState, running: &mut HashMap<String, Running>) -> Re
     }
     let ended: Vec<_> = running
         .extract_if(|id, run| {
-            run.task.is_finished() || wanted.get(id).is_none_or(|c| c.revision != run.revision)
+            run.task.is_finished()
+                || wanted.get(id).is_none_or(|c| {
+                    c.sponsor != run.connection.sponsor
+                        || c.config.owner != run.connection.config.owner
+                })
         })
         .collect();
     for (id, mut run) in ended {
         run.task.abort();
+        if let Some(listener) = run.listener.take() {
+            listener.abort();
+            let _ = listener.await;
+        }
         if (&mut run.task).await.is_err_and(|error| error.is_panic()) {
             // The payload may quote message text.
             tracing::error!(connection = id, "channel connection panicked");
         }
     }
     for (id, c) in wanted {
-        if let Entry::Vacant(entry) = running.entry(id) {
-            let revision = c.revision;
-            let wake = open(state, &c);
-            entry.insert(Running {
-                id: c.id.clone(),
-                managed: Arc::clone(&state.channels.managed),
-                revision,
-                task: tokio::spawn(run(state.clone(), c, wake)),
-                changes: state.changes.clone(),
-            });
+        match running.entry(id) {
+            Entry::Occupied(mut entry) => {
+                let running = entry.get_mut();
+                if c.generation != running.connection.generation
+                    || running
+                        .listener
+                        .as_ref()
+                        .is_some_and(JoinHandle::is_finished)
+                {
+                    if let Some(listener) = running.listener.take() {
+                        listener.abort();
+                        let _ = listener.await;
+                    }
+                    set(state, &c.id, CONNECTING);
+                    running.listener = listener(state, &c);
+                }
+                if c.revision != running.connection.revision {
+                    running.wake.notify_one();
+                }
+                running.connection = c;
+            }
+            Entry::Vacant(entry) => {
+                let wake = open(state, &c);
+                entry.insert(Running {
+                    id: c.id.clone(),
+                    managed: Arc::clone(&state.channels.managed),
+                    connection: c.clone(),
+                    listener: listener(state, &c),
+                    task: tokio::spawn(run(state.clone(), c, Arc::clone(&wake))),
+                    wake,
+                    changes: state.changes.clone(),
+                });
+            }
         }
+    }
+    for id in &stopped {
+        state.channels.managed.sessions.forget(id);
     }
     sqlx::query(
         "UPDATE croffle.channel_inbox SET message = NULL \
@@ -319,16 +373,23 @@ async fn sweep(pool: &PgPool) -> Result<(), Fault> {
     kept::expire(pool).await
 }
 
-/// Everything one connection does, in one task, so ending it ends all.
+/// The inbox worker is independent of the provider session: rotating a
+/// token cannot cancel a claimed message or create a second worker.
 async fn run(state: AppState, c: Connection, wake: Arc<Notify>) {
     match c.config.provider.as_str() {
-        "discord" | "slack" => {
-            tokio::join!(listen(&state, &c), work(&state, &c, &wake));
-        }
-        "incoming" => work(&state, &c, &wake).await,
+        "discord" | "slack" | "incoming" => work(&state, &c, &wake).await,
         // An outgoing webhook only sends, on request.
         _ => std::future::pending().await,
     }
+}
+
+fn listener(state: &AppState, c: &Connection) -> Option<JoinHandle<()>> {
+    if !matches!(c.config.provider.as_str(), "discord" | "slack") {
+        return None;
+    }
+    let state = state.clone();
+    let c = c.clone();
+    Some(tokio::spawn(async move { listen(&state, &c).await }))
 }
 
 /// Keeps the provider session of `c` open.
@@ -362,13 +423,13 @@ fn after(ended: Result<(), Fault>) -> &'static str {
 }
 
 async fn session(state: &AppState, c: &Connection) -> Result<(), Fault> {
-    registry::current(&state.pool, c).await?;
-    let secrets = registry::secrets(&state.pool, c)?;
     let inbox = Open { state, c };
-    if c.config.provider == "discord" {
-        discord::listen(&state.channels, &inbox, c, &secrets).await
+    let latest = inbox.connection().await?;
+    let secrets = registry::secrets(&state.pool, &latest)?;
+    if latest.config.provider == "discord" {
+        discord::listen(&state.channels, &inbox, &latest, &secrets).await
     } else {
-        slack::listen(&state.channels, &inbox, c, &secrets).await
+        slack::listen(&state.channels, &inbox, &latest, &secrets).await
     }
 }
 
@@ -702,12 +763,18 @@ async fn within_rate(
 
 /// Processes the waiting messages of `c`, oldest first, one at a time.
 async fn work(state: &AppState, c: &Connection, wake: &Notify) {
-    // Not left to `next`, which may first answer others for a long time.
-    if let Err(fault) = prune(&state.pool, c).await {
-        tracing::warn!(connection = c.id, fault = %fault, "channel inbox not pruned");
-    }
+    let mut revision = None;
     loop {
-        match next(state, c).await {
+        let next = async {
+            let latest = registry::get(&state.pool, &c.id).await?;
+            registry::current(&state.pool, &latest).await?;
+            if revision != Some(latest.revision) {
+                prune(&state.pool, &latest).await?;
+                revision = Some(latest.revision);
+            }
+            next(state, &latest).await
+        };
+        match next.await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(fault) => {
@@ -722,12 +789,13 @@ async fn work(state: &AppState, c: &Connection, wake: &Notify) {
 
 /// Drops the waiting messages that `c`, as it is now, no longer allows.
 async fn prune(pool: &PgPool, c: &Connection) -> Result<(), Fault> {
+    let mut tx = registry::pin(pool, c).await?;
     let waiting: Vec<(i64, Json<Value>)> = sqlx::query_as(
         "SELECT position, message - 'text' FROM croffle.channel_inbox \
          WHERE connection_id = $1 AND message IS NOT NULL",
     )
     .bind(&c.id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     let refused: Vec<i64> = waiting
         .into_iter()
@@ -739,9 +807,10 @@ async fn prune(pool: &PgPool, c: &Connection) -> Result<(), Fault> {
     if !refused.is_empty() {
         sqlx::query("UPDATE croffle.channel_inbox SET message = NULL WHERE position = ANY ($1)")
             .bind(&refused)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -824,6 +893,8 @@ async fn next(state: &AppState, c: &Connection) -> Result<bool, Fault> {
 
 #[cfg(test)]
 mod tests {
+    mod reload;
+
     use serde_json::json;
 
     use super::*;
@@ -1036,8 +1107,9 @@ mod tests {
             ]
         );
 
-        // A session of an earlier revision must not acknowledge anything.
+        // A session holding an earlier policy must not acknowledge anything.
         let stale = c.clone();
+        c.config.rate = 1;
         update(&db, &mut c).await;
         assert!(accept(&state, &stale, message("5", "late")).await.is_err());
         assert_eq!(rows(&db).await.len(), 3);
@@ -1053,10 +1125,13 @@ mod tests {
         let mut c = slack('9');
         store(&db, &mut c).await;
         let mut change = db.pool.begin().await.expect("begin");
-        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-            .execute(&mut *change)
-            .await
-            .expect("change the connection");
+        sqlx::query(
+            "UPDATE croffle.channel_connections \
+             SET revision = revision + 1, config = jsonb_set(config, '{rate}', '1')",
+        )
+        .execute(&mut *change)
+        .await
+        .expect("change the connection");
         let mut late = Box::pin(accept(&state, &c, message("1", "hello")));
         let waited = time::timeout(Duration::from_millis(300), &mut late).await;
         assert!(waited.is_err(), "it did not wait for the change");
@@ -1653,7 +1728,11 @@ mod tests {
         update(&db, &mut c).await;
         refresh(&state, &mut running).await.expect("change");
         assert_eq!(running.len(), 1);
-        assert_ne!(running[&c.id].task.id(), first, "restarted");
+        assert_eq!(
+            running[&c.id].task.id(),
+            first,
+            "policy reloaded without restarting"
+        );
         assert_eq!(status(&state, &c.id), CONNECTED);
 
         // Revoking the sponsor changes no connection, but stops this one.

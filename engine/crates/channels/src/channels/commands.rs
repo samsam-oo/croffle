@@ -5,8 +5,9 @@
 //! approval first, and for the fixed answers and status marks of a
 //! conversation. It refuses a malformed operation, a room the connection
 //! does not allow, and credential-shaped text, and rechecks that the
-//! connection is still enabled at the caller's revision with an active
-//! sponsor before its secrets are read. Nothing is ever resent: an
+//! connection is still enabled with the caller's policy, credentials and
+//! active sponsor before its secrets are read. Cosmetic name edits do not
+//! invalidate a prepared reply. Nothing is ever resent: an
 //! `Unavailable` answer may follow a message the provider did post.
 //!
 //! `typing`, `stop_typing`, and the drafts serve a running answer only: the
@@ -419,10 +420,13 @@ mod tests {
         }
 
         // Changed since the message was accepted.
-        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-            .execute(&db.pool)
-            .await
-            .expect("change the connections");
+        sqlx::query(
+            "UPDATE croffle.channel_connections SET revision = revision + 1, \
+             config = jsonb_set(config, '{enabled}', 'false')",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("change the connections");
         assert_eq!(prepare(&first).await, Err(Fault::Conflict));
         assert!(discord.take().is_empty());
         db.drop().await;

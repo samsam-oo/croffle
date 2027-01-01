@@ -104,6 +104,47 @@ you in the app under "Channel approvals", for what only you can decide.
 The app shows neither the messages of a channel nor the answers there
 ([details](#what-the-app-shows)).
 
+## Changing settings without restarting
+
+Changes saved in Channels take effect without restarting the engine
+([ADR 0421](adr/0421-channel-reload.md), proposed; owner-directed behavior,
+implementation details drafted).
+
+- **Rules and access stay on the same connection.** New messages and queued
+  answers use the latest allowed rooms, people and roles, triggers, room
+  overrides, memory/profile choices, instructions, tools, typing, context,
+  retention, grants and limits. Saving a connection's name, or saving the
+  same settings again, does not interrupt an answer.
+- **Replace credentials reconnects only that platform bot.** The previous
+  Slack or Discord session ends before its replacement opens. The inbox
+  worker and already queued messages stay; replayed deliveries are still
+  deduplicated. Discord retains its resumable position across policy edits
+  and credential replacement, until the connection is stopped.
+- **Webhooks read settings on every request.** An incoming hook immediately
+  requires its replacement signing key. A prepared outgoing post using an
+  old URL is refused, not redirected to the new URL or retried.
+- **A policy change can hold back an answer already in progress.** It
+  cannot continue using old permissions, private context or credentials.
+  That claimed answer is not automatically run again: a tool or post may
+  already have acted. Check the channel before asking again. Messages
+  still queued use the new settings; ones no longer allowed are dropped.
+  Disabling, removing or transferring a connection, or revoking its
+  sponsoring device, still stops its work.
+- **Older linked-room adapters reload saved routing too.** Slack, Discord
+  and Telegram use the saved `channels` rooms and sponsor for each received
+  message, without closing their socket or polling session. Unlinking stops
+  text intake; Telegram still advances its polling position. Outgoing
+  commands and approvals stay bound to the room selected when requested:
+  if it changes, the old request is refused. Their environment tokens are
+  process-start credentials, not an editable live credential store. Change
+  those variables and restart to replace them; environment room variables
+  seed the saved settings again at the next start.
+
+Reload does not fetch messages a platform never delivered, enlarge its
+replay window, remove existing queue/retention limits, or repeat an external
+action. The engine acknowledges accepted messages only after durable storage.
+Real Slack, Discord and Telegram behavior remains unverified here.
+
 ## What people can have the bot do
 
 When a person writes to the bot on Discord or Slack, the bot may do what it
@@ -1715,7 +1756,7 @@ The answer:
 | "Not running", or it stopped after you revoked a device | On **Setup**, under **Credentials**, choose **Replace** and enter the token again from another device |
 | The engine does not start after you restored a backup | It needs the secret key that belongs to that backup ([what to do](security.md#if-the-engine-does-not-start-because-of-the-key)) |
 | New people or threads get no answer, but existing conversations do | A limit of conversations is reached (see [above](#where-and-how-it-answers)) |
-| A message got no answer while you changed settings | A change restarts the connection and ends an answer in progress. If that answer was posted just before, the bot does not remember it. Ask again |
+| A message got no answer while you changed settings | A policy or credential change can hold back an answer already in progress, without restarting unrelated connections. A name change does not. Check whether a tool or post already acted before asking again; queued messages use the new settings ([more](#changing-settings-without-restarting)) |
 | A message got no answer when you changed the answering bot | The change drops waiting messages ([more](#change-the-answering-bot)). Ask again |
 | The bot does not know what it knows in the app | **Memory and profile** is on, also in the channel's own rules; the person is among those it is for; in a channel, it is allowed there ([more](#memory-and-profile)). After changing the answering bot, it is another bot's memory |
 | No sign that the bot is typing | **Show the bot typing** is on, also in the channel's own rules; the message is one the bot answers |

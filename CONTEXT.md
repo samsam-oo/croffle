@@ -38,6 +38,14 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Updates and live settings** (owner direction, 2027-01-01; details
+  proposed): [engine updates](docs/adr/0419-engine-updates.md) allow a
+  short disconnect, drain on `SIGTERM` and resume only work safe to start
+  again. [Standalone node updates](docs/adr/0420-node-updates.md) require
+  an explicit request, not an automatic install. This is the backend
+  contract, not the button. [Channel settings](docs/adr/0421-channel-reload.md)
+  can change without cycling unrelated connections.
+
 - **Question-card pictures and photo answers** (owner approved H option A
   for both, 2027-01-01; details drafted in proposed
   [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)):

@@ -158,6 +158,84 @@ fn rooms(channels: &Channels) -> [Option<&str>; 3] {
 }
 
 #[tokio::test]
+async fn saved_routing_reloads_for_all_credentialled_platforms_without_a_restart() {
+    let mut fixture = Fixture::start().await;
+    let tokens = Tokens::new();
+    let sponsor_id = fixture.device("device").await;
+    let [bot, app] = tokens.slack();
+    let source = fixture
+        .configure(&[
+            sponsor(sponsor_id),
+            bot,
+            app,
+            tokens.discord(),
+            tokens.telegram(),
+            room("slack", SLACK_ROOM),
+            room("discord", DISCORD_ROOM),
+            room("telegram", TELEGRAM_ROOM),
+        ])
+        .await
+        .expect("initial channels");
+    let changed = saved(
+        sponsor_id,
+        Some(OTHER_SLACK_ROOM),
+        Some("101"),
+        Some("-200"),
+    );
+    let mut tx = fixture.pool.begin().await.expect("begin");
+    croffle_engine::settings::put(&mut tx, sponsor_id, "channels", &changed, false)
+        .await
+        .expect("save live routing");
+    tx.commit().await.expect("commit");
+    let current = source.linked(&fixture.pool).await.expect("live snapshot");
+    assert_eq!(
+        rooms(&current),
+        [Some(OTHER_SLACK_ROOM), Some("101"), Some("-200")]
+    );
+    for (platform, old) in [
+        ("slack", SLACK_ROOM),
+        ("discord", DISCORD_ROOM),
+        ("telegram", TELEGRAM_ROOM),
+    ] {
+        let action = format!("/say {platform} must not go to the old room");
+        assert_eq!(
+            source
+                .dispatch(&fixture.pool, sponsor_id, &action, old)
+                .await,
+            Err(Fault::Conflict)
+        );
+    }
+    let mut tx = fixture.pool.begin().await.expect("begin");
+    croffle_engine::settings::put(
+        &mut tx,
+        sponsor_id,
+        "channels",
+        &saved(sponsor_id, None, None, None),
+        false,
+    )
+    .await
+    .expect("unlink all");
+    tx.commit().await.expect("commit");
+    let current = source
+        .linked(&fixture.pool)
+        .await
+        .expect("unlinked snapshot");
+    assert_eq!(rooms(&current), [None, None, None]);
+    assert_eq!(
+        source
+            .dispatch(
+                &fixture.pool,
+                sponsor_id,
+                "/say slack do not send",
+                OTHER_SLACK_ROOM
+            )
+            .await,
+        Err(Fault::Unavailable),
+    );
+    drop(current);
+    fixture.finish().await;
+}
+#[tokio::test]
 async fn rooms_are_saved_once_and_reused_after_a_restart() {
     let mut fixture = Fixture::start().await;
     let tokens = Tokens::new();

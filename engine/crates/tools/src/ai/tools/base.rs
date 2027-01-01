@@ -574,10 +574,18 @@ async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<T
         return read_recent(context, action, platform).await.map(Into::into);
     }
     let mut request = risk::parse(action)?.ok_or(Fault::Invalid)?;
+    let linked = if request.platform().is_some() {
+        Some(context.channels.linked(context.pool).await?)
+    } else {
+        None
+    };
     // A channel command is bound to the room linked now.
     let room = match request.platform() {
         Some(platform) => {
-            let room = context.channels.room(platform).ok_or(Fault::Unavailable)?;
+            let room = linked
+                .as_ref()
+                .and_then(|linked| linked.room(platform))
+                .ok_or(Fault::Unavailable)?;
             Some((platform, room))
         }
         None => None,
@@ -1417,9 +1425,9 @@ async fn read_recent(context: &Context<'_>, action: &str, platform: &str) -> Res
         .check(context.device, Kind::Device)
         .await?;
     logged(context, action).await?;
-    let room = context.channels.room(platform).ok_or(Fault::Unavailable);
     let outcome = async {
-        let room = room?;
+        let linked = context.channels.linked(context.pool).await?;
+        let room = linked.room(platform).ok_or(Fault::Unavailable)?;
         channel::legacy(context.pool, platform, room).await?;
         let text = context
             .channels

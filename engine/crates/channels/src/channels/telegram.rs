@@ -167,9 +167,9 @@ impl Telegram {
     /// The message an update carries for the sink, or `None` when it is
     /// skipped: other chat, no human sender, sent via a bot, not text, or
     /// out of bounds.
-    fn incoming(&self, update: &Value) -> Option<Incoming> {
+    fn incoming(update: &Value, chat: i64) -> Option<Incoming> {
         let message = update.get("message")?;
-        if message.pointer("/chat/id")?.as_i64()? != self.chat
+        if message.pointer("/chat/id")?.as_i64()? != chat
             || message.pointer("/from/is_bot")?.as_bool()?
             || message.get("via_bot").is_some()
         {
@@ -197,6 +197,15 @@ impl Adapter for Telegram {
         &self.room
     }
 
+    fn relink(&self, room: &str) -> Result<Arc<dyn Adapter>, Fault> {
+        let chat = chat_id(room)?;
+        Ok(Arc::new(Self::new(
+            self.client.clone(),
+            &self.base,
+            self.token.clone(),
+            chat,
+        )))
+    }
     /// Long polls from the sink's stored offset until a request, response,
     /// or the sink fails. Every update, skipped or not, is passed to the
     /// sink with the offset after it; only then does polling move past it.
@@ -245,7 +254,12 @@ impl Adapter for Telegram {
                     continue;
                 }
                 let next = id.checked_add(1).ok_or(Fault::Unavailable)?;
-                sink.accept(self.incoming(update), Some(&next.to_string()))
+                let room = sink.room(&self.room).await?;
+                let message = match room.as_deref() {
+                    Some(room) => Self::incoming(update, chat_id(room)?),
+                    None => None,
+                };
+                sink.accept_in(room.as_deref(), message, Some(&next.to_string()))
                     .await?;
                 offset = Some(next);
             }
@@ -289,6 +303,8 @@ impl Adapter for Telegram {
 
 #[cfg(test)]
 mod tests {
+    mod reload;
+
     use std::collections::VecDeque;
     use std::sync::Mutex;
 

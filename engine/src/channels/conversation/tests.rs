@@ -1534,10 +1534,13 @@ async fn nothing_of_a_turn_is_stored_after_its_connection_changed() {
     let m = message("1", "U1", "question");
     let turn = started(&state, &c, &m, None).await;
     let before = shown(&db).await;
-    sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-        .execute(&db.pool)
-        .await
-        .expect("change the connection");
+    sqlx::query(
+        "UPDATE croffle.channel_connections SET revision = revision + 1, \
+         config = jsonb_set(config, '{enabled}', 'false')",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("change the connection");
     let late = posted(&state, &c, &m, None, &turn, "2", "answer").await;
     assert_eq!(late, Err(Fault::Conflict));
     assert_eq!(shown(&db).await, before);
@@ -1749,10 +1752,13 @@ async fn no_typing_message_is_left_behind() {
             () = live.fake.until(post, 1) => {}
         }
         if changed {
-            sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-                .execute(&live.db.pool)
-                .await
-                .expect("change the connection");
+            sqlx::query(
+                "UPDATE croffle.channel_connections SET revision = revision + 1, \
+                 config = jsonb_set(config, '{enabled}', 'false')",
+            )
+            .execute(&live.db.pool)
+            .await
+            .expect("change the connection");
         }
     };
     abort("1700000000.000400", false).await;

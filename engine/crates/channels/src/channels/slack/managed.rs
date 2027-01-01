@@ -106,11 +106,11 @@ pub async fn listen(
     let mut link = api.open(&s.app_token).await?;
     let result = session(
         &mut link,
-        c,
+        || inbox.connection(),
         &own,
         || inbox.connected(),
-        |stop| stop::received(channels, c, stop.room, stop.thread, stop.user, stop.at),
-        |message| inbox.accept(message),
+        |c, stop| stop::received(channels, c, stop.room, stop.thread, stop.user, stop.at),
+        |c, message| async move { inbox.accept(&c, message).await },
     )
     .await;
     link.close().await;
@@ -119,21 +119,25 @@ pub async fn listen(
 
 /// Acknowledges each envelope only after `accept` took its message, so Slack
 /// delivers an unaccepted one again.
-async fn session<F: Future<Output = Result<(), Fault>>>(
+async fn session<
+    C: Future<Output = Result<Connection, Fault>>,
+    F: Future<Output = Result<(), Fault>>,
+>(
     link: &mut Link,
-    c: &Connection,
+    current: impl Fn() -> C,
     own: &str,
     connected: impl FnOnce(),
-    stopped: impl Fn(Stop<'_>),
-    accept: impl Fn(Incoming) -> F,
+    stopped: impl Fn(&Connection, Stop<'_>),
+    accept: impl Fn(Connection, Incoming) -> F,
 ) -> Result<(), Fault> {
     link.hello().await?;
     connected();
     while let Some(envelope) = link.next().await? {
-        if let Some(message) = incoming(&envelope, c, own) {
-            accept(message).await?;
-        } else if let Some(stop) = stop(&envelope, c) {
-            stopped(stop);
+        let c = current().await?;
+        if let Some(message) = incoming(&envelope, &c, own) {
+            accept(c, message).await?;
+        } else if let Some(stop) = stop(&envelope, &c) {
+            stopped(&c, stop);
         }
         link.ack(&envelope).await?;
     }
@@ -602,6 +606,8 @@ pub async fn execute(c: &Connection, s: &Secrets, op: &Operation) -> Result<Stri
 
 #[cfg(test)]
 pub(super) mod tests {
+    mod reload;
+
     use std::future::ready;
     use std::sync::Arc;
 
@@ -1102,11 +1108,11 @@ pub(super) mod tests {
         c.config.users = vec![USER.into()];
         session(
             &mut link,
-            &c,
+            || ready(Ok(c.clone())),
             OWN,
             || mock.record("connected".into()),
-            |stop| mock.record(format!("stop:{}:{}", stop.thread, stop.at)),
-            |message| {
+            |_, stop| mock.record(format!("stop:{}:{}", stop.thread, stop.at)),
+            |_, message| {
                 mock.record(format!("accept:{}", message.text));
                 ready(result)
             },

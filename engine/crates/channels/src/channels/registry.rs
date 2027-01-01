@@ -477,20 +477,47 @@ pub fn secrets(pool: &PgPool, connection: &Connection) -> Result<Secrets, Fault>
     open(&vault(pool)?, connection)
 }
 
-/// Confirms, right before something passes through `connection`, that it is
-/// still stored as it was read (`Conflict`), enabled, and sponsored by an
-/// active device (`Forbidden`).
+/// Confirms, right before something passes through `connection`, that its
+/// policy, sponsor and credentials still match (`Conflict`), it is enabled,
+/// and its sponsor is active (`Forbidden`). Cosmetic connection names and
+/// identical re-saves do not invalidate an answer already being written.
+/// Every policy field, including owner, access and tool grants, still pins.
 pub async fn current(db: impl PgExecutor<'_>, connection: &Connection) -> Result<(), Fault> {
-    let usable: bool = sqlx::query_scalar(
-        "SELECT (c.config -> 'enabled') = 'true'::jsonb AND EXISTS ( \
-             SELECT 1 FROM croffle.devices d WHERE d.id = c.sponsor AND d.kind <> 'node') \
-         FROM croffle.channel_connections c WHERE c.id = $1 AND c.revision = $2",
+    let (revision, sponsor, generation, Json(config), usable): (
+        i64,
+        i64,
+        String,
+        Json<serde_json::Value>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT c.revision, c.sponsor, \
+                 CASE WHEN c.revision = $2 THEN '' ELSE c.generation END, \
+                 CASE WHEN c.revision = $2 THEN '{}'::jsonb ELSE c.config - 'name' END, \
+                 (c.config -> 'enabled') = 'true'::jsonb AND EXISTS ( \
+                     SELECT 1 FROM croffle.devices d WHERE d.id = c.sponsor AND d.kind <> 'node') \
+             FROM croffle.channel_connections c WHERE c.id = $1",
     )
     .bind(&connection.id)
     .bind(connection.revision)
     .fetch_optional(db)
     .await?
     .ok_or(Fault::Conflict)?;
+    if revision != connection.revision {
+        if revision < connection.revision
+            || sponsor != connection.sponsor
+            || generation != connection.generation
+        {
+            return Err(Fault::Conflict);
+        }
+        let mut expected = serde_json::to_value(&connection.config).map_err(|_| Fault::Invalid)?;
+        expected
+            .as_object_mut()
+            .ok_or(Fault::Invalid)?
+            .remove("name");
+        if config != expected {
+            return Err(Fault::Conflict);
+        }
+    }
     if usable {
         Ok(())
     } else {

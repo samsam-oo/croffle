@@ -305,10 +305,13 @@ async fn nothing_read_reaches_the_ai_once_the_connection_changed() {
         timeout(Duration::from_secs(10), asked)
             .await
             .expect("a read");
-        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-            .execute(&live.db.pool)
-            .await
-            .expect("change the connection");
+        sqlx::query(
+            "UPDATE croffle.channel_connections SET revision = revision + 1, \
+             config = jsonb_set(config, '{enabled}', 'false')",
+        )
+        .execute(&live.db.pool)
+        .await
+        .expect("change the connection");
     };
     let m = asked("what broke?");
     let (done, ()) = tokio::join!(live.process(&live.state, &m), changed);

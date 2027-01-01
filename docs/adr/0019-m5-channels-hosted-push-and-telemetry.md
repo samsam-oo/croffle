@@ -1,6 +1,8 @@
 # 0019 — M5 services: channel ingress, optional OLLO push, and telemetry
 
 - Status: proposed
+- Amended in part by [0421](0421-channel-reload.md) (proposed):
+  applying saved room and sponsor changes while running.
 - Date: 2026-12-20
 - Deciders: project owner
 - Note: on 2026-12-20 the project owner directed the channel transport
