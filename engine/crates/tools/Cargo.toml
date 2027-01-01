@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Helpers for the tests of the engine crates; never part of a build that runs.
-testing = ["croffle-engine-channels/testing", "croffle-engine-core/testing", "croffle-engine-services/testing"]
+testing = ["croffle-engine-channels/testing", "croffle-engine-core/testing", "croffle-engine-services/testing", "dep:tokio-tungstenite"]
 
 [dependencies]
 axum.workspace = true
@@ -33,7 +33,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
-tokio-tungstenite.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
 tracing.workspace = true
 url.workspace = true
 zeroize.workspace = true
@@ -43,6 +43,7 @@ croffle-engine-channels = { workspace = true, features = ["testing"] }
 croffle-engine-core = { workspace = true, features = ["testing"] }
 croffle-engine-services = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+tokio-tungstenite.workspace = true
 
 [lints]
 workspace = true

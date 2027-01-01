@@ -28,7 +28,6 @@ aws-lc-rs.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
-chrono-tz.workspace = true
 croffle-engine-ai.workspace = true
 croffle-engine-channels.workspace = true
 croffle-engine-core.workspace = true
@@ -38,42 +37,30 @@ croffle-engine-tools.workspace = true
 croffle-channel.workspace = true
 croffle-provider.workspace = true
 croffle-proto.workspace = true
-croner.workspace = true
-data-encoding.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-png.workspace = true
-process-wrap.workspace = true
-prost.workspace = true
 pulldown-cmark.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rquickjs.workspace = true
-rustix.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
-subtle.workspace = true
-tempfile.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
-webpki-roots.workspace = true
 zeroize.workspace = true
-zune-jpeg.workspace = true
 
 [dev-dependencies]
 croffle-engine-channels = { workspace = true, features = ["testing"] }
 croffle-engine-core = { workspace = true, features = ["testing"] }
 croffle-engine-services = { workspace = true, features = ["testing"] }
 croffle-engine-tools = { workspace = true, features = ["testing"] }
+prost.workspace = true
+tempfile.workspace = true
 # Moves the clock in tests of long waits.
 tokio = { version = "1.54.2", features = ["test-util"] }
 
