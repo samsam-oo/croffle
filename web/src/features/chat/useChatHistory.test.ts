@@ -164,6 +164,88 @@ describe("useChatHistory", () => {
     expect(result.current.loading).toBeNull();
   });
 
+  it("updates reactions on an older window while the newer live tail is out of page", async () => {
+    const log = interleaved(800);
+    const current = engineWith({ ...recent(log), history: serve(log) });
+    const { result, rerender } = mount(current);
+    await settle();
+    for (let page = 0; page < 5 && !result.current.newer; page += 1) {
+      act(() => {
+        result.current.loadOlder();
+      });
+      await settle();
+    }
+    expect(result.current.newer).toBe(true);
+    const target = result.current.events[0];
+    if (target === undefined) throw new Error("no history target");
+    const reaction = create(EventSchema, {
+      cursor: 900n,
+      kind: "chat_react",
+      sessionId: OWN,
+      botId: 1n,
+      actorId: 1n,
+      text: `{"of":${String(target.cursor)},"emoji":"🇰🇷","on":true,"by":"bot"}`,
+    });
+    rerender({
+      engine: {
+        ...current,
+        events: [...current.events, reaction],
+        chatReactionChanges: new Map([[target.cursor, [reaction]]]),
+      },
+      sessionId: OWN,
+    });
+    expect(
+      result.current.events.find(({ cursor }) => cursor === target.cursor)
+        ?.chatReactions,
+    ).toMatchObject({
+      changed: 900n,
+      reactions: [{ emoji: "🇰🇷", by: ["bot"] }],
+    });
+    expect(
+      result.current.events.some(({ kind }) => kind === "chat_react"),
+    ).toBe(false);
+    expect(result.current.newer).toBe(true);
+    expect(result.current.events.at(-1)?.cursor).toBeLessThan(900n);
+  });
+
+  it("keeps reaction-only history pages as cursor coverage without rendering notes", async () => {
+    const reaction = create(EventSchema, {
+      cursor: 41n,
+      kind: "chat_react",
+      sessionId: OWN,
+      botId: 1n,
+      actorId: 1n,
+      text: '{"of":1,"emoji":"👍","on":true,"by":"user"}',
+    });
+    const reactions = Array.from({ length: PAGE }, (_, i) => ({
+      ...reaction,
+      cursor: BigInt(41 + i),
+    }));
+    const log = [
+      event(1),
+      ...reactions,
+      ...interleaved(260).filter(({ cursor }) => cursor > 80n),
+    ];
+    const { result } = mount(
+      engineWith({ ...recent(log), history: serve(log) }),
+    );
+    await settle();
+    for (let page = 0; page < 4 && result.current.older; page += 1) {
+      act(() => {
+        result.current.loadOlder();
+      });
+      await settle();
+    }
+    expect(result.current.events[0]?.chatReactions).toMatchObject({
+      changed: 80n,
+      reactions: [{ emoji: "👍", by: ["user"] }],
+    });
+    expect(
+      result.current.events.some(({ kind }) => kind === "chat_react"),
+    ).toBe(false);
+    expect(result.current.older).toBe(false);
+  });
+
   it("fills a sparse session once from before the tail, showing its open turn's start until the page holds it", async () => {
     const log = [
       event(1, "session"),

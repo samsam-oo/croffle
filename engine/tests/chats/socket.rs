@@ -1145,6 +1145,7 @@ async fn fresh_connections_load_only_the_recent_tail() {
                     file_count: 0,
                     reply_to: 0,
                     post: None,
+                    chat_reactions: None,
                 },
             )
             .await

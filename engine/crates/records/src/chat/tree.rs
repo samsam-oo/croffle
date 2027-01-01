@@ -140,14 +140,14 @@ pub mod latest;
 
 /// The SQL expression of a chat's `activity`, the session being aliased
 /// `s`: the cursor of its newest event other than those of creating it,
-/// notices, the state of background commands, and channel messages, which no
-/// device sees, or 0. A macro so that queries can `concat!` it.
+/// notices, reaction deltas, the state of background commands, and channel
+/// messages, which no device sees, or 0. A macro so queries can `concat!` it.
 #[macro_export]
 macro_rules! activity {
     () => {
         "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
          AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
-             'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), 0)"
+             'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored', 'chat_react')), 0)"
     };
     // Of a chat with friends: its newest message, also a deleted one, as
     // deleting moves no chat. It is found by `events_room_seq`: the greatest

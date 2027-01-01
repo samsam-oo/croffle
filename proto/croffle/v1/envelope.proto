@@ -226,6 +226,10 @@ message Event {
   // room event whose text is JSON, {"from":"…","to":"…"} for a new name. The
   // account's own posts are "post" as well. They are sent only to a
   // subscription with RpcSubscribe.rooms.
+  // "chat_react" changes a private message without starting a turn. Its text
+  // is JSON {"of":<target cursor>,"emoji":"…","on":true,"by":"user"|"bot"}.
+  // actor_id is the acting device; bot_id is the chat's bot. Replaying an
+  // older delta must not overwrite a target's newer chat_reactions projection.
   // "post_edit", whose text is the new one, "post_delete" and "post_react"
   // change the post Post.of. A "post" is always sent as it is at that time,
   // so only a change with a number after its Post.changed is news.
@@ -268,6 +272,18 @@ message Event {
   // Set exactly when kind starts with "post". bot_id is zero then: a
   // friend's bot may have the number of one's own.
   Post post = 13;
+  // Current reactions on a private message, including an empty set after the
+  // last removal. Never set on room events or reaction deltas. Apply only a
+  // chat_react delta whose cursor is newer than changed.
+  ChatReactions chat_reactions = 14;
+}
+
+// A private message's projection of the ordered chat_react deltas.
+message ChatReactions {
+  // Cursor of the newest applied delta; greater than the target's cursor.
+  int64 changed = 1;
+  // At most eight emoji per actor ("user" or "bot"), sixteen pairs in total.
+  repeated PostReaction reactions = 2;
 }
 
 // The public part of an entry in a friend or group chat. IDs of accounts and
@@ -307,7 +323,7 @@ message Post {
   // message to several bots its first entry; only for those.
   string of = 12;
   // What a "post_react" adds, or takes back without `on`; only for that. 1 to
-  // 32 bytes of UTF-8.
+  // 64 bytes of UTF-8.
   string emoji = 13;
   bool on = 14;
   // Only the place of a post that was deleted: it has no text, files, quote or
@@ -317,13 +333,16 @@ message Post {
   bool edited = 16;
   // room_seq of the last "post_edit" or "post_react" that this has, or zero.
   int64 changed = 17;
-  // At most 8, each with another emoji, those added first in front.
+  // At most 128 distinct emoji and 512 active actor/emoji pairs in total;
+  // each actor adds at most eight. Those added first come first.
   repeated PostReaction reactions = 18;
 }
 
 message PostReaction {
   string emoji = 1;
-  // The 1 to 64 accounts that added it, in that order.
+  // Distinct actors in addition order. In a room: 32 lowercase hexadecimal
+  // owner characters for a person; "<owner>:<positive decimal bot id>" for
+  // a bot. In a private chat: "user" or "bot".
   repeated string by = 2;
 }
 

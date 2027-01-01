@@ -410,6 +410,7 @@ fn changes(method: RpcMethod, body: &[u8]) -> bool {
             method,
             Unspecified
                 | ChatHistory
+                | ChatReact
                 | ChatContext
                 | ChatSearch
                 | ChatQuotes
@@ -522,6 +523,7 @@ fn dispatch(
         DevicesList => Box::pin(api::devices(state, headers!())),
         DeviceRevoke => Box::pin(api::revoke_device(state, target, request)),
         ChatHistory => Box::pin(api::chat_history(state, request)),
+        ChatReact => Box::pin(chat::reactions::post(services(&state), request)),
         ChatContext => Box::pin(ai::compact::api::context(State(state.ai_state()), request)),
         ChatCompact => Box::pin(ai::compact::api::compact(State(state.ai_state()), request)),
         ChatContextSettings => {

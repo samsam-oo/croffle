@@ -152,14 +152,35 @@ struct Change {
     seq: i64,
     number: i64,
     author: String,
+    author_bot: i64,
     text: String,
     /// Absent for an edit.
     emoji: Option<String>,
     added: bool,
 }
 
+impl Change {
+    fn apply(self, event: &mut v1::Event) {
+        let Some(post) = event.post.as_mut() else {
+            return;
+        };
+        post.changed = self.number;
+        let Some(emoji) = self.emoji else {
+            post.edited = true;
+            event.text = self.text;
+            return;
+        };
+        let by = if self.author_bot > 0 {
+            format!("{}:{}", self.author, self.author_bot)
+        } else {
+            self.author
+        };
+        super::reactions::apply(&mut post.reactions, emoji, by, self.added);
+    }
+}
+
 const CHANGES: &str = concat!(
-    "SELECT w.session, w.seq, c.room_seq AS number, c.author, c.text, c.post->>'emoji' AS emoji, \
+    "SELECT w.session, w.seq, c.room_seq AS number, c.author, c.author_bot, c.text, c.post->>'emoji' AS emoji, \
          coalesce((c.post->>'on')::boolean, false) AS added \
      FROM unnest($1::bigint[], $2::bigint[]) AS w (session, seq) \
      JOIN croffle.chat_events e ON e.session_id = w.session AND e.room_seq > 0 \
@@ -196,27 +217,7 @@ pub async fn revise(pool: &PgPool, events: &mut [v1::Event]) -> Result<(), Fault
         let Some(event) = posts.get_mut(&(change.session, change.seq)) else {
             continue;
         };
-        let Some(post) = event.post.as_mut() else {
-            continue;
-        };
-        post.changed = change.number;
-        let Some(emoji) = change.emoji else {
-            post.edited = true;
-            event.text = change.text;
-            continue;
-        };
-        let reactions = &mut post.reactions;
-        let known = reactions.iter_mut().find(|known| known.emoji == emoji);
-        match (known, change.added) {
-            (Some(known), true) => known.by.push(change.author),
-            (Some(known), false) => known.by.retain(|user| *user != change.author),
-            (None, true) => reactions.push(v1::PostReaction {
-                emoji,
-                by: vec![change.author],
-            }),
-            (None, false) => {}
-        }
-        reactions.retain(|reaction| !reaction.by.is_empty());
+        change.apply(event);
     }
     Ok(())
 }
@@ -396,4 +397,85 @@ pub async fn listed(state: &Base, request: &Extensions) -> Result<bool, Fault> {
 /// of the primary workspace.
 pub async fn in_log(control: &PgPool) -> Result<bool, Fault> {
     Ok(settings::get(control, ROOMS_IN_LOG).await? == Some(true.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: &str = "0123456789abcdef0123456789abcdef";
+
+    fn reaction(number: i64, author_bot: i64, added: bool) -> Change {
+        Change {
+            session: 1,
+            seq: 1,
+            number,
+            author: OWNER.into(),
+            author_bot,
+            text: String::new(),
+            emoji: Some("👍🏽".into()),
+            added,
+        }
+    }
+
+    #[test]
+    fn room_reactions_keep_people_and_bots_distinct() {
+        let mut event = v1::Event {
+            post: Some(Box::default()),
+            ..Default::default()
+        };
+        reaction(2, 0, true).apply(&mut event);
+        reaction(3, 7, true).apply(&mut event);
+        reaction(4, 8, true).apply(&mut event);
+        reaction(5, 7, true).apply(&mut event);
+
+        let post = event.post.as_ref().expect("post");
+        assert_eq!(
+            post.reactions,
+            vec![v1::PostReaction {
+                emoji: "👍🏽".into(),
+                by: vec![OWNER.into(), format!("{OWNER}:7"), format!("{OWNER}:8")],
+            }]
+        );
+        assert_eq!(post.changed, 5);
+
+        reaction(6, 7, false).apply(&mut event);
+        let post = event.post.as_ref().expect("post");
+        assert_eq!(post.reactions[0].by, [OWNER, &format!("{OWNER}:8")]);
+        assert_eq!(post.changed, 6);
+
+        reaction(7, 0, false).apply(&mut event);
+        reaction(8, 8, false).apply(&mut event);
+        let post = event.post.expect("post");
+        assert!(post.reactions.is_empty());
+        assert_eq!(post.changed, 8);
+    }
+
+    #[test]
+    fn room_edits_preserve_reactions_and_advance_changed() {
+        let mut event = v1::Event {
+            text: "Before".into(),
+            post: Some(Box::default()),
+            ..Default::default()
+        };
+        reaction(2, 7, true).apply(&mut event);
+        Change {
+            emoji: None,
+            text: "After".into(),
+            ..reaction(3, 0, false)
+        }
+        .apply(&mut event);
+
+        assert_eq!(event.text, "After");
+        let post = event.post.expect("post");
+        assert!(post.edited);
+        assert_eq!(post.changed, 3);
+        assert_eq!(
+            post.reactions,
+            vec![v1::PostReaction {
+                emoji: "👍🏽".into(),
+                by: vec![format!("{OWNER}:7")],
+            }]
+        );
+    }
 }

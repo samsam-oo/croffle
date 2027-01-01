@@ -174,9 +174,38 @@ pub struct HistoryPost {
 
 /// [`v1::PostReaction`].
 #[derive(Serialize)]
-struct HistoryReaction {
+pub struct HistoryReaction {
     emoji: String,
     by: Vec<String>,
+}
+
+/// [`v1::ChatReactions`] in the snake_case domain history representation.
+#[derive(Serialize)]
+pub struct HistoryChatReactions {
+    changed: i64,
+    reactions: Vec<HistoryReaction>,
+}
+
+impl From<v1::PostReaction> for HistoryReaction {
+    fn from(reaction: v1::PostReaction) -> Self {
+        Self {
+            emoji: reaction.emoji,
+            by: reaction.by,
+        }
+    }
+}
+
+impl From<v1::ChatReactions> for HistoryChatReactions {
+    fn from(reactions: v1::ChatReactions) -> Self {
+        Self {
+            changed: reactions.changed,
+            reactions: reactions
+                .reactions
+                .into_iter()
+                .map(HistoryReaction::from)
+                .collect(),
+        }
+    }
 }
 
 /// [`v1::PostFile`].
@@ -232,10 +261,7 @@ impl From<v1::Post> for HistoryPost {
             reactions: post
                 .reactions
                 .into_iter()
-                .map(|reaction| HistoryReaction {
-                    emoji: reaction.emoji,
-                    by: reaction.by,
-                })
+                .map(HistoryReaction::from)
                 .collect(),
         }
     }

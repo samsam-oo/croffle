@@ -1220,6 +1220,7 @@ function readLog(
       event.kind === "session" ||
       event.kind === "ai_screen" ||
       event.kind === "channel" ||
+      event.kind === "chat_react" ||
       event.kind === "chat_rewound" ||
       event.kind === "chat_restored"
     ) {

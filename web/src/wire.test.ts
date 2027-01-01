@@ -305,6 +305,42 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "event-chat-reactions": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 320n,
+        kind: "user",
+        botId: 1n,
+        sessionId: 2n,
+        actorId: 9n,
+        text: "hi",
+        chatReactions: {
+          changed: 321n,
+          reactions: [{ emoji: "👍", by: ["user", "bot"] }],
+        },
+      },
+    },
+  }),
+  "event-chat-reactions-empty": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 320n,
+        kind: "user",
+        botId: 1n,
+        sessionId: 2n,
+        actorId: 9n,
+        text: "hi",
+        chatReactions: { changed: 322n },
+      },
+    },
+  }),
+  "event-chat-react": turnEvent(
+    321n,
+    "chat_react",
+    '{"of":320,"emoji":"👍","on":true,"by":"user"}',
+  ),
   // 2026-12-20T09:30:00Z.
   "event-created-at": timedEvent(1797759000000n),
   "event-created-at-max": timedEvent(8640000000000000n),

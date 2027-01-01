@@ -161,6 +161,164 @@ async fn a_server_that_joins_later_never_gets_a_deleted_text() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_only_peers_keep_human_legacy_reactions_until_unicode_and_bot_upgrade() {
+    let (mut a, mut b) = pair().await;
+    let [guide] = bots(a.owner(), ["Guide"]).await;
+    let mut group = fresh(b.owner());
+    group["bot_id"] = guide.clone();
+    let room = &a.owner().post(SOCIAL, &group).await["room"];
+    rounds(&[&a, &b]).await;
+    a.sql("UPDATE croffle.federation_sent SET features = '{room_log,live,edits}'")
+        .await;
+    b.sql("UPDATE croffle.federation_sent SET features = '{room_log,live,edits}'")
+        .await;
+    a.say(room, "A post for both versions").await;
+    a.settle().await;
+    let first = post_id(a.owner(), room, 0).await;
+    a.owner()
+        .post(PEOPLE, &react(room, &first, "👍", true))
+        .await;
+    let refusal = a
+        .owner()
+        .write(PEOPLE, &react(room, &first, "👩🏽‍💻", true))
+        .await;
+    assert_eq!(refusal.status, 409);
+    assert_eq!(
+        serde_json::from_str::<Value>(&refusal.body).expect("reason"),
+        json!({"error":"old_server","people":["bob"]})
+    );
+    assert!(
+        people::edits::react_as_bot(
+            &a.engine.state,
+            a.owner().number,
+            room.as_str().expect("room"),
+            guide.as_i64().expect("bot"),
+            first.as_str().expect("post"),
+            "👍",
+            true
+        )
+        .await
+        .is_err()
+    );
+    let queued: Vec<Vec<String>> = sqlx::query_scalar(
+        "SELECT needs FROM croffle.federation_outbox WHERE body->'action'->'messages'->0->>'kind' = 'react'",
+    ).fetch_all(&a.engine.harness.pool).await.expect("queued legacy reaction");
+    assert_eq!(queued, [vec!["room_log".to_owned(), "edits".to_owned()]]);
+
+    a.sql("UPDATE croffle.federation_sent SET features = '{room_log,live,edits,reactions}'")
+        .await;
+    b.sql("UPDATE croffle.federation_sent SET features = '{room_log,live,edits,reactions}'")
+        .await;
+    a.owner()
+        .post(PEOPLE, &react(room, &first, "👩🏽‍💻", true))
+        .await;
+    people::edits::react_as_bot(
+        &a.engine.state,
+        a.owner().number,
+        room.as_str().expect("room"),
+        guide.as_i64().expect("bot"),
+        first.as_str().expect("post"),
+        "👍",
+        true,
+    )
+    .await
+    .expect("upgraded bot reaction");
+    let needs: Vec<Vec<String>> = sqlx::query_scalar(
+        "SELECT needs FROM croffle.federation_outbox WHERE body->'action'->'messages'->0->>'kind' = 'react' \
+         AND 'reactions' = ANY(needs)",
+    ).fetch_all(&a.engine.harness.pool).await.expect("new reactions fenced on every delivery");
+    assert_eq!(
+        needs,
+        vec![
+            vec![
+                "room_log".to_owned(),
+                "edits".to_owned(),
+                "reactions".to_owned()
+            ];
+            2
+        ]
+    );
+    a.run();
+    b.run();
+    until("all reaction entries arrive", async || {
+        b.texts(room).await.len() == 4
+    })
+    .await;
+    b.settle().await;
+    let shown = b.shown(room).await;
+    let actor = format!("{}:{}", a.owner().user, guide);
+    assert_eq!(
+        shown[0]["post"]["reactions"],
+        json!([
+            {"emoji":"👍","by":[a.owner().user, actor]},
+            {"emoji":"👩🏽‍💻","by":[a.owner().user]},
+        ])
+    );
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unicode_reaction_history_refuses_an_edits_only_joiner_until_upgrade() {
+    let (mut a, mut b) = pair().await;
+    let mut c = Node::new("carol").await;
+    befriend(&a, &c, "carol").await;
+    befriend(&b, &c, "carol").await;
+    let room = &shared(&a, &b).await;
+    a.run();
+    b.run();
+    c.run();
+    linked(&a, &b).await;
+    linked(&a, &c).await;
+    linked(&b, &c).await;
+    a.say(room, "Earlier").await;
+    a.settle().await;
+    let first = post_id(a.owner(), room, 0).await;
+    a.owner()
+        .post(PEOPLE, &react(room, &first, "🇰🇷", true))
+        .await;
+    until("existing member has the prefix", async || {
+        b.texts(room).await.len() == 2
+    })
+    .await;
+    sqlx::query(
+        "UPDATE croffle.federation_sent SET features = array_remove(features, 'reactions') WHERE domain = $1",
+    )
+    .bind(c.domain())
+    .execute(&a.engine.harness.pool)
+    .await
+    .expect("older joining server");
+    let known = [seat(a.owner(), &[]), seat(b.owner(), &[])];
+    let all = [
+        seat(a.owner(), &[]),
+        seat(b.owner(), &[]),
+        seat(c.owner(), &[]),
+    ];
+    let joining = expand(room, &known, &all);
+    let refusal = a.owner().write(SOCIAL, &joining).await;
+    assert_eq!(refusal.status, 409);
+    assert_eq!(
+        serde_json::from_str::<Value>(&refusal.body).expect("reason"),
+        json!({"error":"old_server","people":["carol"]})
+    );
+    sqlx::query("UPDATE croffle.federation_sent SET features = features || '{reactions}'::text[] WHERE domain = $1")
+        .bind(c.domain()).execute(&a.engine.harness.pool).await.expect("upgraded joining server");
+    a.owner().post(SOCIAL, &joining).await;
+    until("history including its reaction", async || {
+        c.texts(room).await.len() == 2
+    })
+    .await;
+    c.settle().await;
+    assert_eq!(
+        c.shown(room).await[0]["post"]["reactions"],
+        json!([{"emoji":"🇰🇷","by":[a.owner().user]}])
+    );
+    for node in [a, b, c] {
+        node.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_server_never_sees_a_change_and_the_answer_names_whose_it_is() {
     let (mut a, mut b) = pair().await;
     let room = &shared(&a, &b).await;

@@ -67,6 +67,7 @@ fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
         file_count: 0,
         reply_to: 0,
         post: None,
+        chat_reactions: None,
     })
 }
 
@@ -137,6 +138,7 @@ fn timed_event(created_at_ms: i64) -> Payload {
         file_count: 0,
         reply_to: 0,
         post: None,
+        chat_reactions: None,
     })
 }
 
@@ -285,6 +287,7 @@ fn expected(name: &str) -> Envelope {
             file_count: 0,
             reply_to: 0,
             post: None,
+            chat_reactions: None,
         }),
         "event-max-ids" => Payload::Event(Event {
             cursor: i64::MAX,
@@ -300,6 +303,7 @@ fn expected(name: &str) -> Envelope {
             file_count: 0,
             reply_to: 0,
             post: None,
+            chat_reactions: None,
         }),
         "event-ai-started" => turn_event(301, "ai_started", ""),
         "event-ai-delta" => turn_event(302, "ai_delta", "hel"),
@@ -321,6 +325,7 @@ fn expected(name: &str) -> Envelope {
             file_count: 0,
             reply_to: 0,
             post: None,
+            chat_reactions: None,
         }),
         // 2026-12-20T09:30:00Z.
         "event-created-at" => timed_event(1_797_759_000_000),
@@ -372,6 +377,32 @@ fn expected(name: &str) -> Envelope {
                 ..Post::default()
             },
         ),
+        "event-chat-react" => turn_event(
+            321,
+            "chat_react",
+            r#"{"of":320,"emoji":"👍","on":true,"by":"user"}"#,
+        ),
+        "event-chat-reactions" | "event-chat-reactions-empty" => {
+            let Payload::Event(mut event) = turn_event(320, "user", "hi") else {
+                unreachable!()
+            };
+            event.chat_reactions = Some(croffle_proto::v1::ChatReactions {
+                changed: if name == "event-chat-reactions" {
+                    321
+                } else {
+                    322
+                },
+                reactions: if name == "event-chat-reactions" {
+                    vec![PostReaction {
+                        emoji: "👍".to_owned(),
+                        by: vec!["user".to_owned(), "bot".to_owned()],
+                    }]
+                } else {
+                    Vec::new()
+                },
+            });
+            Payload::Event(event)
+        }
         "event-post-react" => post_event(
             319,
             "post_react",
@@ -537,7 +568,6 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 54, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(

@@ -250,6 +250,7 @@ fn changed(actor: i64) -> v1::Event {
         file_count: 0,
         reply_to: 0,
         post: None,
+        chat_reactions: None,
     }
 }
 

@@ -31,6 +31,8 @@
 //! original. The first turn starts a new provider session with the copied
 //! conversation ([`compact::fork`]).
 
+use std::collections::HashSet;
+
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -72,13 +74,15 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
 }
 
 /// Kinds that no copy has: what only concerns the chat it happened in.
-const LEFT: [&str; 6] = [
+const LEFT: [&str; 7] = [
     "bot",
     "session",
     "channel",
     "ai_screen",
     "chat_rewound",
     "chat_restored",
+    // Copied below by target, not by when the reaction happened.
+    "chat_react",
 ];
 
 /// Whether an event of `kind` is a message or the end of a reply.
@@ -109,6 +113,7 @@ const COPY: &str = "\
         SELECT c.new, e.actor_id, e.kind, e.bot_id, $1, e.approval_id, \
             CASE e.kind WHEN 'ai_started' THEN coalesce(t.new::text, e.text) \
                 WHEN 'ai_steered' THEN coalesce(t.new::text, '0') || ':' || split_part(e.text, ':', 2) \
+                WHEN 'chat_react' THEN jsonb_set(e.text::jsonb, '{of}', to_jsonb(x.new))::text \
                 ELSE e.text END, \
             e.created_at_ms, e.image_count, coalesce(k.new, 0), e.file_count, \
             coalesce(r.new, e.reply_to), \
@@ -118,6 +123,8 @@ const COPY: &str = "\
             AND t.old::text = split_part(e.text, ':', 1) \
         LEFT JOIN chosen k ON k.old = e.call_id \
         LEFT JOIN chosen r ON r.old = e.reply_to \
+        LEFT JOIN chosen x ON x.old = CASE WHEN e.kind = 'chat_react' \
+            THEN (e.text::jsonb->>'of')::bigint END \
         RETURNING cursor \
     ) SELECT max(cursor) FROM added";
 
@@ -164,6 +171,25 @@ impl Chat {
                 .unwrap_or_default(),
             Until::Before(_) | Until::End => i64::MAX,
         };
+        // Legacy replies use the last pre-tool delta as a message start.
+        // Keep that turn's stream, not just the anchor: its accumulated
+        // UTF-16 offset is needed to recover the same split after copying.
+        let reacted: HashSet<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT (text::jsonb->>'of')::bigint FROM croffle.events \
+             WHERE session_id = $1 AND kind = 'chat_react'",
+        )
+        .bind(source)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        let anchored: HashSet<i64> = log
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.kind == "ai_delta" && reacted.contains(&entry.cursor))
+            .filter_map(|(at, _)| log.turn(at).map(|turn| turn.start))
+            .collect();
         let mut copied = Vec::new();
         let mut last = 0;
         for (at, (entry, kept)) in log.entries.iter().zip(&kept.entries).enumerate() {
@@ -176,7 +202,8 @@ impl Chat {
                 // The stored reply has all its words; another only these.
                 || (kind == "ai_delta"
                     && log.turn(at).is_some_and(|turn| {
-                        turn.ending.as_ref().is_some_and(|(_, end)| end == "assistant")
+                        !anchored.contains(&turn.start)
+                            && turn.ending.as_ref().is_some_and(|(_, end)| end == "assistant")
                     }))
             {
                 continue;
@@ -193,6 +220,18 @@ impl Chat {
             Until::Message(message) => message,
             Until::Before(_) | Until::Turn(_) | Until::End => last,
         };
+        // Reactions belong to the kept message, even when added after the
+        // message selected as the fork point. Never copy a dangling target.
+        let deltas: Vec<i64> = sqlx::query_scalar(
+            "SELECT cursor FROM croffle.events WHERE session_id = $1 AND kind = 'chat_react' \
+             AND CASE WHEN kind = 'chat_react' THEN (text::jsonb->>'of')::bigint END = ANY ($2)",
+        )
+        .bind(source)
+        .bind(&copied)
+        .fetch_all(&mut *tx)
+        .await?;
+        copied.extend(deltas);
+        copied.sort_unstable();
         let mut end: i64 = sqlx::query_scalar(COPY)
             .bind(fork)
             .bind(&copied)

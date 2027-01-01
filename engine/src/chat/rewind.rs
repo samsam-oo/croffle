@@ -205,7 +205,7 @@ impl Chat {
         let mut counted = 0;
         for (at, (entry, stays)) in log.entries.iter().zip(&kept.entries).enumerate() {
             // Older ones were loaded only for their turns.
-            if *stays || entry.cursor < cursor {
+            if *stays || entry.cursor < cursor || entry.kind == "chat_react" {
                 continue;
             }
             hidden.push(entry.cursor);
@@ -225,6 +225,18 @@ impl Chat {
                 messages += 1;
             }
         }
+        // A reaction goes with its message, not with when someone clicked.
+        // Keep later reactions to earlier messages; hide every delta whose
+        // target goes away so undo restores precisely the same state.
+        let deltas: Vec<i64> = sqlx::query_scalar(
+            "SELECT cursor FROM croffle.events WHERE session_id = $1 AND kind = 'chat_react' \
+             AND CASE WHEN kind = 'chat_react' THEN (text::jsonb->>'of')::bigint END = ANY ($2)",
+        )
+        .bind(session)
+        .bind(&hidden)
+        .fetch_all(&mut *tx)
+        .await?;
+        hidden.extend(deltas);
         // The oldest reply that loses something: a summary up to it is wrong.
         let from = kept.cuts.iter().map(|cut| cut.turn).min();
         let mut endings = Vec::with_capacity(kept.cuts.len());

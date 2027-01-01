@@ -4,7 +4,7 @@
 //! quotes of posts are kept beside it and never leave this engine.
 
 mod ai;
-pub(crate) mod edits;
+pub mod edits;
 pub(crate) mod files;
 mod heads;
 pub mod invitation_rooms;

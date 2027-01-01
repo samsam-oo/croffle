@@ -7,6 +7,7 @@ import type { Event } from "../../generated/croffle/v1/envelope_pb";
 const TOOL: Readonly<Record<string, true>> = {
   ai_tool: true,
   approval_requested: true,
+  ask_requested: true,
   assistant_images: true,
   notice_sent: true,
 };

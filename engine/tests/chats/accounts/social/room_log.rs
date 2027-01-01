@@ -57,7 +57,7 @@ pub(super) struct Chat {
     pub(super) id: i64,
     title: String,
     pub(super) archived: bool,
-    channel_only: bool,
+    pub(super) channel_only: bool,
     folder_id: Option<i64>,
     pub(super) history_end: i64,
 }

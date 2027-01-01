@@ -124,10 +124,8 @@ fn validate_rpc(frame: &v1::RpcFrame) -> Result<(), WireError> {
         }
         Payload::RoomSignal(signal) => check(!signal.json.is_empty(), "json"),
         Payload::Changed(changed) => {
-            check(
-                changed.methods.len() <= v1::RpcMethod::NotificationTest as usize,
-                "methods",
-            )?;
+            // Known, distinct enum values bound this list without relying on
+            // contiguous method numbers.
             for (index, &value) in changed.methods.iter().enumerate() {
                 method(value)?;
                 check(!changed.methods[..index].contains(&value), "methods")?;

@@ -69,6 +69,7 @@ import {
   chatMessage,
 } from "./protocol";
 import { isPostChange, type PostChanges } from "./postChanges";
+import { chatReaction, type ChatReactionChanges } from "./chatReactions";
 import { ReadReports, readMark } from "./reads";
 import {
   parseRoomSignal,
@@ -238,6 +239,7 @@ export interface Snapshot {
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
   postChanges: PostChanges;
+  chatReactionChanges: ChatReactionChanges;
 }
 
 type Resource = "bots" | "nodes" | "devices" | "tree";
@@ -406,6 +408,7 @@ export class EngineClient {
   #roomReads: ReadonlyMap<string, number> = new Map();
   /** Kept beside `#events`, which drops old ones; replaced on change. */
   #postChanges: PostChanges = new Map();
+  #chatReactionChanges: ChatReactionChanges = new Map();
   /** Whether live events were appended since `#published` was copied. */
   #unpublished = false;
   /** Whether any of those is more than a piece of a reply. */
@@ -1224,6 +1227,9 @@ export class EngineClient {
         throw new api.RequestError(0, "stale");
       }
       const events = result.events.filter((event) => event.kind !== CHANNEL);
+      const previous = this.#chatReactionChanges;
+      for (const event of events) this.#reaction(event);
+      if (previous !== this.#chatReactionChanges) this.#emit();
       const edge = result.events.at("before" in next ? 0 : -1);
       if (events.length > 0 || !result.more || edge === undefined) {
         return { events, more: result.more };
@@ -1431,6 +1437,7 @@ export class EngineClient {
       chatRooms: this.#chatRooms,
       roomReads: this.#roomReads,
       postChanges: this.#postChanges,
+      chatReactionChanges: this.#chatReactionChanges,
     };
   }
 
@@ -1943,6 +1950,7 @@ export class EngineClient {
     this.#reads.clear();
     this.#roomReads = new Map();
     this.#postChanges = new Map();
+    this.#chatReactionChanges = new Map();
   }
 
   readonly #onOnline = (): void => {
@@ -2151,6 +2159,7 @@ export class EngineClient {
     if (
       room > 0 &&
       TREE_CHANGES[event.kind] !== true &&
+      event.kind !== "chat_react" &&
       (event.post === undefined || isShownPost(event))
     ) {
       this.#activity.set(room, Number(event.cursor));
@@ -2166,6 +2175,7 @@ export class EngineClient {
       compactTurn(this.#events, event);
     }
     this.#remember(room, event);
+    this.#reaction(event);
     const { of = "" } = event.post ?? {};
     if (isPostChange(event)) {
       this.#postChanges = new Map(this.#postChanges).set(of, [
@@ -2196,7 +2206,7 @@ export class EngineClient {
         event.kind === "post_delete"
       ) {
         this.#fetch("tree");
-      } else if (PIECES[event.kind] !== true) {
+      } else if (PIECES[event.kind] !== true && event.kind !== "chat_react") {
         this.#touch(room, event.kind, first);
       }
       if (notification) {
@@ -2210,6 +2220,23 @@ export class EngineClient {
         this.#emitEvents(event);
       }
     }
+  }
+
+  /** Keep deltas beyond the bounded live log for history targets not loaded yet. */
+  #reaction(event: Event): void {
+    const delta = chatReaction(event);
+    if (delta === null) return;
+    const previous = this.#chatReactionChanges.get(delta.of) ?? [];
+    if (previous.some(({ cursor }) => cursor === event.cursor)) return;
+    const changes = [...previous, event].sort((a, b) =>
+      a.cursor < b.cursor ? -1 : a.cursor > b.cursor ? 1 : 0,
+    );
+    this.#chatReactionChanges = new Map(this.#chatReactionChanges).set(
+      delta.of,
+      changes,
+    );
+    this.#unpublished = true;
+    this.#unsettled = true;
   }
 
   /**

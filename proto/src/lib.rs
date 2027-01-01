@@ -94,12 +94,13 @@ pub const UPLOAD_ID_BYTES: usize = 32;
 /// Longest [`v1::PostFile::name`], in characters.
 pub const MAX_FILE_NAME_CHARS: usize = 128;
 
-/// Most [`v1::Post::reactions`], and most accounts of each.
-pub const MAX_POST_REACTIONS: usize = 8;
-pub const MAX_REACTORS: usize = 64;
+/// Most distinct emoji in [`v1::Post::reactions`].
+pub const MAX_POST_REACTIONS: usize = 128;
+/// Most active actor/emoji pairs in one [`v1::Post`].
+pub const MAX_REACTORS: usize = 512;
 
 /// Longest [`v1::PostReaction::emoji`] and [`v1::Post::emoji`], in bytes.
-pub const MAX_EMOJI_BYTES: usize = 32;
+pub const MAX_EMOJI_BYTES: usize = 64;
 
 /// Kinds of the entries that change a post.
 const CHANGES: [&str; 3] = ["post_edit", "post_delete", "post_react"];
@@ -292,6 +293,32 @@ fn validate_event(event: &v1::Event) -> Result<(), WireError> {
     check(event.session_id >= 0, "session_id")?;
     check(event.approval_id >= 0, "approval_id")?;
     check(event.kind.starts_with(POST) == event.post.is_some(), "post")?;
+    if let Some(reactions) = &event.chat_reactions {
+        check(
+            event.post.is_none()
+                && event.bot_id > 0
+                && event.session_id > 0
+                && matches!(
+                    event.kind.as_str(),
+                    "user"
+                        | "assistant_images"
+                        | "import_user"
+                        | "import_assistant"
+                        | "ai_started"
+                        | "ai_boundary"
+                        | "ai_delta"
+                        | "ai_steered"
+                        | "ai_fallback"
+                        | "assistant_part"
+                        | "assistant"
+                        | "ai_cancelled"
+                        | "ai_failed"
+                )
+                && reactions.changed > event.cursor
+                && valid_reactions(&reactions.reactions, true),
+            "chat_reactions",
+        )?;
+    }
     if let Some(post) = &event.post {
         check(event.actor_id == 0, "actor_id")?;
         check(event.bot_id == 0, "bot_id")?;
@@ -397,20 +424,54 @@ fn validate_changes(event: &v1::Event, post: &v1::Post) -> Result<(), WireError>
         "changed",
     )?;
     check(!post.edited || post.changed > 0, "edited")?;
-    let reactions = &post.reactions;
     check(
-        reactions.len() <= MAX_POST_REACTIONS
-            && (reactions.is_empty() || post.changed > 0)
-            && reactions.iter().enumerate().all(|(at, reaction)| {
-                is_emoji(&reaction.emoji)
-                    && (1..=MAX_REACTORS).contains(&reaction.by.len())
-                    && reaction.by.iter().all(|user| is_id(user))
-                    && reactions[..at]
-                        .iter()
-                        .all(|other| other.emoji != reaction.emoji)
-            }),
+        (post.reactions.is_empty() || post.changed > 0) && valid_reactions(&post.reactions, false),
         "reactions",
     )
+}
+
+/// Wire validation bounds shape and aggregate size; the engine checks that
+/// emoji are Unicode emoji graphemes before storing a new reaction.
+fn valid_reactions(reactions: &[v1::PostReaction], private: bool) -> bool {
+    let pairs: usize = reactions.iter().map(|reaction| reaction.by.len()).sum();
+    if reactions.len() > if private { 16 } else { MAX_POST_REACTIONS }
+        || pairs > if private { 16 } else { MAX_REACTORS }
+    {
+        return false;
+    }
+    let mut counts = std::collections::HashMap::new();
+    reactions.iter().enumerate().all(|(at, reaction)| {
+        (1..=MAX_EMOJI_BYTES).contains(&reaction.emoji.len())
+            && !reaction.by.is_empty()
+            && reactions[..at]
+                .iter()
+                .all(|other| other.emoji != reaction.emoji)
+            && reaction.by.iter().enumerate().all(|(index, actor)| {
+                (if private {
+                    matches!(actor.as_str(), "user" | "bot")
+                } else {
+                    is_reaction_actor(actor)
+                }) && !reaction.by[..index].contains(actor)
+                    && {
+                        let count = counts.entry(actor.as_str()).or_insert(0_u8);
+                        *count += 1;
+                        *count <= 8
+                    }
+            })
+    })
+}
+
+fn is_reaction_actor(actor: &str) -> bool {
+    if is_id(actor) {
+        return true;
+    }
+    let Some((owner, bot)) = actor.split_once(':') else {
+        return false;
+    };
+    is_id(owner)
+        && bot.starts_with(|c: char| matches!(c, '1'..='9'))
+        && bot.bytes().all(|byte| byte.is_ascii_digit())
+        && bot.parse::<i64>().is_ok_and(|id| id > 0)
 }
 
 fn check(valid: bool, field: &'static str) -> Result<(), WireError> {
@@ -648,6 +709,7 @@ mod tests {
             file_count: 0,
             reply_to: 0,
             post: None,
+            chat_reactions: None,
         }
     }
 
@@ -676,12 +738,34 @@ mod tests {
         }
     }
 
-    /// The largest reaction there can be.
     fn reaction(emoji: char) -> v1::PostReaction {
         v1::PostReaction {
             emoji: emoji.to_string().repeat(MAX_EMOJI_BYTES / emoji.len_utf8()),
-            by: vec!["ab".repeat(UPLOAD_ID_BYTES / 2); MAX_REACTORS],
+            by: (0..4).map(|actor| format!("{actor:032x}")).collect(),
         }
+    }
+
+    /// The largest structurally valid reaction set: 128 distinct 64-byte
+    /// strings and 512 pairs, all with the longest owner/bot actor keys.
+    fn max_reactions() -> Vec<v1::PostReaction> {
+        (0..MAX_POST_REACTIONS)
+            .map(|emoji| v1::PostReaction {
+                emoji: format!("{emoji:064x}"),
+                by: (0..4)
+                    .map(|actor| format!("{:032x}:{}", emoji * 4 + actor, i64::MAX))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn private_reactions(reactions: Vec<v1::PostReaction>) -> Envelope {
+        envelope(Payload::Event(Event {
+            chat_reactions: Some(v1::ChatReactions {
+                changed: 2,
+                reactions,
+            }),
+            ..event()
+        }))
     }
 
     fn of(c: &str) -> Post {
@@ -1436,37 +1520,38 @@ mod tests {
 
     #[test]
     fn largest_valid_event_fits_the_envelope_limit() {
-        let largest = envelope(Payload::Event(Event {
-            cursor: -1,
-            kind: "a".repeat(MAX_NAME_BYTES),
-            bot_id: -1,
-            session_id: -1,
+        let maximum_event = Event {
+            cursor: i64::MAX,
+            session_id: i64::MAX,
             text: "a".repeat(MAX_CHAT_TEXT_BYTES),
-            approval_id: -1,
-            actor_id: -1,
-            created_at_ms: -1,
-            image_count: u32::MAX,
-            call_id: -1,
-            file_count: u32::MAX,
-            reply_to: -1,
-            post: Some(
+            approval_id: i64::MAX,
+            created_at_ms: MAX_CREATED_AT_MS,
+            call_id: i64::MAX,
+            file_count: MAX_CHAT_ATTACHMENTS as u32,
+            ..posted(
+                POST,
                 Post {
+                    room_seq: i64::MAX - 1,
                     files: vec![post_file(); MAX_CHAT_ATTACHMENTS],
-                    of: "ab".repeat(UPLOAD_ID_BYTES / 2),
-                    emoji: "a".repeat(MAX_EMOJI_BYTES),
-                    on: true,
-                    deleted: true,
                     edited: true,
-                    changed: -1,
-                    reactions: vec![reaction('a'); MAX_POST_REACTIONS],
+                    changed: i64::MAX,
+                    reactions: max_reactions(),
                     ..post()
-                }
-                .into(),
-            ),
-        }));
-        // Negative IDs and times and these counts are invalid but encode to
-        // the longest varints, so this bounds the size of every valid event.
-        assert!(largest.encoded_len() < MAX_ENVELOPE_BYTES);
+                },
+            )
+        };
+        let largest = envelope(Payload::Event(maximum_event.clone()));
+        let encoded = encode_envelope(&largest).expect("maximum room event");
+        assert!(encoded.len() < MAX_ENVELOPE_BYTES);
+        assert_eq!(decode_envelope(&encoded), Ok(largest));
+        let rpc = v1::RpcFrame {
+            id: u32::MAX,
+            payload: Some(v1::rpc_frame::Payload::Event(maximum_event)),
+            ..v1::RpcFrame::default()
+        };
+        let encoded = encode_rpc(&rpc).expect("maximum event in RPC frame");
+        assert!(encoded.len() < MAX_RPC_BYTES);
+        assert_eq!(decode_rpc(&encoded), Ok(rpc));
 
         let with_text = |text: String| envelope(Payload::Event(Event { text, ..event() }));
         let at_limit = with_text("a".repeat(MAX_CHAT_TEXT_BYTES));
@@ -1478,6 +1563,262 @@ mod tests {
                 len: MAX_CHAT_TEXT_BYTES + 1
             })
         );
+    }
+
+    #[test]
+    fn room_reaction_limits_bound_distinct_emoji_total_pairs_and_each_actor() {
+        let accept = |reactions| entry("post", changed(2, reactions));
+        let max = max_reactions();
+        assert_eq!(validate(&accept(max.clone())), Ok(()));
+        let mut too_many_pairs = max.clone();
+        too_many_pairs[0]
+            .by
+            .push(format!("{:032x}:{}", 9999, i64::MAX));
+        let mut too_many_emoji = max;
+        too_many_emoji.push(reaction('z'));
+        let mut too_many_for_actor: Vec<_> = (0..9)
+            .map(|n| v1::PostReaction {
+                emoji: n.to_string(),
+                by: vec!["a".repeat(32)],
+            })
+            .collect();
+        assert_eq!(
+            validate(&accept(too_many_for_actor.clone())),
+            Err(WireError::InvalidField("reactions"))
+        );
+        too_many_for_actor.pop();
+        assert_eq!(validate(&accept(too_many_for_actor)), Ok(()));
+        for invalid in [too_many_pairs, too_many_emoji] {
+            assert_eq!(
+                validate(&accept(invalid)),
+                Err(WireError::InvalidField("reactions"))
+            );
+        }
+        for invalid in [
+            v1::PostReaction {
+                emoji: "👍".to_owned(),
+                by: vec!["a".repeat(32); 2],
+            },
+            v1::PostReaction {
+                emoji: "a".repeat(65),
+                by: vec!["a".repeat(32)],
+            },
+            v1::PostReaction {
+                emoji: "👍".to_owned(),
+                by: Vec::new(),
+            },
+        ] {
+            assert_eq!(
+                validate(&accept(vec![invalid])),
+                Err(WireError::InvalidField("reactions"))
+            );
+        }
+    }
+
+    #[test]
+    fn room_reaction_actors_keep_owner_and_bot_identity_distinct() {
+        for suffix in ["", ":1", ":9223372036854775807"] {
+            let message = entry(
+                "post",
+                changed(
+                    2,
+                    vec![v1::PostReaction {
+                        emoji: "👍🏽".to_owned(),
+                        by: vec![format!("{}{suffix}", "a".repeat(32))],
+                    }],
+                ),
+            );
+            let bytes = encode_envelope(&message).expect("valid actor");
+            assert_eq!(decode_envelope(&bytes), Ok(message));
+        }
+        for actor in [
+            "user".to_owned(),
+            "A".repeat(32),
+            format!("{}:0", "a".repeat(32)),
+            format!("{}:01", "a".repeat(32)),
+            format!("{}:-1", "a".repeat(32)),
+            format!("{}:9223372036854775808", "a".repeat(32)),
+            format!("{}:1:2", "a".repeat(32)),
+        ] {
+            assert_eq!(
+                validate(&entry(
+                    "post",
+                    changed(
+                        2,
+                        vec![v1::PostReaction {
+                            emoji: "👍".to_owned(),
+                            by: vec![actor],
+                        }]
+                    )
+                )),
+                Err(WireError::InvalidField("reactions"))
+            );
+        }
+    }
+
+    #[test]
+    fn private_reaction_projection_round_trips_empty_and_full_actor_limits() {
+        let full: Vec<_> = (0..16)
+            .map(|n| v1::PostReaction {
+                emoji: format!("{n:064x}"),
+                by: vec![if n < 8 { "user" } else { "bot" }.to_owned()],
+            })
+            .collect();
+        for reactions in [Vec::new(), full.clone()] {
+            let message = private_reactions(reactions);
+            let bytes = encode_envelope(&message).expect("private projection");
+            assert_eq!(decode_envelope(&bytes), Ok(message));
+        }
+        let maximum_event = Event {
+            cursor: i64::MAX - 1,
+            kind: "assistant_images".to_owned(),
+            bot_id: i64::MAX,
+            session_id: i64::MAX,
+            actor_id: i64::MAX,
+            text: "a".repeat(MAX_CHAT_TEXT_BYTES),
+            approval_id: i64::MAX,
+            created_at_ms: MAX_CREATED_AT_MS,
+            call_id: i64::MAX,
+            image_count: MAX_CHAT_IMAGES as u32,
+            chat_reactions: Some(v1::ChatReactions {
+                changed: i64::MAX,
+                reactions: full.clone(),
+            }),
+            ..Event::default()
+        };
+        let rpc = v1::RpcFrame {
+            id: u32::MAX,
+            payload: Some(v1::rpc_frame::Payload::Event(maximum_event)),
+            ..v1::RpcFrame::default()
+        };
+        let bytes = encode_rpc(&rpc).expect("maximum private projection");
+        assert!(bytes.len() < MAX_RPC_BYTES);
+        assert_eq!(decode_rpc(&bytes), Ok(rpc));
+        let mut ninth = full;
+        ninth[8].by = vec!["user".to_owned()];
+        for invalid in [
+            ninth,
+            vec![v1::PostReaction {
+                emoji: "👍".to_owned(),
+                by: vec!["user".to_owned(); 2],
+            }],
+            vec![v1::PostReaction {
+                emoji: "👍".to_owned(),
+                by: vec!["a".repeat(32)],
+            }],
+            vec![v1::PostReaction {
+                emoji: "👍".to_owned(),
+                by: vec!["bot:1".to_owned()],
+            }],
+            vec![v1::PostReaction {
+                emoji: "👍".to_owned(),
+                by: Vec::new(),
+            }],
+            vec![v1::PostReaction {
+                emoji: "a".repeat(65),
+                by: vec!["user".to_owned()],
+            }],
+            vec![
+                v1::PostReaction {
+                    emoji: "👍".to_owned(),
+                    by: vec!["user".to_owned()]
+                };
+                2
+            ],
+        ] {
+            assert_eq!(
+                validate(&private_reactions(invalid)),
+                Err(WireError::InvalidField("chat_reactions"))
+            );
+        }
+    }
+
+    #[test]
+    fn private_reactions_require_a_newer_cursor_and_a_private_message_target() {
+        let with = |event: Event| envelope(Payload::Event(event));
+        for changed in [i64::MIN, 0, 1] {
+            assert_eq!(
+                validate(&with(Event {
+                    chat_reactions: Some(v1::ChatReactions {
+                        changed,
+                        reactions: Vec::new(),
+                    }),
+                    ..event()
+                })),
+                Err(WireError::InvalidField("chat_reactions"))
+            );
+        }
+        for kind in [
+            "user",
+            "assistant_images",
+            "import_user",
+            "import_assistant",
+            "ai_started",
+            "ai_boundary",
+            "ai_delta",
+            "ai_steered",
+            "ai_fallback",
+            "assistant_part",
+            "assistant",
+            "ai_cancelled",
+            "ai_failed",
+        ] {
+            let target = Event {
+                kind: kind.to_owned(),
+                image_count: u32::from(kind == "assistant_images"),
+                chat_reactions: Some(v1::ChatReactions {
+                    changed: 2,
+                    reactions: Vec::new(),
+                }),
+                ..event()
+            };
+            let message = with(target);
+            let bytes = encode_envelope(&message).expect("eligible target");
+            assert_eq!(decode_envelope(&bytes), Ok(message));
+        }
+        for kind in [
+            "chat_react",
+            "ai_tool",
+            "result",
+            "post",
+            "settings_changed",
+        ] {
+            let mut target = if kind == "post" {
+                posted(kind, post())
+            } else {
+                event()
+            };
+            target.kind = kind.to_owned();
+            target.chat_reactions = Some(v1::ChatReactions {
+                changed: 2,
+                reactions: Vec::new(),
+            });
+            assert_eq!(
+                validate(&with(target)),
+                Err(WireError::InvalidField("chat_reactions"))
+            );
+        }
+        for target in [
+            Event {
+                session_id: 0,
+                ..event()
+            },
+            Event {
+                bot_id: 0,
+                ..event()
+            },
+        ] {
+            assert_eq!(
+                validate(&with(Event {
+                    chat_reactions: Some(v1::ChatReactions {
+                        changed: 2,
+                        reactions: Vec::new()
+                    }),
+                    ..target
+                })),
+                Err(WireError::InvalidField("chat_reactions"))
+            );
+        }
     }
 
     #[test]

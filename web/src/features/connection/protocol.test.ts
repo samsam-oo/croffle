@@ -195,6 +195,72 @@ describe("typed RPC messages", () => {
     ).toBe("");
   });
 
+  it("decodes long room emoji and distinguishes human and bot actor keys", () => {
+    const owner = "ab".repeat(16);
+    const room = create(EventSchema, {
+      cursor: 1n,
+      kind: "post",
+      sessionId: 1n,
+      text: "hi",
+      post: {
+        id: "cd".repeat(16),
+        author: owner,
+        roomSeq: 1n,
+        step: "message",
+        changed: 2n,
+        reactions: [
+          {
+            emoji: "🧑🏽‍❤️‍💋‍🧑🏻",
+            by: [owner, `${owner}:7`, `${owner}:9223372036854775807`],
+          },
+        ],
+      },
+    });
+    const decode = (value: typeof room) =>
+      decodeRpc(frame({ case: "event", value }));
+    expect(decode(room)).not.toBeNull();
+    const post = room.post;
+    if (post === undefined) throw new Error("missing room post");
+    for (const by of [
+      [owner, owner],
+      [`${owner}:0`],
+      [`${owner}:01`],
+      [`${owner}:-1`],
+      [`${owner}:9223372036854775808`],
+    ]) {
+      expect(
+        decode({
+          ...room,
+          post: {
+            ...post,
+            reactions: [
+              {
+                $typeName: "croffle.v1.PostReaction",
+                emoji: "👍",
+                by,
+              },
+            ],
+          },
+        }),
+      ).toBeNull();
+    }
+    expect(
+      decode({
+        ...room,
+        post: {
+          ...post,
+          reactions: [],
+          changed: 0n,
+          of: "ef".repeat(16),
+          authorBot: 7n,
+          emoji: "🧑🏽‍❤️‍💋‍🧑🏻",
+          on: true,
+        },
+        kind: "post_react",
+      }),
+    ).not.toBeNull();
+  });
+
   it("preserves exact event cursors and times", () => {
     const cursor = 2n ** 53n + 1n;
     expect(decodeRpc(event({ cursor }))?.payload).toMatchObject({

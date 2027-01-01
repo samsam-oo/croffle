@@ -751,6 +751,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0405](adr/0405-a-browser-proxy-per-bot.md) | A browser proxy per bot | proposed; a different proxy for each bot's browser, set in the app, owner-directed 2027-01-01; formats, sealed password, the loopback relay for proxies with a sign-in, no direct connection when a proxy fails, WebRTC only through the proxy and changes from the next start of the browser drafted; migration `0206`, no new table; engine, web client, browser service and nodes update; extends 0079 |
 | [0406](adr/0406-one-caddy-in-every-ingress-mode.md) | One Caddy in every ingress mode | proposed; one `caddy` service owner-directed 2027-01-01; mutually exclusive local-CA/public override files, Compose 2.24.4+, rejection of legacy profiles, preserved volumes and forced loopback plain app HTTP in public mode drafted; supersedes 0372 and amends 0015's service layout only |
 | [0407](adr/0407-run-the-rust-tests-with-nextest.md) | Run the Rust tests with nextest | proposed; `scripts/quality.sh` runs the Rust tests with cargo-nextest and the documentation tests with `cargo test --doc`, and CI installs a fixed version. Same tests, about 10 % less time in four measured pairs. Supersedes only item 4 of 0371 for the runner |
+| [0414](adr/0414-private-chat-reactions.md) | Private chat reactions | proposed; private reactions, natural bot use and any emoji owner-directed; event-log/RPC/tool details drafted; `0207` index, coordinated client upgrade, no new UI |
+| [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; extends 0403; no new UI |
 
 ## Adding an ADR
 

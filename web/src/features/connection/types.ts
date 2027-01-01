@@ -805,4 +805,6 @@ export interface Engine {
    * it has or gets from elsewhere; see `withChanges`. Absent (fixtures): none.
    */
   postChanges?: ReadonlyMap<string, readonly Event[]>;
+  /** Private reaction deltas retained for separately paged target messages. */
+  chatReactionChanges?: ReadonlyMap<bigint, readonly Event[]>;
 }

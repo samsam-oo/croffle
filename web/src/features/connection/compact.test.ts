@@ -6,6 +6,7 @@ import {
   type Event,
 } from "../../generated/croffle/v1/envelope_pb";
 import { compactReply, compactTurn } from "./compact";
+import { withChatReactions } from "./chatReactions";
 
 /** The bot answering in session 1. */
 const SPEAKER = { sessionId: 1n, botId: 4n };
@@ -64,6 +65,57 @@ describe("compactReply", () => {
     // Compacting again changes nothing.
     expect(rows(compactReply(kept, SPEAKER, true))).toEqual(rows(kept));
   });
+
+  it.each([
+    "ai_tool",
+    "approval_requested",
+    "ask_requested",
+    "assistant_images",
+    "notice_sent",
+  ])(
+    "preserves canonical reaction metadata on a legacy synthetic boundary before %s",
+    (kind) => {
+      const piece = event(3, "ai_delta", "there");
+      piece.chatReactions = {
+        $typeName: "croffle.v1.ChatReactions",
+        changed: 8n,
+        reactions: [
+          { $typeName: "croffle.v1.PostReaction", emoji: "👍", by: ["user"] },
+        ],
+      };
+      const kept = compactReply(
+        [
+          event(1, "ai_started"),
+          event(2, "ai_delta", "Hi "),
+          piece,
+          event(4, kind, "/time"),
+          event(5, "ai_delta", "Done"),
+          event(6, "assistant", "Hi thereDone"),
+        ],
+        SPEAKER,
+        true,
+      );
+      expect(kept.find(({ cursor }) => cursor === 3n)).toMatchObject({
+        kind: "ai_boundary",
+        text: "8",
+        chatReactions: piece.chatReactions,
+      });
+      expect(kept.some(({ kind }) => kind === "ai_delta")).toBe(false);
+      const delta = event(
+        9,
+        "chat_react",
+        '{"of":3,"emoji":"👍","on":true,"by":"bot"}',
+      );
+      expect(
+        withChatReactions(kept, new Map([[3n, [delta]]])).find(
+          ({ cursor }) => cursor === 3n,
+        )?.chatReactions,
+      ).toMatchObject({
+        changed: 9n,
+        reactions: [{ emoji: "👍", by: ["user", "bot"] }],
+      });
+    },
+  );
 
   it("marks where legacy pieces break around a gallery", () => {
     const kept = compactReply(
