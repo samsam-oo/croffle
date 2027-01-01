@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -6,6 +7,13 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use super::{Action, Agent, CRASH, IDLE, INVALID, PACKAGE, Result, VERSION};
+
+#[derive(Default)]
+struct Tool {
+    title: String,
+    completed: bool,
+    reported_diff: bool,
+}
 
 impl Agent {
     async fn request(&mut self, id: u64, method: &str, params: Value) -> Result<Value> {
@@ -61,8 +69,10 @@ impl Agent {
             // A leading slash is an adapter command (including /plugin), never a worker instruction.
             self.send(json!({"jsonrpc":"2.0","id":id,"method":"session/prompt","params":{"sessionId":self.session,"prompt":[{"type":"text","text":format!("Coding task. Ask via AskUserQuestion when needed.\n{task}")}]}})).await?;
             let mut message = String::new();
+            let mut tools = HashMap::new();
+            let mut plan = Vec::new();
             loop {
-                let frame = timeout(IDLE, self.receive())
+                let mut frame = timeout(IDLE, self.receive())
                     .await
                     .map_err(|_| "adapter_timeout")??;
                 let Some(method) = frame["method"].as_str() else {
@@ -94,15 +104,27 @@ impl Agent {
                                     self.event("message", &message).await?;
                                     message.clear();
                                 }
-                                self.tool(update).await?;
+                                self.tool(update, &mut tools).await?;
                             }
                             Some("plan") => {
-                                if let Some(entries) = update["entries"].as_array() {
-                                    for entry in entries.iter().take(64) {
+                                if let Some(Value::Array(entries)) =
+                                    frame.pointer_mut("/params/update/entries")
+                                {
+                                    entries.truncate(64);
+                                    for (index, entry) in entries.iter().enumerate() {
+                                        if plan.get(index) == Some(entry) {
+                                            continue;
+                                        }
                                         if let Some(text) = entry["content"].as_str() {
-                                            self.event("step", text).await?;
+                                            if let Some(status) = entry["status"].as_str() {
+                                                self.event("step", &format!("{status}: {text}"))
+                                                    .await?;
+                                            } else {
+                                                self.event("step", text).await?;
+                                            }
                                         }
                                     }
+                                    plan = std::mem::take(entries);
                                 }
                             }
                             _ => {}
@@ -131,7 +153,7 @@ impl Agent {
         }
         Ok(())
     }
-    async fn tool(&self, u: &Value) -> Result<()> {
+    async fn tool(&self, u: &Value, tools: &mut HashMap<String, Tool>) -> Result<()> {
         // The pinned adapter streams partial arguments (including proposed
         // edits) before authorization, then emits the actual patch separately.
         if u["sessionUpdate"] == "tool_call_update"
@@ -140,8 +162,31 @@ impl Agent {
         {
             return Ok(());
         }
-        if let Some(title) = u["title"].as_str() {
+        let id = u["toolCallId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512)
+            .ok_or(INVALID)?;
+        let tool = if let Some(tool) = tools.get_mut(id) {
+            tool
+        } else {
+            if tools.len() >= 4096 {
+                return Err("output_limit");
+            }
+            tools.entry(id.to_owned()).or_default()
+        };
+        if let Some(title) = u["title"].as_str()
+            && title != tool.title
+        {
+            if title.len() > 4096 {
+                return Err("output_limit");
+            }
             self.event("step", title).await?;
+            title.clone_into(&mut tool.title);
+        }
+        // The completion status and the resulting file diff can arrive in
+        // separate notifications. A preview or a failed edit changes no file.
+        if let Some(status) = u["status"].as_str() {
+            tool.completed = status == "completed";
         }
         if u["content"].as_array().is_none_or(Vec::is_empty)
             && let Some(output) = u["rawOutput"].as_str()
@@ -149,9 +194,11 @@ impl Agent {
             self.event("output", output).await?;
         }
         if let Some(content) = u["content"].as_array() {
+            let include_diffs = tool.completed && !tool.reported_diff;
             for item in content {
                 match item["type"].as_str() {
-                    Some("diff") => {
+                    Some("diff") if include_diffs => {
+                        tool.reported_diff = true;
                         let file = item["path"]
                             .as_str()
                             .filter(|s| s.len() <= 1024)

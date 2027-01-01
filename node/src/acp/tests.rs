@@ -21,12 +21,22 @@ function update(update){send({method:'session/update',params:{sessionId:'s',upda
  const task=await read();assert.equal(task.method,'session/prompt');assert.match(task.params.prompt[0].text,/first$/);
  if(mode==='crash')process.exit(2);
  if(mode==='oversize')return process.stdout.write('x'.repeat(4194304));
- update({sessionUpdate:'tool_call_update',rawInput:{file_path:'a'},content:[{type:'diff',path:'a',newText:'not yet approved'}]});
+ const edit={sessionUpdate:'tool_call_update',toolCallId:'edit'};
+ update({...edit,rawInput:{file_path:'a'},content:[{type:'diff',path:'a',newText:'not yet approved'}]});
  ask(20,'session/request_permission',{toolCall:{name:'Bash',rawInput:{command:'echo test'}},options:[{optionId:'always',kind:'allow_always'},{optionId:'once',kind:'allow_once'},{optionId:'no',kind:'reject_once'}]});
  const grant=await read();assert.equal(grant.id,20);assert.equal(grant.result.outcome.optionId,mode==='deny'?'no':'once');
  ask('form','elicitation/create',{mode:'form',message:'Which?',requestedSchema:{properties:{question_0:{type:'string',oneOf:[{const:'Vitest'}]},question_0_custom:{type:'string'}}}});
  const answer=await read();assert.equal(answer.id,'form');assert.equal(answer.result.content.question_0_custom,'Vitest');
- update({sessionUpdate:'tool_call_update',content:[{type:'diff',path:'a',oldText:'a\nb\nc',newText:'a\nx\ny\nc'},{type:'content',content:{type:'text',text:'가'.repeat(10000)}}]});
+ const plan=status=>update({sessionUpdate:'plan',entries:[{content:'Edit',status},{content:'Verify',status:'pending'}]});
+ plan('in_progress');plan('in_progress');plan('completed');
+ update({...edit,sessionUpdate:'tool_call',status:'pending',title:'Edit',rawInput:{}});
+ for(const rawInput of [{file_path:'a'},{file_path:'a',old_string:'b'}])update({...edit,title:'Edit a',rawInput});
+ update({...edit,title:'Edit a',rawInput:{file_path:'a',new_string:'x'},content:[{type:'diff',path:'a',newText:'unconfirmed'}]});
+ update({...edit,status:'in_progress',title:'Edit',content:[{type:'diff',path:'a',newText:'pending'}]});
+ update({...edit,status:'completed',title:'Edit'});
+ const patch={...edit,content:[{type:'diff',path:'a',oldText:'a\nb\nc',newText:'a\nx\ny\nc'}]};
+ update(patch);update(patch);
+ update({...edit,content:[{type:'content',content:{type:'text',text:'가'.repeat(10000)}}]});
  for(const text of ['all',' done'])update({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
  process.stdout.write('{"jsonrpc":');process.stdout.write('"2.0","id":'+task.id+',"result":{"stopReason":"end_turn"}}\n');
  const follow=await read();assert.match(follow.params.prompt[0].text,/second$/);assert.equal(follow.params.sessionId,'s');
@@ -77,6 +87,14 @@ async fn real_stdio_permissions_questions_diffs_and_warm_follow_up() {
             })
             .await
             .expect("answer");
+        for text in [
+            "in_progress: Edit",
+            "pending: Verify",
+            "completed: Edit",
+            "Edit",
+        ] {
+            assert_eq!(event(&mut w, "step").await["text"], text);
+        }
         let diff = event(&mut w, "diff").await;
         assert_eq!(
             diff,
