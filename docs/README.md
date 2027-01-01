@@ -801,6 +801,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0442](adr/0442-new-chat-composer-and-the-phone-keyboard.md) | New chat's composer at the bottom, and the phone's keyboard | proposed; owner directions 2027-01-01: on a phone New chat's large composer right above the keyboard, Enter adds a line on an iPhone and iPad, "Jump to latest" keeps the keyboard; an attached iPad keyboard, further fields and the place of errors drafted; amends 0377 and 0059 in part |
 | [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Backend/RPC/model contract only; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no new UI or verification claim |
 | [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; no activity UI |
+| [0440](adr/0440-active-account-links.md) | Active account links | proposed; owner-directed expiry, reuse and cancellation, active links only. Limits and claim receipts drafted; [RPC](rpc.md#active-account-links), migration `0223`, no management UI |
 
 ## Adding an ADR
 

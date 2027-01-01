@@ -6,7 +6,8 @@
 //!   other kind is `unauthorized` like an unknown one, counts against the
 //!   limiter, and stays unused. Owner setup and member invitations instead
 //!   return 422 until the recipient supplies both `username` and `name`.
-//!   Only those links accept these two extra fields. A member workspace
+//!   Only those links accept these two extra fields. Device requests may
+//!   include `claim_id`, required to spend a reusable link. A member workspace
 //!   that cannot be initialized gets 503 `member_setup_unavailable`.
 //! - `POST /api/nodes/pair` `{}` mints a single-use node pairing token,
 //!   valid for five minutes, and answers `{"token":"<pairing token>"}`. It
@@ -120,6 +121,8 @@ pub(crate) use croffle_engine_core::api::*;
 struct PairRequest {
     token: String,
     kind: Kind,
+    #[serde(default, deserialize_with = "crate::settings::present")]
+    claim_id: Option<String>,
     #[serde(default, deserialize_with = "crate::settings::present")]
     username: Option<String>,
     #[serde(default, deserialize_with = "crate::settings::present")]
@@ -319,7 +322,16 @@ pub(crate) async fn pair(
         (None, None) => None,
         _ => return http::fault(Fault::Invalid),
     };
-    match crate::accounts::routing::pair(&state, &body.token, body.kind, profile, from).await {
+    match crate::accounts::routing::pair(
+        &state,
+        &body.token,
+        body.kind,
+        profile,
+        from,
+        body.claim_id.as_deref(),
+    )
+    .await
+    {
         Ok(None) => http::json(
             StatusCode::UNPROCESSABLE_ENTITY,
             r#"{"error":"profile_required"}"#,

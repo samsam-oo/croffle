@@ -1,6 +1,8 @@
 # 0180 — Member invitations in Settings
 
 - Status: proposed
+- Item 2 superseded in part by [0440](0440-active-account-links.md)
+  (proposed): optional reuse and configurable expiry.
 - Item 1 superseded in part by [0210](0210-friends-across-engines.md)
   (proposed): Friends replaces Other engines for new conversations.
 - Date: 2026-12-26

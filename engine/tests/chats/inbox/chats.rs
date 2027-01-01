@@ -311,7 +311,17 @@ async fn upgrade_retires_the_picker_but_keeps_the_account_grants_and_history() {
         .expect("last schema with account choices");
     let server = TestServer::start(pool.clone()).await;
     let h = Harness { db, pool, server };
-    let d = Device::owner(&h).await;
+    // Seed the old device schema, not the current link protocol.
+    let key = "de".repeat(32);
+    let number = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) \
+         VALUES ('device', sha256(decode($1, 'hex'))) RETURNING id",
+    )
+    .bind(&key)
+    .fetch_one(&h.pool)
+    .await
+    .expect("legacy device");
+    let d = Device::authenticated(h.addr(), number, key).await;
     // This engine writes bots and events only to its own schema.
     let (bot, session): (i64, i64) = sqlx::query_as(
         "WITH bot AS ( \

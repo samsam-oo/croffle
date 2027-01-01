@@ -304,6 +304,7 @@ fn read_only(method: RpcMethod) -> bool {
     matches!(
         method,
         AccountsGet
+            | LinksList
             | SocialGet
             | FederationGet
             | BotsList
@@ -504,6 +505,7 @@ fn dispatch(
     match method {
         Unspecified => Box::pin(async { http::fault(Fault::Invalid) }),
         AccountsGet => Box::pin(accounts::api::get(state, headers!())),
+        LinksList => Box::pin(accounts::links::list(state, headers!())),
         AccountsChange => Box::pin(accounts::api::post(state, request)),
         SocialGet => Box::pin(accounts::social::get(state, headers!())),
         SocialChange => Box::pin(accounts::social::post(state, request)),

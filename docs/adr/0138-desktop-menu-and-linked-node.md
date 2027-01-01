@@ -1,6 +1,8 @@
 # 0138 — Desktop menu and linked node
 
 - Status: proposed
+- Disconnect superseded in part by [0440](0440-active-account-links.md)
+  (proposed): signing out revokes the active device and its linked node.
 - Date: 2026-12-24
 - Deciders: project owner
 - For server choice and pairing on Windows see the proposed

@@ -4,12 +4,12 @@
 use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
 use crate::accounts::Workspaces as _;
-use crate::auth::{self, Auth, Contact, Credentials, Kind};
+use crate::auth::{Auth, Contact, Credentials};
 use crate::http::AppState;
 use crate::{Fault, guard};
 
 // Includes the original workspace.
-const MAX_USERS: i64 = 16;
+pub(super) const MAX_USERS: i64 = 16;
 
 pub(super) type Tx = Transaction<'static, Postgres>;
 
@@ -83,7 +83,16 @@ impl Writer {
         Ok(())
     }
 
-    async fn manager(&mut self, me: &str) -> Result<bool, Fault> {
+    pub(super) async fn commit_workspace(self) -> Result<(), Fault> {
+        if let Some(local) = self.member {
+            local.commit().await?;
+        } else {
+            self.control.commit().await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn manager(&mut self, me: &str) -> Result<bool, Fault> {
         lock_users(&mut self.control).await?;
         sqlx::query_scalar(
             "SELECT role = 'owner' FROM croffle.users WHERE id = $1 AND provisioned \
@@ -94,27 +103,6 @@ impl Writer {
         .await?
         .ok_or(Fault::Forbidden)
     }
-}
-
-/// Only the person who already holds this device can add a device to the
-/// account. Commit the token in the workspace, not the directory.
-pub(super) async fn pair(state: &AppState, device: i64, me: &str) -> Result<String, Fault> {
-    let token = state.auth.credential().await?;
-    let mut tx = writer(state, device).await?;
-    sqlx::query(
-        "SELECT id FROM croffle.users WHERE id = $1 AND provisioned AND NOT suspended FOR SHARE",
-    )
-    .bind(me)
-    .fetch_optional(&mut *tx.control)
-    .await?
-    .ok_or(Fault::Forbidden)?;
-    let token = Auth::issue_in(tx.workspace(), Kind::Device, token).await?;
-    if let Some(local) = tx.member {
-        local.commit().await?;
-    } else {
-        tx.control.commit().await?;
-    }
-    Ok(token)
 }
 
 /// Serialize membership changes against each other and profile writes. Never
@@ -143,7 +131,7 @@ impl From<sqlx::Error> for SignupError {
     }
 }
 
-async fn capacity(conn: &mut PgConnection) -> Result<(), SignupError> {
+pub(super) async fn capacity(conn: &mut PgConnection) -> Result<(), SignupError> {
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.users")
         .fetch_one(conn)
         .await?;
@@ -151,24 +139,6 @@ async fn capacity(conn: &mut PgConnection) -> Result<(), SignupError> {
         return Err(Fault::Limited.into());
     }
     Ok(())
-}
-
-pub(super) async fn invite(state: &AppState, device: i64, me: &str) -> Result<String, SignupError> {
-    let mut tx = writer(state, device).await?;
-    tx.manager(me).await?;
-    capacity(&mut tx.control).await?;
-    let token = auth::secret()?;
-    sqlx::query(
-        "WITH pruned AS (DELETE FROM croffle.member_invites WHERE expires_at <= now()) \
-         INSERT INTO croffle.member_invites (hash, invited_by, expires_at) \
-         VALUES ($1, $2, clock_timestamp() + interval '5 minutes')",
-    )
-    .bind(auth::digest(&token).as_slice())
-    .bind(me)
-    .execute(&mut *tx.control)
-    .await?;
-    tx.commit().await?;
-    Ok(hex::encode(token))
 }
 
 pub(super) enum Invitation {
@@ -186,7 +156,7 @@ pub(super) async fn pending(
          UNION ALL \
          SELECT false FROM croffle.member_invites i \
          JOIN croffle.users u ON u.id = i.invited_by \
-         WHERE i.hash = $1 AND i.expires_at > clock_timestamp() \
+         WHERE i.hash = $1 AND (i.expires_at IS NULL OR i.expires_at > clock_timestamp()) \
          AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin')",
     )
     .bind(hash.as_slice())
@@ -232,11 +202,26 @@ async fn claim_owner(
 /// Lock the single unpublished workspace across initialization, not
 /// the directory. A cancelled request leaves neither a username nor a slot
 /// behind. Recheck the invitation after waiting for any earlier redemption.
-async fn stage(tx: &mut Tx, hash: &[u8; 32], username: &str) -> Result<String, SignupError> {
+async fn stage(
+    tx: &mut Tx,
+    hash: &[u8; 32],
+    username: &str,
+    claim: Option<&[u8; 32]>,
+) -> Result<String, SignupError> {
     let id: String = sqlx::query_scalar("SELECT id FROM croffle.member_setup FOR UPDATE")
         .fetch_one(&mut **tx)
         .await?;
-    if !matches!(pending(&mut **tx, hash).await?, Some(Invitation::Member)) {
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM croffle.member_invites i JOIN croffle.users u ON u.id = i.invited_by \
+         WHERE i.hash = $1 AND (expires_at IS NULL OR expires_at > clock_timestamp()) \
+         AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin') \
+         AND (NOT reusable OR ($2::bytea IS NOT NULL AND NOT $2 = ANY(claim_hashes))))",
+    )
+    .bind(hash.as_slice())
+    .bind(claim.map(<[u8; 32]>::as_slice))
+    .fetch_one(&mut **tx)
+    .await?;
+    if !valid {
         return Err(Fault::Unauthorized.into());
     }
     let taken: bool = sqlx::query_scalar(
@@ -260,6 +245,7 @@ pub(super) async fn join(
     handle: &str,
     name: &str,
     from: Contact,
+    claim: Option<[u8; 32]>,
 ) -> Result<Credentials, SignupError> {
     let username = username(handle)?;
     let name = display_name(name)?;
@@ -274,7 +260,7 @@ pub(super) async fn join(
     let live = accounts.live()?;
     let _setup = live.provisioning.lock().await;
     let mut tx = accounts.control().begin().await?;
-    let id = stage(&mut tx, hash, &username).await?;
+    let id = stage(&mut tx, hash, &username, claim.as_ref()).await?;
     let workspace = accounts
         .load(&id, false)
         .await
@@ -299,12 +285,21 @@ pub(super) async fn join(
 
     lock_users(&mut tx).await?;
     let inviter: String = sqlx::query_scalar(
-        "DELETE FROM croffle.member_invites i USING croffle.users u \
-         WHERE i.hash = $1 AND i.expires_at > clock_timestamp() AND u.id = i.invited_by \
-         AND u.provisioned AND NOT u.suspended AND u.role IN ('owner', 'admin') \
-         RETURNING i.invited_by",
+        "WITH eligible AS MATERIALIZED (\
+             SELECT i.hash FROM croffle.member_invites i JOIN croffle.users u ON u.id = i.invited_by \
+             WHERE i.hash = $1 AND u.provisioned AND NOT u.suspended \
+             AND u.role IN ('owner', 'admin') FOR UPDATE OF i), \
+         spent AS (DELETE FROM croffle.member_invites i USING eligible e \
+             WHERE i.hash = e.hash AND NOT reusable \
+             AND (expires_at IS NULL OR expires_at > clock_timestamp()) RETURNING invited_by), \
+         reused AS (UPDATE croffle.member_invites i SET claim_hashes = array_append(claim_hashes, $2) \
+             FROM eligible e WHERE i.hash = e.hash AND reusable AND $2::bytea IS NOT NULL \
+             AND NOT $2 = ANY(claim_hashes) AND (expires_at IS NULL OR expires_at > clock_timestamp()) \
+             RETURNING invited_by) \
+         SELECT invited_by FROM spent UNION ALL SELECT invited_by FROM reused",
     )
     .bind(hash.as_slice())
+    .bind(claim.as_ref().map(<[u8; 32]>::as_slice))
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Fault::Unauthorized)?;
@@ -332,6 +327,9 @@ pub(super) async fn join(
         tx.commit().await?;
         for participant in viewers {
             accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
+            if participant != id {
+                accounts.changed(&participant, croffle_proto::v1::RpcMethod::LinksList);
+            }
         }
         if let Err(fault) = accounts.refresh(&id).await {
             // The device is active. Do not discard its only copy of the key.
@@ -382,6 +380,31 @@ pub(super) async fn manage(
                 .bind(value)
                 .execute(&mut *tx.control)
                 .await?;
+            if value {
+                sqlx::query("DELETE FROM croffle.member_invites WHERE invited_by = $1")
+                    .bind(&user)
+                    .execute(&mut *tx.control)
+                    .await?;
+                // The locked directory row, not a caller-supplied scope, determines
+                // which workspace to clear. Resume must not resurrect any link.
+                if !primary {
+                    sqlx::query("SELECT set_config('croffle.workspace', $1, true)")
+                        .bind(&user)
+                        .execute(&mut *tx.control)
+                        .await?;
+                }
+                sqlx::query("DELETE FROM croffle.pairing_tokens")
+                    .execute(&mut *tx.control)
+                    .await?;
+                sqlx::query("DELETE FROM croffle.linked_node_invites")
+                    .execute(&mut *tx.control)
+                    .await?;
+                if !primary {
+                    sqlx::query("SET LOCAL croffle.workspace = 'primary'")
+                        .execute(&mut *tx.control)
+                        .await?;
+                }
+            }
             // Losing the HTTP client during COMMIT must not leave a suspended
             // workspace with its workers still running.
             let accounts = state.accounts.clone();
@@ -390,6 +413,7 @@ pub(super) async fn manage(
                 tx.commit().await?;
                 for participant in viewers {
                     accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
+                    accounts.changed(&participant, croffle_proto::v1::RpcMethod::LinksList);
                 }
                 accounts.refresh(&user).await
             })
@@ -420,6 +444,12 @@ pub(super) async fn manage(
             .await?
             .ok_or(Fault::Conflict)?;
     }
+    if next == "member" {
+        sqlx::query("DELETE FROM croffle.member_invites WHERE invited_by = $1")
+            .bind(&user)
+            .execute(&mut *tx.control)
+            .await?;
+    }
     if next == "owner" {
         sqlx::query("UPDATE croffle.users SET role = 'admin' WHERE id = $1")
             .bind(me)
@@ -437,6 +467,9 @@ pub(super) async fn manage(
         state
             .accounts
             .changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
+        state
+            .accounts
+            .changed(&participant, croffle_proto::v1::RpcMethod::LinksList);
     }
     Ok(())
 }

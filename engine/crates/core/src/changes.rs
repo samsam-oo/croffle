@@ -113,6 +113,15 @@ pub async fn account_viewers(
     .await?)
 }
 
+/// All accounts that can inspect and cancel member invitations.
+pub async fn managers(db: &mut sqlx::PgConnection) -> Result<Vec<String>, crate::Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM croffle.users WHERE provisioned AND NOT suspended AND role IN ('owner', 'admin')",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
 fn affected(method: RpcMethod) -> &'static [RpcMethod] {
     use RpcMethod::*;
     match method {
@@ -205,6 +214,7 @@ fn affected(method: RpcMethod) -> &'static [RpcMethod] {
         // Read-side signals may also be published directly by autonomous
         // producers. This allowlist prevents mutation methods on the wire.
         AccountsGet => &[AccountsGet],
+        LinksList => &[LinksList],
         SocialGet => &[SocialGet],
         FederationGet => &[FederationGet],
         BotsList => &[BotsList],

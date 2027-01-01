@@ -1,8 +1,8 @@
 //! Pairing and device authentication.
 //!
-//! The operator issues a one-time pairing token for a device or a node.
-//! Redeeming it, once, before it expires, and only as the kind it was
-//! issued for, creates a device row of that kind and returns that device's
+//! Operator and node tokens are single-use. A device may also issue
+//! reusable sign-in links. Each distinct successful claim, only as the
+//! kind issued, creates a device row of that kind and returns that device's
 //! key. Later requests present the key. Tokens and keys are 64 lowercase
 //! hex characters: 32 random bytes in the original workspace; in other
 //! workspaces an eight-byte route followed by 24 random bytes. Only the
@@ -12,8 +12,8 @@
 //!
 //! Redemption attempts are rate limited per source address in fixed
 //! windows stored in the database, so the limit holds across requests and
-//! engine instances. Devices in the app may also mint node tokens, never
-//! device tokens; at most [`MAX_NODE_INVITES`] of those can be unexpired
+//! engine instances. Devices in the app may also mint node tokens;
+//! at most [`MAX_NODE_INVITES`] of those can be unexpired
 //! at once. Nothing here logs.
 //!
 //! A device may have one linked node, the node of its own computer. Only an
@@ -320,28 +320,45 @@ impl Auth {
     /// minutes. Expired tokens are pruned at the same time.
     pub async fn issue(&self, kind: Kind) -> Result<String, Fault> {
         let token = self.credential().await?;
-        let mut conn = self.pool.begin().await?;
-        let issued = Self::issue_in(&mut conn, kind, token).await?;
-        conn.commit().await?;
-        Ok(issued)
-    }
-
-    /// Stores a routed credential inside the caller's device/invitation lock.
-    pub async fn issue_in(
-        conn: &mut sqlx::PgConnection,
-        kind: Kind,
-        token: [u8; SECRET_BYTES],
-    ) -> Result<String, Fault> {
+        let mut tx = self.issuance().await?;
         sqlx::query(
             "WITH pruned AS (DELETE FROM croffle.pairing_tokens WHERE expires_at <= now()) \
-             INSERT INTO croffle.pairing_tokens (hash, kind, expires_at) \
-             VALUES ($1, $2, now() + interval '5 minutes')",
+             INSERT INTO croffle.pairing_tokens (hash, kind, created_at, expires_at) \
+             VALUES ($1, $2, now(), now() + interval '5 minutes')",
         )
         .bind(digest(&token).as_slice())
         .bind(kind.as_str())
-        .execute(conn)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(hex::encode(token))
+    }
+
+    // Serialize with suspension even if it races the credential lookup.
+    // Only the trusted pool binding can select a member workspace.
+    async fn issuance(&self) -> Result<Transaction<'static, Postgres>, Fault> {
+        let mut tx = self.pool.begin().await?;
+        let member = self.pool.member_id();
+        if member.is_some() {
+            sqlx::query("SET LOCAL croffle.workspace = 'primary'")
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "SELECT FROM croffle.users WHERE provisioned AND NOT suspended AND \
+             (id = $1 OR ($1 IS NULL AND is_primary)) FOR SHARE",
+        )
+        .bind(member)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Fault::Forbidden)?;
+        if let Some(id) = member {
+            sqlx::query("SELECT set_config('croffle.workspace', $1, true)")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Ok(tx)
     }
 
     /// Creates a single-use node pairing token for a device in the app,
@@ -350,15 +367,17 @@ impl Auth {
     /// still unexpired. Expired tokens are pruned first.
     pub async fn invite_node(&self, device: i64) -> Result<String, Fault> {
         let token = self.credential().await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.issuance().await?;
         lock_devices(&mut tx, &[device]).await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(INVITE_LOCK)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM croffle.pairing_tokens WHERE expires_at <= now()")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM croffle.pairing_tokens WHERE kind = 'node' AND expires_at <= now()",
+        )
+        .execute(&mut *tx)
+        .await?;
         let outstanding: i64 =
             sqlx::query_scalar("SELECT count(*) FROM croffle.pairing_tokens WHERE kind = 'node'")
                 .fetch_one(&mut *tx)
@@ -367,10 +386,11 @@ impl Auth {
             return Err(Fault::Limited);
         }
         sqlx::query(
-            "INSERT INTO croffle.pairing_tokens (hash, kind, expires_at) \
-             VALUES ($1, 'node', now() + interval '5 minutes')",
+            "INSERT INTO croffle.pairing_tokens (hash, kind, issued_by_device, created_at, expires_at) \
+             VALUES ($1, 'node', $2, now(), now() + interval '5 minutes')",
         )
         .bind(digest(&token).as_slice())
+        .bind(device)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -398,7 +418,7 @@ impl Auth {
     /// tokens do not count towards [`MAX_NODE_INVITES`].
     pub async fn invite_linked_node(&self, device: i64) -> Result<String, Fault> {
         let token = self.credential().await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.issuance().await?;
         // The lock on the device puts its invites, redemptions, and
         // revocation in one order.
         let node: bool = sqlx::query_scalar(
@@ -450,7 +470,7 @@ impl Auth {
         let from = from.into();
         self.admit(from.ip).await?;
         let hash = decode(token).ok_or(Fault::Unauthorized)?;
-        self.redeem_admitted(&hash, kind, from).await
+        self.redeem_admitted(&hash, kind, from, None).await
     }
 
     /// Pair inside the signup transaction without an intermediate token.
@@ -485,6 +505,7 @@ impl Auth {
         hash: &[u8; 32],
         kind: Kind,
         Contact { ip, client }: Contact,
+        claim: Option<[u8; 32]>,
     ) -> Result<Credentials, Fault> {
         // A suspended account must not reveal whether a token is valid or
         // spend it. Device keys, in contrast, are checked before suspension.
@@ -492,32 +513,63 @@ impl Auth {
             Fault::Forbidden => Fault::Unauthorized,
             other => other,
         })?;
-        // Deleting the token and inserting the device in one statement
-        // makes the redemption atomic: of concurrent attempts, only the
-        // one whose DELETE removes the row inserts a device.
-        let id: Option<i64> = sqlx::query_scalar(
-            "WITH token AS ( \
-                 DELETE FROM croffle.pairing_tokens \
-                 WHERE hash = $1 AND kind = $2 AND expires_at > now() RETURNING kind) \
-             INSERT INTO croffle.devices (kind, key_hash, last_ip, client) \
-             SELECT kind, $3, CAST($4::text AS inet), \
-                    CASE WHEN kind = 'device' THEN $5::text END \
-             FROM token \
-             RETURNING id",
+        // Lock before checking the clock. The claim receipt and the new
+        // device commit together, so retries cannot issue a second key.
+        let mut tx = self.pool.begin().await?;
+        let reusable: Option<bool> = sqlx::query_scalar(
+            "SELECT reusable FROM croffle.pairing_tokens WHERE hash = $1 AND kind = $2 FOR UPDATE",
         )
         .bind(hash.as_slice())
         .bind(kind.as_str())
-        .bind(digest(&key).as_slice())
-        .bind(ip.to_canonical().to_string())
-        .bind(client.map(|client| client.to_string()))
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
-        let id = match (id, kind) {
-            (Some(id), _) => id,
-            (None, Kind::Node) => self.redeem_linked(hash, &digest(&key), ip).await?,
-            (None, Kind::Device) => return Err(Fault::Unauthorized),
+        let id = if let Some(reusable) = reusable {
+            let spent = if reusable {
+                let claim = claim.ok_or(Fault::Unauthorized)?;
+                sqlx::query(
+                    "UPDATE croffle.pairing_tokens SET claim_hashes = array_append(claim_hashes, $2) \
+                     WHERE hash = $1 AND (expires_at IS NULL OR expires_at > clock_timestamp()) \
+                     AND NOT $2 = ANY(claim_hashes)",
+                )
+                .bind(hash.as_slice())
+                .bind(claim.as_slice())
+                .execute(&mut *tx)
+                .await?
+            } else {
+                sqlx::query(
+                    "DELETE FROM croffle.pairing_tokens WHERE hash = $1 \
+                     AND (expires_at IS NULL OR expires_at > clock_timestamp())",
+                )
+                .bind(hash.as_slice())
+                .execute(&mut *tx)
+                .await?
+            };
+            if spent.rows_affected() != 1 {
+                return Err(Fault::Unauthorized);
+            }
+            let id = sqlx::query_scalar(
+                "INSERT INTO croffle.devices (kind, key_hash, last_ip, client) \
+                 VALUES ($1, $2, CAST($3::text AS inet), CASE WHEN $1 = 'device' THEN $4::text END) \
+                 RETURNING id",
+            )
+            .bind(kind.as_str())
+            .bind(digest(&key).as_slice())
+            .bind(ip.to_canonical().to_string())
+            .bind(client.map(|client| client.to_string()))
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            id
+        } else if kind == Kind::Node {
+            tx.rollback().await?;
+            self.redeem_linked(hash, &digest(&key), ip).await?
+        } else {
+            return Err(Fault::Unauthorized);
         };
         crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
+        if kind == Kind::Device {
+            crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::LinksList);
+        }
         if kind == Kind::Node {
             crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::NodesList);
             crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::LinkedNodeGet);
@@ -678,7 +730,7 @@ impl Auth {
     /// Revokes a device or node for good, by the operator or from the app
     /// by an authenticated device: deletes its row, key digest and details
     /// included, and with a node its grant, with a device its linked node
-    /// and the account's outstanding pairing links and member invitations.
+    /// and links it issued, including any with unknown pre-upgrade issuers.
     /// Its ID stays only as an actor in history. Repeating it, also
     /// concurrently, succeeds again; an ID that was never paired is
     /// `Invalid`.
@@ -720,8 +772,10 @@ impl Auth {
         if scheduled {
             events::append_in(&mut tx, device_id, events::schedules_changed()).await?;
         }
+        let mut managers = Vec::new();
         if device {
-            sqlx::query("DELETE FROM croffle.pairing_tokens")
+            sqlx::query("DELETE FROM croffle.pairing_tokens WHERE issued_by_device = $1 OR created_at IS NULL")
+                .bind(device_id)
                 .execute(&mut *tx)
                 .await?;
             let account = crate::accounts::member_id(&self.pool);
@@ -730,15 +784,28 @@ impl Auth {
             sqlx::query("SET LOCAL croffle.workspace = 'primary'")
                 .execute(&mut *tx)
                 .await?;
-            sqlx::query(
+            let removed = sqlx::query(
                 "DELETE FROM croffle.member_invites \
-                 WHERE invited_by = COALESCE($1, (SELECT id FROM croffle.users WHERE is_primary))",
+                 WHERE invited_by = COALESCE($1, (SELECT id FROM croffle.users WHERE is_primary)) \
+                 AND (issued_by_device = $2 OR issued_by_device IS NULL)",
             )
             .bind(account)
+            .bind(device_id)
             .execute(&mut *tx)
             .await?;
+            if removed.rows_affected() > 0 {
+                managers = crate::changes::managers(&mut tx).await?;
+            }
         }
         tx.commit().await?;
+        if device {
+            crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::LinksList);
+            if let Some(accounts) = &self.accounts {
+                for id in managers {
+                    accounts.changed(&id, croffle_proto::v1::RpcMethod::LinksList);
+                }
+            }
+        }
         if known {
             crate::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DeviceRevoke);
             Ok(())
