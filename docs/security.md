@@ -3118,6 +3118,29 @@ risks:
   `deploy/compose.isolated.yaml` does not cover this container. Limit it
   with [host firewall rules](ai-engines.md#restricting-egress) for the
   `<project>_browser` subnet, including on Dokploy.
+- <a id="browser-proxy"></a>**Proxy of a bot**
+  ([ADR 0405](adr/0405-a-browser-proxy-per-bot.md), proposed). A bot's browser can
+  use a proxy of its own: `http`, `https` or `socks5`, with a user name and
+  password for the first two. Any paired device in the workspace can set it; bots
+  have no tool for it.
+  - With a proxy, Chromium reaches only the proxy's address. Loopback, link-local
+    and unspecified addresses stay refused, other direct connections find no
+    address, and WebRTC sends nothing past the proxy. If the proxy fails, no page
+    opens. A change applies when the browser starts the next time; until then it
+    goes on as before, also directly.
+  - **The proxy's operator** sees which sites the bot opens and can read and change
+    plain `http` pages. What the proxy's network reaches, private addresses and
+    names that lead to them included, the bot reaches too. croffle can't limit that.
+  - The proxy can't be the computer that the browser runs on. It can be in
+    its LAN. Between the browser and an `http` or `socks5` proxy, nothing is
+    encrypted that isn't encrypted by the site, and neither is the sign-in of
+    an `http` one. Prefer `https` outside your own network.
+  - The password is a sealed file, `browser-proxies/` in the AI home, under a key of
+    its own. It goes to the browser service over its private socket, or **to the
+    node, in clear on a plain `http` node link**. There a relay on a loopback port
+    adds it to what Chromium sends. Chromium, agent-browser and sites never get it.
+    Other programs on that computer can use the relay, without seeing the
+    password, while the browser runs.
 - **Stored sign-ins.** The `browser-profiles` volume, or a node's profile
   directory, holds live cookies, not encrypted by croffle. Treat it as a
   secret. Stopping the service or revoking a node does not delete it, and

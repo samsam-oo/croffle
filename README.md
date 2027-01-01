@@ -6640,6 +6640,17 @@ connection gets fewer pictures, but always the latest. After you open or switch
 a page, clicks wait until you see it (proposed
 [ADR 0305](docs/adr/0305-real-time-live-browser-view.md)).
 
+**A proxy for one bot.** In Settings → Bot settings, choose the bot and enter an
+address under "Browser proxy", such as `http://proxy.example.com:8080`, and the
+user name and password if it needs them. `http`, `https` and `socks5` work;
+`socks5` only without a password. Left empty, the browser connects directly. Only
+this bot's browser uses it, on a node too. A change applies the next time the
+browser starts, which is after 10 minutes without use. If the proxy does not
+answer, pages don't open; the bot never goes around it. The browser service and
+nodes need this version: older ones refuse to work for a bot with a proxy
+(proposed [ADR 0405](docs/adr/0405-a-browser-proxy-per-bot.md); see
+[what the proxy sees](docs/security.md#browser-proxy)).
+
 **Unused views end.** After 10 minutes in which neither the bot nor a person did
 anything in the browser, the view ends on every device. The small one closes;
 the large one says so and offers "Reconnect". Only watching doesn't count. If

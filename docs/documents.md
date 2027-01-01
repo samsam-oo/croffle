@@ -1115,6 +1115,8 @@ the one exception to document ownership, not to workspace scope.
 | `sources` | `id` | `{"items":[…]}` of available source messages |
 | `edit` | `id`, `version`, `content` | Updated document |
 | `forget` | `id`, `version` | `{}` after archiving or clearing as [above](#check-or-correct-a-memory) |
+| `proxy` | none | The [browser proxy](security.md#browser-proxy): `{"server":…,"username":…,"has_password":…}`, `server` empty for none; never the password |
+| `save_proxy` | `server`, `username`, optional `password` | The same. An empty `server` removes it. Without `password` the saved one stays, only for the same `server` and `username`; `""` means none |
 
 **Identity.** Names follow bot creation rules (1–64 characters, no
 control characters). `photo` is a base64 JPEG without a data URL prefix,

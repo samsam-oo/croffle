@@ -38,6 +38,17 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **A browser proxy per bot** (owner-directed 2027-01-01; details drafted in
+  proposed [ADR 0405](docs/adr/0405-a-browser-proxy-per-bot.md)): each bot's
+  browser can have its own `http`, `https` or `socks5` proxy, set in Settings →
+  Bot settings, on the default browser and on nodes. Empty is a direct
+  connection. The password is sealed and never shown again. A failing proxy is an
+  error, never a direct connection. A change applies when the browser starts the
+  next time. Migration `0206`, no new table. Engine, web client, browser service
+  and nodes update together; an older browser refuses a bot with a proxy. Tried
+  by hand with the browser service, a real Chromium and local test proxies. A
+  real proxy provider, a real node, macOS and the native apps are unverified.
+
 - **One PostgreSQL database for all local workspaces** (owner-directed
   2026-12-31; details proposed in
   [ADR 0373](docs/adr/0373-workspace-row-security.md)): migration `0190`
