@@ -134,6 +134,9 @@ start_postgres() {
   # 3000 locks. Tests that migrate from an empty database run it side by side,
   # one per test thread, which the default of 64 locks per transaction cannot
   # hold (SQLSTATE 53200).
+  # Every test runs one or more engines, each with a pool of its own. Together
+  # they need more than the default of 100 connections; one refused (SQLSTATE
+  # 53300) makes a test of linked servers time out now and then.
   cat >>"$data/postgresql.conf" <<EOF
 
 # croffle quality runner: throwaway local test cluster
@@ -145,6 +148,7 @@ fsync = off
 synchronous_commit = off
 full_page_writes = off
 max_locks_per_transaction = 1024
+max_connections = 400
 EOF
   "$pg_bin/pg_ctl" --pgdata="$data" --log="$pg_tmp/postgres.log" --wait --timeout=60 --silent start ||
     fail "PostgreSQL did not start"
