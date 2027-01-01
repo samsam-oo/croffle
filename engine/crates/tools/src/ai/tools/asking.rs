@@ -105,9 +105,8 @@ pub fn split(action: &str) -> Option<&str> {
     (verb == "/ask").then_some(body)
 }
 
-// Fingerprint and fence before dispatch, including calls with an uncertain
-// or failed outcome. Only an inherited continuation refuses an identical
-// attempt; intentional repetitions within one turn retain their behavior.
+// Fence before dispatch. Only an inherited continuation refuses an
+// identical successful or uncertain call.
 #[derive(Default)]
 pub(super) struct Effects {
     calls: Vec<u8>,
@@ -160,6 +159,26 @@ pub(super) async fn before_effect(
     }
     effects.calls.extend_from_slice(&id);
     effects.checkpoint(context).await
+}
+
+/// Remove one failed attempt, preserving any identical successful call.
+/// Checkpointing still sets restart_blocked even if no digests remain.
+pub(super) async fn failed_effect(
+    context: &Context<'_>,
+    focus: &Focus,
+    id: Identity,
+) -> Result<(), Fault> {
+    let mut effects = focus.effects.lock().await;
+    if let Some(index) = effects
+        .calls
+        .chunks_exact(id.len())
+        .rposition(|old| old == id)
+    {
+        let start = index * id.len();
+        effects.calls.drain(start..start + id.len());
+        effects.checkpoint(context).await?;
+    }
+    Ok(())
 }
 
 /// Unlike scheduling lanes or MCP read hints, this small allowlist is an

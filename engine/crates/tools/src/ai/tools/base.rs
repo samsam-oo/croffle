@@ -528,9 +528,23 @@ pub async fn execute_classified(
         return perform(context, focus, action).await;
     };
     asking::before_effect(context, focus, effect).await?;
-    // A returned fault, including a failed script or output validation,
-    // cannot prove that no external effect occurred. Keep the reservation.
-    perform(context, focus, action).await
+    let outcome = perform(context, focus, action).await;
+    // A definite failure releases the card's reservation, not the turn's
+    // restart fence. Lost replies and uncertain deliveries keep both.
+    let failed = match &outcome {
+        Err(fault) => *fault != Fault::Unavailable,
+        Ok(output) => match action.split_ascii_whitespace().next() {
+            Some(verb) if verb == "/run" || verb.starts_with("/run@") => {
+                shell::proves_failure(&output.text)
+            }
+            Some("/job") => output.text.starts_with("error: "),
+            _ => false,
+        },
+    };
+    if failed {
+        asking::failed_effect(context, focus, effect).await?;
+    }
+    outcome
 }
 
 async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<ToolOutput, Fault> {

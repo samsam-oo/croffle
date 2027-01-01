@@ -1588,7 +1588,7 @@ async fn each_bot_has_its_own_asking_mode() {
 }
 
 #[tokio::test]
-async fn restart_fence_and_waiting_card_share_snapshot_even_when_command_reports_failure() {
+async fn definite_failure_releases_the_card_reservation_but_not_the_restart_fence() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let card = Card::new(
         &setup,
@@ -1619,8 +1619,7 @@ async fn restart_fence_and_waiting_card_share_snapshot_even_when_command_reports
             .any(|id| id == tools::identity(action))
     );
 
-    // A script may write first and fail later; its result cannot erase
-    // the checkpoint inherited by the late-answer continuation.
+    // An explicit later answer can retry. Startup cannot replay the turn.
     setup
         .link
         .answer(id, "partial\n[exit status 1]", false)
@@ -1629,20 +1628,22 @@ async fn restart_fence_and_waiting_card_share_snapshot_even_when_command_reports
         finished(command).await,
         Ok("partial\n[exit status 1]".to_owned())
     );
-    let prior: Vec<u8> =
-        sqlx::query_scalar("SELECT prior_calls FROM croffle.asking WHERE request_id = $1")
-            .bind(&card.id)
-            .fetch_one(setup.pool())
-            .await
-            .expect("retained attempt");
-    let mut resumed = Focus::default();
-    resumed.resume_after(&prior);
-    assert_eq!(
-        tools::execute(&setup.context(), &resumed, action)
-            .await
-            .map(|output| output.text),
-        Err(Fault::Conflict),
-        "a failed script is not proof that it did nothing",
+    let (blocked, prior): (bool, Vec<u8>) = sqlx::query_as(
+        "SELECT t.restart_blocked, a.prior_calls FROM croffle.event_records t \
+         JOIN croffle.asking a ON a.turn = t.cursor WHERE a.request_id = $1",
+    )
+    .bind(&card.id)
+    .fetch_one(setup.pool())
+    .await
+    .expect("failure checkpoint");
+    assert!(
+        blocked,
+        "a failed script may already have changed external state"
+    );
+    assert!(
+        !prior
+            .chunks_exact(tools::identity(action).len())
+            .any(|id| id == tools::identity(action))
     );
     post(&setup, &setup.other.key, &card.cancel())
         .await

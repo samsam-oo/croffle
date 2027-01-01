@@ -65,11 +65,10 @@ settings, browser/desktop inputs and side channels. An error does not
 clear the turn's fence: scripts can fail after partial effects. Question
 cards receive the same digest snapshot in that transaction, including
 concurrent calls, so a crash cannot lose an effect between checkpoints.
-Identities also remain after returned errors: unlike the earlier
-relaxation in 0431, neither a failed script nor a post-dispatch validation
-error proves that no effect happened. Same-turn intentional retries remain
-possible; inherited late-answer continuations conservatively refuse an
-identical attempted operation.
+As in 0431, a refusal or definite command failure releases that attempt's
+reservation for a later user answer, subject to normal permissions.
+Successful or uncertain calls remain blocked. This never clears the
+turn's restart fence: automatic recovery cannot retry a failed script.
 
 A fenced interrupted turn is never replayed as its original request.
 Instead its bot receives a separate **interrupted-unknown** inspection and
