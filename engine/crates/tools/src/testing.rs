@@ -2,10 +2,8 @@
 //! chats, [`Screen`], for a bot that takes screenshots, and [`codex`], for one
 //! that has pictures made.
 
-use std::fs;
 use std::net::IpAddr;
 use std::ops::Deref;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -271,8 +269,7 @@ say '{"id":4,"result":{"turn":{"id":"t1"}}}'
     let script = SCRIPT
         .replace("@DIR@", &dir.display().to_string())
         .replace("@THREAD@", "01a28f30-ce1f-78d3-acd1-04c36eeec3c9");
-    fs::write(&cli, script).expect("write the fake CLI");
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("chmod");
+    croffle_engine_core::testing::program(&cli, &script);
     cli
 }
 

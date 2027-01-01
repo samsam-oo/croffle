@@ -1018,6 +1018,7 @@ mod tests {
 
     use super::super::cua::Computer;
     use super::*;
+    use crate::test_program::program;
     use crate::wire::SCREEN;
 
     const OWN: &str = r#"{"source":{"attribution":"driver-daemon"}}"#;
@@ -1133,13 +1134,10 @@ esac"#;
         }
 
         fn script(&self, name: &str, body: &str) {
-            let path = self.path(name);
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\ndir=\"$(dirname \"$0\")\"\n{body}\n"),
-            )
-            .expect("script");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+            program(
+                &self.path(name),
+                &format!("#!/bin/sh\ndir=\"$(dirname \"$0\")\"\n{body}\n"),
+            );
         }
 
         fn tools(&self) -> Tools {

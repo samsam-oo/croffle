@@ -837,8 +837,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn titles_survive_stalled_enrichment() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let dir = tempfile::tempdir().expect("fixture");
         let program = dir.path().join("op");
         let rows = json!([{
@@ -848,8 +846,7 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n[ \"$2\" = list ] || exec sleep 60\ncat >/dev/null\nprintf '%s' '{rows}'\n"
         );
-        std::fs::write(&program, script).expect("write fixture");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        crate::test_program::program(&program, &script);
         let config = Config::from([("token".into(), "fixture".into())]);
         let others = Browse::OtherLogins {
             origin: ORIGIN.into(),

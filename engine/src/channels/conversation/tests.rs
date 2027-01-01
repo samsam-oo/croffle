@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -304,8 +303,7 @@ impl Live {
         let script = CLAUDE
             .replace("@DIR@", &dir.path().display().to_string())
             .replace("@ANSWER@", answer);
-        fs::write(&cli, script).expect("write the fake CLI");
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("chmod");
+        croffle_engine_core::testing::program(&cli, &script);
         let ai = Ai::new(dir.path().join("ai")).with_bins(cli.clone(), cli);
         let state = AppState::with_ai(db.pool.clone(), ai);
 

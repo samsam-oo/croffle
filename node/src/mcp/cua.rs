@@ -1810,7 +1810,6 @@ pub(super) mod tests {
     /// They touch no screen and no network.
     #[cfg(unix)]
     pub(in crate::mcp) mod fake {
-        use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
 
         use tempfile::TempDir;
@@ -1859,9 +1858,7 @@ printf 'x' >> "$dir/ends""#;
                      printf '%s\\n' \"$*\" > \"$dir/args\"\nprintf 'x' >> \"$dir/starts\"\n{body}\n"
                 );
                 let program = dir.path().join("cua-driver");
-                std::fs::write(&program, script).expect("fake driver script");
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))
-                    .expect("fake driver permissions");
+                crate::test_program::program(&program, &script);
                 Self { dir }
             }
 

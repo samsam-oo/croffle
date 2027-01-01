@@ -746,17 +746,8 @@ read -r line
 read -r line
 printf '{"jsonrpc":"2.0","id":2,"result":{"count":%s,"args":["%s","%s","%s"]}}\n' "$#" "$1" "$2" "$3"
 "#;
-            let source = root.join("source");
             let server = root.join("my server");
-            std::fs::write(&source, script).expect("server script");
-            // Written by another process, so that no child another test forks
-            // meanwhile holds it open for writing.
-            let installed = std::process::Command::new("install")
-                .args(["-m", "700"])
-                .args([&source, &server])
-                .status()
-                .expect("install runs");
-            assert!(installed.success());
+            crate::test_program::program(&server, script);
             server.to_str().expect("UTF-8 path").to_owned()
         }
 

@@ -83,8 +83,11 @@ fn unique_name() -> String {
     )
 }
 
-/// Moves the clock of the test and its server on by `time`.
+/// Moves the clock of the test and its server on by `time`, once the server
+/// has taken what the test sent. Else, on a busy machine, the pong of one step
+/// could still wait there after the next, and the viewer count as silent.
 pub async fn pass(time: Duration) {
+    tokio::time::sleep(Duration::from_millis(5)).await;
     tokio::time::pause();
     tokio::time::advance(time).await;
     tokio::time::resume();

@@ -497,7 +497,6 @@ fn said(reply: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     use serde_json::{Value, json};
@@ -560,8 +559,7 @@ say '{"id":4,"result":{"turn":{"id":"t1"}}}'
                 .replace("@DIR@", &dir.path().display().to_string())
                 .replace("@THREAD@", "01a28f30-ce1f-78d3-acd1-04c36eeec3c9")
                 .replace("@PNG@", PNG);
-            fs::write(&cli, script).expect("write the fake CLI");
-            fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("chmod");
+            croffle_engine_core::testing::program(&cli, &script);
             let ai = Ai::new(dir.path().join("ai")).with_bins(cli.clone(), cli);
             let device = db.pair().await;
             let bot = sqlx::query_scalar(

@@ -25,4 +25,7 @@ pub mod paths;
 mod relay;
 pub mod screen;
 pub mod shutdown;
+#[cfg(all(test, unix))]
+#[path = "../provider/src/test_program.rs"]
+mod test_program;
 pub mod wire;

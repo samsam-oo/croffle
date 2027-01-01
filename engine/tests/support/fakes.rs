@@ -1322,8 +1322,7 @@ impl Fakes {
     pub fn write(&self, name: &str, body: &str) -> PathBuf {
         let path = self.bin().join(name);
         let script = format!("#!/bin/sh\nREC='{}'\n{body}\n", self.rec().display());
-        fs::write(&path, script).expect("write fake CLI");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod fake CLI");
+        croffle_engine_core::testing::program(&path, &script);
         path
     }
 

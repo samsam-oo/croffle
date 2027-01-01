@@ -377,17 +377,7 @@ hello() {
     impl Server {
         fn new(body: &str) -> Self {
             let dir = tempfile::tempdir().expect("temporary directory");
-            let source = dir.path().join("source");
-            std::fs::write(&source, format!("{PRELUDE}{body}\n")).expect("server script");
-            // Written by another process: a file this one had open for
-            // writing may still be open in a child another test just forked,
-            // and could then not be executed.
-            let installed = std::process::Command::new("install")
-                .args(["-m", "700"])
-                .args([&source, &dir.path().join("server")])
-                .status()
-                .expect("install runs");
-            assert!(installed.success());
+            crate::test_program::program(&dir.path().join("server"), &format!("{PRELUDE}{body}\n"));
             Self(dir)
         }
 

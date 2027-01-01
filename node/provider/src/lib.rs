@@ -4,6 +4,8 @@
 mod browse;
 mod command;
 mod edit;
+#[cfg(all(test, unix))]
+mod test_program;
 mod vault;
 mod worker;
 

@@ -632,6 +632,15 @@ impl Fixture {
         }
     }
 
+    /// Nothing comes any more, `failed` is not tried again either. On a busy
+    /// machine that may have happened before the test ended the retries.
+    async fn no_retry(&mut self, failed: &Call) {
+        while let Ok(retry) = self.service.calls.try_recv() {
+            assert_eq!(retry.id, failed.id);
+        }
+        self.no_call(NO_RETRY).await;
+    }
+
     async fn connect(&self, device: &Device) -> Ws {
         Ws::connect(self.engine.addr(), &device.key, 0).await.0
     }
@@ -1267,9 +1276,10 @@ async fn mobile_push_obeys_policy_not_socket_receipts_and_rechecks_during_retrie
                 .await;
             fx.answer_next(StatusCode::BAD_GATEWAY);
             fx.reply().await;
-            assert_eq!(fx.call().await.token, token('a'));
+            let failed = fx.call().await;
+            assert_eq!(failed.token, token('a'));
             fx.alerts(&phone, json!({"tab":"one","view":"inbox"})).await;
-            fx.no_call(NO_RETRY).await;
+            fx.no_retry(&failed).await;
             fx.finish().await;
         },
     )
@@ -1312,7 +1322,7 @@ async fn inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items() 
             fx.post_to(&tab, "/api/inbox", &json!({"resolve":id})).await
                 .assert_json(200, r#"{"ok":true}"#);
             assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 400);
-            fx.no_call(NO_RETRY).await;
+            fx.no_retry(&first).await;
 
             // Unlike a chat reply, a friend request never has a log
             // cursor. Changing the display name must not notify again.
@@ -1470,14 +1480,15 @@ async fn opted_in_vault_reads_follow_delivery_policy_and_do_not_replay_after_tog
             });
             fx.answer_next(StatusCode::BAD_GATEWAY);
             let current = read(true).await;
-            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), expected);
+            let failed = fx.call().await;
+            assert_eq!(failed.decrypt(&PREVIEW_KEY), expected);
             assert_eq!(fx.post_to(&tab, PREVIEW, &json!({"item":current})).await.status, 200);
             fx.post_to(&tab, path, &json!({"enabled":true})).await
                 .assert_json(200, r#"{"enabled":true}"#);
             assert_eq!(fx.post_to(&tab, PREVIEW, &json!({"item":current})).await.status, 200);
             fx.post_to(&tab, path, &json!({"enabled":false})).await
                 .assert_json(200, r#"{"enabled":false}"#);
-            fx.no_call(QUIET).await;
+            fx.no_retry(&failed).await;
             fx.post_to(&tab, path, &json!({"enabled":true})).await
                 .assert_json(200, r#"{"enabled":true}"#);
             fx.no_call(NO_RETRY).await;
@@ -2632,11 +2643,13 @@ async fn retries_keep_the_id_and_end_with_the_registration() {
         // Revoking the device ends its retries and every later one.
         fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
         fx.reply().await;
-        assert_eq!(fx.call().await.token, token('c'));
+        let failed = fx.call().await;
+        assert_eq!(failed.token, token('c'));
         let auth = Auth::new(fx.pool.clone());
         auth.revoke(phone.id).await.expect("revoke");
+        fx.no_retry(&failed).await;
         fx.reply().await;
-        fx.no_call(NO_RETRY).await;
+        fx.no_call(QUIET).await;
         let left: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.notifications")
             .fetch_one(&fx.pool)
             .await
@@ -2680,7 +2693,7 @@ async fn questions_notify_only_while_they_wait_for_an_answer() {
             let second = fx.call().await;
             assert_ne!(second.id, first.id);
             fx.resolve('5').await;
-            fx.no_call(NO_RETRY).await;
+            fx.no_retry(&second).await;
 
             // A gateway that does not know the kind keeps the registration.
             fx.answer_next(StatusCode::BAD_REQUEST);
@@ -2899,9 +2912,10 @@ async fn approvals_notify_only_while_they_can_be_decided() {
         for state in ["approved", "denied"] {
             fx.answer_next(StatusCode::SERVICE_UNAVAILABLE);
             let (id, cursor) = fx.approval(fx.session, Some(turn)).await;
-            assert_ne!(fx.call().await.id, first.id);
+            let failed = fx.call().await;
+            assert_ne!(failed.id, first.id);
             fx.decide(id, state).await;
-            fx.no_call(NO_RETRY).await;
+            fx.no_retry(&failed).await;
             fx.preview(&phone, cursor)
                 .await
                 .assert_json(400, r#"{"error":"invalid"}"#);

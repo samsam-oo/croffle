@@ -415,6 +415,26 @@ fn programs() -> BTreeSet<u32> {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_stop_ends_the_process_of_a_script_at_once() {
+    // In a process of its own, whose only program is that of this test.
+    const CHILD: &str = "CROFFLE_TEST_SCRIPT_STOP";
+    if std::env::var_os(CHILD).is_none() {
+        let (_, module) = module_path!().split_once("::").expect("crate prefix");
+        let name = format!("{module}::a_stop_ends_the_process_of_a_script_at_once");
+        let output = tokio::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([name.as_str(), "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .expect("run child test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "child test failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let setup = Setup::start_in(ApprovalMode::Auto).await;
     let service = setup.browser.serve();
     let task = setup.spawn(
@@ -434,7 +454,6 @@ async fn a_stop_ends_the_process_of_a_script_at_once() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     task.abort();
     let begun = std::time::Instant::now();
-    // Those of other tests end by themselves meanwhile.
     while !programs().is_disjoint(&running) {
         assert!(begun.elapsed() < Duration::from_secs(12), "it still runs");
         tokio::time::sleep(Duration::from_millis(20)).await;

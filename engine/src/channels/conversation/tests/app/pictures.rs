@@ -44,8 +44,7 @@ async fn painter(live: &Live) -> i64 {
         codex(dir).display(),
         claude.display(),
     );
-    fs::write(&cli, script).expect("write the CLI");
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("chmod");
+    croffle_engine_core::testing::program(&cli, &script);
     sqlx::query_scalar(
         "INSERT INTO croffle.ai_accounts (provider, label, dir) \
          VALUES ('codex', 'painter', repeat('b', 32)) RETURNING id",

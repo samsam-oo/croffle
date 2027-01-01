@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::test_program::program;
 use super::*;
 
 #[test]
@@ -221,15 +223,15 @@ async fn managed_discovery_skips_missing_unusable_and_misdirected_programs_indep
     std::fs::create_dir_all(&bin).expect("bin");
     std::fs::create_dir_all(&package).expect("package");
     let path = package.join("op");
-    std::fs::write(
+    program(
         &path,
         r#"#!/bin/sh
 [ "$#" -eq 1 ] && [ "$1" = inject ] && [ "$OP_SERVICE_ACCOUNT_TOKEN" = test ] || exit 1
 [ -z "${BW_SESSION+x}${BWS_ACCESS_TOKEN+x}" ] && [ "$(cat)" = '[{{ op://v/i/f }}]' ] || exit 1
 printf '[result]'
 "#,
-    )
-    .expect("program");
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("mode");
     symlink("../../op/package/op", bin.join("op")).expect("installed link");
     let discover = || Registry::configured(false, None, Some(OsStr::new("1")), &root);
     assert_eq!(discover().schemas().len(), 0);
@@ -270,10 +272,9 @@ fn a_non_executable_file_is_not_advertised_as_a_reader() {
 #[cfg(unix)]
 #[tokio::test]
 async fn custom_program_uses_private_pipes_not_argv_or_inherited_environment() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("program directory");
     let path = dir.path().join("reader");
-    std::fs::write(
+    program(
         &path,
         r#"#!/bin/sh
 [ "$#" -eq 0 ] && [ "$HOME" -ef . ] && [ "$TMPDIR" -ef . ] && [ -z "${USER+x}" ] || exit 1
@@ -285,9 +286,7 @@ case "$request" in
 *) printf '{"value":"unauthorized"}' ;;
 esac
 "#,
-    )
-    .expect("script");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+    );
     let mut raw = serde_json::json!([{"kind":"reader","program":path,"fields":[{"id":"key","label":"Access key","kind":"api_key"}]}]);
     assert!(Registry::parse(&raw.to_string(), false).is_none());
     raw[0]["allow"] = serde_json::json!(["one", "two"]);
@@ -320,10 +319,11 @@ esac
 #[cfg(unix)]
 #[tokio::test]
 async fn bitwarden_reads_one_field_with_explicit_authority_and_no_session_cache() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("program directory");
     let path = dir.path().join("reader");
-    std::fs::write(&path, r#"#!/bin/sh
+    program(
+        &path,
+        r#"#!/bin/sh
 id=00000000-0000-4000-8000-000000000001
 [ -z "$(cat)" ] || exit 1
 case "$*" in
@@ -338,8 +338,8 @@ case "$*" in
     ;;
 *) exit 1 ;;
 esac
-"#).expect("program");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+"#,
+    );
     let id = "00000000-0000-4000-8000-000000000001";
     let reference = format!("{id}/password");
     let mut settings = serde_json::json!([
@@ -370,10 +370,9 @@ esac
 #[cfg(unix)]
 #[tokio::test]
 async fn only_the_allowed_op_field_is_injected_fresh_without_ambient_auth_or_caching() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().expect("program directory");
     let path = dir.path().join("reader");
-    std::fs::write(
+    program(
         &path,
         r#"#!/bin/sh
 [ "$#" -eq 1 ] && [ "$1" = inject ] || exit 1
@@ -383,9 +382,7 @@ async fn only_the_allowed_op_field_is_injected_fresh_without_ambient_auth_or_cac
 [ "$(cat)" = '[{{ op://v/i/f }}]' ] || { printf '[wrong field]'; exit 0; }
 if [ -f "$0.called" ]; then printf '[new]'; else : > "$0.called"; printf '[first]'; fi
 "#,
-    )
-    .expect("program");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("permissions");
+    );
     let reference = "op://v/i/f";
     let raw = serde_json::json!([{"kind":"op","program":path,"allow":[reference]}]);
     let registry = Registry::parse(&raw.to_string(), true).expect("configured");

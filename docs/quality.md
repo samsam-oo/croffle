@@ -943,6 +943,10 @@ prints a summary of the gates that passed. Gates, in order:
   major version of the Compose stacks; the runner image has 16, which cannot
   apply the migrations), the web dependencies, and the Playwright Chromium
   headless shell.
+  - **Failures without the log.** On GitHub the runner names the gate that
+    failed in an error annotation, and for the Rust tests also the failed
+    tests with file and line, a crate that did not compile, a killed process
+    or a full disk. Messages and values stay in the log.
   - **Build cache.** `Swatinem/rust-cache` keeps the Cargo registry and the
     compiled dependencies in `target/`, about 1.7 GB compressed for each
     combination of toolchain, `Cargo.lock` and manifests (measured
