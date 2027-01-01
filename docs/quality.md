@@ -53,9 +53,8 @@ join; do not run concurrent gates while agents edit.
 Focused commands for the coordinator (requirements, **not executed results**):
 
 ```sh
-# Use the actual shared Cargo target; do not create per-worktree targets.
-export CARGO_TARGET_DIR=/path/to/shared/cargo-target
-export CARGO_INCREMENTAL=0
+# Work in a fixed worktree and reuse its default target/ directory, with
+# incremental compilation on: no CARGO_TARGET_DIR, no new target directories.
 flock /tmp/croffle-cargo.lock cargo test -p croffle-proto --locked rpc
 # DATABASE_URL must select an isolated local test database/cluster.
 flock /tmp/croffle-cargo.lock cargo test -p croffle-engine --test server --locked rpc::
@@ -172,6 +171,13 @@ owner decision 2026-12-31; the examples are drafted):
 
 Nothing here relaxes a gate: no check is faked, skipped, or suppressed, and
 only checks that actually ran are reported.
+
+**Build directory.** Development builds use the default `target/` of a
+worktree that is kept and reused for the next branch, so that Cargo finds its
+earlier builds and incremental state. Do not point `CARGO_TARGET_DIR` at a
+directory shared between worktrees, create a new target directory per change,
+or set `CARGO_INCREMENTAL=0`. Only the release build of the runner (gate 12)
+turns incremental compilation off.
 
 ## Gate commands
 
