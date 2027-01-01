@@ -1871,11 +1871,23 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                     group.message('4', friend, &offers),
                 ])
                 .await;
+            // A friend's bot that chose to say nothing is no news anywhere, nor
+            // does it take the place of the answer before it in the Inbox.
+            let (thanks, silent) = (
+                format!("5{}", "0".repeat(31)),
+                format!("6{}", "0".repeat(31)),
+            );
+            let asks = json!({"id":thanks, "target":friend, "target_bot":9});
+            let says = json!({"id":silent, "kind":"reply", "reply_to":thanks,
+                              "via_bot":true, "author_bot":9, "text":"(no reply)"});
+            group.arrive(&[group.message('5', me, &asks)]).await;
+            let silence = group.arrive(&[group.message('6', friend, &says)]).await;
             let inbox =
                 support::request(fx.engine.addr(), "GET", "/api/inbox", &[&bearer(&tab.key)]).await;
             assert_eq!(inbox.status, 200, "{}", inbox.body);
             let listed = |post: &str| inbox.body.contains(&format!("room:{}:{post}", group.id));
             assert!(listed(&offer));
+            assert!(!listed(&silent));
             for digit in ['4', 'a'] {
                 assert!(listed(&id(digit)), "{digit}");
             }
@@ -1892,6 +1904,8 @@ async fn a_post_alerts_for_its_most_important_reason_and_only_if_it_is_news() {
                 .await
                 .expect("show");
             let answer = group.cursor(11).await;
+            assert!(shows(answer).await);
+            assert!(!shows(silence).await);
             fx.alerts(&tab, json!({"replies":false})).await;
             assert!(shows(answer).await);
             for private in ["true", "false"] {
