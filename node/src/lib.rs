@@ -13,6 +13,7 @@
 mod acl;
 #[cfg(unix)]
 pub mod browser_service;
+pub mod cli;
 pub mod client;
 pub mod daemon;
 pub mod host;

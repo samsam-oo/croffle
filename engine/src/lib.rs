@@ -16,6 +16,7 @@ pub mod api;
 pub mod browser;
 pub mod channels;
 pub mod chat;
+pub mod cli;
 mod connect;
 pub mod documents;
 pub mod federation;

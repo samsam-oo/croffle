@@ -38,6 +38,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::db::PgPool;
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
+use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -322,14 +323,20 @@ pub struct PlatformDestination {
 
 /// Executes an extended platform action at `destination`, returning `None`
 /// for ordinary channel operations so the caller can use the existing path.
-/// `focus` is the turn's own, the same for each of its calls.
-pub async fn platform_action(
-    context: &super::Context<'_>,
-    focus: &super::Focus,
-    action: &str,
-    destination: &PlatformDestination,
-) -> Result<Option<crate::nodes::ToolOutput>, Fault> {
-    extended::platform_action(context, focus, action, destination).await
+/// `focus` is the turn's own, the same for each of its calls. Boxed like
+/// [`super::execute`].
+pub fn platform_action<'a>(
+    context: &'a super::Context<'a>,
+    focus: &'a super::Focus,
+    action: &'a str,
+    destination: &'a PlatformDestination,
+) -> BoxFuture<'a, Result<Option<crate::nodes::ToolOutput>, Fault>> {
+    Box::pin(extended::platform_action(
+        context,
+        focus,
+        action,
+        destination,
+    ))
 }
 
 /// Posts the pictures of an `/images` request of an automatic reply at
@@ -349,16 +356,22 @@ pub async fn show(
 }
 
 /// Posts `pictures` the model itself produced, or had made, at `destination`, as
-/// one upload under `caption`.
-pub async fn post_drawn(
-    context: &super::Context<'_>,
-    focus: &super::Focus,
+/// one upload under `caption`. Boxed like [`super::execute`].
+pub fn post_drawn<'a>(
+    context: &'a super::Context<'a>,
+    focus: &'a super::Focus,
     pictures: Vec<Picture>,
     caption: String,
-    destination: &PlatformDestination,
-) -> Result<(), Fault> {
+    destination: &'a PlatformDestination,
+) -> BoxFuture<'a, Result<(), Fault>> {
     let pictures = sources::Source::drawn(pictures);
-    extended::show(context, focus, pictures, caption, destination).await
+    Box::pin(extended::show(
+        context,
+        focus,
+        pictures,
+        caption,
+        destination,
+    ))
 }
 
 /// `Ok` while the bot may post a picture at `destination`, so that none is made

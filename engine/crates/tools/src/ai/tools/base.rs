@@ -472,11 +472,18 @@ pub struct Allowed {
 /// answer over [`MAX_DOC_ANSWER`], and whatever [`Hub::execute_for_agent`],
 /// [`Hub::check_browser`], [`Hub::browser`], [`Channels::dispatch`],
 /// [`Channels::recent`], or [`documents::execute`] answers.
-pub async fn execute(
-    context: &Context<'_>,
-    focus: &Focus,
-    action: &str,
-) -> Result<ToolOutput, Fault> {
+///
+/// Boxed as `dyn`, so that only this crate compiles the tools in an optimized
+/// build and not each one that awaits them.
+pub fn execute<'a>(
+    context: &'a Context<'a>,
+    focus: &'a Focus,
+    action: &'a str,
+) -> BoxFuture<'a, Result<ToolOutput, Fault>> {
+    Box::pin(run(context, focus, action))
+}
+
+async fn run(context: &Context<'_>, focus: &Focus, action: &str) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
         | "/nodes" | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord"
