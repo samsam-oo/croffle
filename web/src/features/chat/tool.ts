@@ -1,4 +1,4 @@
-import { t, type Key, type PlainKey } from "../../i18n";
+import { particle, t, type Key, type PlainKey } from "../../i18n";
 import { isManageOp, readsOnly } from "./manage";
 import { ofImages, pictureEnd, pictureReason } from "./pictures";
 import {
@@ -41,7 +41,7 @@ type FailingName = PhraseName & NameOf<Key, "failed">;
 /** What a tool call is, parsed from its `ai_tool` text for display only. */
 export interface ToolKind {
   readonly phrase: PhraseName;
-  /** The `{platform}` in its texts, where they have one. */
+  /** The `{platform}` in its texts, where they have one, or what it used. */
   readonly platform: string;
   /** The node action, when it is one; never a shell command. */
   readonly action: Action | null;
@@ -301,6 +301,50 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, PhraseName>>>> = {
   },
 };
 
+/**
+ * What a step used, by the kind of tool alone (`/<kind>`), which is all that is
+ * told of one in a friend or group chat. Those of a node are in `NODE`.
+ */
+const USED: Readonly<Record<string, PlainKey>> = {
+  acp: "chatTools.kind.workers",
+  ask: "chatTools.kind.questions",
+  bots: "chatTools.kind.bots",
+  discord: "chatTools.kind.discord",
+  doc: "chatTools.kind.documents",
+  files: "chatTools.kind.files",
+  friends: "chatTools.kind.friends",
+  history: "chatTools.kind.history",
+  images: "chatTools.kind.pictures",
+  job: "chatTools.kind.jobs",
+  manage: "chatTools.kind.settings",
+  mcp: "chatTools.kind.mcp",
+  nodes: "chatTools.kind.nodes",
+  notify: "chatTools.kind.notifications",
+  reaction: "chatTools.kind.reactions",
+  schedule: "chatTools.kind.schedules",
+  secrets: "chatTools.kind.secrets",
+  skill: "chatTools.kind.skills",
+  slack: "chatTools.kind.slack",
+  task: "chatTools.kind.tasks",
+  thread: "chatTools.kind.thread",
+  web: "chatTools.kind.web",
+  webhook: "chatTools.kind.webhooks",
+};
+
+const KIND = /^\/([a-z]+)$/u;
+
+/** How a step reads of which only the kind of tool is known. */
+function usedKind(text: string): Pick<ToolKind, "phrase" | "platform"> | null {
+  const [, kind = ""] = KIND.exec(text) ?? [];
+  if (Object.hasOwn(NODE, kind)) {
+    return { phrase: NODE[kind as ActionVerb], platform: "" };
+  }
+  const used = Object.hasOwn(USED, kind) ? USED[kind] : undefined;
+  return used === undefined
+    ? null
+    : { phrase: "chatTools.used", platform: particle(t(used), "을", "를") };
+}
+
 const PICTURE: Readonly<Record<PictureName, Readonly<Record<Form, PlainKey>>>> =
   {
     "chat.picture.send": {
@@ -368,6 +412,10 @@ export function toolKind(text: string): ToolKind {
     silent: false,
     untrusted: false,
   };
+  const used = usedKind(text);
+  if (used !== null) {
+    return { ...plain, ...used };
+  }
   if (shell !== undefined) {
     return {
       ...plain,

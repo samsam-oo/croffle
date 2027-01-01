@@ -79,6 +79,34 @@ it("lets go of an answer that ends, is posted, or falls silent", () => {
   expect(texts()).toEqual([]);
 });
 
+it("keeps the steps of an answer with its text, each as it stands now", () => {
+  const work = (call: number, tool: string, status: "running" | "ok") =>
+    ({
+      kind: "work",
+      room: ROOM,
+      question: "asked",
+      author: "kai",
+      bot: 1,
+      call,
+      tool,
+      status,
+    }) as const;
+  const steps = () => live.of(ROOM).answers[0]?.steps;
+  live.hear(work(1, "/doc", "running"));
+  live.hear(work(2, "/web", "running"));
+  live.hear(work(1, "/doc", "ok"));
+  live.hear(part(0, "At noon"));
+  expect(steps()).toEqual([
+    { call: 1, tool: "/doc", status: "ok" },
+    { call: 2, tool: "/web", status: "running" },
+  ]);
+  live.hear(work(2, "/web", "ok"));
+  expect(texts()).toEqual(["At noon"]);
+  expect(steps()).toHaveLength(2);
+  vi.advanceTimersByTime(SILENT_MS);
+  expect(texts()).toEqual([]);
+});
+
 it("keeps only how far people read when signals may be missing", () => {
   live.hear({ kind: "read", room: ROOM, author: "kai", seq: 4 });
   live.hear({ kind: "read", room: ROOM, author: "kai", seq: 2 });

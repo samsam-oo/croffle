@@ -1472,6 +1472,47 @@ export async function loadPosts(
 }
 
 /**
+ * `ChatQuotes` for the answers of bots in a friend or group chat: those of
+ * `ids` right below the question they answer, which needs no quoting there.
+ * One not asked for, or told twice, is refused.
+ */
+export async function loadAdjacent(
+  key: string,
+  sessionId: bigint,
+  ids: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const left = new Set(ids);
+  if (
+    sessionId <= 0n ||
+    sessionId > MAX_INT64 ||
+    left.size !== ids.length ||
+    left.size === 0 ||
+    left.size > MAX_QUOTES ||
+    !ids.every(isUploadId)
+  ) {
+    throw invalid();
+  }
+  const fields = record(
+    await request(
+      RpcMethod.CHAT_QUOTES,
+      key,
+      { session_id: sessionId, replies: ids },
+      undefined,
+      QUOTES_LIMIT_MS,
+    ),
+  );
+  const adjacent = new Set<string>();
+  for (const item of list(fields["replies"] ?? null, MAX_QUOTES)) {
+    const reply = record(item);
+    const id = text(reply["id"]);
+    const below = reply["adjacent"];
+    if (!left.delete(id) || typeof below !== "boolean") throw invalid();
+    if (below) adjacent.add(id);
+  }
+  return adjacent;
+}
+
+/**
  * `ChatFork`: copies the chat up to the message at `cursor`, or
  * all of it for 0; resolves to the new chat's ID.
  */

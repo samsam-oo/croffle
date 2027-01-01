@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
@@ -26,6 +27,8 @@ import {
   whileMarked,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { ActivityRow } from "../chat/ActivityRow";
+import { Arrival } from "../chat/Arrival";
 import { AskingContext } from "../chat/asking/cards";
 import { FriendCard } from "../chat/asking/FriendCard";
 import { spend } from "../chat/attachments";
@@ -63,8 +66,10 @@ import { quoteText } from "../chat/quoteText";
 import { ReactionChips, type Reacting } from "../chat/Reactions";
 import { OLD_REACTIONS } from "../chat/reactionState";
 import { ReplyQuote, type Quoted } from "../chat/ReplyQuote";
+import { ReplyWords } from "../chat/ReplyWords";
 import { NotSent, Sending, SendProblem } from "../chat/SendState";
 import { attachmentsLabel, reveal } from "../chat/text";
+import { ToolCallGroup } from "../chat/ToolCall";
 import type { ChatHistoryWindow } from "../chat/useChatHistory";
 import { useLatestRows } from "../chat/useLatestRows";
 import { useLogPages } from "../chat/useLogPages";
@@ -81,7 +86,7 @@ import { useWide } from "../shell/useWide";
 import { problem } from "./api";
 import { BriefField } from "./BriefField";
 import { RoomDrafts } from "./drafts";
-import { QUIET, type RoomNow } from "./live";
+import { QUIET, type LiveStep, type RoomNow } from "./live";
 import { DeletePost, PostEditor } from "./PostEditor";
 import { ProfileAvatar } from "./ProfileAvatar";
 import { ReactedBy, reactedNames } from "./Reactions";
@@ -555,18 +560,7 @@ const Post = memo(function Post({
   source,
   onFetch,
   onReaders,
-  row: {
-    posts,
-    start,
-    end,
-    at,
-    quoted,
-    question,
-    askedAt,
-    adjacent,
-    waits,
-    live,
-  },
+  row: { posts, start, end, at, quoted, question, adjacent, waits, live },
   sending,
   uploaded,
   unread,
@@ -607,9 +601,9 @@ const Post = memo(function Post({
       ? participants
       : participants.filter((bot) => bot.owner !== local.me);
   const mine = message.author === local.me && !message.via_bot;
-  const directReply = direct && message.via_bot && message.kind === "reply";
+  const botReply = message.via_bot && message.kind === "reply";
   const showSender = oneToOne
-    ? !mine && !directReply
+    ? !mine && !botReply
     : !mine || message.target !== null;
   const owner = mine
     ? undefined
@@ -722,6 +716,7 @@ const Post = memo(function Post({
       ref={fresh && arriving === "send" ? onSendMount : undefined}
       mine={mine}
       start={start}
+      prompted={live !== undefined && live.steps.length > 0}
       named={!oneToOne}
       avatar={
         <PostAvatar
@@ -815,40 +810,41 @@ const Post = memo(function Post({
           ) : (
             <> → {targets}</>
           )}
+          {live === undefined ? null : (
+            <span className="sr-only"> · {t("chat.reply.writing")}</span>
+          )}
         </Sender>
       ) : null}
       {question !== undefined &&
       message.reply_to !== null &&
-      !(directReply && adjacent) ? (
-        <blockquote
+      question.deleted !== true &&
+      !adjacent ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          data-slot="question"
           className="
-            max-w-full rounded-lg bg-surface-raised px-2 py-1 text-sm
-            wrap-anywhere text-muted-foreground
+            max-w-full min-w-0 justify-start rounded-lg bg-surface-raised px-2
+            py-1 text-sm font-normal text-muted-foreground
           "
+          onClick={() => {
+            onOpen(question.id);
+          }}
         >
-          {tx("people.post.asked", {
-            who: (
-              <Speaker
-                local={local}
-                author={question.author}
-                bot={question.via_bot}
-                botId={question.author_bot}
-              />
-            ),
-          })}
-          <MessageText
-            text={wording(question)}
-            onQuickActions={(event) => {
-              if (question.deleted === true) return;
-              onActions(event, {
-                key: question.id,
-                text: shownText(question.text),
-                at: askedAt,
-              });
-            }}
-            className="rounded-sm wrap-break-word whitespace-pre-wrap"
-          />
-        </blockquote>
+          <span className="truncate">
+            {tx("people.post.asked", {
+              who: (
+                <Speaker
+                  local={local}
+                  author={question.author}
+                  bot={question.via_bot}
+                  botId={question.author_bot}
+                />
+              ),
+            })}{" "}
+            <PlainText text={quoteText(wording(question))} strict />
+          </span>
+        </Button>
       ) : null}
       {wordless && quote !== undefined ? (
         <div data-slot="bubble" className={cn(bubble(mine, false))}>
@@ -891,27 +887,15 @@ const Post = memo(function Post({
         >
           {t("chat.reply.gone")}
         </p>
-      ) : live?.text === null ? (
-        <p className={cn(bubble(mine, end), "text-muted-foreground")}>
-          {tx("people.answering", {
-            bot: (
-              <bdi>
-                <PlainText
-                  text={roomBotLabel(
-                    members,
-                    message.author,
-                    message.author_bot,
-                  )}
-                  strict
-                />
-              </bdi>
-            ),
-          })}
-        </p>
-      ) : wordless ? null : (
-        <MessageText
+      ) : wordless ? null : botReply ? (
+        // The same one from its dots to the post, which flows on from what
+        // showed of it.
+        <ReplyWords
           text={text}
-          writing={live !== undefined}
+          streaming={live !== undefined}
+          paced
+          fresh={live !== undefined}
+          end={end}
           participants={mentionable}
           allMentions={local.local === true}
           quote={quote}
@@ -919,10 +903,71 @@ const Post = memo(function Post({
           onQuickActions={(event) => {
             if (live === undefined) onActions(event, target);
           }}
+        />
+      ) : (
+        <MessageText
+          text={text}
+          participants={mentionable}
+          allMentions={local.local === true}
+          quote={quote}
+          linked={linked}
+          onQuickActions={(event) => {
+            onActions(event, target);
+          }}
           className={cn(bubble(mine, end), outlined && "message-editor")}
         />
       )}
     </MessageRow>
+  );
+});
+
+const NO_KEYS: ReadonlySet<string> = new Set();
+const NO_SHOTS: ComponentProps<typeof ToolCallGroup>["shots"] = new Map();
+
+/**
+ * What the user's own bot does for an answer it writes, as in the bot's own
+ * chat. It goes once the answer is posted: nobody keeps it, and the others in
+ * the room are never told.
+ */
+const LiveWork = memo(function LiveWork({
+  steps,
+  bot,
+}: {
+  readonly steps: readonly LiveStep[];
+  readonly bot: string;
+}) {
+  useLocale();
+  const [fresh] = useState(() => !document.hidden);
+  return (
+    <ActivityRow data-slot="tool-calls" above={false} below={false} opens>
+      <Arrival arriving={fresh} effect="fade">
+        <ToolCallGroup
+          tools={steps.map(({ call, tool, status }) => ({
+            type: "tool",
+            key: String(call),
+            botId: 0n,
+            action: tool,
+            outcome:
+              status === "running"
+                ? null
+                : {
+                    kind: status === "ok" ? "result" : "error",
+                    text: status === "ok" ? "ok" : "",
+                    actorId: 0n,
+                    channel: false,
+                  },
+            settled: false,
+            interrupted: null,
+            unclear: false,
+          }))}
+          clipped={NO_KEYS}
+          shots={NO_SHOTS}
+          arrives={() => !document.hidden}
+          bot={bot}
+          below={false}
+        />
+      </Arrival>
+    </ActivityRow>
   );
 });
 
@@ -956,6 +1001,13 @@ function withoutPosts(local: Local): Local {
   };
 }
 
+/** Whether what the bot did for it stands above the answer it writes. */
+function worked(
+  row: LogRow,
+): row is RoomRow & { readonly live: NonNullable<RoomRow["live"]> } {
+  return !isLine(row) && row.live !== undefined && row.live.steps.length > 0;
+}
+
 /** The posts of a room, on the log every chat has (useMessageLog). */
 function RoomLog({
   local,
@@ -981,7 +1033,7 @@ function RoomLog({
   readonly onCopy: (text: string) => void;
 }) {
   const { id, status, direct } = local.room;
-  const { history = NO_HISTORY, known = NO_POSTS } = loaded ?? {};
+  const { history = NO_HISTORY, known = NO_POSTS, places } = loaded ?? {};
   const { older, newer } = history;
   const now = useLiveRoom(stream, id);
   const [keptRows] = useState(() => ({
@@ -989,12 +1041,20 @@ function RoomLog({
     room: new Kept<Local>(),
   }));
   const posts = useMemo(
-    () => keptRows.list.of(roomRows(local, sent, { older, newer, known })),
-    [keptRows, local, sent, older, newer, known],
+    () =>
+      keptRows.list.of(
+        roomRows(local, sent, {
+          older,
+          newer,
+          known,
+          ...(places === undefined ? {} : { places }),
+        }),
+      ),
+    [keptRows, local, sent, older, newer, known, places],
   );
   const answers = useMemo(
-    () => (newer ? [] : liveRows(local, now.answers)),
-    [local, now.answers, newer],
+    () => (newer ? [] : liveRows(local, now.answers, posts)),
+    [local, now.answers, newer, posts],
   );
   const rows = useMemo<readonly LogRow[]>(() => {
     if (answers.length === 0) return posts;
@@ -1080,9 +1140,11 @@ function RoomLog({
   const keys = useMemo(
     () =>
       kept.of(
-        shown.flatMap((row) =>
-          row.day === undefined ? [row.id] : [dayKey(row.id), row.id],
-        ),
+        shown.flatMap((row) => [
+          ...(row.day === undefined ? [] : [dayKey(row.id)]),
+          ...(worked(row) ? [`work:${row.id}`] : []),
+          row.id,
+        ]),
       ),
     [kept, shown],
   );
@@ -1099,7 +1161,7 @@ function RoomLog({
     pin: !blank,
     goal,
     linkedKey: marked ? found.id : null,
-    writing: answers.some(({ live }) => live?.text !== null),
+    writing: answers.length > 0,
     glides: true,
     joining: earlier,
     showEarlier,
@@ -1200,6 +1262,16 @@ function RoomLog({
           return (
             <Fragment key={row.id}>
               {row.day === undefined ? null : <DayDivider time={row.day} />}
+              {worked(row) ? (
+                <LiveWork
+                  steps={row.live.steps}
+                  bot={roomBotLabel(
+                    room.room.members,
+                    row.live.author,
+                    row.posts[0].author_bot,
+                  )}
+                />
+              ) : null}
               <Post
                 {...context}
                 row={row}

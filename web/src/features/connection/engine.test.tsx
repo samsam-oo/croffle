@@ -1846,6 +1846,33 @@ describe("event stream", () => {
     }
   });
 
+  it("tells which answers of bots stand right below their question", async () => {
+    const { engine } = await online();
+    const [above, apart] = ["ab".repeat(16), "cd".repeat(16)];
+    const of = (id: string, adjacent: unknown) => ({
+      id,
+      reply_to: "ef".repeat(16),
+      adjacent,
+      excerpt: "Which trail?",
+    });
+    const answer = (...replies: unknown[]) => {
+      route("POST", "/api/chat/quotes", 200, JSON.stringify({ replies }));
+      return engine.adjacent(1n, [above, apart]);
+    };
+    await expect(answer(of(above, true), of(apart, false))).resolves.toEqual(
+      new Set([above]),
+    );
+    expect(calls.at(-1)?.body).toBe(
+      JSON.stringify({ session_id: 1, replies: [above, apart] }),
+    );
+    for (const wrong of [
+      [of(above, true), of(above, true)],
+      [of("12".repeat(16), true)],
+      [of(above, "yes")],
+    ])
+      await expect(answer(...wrong)).rejects.toMatchObject({ code: "invalid" });
+  });
+
   it("keeps an open turn whole past the event cap and drops ended turns whole", async () => {
     const users = (from: bigint, count: number) =>
       Array.from({ length: count }, (_, index) =>
@@ -4688,7 +4715,23 @@ describe("chat tree", () => {
     // One that a later engine knows is left alone.
     send(JSON.stringify({ ...signal, kind: "waving" }));
     send("{");
-    expect(heard.mock.calls).toEqual([[signal]]);
+    const work = {
+      ...signal,
+      kind: "work",
+      question: "ef".repeat(16),
+      bot: 3,
+      call: 1,
+      tool: "/web",
+      status: "running",
+    };
+    send(JSON.stringify(work));
+    for (const wrong of [
+      { call: 0 },
+      { tool: "/web https://example.com" },
+      { status: "stopped" },
+    ])
+      send(JSON.stringify({ ...work, ...wrong }));
+    expect(heard.mock.calls).toEqual([[signal], [work]]);
     socket.end();
     expect(heard).toHaveBeenLastCalledWith(null);
   });

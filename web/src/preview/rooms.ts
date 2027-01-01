@@ -15,8 +15,9 @@ import {
 
 /**
  * Design preview only: friend and group chats whose posts are in the fixture
- * log, answered from memory as the engine would. In "Launch day" Rowan's bot
- * answers a question while the preview is open; posts sent there are read by
+ * log, answered from memory as the engine would. In "Launch day" Maple, a bot
+ * of the user, answers a question while the preview is open, and then Rowan's
+ * bot one, of which only the answer shows; posts sent there are read by
  * the others, and questions to bots answered. "Reading club" waits for an
  * older server, and "Fern" is a private chat with a friend's bot.
  */
@@ -120,6 +121,7 @@ const SHARED = "27d8f1a3c60b4e95b7a2e4d09c5f8136";
 const OFFER = "c50e7b92d1f84a63a9e6b0d83f17c24e";
 const CONFIRM = "6fb3d20c98e7415ab1d5c7f4093ae862";
 const CHECK = "d2a96e41f7b34c08915ec0b38d7fa426";
+const COMPARE = "7ae5d0c31b9648f2a4c6e18f05d72b39";
 
 const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
   number,
@@ -225,6 +227,11 @@ const LINES: ReadonlyMap<number, readonly Line[]> = new Map<
         MINUTE,
         "Which pages are the slowest right now?",
         { id: CHECK, author: NOOR, to: ROWAN, toBot: BigInt(FERN) },
+      ],
+      [
+        MINUTE / 2,
+        "How did our last three launches go in the first hour?",
+        { id: COMPARE, author: NOOR, to: ME, toBot: BigInt(MAPLE) },
       ],
     ],
   ],
@@ -339,7 +346,10 @@ export const roomSignals = {
     if (!started) {
       started = true;
       later(1500, () => {
-        write(LAUNCH, CHECK, ROWAN, FERN, SLOW_PAGES);
+        write(LAUNCH, COMPARE, MAPLE, LAUNCHES, ["/doc", "/web"]);
+        later(24_000, () => {
+          answer(LAUNCH, CHECK, ROWAN, FERN, SLOW_PAGES);
+        });
         for (let at = 0; at < 24_000; at += 3000)
           later(at, () => {
             tell({ kind: "typing", room: LAUNCH, author: NOOR });
@@ -354,6 +364,9 @@ export const roomSignals = {
 
 const SLOW_PAGES =
   "Two pages stand out. The gallery takes 2.4 seconds, mostly for its first image, and the price list 1.9 seconds because it loads every currency at once. Everything else is there in under a second.";
+
+const LAUNCHES =
+  "All three went well:\n\n- **March**: 1,200 visitors, no errors\n- **June**: 2,900 visitors, one slow hour for the gallery\n- **October**: 4,100 visitors, and the price list needed a restart\n\nThe first ten minutes were the busiest each time.";
 
 const session = (room: string) => ROOM_IDS.get(room) ?? 0;
 
@@ -374,30 +387,54 @@ function post(room: string, text: string, fields: Fields) {
   ]);
 }
 
-/** A bot of `author` writes `text` to `question` word by word, then posts it. */
-function write(
+function answer(
   room: string,
   question: string,
   author: string,
   bot: number,
   text: string,
 ) {
-  const words = text.split(/(?<= )/u);
+  post(room, text, {
+    author,
+    authorBot: BigInt(bot),
+    step: "reply",
+    answers: question,
+  });
+}
+
+/**
+ * A bot of the user uses `tools` for its answer to `question`, writes `text`
+ * bit by bit and posts it. Of a friend's bot only the answer is told.
+ */
+function write(
+  room: string,
+  question: string,
+  bot: number,
+  text: string,
+  tools: readonly string[] = [],
+) {
+  const of = { room, question, author: ME, bot };
+  const starts = 1500 + tools.length * 2500;
+  const words = text.split(/(?<=\s)/u);
   let at = 0;
+  tell({ kind: "part", ...of, at: 0, text: "" });
+  tools.forEach((tool, index) => {
+    const step = { kind: "work", ...of, call: index + 1, tool } as const;
+    later(1500 + index * 2500, () => {
+      tell({ ...step, status: "running" });
+    });
+    later(3500 + index * 2500, () => {
+      tell({ ...step, status: "ok" });
+    });
+  });
   words.forEach((word, index) => {
-    later(2000 + index * 500, () => {
-      tell({ kind: "part", room, question, author, bot, at, text: word });
+    later(starts + index * 150, () => {
+      tell({ kind: "part", ...of, at, text: word });
       at += new TextEncoder().encode(word).length;
     });
   });
-  tell({ kind: "part", room, question, author, bot, at: 0, text: "" });
-  later(2500 + words.length * 500, () => {
-    post(room, text, {
-      author,
-      authorBot: BigInt(bot),
-      step: "reply",
-      answers: question,
-    });
+  later(starts + 200 + words.length * 150, () => {
+    answer(room, question, ME, bot, text);
   });
 }
 
@@ -560,8 +597,13 @@ export function changeRoom(change: Change): unknown {
       to: user,
       toBot: BigInt(bot),
     });
+    const reply = "Noted, I'll take care of it.";
     later(500, () => {
-      write(room, id, user, bot, "Noted, I'll take care of it.");
+      if (user === ME) write(room, id, bot, reply);
+      else
+        later(4000, () => {
+          answer(room, id, user, bot, reply);
+        });
     });
   }
   const seq = last(room);

@@ -187,7 +187,6 @@ export default {
   "people.field.friendsBot":
     "Your friend may learn what this is about when their bot works on it.",
 
-  "people.answering": "{bot} is answering…",
   "people.typing": {
     one: "{names} is typing…",
     other: "{names} are typing…",

@@ -195,9 +195,10 @@ export interface RoomRow {
   readonly quoted: Message | "loading" | null | undefined;
   /** The question that it asks, answers or follows. */
   readonly question: Message | undefined;
-  /** When that came, likewise. */
-  readonly askedAt: number | undefined;
-  /** That question is right above it. */
+  /**
+   * That question is the message right above it, or nobody knows yet, as what
+   * is there is not loaded.
+   */
   readonly adjacent: boolean;
   /**
    * What the chat still waits for after it: those of the posts without an
@@ -295,9 +296,30 @@ export interface LoadedPart {
   readonly older: boolean;
   readonly newer: boolean;
   readonly known?: KnownPosts;
+  /** Whether the answer with that ID stands right below its question. */
+  readonly places?: ReadonlyMap<string, boolean>;
 }
 
+const NO_PLACES: ReadonlyMap<string, boolean> = new Map();
+
 const WHOLE: LoadedPart = { older: false, newer: false };
+
+/** Whether `message` shows as a message, and not as a line or not at all. */
+function isShown(message: Message): boolean {
+  return message.kind !== "note" && !isHidden(message) && !isSilent(message);
+}
+
+/**
+ * The answer of a bot at the start of the loaded part of a room, whose place
+ * below its question only the engine knows; null where nothing is unclear.
+ */
+export function unplaced(
+  messages: readonly Message[],
+  older: boolean,
+): string | null {
+  const first = older ? messages.find(isShown) : undefined;
+  return first?.via_bot === true && first.reply_to !== null ? first.id : null;
+}
 
 /**
  * The rows the posts of a room show as, with those `sent` from here: each by
@@ -307,7 +329,7 @@ const WHOLE: LoadedPart = { older: false, newer: false };
 export function roomRows(
   local: Local,
   sent: readonly Sent[],
-  { older, newer, known = NONE_KNOWN }: LoadedPart = WHOLE,
+  { older, newer, known = NONE_KNOWN, places = NO_PLACES }: LoadedPart = WHOLE,
 ): readonly LogRow[] {
   const { messages, keys, times, answers } = withSent(local, newer ? [] : sent);
   const { questions, answered } = threads(messages, known);
@@ -339,6 +361,8 @@ export function roomRows(
   const changes = local.log === undefined ? null : changesOf(local);
   const inOrder = [...(changes ?? [])].sort(([a], [b]) => a - b);
   const rows: LogRow[] = [];
+  /** The message right above, whatever lines part them. */
+  let above: RoomRow["posts"] | undefined;
   /** The latest number a change was shown for. */
   let told = (shown[0]?.seq ?? 1) - 2;
   const tell = (through: number) => {
@@ -399,8 +423,11 @@ export function roomRows(
               ? (known.get(quote) ?? null)
               : "loading")),
       question,
-      askedAt: question && times.get(question.id),
-      adjacent: question !== undefined && question === before,
+      adjacent:
+        question !== undefined &&
+        (above === undefined
+          ? older && (places.get(message.id) ?? true)
+          : above.includes(question)),
       // What answers it may be among the posts that are not loaded.
       waits:
         newer ||
@@ -413,21 +440,28 @@ export function roomRows(
               return answered.has(post.id) ? [] : [post];
             }),
     });
+    above = posts;
   }
   if (!newer && local.log !== undefined) tell(local.log.last);
   return rows;
 }
 
-/** Rows for the `answers` being written that have no post yet, at the end. */
+/**
+ * Rows for the `answers` being written that have no post yet, after `rows`.
+ * Only those of the user's own bots: how a friend's bot gets to its answer is
+ * not for them to see, also if an older engine still told.
+ */
 export function liveRows(
   local: Local,
   answers: readonly LiveAnswer[],
+  rows: readonly LogRow[],
 ): readonly RoomRow[] {
   const { messages, members } = local.room;
   const { questions, answered } = threads(messages);
+  const above = rows.findLast((row): row is RoomRow => !isLine(row));
   return answers.flatMap((live, index) => {
     const { question, author, bot, text } = live;
-    if (answered.has(question)) return [];
+    if (author !== local.me || answered.has(question)) return [];
     const number = rosterBot(members, author, bot, Infinity);
     const message: Message = {
       id: answerId(question),
@@ -450,9 +484,9 @@ export function liveRows(
         day: undefined,
         quoted: undefined,
         question: asked,
-        askedAt: undefined,
         adjacent:
-          index === 0 && asked !== undefined && asked === messages.at(-1),
+          index === 0 &&
+          above?.posts.some(({ id }) => id === question) === true,
         waits: [],
         live,
       },

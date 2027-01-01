@@ -12,7 +12,7 @@ import { Kept } from "../chat/kept";
 import { useChatHistory, type ChatHistoryWindow } from "../chat/useChatHistory";
 import type { LiveRooms } from "./live";
 import { postOf, withPosts } from "./roomLog";
-import { missingPosts, type KnownPosts } from "./roomRows";
+import { missingPosts, unplaced, type KnownPosts } from "./roomRows";
 import type { Local, Message } from "./types";
 
 /** What a room in the log needs of the app around it. */
@@ -125,11 +125,51 @@ function useKnownPosts(engine: Engine, session: bigint) {
   return { found: held.posts, wanted, setWanted };
 }
 
+const NO_PLACES: ReadonlyMap<string, boolean> = new Map();
+
+/**
+ * Whether the answer `wanted` of chat `session` stands right below its
+ * question, and those asked about before it. One that could not be read is
+ * asked about again once the engine is back.
+ */
+function usePlaces(engine: Engine, session: bigint, wanted: string | null) {
+  const { key, log = 0, adjacent, status } = engine;
+  const online = status === "online";
+  const scope = `${key}:${String(log)}:${String(session)}`;
+  const [held, setHeld] = useState({ scope, places: NO_PLACES });
+  if (held.scope !== scope) setHeld({ scope, places: NO_PLACES });
+  const known = wanted === null || held.places.has(wanted);
+  useEffect(() => {
+    if (!online || adjacent === undefined || known) return;
+    let active = true;
+    adjacent(session, [wanted]).then(
+      (below) => {
+        if (!active) return;
+        setHeld((now) =>
+          now.scope === scope
+            ? {
+                scope,
+                places: new Map(now.places).set(wanted, below.has(wanted)),
+              }
+            : now,
+        );
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, [online, adjacent, session, scope, wanted, known]);
+  return held.places;
+}
+
 /** The part of a room's log that is loaded, as `local` with its posts. */
 export interface RoomLogWindow {
   readonly local: Local;
   readonly history: ChatHistoryWindow;
   readonly known: KnownPosts;
+  /** Whether an answer whose question is not loaded stands right below it. */
+  readonly places: ReadonlyMap<string, boolean>;
   /** The newest posts there are, whatever part shows. */
   readonly latest: readonly Message[];
 }
@@ -208,6 +248,11 @@ export function useRoomLog(
   }, [local, known, draft, asked]);
   const next = kept.missing.of(missing);
   if (next !== wanted) setWanted(next);
+  const places = usePlaces(
+    engine,
+    session,
+    unplaced(local.room.messages, history.older),
+  );
   const { seekAgain } = history;
   // The window may have moved on since.
   useEffect(() => {
@@ -221,5 +266,5 @@ export function useRoomLog(
     },
     [onOpen, seekAgain],
   );
-  return { local, history, known, latest, onOpen: open };
+  return { local, history, known, places, latest, onOpen: open };
 }
