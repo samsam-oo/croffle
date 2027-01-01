@@ -773,6 +773,8 @@ const WIDE: &[&str] = &[
     // The chat list, archive, search, read marks and quoted posts of the app.
     "crates/records/src/chat/archived.rs",
     "crates/records/src/chat/files.rs",
+    // The title and day of events a caller was already allowed to read.
+    "crates/records/src/chat/provenance.rs",
     "crates/records/src/chat/quote.rs",
     "crates/records/src/chat/search.rs",
     "crates/records/src/chat/tree.rs",
@@ -804,6 +806,7 @@ const RECORDS: &[&str] = &[
     "src/chat/delete.rs",
     "src/chat/fork.rs",
     "src/chat/rewind.rs",
+    "src/chat/tree/organize.rs",
     "src/inbox.rs",
     // Writes and compares the copies of rooms, also of what was deleted.
     "src/people/log.rs",

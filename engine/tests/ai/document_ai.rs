@@ -1632,7 +1632,21 @@ async fn idle_review_pairs_queued_follow_ups_with_their_answers() {
         .map(|mut turn| {
             let date = turn["date"].take();
             assert_eq!(date.as_str().map(str::len), Some(10), "{date}");
-            turn.as_object_mut().expect("turn").remove("date");
+            let turn_fields = turn.as_object_mut().expect("turn");
+            turn_fields.remove("date");
+            // Every turn says which other chat it is from.
+            assert_eq!(
+                turn_fields.remove("origin").expect("origin")["title"],
+                "General"
+            );
+            for (mark, word) in [("begin", "BEGIN"), ("end", "END")] {
+                let mark = turn_fields.remove(mark).expect("a mark");
+                let text = mark.as_str().expect("text");
+                assert!(
+                    text.starts_with(word) && text.contains("OTHER CHAT"),
+                    "{text}"
+                );
+            }
             turn
         })
         .collect();

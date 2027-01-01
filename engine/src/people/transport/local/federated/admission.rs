@@ -404,22 +404,6 @@ pub(super) async fn install(
         return Err(Fault::Conflict);
     }
     let end = at + messages.len();
-    let needed = super::needs(&json!(messages));
-    let users: Vec<&str> = proposal
-        .header
-        .members
-        .iter()
-        .filter(|member| member.left_after.is_none())
-        .map(|member| member.id.as_str())
-        .collect();
-    if !super::behind(tx, &users, &needed).await?.is_empty() {
-        return Err(Fault::Forbidden);
-    }
-    for feature in needed {
-        if !super::supports(tx, domain, feature).await? {
-            return Err(Fault::Forbidden);
-        }
-    }
     if !messages.is_empty() {
         for msg in &mut messages {
             posts::withhold(msg);
