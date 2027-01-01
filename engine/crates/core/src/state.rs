@@ -1,5 +1,9 @@
 //! What every operation of one workspace works with.
 
+use std::sync::Arc;
+
+use tokio::sync::Semaphore;
+
 use crate::accounts::Accounts;
 use crate::auth::Auth;
 use crate::changes::Changes;
@@ -19,6 +23,10 @@ pub struct Base {
     pub events: Events,
     /// Workspace-local resource invalidations shared by all app sessions.
     pub changes: Changes,
+    /// Retained chunked RPC arguments, shared by this workspace's sessions.
+    pub rpc_arguments: Arc<Semaphore>,
+    /// Partial chat-file uploads, shared by this workspace's sessions.
+    pub rpc_uploads: Arc<Semaphore>,
 }
 
 impl Base {
@@ -30,6 +38,8 @@ impl Base {
             auth: Auth::for_account(pool.clone(), accounts.clone()),
             accounts,
             changes,
+            rpc_arguments: Arc::new(Semaphore::new(64 * 1024 * 1024)),
+            rpc_uploads: Arc::new(Semaphore::new(6)),
             pool,
         }
     }

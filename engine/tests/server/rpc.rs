@@ -36,6 +36,7 @@ const CALL_MS: u32 = 10_000;
 // The aggregate upload permit limit is process-wide. Serialize only the tests
 // that consume those permits, so an exact limit assertion cannot race a peer.
 static UPLOAD_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ARGUMENT_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 mod reactions;
@@ -473,6 +474,193 @@ async fn attach(
 fn value(reply: &v1::RpcReply) -> serde_json::Value {
     serde_json::from_slice(&decode_value(&reply.data).expect("structured result"))
         .expect("result JSON")
+}
+
+#[tokio::test]
+async fn rpc_one_workspace_cannot_hold_every_chunked_argument_slot() {
+    let _arguments = ARGUMENT_TESTS.lock().await;
+    let (harness, _home) = accounts::start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let mut idle = Client::connect(&member).await;
+    for id in 1..=2 {
+        idle.send(
+            id,
+            CALL_MS,
+            Payload::Invoke(v1::RpcInvoke {
+                method: v1::RpcMethod::BotImport as i32,
+                size: 64 * 1024 * 1024,
+                ..Default::default()
+            }),
+        )
+        .await;
+        if id == 1 {
+            assert_eq!(
+                idle.next().await,
+                frame(id, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+            );
+        } else {
+            idle.error(id, "limited").await;
+        }
+    }
+    let mut other = Client::connect(&owner).await;
+    assert_eq!(
+        other
+            .invoke(1, v1::RpcMethod::NodeInvite, Some(&json!({})))
+            .await
+            .status,
+        200
+    );
+    let body = json!({"unused":"x".repeat(RPC_CHUNK_BYTES)});
+    assert_eq!(
+        other
+            .invoke(2, v1::RpcMethod::BotImport, Some(&body))
+            .await
+            .status,
+        400
+    );
+    idle.cancel(1).await;
+    idle.barrier(1).await;
+    idle.close().await;
+    other.close().await;
+    accounts::finish(harness).await;
+}
+
+#[tokio::test]
+async fn rpc_argument_reservations_release_after_refusal_cancel_and_timeout() {
+    let _arguments = ARGUMENT_TESTS.lock().await;
+    let (harness, _home) = accounts::start().await;
+    let owner = Device::owner(&harness).await;
+    let first = owner.invite("first").await;
+    let second = owner.invite("second").await;
+    let mut a = Client::connect(&owner).await;
+    let mut b = Client::connect(&first).await;
+    let mut c = Client::connect(&second).await;
+    let arguments = || {
+        Payload::Invoke(v1::RpcInvoke {
+            method: v1::RpcMethod::BotImport as i32,
+            size: 64 * 1024 * 1024,
+            ..Default::default()
+        })
+    };
+    for client in [&mut a, &mut b] {
+        client.send(1, CALL_MS, arguments()).await;
+        assert_eq!(
+            client.next().await,
+            frame(1, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+        );
+    }
+    c.send(1, CALL_MS, arguments()).await;
+    c.error(1, "limited").await;
+    a.cancel(1).await;
+    a.barrier(1).await;
+    c.send(2, CALL_MS, arguments()).await;
+    assert_eq!(
+        c.next().await,
+        frame(2, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+    );
+    c.cancel(2).await;
+    c.barrier(1).await;
+    a.send(2, 100, arguments()).await;
+    assert_eq!(
+        a.next().await,
+        frame(2, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+    );
+    a.error(2, "timeout").await;
+    a.send(3, CALL_MS, arguments()).await;
+    assert_eq!(
+        a.next().await,
+        frame(3, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+    );
+    a.cancel(3).await;
+    a.barrier(2).await;
+    b.cancel(1).await;
+    b.barrier(1).await;
+    a.close().await;
+    b.close().await;
+    c.close().await;
+    accounts::finish(harness).await;
+}
+
+#[tokio::test]
+async fn rpc_inline_arguments_work_when_the_chunk_budget_is_full() {
+    let _arguments = ARGUMENT_TESTS.lock().await;
+    let (harness, _home) = accounts::start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let mut a = Client::connect(&owner).await;
+    let mut b = Client::connect(&member).await;
+    for client in [&mut a, &mut b] {
+        client
+            .send(
+                1,
+                CALL_MS,
+                Payload::Invoke(v1::RpcInvoke {
+                    method: v1::RpcMethod::BotImport as i32,
+                    size: 64 * 1024 * 1024,
+                    ..Default::default()
+                }),
+            )
+            .await;
+        assert_eq!(
+            client.next().await,
+            frame(1, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+        );
+    }
+    assert_eq!(
+        a.invoke(2, v1::RpcMethod::NodeInvite, Some(&json!({})))
+            .await
+            .status,
+        200
+    );
+    for client in [&mut a, &mut b] {
+        client.cancel(1).await;
+        client.barrier(1).await;
+    }
+    a.close().await;
+    b.close().await;
+    accounts::finish(harness).await;
+}
+
+#[tokio::test]
+async fn rpc_one_account_cannot_hold_every_upload_slot() {
+    let _uploads = UPLOAD_TESTS.lock().await;
+    let (harness, _home) = accounts::start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let mut idle = Client::connect(&member).await;
+    for id in 1..=6 {
+        idle.send(
+            id,
+            CALL_MS,
+            Payload::Upload(upload(id as u8, "pending.txt", "text", 1, 0)),
+        )
+        .await;
+        assert_eq!(
+            idle.next().await,
+            frame(id, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+        );
+    }
+    let mut same = Client::connect(&member).await;
+    same.send(
+        1,
+        CALL_MS,
+        Payload::Upload(upload(20, "pending.txt", "text", 1, 0)),
+    )
+    .await;
+    same.error(1, "limited").await;
+    let mut other = Client::connect(&owner).await;
+    other
+        .upload(1, upload(30, "note.txt", "text", 1, 0), b"x")
+        .await;
+    for id in 1..=6 {
+        idle.cancel(id).await;
+    }
+    idle.barrier(1).await;
+    idle.close().await;
+    same.close().await;
+    other.close().await;
+    accounts::finish(harness).await;
 }
 
 #[tokio::test]
@@ -1737,7 +1925,8 @@ async fn rpc_limits_cancel_timeout_and_disconnect_release_pending_work_without_w
         )
         .await;
     client.error(8, "limited").await;
-    let mut second = Client::connect(&device).await;
+    let other_account = device.invite("other").await;
+    let mut second = Client::connect(&other_account).await;
     for id in 1..=6 {
         second
             .send(
@@ -1757,7 +1946,7 @@ async fn rpc_limits_cancel_timeout_and_disconnect_release_pending_work_without_w
             frame(id, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
         );
     }
-    let mut third = Client::connect(&device).await;
+    let mut third = Client::connect(&other_account).await;
     third
         .send(
             1,
