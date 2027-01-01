@@ -55,7 +55,7 @@ import { PairingStore } from "../storage/pairing";
 import { compactTurn } from "./compact";
 import * as chatRpc from "./chatRpc";
 import * as api from "./http";
-import { closeRpc, rpcFor, RpcError } from "./rpc";
+import { closeRpc, RPC_RETRY_MAX, rpcFor, RpcError } from "./rpc";
 import { changed } from "./changes";
 import { Outbox, type Outgoing } from "./outbox";
 import { MAX_NAME_CHARS, problemText } from "./problems";
@@ -235,6 +235,11 @@ export interface Snapshot {
   chatBranches: boolean;
   /** Whether friend and group chats are in the log. */
   chatRooms: boolean;
+  /**
+   * Attempts since the last connection that ended because this page and the
+   * engine did not understand each other, as when one is newer.
+   */
+  mismatches: number;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
@@ -458,6 +463,11 @@ export class EngineClient {
   #chatBranches = false;
   /** Whether it announced friend and group chats in the log. */
   #chatRooms = false;
+  /** The log ended for more than a lost connection; `#again` tries anew. */
+  #refused = false;
+  #again: number | undefined;
+  /** Times in a row that page and engine did not understand each other. */
+  #mismatches = 0;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   #cursor = 0n;
@@ -517,6 +527,8 @@ export class EngineClient {
     this.#running = true;
     this.#unwatch = this.#store.watch(this.#checkStore);
     window.addEventListener("online", this.#onOnline);
+    window.addEventListener("focus", this.#wake);
+    window.addEventListener("pageshow", this.#wake);
     window.addEventListener("pagehide", this.#onPageHide);
     document.addEventListener("visibilitychange", this.#onVisibility);
     if (this.#loaded) {
@@ -534,6 +546,8 @@ export class EngineClient {
     this.#running = false;
     this.#unwatch?.();
     window.removeEventListener("online", this.#onOnline);
+    window.removeEventListener("focus", this.#wake);
+    window.removeEventListener("pageshow", this.#wake);
     window.removeEventListener("pagehide", this.#onPageHide);
     document.removeEventListener("visibilitychange", this.#onVisibility);
     this.#close();
@@ -1497,6 +1511,7 @@ export class EngineClient {
       chatReplies: this.#chatReplies,
       chatBranches: this.#chatBranches,
       chatRooms: this.#chatRooms,
+      mismatches: this.#mismatches,
       roomReads: this.#roomReads,
       postChanges: this.#postChanges,
       chatReactionChanges: this.#chatReactionChanges,
@@ -2016,8 +2031,25 @@ export class EngineClient {
   }
 
   readonly #onOnline = (): void => {
+    // An attempt made without the network has nothing to wait for.
     if (!this.#ready && this.#subscription !== null) {
       rpcFor(this.#key).reconnect();
+    } else {
+      this.#wake();
+    }
+  };
+
+  /**
+   * The page is used again, maybe after the computer or phone slept: nothing
+   * waits for a timer then, and a connection that says it is open proves it.
+   */
+  readonly #wake = (): void => {
+    if (!this.#running || this.#key === "" || away()) return;
+    if (this.#subscription === null) {
+      this.#connect();
+      this.#emit();
+    } else {
+      rpcFor(this.#key).wake();
     }
   };
 
@@ -2031,10 +2063,13 @@ export class EngineClient {
     if (document.visibilityState === "hidden") this.#reads.flush();
     if (away()) {
       this.#close();
-      closeRpc(this.#key);
+      // Nothing that follows, such as the release of the view, may open
+      // another socket: suspended with the app, it would look alive later.
+      if (this.#key !== "") rpcFor(this.#key).pause();
       this.#emit();
-    } else if (inIosApp() || inAndroidApp()) {
-      this.#connect();
+    } else if (document.visibilityState === "visible") {
+      if (this.#key !== "") rpcFor(this.#key).resume();
+      this.#wake();
     }
   };
 
@@ -2046,6 +2081,12 @@ export class EngineClient {
       away()
     ) {
       return;
+    }
+    window.clearTimeout(this.#again);
+    if (this.#refused) {
+      this.#refused = false;
+      // What ended the log may have ended the transport with it.
+      closeRpc(this.#key);
     }
     const connection = ++this.#connection;
     const current = () => this.#connection === connection;
@@ -2083,7 +2124,16 @@ export class EngineClient {
         } else {
           this.#close();
           this.#failures += 1;
-          this.#report(codeProblem(code));
+          this.#refused = true;
+          // An updated engine can send what this page does not know yet.
+          if (code === "invalid") this.#mismatches += 1;
+          // Nothing here is the last state: there is always another attempt.
+          this.#again = window.setTimeout(() => {
+            this.#connect();
+          }, RPC_RETRY_MAX);
+          const problem = codeProblem(code);
+          if (this.#error === problem) this.#emit();
+          else this.#report(problem);
         }
       },
       {
@@ -2148,6 +2198,7 @@ export class EngineClient {
     this.#tellRooms(null);
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
+    window.clearTimeout(this.#again);
     unsubscribe?.();
   }
 
@@ -2160,6 +2211,7 @@ export class EngineClient {
     this.#chatBranches = ready.chatBranches;
     this.#chatRooms = ready.rooms;
     this.#failures = 0;
+    this.#mismatches = 0;
     this.#error = null;
     this.#deviceId = ready.deviceId;
     if (ready.cursor > this.#cursor) this.#cursor = ready.cursor;

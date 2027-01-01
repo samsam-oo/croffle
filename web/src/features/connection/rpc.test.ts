@@ -688,15 +688,169 @@ describe("resumable event subscriptions", () => {
     expect(Socket.all).toHaveLength(1);
   });
 
-  it("cancels replay at its deadline and stops a consumer that cannot apply an event", async () => {
+  it("tries a replay that never ends again on another connection, from where it was", async () => {
     const value = client();
     const errors = vi.fn();
-    value.subscribe(0n, vi.fn(), errors);
+    const lost = vi.fn();
+    value.subscribe(0n, vi.fn(), errors, { onLost: lost });
     const ws = ready();
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "event",
+        value: { cursor: 4n, actorId: 9n, kind: "user" },
+      },
+    });
     await vi.advanceTimersByTimeAsync(25_000);
     ws.receive({ payload: { case: "ping", value: { nonce: 1n } } });
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(errors).toHaveBeenCalledExactlyOnceWith("timeout");
+    expect(ws.closed).toBe(true);
+    expect(lost).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = ready();
+    expect(next.frames()[1]).toMatchObject({
+      timeoutMs: 30_000,
+      payload: { case: "subscribe", value: { after: 4n } },
+    });
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "refuses connections",
+      (ws: Socket) => {
+        ws.disconnect();
+      },
+    ],
+    [
+      "accepts them and says nothing",
+      (ws: Socket) => {
+        ws.open();
+      },
+    ],
+    ["never answers", () => undefined],
+  ])(
+    "never gives up the log while an engine %s, and is back once it is",
+    async (_how, answer) => {
+      const value = client();
+      const errors = vi.fn();
+      const readies = vi.fn();
+      value.subscribe(0n, vi.fn(), errors, { onReady: readies });
+      const snapshot: Init = {
+        id: 1,
+        payload: {
+          case: "subscribed",
+          value: { through: 3n, ready: { deviceId: 5n, cursor: 3n } },
+        },
+      };
+      ready().receive(snapshot);
+      socket().disconnect();
+      // Far longer than one catch-up may take.
+      const handled = new Set(Socket.all);
+      for (let second = 0; second < 600; second += 1) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        const attempt = socket();
+        if (!handled.has(attempt)) {
+          handled.add(attempt);
+          answer(attempt);
+        }
+      }
+      expect(Socket.all.length).toBeGreaterThan(10);
+      expect(errors).not.toHaveBeenCalled();
+
+      // At most the longest pause and one attempt without an answer.
+      const { length } = Socket.all;
+      for (let second = 0; second < 41 && length === Socket.all.length;) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        second += 1;
+      }
+      expect(Socket.all).toHaveLength(length + 1);
+      ready().receive(snapshot);
+      expect(readies).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("has an open connection prove itself on waking, and replaces a dead one", async () => {
+    const value = client();
+    value.subscribe(0n, vi.fn(), vi.fn());
+    const ws = ready();
+    ws.receive({
+      id: 1,
+      payload: { case: "subscribed", value: { through: 0n } },
+    });
+    value.wake();
+    expect(ws.frames().at(-1)?.payload).toMatchObject({
+      case: "ping",
+      value: { nonce: 1n },
+    });
+    // A second wake does not ask again before the answer is due.
+    const asked = ws.sent.length;
+    value.wake();
+    expect(ws.sent).toHaveLength(asked);
+    ws.receive({ payload: { case: "ping", value: { nonce: 1n } } });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(ws.closed).toBe(false);
+
+    value.wake();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(ws.closed).toBe(true);
+    expect(ready().frames()[1]?.payload.case).toBe("subscribe");
+  });
+
+  it.each([
+    ["the handshake", false],
+    ["a pong", true],
+  ])(
+    "does not wait for timers that slept while %s was due",
+    async (_what, connected) => {
+      const value = client();
+      value.subscribe(0n, vi.fn(), vi.fn());
+      const ws = socket();
+      if (connected) {
+        ready(ws);
+        await vi.advanceTimersByTimeAsync(25_000);
+      }
+      value.wake();
+      expect(ws.closed).toBe(false);
+      // The computer slept: an hour passed for the clock, but for no timer.
+      vi.setSystemTime(Date.now() + 3_600_000);
+      value.wake();
+      expect(ws.closed).toBe(true);
+      expect(Socket.all).toHaveLength(2);
+    },
+  );
+
+  it("opens nothing while it is paused, and sends what waited afterwards", async () => {
+    const value = client();
+    const sent = call(value, files, { timeoutMs: 180_000 });
+    const ws = ready();
+    value.pause();
+    expect(ws.closed).toBe(true);
+    const waiting = call(value, files, { timeoutMs: 60_000 });
+    const late = call(value, files, { timeoutMs: 1_000 });
+    value.wake();
+    value.reconnect();
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(Socket.all).toHaveLength(1);
+    await expect(late).rejects.toMatchObject({ code: "timeout" });
+
+    value.resume();
+    const next = ready();
+    expect(next.frames().map(({ payload }) => payload.case)).toEqual([
+      "authenticate",
+      "listFiles",
+      "listFiles",
+    ]);
+    for (const id of [1, 2])
+      next.receive({ id, payload: { case: "files", value: {} } });
+    await expect(sent).resolves.toMatchObject({ case: "files" });
+    await expect(waiting).resolves.toMatchObject({ case: "files" });
+  });
+
+  it("stops a consumer that cannot apply an event", () => {
+    const value = client();
+    void call(value);
+    const ws = ready();
     const failed = vi.fn();
     value.subscribe(
       0n,

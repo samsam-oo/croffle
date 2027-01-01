@@ -661,6 +661,11 @@ export interface Engine {
    */
   readonly chatRooms?: boolean;
   /**
+   * How often in a row this page and the engine did not understand each
+   * other, as when the engine was updated. Absent (fixtures): as 0.
+   */
+  readonly mismatches?: number;
+  /**
    * Reads the posts with those IDs, 1 to `MAX_QUOTES` different ones, of the
    * friend or group chat `sessionId`, each with only the start of its text.
    * One that is not in it is left out. Rejects as `history` does.

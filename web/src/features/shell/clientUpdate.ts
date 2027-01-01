@@ -1,7 +1,8 @@
 /**
  * Notices that the engine serves a newer web client than this page runs. It
  * reads the client once at startup, so a new one can only come with a restart,
- * which drops the page's connection: that is when to look.
+ * which drops the page's connection: that is when to look. A page too old to
+ * connect again looks at each attempt that failed for it.
  */
 import { useEffect, useRef, useState } from "react";
 
@@ -55,19 +56,22 @@ export interface ClientUpdate {
   readonly dismiss: () => void;
 }
 
-/** Looks each time `online` comes back, not the first time it comes. */
-export function useClientUpdate(online: boolean): ClientUpdate {
+/**
+ * Looks each time `online` comes back, not the first time it comes, and each
+ * time `mismatches` grows.
+ */
+export function useClientUpdate(
+  online: boolean,
+  mismatches: number,
+): ClientUpdate {
   const [served, setServed] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const connection = useRef<"new" | "up" | "lost">("new");
 
   useEffect(() => {
-    if (!online) {
-      if (connection.current === "up") connection.current = "lost";
-      return;
-    }
-    const again = connection.current === "lost";
-    connection.current = "up";
+    const again = online ? connection.current === "lost" : mismatches > 0;
+    if (online) connection.current = "up";
+    else if (connection.current === "up") connection.current = "lost";
     if (!again) return;
     // The next break ends a check still running; the reconnect starts anew.
     const check = new AbortController();
@@ -80,7 +84,7 @@ export function useClientUpdate(online: boolean): ClientUpdate {
     return () => {
       check.abort();
     };
-  }, [online]);
+  }, [online, mismatches]);
 
   return {
     available: served !== null && served !== dismissed,

@@ -200,7 +200,9 @@ async fn run(mut socket: WebSocket, mut state: AppState, from: Contact, origin: 
             return;
         }
         Err(_) => {
-            close(&mut socket, Fault::Unauthorized).await;
+            // No key was refused: a page that slept or a busy database was
+            // late. `Unauthorized` would have the device forget its key.
+            close(&mut socket, Fault::Unavailable).await;
             return;
         }
     };

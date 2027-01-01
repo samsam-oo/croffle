@@ -1573,7 +1573,7 @@ async fn rpc_handshake_guards_and_device_authentication_are_fail_closed() {
     let silent = Client::open(addr).await;
     tokio::task::yield_now().await;
     support::pass(croffle_engine::rpc::AUTH_TIMEOUT + support::MARGIN).await;
-    silent.terminal("unauthorized").await;
+    silent.terminal("unavailable").await;
     for payload in [
         list(1),
         Payload::Invoke(v1::RpcInvoke {
