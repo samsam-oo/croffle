@@ -21,7 +21,7 @@ function forPairing(client: EngineClient, key: string): Actions {
       if (current()) client.pair(input);
     },
     disconnect: () => {
-      if (current()) client.disconnect();
+      if (current()) client.logout();
     },
     send: (...args) => current() && client.send(...args),
     holdSend: (...args) => {

@@ -21,8 +21,7 @@ export function DisconnectDialog(props: Props) {
 }
 
 /**
- * Forgets this browser's or app's device key after confirmation; the engine
- * keeps the device, and the node linked with it, until it is revoked.
+ * Confirms revoking this device, its linked node and the links it issued.
  * Only the button moves into Settings. Keep the local action and confirmation
  * mounted even with Settings closed or the window changing size.
  */

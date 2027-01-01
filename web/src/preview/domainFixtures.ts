@@ -5,6 +5,7 @@ const fixtures: Readonly<
   Partial<Record<RpcMethod, readonly ["GET" | "POST", string]>>
 > = {
   [RpcMethod.ACCOUNTS_GET]: ["GET", "/api/accounts"],
+  [RpcMethod.LINKS_LIST]: ["GET", "/api/links"],
   [RpcMethod.ACCOUNTS_CHANGE]: ["POST", "/api/accounts"],
   [RpcMethod.SOCIAL_GET]: ["GET", "/api/social"],
   [RpcMethod.SOCIAL_CHANGE]: ["POST", "/api/social"],
