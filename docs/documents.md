@@ -3615,8 +3615,8 @@ Unknown fields are refused.
 ### Agent tool `/ask`
 
 With `/ask <JSON>` the AI asks the user something in the middle of its work.
-A card appears in the chat, the call waits, and the answer goes back to the
-same bot and turn
+A card appears in the chat and the answer goes back to the same bot,
+inline or in a new turn
 ([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed). How to
 answer one is in the [README](../README.md#questions-from-a-bot).
 Never use this for secrets. For a supported website form use
@@ -3653,7 +3653,7 @@ the answers. The only exception is a
 | `description` | Optional text below it |
 | `presentation` | `quick_reply` (exactly one `single_select` or `boolean`), `choice_card`, `form` (default), `comparison` (options with `details`), `review`, or `wizard` (one question after another) |
 | `questions` | 1 to 12 |
-| `timeout_seconds` | 1 to 3600; without it the card waits until the turn ends |
+| `timeout_seconds` | 1 to 3600, capped by the turn; omit for no deadline |
 
 Each question:
 
@@ -3763,9 +3763,11 @@ is consent, a delegation, or a sign to take the recommendation or a default.
   answer. For Discord, Slack, a webhook or a friend the card reaches you in the
   app under "Channel approvals", without the conversation. The bot asks the
   person there in plain text.
-- **How long.** Like an approval, a card waits until its turn ends, at most an
-  hour, unless the bot sets a shorter `timeout_seconds`. Meanwhile an automatic
-  turn holds its chat and one of the [4 places](#delivery) for such turns.
+- **How long.** Without a deadline the call returns `pending` after a minute;
+  finish the turn without guessing. A late answer comes as data in a new turn
+  of the same bot and chat with the `request_id`. Continue from there; never
+  replay earlier actions. The card survives an engine restart
+  ([ADR 0431](adr/0431-questions-without-a-deadline.md), proposed).
 - **While it waits.** Other calls of the reply go on beside it.
   A turn has one open card; a second `/ask` gets `conflict`. Chat
   messages are never taken as the answer.
@@ -3773,9 +3775,9 @@ is consent, a delegation, or a sign to take the recommendation or a default.
   paired device, with a message or typed command that any of them sends to
   that chat instead (`cancelled`;
   [ADR 0271](adr/0271-a-message-closes-a-waiting-question.md), proposed),
-  when time runs out, with Stop (`cancelled`), and with any other end of the
-  turn or a restart of the engine (`interrupted`). A refused message closes
-  nothing.
+  or with Stop (`cancelled`). A timed card also closes at its deadline
+  (`expired`) or if its turn ends first (`interrupted`). A refused message
+  closes nothing.
 - **Log.** `ask_requested` with the request's ID, then `ask_resolved` with
   the outcome, the title, and a short summary without file contents. Multiline
   answers keep their original line breaks for the bot; summaries collapse
@@ -3790,7 +3792,7 @@ bot's next reply and does not touch its approvals.
 
 | Mode | The bot asks |
 |---|---|
-| Autonomous | Only when it cannot go on without an answer |
+| Autonomous | When proceeding is impractical or a wrong guess would be costly or hard to reverse |
 | Balanced (default) | When the answer matters to the result and it cannot find it out |
 | Collaborative | Also about preferences and choices along the way |
 
@@ -3810,8 +3812,8 @@ questions on one card, and to give a reason with a recommendation.
 
 #### Remembered answers
 
-After an answer, only the asking bot in the same running
-turn may save a lasting, non-sensitive preference for later chats. For example,
+Only the asking bot, in the turn receiving the answer, may save a lasting,
+non-sensitive preference for later chats. For example,
 if the user says PostgreSQL is their usual choice, not just for this project,
 use the returned `request_id` and the question ID (not the option ID):
 
@@ -3833,8 +3835,9 @@ history ([ADR 0178](adr/0178-question-cards-and-remembered-preferences.md), prop
 A bot keeps its 64 newest answers, in words instead of the card's IDs. The
 newest that fit in 8 KiB come with each message as a `<croffle-answers>` block,
 marked as information, not instructions. "Forget remembered answers", in the
-bot's "Asking" settings, deletes all of them. The app cannot list them or delete
-a single one, and what the AI already read stays in the session of its CLI.
+bot's "Asking" settings, deletes all of them. A device can list them and
+forget a single save by [RPC](rpc.md). What the AI already read stays in
+the session of its CLI.
 
 ### Agent tools `/discord`, `/slack`, and `/webhook`
 

@@ -220,6 +220,7 @@ this inventory does not invent new operation variants or permissions.
 | AI accounts/settings                     | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin`                                                                                                       |
 | AI helper/images                         | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet`                                                                                                                                                     |
 | AI policy/learning                       | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet`                                    |
+| Remembered answers                       | `AiAskingAnswersList`, `AiAskingAnswerDelete`                                                                                                                                                                  |
 | Turns/jobs/usage                         | `TurnCancel`, `JobsList`, `JobGet`, `JobStop`, `UsageGet`                                                                                                                                                      |
 | Schedules, skills, management, documents | `SchedulesGet`, `SchedulesChange`, `Skills`, `Manage`, `Documents`                                                                                                                                             |
 | MCP and sign-in                          | `McpGet`, `McpChange`, `McpOauthGet`, `McpOauthChange`, `McpOauthNativeComplete`                                                                                                                               |
@@ -241,6 +242,25 @@ device and answers `{"result":…}` with status 200
 [security.md](security.md#notifications)). It may take up to 25 seconds. An
 engine without a method closes the connection over it, so a client first looks
 for `"test":true` in the answer of `NotificationsGet`.
+
+### Questions and saved answers
+
+`QuestionsGet.requests[].expires_at_ms` is Unix milliseconds or explicitly
+`null` for no deadline. Refresh on `ask_requested` and `ask_resolved`;
+use `request_id`, not the chat or current turn, to submit `QuestionAnswer`.
+The separate `cards` collection for room offers is unchanged.
+
+Active paired devices only, just like `AiAskingSet` with `forget: true`:
+
+- `AiAskingAnswersList` takes `{bot_id, limit?, before?}` (numeric bot ID,
+  1–32 saves, default 20). Returns `{answers, total, next}` newest first.
+  Each entry has `{id, topic, question, answer, saved_at_ms, session_id}`:
+  opaque string ID, card and question titles, JSON value in human-readable
+  terms or a mask, Unix milliseconds and numeric chat ID or `null` for an
+  older save, deleted chat or channel. Pass non-null `next` as `before`.
+- `AiAskingAnswerDelete` takes `{bot_id, id}` and returns `{ok:true}` even
+  when the save is already gone or replaced. Save, delete and forget-all
+  invalidate `AiAskingAnswersList`; reload from the first page.
 
 ## Retained HTTP and independent protocols
 

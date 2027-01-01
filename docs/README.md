@@ -760,6 +760,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0408](adr/0408-dangerous-buttons-ask-in-place-and-other-web-fixes.md) | Dangerous buttons ask in place, and other web fixes | proposed; owner directions 2027-01-02: a second press on "Confirm" for dangerous buttons, no scope choice for skills in the app, a mark that fades in place of a lasting focus, selectable content and unselectable controls; waiting times, the list of buttons and the exceptions drafted |
 | [0412](adr/0412-persona-aware-organize-and-automatic-filing.md) | Persona-aware Organize and automatic filing | proposed; bot identity context, two loosely related chats, automatic new folders and moving machine placements with undo owner-directed 2027-01-01; bounds, exclusions, prior-parent undo, independent automatic IDs and migration `0217` drafted. Existing helper/account only; no new UI or table |
 | [0413](adr/0413-strict-recall-and-explicit-context-provenance.md) | Strict recall and explicit context provenance | proposed; stricter automatic matches, unmistakable other-chat context and self-contained question cards owner-directed 2027-01-01; Korean-aware matching, source/title/date boundaries, saved-data labels and regression coverage of existing session isolation drafted. No new UI/table or real-model verification claimed |
+| [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |
+| [0431](adr/0431-questions-without-a-deadline.md) | Questions without a deadline | proposed; owner direction 2027-01-01; durable cards and late answers |
 
 ## Adding an ADR
 
