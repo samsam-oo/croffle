@@ -50,7 +50,13 @@ export function evaluateGate(results, { cwd, budget = SUPPRESSION_BUDGET }) {
 
 if (import.meta.main) {
   const cwd = path.dirname(import.meta.dirname);
-  const eslint = new ESLint({ cwd, errorOnUnmatchedPattern: true });
+  const eslint = new ESLint({
+    cwd,
+    errorOnUnmatchedPattern: true,
+    // Worker threads, up to half the CPU cores. There is no `cache`: it is
+    // keyed on each file alone, and typed rules also depend on other files.
+    concurrency: "auto",
+  });
   const results = await eslint.lintFiles(["."]);
   const gate = evaluateGate(results, { cwd });
   const output = await (await eslint.loadFormatter("stylish")).format(results);

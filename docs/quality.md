@@ -952,6 +952,10 @@ pnpm lint:design
 pnpm test:design
 ```
 
+The lint runs in worker threads, up to half the CPU cores (ESLint
+`concurrency: "auto"`). Each worker loads the types of the whole app and
+needs about 3 GB of memory.
+
 ### Design-system lint (proposed)
 
 Defined in [ADR 0013](adr/0013-design-system.md), which the project owner
