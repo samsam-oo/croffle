@@ -70,6 +70,7 @@ struct Env {
     key: String,
     alpha: i64,
     bravo: i64,
+    chat: croffle_engine::chat::Chat,
 }
 
 impl Env {
@@ -81,7 +82,14 @@ impl Env {
         let ai = Ai::new(fakes.home())
             .with_bins(fakes.codex(), fakes.claude())
             .with_limits(Duration::from_secs(20), Duration::from_secs(60));
-        let app = http::router(AppState::with_ai(pool.clone(), ai));
+        let state = AppState::with_ai(pool.clone(), ai);
+        let chat = croffle_engine::chat::Chat::new(
+            pool.clone(),
+            state.events().clone(),
+            state.ai().clone(),
+            state.nodes().clone(),
+        );
+        let app = http::router(state);
         let server = TestServer::serve(app, IngressPolicy::default()).await;
         let harness = Harness { db, pool, server };
         let (device, key) = pair(&harness, Kind::Device).await;
@@ -102,6 +110,7 @@ impl Env {
             key,
             alpha,
             bravo,
+            chat,
         }
     }
 

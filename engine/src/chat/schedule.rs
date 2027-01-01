@@ -614,10 +614,23 @@ async fn launch(
         return Ok(false);
     };
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
-    let kind = match job {
-        Job::Schedule { .. } => Kind::Scheduled,
-        Job::Answer(answer) if answer.hidden => Kind::Channel,
-        _ => Kind::Automatic,
+    let withheld: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.turn_chains \
+         WHERE turn = $1 AND origin->>'kind' = 'channel' \
+           AND NOT ((origin->'memory')::boolean AND (origin->'profile')::boolean))",
+    )
+    .bind(turn)
+    .fetch_one(&chat.pool)
+    .await?;
+    let kind = if withheld {
+        // Do not add private automatic context that the sender never received.
+        Kind::Channel
+    } else {
+        match job {
+            Job::Schedule { .. } => Kind::Scheduled,
+            Job::Answer(answer) if answer.hidden => Kind::Channel,
+            _ => Kind::Automatic,
+        }
     };
     // A follow-up member would receive the same prompt, including private
     // answers. A continuation belongs to its original bot alone.

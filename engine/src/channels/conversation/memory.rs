@@ -71,24 +71,6 @@ pub(super) async fn add(
     Ok(())
 }
 
-/// The exact SOUL and MEMORY document IDs of `bot`, never those of another
-/// bot. The shared USER document is intentionally not included.
-pub(super) async fn document_ids(pool: &PgPool, bot: i64) -> Result<(i64, i64), Fault> {
-    sqlx::query_as::<_, (i64, i64)>(
-        "SELECT soul_document_id, memory_document_id FROM croffle.bot_contexts WHERE bot_id = $1",
-    )
-    .bind(bot)
-    .fetch_one(pool)
-    .await
-    .map_err(Into::into)
-}
-pub(super) async fn profile_document_id(pool: &PgPool) -> Result<Option<i64>, Fault> {
-    sqlx::query_scalar("SELECT id FROM croffle.documents WHERE bot_id IS NULL")
-        .fetch_optional(pool)
-        .await
-        .map_err(Into::into)
-}
-
 /// Whether the answer to `m`, whose sender `c` lets in, may use MEMORY, and
 /// whether the USER profile.
 pub(super) fn shared(c: &Connection, m: &Incoming, rules: &Rules) -> (bool, bool) {

@@ -1046,6 +1046,170 @@ async fn revoked_access_stops_what_the_app_started() {
     env.finish(&[&gone.access, &kept.access, TOKEN_A]).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_apps_schedule_outlives_its_connection() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    env.commands("auto").await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[
+        r#"/schedule {"op":"create","kind":"prompt","text":"Check the report","after_seconds":60}"#
+            .to_owned(),
+    ]);
+    let original = env.ask(&client.access, "Check the report later.").await;
+    sqlx::query("UPDATE croffle.schedules SET due_at = now() - interval '1 second'")
+        .execute(&env.harness.pool)
+        .await
+        .expect("schedule is due");
+    env.manage(env.alpha, "disconnect", json!({"id":grant}))
+        .await;
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    assert_eq!(
+        croffle_engine::chat::schedule::pass(
+            &env.chat,
+            &croffle_engine::channels::Channels::default(),
+        )
+        .await,
+        Ok(1),
+    );
+    assert_eq!(
+        ending(&env.log(original.session).await),
+        ("assistant", "Hello from alpha"),
+    );
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+async fn remove_chat_authority(env: &Env, grant: i64, change: &str) {
+    match change {
+        "disconnect" => {
+            env.manage(env.alpha, "disconnect", json!({"id":grant}))
+                .await;
+        }
+        "permission" => {
+            env.permit(grant, json!({"scopes":[]})).await;
+        }
+        "epoch" => {
+            env.permit(grant, json!({"scopes":[]})).await;
+            env.permit(grant, json!({"scopes":CHAT,"enable_chat":true}))
+                .await;
+        }
+        _ => panic!("unknown authority change"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delayed_answers_require_the_apps_original_chat_authority() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let mut app = App::open(&env).await;
+    for change in ["disconnect", "permission", "epoch"] {
+        for answered_first in [false, true] {
+            let client = env.connect(env.alpha, &CHAT).await;
+            let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+            env.fakes.plan("claude", TOKEN_A, "tools");
+            env.fakes.actions(&[
+                r#"/ask {"title":"Report","questions":[{"id":"tone","type":"text","title":"Tone?"}]}"#.to_owned(),
+            ]);
+            let (_, request) = tokio::join!(env.ask(&client.access, "Write a report."), async {
+                let asked = app.shown("ask_requested").await;
+                sqlx::query("UPDATE croffle.asking SET created_at = now() - interval '2 minutes' WHERE request_id = $1")
+                    .bind(&asked.text).execute(&env.harness.pool).await.expect("release card");
+                asked.text
+            });
+            let answer = json!({"request_id":request,"status":"answered",
+                "answers":{"tone":{"state":"answered","value":"Dry"}}});
+            if answered_first {
+                assert_eq!(env.post("/api/asking", &answer).await.status, 200);
+            }
+            remove_chat_authority(&env, grant, change).await;
+            if !answered_first {
+                assert_eq!(env.post("/api/asking", &answer).await.status, 409);
+            }
+            env.fakes.plan("claude", TOKEN_A, "reply");
+            assert_eq!(
+                croffle_engine::chat::schedule::pass(
+                    &env.chat,
+                    &croffle_engine::channels::Channels::default()
+                )
+                .await,
+                Ok(0),
+                "{change}, answered first: {answered_first}",
+            );
+            let (status, answers): (String, Option<String>) =
+                sqlx::query_as("SELECT status, answers FROM croffle.asking WHERE request_id = $1")
+                    .bind(&request)
+                    .fetch_one(&env.harness.pool)
+                    .await
+                    .expect("closed card");
+            assert_eq!(status, "interrupted");
+            assert_eq!(answers, None);
+            if change != "disconnect" {
+                env.manage(env.alpha, "disconnect", json!({"id":grant}))
+                    .await;
+            }
+        }
+    }
+    drop(app);
+    env.finish(&[TOKEN_A]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_delayed_answer_stops_when_the_app_loses_chat_authority() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let grant = only_grant(&env.manage(env.alpha, "get", json!({})).await);
+    let mut app = App::open(&env).await;
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[
+        r#"/ask {"title":"Report","questions":[{"id":"tone","type":"text","title":"Tone?"}]}"#
+            .to_owned(),
+    ]);
+    let (original, request) = tokio::join!(env.ask(&client.access, "Write a report."), async {
+        let asked = app.shown("ask_requested").await;
+        sqlx::query("UPDATE croffle.asking SET created_at = now() - interval '2 minutes' WHERE request_id = $1")
+            .bind(&asked.text).execute(&env.harness.pool).await.expect("release card");
+        asked.text
+    });
+    assert_eq!(
+        env.post(
+            "/api/asking",
+            &json!({
+                "request_id":request,"status":"answered",
+                "answers":{"tone":{"state":"answered","value":"Dry"}}
+            })
+        )
+        .await
+        .status,
+        200
+    );
+    env.fakes.plan("claude", TOKEN_A, "stream");
+    let chat = env.chat.clone();
+    let pass = tokio::spawn(async move {
+        croffle_engine::chat::schedule::pass(&chat, &croffle_engine::channels::Channels::default())
+            .await
+    });
+    app.shown("ai_started").await;
+    app.shown("ai_delta").await;
+    remove_chat_authority(&env, grant, "epoch").await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(3), pass)
+            .await
+            .expect("revocation stops the continuation")
+            .expect("pass"),
+        Ok(1),
+    );
+    assert_eq!(
+        ending(&env.log(original.session).await),
+        ("ai_failed", "unauthorized")
+    );
+    env.fakes.assert_stopped("claude", "alpha").await;
+    drop(app);
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
 /// An app gets to chat only by an explicit yes, at consent and whenever it
 /// is turned on again: a page that does not know what `questions:ask` means
 /// by now cannot allow it, and nothing else of its request is applied.

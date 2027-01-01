@@ -398,6 +398,19 @@ async fn stop_ends_every_running_call_and_none_logs_an_outcome_after() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_late_answer_allows_retry_of_a_failed_command_but_not_a_successful_one() {
+    late_answer_replay("[exit status 0]").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withheld_command_output_does_not_make_the_action_retryable() {
+    late_answer_replay(concat!(
+        "gh",
+        "p_0123456789abcdefghijABCDEFGHIJ012345\n[exit status 0]",
+    ))
+    .await;
+}
+
+async fn late_answer_replay(success: &str) {
     let mut setup = Setup::start("claude", ApprovalMode::Auto, 1, |_| Vec::new()).await;
     let env = &setup.env;
     let (node, worker) = &mut setup.nodes[0];
@@ -411,7 +424,7 @@ async fn a_late_answer_allows_retry_of_a_failed_command_but_not_a_successful_one
     let before = env.events.latest().await.expect("cursor");
     let turn = env.spawn("Prepare and publish");
     for (expected, result) in [
-        ("make prepare", "[exit status 0]"),
+        ("make prepare", success),
         ("make publish", "[exit status 2]"),
     ] {
         let (id, command) = task(worker).await;

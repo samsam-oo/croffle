@@ -3,6 +3,7 @@
 //! message. Never submit the original prompt as a second command.
 
 use serde_json::{Value, json};
+use sqlx::types::Json;
 
 use super::{Begun, Chat, Lease, chain, lock_sponsored, start_turn};
 use crate::ai::tools::asking;
@@ -94,27 +95,54 @@ pub(super) async fn claim(
     }
     // A competing pass, Stop, rewind or inline delivery may have won.
     // Use only the original bot, including when it was a guest.
-    type Claim = (String, i64, Vec<u8>, Option<String>);
-    let claim: Option<Claim> = sqlx::query_as(
+    type Claim = (
+        String,
+        i64,
+        Vec<u8>,
+        Option<String>,
+        bool,
+        Option<Json<chain::Origin>>,
+    );
+    let claim: Option<Claim> = sqlx::query_as(concat!(
         "SELECT a.request_id, a.turn, a.prior_calls, \
              (SELECT left(c.text, 2048) FROM croffle.events c \
               WHERE c.session_id = a.session_id AND c.kind = 'user' AND c.cursor < a.turn \
-                AND (t.text = '' OR c.cursor::text = t.text) ORDER BY c.cursor DESC LIMIT 1) \
-         FROM croffle.asking a JOIN croffle.events t ON t.cursor = a.turn \
+                AND (t.text = '' OR c.cursor::text = t.text) ORDER BY c.cursor DESC LIMIT 1), ",
+        chain::origin_live!("a.origin"),
+        ", a.origin FROM croffle.asking a JOIN croffle.events t ON t.cursor = a.turn \
          JOIN croffle.events e ON e.cursor = a.answer_cursor \
          JOIN croffle.bots b ON b.id = a.bot_id \
          WHERE a.session_id = $1 AND a.bot_id = $2 AND a.answer_cursor = $3 \
            AND a.answers IS NOT NULL AND a.resume_turn IS NULL AND a.expires_at IS NULL \
          FOR UPDATE OF a FOR KEY SHARE OF b",
-    )
+    ))
     .bind(session)
     .bind(bot)
     .bind(cursor)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((request, original, prior_calls, user)) = claim else {
+    let Some((request, original, prior_calls, user, authorized, origin)) = claim else {
         return Ok(None);
     };
+    if !authorized {
+        sqlx::query(
+            "UPDATE croffle.asking SET status = 'interrupted', answers = NULL, prior_calls = '', \
+                 answer_cursor = NULL, photo_replay_digest = NULL WHERE request_id = $1",
+        )
+        .bind(&request)
+        .execute(&mut *tx)
+        .await?;
+        let event = crate::chat::event(
+            "ask_resolved",
+            bot,
+            session,
+            0,
+            &asking::closed(&request, asking::INTERRUPTED),
+        );
+        crate::events::append_in(&mut tx, device, event).await?;
+        chat.commit(tx).await?;
+        return Ok(None);
+    }
     let prompt = prompt(
         &request,
         &card,
@@ -125,6 +153,10 @@ pub(super) async fn claim(
     )?;
     let turn = start_turn(&mut tx, device, bot, session, Some(cursor)).await?;
     chain::joined(&mut tx, original, &[turn]).await?;
+    // The card's snapshot is authoritative even if an older chain root was removed.
+    if let Some(Json(origin)) = origin {
+        chain::set_origin(&mut tx, turn, &origin).await?;
+    }
     sqlx::query(
         "UPDATE croffle.asking SET resume_turn = $2, prior_calls = '' WHERE request_id = $1",
     )

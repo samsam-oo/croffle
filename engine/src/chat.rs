@@ -433,15 +433,19 @@ impl Uploads<'_> {
 /// that ended.
 macro_rules! live_turn {
     () => {
-        "SELECT s.cancel_requested, \
+        concat!(
+            "SELECT s.cancel_requested, \
              EXISTS (SELECT 1 FROM croffle.devices d WHERE d.id = $3) \
              AND ($4::bigint IS NULL OR EXISTS (\
                  SELECT 1 FROM croffle.connect_grants g \
                  WHERE g.id = $4 AND g.device_id = $3 AND g.bot_id = s.bot_id \
                    AND g.session_id = s.id AND g.expires_at > now() \
                    AND 'questions:ask' = ANY (g.scopes) AND g.chat_epoch = $5)) \
-         FROM croffle.sessions s \
+             AND ",
+            chain::origin_live!("k.origin"),
+            " FROM croffle.sessions s LEFT JOIN croffle.turn_chains k ON k.turn = $2 \
          WHERE s.id = $1 AND (s.ai_turn = $2 OR $2 = ANY (s.parallel_turns))"
+        )
     };
 }
 
@@ -1063,6 +1067,15 @@ impl Chat {
             // Every turn of a batch names the message it answers.
             let cause = if bots.len() > 1 { Some(user) } else { asked };
             let turns = start_turns(&mut tx, device, &bots, session, cause).await?;
+            if let Some(connection) = connection {
+                let origin = chain::Origin::App {
+                    grant: connection.grant,
+                    epoch: connection.epoch,
+                };
+                for &turn in &turns {
+                    chain::set_origin(&mut tx, turn, &origin).await?;
+                }
+            }
             self.commit(tx).await?;
             if unnamed && asked.is_none() {
                 self.name_later(device, session, user, opening);

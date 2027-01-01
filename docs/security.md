@@ -2065,6 +2065,10 @@ are in the [implementation table](#implementation-boundaries).
   turn, also in a channel, can thereby put a question before you. In a turn for
   Discord, Slack, a webhook or a friend it shows under "Channel approvals", with
   the bot but not the conversation or sender. The person there never sees it.
+  Open bot cards are limited to 48 per chat. Hidden chats and owner-visible
+  chats have separate account budgets of 128 cards and 2 MiB of prompts each,
+  so a noisy hidden chat cannot exhaust the owner's question allowance.
+  Admission is serialized; a full budget returns a `limited` tool error.
 
 - **An answer is data, not permission.** It approves no action and is not run
   as a command. Text answers and free "other" answers may contain several
@@ -2119,10 +2123,17 @@ are in the [implementation table](#implementation-boundaries).
   A late answer starts work for the answering device; revoking it before
   the work starts discards that pending delivery. Until delivery, the card
   can also retain digests of tool requests to prevent repeating actions.
-  They are not the original arguments but can identify a guessed request. The
+  An action whose output was withheld is still considered dispatched, not
+  safe to repeat. Answering another card inline does not stop those checkpoints.
+  The digests are not the original arguments but can identify a guessed request. The
   prompt stays in PostgreSQL, and a short summary with the chosen options and
   typed answers, never a file's content, stays in the event log for every
   device, in clear and in backups.
+- **Delayed answers keep their original authority.** Revoked app chat access,
+  a changed app chat epoch, or a removed, changed or disabled channel connection
+  prevents delivery and interrupts the card; answering it returns `conflict`.
+  The same authority remains checked during the resumed turn. Channel
+  memory/profile opt-outs still apply there, and in what the turn starts.
 - **Photo answers stay longer than text answers.** Under proposed
   [0435](adr/0435-images-in-question-cards-and-photo-answers.md), pictures
   attach to the card's `ask_resolved` event, using existing message-image
