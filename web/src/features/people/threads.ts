@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { t, useLocale } from "../../i18n";
+import { startWithChatTitles } from "../chat/chatReferences";
 import { attachmentsLabel } from "../chat/text";
 import type { Engine, LastMessage } from "../connection";
 import { Kept } from "../chat/kept";
@@ -120,7 +121,7 @@ export function postPreview(
 ): string {
   const local = thread?.log;
   const text =
-    shownText(post.text, say) ||
+    startWithChatTitles(shownText(post.text, say)) ||
     attachmentsLabel(post.imageCount ?? 0, post.fileCount ?? 0, say);
   const alone =
     thread?.oneToOne === true &&

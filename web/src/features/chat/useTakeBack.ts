@@ -9,12 +9,7 @@ import { RequestError } from "../connection/http";
 import { adopt, attachmentsOf } from "./attachments";
 import type { ComposerHandle, Returned } from "./Composer";
 import { copiesOf, type Copies } from "./copies";
-import {
-  readersOf,
-  shownMentions,
-  wireText,
-  type Participant,
-} from "./mention";
+import { readersOf, draftText, wireText, type Participant } from "./mention";
 import { repliesOf } from "./replies";
 import { takeBacksOf, type TakeBack } from "./takeBacks";
 import type { Item } from "./timeline";
@@ -239,7 +234,7 @@ export function useTakeBack({
           sessionId,
           kind,
           BigInt(message.key),
-          shownMentions(
+          draftText(
             message.text,
             readersOf(message.text, message.botId, participants),
           ),

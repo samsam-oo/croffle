@@ -481,6 +481,26 @@ describe("personal Inbox", () => {
     },
   );
 
+  it("names bots in an inline answer without sending it, and shows a chat by its title", async () => {
+    const ask = request({ id: "notes", type: "text", title: "Notes?" });
+    const { user, submit } = show(
+      [
+        item("question", "Build", { target: ask.request_id, pending: true }),
+        item("reply", "Trip", { body: "As in #[42:주말 여행]" }),
+      ],
+      [ask],
+      [
+        { id: 1, name: "Scout", sessionId: 1n },
+        { id: 2, name: "Ada", sessionId: 2n },
+      ],
+    );
+    expect(screen.getByText("As in #주말 여행")).toBeVisible();
+    const field = screen.getByRole("textbox", { name: "Notes?" });
+    await user.type(field, "Ask @ad{Enter}");
+    expect(field).toHaveValue("Ask @Ada ");
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("preserves a refused text answer but never carries it to a replacement question", async () => {
     const ask = request({ id: "notes", type: "text", title: "Notes?" });
     const question = item("question", "Build", {

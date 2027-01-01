@@ -9,6 +9,7 @@ import {
 
 import { useT } from "../../i18n";
 import { Button, cn } from "../../ui";
+import { completeChat, isLinkedChat, useChatSuggestions } from "./chatLinks";
 import {
   completeMention,
   isGuest,
@@ -18,10 +19,13 @@ import {
   recipientsOf,
   unmentioned,
   wireText,
-  type MentionTarget,
   type Participant,
 } from "./mention";
-import { MentionSuggestions } from "./MentionSuggestions";
+import {
+  ReferenceSuggestions,
+  referenceName,
+  type Reference,
+} from "./MentionSuggestions";
 import {
   FieldBox,
   FieldInput,
@@ -109,17 +113,21 @@ export function MessageEditor({
       onSend(blank ? "" : message, recipients?.some(isGuest) === true);
     }
   };
-  const field = useMessageField<MentionTarget>({
+  const suggestChats = useChatSuggestions(chat);
+  const field = useMessageField<Reference>({
     chat,
     text,
     onText,
     busy,
-    suggest: (caret) => mentionSuggestions(text, caret, participants),
+    suggest: (caret) =>
+      (command ? null : suggestChats(text, caret)) ??
+      mentionSuggestions(text, caret, participants),
     initial: (options) => options.findIndex((option) => option !== "all"),
     complete: (target, caret) =>
-      completeMention(text, caret, target, participants),
-    nameOf: (target) =>
-      typeof target === "string" ? target : target.id.toString(),
+      isLinkedChat(target)
+        ? completeChat(text, caret, target)
+        : completeMention(text, caret, target, participants),
+    nameOf: referenceName,
     onEnter: send,
   });
   const { focus, input, options } = field;
@@ -181,7 +189,7 @@ export function MessageEditor({
   const suggestions = (
     <FieldOverlay>
       {options === null ? null : (
-        <MentionSuggestions
+        <ReferenceSuggestions
           references={oneToOne(participants)}
           {...field.listProps}
           name={t(

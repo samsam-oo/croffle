@@ -68,6 +68,7 @@ import { trackPaneSize } from "./paneSize";
 import { ApprovalCard } from "./ApprovalCard";
 import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
+import { AnswerTo } from "./asking/AnswerText";
 import { AskEntry } from "./asking/AskEntry";
 import { AskGuide } from "./asking/AskGuide";
 import { AskSummary } from "./asking/AskSummary";
@@ -2739,27 +2740,38 @@ export function Conversation({
               <ForkDivider source={origin} />
             ) : null}
             {asks.map((request) => (
-              <AskEntry
+              <AnswerTo
                 key={askKey(request.request_id)}
-                request={request}
-                disabled={readOnly}
-                botName={nameOf(BigInt(request.bot_id))}
-                deviceKey={engine.key}
-                onSubmit={submitAsk}
-                screenshot={screenOf(request)}
-                onOpenBrowser={() => {
-                  const botId = Number(request.bot_id);
-                  // The default one, view-only until the user takes
-                  // control there; the card stays open below it.
-                  navigate(
-                    "chat",
-                    viewerPage(bot.sessionId, { nodeId: null, botId }, bot.id),
-                  );
-                }}
-                shown={asksShown}
+                chat={bot.sessionId}
+                botId={Number(request.bot_id)}
                 group={group}
-                arriving={arrivals !== null}
-              />
+                bots={bots}
+              >
+                <AskEntry
+                  request={request}
+                  disabled={readOnly}
+                  botName={nameOf(BigInt(request.bot_id))}
+                  deviceKey={engine.key}
+                  onSubmit={submitAsk}
+                  screenshot={screenOf(request)}
+                  onOpenBrowser={() => {
+                    const botId = Number(request.bot_id);
+                    // The default one, view-only until the user takes
+                    // control there; the card stays open below it.
+                    navigate(
+                      "chat",
+                      viewerPage(
+                        bot.sessionId,
+                        { nodeId: null, botId },
+                        bot.id,
+                      ),
+                    );
+                  }}
+                  shown={asksShown}
+                  group={group}
+                  arriving={arrivals !== null}
+                />
+              </AnswerTo>
             ))}
           </MessageLog>
           {loadingMessages ? <MessageSkeleton named={group} /> : null}

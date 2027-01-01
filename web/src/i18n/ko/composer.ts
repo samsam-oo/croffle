@@ -83,6 +83,7 @@ export default {
     "@와 봇 이름, 또는 @all로 시작해야 보낼 수 있어요.",
   "composer.hint.unpaired": "이 기기를 연결하면 메시지를 보낼 수 있어요.",
   "composer.mention": "참여자 멘션",
+  "composer.mention.chats": "채팅",
   "composer.mention.bots": "봇",
   "composer.mention.everyone": "모두 (@all)",
   "composer.mention.guests": "다른 봇 · 이 채팅을 읽을 수 있어요",

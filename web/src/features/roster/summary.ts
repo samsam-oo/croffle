@@ -2,6 +2,7 @@ import { t } from "../../i18n";
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
 import { replyTail } from "../connection/replyTail";
 import { Kept, sameElements } from "../chat/kept";
+import { startWithChatTitles } from "../chat/chatReferences";
 import {
   oneToOne,
   participantsOf,
@@ -96,7 +97,7 @@ const verbLabels: Readonly<Record<string, string>> = actionLabels;
  * no other way. What stands in code is kept as it is.
  */
 export function plainPreview(text: string): string {
-  return startOf(text.trimStart(), 4 * PREVIEW_UNITS)
+  return startWithChatTitles(startOf(text.trimStart(), 4 * PREVIEW_UNITS))
     .replace(/^[^\S\n]*(?:`{3}|~{3}).*$/gmu, "")
     .replace(/^[ \t|:]*-{3,}[ \t|:-]*$/gmu, "")
     .replace(
@@ -275,7 +276,7 @@ function messageLine(
   // The recorded respondent governs commands, not which references have names.
   const words =
     commandLabel(text, readers, mention, partial) ??
-    oneLine(shownMentions(text, participants));
+    oneLine(startWithChatTitles(shownMentions(text, participants)));
   const line = words === "" ? attached : words;
   if (line === "") {
     return null;

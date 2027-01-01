@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { withoutChats } from "../chat/chatReferences";
 import { draftReferences, type Participant } from "../chat/mention";
 import { botLabels } from "../labels";
 import {
@@ -158,7 +159,11 @@ export function roomQuestion(
   }
   // An unknown inline reference is ignored, but may never turn a private
   // question into a broadcast. No reference at all keeps the plain default.
-  if (targets.size === 0 && !tokens.length && !text.includes("@")) {
+  if (
+    targets.size === 0 &&
+    !tokens.length &&
+    !withoutChats(text).includes("@")
+  ) {
     return undefined;
   }
   if (single && targets.size === 0 && tokens.length > 0) return undefined;

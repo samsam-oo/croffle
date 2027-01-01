@@ -35,6 +35,7 @@ export function ReplyWords({
   ComponentProps<typeof MessageText>,
   | "participants"
   | "allMentions"
+  | "foreign"
   | "quote"
   | "linked"
   | "className"

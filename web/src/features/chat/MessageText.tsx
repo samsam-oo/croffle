@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { cn } from "../../ui";
+import { chatLabel, chatReferences } from "./chatReferences";
 import { Kept } from "./kept";
 import { Markdown } from "./Markdown";
 import {
@@ -23,6 +24,38 @@ export type MessageMenuEvent =
   | MouseEvent<HTMLElement>
   | KeyboardEvent<HTMLElement>
   | TouchEvent<HTMLElement>;
+
+/** A reference in a message, and the chat it opens, if that is known here. */
+export interface ShownReference extends Mention {
+  readonly chat?: string;
+}
+
+/**
+ * What stored prose refers to, in order: `participants`, or all of a group, by
+ * name, and chats by the title they had when they were chosen. Only an ID that
+ * one of our own accounts wrote is that of a chat here, not in a `foreign`
+ * text.
+ */
+export function referencesIn(
+  text: string,
+  participants: readonly Participant[] | undefined,
+  allMentions = true,
+  foreign = false,
+): readonly ShownReference[] {
+  const bots =
+    participants === undefined
+      ? []
+      : mentionRanges(text, participants, allMentions);
+  const chats = chatReferences(text).map(({ start, end, id, title }) => ({
+    start,
+    end,
+    label: chatLabel(title),
+    ...(foreign ? {} : { chat: id }),
+  }));
+  return chats.length === 0
+    ? bots
+    : [...bots, ...chats].sort((a, b) => a.start - b.start);
+}
 
 /**
  * The place of a ReplyQuote in a bubble (see `bubble`): nearer to its edges
@@ -56,7 +89,8 @@ export function BubbleQuote({ children }: { readonly children: ReactNode }) {
  * bubble is marked busy, so assistive technology waits for the whole piece.
  * `writing` tells that more of the text may still come.
  * References anywhere in prose to `participants`, or all of a group, show
- * by name, highlighted. The message a
+ * by name, highlighted, and so do chats, as links that open them but where the
+ * text is `foreign`. The message a
  * link just opened (`linked`) has a ring around its bubble. The `quote` of
  * the message it answers stands at the top of the bubble.
  */
@@ -67,6 +101,7 @@ export function MessageText({
   writing,
   participants,
   allMentions = true,
+  foreign = false,
   linked = false,
   quote,
   className,
@@ -82,6 +117,8 @@ export function MessageText({
   readonly participants?: readonly Participant[] | undefined;
   /** False in single-recipient shared rooms, where @all stays literal. */
   readonly allMentions?: boolean;
+  /** Another person, or a bot for them, wrote it: its IDs mean nothing here. */
+  readonly foreign?: boolean;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
   /** A ReplyQuote. */
@@ -100,13 +137,13 @@ export function MessageText({
   };
   // Kept while they read the same, so neither revealing more nor a bot
   // renamed that the text does not mention parses it again.
-  const [kept] = useState(() => new Kept<readonly Mention[]>());
+  const [kept] = useState(() => new Kept<readonly ShownReference[]>());
   const mentions = useMemo(
     () =>
-      literal || participants === undefined
+      literal
         ? undefined
-        : kept.of(mentionRanges(text, participants, allMentions)),
-    [kept, literal, participants, allMentions, text],
+        : kept.of(referencesIn(text, participants, allMentions, foreign)),
+    [kept, literal, participants, allMentions, foreign, text],
   );
   const revealing = length !== undefined && length < text.length;
   return (

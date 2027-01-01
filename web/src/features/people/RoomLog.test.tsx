@@ -19,6 +19,7 @@ import type { FriendAsk } from "../chat/asking/types";
 import type { AskingView } from "../chat/asking/useAsking";
 import { ChatHistories } from "../chat/histories";
 import type { ChatEvent, Engine, RoomSignal } from "../connection";
+import { WithChatLinks } from "../../test/chatLinks";
 import { engineWith } from "../../test/engine";
 import { Conversation } from "./Conversation";
 import { RoomDrafts } from "./drafts";
@@ -170,16 +171,18 @@ function open(
       onLatest: vi.fn(),
     };
     return (
-      <AskingContext value={asking}>
-        <Conversation
-          local={local}
-          run={run}
-          busy={false}
-          pending={[]}
-          drafts={drafts}
-          stream={stream}
-        />
-      </AskingContext>
+      <WithChatLinks>
+        <AskingContext value={asking}>
+          <Conversation
+            local={local}
+            run={run}
+            busy={false}
+            pending={[]}
+            drafts={drafts}
+            stream={stream}
+          />
+        </AskingContext>
+      </WithChatLinks>
     );
   };
   const { rerender, unmount } = render(view());
@@ -1048,5 +1051,105 @@ describe("the question over the answer of a bot", () => {
       reply(3, "q"),
     ]);
     expect(quotes()).toHaveLength(0);
+  });
+});
+
+describe("naming one of the user's chats to friends", () => {
+  it("sends the title chosen with its ID, and nothing else of it", async () => {
+    const { user, field, run, log } = open([entry(1, "Hello")]);
+    await user.type(field(), "As in #launch");
+    expect(screen.getByRole("listbox", { name: "Chats" })).toHaveTextContent(
+      "Launch plan",
+    );
+    await user.keyboard("{Enter}");
+    expect(field()).toHaveValue("As in #Launch plan ");
+    expect(run).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "send",
+      room: "room",
+      target: null,
+      text: "As in #[43:Launch plan] ",
+      via_bot: false,
+    });
+    expect(log().getByRole("link", { name: "#Launch plan" })).toBeVisible();
+  });
+
+  it("asks a bot only where one is named, whatever a title holds", async () => {
+    const { user, field, run } = open([entry(1, "Hello")]);
+    await user.type(field(), "#food{Enter}{Enter}");
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target: null,
+        text: "#[45:Food %40Ada %5B50%25%5D %231] ",
+      }),
+    );
+  });
+
+  it("highlights nobody where no bot is, and a press on a chat asks none", async () => {
+    const alone = open([entry(1, "Hello")], {
+      members: [BEN, person("lea", "Lea")],
+    });
+    await alone.user.type(alone.field(), "@all see #launch{Enter}");
+    expect(
+      [...document.querySelectorAll(".mention-highlight")].map(
+        (mark) => mark.textContent,
+      ),
+    ).toEqual(["#Launch plan"]);
+    alone.unmount();
+
+    const { user, field } = open([entry(1, "Hello")]);
+    await user.type(field(), "@Scout see #launch{Enter}");
+    const marks = [...document.querySelectorAll(".mention-highlight")];
+    const at = (name: string) => {
+      for (const mark of marks) {
+        const rect =
+          mark.textContent === name
+            ? [{ left: 0, right: 9, top: 0, bottom: 9 }]
+            : [];
+        vi.spyOn(mark, "getClientRects").mockReturnValue(
+          rect as unknown as DOMRectList,
+        );
+      }
+      fireEvent.click(field(), { clientX: 5, clientY: 5 });
+    };
+    at("#Launch plan");
+    expect(screen.queryByRole("group", { name: /^Ask @/u })).toBeNull();
+    at("@Scout");
+    expect(screen.getByRole("group", { name: /^Ask @/u })).toBeVisible();
+  });
+
+  it("opens only chats that the user named, not by an ID of someone else", () => {
+    const text = "See #[43:Launch plan]";
+    const { log } = open([
+      entry(1, text),
+      entry(2, text, { author: "lea", authorBot: 1 }),
+      entry(3, text, { author: "lea" }),
+    ]);
+    expect(log().getAllByText("#Launch plan")).toHaveLength(3);
+    expect(log().getByRole("link").closest("article")).toHaveAccessibleName(
+      "You",
+    );
+  });
+
+  it("goes on with them as a post is edited", async () => {
+    const { user, run, log } = open(
+      [entry(1, "See #[43:Launch plan]", { author: "lea" })],
+      { log: { can: new Set(["room_log", "live", "edits"]) } },
+    );
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: log().getByText(/^See/u),
+    });
+    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    const editor = screen.getByRole("textbox");
+    expect(editor).toHaveValue("See #Launch plan");
+    await user.type(editor, " and #주말{Enter}{Enter}");
+    expect(run).toHaveBeenCalledExactlyOnceWith({
+      op: "edit",
+      room: "room",
+      post: "p1",
+      text: "See #[43:Launch plan] and #[42:주말 여행] ",
+    });
   });
 });

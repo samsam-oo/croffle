@@ -31,6 +31,7 @@ import { Conversation } from "../chat/Conversation";
 import { answering, ChatGuests } from "../chat/guests";
 import { ChatHistories } from "../chat/histories";
 import { useLocalAction } from "../chat/manageLocal";
+import { ChatLinksContext, useChatLinksOf } from "../chat/chatLinks";
 import { draftAddresses, participantsOf, shownMentions } from "../chat/mention";
 import { NewChat } from "../chat/NewChat";
 import {
@@ -850,6 +851,11 @@ function useWorkspaceProblem(
     },
   };
 }
+
+/** Where a chat that a message refers to opens. */
+const openLinkedChat = (id: string) => {
+  navigate("workspace", id);
+};
 
 /**
  * The paired app: a rail (search, pending decisions, the chat explorer, and
@@ -2716,6 +2722,7 @@ export function Workspace({
     </div>
   );
 
+  const chatLinks = useChatLinksOf(engine, openLinkedChat);
   // Replace only the overlay, leaving its caller as the previous page.
   const leaveForChat = (target: string) => {
     newBot.forget();
@@ -2726,7 +2733,9 @@ export function Workspace({
     <ProfileContext value={profiles}>
       <ChatDetailsContext value={hasDetails ? details.history : null}>
         <AskingContext value={asking}>
-          <JobsProvider engine={engine}>{content}</JobsProvider>
+          <ChatLinksContext value={chatLinks}>
+            <JobsProvider engine={engine}>{content}</JobsProvider>
+          </ChatLinksContext>
         </AskingContext>
       </ChatDetailsContext>
       <DialogExit>

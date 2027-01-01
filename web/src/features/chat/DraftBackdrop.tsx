@@ -7,12 +7,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
 
 import { useLocale } from "../../i18n";
 import { cn } from "../../ui";
+import { chosenChats } from "./chatReferences";
 import { draftInk, INK } from "./draftInk";
 import { draftMentions, type Participant, type Span } from "./mention";
 
@@ -34,6 +36,8 @@ export interface DraftBackdropProps {
   readonly large: boolean;
   /** The message field the backdrop lies under. */
   readonly field: RefObject<HTMLTextAreaElement | null>;
+  /** For a field that is laid out otherwise than that of a message. */
+  readonly className?: string;
 }
 
 /**
@@ -63,11 +67,14 @@ export function DraftBackdrop({
   literal,
   large,
   field,
+  className,
 }: DraftBackdropProps) {
   const own = useRef<HTMLDivElement>(null);
   const composing = useComposing(field);
+  // A chat chosen elsewhere may be one that this text names.
+  const chosen = useSyncExternalStore(chosenChats.subscribe, chosenChats.forms);
   const draft = useMemo(() => {
-    const named = draftMentions(mentions, participants, allMentions);
+    const named = draftMentions(mentions, participants, allMentions, chosen);
     const read = draftInk(
       literal ? "" : text,
       literal ? [] : named,
@@ -78,7 +85,7 @@ export function DraftBackdrop({
       : named.length === 0
         ? null
         : { ...draftInk(text, named), formatted: false };
-  }, [text, mentions, participants, allMentions, literal, composing]);
+  }, [text, mentions, participants, allMentions, literal, composing, chosen]);
 
   // After every render: the draft may now scroll, or wrap anew.
   useLayoutEffect(() => {
@@ -123,6 +130,7 @@ export function DraftBackdrop({
           pointer-coarse:text-lg
         `,
         large ? null : "composer-field",
+        className,
       )}
     >
       <div>

@@ -36,6 +36,7 @@ import { bubble } from "../chat/bubble";
 import { LogEdges } from "../chat/ChatHeader";
 import { DayDivider } from "../chat/DayDivider";
 import { dayKey } from "../chat/days";
+import { withChatTitles, withChosenChats } from "../chat/chatReferences";
 import { DropOverlay } from "../chat/DropOverlay";
 import { ImageGallery } from "../chat/ImageGallery";
 import { Kept, KeptList } from "../chat/kept";
@@ -616,7 +617,7 @@ const Post = memo(function Post({
   const target: MessageTarget = {
     // Without an ID of the room's own, nothing can answer it yet.
     ...(sending === undefined ? { key: message.id } : {}),
-    text,
+    text: withChatTitles(text),
     at,
     unsent: refused && {
       edit:
@@ -898,6 +899,7 @@ const Post = memo(function Post({
           end={end}
           participants={mentionable}
           allMentions={local.local === true}
+          foreign
           quote={quote}
           linked={linked}
           onQuickActions={(event) => {
@@ -909,6 +911,7 @@ const Post = memo(function Post({
           text={text}
           participants={mentionable}
           allMentions={local.local === true}
+          foreign={!mine}
           quote={quote}
           linked={linked}
           onQuickActions={(event) => {
@@ -1094,7 +1097,7 @@ function RoomLog({
     "copyReply",
     visible && reply !== undefined
       ? () => {
-          onCopy(reply.text);
+          onCopy(withChatTitles(reply.text));
         }
       : null,
   );
@@ -1725,7 +1728,7 @@ function Messages({
         if (entry.uploaded !== undefined && chat !== undefined)
           drafts.attachments.restore(BigInt(chat), entry.uploaded);
         drafts.set(id, {
-          text: entry.action.text,
+          text: withChosenChats(entry.action.text),
           bots: undefined,
           quote: entry.action.quote,
         });
@@ -2054,6 +2057,7 @@ function Messages({
           <PostEditor
             key={editing.id}
             post={editing}
+            chat={BigInt(chat ?? 0)}
             busy={busy}
             onCancel={() => {
               flushSync(done);
