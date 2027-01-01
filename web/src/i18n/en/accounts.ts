@@ -61,7 +61,6 @@ export default {
   "accounts.login.code.copy": "Copy code",
   "accounts.login.link": "Sign-in link",
   "accounts.login.link.copy": "Copy link",
-  "accounts.login.copied": "Copied.",
   "accounts.login.copy.refused":
     "The browser refused to copy. Copy the selected text yourself.",
   "accounts.login.pageCode": "Code from the sign-in page",

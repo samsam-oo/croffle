@@ -1,7 +1,7 @@
 import { use, type ReactNode } from "react";
 
 import { Writing } from "./CodeBlock";
-import { CopyButton } from "./CopyButton";
+import { CornerCopyButton } from "./CornerCopyButton";
 
 /**
  * A table of a message, `children` as its table element, with a button in its
@@ -39,7 +39,7 @@ export function TableBlock({
         {children}
       </div>
       {closed || !use(Writing) ? (
-        <CopyButton label="chat.copy.table" copy={copy} />
+        <CornerCopyButton label="chat.copy.table" copy={copy} />
       ) : null}
     </div>
   );

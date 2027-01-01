@@ -129,7 +129,7 @@ describe("Add node", () => {
     await expect(navigator.clipboard.readText()).resolves.toBe(
       `${ORIGIN}/#pair=${TOKEN}`,
     );
-    expect(within(dialog).getByRole("status")).toHaveTextContent("Link copied");
+    expect(within(dialog).getByText("Copied.")).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -298,9 +298,7 @@ describe("Add node", () => {
     await expect(navigator.clipboard.readText()).resolves.toBe(
       "./croffle daemon install --computer-use",
     );
-    expect(within(dialog).getByRole("status")).toHaveTextContent(
-      "Command copied.",
-    );
+    expect(within(dialog).getByText("Copied.")).toBeInTheDocument();
 
     // Turning it off restores the plain install line.
     await user.click(within(choice).getByRole("button", { name: "Off" }));

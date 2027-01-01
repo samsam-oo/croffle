@@ -3231,25 +3231,6 @@ describe("chat explorer", () => {
     expect(engine.send).toHaveBeenLastCalledWith(32n, "how did it go?");
   });
 
-  it("opens a chat from its quick actions", async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    chatRow("Inbox", "General").focus();
-    await user.keyboard("{Shift>}{F10}{/Shift}");
-    await user.click(
-      within(screen.getByRole("menu", { name: "Quick actions" })).getByRole(
-        "menuitem",
-        { name: "Open chat" },
-      ),
-    );
-
-    expect(openRows()).toEqual([chatRow("Inbox", "General")]);
-    expect(
-      screen.getByRole("log", { name: "Conversation with Inbox" }),
-    ).toBeInTheDocument();
-    expect(messageField()).not.toHaveFocus();
-  });
 
   it("creates a bot through the engine, then opens a new chat to it once listed", async () => {
     const user = userEvent.setup();

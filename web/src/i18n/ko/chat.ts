@@ -70,8 +70,6 @@ export default {
   "chat.context.usedOnly": "토큰 {used}개 사용 · 한도 알 수 없음",
   "chat.context.waiting": "답장을 기다리는 중…",
   "chat.copy.code": "코드 복사",
-  "chat.copy.done": "복사했어요.",
-  "chat.copy.failed": "복사하지 못했어요.",
   "chat.copy.table": "표 복사",
   "chat.details.back": "채팅으로 돌아가기",
   "chat.details.lead": "리더",

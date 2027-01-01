@@ -143,7 +143,6 @@ export default {
   "screen.add.command.install": "Install and pair",
   "screen.add.command.pair": "Pair only (already installed)",
   "screen.add.command.copy": "Copy command",
-  "screen.add.command.copied": "Command copied.",
   "screen.add.command.notCopied":
     "Couldn’t copy. Select the command and copy it.",
   "screen.add.approve": "Approve access",
@@ -159,7 +158,6 @@ export default {
   "screen.add.link.expired": "This link expired.",
   "screen.add.link.paired": "The node is paired and waits for approval.",
   "screen.add.link.copy": "Copy link",
-  "screen.add.link.copied": "Link copied.",
   "screen.add.link.notCopied": "Couldn’t copy. Use Show link and copy it.",
   "screen.add.link.show": "Show link",
   "screen.add.link.hide": "Hide link",

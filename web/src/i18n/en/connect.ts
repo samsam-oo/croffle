@@ -22,8 +22,6 @@ export default {
   "connect.url": "MCP server URL",
   "connect.url.insecure": "Open Croffle over https:// to connect an app.",
   "connect.url.copy": "Copy URL",
-  "connect.url.copied": "Copied",
-  "connect.url.copied.note": "URL copied.",
   "connect.url.refused": "Copying was refused. Select the URL and copy it.",
 
   "connect.app.unnamed": "Unnamed app",

@@ -142,7 +142,6 @@ export default {
   "screen.add.command.install": "설치하고 연결",
   "screen.add.command.pair": "연결만(이미 설치됨)",
   "screen.add.command.copy": "명령 복사",
-  "screen.add.command.copied": "명령을 복사했어요.",
   "screen.add.command.notCopied":
     "복사하지 못했어요. 명령을 직접 선택해 복사해 주세요.",
   "screen.add.approve": "접근 권한 승인",
@@ -158,7 +157,6 @@ export default {
   "screen.add.link.expired": "링크가 만료됐어요.",
   "screen.add.link.paired": "노드를 연결했어요. 이제 승인해 주세요.",
   "screen.add.link.copy": "링크 복사",
-  "screen.add.link.copied": "링크를 복사했어요.",
   "screen.add.link.notCopied":
     "복사하지 못했어요. ‘링크 보기’를 눌러 직접 복사해 주세요.",
   "screen.add.link.show": "링크 보기",

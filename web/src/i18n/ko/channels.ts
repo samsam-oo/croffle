@@ -9,7 +9,6 @@ export default {
   "channels.name.taken": "이름이 같은 채널이 이미 있어요.",
   "channels.copy": "복사",
   "channels.copyOf": "{label} 복사",
-  "channels.copied": "복사했어요.",
   "channels.copyFailed":
     "복사하지 못했어요. 텍스트를 선택해 두었으니 직접 복사해 주세요.",
   "channels.saving": "저장 중…",

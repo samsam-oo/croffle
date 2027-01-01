@@ -4,7 +4,6 @@ import {
   Check,
   CircleAlert,
   CircleCheck,
-  Copy,
   ExternalLink,
   LoaderCircle,
 } from "lucide-react";
@@ -21,6 +20,7 @@ import {
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
+  CopyButton,
   Dialog,
   DialogBody,
   DialogCancel,
@@ -290,7 +290,6 @@ function Waiting({
   const codeText = useRef<HTMLParagraphElement>(null);
   const pageCodeField = useRef<HTMLInputElement>(null);
   const [pageCode, setPageCode] = useState("");
-  const [notice, setNotice] = useState<PlainKey | null>(null);
   const [refused] = useState(() => view.problem !== null);
   const canCopy = window.isSecureContext && "clipboard" in navigator;
   const { url, code, problem } = view;
@@ -299,18 +298,6 @@ function Waiting({
     const open = app ? openButton : openLink;
     (refused ? pageCodeField : open).current?.focus();
   }, [refused, app]);
-
-  const copy = (value: string, select: () => void) => {
-    navigator.clipboard.writeText(value).then(
-      () => {
-        setNotice("accounts.login.copied");
-      },
-      () => {
-        select();
-        setNotice("accounts.login.copy.refused");
-      },
-    );
-  };
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -343,17 +330,16 @@ function Waiting({
               {code}
             </p>
             {canCopy ? (
-              <Button
+              <CopyButton
                 variant="outline"
-                onClick={() => {
-                  copy(code, () => {
-                    selectText(codeText.current);
-                  });
+                text={code}
+                failed={t("accounts.login.copy.refused")}
+                onRefused={() => {
+                  selectText(codeText.current);
                 }}
               >
-                <Copy aria-hidden="true" className="size-4" />
                 {t("accounts.login.code.copy")}
-              </Button>
+              </CopyButton>
             ) : null}
           </div>
         </div>
@@ -401,27 +387,23 @@ function Waiting({
               }}
             />
             {canCopy ? (
-              <Button
+              <CopyButton
                 variant="outline"
-                onClick={() => {
-                  copy(url, () => {
-                    if (linkField.current !== null) {
-                      linkField.current.focus();
-                      selectAll(linkField.current);
-                    }
-                  });
+                text={url}
+                failed={t("accounts.login.copy.refused")}
+                onRefused={() => {
+                  if (linkField.current !== null) {
+                    linkField.current.focus();
+                    selectAll(linkField.current);
+                  }
                 }}
               >
-                <Copy aria-hidden="true" className="size-4" />
                 {t("accounts.login.link.copy")}
-              </Button>
+              </CopyButton>
             ) : null}
           </div>
         </div>
       )}
-      <p aria-live="polite" className="text-xs text-muted-foreground">
-        {notice === null ? null : t(notice)}
-      </p>
       {provider === "claude" && url !== null ? (
         <form noValidate onSubmit={submit} className="flex flex-col gap-2">
           <label htmlFor={pageCodeId} className="text-sm text-foreground">

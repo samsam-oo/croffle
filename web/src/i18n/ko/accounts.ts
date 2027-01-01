@@ -61,7 +61,6 @@ export default {
   "accounts.login.code.copy": "코드 복사",
   "accounts.login.link": "로그인 링크",
   "accounts.login.link.copy": "링크 복사",
-  "accounts.login.copied": "복사했어요.",
   "accounts.login.copy.refused":
     "브라우저가 복사를 막았어요. 선택된 글자를 직접 복사해 주세요.",
   "accounts.login.pageCode": "로그인 페이지에 나온 코드",

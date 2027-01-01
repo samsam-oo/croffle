@@ -19,8 +19,6 @@ export default {
   "connect.url.insecure":
     "앱을 연결하려면 https:// 주소로 Croffle을 열어 주세요.",
   "connect.url.copy": "URL 복사",
-  "connect.url.copied": "복사했어요",
-  "connect.url.copied.note": "URL을 복사했어요.",
   "connect.url.refused":
     "복사가 허용되지 않았어요. URL을 직접 선택해 복사해 주세요.",
 

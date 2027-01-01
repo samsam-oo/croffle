@@ -192,6 +192,14 @@ describe("Friend addresses", () => {
     expect(await navigator.clipboard.readText()).toBe(
       "https://api.example.com/chats/people#friend=mina@api.example.com",
     );
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new Error("refused"),
+    );
+    await user.click(panel.getByRole("button", { name: "Copy address" }));
+    expect(await panel.findByRole("textbox")).toHaveValue(
+      "mina@api.example.com",
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/copy failed/iu);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(writes).toEqual([]);

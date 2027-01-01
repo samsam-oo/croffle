@@ -48,14 +48,12 @@ export default {
   "people.add.placeholder": "Username or name@example.com",
   "people.add.send": "Send request",
 
-  "people.address.copied": "Address copied.",
   "people.address.copy": "Copy address",
   "people.address.copyFailed": "Automatic copy failed. Copy the selected text.",
   "people.address.copyFriendLink": "Copy friend link",
   "people.address.copyLink": "Copy link",
   "people.address.copyManually": "Copy manually",
   "people.address.failed": "Couldn’t load your friend address.",
-  "people.address.linkCopied": "Friend link copied.",
   "people.address.linkOf": "Friend link for {address}",
   "people.address.qr": "My QR code",
   "people.address.share": "Share link",
@@ -83,7 +81,6 @@ export default {
   "people.profile.username.placeholder": "@username",
 
   "people.pair": "Pair another device",
-  "people.pair.copied": "Copied.",
   "people.pair.copy": "Copy link",
   "people.pair.copyFailed": "Automatic copy failed. Copy the selected link.",
   "people.pair.done": "Done",
