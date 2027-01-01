@@ -378,9 +378,7 @@ describe("the small copy a tile shows", () => {
             answer: async (small) => {
               await act(async () => {
                 this.onmessage?.({ data: { id, small } });
-                await new Promise((resolve) => {
-                  setTimeout(resolve, 20);
-                });
+                await Promise.resolve();
               });
             },
           });
@@ -410,7 +408,10 @@ describe("the small copy a tile shows", () => {
     });
     expect(painted()).toEqual([]);
     await jobs[0]?.answer(small());
-    expect(painted()).toEqual([SMALL]);
+    // The copy is read for as long as that takes.
+    await waitFor(() => {
+      expect(painted()).toEqual([SMALL]);
+    });
     expect(original()).toBe(urlOf(0));
     await user.click(tile());
     expect(within(screen.getByRole("dialog")).getByRole("img")).toHaveAttribute(
@@ -428,7 +429,9 @@ describe("the small copy a tile shows", () => {
       expect(jobs).toHaveLength(1);
     });
     await jobs[0]?.answer(null);
-    expect(painted()).toEqual([urlOf(0)]);
+    await waitFor(() => {
+      expect(painted()).toEqual([urlOf(0)]);
+    });
     expect(original()).toBe(urlOf(0));
   });
 
@@ -442,6 +445,9 @@ describe("the small copy a tile shows", () => {
       expect(jobs).toHaveLength(1);
     });
     await jobs[0]?.answer(small());
+    await waitFor(() => {
+      expect(painted()).toEqual([SMALL]);
+    });
     unmount();
     render(gallery);
     await answer(1, reply(bytes(0)));
