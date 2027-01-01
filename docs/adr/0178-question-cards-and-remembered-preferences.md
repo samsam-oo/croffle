@@ -6,6 +6,8 @@
 - Date: 2026-12-26
 - Deciders: project owner
 - Amends [0116](0116-the-ai-asks-the-user-with-ask.md) items 1, 8, 9 and 10 in part.
+- Amended in part by [0433](0433-tables-tool-steps-questions-and-pictures-in-chats.md) (proposed): a question
+  that arrives leaves the text before it in view.
 
 ## Context
 

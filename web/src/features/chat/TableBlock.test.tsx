@@ -174,11 +174,24 @@ describe("the copy button of a table", () => {
     viewport.focus();
     expect(viewport).toHaveFocus();
     const copy = screen.getByRole("button", { name: "Copy table" });
-    expect(viewport).not.toContainElement(copy);
+    // In the corner over the numbers, which stay as the table scrolls.
+    expect(copy.closest("td")).toBe(table.querySelector("tr > :first-child"));
     await user.click(copy);
     await screen.findByText("Copied.");
     expect(copied["text/plain"]).toBe(`${TEXT}\nlast\trow`);
     expect(copied["text/html"]).toContain("<tr><td>last</td><td>row</td></tr>");
+  });
+
+  it("numbers the rows without writing the numbers into the table", () => {
+    render(<Markdown text={TABLE} />);
+    const [head, ...rows] = screen.getAllByRole("row");
+    expect(head?.firstElementChild).toContainElement(
+      screen.getByRole("button", { name: "Copy table" }),
+    );
+    // Drawn by the style sheet, so selecting the table by hand leaves them out.
+    expect(rows.map((row) => row.firstElementChild?.textContent)).toEqual(
+      rows.map(() => ""),
+    );
   });
 
   it("copies a table of only a header", async () => {

@@ -129,8 +129,8 @@ chats in an order set by dragging and shared by every device,
 optional nested folders shown as cards, search in titles and messages, pins,
 renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
-kept in the engine, archived bot chats restored before they
-open from Settings → Archived chats, a separate read-only
+kept in the engine, archived chats opened read only
+from Settings → Archived chats, a separate read-only
 [`ChatArchived` RPC method](rpc.md) for detailed archive discovery,
 literal title/bot/folder search, opt-in message search and matching snippets,
 filters, sorts and bounded pages, used by the archive details and search UI
@@ -782,6 +782,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0428](adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md) | The chat list by touch, and a menu for each place | proposed; owner directions with confirmed drafts, 2027-01-01: the ring on a chat's picture for replies too, a long press instead of the "…" button, copy buttons that keep their size, a menu for each place and none on an empty one; the folder dialog, what a refused copy does and places outside the drafts drafted; amends 0355, 0366 and 0398 in part |
 | [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |
 | [0431](adr/0431-questions-without-a-deadline.md) | Questions without a deadline | proposed; owner direction 2027-01-01; durable cards and late answers |
+| [0432](adr/0432-archived-chats-open-read-only.md) | Archived chats open read only | proposed; owner direction with a confirmed draft, 2027-01-01: an archived chat opens in place, read only, with one large button to restore it; links, chats with friends, the states and the way back drafted; amends 0057 in part |
+| [0433](adr/0433-tables-tool-steps-questions-and-pictures-in-chats.md) | Tables, tool steps, questions and pictures in chats | proposed; owner directions with confirmed drafts, 2027-01-01: tables as a numbered sheet, one line for an opened tool step, a question that leaves the text before it in view, smooth large pictures; limits drafted; amends 0081, 0113, 0178, 0356 and 0378 in part |
 | [0442](adr/0442-new-chat-composer-and-the-phone-keyboard.md) | New chat's composer at the bottom, and the phone's keyboard | proposed; owner directions 2027-01-01: on a phone New chat's large composer right above the keyboard, Enter adds a line on an iPhone and iPad, "Jump to latest" keeps the keyboard; an attached iPad keyboard, further fields and the place of errors drafted; amends 0377 and 0059 in part |
 | [0435](adr/0435-images-in-question-cards-and-photo-answers.md) | Images in question cards and photo answers | proposed; owner chose H option A for question pictures and a separate photo-answer type, including several galleries, 2027-01-01. Backend/RPC/model contract only; migration `0221` changes `events_image_kind` and adds a nullable retry digest to `asking`, no table. Photo retention and upgrade/backup limits linked above; no new UI or verification claim |
 | [0423](adr/0423-node-coding-workers.md) | Node coding workers over ACP | proposed; node delegation, questions, approvals, wake and lazy progress owner-directed; adapter pin, limits and RPC drafted; no activity UI |

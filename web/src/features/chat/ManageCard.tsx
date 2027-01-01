@@ -1010,6 +1010,7 @@ export function ManageCard({
   const { step, review, problem, note, follow } = view;
   const { decision, outcome } = approval;
   const online = engine.status === "online";
+  const decides = online && engine.readOnly !== true;
   const open = decision === null && outcome === null && !clipped;
   // Read again after a reconnect: it may have ended meanwhile.
   useEffect(() => {
@@ -1137,7 +1138,7 @@ export function ManageCard({
       {signIn ? (
         <SignInDecision
           view={view}
-          online={online}
+          online={decides}
           onApprove={() => {
             onApprove({});
           }}
@@ -1148,7 +1149,7 @@ export function ManageCard({
           // Its fields follow from the request, once that is known.
           key={review === null ? "unread" : "read"}
           view={view}
-          online={online}
+          online={decides}
           requested={requested}
           onApprove={onApprove}
           onDeny={onDeny}

@@ -8,12 +8,7 @@ import {
   type SentImage,
 } from "../connection";
 import { dataUrl } from "../connection/dataUrl";
-import {
-  convertImage,
-  fitsUnchanged,
-  opensLarge,
-  pixelSize,
-} from "./convertImage";
+import { convertImage, fitsUnchanged, opensLarge } from "./convertImage";
 import { ExtractError, type Extracted, workbookFileText } from "./extract";
 import {
   fileName,
@@ -23,6 +18,7 @@ import {
   isZip,
   utf8Text,
 } from "./fileContent";
+import { pixelSize } from "./pixelSize";
 
 /** Largest file looked at; only a picture that gets smaller may be so large. */
 const MAX_LOOKED_AT = 64 * 1024 * 1024;

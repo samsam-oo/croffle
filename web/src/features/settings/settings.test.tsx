@@ -3606,11 +3606,12 @@ describe("archived chats", () => {
     page: HTMLElement,
     title: string,
   ) {
-    await user.click(
-      within(page).getByRole("button", {
-        name: new RegExp(`^${title} (?:Chat|Folder)\\b`, "u"),
-      }),
-    );
+    const entry = within(page).getByRole("button", {
+      name: new RegExp(`^${title} (?:Chat|Folder)\\b`, "u"),
+    });
+    // A chat would open.
+    if (entry.textContent.includes("Folder")) await user.click(entry);
+    else await user.hover(entry);
     return within(page).getByRole("button", {
       name: new RegExp(`^Restore (?:chat|folder): ${title}$`, "u"),
     });

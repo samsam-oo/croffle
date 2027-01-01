@@ -167,11 +167,9 @@ describe("a picture a bot makes", () => {
     await user.click(screen.getByText("tool call", { exact: false }));
     await user.click(screen.getByText("Made a picture"));
     const step = screen.getByText("Made a picture").closest("details");
-    expect(step).toHaveTextContent("AccountCodex account Work");
     expect(step).toHaveTextContent(
-      "SkippedCodex account 7 (image limit reached)",
+      "by Codex account Work · skipped Codex account 7 (image limit reached) · made smaller to fit the chat",
     );
-    expect(step).toHaveTextContent("Made smaller to fit the chat");
     expect(document.body).not.toHaveTextContent(/[{}]|"why"/u);
   });
 

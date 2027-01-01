@@ -43,6 +43,10 @@
   [0295](0295-schedules-bring-archived-chats-back.md) (proposed), only items 4
   and 6 and the consequences: a schedule that runs in a hidden chat brings it
   back, out of an archived folder to the top level.
+- Amended in part by: [0432](0432-archived-chats-open-read-only.md) (proposed;
+  owner direction, 2027-01-01): an archived chat opens without being restored,
+  read only, also by its link. Where archived items are listed, and that none is
+  in the chat list or ordinary search, stand.
 
 ## Context
 

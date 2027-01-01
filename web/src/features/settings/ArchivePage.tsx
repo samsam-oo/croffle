@@ -40,9 +40,8 @@ import {
   type ArchiveItem,
   type ClosedArchive,
 } from "./archiveModel";
+import { ARCHIVE_ID, archivePlace, keepArchivePlace } from "./archivePlace";
 
-/** The DOM id Settings search jumps to. */
-export const ARCHIVE_ID = "archived-chats";
 /** Closed history remains readable, not restorable with a folder. */
 export const ClosedChats = createContext<readonly ClosedArchive[]>([]);
 const shortDate = dateFormat({ month: "2-digit", day: "2-digit" });
@@ -140,14 +139,16 @@ function ArchiveBrowser({
       archiveCount: chats.length,
     };
   }, [tree]);
-  const [query, setQuery] = useState("");
-  const [body, setBody] = useState(false);
-  const [kind, setKind] = useState("all");
-  const [bot, setBot] = useState("all");
-  const [period, setPeriod] = useState("all");
-  const [sort, setSort] = useState("recent");
-  const [page, setPage] = useState(0);
-  const [selectedKey, setSelectedKey] = useState<string>();
+  // Back from a chat opened here, the list is where it was.
+  const [place] = useState(() => archivePlace(engineKey));
+  const [query, setQuery] = useState(place?.query ?? "");
+  const [body, setBody] = useState(place?.body ?? false);
+  const [kind, setKind] = useState(place?.kind ?? "all");
+  const [bot, setBot] = useState(place?.bot ?? "all");
+  const [period, setPeriod] = useState(place?.period ?? "all");
+  const [sort, setSort] = useState(place?.sort ?? "recent");
+  const [page, setPage] = useState(place?.page ?? 0);
+  const [selectedKey, setSelectedKey] = useState(place?.selectedKey);
   const [drillIn, setDrillIn] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [searchSnapshot, setSearchSnapshot] = useState<SearchSnapshot>();
@@ -170,6 +171,12 @@ function ArchiveBrowser({
     termLength <= 256 &&
     messageQuery.split(/\s+/u).length <= 8 &&
     !/\p{Cc}/u.test(messageQuery);
+
+  // Taken once: the next visit from elsewhere starts anew.
+  useEffect(() => {
+    if (place === null) return;
+    keepArchivePlace(null);
+  }, [place]);
 
   useEffect(() => {
     mounted.current = true;
@@ -332,6 +339,20 @@ function ArchiveBrowser({
     (currentPage + 1) * PAGE_SIZE,
   );
   const selected = shown.find(({ key }) => key === selectedKey) ?? shown[0];
+  // The row opened has its place once the dates to sort by are here.
+  const returned =
+    place !== null && data !== undefined && selected?.key === place.selectedKey;
+  const landed = useRef(false);
+  useEffect(() => {
+    if (!returned || landed.current) return;
+    landed.current = true;
+    // Whatever the user went on to meanwhile keeps the focus.
+    if (document.activeElement?.matches("input, button, [role=menuitem]"))
+      return;
+    listRef.current
+      ?.querySelector<HTMLButtonElement>("[aria-current=true]")
+      ?.focus();
+  }, [returned]);
   const canRestore = online && changeTree !== undefined;
   const bodyLoading =
     body &&
@@ -363,9 +384,21 @@ function ArchiveBrowser({
     setPage(0);
     setDrillIn(false);
   };
-  const history = (item: ArchiveItem) => {
-    if (item.roomId !== undefined)
-      navigate("workspace", `shared/${item.roomId}`);
+  /** Opens the item's chat in the chats' own place. */
+  const open = (item: ArchiveItem) => {
+    if (item.page === undefined) return;
+    keepArchivePlace({
+      engineKey,
+      query,
+      body,
+      kind,
+      bot,
+      period,
+      sort,
+      page: currentPage,
+      selectedKey: item.key,
+    });
+    navigate("workspace", item.page);
   };
   const restore = (item: ArchiveItem) => {
     if (!canRestore || item.change === undefined) return;
@@ -406,7 +439,7 @@ function ArchiveBrowser({
               label: t("menu.viewHistory"),
               icon: History,
               onSelect: () => {
-                history(item);
+                open(item);
               },
             },
           ]
@@ -652,8 +685,17 @@ function ArchiveBrowser({
                       aria-current={
                         selected?.key === item.key ? true : undefined
                       }
+                      // A chat opens when pressed: its details follow the
+                      // pointer and the keyboard.
+                      onMouseEnter={() => {
+                        if (item.kind === "chat") setSelectedKey(item.key);
+                      }}
+                      onFocus={() => {
+                        if (item.kind === "chat") setSelectedKey(item.key);
+                      }}
                       onClick={() => {
-                        select(item);
+                        if (item.kind === "chat") open(item);
+                        else select(item);
                       }}
                       className={cn(
                         `
@@ -807,7 +849,7 @@ function ArchiveBrowser({
                   if (selected !== undefined) restore(selected);
                 }}
                 onHistory={() => {
-                  if (selected !== undefined) history(selected);
+                  if (selected !== undefined) open(selected);
                 }}
                 canRestore={canRestore}
               />

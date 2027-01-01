@@ -5145,9 +5145,11 @@ from creation ([ADR 0201](adr/0201-import-a-bot.md),
   [0251](adr/0251-archive-imported-chats.md)). Migration `0122` sets the
   archive flag once on earlier non-primary direct chats with imported
   message events, even if ordinary turns followed. It doesn't change
-  permissions, erase history or reset sessions. The app requires
-  **Restore** before opening a chat, but paired devices of the account
-  can still read archived sessions. Protect the database and backups
+  permissions, erase history or reset sessions. The app opens an
+  archived chat read only until **Restore**
+  ([0432](adr/0432-archived-chats-open-read-only.md), proposed); that is a rule
+  of the app, and paired devices of the account can read archived sessions
+  either way. Protect the database and backups
   accordingly.
 - **Imported events.** `import_user` and `import_assistant` finish each
   message. Join any preceding `import_user_part` or `import_assistant_part`

@@ -18,12 +18,7 @@ export default {
   "shell.act.noStart": "지금은 채팅을 시작할 수 없어요.",
   "shell.act.noWidth": "좁은 창에서는 채팅 목록의 너비를 바꿀 수 없어요.",
   "shell.act.sending": "다른 새 채팅을 아직 보내는 중이에요.",
-  "shell.archived.chat": "보관한 채팅이에요. 열려면 복원해 주세요.",
-  "shell.archived.chatAndFolder":
-    "채팅과 폴더가 모두 보관되어 있어요. 폴더를 먼저 복원해 주세요.",
-  "shell.archived.folder":
-    "보관한 폴더에 있는 채팅이에요. 폴더를 먼저 복원해 주세요.",
-  "shell.archived.open": "보관한 채팅 열기",
+  "shell.back.archive": "보관한 채팅",
   "shell.back.chats": "채팅 목록으로 돌아가기",
   "shell.back.friends": "친구로 돌아가기",
   "shell.back.inbox": "받은 알림으로 돌아가기",

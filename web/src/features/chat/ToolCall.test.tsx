@@ -69,23 +69,25 @@ function body(details: HTMLElement): HTMLElement {
   return found;
 }
 
-/** The facts an opened call lists, as "label: value", in order. */
-function facts(details: HTMLElement): string[] {
-  return Array.from(
-    body(details).querySelectorAll("dt"),
-    (term) =>
-      `${term.textContent}: ${term.nextElementSibling?.textContent ?? ""}`,
+/** The one line of what an opened call tells beyond its own; "" for none. */
+function facts(details: HTMLElement): string {
+  return (
+    body(details).querySelector('[data-slot="tool-facts"]')?.textContent ?? ""
   );
 }
 
-/** The call is only the line `text`: nothing to open, focus, or hover for. */
+/** The call is only the line `text`: nothing to open or focus. */
 function expectPlain(call: HTMLElement, text: string) {
   expect(call.textContent).toBe(text);
   expect(call.matches("details")).toBe(false);
   expect(
     call.querySelector("details, summary, button, a, [tabindex], [title]"),
   ).toBeNull();
-  expect(call).not.toHaveAttribute("title");
+  // Only one that still runs may be cut, and then a pointer has it whole.
+  if (call.hasAttribute("title")) {
+    expect(text).toContain("…");
+    expect(call).toHaveAttribute("title", text);
+  }
 }
 
 /** The names the engine logs calls under, which are not commands anyone ran. */
@@ -312,8 +314,9 @@ describe("ToolCall", () => {
       "Changed Croffle settings Rename a node · Studio",
     );
     await user.click(summary(details));
-    expect(facts(details)).toContain("Change: Rename a node · Studio");
-    expect(facts(details).join()).toMatch(/Request: .*"id": 4/su);
+    // Its line says what changed; only the request as it was made is new.
+    expect(facts(details)).toBe("");
+    expect(body(details).textContent).toMatch(/^\{.*"id": 4/su);
     expect(details.outerHTML).not.toContain("/manage");
 
     const removed = '/manage change_mcp {"op":"remove","id":"ab"}';
@@ -368,11 +371,7 @@ describe("ToolCall", () => {
       ["ai_tool", "/doc read"],
       ["ai_delta", "Here it is."],
     ]);
-    expect(summary(details).textContent).toBe(
-      "Read file notes.txt · no result",
-    );
-    body(details);
-    expect(details).not.toHaveTextContent("Output");
+    expectPlain(details, "Read file notes.txt · no result");
   });
 
   it.each([
@@ -399,13 +398,29 @@ describe("ToolCall", () => {
 
   it("keeps the whole line for a pointer when it is cut to fit", () => {
     const path = `${"/var/log/very/long/path/".repeat(8)}app.log`;
-    const details = show([["ai_tool", `/read ${path}`]]);
-    expect(summary(details)).toHaveAttribute("title", `Reading file… ${path}`);
-    // The visible parts give way with an ellipsis instead of widening the chat.
+    const reading = show([["ai_tool", `/read ${path}`]]);
+    expectPlain(reading, `Reading file… ${path}`);
+    expect(reading).toHaveAttribute("title");
+    const details = show([
+      ["ai_tool", `/read ${path}`],
+      ["result", "ok then"],
+    ]);
+    expect(summary(details)).toHaveAttribute("title", `Read file ${path}`);
+    // The visible parts give way with an ellipsis instead of widening the
+    // chat, and show whole once it is open, where nothing repeats them.
     expect(within(summary(details)).getByText(path).parentElement).toHaveClass(
       "min-w-0",
       "truncate",
+      "group-open:whitespace-normal",
     );
+    expect(body(details)).not.toHaveTextContent("app.log");
+  });
+
+  it("wraps a line that has nothing to open instead of cutting it", () => {
+    const path = `${"/var/log/very/long/path/".repeat(8)}app.log`;
+    const stopped = show([["ai_tool", `/read ${path}`], ["ai_cancelled"]]);
+    expectPlain(stopped, `Read file ${path} · stopped`);
+    expect(stopped.querySelector(".truncate")).toBeNull();
   });
 
   it("shows no progress for a call whose end was not loaded", () => {
@@ -424,7 +439,6 @@ describe("ToolCall", () => {
       "title",
       "Read file noU+200Btes.txt",
     );
-    expect(body(details)).toHaveTextContent("noU+200Btes.txt");
     expect(body(details)).toHaveTextContent("No output");
     expect(details.outerHTML).not.toContain("\u200B");
   });
@@ -443,9 +457,12 @@ describe("ToolCall", () => {
 
     await user.click(summary(details));
     const inside = body(details);
-    expect(within(inside).getByText("audit.log")).toBeVisible();
     expect(within(inside).getByText(held)).toBeVisible();
-    expect(inside).toHaveTextContent("Output");
+    // The line names the file, and the box needs no heading for the eye.
+    expect(inside).not.toHaveTextContent("audit.log");
+    expect(
+      within(inside).getByText("Output").closest(".sr-only"),
+    ).not.toBeNull();
     expect(details.outerHTML).not.toContain("/read");
     expect(details).not.toHaveTextContent(/node 2|for you/u);
   });
@@ -454,7 +471,7 @@ describe("ToolCall", () => {
     const details = show([["ai_tool", "/write@2 out.txt\nmake\n  check"]]);
     expect(summary(details)).toHaveTextContent(/^Writing file… out\.txt$/u);
     expect(within(body(details)).getByText(/make/u).textContent).toBe(
-      "out.txt\nmake\n  check",
+      "make\n  check",
     );
     expect(details.outerHTML).not.toContain("/write");
   });
@@ -655,16 +672,9 @@ describe("ToolCall with what the engine logs about it", () => {
     expect(summary(details)).toHaveAttribute("title", line);
     expect(details).not.toHaveAttribute("open");
     await user.click(summary(details));
-    expect(within(body(details)).getByText("640 ms")).toBeVisible();
-    expect(facts(details)).toEqual([
-      "Action: List MCP tools",
-      "Service: Gmail",
-      "Page: 2",
-      "Status: Done",
-      "Time: 640 ms",
-    ]);
-    // Only the facts: neither the label as logged nor the result.
-    expect(body(details)).not.toHaveTextContent("Output");
+    // Only what the line does not say: not the service, the page, how it went,
+    // the label as logged, or the result.
+    expect(body(details).textContent).toBe("took 640 ms");
     expect(details.outerHTML).not.toMatch(/\/mcp|[{}]/u);
   });
 
@@ -673,66 +683,59 @@ describe("ToolCall with what the engine logs about it", () => {
       ["ai_tool", '/mcp tools {"service":"Gmail","continued":true}'],
       ["result", "ok"],
     ]);
-    expect(summary(details).textContent).toBe(
-      "Listed MCP tools Gmail · continued",
-    );
-    expect(facts(details)).toContain("Page: Continued from an earlier one");
+    expectPlain(details, "Listed MCP tools Gmail · continued");
   });
 
   it.each<
-    [state: string, after: readonly Logged[], line: string, status: string]
+    [state: string, after: readonly Logged[], line: string, inside?: RegExp]
   >([
-    ["runs", [], "Calling MCP tool… Gmail · GMAIL_FETCH_EMAILS", "Running"],
+    ["runs", [], "Calling MCP tool… Gmail · GMAIL_FETCH_EMAILS"],
     [
       "answered",
       [["result", "ok"]],
       "Called MCP tool Gmail · GMAIL_FETCH_EMAILS",
-      "Done",
     ],
     [
       "failed by itself",
       [["result", "MCP tool failed"]],
       "MCP tool failed Gmail · GMAIL_FETCH_EMAILS",
-      "Failed",
     ],
     [
       "was refused",
-      [["error", "forbidden"]],
+      [["error", "limited"]],
       "Couldn't call MCP tool Gmail · GMAIL_FETCH_EMAILS",
-      "Failed",
+      /^Error · Over a limit/u,
     ],
     [
       "was stopped",
       [["ai_cancelled"]],
       "Call MCP tool Gmail · GMAIL_FETCH_EMAILS · stopped",
-      "Stopped",
     ],
-  ])("names the MCP tool that %s", (_state, after, line, status) => {
-    const details = show([
-      ["ai_tool", '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}'],
-      ...after,
-    ]);
-    expect(summary(details).textContent).toBe(line);
-    expect(facts(details)).toEqual([
-      "Action: Call MCP tool",
-      "Service: Gmail",
-      "Tool: GMAIL_FETCH_EMAILS",
-      `Status: ${status}`,
-    ]);
-    expect(body(details)).not.toHaveTextContent("Output");
-  });
+  ])(
+    "names the MCP tool that %s, and opens only to what that leaves out",
+    (_state, after, line, inside) => {
+      const details = show([
+        [
+          "ai_tool",
+          '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}',
+        ],
+        ...after,
+      ]);
+      if (inside === undefined) {
+        expectPlain(details, line);
+      } else {
+        expect(summary(details).textContent).toBe(line);
+        expect(body(details).textContent).toMatch(inside);
+      }
+    },
+  );
 
   it("says that a query reads a result of the service again", () => {
     const details = show([
       ["ai_tool", '/mcp query {"service":"Gmail"}'],
       ["result", "ok"],
     ]);
-    expect(summary(details).textContent).toBe("Read MCP result Gmail");
-    expect(facts(details)).toEqual([
-      "Action: Read MCP result",
-      "Service: Gmail",
-      "Status: Done",
-    ]);
+    expectPlain(details, "Read MCP result Gmail");
   });
 
   it("reads an MCP tool's own failure as one also without its name", () => {
@@ -742,16 +745,6 @@ describe("ToolCall with what the engine logs about it", () => {
         ["result", "MCP tool failed"],
       ]),
       "MCP tool failed",
-    );
-  });
-
-  it("keeps the reason of a refused call below its facts", () => {
-    const details = show([
-      ["ai_tool", '/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}'],
-      ["error", "limited"],
-    ]);
-    expect(body(details)).toHaveTextContent(
-      /Status\s*Failed\s*Error · Over a limit/u,
     );
   });
 
@@ -766,8 +759,7 @@ describe("ToolCall with what the engine logs about it", () => {
       ["ai_tool", `${action} {"scope":"${scope}"}`],
       ["result", "ok"],
     ]);
-    expect(summary(details).textContent).toBe(`${done} ${name}`);
-    expect(facts(details)).toContain(`Memory: ${name}`);
+    expectPlain(details, `${done} ${name}`);
   });
 
   it("shows the web query and sources without timing the log writes", () => {
@@ -780,12 +772,8 @@ describe("ToolCall with what the engine logs about it", () => {
       ["result", "ok", AT],
     ]);
     expect(summary(details).textContent).toBe("Searched the web 서울 날씨");
-    expect(facts(details)).toEqual([
-      "Action: Search the web",
-      "Query: 서울 날씨",
-      "Sources: example.com, www.example.org",
-      "Status: Done",
-    ]);
+    expect(facts(details)).toBe("example.com · www.example.org");
+    expect(body(details)).not.toHaveTextContent("서울 날씨");
     expect(details.outerHTML).not.toMatch(/\/web|[{}]|href=/u);
   });
 
@@ -799,15 +787,9 @@ describe("ToolCall with what the engine logs about it", () => {
     expect(summary(failed).textContent).toBe(
       "Couldn't read a web page example.com",
     );
-    expect(facts(failed)).toEqual([
-      "Action: Read a web page",
-      "Sources: example.com",
-      "Status: Failed",
-    ]);
+    expect(facts(failed)).toBe("");
     expect(body(failed)).toHaveTextContent("Unavailable. Try again shortly.");
-    expect(summary(show([call, ["result", "ok"]])).textContent).toBe(
-      "Read a web page example.com",
-    );
+    expectPlain(show([call, ["result", "ok"]]), "Read a web page example.com");
   });
 
   it("keeps web steps plain without safe details or a known result", () => {
@@ -836,20 +818,12 @@ describe("ToolCall with what the engine logs about it", () => {
       ["ai_tool", action],
       ["result", "Browser action done"],
     ]);
-    expect(summary(opened).textContent).toBe("Opened a web page example.com");
-    expect(facts(opened)).toEqual([
-      "Action: Open a web page",
-      "Site: example.com",
-      "Status: Done",
-    ]);
+    expectPlain(opened, "Opened a web page example.com");
     const failed = show([
       ["ai_tool", action],
       ["result", "Browser action failed"],
     ]);
-    expect(summary(failed).textContent).toBe(
-      "Couldn't open a web page example.com",
-    );
-    expect(facts(failed)).toContain("Status: Failed");
+    expectPlain(failed, "Couldn't open a web page example.com");
   });
 
   it.each([
@@ -864,11 +838,7 @@ describe("ToolCall with what the engine logs about it", () => {
       ["result", "Command succeeded", AT + ms],
     ]);
     expect(summary(details).textContent).toBe("Checked Git status");
-    expect(facts(details)).toEqual([
-      "Action: Check Git status",
-      "Status: Done",
-      `Time: ${time}`,
-    ]);
+    expect(body(details).textContent).toBe(`took ${time}`);
     expectNoLeak();
   });
 });
@@ -917,16 +887,9 @@ describe("ToolCall of a shell command", () => {
       within(summary(details)).getByText("웹 의존성 설치"),
     ).not.toHaveClass("font-mono");
     expect(details).not.toHaveAttribute("open");
-    // "Run a command" would add nothing to these.
-    expect(facts(details)).toEqual([
-      "Purpose: 웹 의존성 설치",
-      "Programs: pnpm install, git commit, …",
-      "Status: Done",
-      "Time: 1.5 s",
-    ]);
-    expect(
-      within(body(details)).getByText("pnpm install, git commit, …"),
-    ).toHaveClass("font-mono");
+    expect(body(details).textContent).toBe(
+      "pnpm install, git commit, … · took 1.5 s",
+    );
     expect(details.outerHTML).not.toMatch(/\/shell|[{}]/u);
   });
 
@@ -938,25 +901,13 @@ describe("ToolCall of a shell command", () => {
       ["ai_tool", `/shell command ${json}`],
       ["result", "Command succeeded"],
     ]);
-    expect(summary(details).textContent).toBe(`Ran a command ${programs}`);
-    expect(summary(details)).toHaveAttribute(
-      "title",
-      `Ran a command ${programs}`,
-    );
-    expect(within(summary(details)).getByText(programs)).toHaveClass(
-      "font-mono",
-    );
-    expect(facts(details)).toEqual([`Programs: ${programs}`, "Status: Done"]);
+    expectPlain(details, `Ran a command ${programs}`);
+    expect(within(details).getByText(programs)).toHaveClass("font-mono");
   });
 
   it.each<[state: string, after: readonly Logged[], line: string]>([
     ["runs", [], "Running tests… Check the login"],
     ["failed", [["result", "Command failed"]], "Tests failed Check the login"],
-    [
-      "was refused",
-      [["error", "unavailable"]],
-      "Couldn't run tests Check the login",
-    ],
     ["was stopped", [["ai_cancelled"]], "Run tests Check the login · stopped"],
     [
       "overlapped another",
@@ -973,13 +924,7 @@ describe("ToolCall of a shell command", () => {
       ["ai_tool", '/shell tests {"purpose":"Check the login"}'],
       ...after,
     ]);
-    expect(summary(details).textContent).toBe(line);
-    expect(summary(details)).toHaveAttribute("title", line);
-    // Its kind says more than that it was a command.
-    expect(facts(details).slice(0, 2)).toEqual([
-      "Action: Run tests",
-      "Purpose: Check the login",
-    ]);
+    expectPlain(details, line);
   });
 
   it("shows a purpose as written, never as markup", () => {
@@ -988,8 +933,7 @@ describe("ToolCall of a shell command", () => {
       ["ai_tool", `/shell command ${JSON.stringify({ purpose })}`],
       ["result", "Command succeeded"],
     ]);
-    expect(summary(details).textContent).toBe(`Ran a command ${purpose}`);
-    expect(facts(details)).toContain(`Purpose: ${purpose}`);
+    expectPlain(details, `Ran a command ${purpose}`);
     expect(details.querySelector("b, strong, code, a")).toBeNull();
   });
 

@@ -70,9 +70,12 @@ import { useLeftViews } from "../screen/leftViews";
 import { raiseScreen } from "../screen/raise";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
-import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
+import { ArchivedBar } from "../chat/ArchivedBar";
+import { useRestoring } from "../chat/restoring";
+import { ClosedChats } from "../settings/ArchivePage";
+import { openArchive } from "../settings/archivePlace";
 import { canAdminister, settingsPageTitle } from "../settings/SettingsDialog";
-import { t, useLocale, useT, type Locale, type PlainKey } from "../../i18n";
+import { t, useLocale, useT, type Locale } from "../../i18n";
 import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
@@ -168,6 +171,8 @@ interface Arrival {
   readonly wide: boolean;
   /** The Inbox stands in the chat list's place, on a wide screen. */
   readonly inboxRail: boolean;
+  /** An archived chat, which opens from a list in Settings. */
+  readonly archived: boolean;
   /** On a narrow one, into or out of a detail. Tabs are peers. */
   readonly slide: PaneSlide | null;
   /** The Inbox on a wide one, over the chat list from the left or off it. */
@@ -177,7 +182,7 @@ interface Arrival {
 /** How the page and the Inbox move from `last` to `next`. */
 function arrive(
   last: Arrival,
-  next: Pick<Arrival, "page" | "surface" | "wide" | "inboxRail">,
+  next: Omit<Arrival, "slide" | "sweep">,
   /** The page is in its place already; see `usePageShown`. */
   pageShown: boolean,
 ): Arrival {
@@ -195,7 +200,10 @@ function arrive(
   // Another page in the same pane doesn't stop the pane.
   if (surface === from) return { ...still, slide: last.slide };
   // Settings lies over the other tabs, which stay as they are.
-  if (surface === "settings" || from === "settings") return still;
+  if (surface === "settings") return still;
+  if (from === "settings" && (surface !== "chat" || !next.archived)) {
+    return still;
+  }
   // The tabs take each other's place at once.
   if (surface !== "chat" && from !== "chat") return still;
   // A contact is no step of the browser's.
@@ -503,24 +511,10 @@ function Unavailable({
   );
 }
 
-const ARCHIVED_FOLDER: PlainKey = "shell.archived.folder";
-
-/** Settings lists an archived folder before any archived chat inside it. */
-function archiveExplanation(
-  tree: ChatTree,
-  bots: readonly Bot[],
-  linked: number | null,
-): PlainKey | null {
-  const chat = tree.chats.find(({ id }) => id === linked);
-  if (chat === undefined || !bots.some(({ id }) => id === chat.botId)) {
-    return null;
-  }
-  const archive = archiveIndex(tree.folders);
-  if (!archive.archivedChat(chat)) return null;
-  if (archive.hiddenFolder(chat.folderId)) {
-    return chat.archived ? "shell.archived.chatAndFolder" : ARCHIVED_FOLDER;
-  }
-  return "shell.archived.chat";
+/** Whether the chat `id` is archived, or a folder it is in. */
+function isArchived(tree: ChatTree, id: number): boolean {
+  const chat = tree.chats.find((entry) => entry.id === id);
+  return chat !== undefined && archiveIndex(tree.folders).archivedChat(chat);
 }
 
 /** Focuses the search field, with its text selected to type over. */
@@ -566,12 +560,12 @@ export interface ActiveRoom {
 }
 
 /**
- * The chat shown from `tree` (see `shownTree`): never one archived or under
- * an archived folder, nor one whose bot is unknown. A bot's own unused chat
- * can be opened explicitly, but is never a default; so can a hidden chat,
- * unless it is the one `left`. The selected chat while it is among them, else
- * the one with the latest activity; null while the tree loads or when there
- * is none.
+ * The chat shown from `tree` (see `shownTree`): never one whose bot is
+ * unknown. A bot's own unused chat can be opened explicitly, but is never a
+ * default; so can a hidden chat and an archived one, or one under an archived
+ * folder, unless it is the one `left`. The selected chat while it is among
+ * them, else the one with the latest activity; null while the tree loads or
+ * when there is none.
  */
 function pickRoom(
   tree: ChatTree | null,
@@ -591,8 +585,8 @@ function pickRoom(
     if (
       bot === undefined ||
       chat.members.some((id) => !byId.has(id)) ||
-      archivedChat(chat) ||
-      (chat.hidden && (chat.id !== selectedId || chat.id === left)) ||
+      ((chat.hidden === true || archivedChat(chat)) &&
+        (chat.id !== selectedId || chat.id === left)) ||
       (editable && chat.id !== selectedId && isUnusedPrimary(chat, bots))
     ) {
       continue;
@@ -641,6 +635,8 @@ export interface OpenChat {
   readonly tree: ChatTree | null;
   /** The chat shown, with the bot whose settings go with it. */
   readonly active: ActiveRoom | null;
+  /** The chat shown is archived, or a folder it is in: it is read only. */
+  readonly archived: boolean;
   /** A recipient of the selected chat was deleted while it was open. */
   readonly deleted: boolean;
 }
@@ -649,8 +645,8 @@ export interface OpenChat {
  * The chat the address opens, or the one that stands in for it; see
  * `pickRoom`. The list and the new chat keep the chat shown before them, and
  * so its row, its bot, and its place whatever happens in other chats. That
- * memory is this device key's only. A chat that gets hidden while it is open
- * is left like one that gets archived; opened again, it shows.
+ * memory is this device key's only. A chat that gets hidden or archived while
+ * it is open is left; opened again, it shows.
  */
 export function useOpenChat(
   engine: Pick<Engine, "key" | "bots" | "tree" | "changeTree">,
@@ -664,7 +660,7 @@ export function useOpenChat(
     readonly members: Recipients | null;
     /** The chat list has it. */
     readonly listed: boolean;
-    /** The chat that got hidden while open, as long as the address names it. */
+    /** The chat put away while open, as long as the address names it. */
     readonly left: number | null;
   }>({ key, id: null, members: null, listed: false, left: null });
   const routeId = parseRouteId(route);
@@ -684,13 +680,22 @@ export function useOpenChat(
       present(last.members, bots) !== last.members,
     [key, last, bots, selectedId],
   );
-  const hiding =
+  const { archivedChat } = useMemo(
+    () => archiveIndex(tree?.folders ?? []),
+    [tree?.folders],
+  );
+  const selected = tree?.chats.find((chat) => chat.id === selectedId);
+  const restoring = useRestoring(key, selected?.id)?.state === "busy";
+  const puttingAway =
     last.key === key &&
     last.id === selectedId &&
     last.listed &&
-    tree?.chats.find((chat) => chat.id === selectedId)?.hidden === true;
+    selected !== undefined &&
+    !restoring &&
+    (selected.hidden === true || archivedChat(selected));
   const left =
-    hiding || (last.key === key && last.left !== null && last.left === routeId)
+    puttingAway ||
+    (last.key === key && last.left !== null && last.left === routeId)
       ? selectedId
       : null;
   const active = useMemo(
@@ -698,7 +703,11 @@ export function useOpenChat(
     [tree, editable, bots, selectedId, left, deleted],
   );
   const id = active?.room.id ?? (left === null ? selectedId : null);
-  const listed = active !== null && active.room.hidden !== true;
+  const archived =
+    active !== null &&
+    (archivedChat(active.room) ||
+      (restoring && active.room.id === selected?.id));
+  const listed = active !== null && active.room.hidden !== true && !archived;
   const named = left === routeId ? left : null;
   if (
     last.key !== key ||
@@ -715,7 +724,7 @@ export function useOpenChat(
       left: named,
     });
   }
-  return { tree, active, deleted };
+  return { tree, active, archived, deleted };
 }
 
 /**
@@ -957,7 +966,7 @@ export function Workspace({
   // A root screen and a conversation can occupy the same pane.
   const viewed = useRef<Surface | null>(null);
   const { status, bots } = engine;
-  const { tree, active, deleted } = chat;
+  const { tree, active, archived, deleted } = chat;
   const route = useRouteParam("chat");
   const inInbox = route === "inbox";
   const creatingBot = route === "new-bot";
@@ -1015,6 +1024,8 @@ export function Workspace({
       : active !== null &&
         route === String(active.room.id) &&
         active.room.members.length > 0;
+  /** The chat of the page is archived, so it is only to be read. */
+  const readOnly = people.room !== null ? people.archived : archived;
   const detailsOpen = hasDetails && details.open;
   const exposed = uncovered && !detailsOpen;
   /** The Inbox stands in the chat list's place. */
@@ -1123,14 +1134,7 @@ export function Workspace({
   if (visited !== reached) {
     setVisited(reached);
   }
-  const missing = tree !== null && (people.archived || linked !== reached);
-  const explanation = people.archived
-    ? people.chat?.archived === true
-      ? "shell.archived.chat"
-      : ARCHIVED_FOLDER
-    : missing
-      ? archiveExplanation(tree, bots, linked)
-      : null;
+  const missing = tree !== null && linked !== reached;
   const leftChat = deleted && (routeId !== null || route === "list");
   const page =
     tree === null || missing || people.active || inInbox
@@ -1210,6 +1214,7 @@ export function Workspace({
     surface,
     wide,
     inboxRail,
+    archived: readOnly,
     slide: null,
     sweep: null,
   });
@@ -1221,7 +1226,11 @@ export function Workspace({
     arrival.surface !== surface ||
     arrival.inboxRail !== inboxRail
   ) {
-    arrival = arrive(arrival, { page, surface, wide, inboxRail }, pageShown);
+    arrival = arrive(
+      arrival,
+      { page, surface, wide, inboxRail, archived: readOnly },
+      pageShown,
+    );
     setArrival(arrival);
   }
   const entering = arrival.slide?.leaves === false;
@@ -1306,7 +1315,7 @@ export function Workspace({
 
   const reading = chatVisible && exposed;
   /** The open room among the chats, where its posts are in the log. */
-  const openRoom = people.archived ? undefined : people.chat?.id;
+  const openRoom = people.chat?.id;
   const view = !reading
     ? null
     : people.local !== null && people.local.room.status !== "open"
@@ -1503,9 +1512,19 @@ export function Workspace({
   // shortcut can target exactly the same decision as an Inbox row.
   const backToInbox =
     !wide && fromInbox && !friends && !inInbox && !directReview;
+  // An archived chat is in no list but that in Settings.
+  const backToArchive = readOnly && shown === "chat" && !backToInbox;
   // On a wide screen the Inbox is beside a review anyway.
-  const backTo =
-    !directReview || inboxRail
+  const backTo = backToArchive
+    ? {
+        label: t("shell.back.archive"),
+        open: () => {
+          // On a phone Settings is a page like the chat, not over it.
+          if (!wide) navigate("chat", "list", "replace");
+          openArchive();
+        },
+      }
+    : !directReview || inboxRail
       ? null
       : {
           label: t(
@@ -1591,6 +1610,7 @@ export function Workspace({
           surface: nextSurface,
           wide,
           inboxRail,
+          archived: readOnly,
           slide: null,
           sweep: null,
         });
@@ -1794,9 +1814,16 @@ export function Workspace({
       closeInbox();
     }
   };
-  /** The chat `id` while it can be shown; throws otherwise. */
-  const showable = (id: number): ActiveRoom => {
-    const found = pickRoom(tree, engine.changeTree !== undefined, bots, id);
+  /** The chat `id` while it can be used or, with `toRead`, shown; throws
+   * otherwise. */
+  const showable = (id: number, toRead = false): ActiveRoom => {
+    const found = pickRoom(
+      tree,
+      engine.changeTree !== undefined,
+      bots,
+      id,
+      toRead || tree === null || !isArchived(tree, id) ? null : id,
+    );
     if (found?.room.id !== id) {
       throw new Error(t("shell.act.archivedChat"));
     }
@@ -1809,7 +1836,7 @@ export function Workspace({
   };
   useLocalAction("open_chats", revealList);
   useLocalAction("open_chat", (action) => {
-    const id = showable(action.chat_id).room.id;
+    const id = showable(action.chat_id, true).room.id;
     showPage(
       action.cursor === undefined
         ? String(id)
@@ -1958,27 +1985,39 @@ export function Workspace({
     models.set({ ...answering, sessionId: NEW_SESSION }, pick);
     showPage(newChatPage(kept));
   });
-  const back = (
-    <Button
-      ref={chatBack}
-      variant="ghost"
-      size="icon"
-      aria-label={
-        backTo?.label ??
-        t(backToInbox ? "shell.back.inbox" : "shell.back.chats")
-      }
-      onClick={goBack}
-      className={cn(
-        `
-          max-lg:pane-back
-          lg:-ml-2
-        `,
-        backTo === null && "lg:hidden",
-      )}
-    >
-      <ChevronLeft aria-hidden="true" className="size-5" />
-    </Button>
-  );
+  const back =
+    backToArchive && wide ? (
+      <Button
+        ref={chatBack}
+        variant="ghost"
+        size="sm"
+        className="gap-1 rounded-full bg-input whitespace-nowrap"
+        onClick={goBack}
+      >
+        <ChevronLeft aria-hidden="true" className="size-4" />
+        {t("shell.back.archive")}
+      </Button>
+    ) : (
+      <Button
+        ref={chatBack}
+        variant="ghost"
+        size="icon"
+        aria-label={
+          backTo?.label ??
+          t(backToInbox ? "shell.back.inbox" : "shell.back.chats")
+        }
+        onClick={goBack}
+        className={cn(
+          `
+            max-lg:pane-back
+            lg:-ml-2
+          `,
+          backTo === null && "lg:hidden",
+        )}
+      >
+        <ChevronLeft aria-hidden="true" className="size-5" />
+      </Button>
+    );
 
   // The macOS app's window buttons lie over the page's top left. Its wide
   // workspace keeps them clear by a strip above the rail alone, and the window
@@ -2057,7 +2096,7 @@ export function Workspace({
   const pageId = (() => {
     if (rootActive) return chatKept ? String(paneId) : "none";
     if (inInbox) return "inbox";
-    if (peoplePane && !people.archived) {
+    if (peoplePane) {
       return `people:${people.room ?? page ?? ""}`;
     }
     if (creatingBot) return "new-bot";
@@ -2070,7 +2109,7 @@ export function Workspace({
     active === null || chatBot === null ? null : (
       <PaneContent key={String(active.room.id)} floating>
         {people.notice}
-        {active.room.members.length === 0 ? (
+        {active.room.members.length === 0 && !archived ? (
           <PrivateRequests people={people} bot={active.bot} />
         ) : null}
         <AfterFirstFrame
@@ -2090,6 +2129,11 @@ export function Workspace({
             destination={destination}
             ai={ai}
             models={models}
+            archived={
+              archived ? (
+                <ArchivedBar engine={engine} chat={active.room} />
+              ) : undefined
+            }
             compose={created === active.room.id}
             prefills={prefills}
             unsent={
@@ -2105,10 +2149,12 @@ export function Workspace({
               chatOpen && !detailsOpen
                 ? (guests) => (
                     <>
-                      <ChatNotifications
-                        engineKey={engine.key}
-                        chat={`chat:${String(chatBot.sessionId)}`}
-                      />
+                      {archived ? null : (
+                        <ChatNotifications
+                          engineKey={engine.key}
+                          chat={`chat:${String(chatBot.sessionId)}`}
+                        />
+                      )}
                       <ScreenPanel
                         engine={engine}
                         sessionId={chatBot.sessionId}
@@ -2512,7 +2558,7 @@ export function Workspace({
                 <PaneContent key={pageId}>
                   <NothingChosen state={inbox} />
                 </PaneContent>
-              ) : peoplePane && !people.archived ? (
+              ) : peoplePane ? (
                 <PaneContent
                   key={pageId}
                   // Friends, a review and what still loads have no such header.
@@ -2584,27 +2630,16 @@ export function Workspace({
                   {missing ? (
                     <Unavailable
                       title={t(
-                        people.archived
-                          ? "shell.unavailable.chat"
-                          : decision
-                            ? "shell.unavailable.request"
-                            : viewer !== null
-                              ? "shell.unavailable.screen"
-                              : "shell.unavailable.message",
+                        decision
+                          ? "shell.unavailable.request"
+                          : viewer !== null
+                            ? "shell.unavailable.screen"
+                            : "shell.unavailable.message",
                       )}
                     >
                       <p className="text-center text-sm text-muted-foreground">
-                        {t(explanation ?? "shell.unavailable.notFound")}
+                        {t("shell.unavailable.notFound")}
                       </p>
-                      {explanation !== null && (
-                        <Button
-                          onClick={() => {
-                            navigate("settings", ARCHIVE_ID);
-                          }}
-                        >
-                          {t("shell.archived.open")}
-                        </Button>
-                      )}
                     </Unavailable>
                   ) : leftChat && !empty ? (
                     <Unavailable title={t("shell.unavailable.chat")}>

@@ -21,6 +21,8 @@ export type ApprovalEngine = Pick<
 > & {
   /** What each AI account is called, by its ID, where that is known. */
   readonly accounts?: ReadonlyMap<number, string>;
+  /** The chat is archived: its requests show, but none is decided there. */
+  readonly readOnly?: boolean;
 };
 
 /**

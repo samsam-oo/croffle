@@ -7,7 +7,7 @@ import type { ApprovalEngine } from "./ApprovalFrame";
  * decision of any device wins, so what became of it comes from the engine.
  */
 export function useDecision(
-  engine: Pick<ApprovalEngine, "status" | "decide">,
+  engine: Pick<ApprovalEngine, "status" | "decide" | "readOnly">,
   approvalId: bigint,
 ) {
   const [sent, setSent] = useState(false);
@@ -19,7 +19,7 @@ export function useDecision(
   }
   return {
     sent,
-    disabled: sent || engine.status !== "online",
+    disabled: sent || engine.status !== "online" || engine.readOnly === true,
     decide: (approve: boolean) => {
       engine.decide(approvalId, approve);
       setSent(true);

@@ -1369,7 +1369,7 @@ describe("Friends", () => {
     },
   );
 
-  it("hides an open shared chat until its ancestor folder is restored", async () => {
+  it("keeps a shared chat to read while a folder it is in is archived", async () => {
     stubViewport(true);
     const tree = (archived: boolean): ChatTree => ({
       ...TREE,
@@ -1389,13 +1389,19 @@ describe("Friends", () => {
     render(<App />);
     const messages = { name: "Room messages" };
     expect(await screen.findByRole("log", messages)).toBeVisible();
+    const field = { name: "Message everyone" };
+    expect(screen.getByRole("textbox", field)).toBeVisible();
     update({ tree: tree(true) });
-    expect(screen.queryByRole("log", messages)).toBeNull();
+    expect(screen.getByRole("log", messages)).toBeVisible();
+    expect(screen.queryByRole("textbox", field)).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Open archived chats" }),
+      screen.getByRole("button", { name: "Restore folder" }),
+    ).toHaveAccessibleDescription("");
+    expect(
+      screen.getByText("The folder “Work” comes back with it."),
     ).toBeVisible();
     update({ tree: tree(false) });
-    expect(await screen.findByRole("log", messages)).toBeVisible();
+    expect(await screen.findByRole("textbox", field)).toBeVisible();
   });
 
   it("searches a shared chat by handle and marks new messages read on opening it", async () => {
@@ -7190,8 +7196,6 @@ describe("the page in the address", () => {
 
   it.each([
     ["a chat that is gone", "/chats/99"],
-    ["an archived chat", "/chats/22"],
-    ["a chat in an archived folder", "/chats/23"],
     ["no chat's ID", "/chats/021"],
     ["a page below the new chat", "/chats/new/bots/2"],
     ["the list alone", "/chats"],
@@ -7615,11 +7619,8 @@ describe("the page in the address", () => {
       expect(address()).toBe("/chats/21/screen/9");
     });
 
-    it.each([
-      ["a chat that is gone", "/chats/99/screen/9"],
-      ["an archived chat", "/chats/22/browser/default"],
-      ["a chat in an archived folder", "/chats/23/browser/9/bots/1"],
-    ])("says so for %s and opens no other", async (_what, link) => {
+    it("says so for a chat that is gone and opens no other", async () => {
+      const link = "/chats/99/screen/9";
       const user = userEvent.setup();
       update({ tree: ARCHIVE_TREE });
       openAt(link);
@@ -7785,13 +7786,9 @@ describe("the page in the address", () => {
       expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
     });
 
-    it.each([
-      ["a chat that is gone", 99],
-      ["an archived chat", 22],
-      ["a chat in an archived folder", 23],
-    ])("says so for %s and opens no other", async (_what, id) => {
+    it("says so for a chat that is gone and opens no other", async () => {
       const user = userEvent.setup();
-      const link = `/chats/${String(id)}/messages/5`;
+      const link = "/chats/99/messages/5";
       update({ tree: ARCHIVE_TREE });
       openAt(link);
       const linked = linkedMessages();
@@ -7812,43 +7809,112 @@ describe("the page in the address", () => {
     });
 
     it.each([
-      { id: 22, reason: /this chat is archived/i, kind: "chat", name: "Ideas" },
+      {
+        id: 22,
+        what: "an archived chat",
+        label: "Restore chat",
+        note: "This chat is archived. Restore it to write again.",
+        change: { kind: "chat", id: 22 },
+      },
       {
         id: 23,
-        reason: /in an archived folder/i,
-        kind: "folder",
-        name: "Old",
+        what: "a chat in an archived folder",
+        label: "Restore folder",
+        note: "The folder “Old” comes back with it.",
+        change: { kind: "folder", id: 5 },
       },
-    ])("offers $kind restore in Settings on a phone", async (item) => {
-      const { id, reason, kind, name } = item;
+    ])("opens $what to read, until it is back", async (item) => {
       stubViewport(false);
       const user = userEvent.setup();
-      update({ tree: ARCHIVE_TREE });
-      openAt(`/chats/${String(id)}/messages/5`);
+      let fail: (error: unknown) => void = () => undefined;
+      let done: (id: number) => void = () => undefined;
+      const changeTree = vi.fn(
+        () =>
+          new Promise<number>((resolve, reject) => {
+            done = resolve;
+            fail = reject;
+          }),
+      );
+      update({ tree: ARCHIVE_TREE, changeTree });
+      openAt(`/chats/${String(item.id)}`);
 
-      expect(unavailable()).toHaveTextContent(reason);
-      expect(unavailable()).not.toHaveTextContent(/Ideas|Old|Notes/);
-      await user.click(
-        screen.getByRole("button", { name: "Open archived chats" }),
-      );
-      expect(address()).toBe("/settings/archived-chats");
-      await user.click(
-        await screen.findByRole("button", {
-          name: new RegExp(`^${name} (?:Chat|Folder)\\b`, "u"),
-        }),
-      );
-      const restore = await screen.findByRole("button", {
-        name: `Restore ${kind}: ${name}`,
-      });
-      expect(fake.get().changeTree).not.toHaveBeenCalled();
-      await user.click(restore);
-      expect(fake.get().changeTree).toHaveBeenCalledExactlyOnceWith({
+      const log = { name: /^Conversation with / };
+      expect(screen.getByRole("log", log)).toBeVisible();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      const bar = () =>
+        document.querySelector<HTMLElement>('[data-slot="archived-bar"]');
+      expect(bar()).toHaveTextContent(item.note);
+      await user.click(screen.getByRole("button", { name: item.label }));
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith({
         op: "archive",
-        kind,
-        id: kind === "folder" ? 5 : id,
         archived: false,
+        ...item.change,
       });
+      // The tree has it back before the engine answers; the chat waits.
+      const back = {
+        folders: ARCHIVE_TREE.folders.map((folder) => ({
+          ...folder,
+          archived: false,
+        })),
+        chats: ARCHIVE_TREE.chats.map((chat) => ({ ...chat, archived: false })),
+      };
+      update({ tree: back });
+      expect(bar()).toHaveTextContent("Restoring…");
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+      // Refused, it is not left like a chat archived while it is open.
+      update({ tree: ARCHIVE_TREE });
+      await act(async () => {
+        fail(new Error("refused"));
+        await Promise.resolve();
+      });
+      expect(address()).toBe(`/chats/${String(item.id)}`);
+      expect(
+        within(bar() ?? document.body).getByRole("alert"),
+      ).toHaveTextContent("Couldn't restore it. Try again in a moment.");
+
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+      update({ tree: back });
+      await act(async () => {
+        done(item.change.id);
+        await Promise.resolve();
+      });
+      expect(bar()).toBeNull();
+      expect(messageField()).toBeVisible();
+      expect(screen.getByRole("log", log)).toHaveFocus();
+      expect(address()).toBe(`/chats/${String(item.id)}`);
     });
+
+    it.each([true, false])(
+      "goes back to the archive from an archived chat (wide: %s)",
+      async (wide) => {
+        stubViewport(wide);
+        const user = userEvent.setup();
+        update({ tree: ARCHIVE_TREE });
+        openAt("/settings/archived-chats");
+        await user.type(
+          await screen.findByRole("searchbox", {
+            name: "Search archived chats",
+          }),
+          "Ide",
+        );
+        await user.click(
+          await screen.findByRole("button", { name: /^Ideas Chat\b/u }),
+        );
+        expect(address()).toBe("/chats/22");
+        expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+        await user.click(
+          screen.getByRole("button", { name: "Archived chats" }),
+        );
+        expect(address()).toBe("/settings/archived-chats");
+        expect(
+          await screen.findByRole("searchbox", {
+            name: "Search archived chats",
+          }),
+        ).toHaveValue("Ide");
+      },
+    );
 
     it.each([
       ["an absent chat", 99],
@@ -7981,7 +8047,7 @@ describe("what a bot was allowed to do on this page", () => {
     expect(localStorage.getItem("croffle.pane-widths")).toBeNull();
   });
 
-  it("opens a chat over open Settings, but none that is gone or archived", async () => {
+  it("opens a chat over open Settings, also an archived one to read, but none that is gone", async () => {
     fake.set(
       makeEngine({
         tree: {
@@ -7996,7 +8062,12 @@ describe("what a bot was allowed to do on this page", () => {
     await allow({ op: "open_chat", chat_id: 21, cursor: 900 });
     expect(window.location.pathname).toBe("/chats/21/messages/900");
 
-    await expectRefused({ op: "open_chat", chat_id: 40 }, "archived or gone");
+    await allow({ op: "open_chat", chat_id: 40 });
+    expect(window.location.pathname).toBe("/chats/40");
+    await expectRefused(
+      { op: "draft", chat_id: 40, text: "hi" },
+      "archived or gone",
+    );
     await expectRefused({ op: "open_chat", chat_id: 41 }, "archived or gone");
   });
 

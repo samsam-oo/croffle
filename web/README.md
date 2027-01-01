@@ -425,7 +425,11 @@ and all bots, not just shared skills. Existing skill detail and new-skill links
 remain valid. Choosing every current bot remains a chosen selection; only
 **All bots** includes future bots. Archive search matches titles, bots and folders
 by default; message search is opt-in and shows a short snippet of the newest
-matching message, not a transcript. Existing permissions, device conditions and
+matching message. A chat found there opens in its own place, read only
+(`src/features/chat/ArchivedBar.tsx`,
+[ADR 0432](../docs/adr/0432-archived-chats-open-read-only.md), proposed); a
+change that adds an action to a chat has to respect `archived` of
+`Conversation`. Existing permissions, device conditions and
 confirmation flows remain in force.
 
 An approval alert says "Approval needed" and names the bot, not the action.

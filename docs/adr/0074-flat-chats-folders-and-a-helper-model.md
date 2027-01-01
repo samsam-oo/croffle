@@ -206,6 +206,8 @@
   only what the list of item 1 looks like: the row of a chat with one bot
   begins with the bot's name, an open folder is a card, and chats outside
   folders have no heading. The text above and below is unchanged.
+- Amended in part by [0432](0432-archived-chats-open-read-only.md) (proposed): an
+  archived chat opens read only instead of having to be restored first.
 
 ## Context
 

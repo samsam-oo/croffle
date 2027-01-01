@@ -211,6 +211,5 @@ export default {
     "Read-only history. You cannot send messages or reopen this chat.",
   "roster.archiveUi.folderExclusions":
     "Separately archived items, hidden chats and closed shared chats do not return with this folder.",
-  "roster.archiveUi.restoreFirst":
-    "Restore this chat to read the full conversation.",
+  "roster.archiveUi.readable": "You can read this chat without restoring it.",
 } as const satisfies Area<"roster">;

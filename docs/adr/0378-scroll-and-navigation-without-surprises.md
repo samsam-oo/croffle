@@ -23,6 +23,8 @@
     root, including the Settings list;
   - [0367](0367-a-new-browser-view.md), item 5 and its empty-room consequence:
     center the fitted browser picture without resizing the shared page.
+- Amended in part by [0433](0433-tables-tool-steps-questions-and-pictures-in-chats.md) (proposed), item 1: Copy
+  stands in the corner of the table, which stays while the cells scroll.
 
 ## Context
 

@@ -48,6 +48,8 @@ export default {
   "chatAsking.card.send": "Send answer",
   "chatAsking.card.sendAll": "Send answers",
   "chatAsking.card.sending": "Sending…",
+  "chatAsking.guide.answer": "Answer",
+  "chatAsking.guide.before": "Back to the message",
   "chatAsking.channel.close": "Close",
   "chatAsking.channel.loadFailed": "Could not load a bot's question.",
   "chatAsking.channel.noApproval":

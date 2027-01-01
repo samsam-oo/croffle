@@ -43,15 +43,17 @@ export function ActivityRow({
 
 /**
  * What such a row shows, in a flex box: its icon in the column of all icons,
- * which is that of the avatars where there is one, then the words, and `end`
- * at the right edge.
+ * which is that of the avatars where there is one, then the words with `after`
+ * right behind them, and `end` at the right edge.
  */
 export function ActivityLine({
   icon,
+  after,
   end,
   children,
 }: {
   readonly icon: ReactNode;
+  readonly after?: ReactNode;
   readonly end?: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -72,6 +74,7 @@ export function ActivityLine({
         "
       >
         {children}
+        {after}
         {end === undefined ? null : (
           <span className="ml-auto flex shrink-0 items-center gap-1">
             {end}

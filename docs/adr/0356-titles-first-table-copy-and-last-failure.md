@@ -22,6 +22,9 @@
 - Amended in part by [0378](0378-scroll-and-navigation-without-surprises.md)
   (proposed), items 4–7: the table scrolls inside a bounded box; Copy stays
   outside the scrolling cells and still includes the entire table.
+- Amended in part by [0433](0433-tables-tool-steps-questions-and-pictures-in-chats.md) (proposed), items 4–7: a
+  table is drawn as a sheet with row numbers, which are not copied, and Copy
+  stands in its corner.
 
 ## Context
 

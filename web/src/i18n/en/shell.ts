@@ -21,12 +21,7 @@ export default {
   "shell.act.noStart": "No chat can be started now.",
   "shell.act.noWidth": "The chat list has no width to set in a narrow window.",
   "shell.act.sending": "Another new chat is still being sent.",
-  "shell.archived.chat": "This chat is archived. Restore it to open it.",
-  "shell.archived.chatAndFolder":
-    "This chat and its folder are archived. Restore the folder first.",
-  "shell.archived.folder":
-    "This chat is in an archived folder. Restore the folder first.",
-  "shell.archived.open": "Open archived chats",
+  "shell.back.archive": "Archived chats",
   "shell.back.chats": "Back to chats",
   "shell.back.friends": "Back to Friends",
   "shell.back.inbox": "Back to Inbox",

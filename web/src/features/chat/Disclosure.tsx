@@ -9,8 +9,7 @@ import { ActivityLine } from "./ActivityRow";
  * events, and cards and forms: an icon, a line that gives way to a narrow
  * screen, and a chevron, opening to details below, which fade in when the user
  * opens them but not when they show open from the start. It has a fill of its
- * own but as a `row` of activity (see ActivityRow), whose chevron stands at
- * the right edge.
+ * own but as a `row` of activity (see ActivityRow).
  */
 export function Disclosure({
   icon,
@@ -25,7 +24,7 @@ export function Disclosure({
 }: {
   readonly icon: ReactNode;
   readonly summary: ReactNode;
-  /** Before the chevron of a `row`. */
+  /** At the right edge of a `row`. */
   readonly end?: ReactNode;
   /** The whole line, for a pointer on a cut one. */
   readonly title: string;
@@ -52,7 +51,8 @@ export function Disclosure({
       aria-hidden="true"
       className={cn(
         "size-4 shrink-0 transition-transform duration-150 ease-standard",
-        !row && "-ml-1",
+        // Beside the first line of words that take more than one.
+        row ? "my-2 self-start" : "-ml-1",
         nested ? "group-open/nest:rotate-90" : "group-open:rotate-90",
       )}
     />
@@ -114,12 +114,8 @@ export function Disclosure({
         {row ? (
           <ActivityLine
             icon={icon}
-            end={
-              <>
-                {end === undefined ? null : <> {end}</>}
-                {chevron}
-              </>
-            }
+            after={chevron}
+            end={end === undefined ? undefined : <> {end}</>}
           >
             {summary}
           </ActivityLine>
@@ -135,9 +131,9 @@ export function Disclosure({
         <div
           className={cn(
             "flex min-w-0 flex-col",
-            !nested && "gap-2 pt-1 pb-3",
+            !nested && "gap-2 pb-3",
             // Below the words of its line.
-            row ? !nested && "pr-2 activity-body" : "px-3",
+            row ? !nested && "pr-2 activity-body" : "px-3 pt-1",
             phase === "opening" && "animate-fade-in",
           )}
           onAnimationEnd={(event) => {

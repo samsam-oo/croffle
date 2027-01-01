@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { pdfFile } from "../../test/pdf";
 import { ONE_CELL, workbook, zip } from "../../test/workbook";
 import { MAX_FILE_TEXT_BYTES } from "../connection";
-import { fitsUnchanged, pixelSize } from "./convertImage";
+import { fitsUnchanged } from "./convertImage";
 import { cutText, type WorkbookQuestion } from "./extract";
 import { type Found, identify } from "./identify";
+import { pixelSize } from "./pixelSize";
 
 /** The workbook worker on this thread, which has none. */
 class LocalWorker {

@@ -66,6 +66,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
 import { AskEntry } from "./asking/AskEntry";
+import { AskGuide } from "./asking/AskGuide";
 import { AskSummary } from "./asking/AskSummary";
 import { AskingContext } from "./asking/cards";
 import { FriendCard } from "./asking/FriendCard";
@@ -558,6 +559,8 @@ interface LogProps {
   readonly onReply: ((target: MessageTarget) => void) | undefined;
   /** Goes to the message at that cursor. */
   readonly onOpenQuote: (cursor: bigint) => void;
+  /** The chat is archived: what is asked in it takes no answer. */
+  readonly readOnly: boolean;
 }
 
 interface EntryProps
@@ -619,6 +622,7 @@ const Entry = memo(function Entry({
   barOf,
   onReply,
   onOpenQuote,
+  readOnly,
 }: EntryProps) {
   useLocale();
   // What its leading mentions are read with; text to or from an import and a
@@ -960,7 +964,7 @@ const Entry = memo(function Entry({
         >
           <Lane named={group} className="max-sm:hidden" />
           <Arrival arriving={arriving} className="flex min-w-0 flex-1 flex-col">
-            <FriendCard key={ask.request_id} ask={ask} />
+            <FriendCard key={ask.request_id} ask={ask} disabled={readOnly} />
           </Arrival>
         </LogItem>
       );
@@ -1229,6 +1233,7 @@ export function Conversation({
   models,
   asking,
   destination,
+  archived,
   compose = false,
   prefills = 0,
   unsent = false,
@@ -1262,6 +1267,11 @@ export function Conversation({
   /** An open decision has a card, not necessarily a message in the log. */
   readonly destination?: Pick<InboxItem, "kind" | "target"> | null;
   /**
+   * What stands in place of the message field of an archived chat, which is
+   * only to be read: nothing in it answers, decides, edits or writes.
+   */
+  readonly archived?: ReactNode;
+  /**
    * A chat just created by its first message, which is on its way unless
    * `unsent`: the message field opens focused.
    */
@@ -1275,7 +1285,13 @@ export function Conversation({
   /** Called once this hid the chat from the chat list or showed it again. */
   readonly onListed?: (hidden: boolean) => void;
 }) {
-  const engine = useLive(settledEngine);
+  const current = useLive(settledEngine);
+  const readOnly = archived !== undefined;
+  // No message of it can be edited, taken back or forked.
+  const engine = useMemo<Engine>(
+    () => (readOnly ? { ...current, branches: null } : current),
+    [current, readOnly],
+  );
   const headingId = useId();
   const details = useChatDetails();
   const pane = useRef<HTMLElement>(null);
@@ -1292,7 +1308,9 @@ export function Conversation({
   const wide = useWide();
   const profiles = useContext(ProfileContext);
   const { open: openBotMenu, menu: botMenu } = useBotMenu();
-  const listing = useChatListing(settledEngine, room, onListed);
+  /** The chat as far as it can be changed from here. */
+  const own = readOnly ? undefined : room;
+  const listing = useChatListing(settledEngine, own, onListed);
   const [seen] = useState(() => new Seen());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
@@ -1417,6 +1435,7 @@ export function Conversation({
   const approving = useMemo<ApprovalEngine>(
     () => ({
       status: connection,
+      readOnly,
       deviceId,
       key,
       bots,
@@ -1428,6 +1447,7 @@ export function Conversation({
       refresh,
     }),
     [
+      readOnly,
       connection,
       deviceId,
       key,
@@ -1552,7 +1572,7 @@ export function Conversation({
   const chosen = useSyncExternalStore(answers.subscribe, () =>
     answers.get(bot.sessionId),
   );
-  const takesReplies = engine.quotes !== undefined;
+  const takesReplies = engine.quotes !== undefined && !readOnly;
   const replyTo = takesReplies ? chosen : 0n;
   const setReply = useCallback(
     (cursor: bigint) => {
@@ -1849,7 +1869,8 @@ export function Conversation({
   );
   const headerActions = useMemo(() => actions?.(answered), [actions, answered]);
   const opener = useRef<(() => void) | null>(null);
-  const alerts = wide || headerActions === undefined ? null : opener;
+  const alerts =
+    wide || readOnly || headerActions === undefined ? null : opener;
   const asksShown = !history.newer;
   /** The newest screenshot of the bot that asks about its screen. */
   const screenOf = ({ bot_id: id, prompt }: AskRequest): string | undefined =>
@@ -2226,7 +2247,10 @@ export function Conversation({
     showEarlier,
     pages,
   });
-  const { short, away, onSendMount, focus: focusLog, list } = log;
+  const { short, onSendMount, focus: focusLog, list } = log;
+  const ask = readOnly ? null : log.ask;
+  // The way to an open question has a row of its own.
+  const away = log.away && ask !== "ahead";
   const shared = useMemo<LogProps>(
     () => ({
       bot,
@@ -2248,6 +2272,7 @@ export function Conversation({
       barOf,
       onReply,
       onOpenQuote,
+      readOnly,
     }),
     [
       bot,
@@ -2269,6 +2294,7 @@ export function Conversation({
       barOf,
       onReply,
       onOpenQuote,
+      readOnly,
     ],
   );
 
@@ -2284,7 +2310,7 @@ export function Conversation({
       focusLog();
     };
     return {
-      online,
+      online: online && !readOnly,
       retry: ({ id }) => {
         void retrySend?.(id);
         leave();
@@ -2299,7 +2325,7 @@ export function Conversation({
         leave();
       },
     };
-  }, [online, retrySend, discardSend, focusLog]);
+  }, [online, readOnly, retrySend, discardSend, focusLog]);
 
   useEffect(
     () =>
@@ -2458,7 +2484,7 @@ export function Conversation({
       : { opens: t("chat.profile.open") };
   const chatMenu = useChatMenu({
     engine,
-    room,
+    room: own,
     name: bot.name,
     listing: details.open ? { ...listing, problem: null } : listing,
     alerts,
@@ -2485,7 +2511,7 @@ export function Conversation({
     >
       <ChatHeader
         navigation={navigation}
-        model={wide && recipient !== null ? chatAi.model : null}
+        model={wide && recipient !== null && !readOnly ? chatAi.model : null}
         actions={headerActions}
         alerts={alerts}
       >
@@ -2628,6 +2654,7 @@ export function Conversation({
               <AskEntry
                 key={askKey(request.request_id)}
                 request={request}
+                disabled={readOnly}
                 botName={nameOf(BigInt(request.bot_id))}
                 deviceKey={engine.key}
                 onSubmit={submitAsk}
@@ -2740,6 +2767,13 @@ export function Conversation({
               ) : null}
             </div>
           ) : null}
+          <AskGuide
+            place={ask}
+            title={asks[0]?.prompt.title ?? ""}
+            arriving={visible}
+            onAnswer={log.goToAsk}
+            onBefore={log.goBeforeAsk}
+          />
           {history.failed === "newer" || history.newer || away ? (
             <LogFoot short={short}>
               {history.failed === "newer" ? (
@@ -2813,76 +2847,80 @@ export function Conversation({
         ) : null}
       </div>
 
-      <FieldDock>
-        {visible && online && engine.key !== ""
-          ? replies.map(({ botId, turn }) => {
-              const { id, name } = speaker(botId);
-              return (
-                <SecretRequest
-                  key={`${String(bot.sessionId)}:${String(turn)}`}
-                  engineKey={engine.key}
-                  session={bot.sessionId}
-                  bot={id}
-                  name={name}
-                />
-              );
-            })
-          : null}
-        <JobStrip
-          sessionId={bot.sessionId}
-          bot={group ? null : bot.name}
-          nameOf={nameOf}
-          visible={visible && !details.open}
-        />
-        <RewoundNotice
-          rewind={rewound}
-          online={online}
-          onUndo={async (id) => {
-            const problem = await takeBacks.undo(id);
-            if (problem === null) focusLog();
-            return problem;
-          }}
-        />
-        {wide ? null : editor}
-        {confirmation}
-        <div className={cn(replaced ? "hidden" : "contents")}>
-          <Composer
-            key={prefills}
-            ref={composer}
-            engine={engine}
-            bot={bot}
-            name={group ? title : bot.name}
-            participants={mentionable}
-            drafts={texts}
-            replyTo={replyTo}
-            quoted={quotes.get(replyTo.toString())}
-            onReply={setReply}
-            turn={reply?.turn ?? 0n}
-            replies={replies.length}
-            model={wide || replaced ? null : chatAi.model}
-            modelRow={!wide && models !== undefined && ai !== undefined}
-            contextAccounts={
-              !group &&
-              room !== undefined &&
-              !room.archived &&
-              ai !== undefined &&
-              visible &&
-              online
-                ? accounts === undefined
-                  ? null
-                  : accountLabels
-                : undefined
-            }
-            override={chatAi.override}
-            onRecipient={editor === null ? address : undefined}
-            autoFocus={compose || (fresh && wide)}
-            unsent={unsent}
-            held={editing ? t("chat.edit.held") : undefined}
-            visible={visible && !details.open && taking === null}
-            log={log.scroller}
+      {readOnly ? (
+        archived
+      ) : (
+        <FieldDock>
+          {visible && online && engine.key !== ""
+            ? replies.map(({ botId, turn }) => {
+                const { id, name } = speaker(botId);
+                return (
+                  <SecretRequest
+                    key={`${String(bot.sessionId)}:${String(turn)}`}
+                    engineKey={engine.key}
+                    session={bot.sessionId}
+                    bot={id}
+                    name={name}
+                  />
+                );
+              })
+            : null}
+          <JobStrip
+            sessionId={bot.sessionId}
+            bot={group ? null : bot.name}
+            nameOf={nameOf}
+            visible={visible && !details.open}
           />
-        </div>
-      </FieldDock>
+          <RewoundNotice
+            rewind={rewound}
+            online={online}
+            onUndo={async (id) => {
+              const problem = await takeBacks.undo(id);
+              if (problem === null) focusLog();
+              return problem;
+            }}
+          />
+          {wide ? null : editor}
+          {confirmation}
+          <div className={cn(replaced ? "hidden" : "contents")}>
+            <Composer
+              key={prefills}
+              ref={composer}
+              engine={engine}
+              bot={bot}
+              name={group ? title : bot.name}
+              participants={mentionable}
+              drafts={texts}
+              replyTo={replyTo}
+              quoted={quotes.get(replyTo.toString())}
+              onReply={setReply}
+              turn={reply?.turn ?? 0n}
+              replies={replies.length}
+              model={wide || replaced ? null : chatAi.model}
+              modelRow={!wide && models !== undefined && ai !== undefined}
+              contextAccounts={
+                !group &&
+                room !== undefined &&
+                !room.archived &&
+                ai !== undefined &&
+                visible &&
+                online
+                  ? accounts === undefined
+                    ? null
+                    : accountLabels
+                  : undefined
+              }
+              override={chatAi.override}
+              onRecipient={editor === null ? address : undefined}
+              autoFocus={compose || (fresh && wide)}
+              unsent={unsent}
+              held={editing ? t("chat.edit.held") : undefined}
+              visible={visible && !details.open && taking === null}
+              log={log.scroller}
+            />
+          </div>
+        </FieldDock>
+      )}
       {drop.over ? <DropOverlay /> : null}
       {overlays}
     </section>
@@ -2903,8 +2941,12 @@ export function Conversation({
           returnFocus={trigger}
         >
           <GroupParticipants participants={participants} status={status} />
-          <ChatSchedules engine={engine} sessionId={bot.sessionId} />
-          <ListingDetails listing={listing} />
+          {readOnly ? null : (
+            <>
+              <ChatSchedules engine={engine} sessionId={bot.sessionId} />
+              <ListingDetails listing={listing} />
+            </>
+          )}
         </ChatDetails>
       ) : null}
     </div>

@@ -298,19 +298,19 @@ describe("screenshots in the chat", () => {
     await flip(user, line());
     await flip(user, step(COMPUTER_STEP));
     const facts = () => within(detailsOf(step(COMPUTER_STEP)));
-    expect(facts().getByText("Status")).toBeVisible();
+    expect(facts().getByText("took 1.0 s")).toBeVisible();
     expectNoPicture();
 
     fake.shots = [shot(2)];
     rerender(<Conversation engine={engineWith(timed)} bot={bot} />);
-    expect(facts().getByText("Status")).toBeVisible();
+    expect(facts().getByText("took 1.0 s")).toBeVisible();
     expect(
       facts().getByRole("button", { name: "Open Computer screenshot" }),
     ).toBeVisible();
 
     fake.shots = [];
     rerender(<Conversation engine={engineWith(timed)} bot={bot} />);
-    expect(facts().getByText("Status")).toBeVisible();
+    expect(facts().getByText("took 1.0 s")).toBeVisible();
     expectNoPicture();
   });
 

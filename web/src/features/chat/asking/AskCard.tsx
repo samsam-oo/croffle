@@ -101,6 +101,8 @@ interface Props {
   readonly screenshot?: string | undefined;
   /** Shows the bot's default browser, where the user can take control. */
   readonly onOpenBrowser: () => void;
+  /** The chat is archived, which takes no answers. */
+  readonly disabled?: boolean;
 }
 
 /**
@@ -116,6 +118,7 @@ export function AskCard({
   onSubmit,
   screenshot,
   onOpenBrowser,
+  disabled = false,
 }: Props) {
   const t = useT();
   const { prompt } = request;
@@ -276,7 +279,10 @@ export function AskCard({
           if (!arrow) proceed();
         }}
       >
-        <fieldset disabled={busy} className="flex min-w-0 flex-col gap-5">
+        <fieldset
+          disabled={busy || disabled}
+          className="flex min-w-0 flex-col gap-5"
+        >
           {wizard && shown.length > 1 ? (
             <Progress step={step} total={shown.length} />
           ) : null}
