@@ -249,6 +249,7 @@ export function useMessageActions<T extends MessageTarget>({
                 label: t("chat.send.discard"),
                 icon: Trash2,
                 bar: true,
+                final: true,
                 run: unsent.discard,
               },
             ]),

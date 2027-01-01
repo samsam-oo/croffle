@@ -1,7 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { t, tx, type PlainKey } from "../../i18n";
-import { Button, Checkbox, DetailDialog, DialogCancel } from "../../ui";
+import {
+  Button,
+  Checkbox,
+  ConfirmButton,
+  DetailDialog,
+  DialogCancel,
+} from "../../ui";
 import { FormProblem } from "../settings/FormProblem";
 import { HttpNote } from "../settings/HttpNote";
 import {
@@ -224,9 +230,9 @@ function EditDialog({
       title={t("vault.live.edit")}
       description={t("vault.live.edit.hint")}
       action={
-        <Button size="sm" variant="ghost" onClick={onLock}>
+        <ConfirmButton size="sm" variant="ghost" onConfirm={onLock}>
           {t("vault.lockNow")}
-        </Button>
+        </ConfirmButton>
       }
       returnFocus={returnFocus}
       onClose={onClose}

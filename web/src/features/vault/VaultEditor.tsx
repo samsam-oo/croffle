@@ -10,6 +10,7 @@ import { t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
   Checkbox,
+  ConfirmButton,
   ConfirmDialog,
   DetailDialog,
   DialogCancel,
@@ -307,9 +308,9 @@ export function VaultEditor({
       title={title}
       description={t("vault.editor.hint")}
       action={
-        <Button size="sm" variant="ghost" onClick={onLock}>
+        <ConfirmButton size="sm" variant="ghost" onConfirm={onLock}>
           {t("vault.lockNow")}
-        </Button>
+        </ConfirmButton>
       }
       onClose={onClose}
       onEscape={undefined}

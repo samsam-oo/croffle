@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Engine, ModelOverride } from "../connection";
 import { RequestError } from "../connection/http";
 import { haptic } from "../../ios";
+import { pressTwice } from "../../test/press";
 import { Button, ContextMenu, Input } from "../../ui";
 import { Composer, type ComposerHandle } from "./Composer";
 import { participantsOf, type Participant } from "./mention";
@@ -1004,7 +1005,10 @@ describe("Composer to several participants", () => {
     const cancel = vi.fn(() => Promise.resolve(true));
     several(engineWith({ cancel }), 2);
     expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Stop all replies" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop all replies" }),
+    );
     expect(cancel).toHaveBeenCalledExactlyOnceWith(bot.sessionId, 7n);
   });
 
@@ -2065,7 +2069,10 @@ describe("Composer sending", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "first");
     expect(field).toHaveFocus();
-    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Stop the reply" }),
+    );
     expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(10n, 7n);
     expect(field).toHaveFocus();
     await user.type(field, "second");
@@ -2073,6 +2080,21 @@ describe("Composer sending", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(engine.send).toHaveBeenLastCalledWith(10n, "second");
     expect(field).not.toHaveFocus();
+  });
+
+  it("stops on the second press of Stop, never for a reply that came meanwhile", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const { rerender } = render(
+      <Composer engine={engine} bot={bot} turn={7n} />,
+    );
+    const stop = screen.getByRole("button", { name: "Stop the reply" });
+    await user.click(stop);
+    expect(stop).toHaveAccessibleName("Confirm: Stop the reply");
+    rerender(<Composer engine={engine} bot={bot} turn={8n} />);
+    expect(stop).toHaveAccessibleName("Stop the reply");
+    await pressTwice(user, stop);
+    expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(10n, 8n);
   });
 
   it("does not stop the reply on a double click on Send", async () => {

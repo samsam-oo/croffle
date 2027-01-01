@@ -15,7 +15,13 @@ import {
 } from "react";
 
 import { t, type PlainKey } from "../../i18n";
-import { Button, cn, SettingsGroup, SettingsSection } from "../../ui";
+import {
+  Button,
+  cn,
+  ConfirmButton,
+  SettingsGroup,
+  SettingsSection,
+} from "../../ui";
 import type { NodeInfo } from "../connection";
 import { botLabels } from "../labels";
 import { BROWSER, FILES, MCP, SCREEN, SHELL } from "../screen/scopes";
@@ -591,15 +597,16 @@ export function ThisComputer({
   let action: ReactNode;
   if (running) {
     action = (
-      <Button
+      <ConfirmButton
         key="stop"
         variant={overview && review ? "secondary" : "default"}
         size="sm"
         aria-busy={stopping}
-        onClick={node.stop}
+        subject={stopping}
+        onConfirm={node.stop}
       >
         {t(stopping ? "shell.computer.stopping" : "shell.computer.stopNode")}
-      </Button>
+      </ConfirmButton>
     );
   } else if (overview) {
     action = (

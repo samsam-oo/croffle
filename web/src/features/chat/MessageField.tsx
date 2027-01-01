@@ -1,4 +1,4 @@
-import { ArrowUp, LoaderCircle, Square, Type } from "lucide-react";
+import { ArrowUp, Check, LoaderCircle, Square, Type } from "lucide-react";
 import {
   useEffect,
   type MouseEvent,
@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import { t } from "../../i18n";
-import { Button, cn, Textarea, useShortcuts } from "../../ui";
+import { Button, cn, Textarea, useShortcuts, type ButtonProps } from "../../ui";
 import { DraftBackdrop } from "./DraftBackdrop";
 import { onLineBreak } from "./fieldEdit";
 import { FormatTools } from "./FormatTools";
@@ -227,15 +227,22 @@ export function SendButton({
   shows = "send",
   disabled,
   onClick,
+  onBlur,
 }: {
   readonly ref?: Ref<HTMLButtonElement>;
   readonly compact?: boolean;
   readonly label?: string;
-  /** `stop` does what `onClick` does; the others submit the form. */
-  readonly shows?: "send" | "sending" | "stop";
+  /**
+   * `stop`, and `confirm`, which waits for its second press, do what
+   * `onClick` does; the others submit the form.
+   */
+  readonly shows?: "send" | "sending" | "stop" | "confirm";
   readonly disabled: boolean;
-  readonly onClick?: ((event: MouseEvent) => void) | undefined;
+  readonly onClick?:
+    ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
+  readonly onBlur?: ButtonProps["onBlur"];
 }) {
+  const stops = shows === "stop" || shows === "confirm";
   const shortcuts = useShortcuts();
   const stopKeys = shortcuts.label("stop");
   return (
@@ -244,7 +251,7 @@ export function SendButton({
     // the on-screen keyboard, where it was.
     <Button
       ref={ref}
-      type={shows === "stop" ? "button" : "submit"}
+      type={stops ? "button" : "submit"}
       size="icon"
       aria-label={label}
       title={
@@ -264,6 +271,7 @@ export function SendButton({
         }
       }}
       onClick={onClick}
+      onBlur={onBlur}
       className={cn(
         `
           ml-auto
@@ -275,6 +283,8 @@ export function SendButton({
     >
       {shows === "stop" ? (
         <Square aria-hidden="true" className="size-4 fill-current" />
+      ) : shows === "confirm" ? (
+        <Check aria-hidden="true" className="size-4" />
       ) : shows === "sending" ? (
         <LoaderCircle aria-hidden="true" className="size-4 sign-in-spinner" />
       ) : (

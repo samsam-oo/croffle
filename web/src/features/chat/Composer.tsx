@@ -24,6 +24,7 @@ import {
   cn,
   modalOpen,
   useQuickActions,
+  useSecondPress,
   useWorkspaceShortcut,
 } from "../../ui";
 import { AttachButton } from "./AttachButton";
@@ -687,6 +688,9 @@ export function Composer({
     });
   };
   useWorkspaceShortcut("stop", visible && canStop ? stop : null);
+  const pressStop = useSecondPress(stop, showsStop ? turn : null);
+  const asksStop = showsStop && canStop && pressStop.asking;
+  const stopLabel = t(replies > 1 ? "composer.stop.all" : "composer.stop");
   const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const { target } = event;
     if (
@@ -939,31 +943,34 @@ export function Composer({
             <SendButton
               ref={mainButton}
               compact={compact}
-              label={t(
-                showsStop
-                  ? replies > 1
-                    ? "composer.stop.all"
-                    : "composer.stop"
-                  : "composer.send",
-              )}
+              label={
+                asksStop
+                  ? t("ui.secondPress.of", { action: stopLabel })
+                  : showsStop
+                    ? stopLabel
+                    : t("composer.send")
+              }
               shows={
-                showsStop
-                  ? "stop"
-                  : hasAttachments && working
-                    ? "sending"
-                    : "send"
+                asksStop
+                  ? "confirm"
+                  : showsStop
+                    ? "stop"
+                    : hasAttachments && working
+                      ? "sending"
+                      : "send"
               }
               disabled={showsStop ? !canStop : !canSend}
               onClick={
                 showsStop
                   ? (event) => {
                       // Nor does the second click of a double click on Send.
-                      if (event.detail < 2) {
-                        stop();
+                      if (asksStop || event.detail < 2) {
+                        pressStop.props.onClick?.(event);
                       }
                     }
                   : undefined
               }
+              onBlur={pressStop.props.onBlur}
             />
           </div>
         </div>

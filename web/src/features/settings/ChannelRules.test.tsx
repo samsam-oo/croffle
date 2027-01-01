@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
+import { pressTwice } from "../../test/press";
 import { openOptions, pickOption } from "../../test/select";
 import { SettingsPage } from "../../ui";
 import {
@@ -151,7 +152,10 @@ describe("ChannelRules", () => {
       screen.queryByRole("switch", { name: "Direct messages" }),
     ).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Remove own rules" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Remove own rules" }),
+    );
     expect(saved.mock.lastCall?.[0].overrides).toEqual({});
   });
 
@@ -273,7 +277,10 @@ describe("ChannelRules", () => {
     expect(saved.mock.lastCall?.[0].rules).toEqual(config.rules);
 
     // Taken by mistake, they can be set again at once.
-    await user.click(screen.getByRole("button", { name: "Remove own rules" }));
+    await pressTwice(
+      user,
+      screen.getByRole("button", { name: "Remove own rules" }),
+    );
     expect(saved.mock.lastCall?.[0].overrides).toEqual({});
     expect(screen.getByRole("button", { name: "Set own rules" })).toHaveFocus();
   });

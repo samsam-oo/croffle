@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { stubExits } from "../../test/exits";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
+import { pressTwice } from "../../test/press";
 import { openOptions, pickOption } from "../../test/select";
 import { changed } from "../connection/changes";
 import {
@@ -323,7 +324,8 @@ describe("Vault", () => {
     await user.click(screen.getByRole("button", { name: "Edit Account" }));
     const password = screen.getByLabelText("Password");
     await user.type(password, "discard");
-    await user.click(
+    await pressTwice(
+      user,
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "Lock now",
       }),
@@ -347,7 +349,8 @@ describe("Vault", () => {
     const password = screen.getByLabelText("Password");
     await user.type(password, "discard");
 
-    fireEvent.click(
+    await pressTwice(
+      user,
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "Lock now",
       }),
@@ -418,7 +421,8 @@ describe("Vault", () => {
       locked: true,
       trusted_sites: trustedSites.slice(0, 1),
     });
-    await user.click(
+    await pressTwice(
+      user,
       section.getByRole("button", {
         name: "Revoke Former account at https://login.example.net for Bot 9",
       }),
@@ -451,7 +455,7 @@ describe("Vault", () => {
     vi.stubGlobal("fetch", () =>
       Promise.resolve(new Response("private diagnostic", { status: 503 })),
     );
-    await user.click(revoke);
+    await pressTwice(user, revoke);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Revocation not confirmed. Refresh to check.",
     );
@@ -906,7 +910,10 @@ describe("Vault", () => {
         const editor = within(
           screen.getByRole("dialog", { name: "Edit item" }),
         );
-        await user.click(editor.getByRole("button", { name: "Lock now" }));
+        await pressTwice(
+          user,
+          editor.getByRole("button", { name: "Lock now" }),
+        );
         expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
       } else {
         unmount();
@@ -1147,7 +1154,7 @@ describe("Vault", () => {
     await waitFor(() => {
       expect(browse).toHaveBeenCalledTimes(1);
     });
-    await user.click(screen.getByRole("button", { name: "Lock now" }));
+    await pressTwice(user, screen.getByRole("button", { name: "Lock now" }));
     expect(await screen.findByText(/^Locked\b/u)).toBeVisible();
     expect(browse.mock.calls[0]?.[1]?.aborted).toBe(true);
     await act(async () => {

@@ -5,6 +5,7 @@ import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { dateFormat, t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
+  ConfirmButton,
   ConfirmDialog,
   DialogExit,
   SettingsGroup,
@@ -330,9 +331,9 @@ export function VaultPage({
     void apply("lock");
   };
   const emergency = (
-    <Button size="sm" variant="destructive" onClick={lock}>
+    <ConfirmButton size="sm" variant="destructive" onConfirm={lock}>
       {t("vault.lockNow")}
-    </Button>
+    </ConfirmButton>
   );
   if (!data)
     return (
@@ -808,7 +809,7 @@ export function VaultPage({
                   </div>
                 }
                 control={
-                  <Button
+                  <ConfirmButton
                     size="sm"
                     variant="outline"
                     disabled={busy}
@@ -817,12 +818,12 @@ export function VaultPage({
                       site: origin,
                       bot: botName(bot),
                     })}
-                    onClick={() => {
+                    onConfirm={() => {
                       void apply({ op: "revoke_trusted_site", id });
                     }}
                   >
                     {t("vault.trusted.revoke")}
-                  </Button>
+                  </ConfirmButton>
                 }
               />
             );

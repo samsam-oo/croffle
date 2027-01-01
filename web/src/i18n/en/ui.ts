@@ -7,6 +7,8 @@ export default {
   "ui.discard.detail": "What you did not save will be lost.",
   "ui.discard.keep": "Keep editing",
   "ui.discard.confirm": "Discard",
+  "ui.secondPress": "Confirm",
+  "ui.secondPress.of": "Confirm: {action}",
   "ui.settings.returnToChat": "Return to chat",
   "ui.settings.previous": "Back within settings",
   "ui.settings.next": "Forward within settings",
