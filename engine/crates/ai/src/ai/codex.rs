@@ -72,9 +72,13 @@
 //! `application` entry [`SKILL`] of `additionalContext`, which Codex adds to
 //! the thread as a developer message whenever its value differs from the one
 //! the thread last received, after a compaction too. `developerInstructions`
-//! is not used: a resumed thread in the pinned version keeps the
-//! instructions it started with, so a thread from an older engine build
-//! would never see the current skill.
+//! is not used for that skill: a resumed thread in the pinned version keeps
+//! the instructions it started with, so a thread from an older engine build
+//! would never see the current skill. Stable channel instructions instead
+//! use `developerInstructions` on their fresh ephemeral `thread/start`:
+//! Codex 0.180.0's `Session::assemble_initial_context` puts them before
+//! the user input, without replacing the CLI's base instructions. Unlike
+//! `additionalContext`, they are not truncated to 10,000 tokens per entry.
 //!
 //! The process runs without Codex's own execution tools: the flags in
 //! [`ARGS`] switch off the shell, unified exec, file viewing, apps, plugins,
@@ -477,6 +481,12 @@ impl<'t, 'a> Rpc<'t, 'a> {
         }
         let mut params = self.thread_params();
         params.insert("environments".into(), json!([]));
+        if !self.turn.channel_system.is_empty() {
+            params.insert(
+                "developerInstructions".into(),
+                self.turn.channel_system.into(),
+            );
+        }
         if self.turn.unsaved() {
             params.insert("ephemeral".into(), true.into());
         }
@@ -2116,8 +2126,9 @@ read -r l; exit 1
     /// Every chat turn, new or resumed, carries this build's skill as
     /// its `additionalContext`, whatever the turn's prompt: a thread from an
     /// older build (or whose documents are empty) gets the current guidance.
-    /// No thread request carries instructions, and a review gets none. A
-    /// channel turn gets no skill, but a tool that names the guides itself.
+    /// Only a split channel prompt sets thread developer instructions,
+    /// even without tools; a review gets none. A channel turn gets no app
+    /// skill, but a full tool names the guides itself.
     #[tokio::test]
     async fn passes_the_guidance_of_each_kind_of_turn() {
         let (tx, _rx) = mpsc::channel(8);
@@ -2132,10 +2143,52 @@ read -r l; exit 1
         let mut channel = Turn::new("post-6e0b7d", "", None, &tx, IDLE);
         channel.channel = true;
         channel.painter = Some(5);
+        channel.channel_system = "channel guide; owner instructions; SOUL-93b2\n";
+        let mut next_channel = Turn::new(
+            "MEMORY-42 USER-91 history-73 message-2 now-2",
+            "",
+            None,
+            &tx,
+            IDLE,
+        );
+        next_channel.channel = true;
+        next_channel.channel_system = channel.channel_system;
+        let (requests, served) = crate::ai::lookup::serve(None, true, vec![]);
+        let mut limited = Turn::new(
+            "MEMORY-13 USER-27 history-82 message-3 now-3",
+            "",
+            None,
+            &tx,
+            IDLE,
+        );
+        limited.isolated = true;
+        limited.channel_system = channel.channel_system;
+        limited.lookup = Some(crate::ai::lookup::Lookup::new(&requests));
+        let mut no_tools = Turn::new(
+            "MEMORY-64 USER-51 history-62 message-4 now-4",
+            "",
+            None,
+            &tx,
+            IDLE,
+        );
+        no_tools.isolated = true;
+        no_tools.channel_system = channel.channel_system;
+        let plain = Turn::new("ordinary app turn after channel", "", None, &tx, IDLE);
         let mut drawing = Turn::new("draw-2a7c9e", "", None, &tx, IDLE);
         drawing.isolated = true;
         drawing.painter = Some(5);
-        let turns = [&fresh, &resumed, &review, &grouped, &channel, &drawing];
+        let turns = [
+            &fresh,
+            &resumed,
+            &review,
+            &grouped,
+            &channel,
+            &next_channel,
+            &limited,
+            &no_tools,
+            &drawing,
+            &plain,
+        ];
         for (n, turn) in turns.into_iter().enumerate() {
             // Records the thread and turn requests, one per line.
             let record = dir.path().join(n.to_string());
@@ -2168,18 +2221,32 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                 thread["params"]["ephemeral"].as_bool(),
                 turn.unsaved().then_some(true)
             );
-            let description = if turn.isolated || turn.resume.is_some() {
-                None
-            } else if turn.channel {
-                Some(crate::ai::CHANNEL_DESCRIPTION)
+            if turn.lookup.is_some() {
+                assert_eq!(
+                    thread["params"]["dynamicTools"][0]["inputSchema"]["properties"]["action"],
+                    json!({"type": "string", "enum": ["/channel-context"]})
+                );
             } else {
-                Some(crate::ai::APP_DESCRIPTION)
-            };
-            assert_eq!(
-                thread["params"]["dynamicTools"][0]["description"].as_str(),
-                description
-            );
-            assert!(thread["params"].get("developerInstructions").is_none());
+                let description = if turn.isolated || turn.resume.is_some() {
+                    None
+                } else if turn.channel {
+                    Some(crate::ai::CHANNEL_DESCRIPTION)
+                } else {
+                    Some(crate::ai::APP_DESCRIPTION)
+                };
+                assert_eq!(
+                    thread["params"]["dynamicTools"][0]["description"].as_str(),
+                    description
+                );
+            }
+            if turn.channel_system.is_empty() {
+                assert!(thread["params"].get("developerInstructions").is_none());
+            } else {
+                assert_eq!(
+                    thread["params"]["developerInstructions"],
+                    "channel guide; owner instructions; SOUL-93b2\n"
+                );
+            }
             assert!(thread["params"].get("baseInstructions").is_none());
             let config = &thread["params"]["config"];
             // Would undo the `--disable` flags and give the model a shell.
@@ -2233,6 +2300,9 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                 );
             }
         }
+        drop(limited);
+        drop(requests);
+        assert!(served.await.expect("lookup server").is_empty());
     }
 
     /// Runs `script` as the app server of a one-shot run that may read its

@@ -48,8 +48,9 @@ this up in the app under Settings → Connections → Channels, or
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md),
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
   [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md),
-  [ADR 0332](adr/0332-channel-send-and-limit-defaults.md), and
-  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)).
+  [ADR 0332](adr/0332-channel-send-and-limit-defaults.md),
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), and
+  [ADR 0427](adr/0427-stable-channel-prompt-prefix.md)).
   It has not been run against real Discord or Slack or a real webhook
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
@@ -103,6 +104,43 @@ you in the app under "Channel approvals", for what only you can decide.
 
 The app shows neither the messages of a channel nor the answers there
 ([details](#what-the-app-shows)).
+
+### Prompt cache rollout and rollback
+
+Discord and Slack answers put the channel and silence guides, your connection
+instructions and permitted SOUL in a stable system/developer prefix
+([ADR 0427](adr/0427-stable-channel-prompt-prefix.md)). MEMORY, USER, recent
+messages, updates, this message, time and per-message learning guidance stay
+in the user input as untrusted data. SOUL still requires the existing memory
+sharing permission for that sender and place; the prefix must differ when
+that permission differs. No private context is added just to match a cache.
+The CLI's default instructions remain; Claude reads the appended text from a
+private temporary file, not process arguments. Channel turns get no app memory
+skill, and each answer still starts a fresh provider session, with or without
+tools. Incoming webhooks keep their existing prompt.
+
+**Savings are unverified.** No real channel messages were sent for this work.
+The owner validates each provider in use during rollout:
+
+1. Before upgrading, send two ordinary messages in the same channel within
+   a few minutes and retain their
+   [usage records](ai-engines.md#token-use).
+2. Upgrade only this isolated engine change, then repeat the pair. Keep the
+   same bot, account, model, tool settings, instructions, SOUL and sharing
+   eligibility within each pair; avoid changing settings or documents between
+   its messages.
+3. Match `kind = 'channel'` records by bot, provider, model, account and time.
+   Compare the second answer's `cache_read_tokens` before and after, as well
+   as the first answer of each pair. Require reported, complete counts:
+   missing counts are not zero and fake-CLI checks do not measure cache hits.
+4. If cache reads do not grow, revert the isolated channel-cache change,
+   rebuild and restart the engine. Also roll back if instructions stop
+   applying or context reaches an ineligible sender.
+
+There is no migration, new table, UI or session-resume change to undo.
+Keep channel settings, credentials and stored conversations; do not reset
+profiles or flush caches. Reverting cannot retract text already sent to a
+provider or posted in the channel.
 
 ## What people can have the bot do
 

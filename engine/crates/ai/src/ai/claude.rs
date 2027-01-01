@@ -28,8 +28,10 @@
 //! answers over the same pipes (`mcp_message` control requests); each call
 //! goes to [`Turn::tool`](super::Turn::tool), which routes it through the
 //! risk gate and approvals. Any other permission prompt is refused. Every
-//! chat turn appends the engine's memory skill to the system prompt (see
-//! [`skill`]). A review ([`Ai::review`](super::Ai::review)) passes neither
+//! app chat turn appends the engine's memory skill to the system prompt (see
+//! [`skill`]). Channel instructions append through a private prompt file,
+//! never through process arguments, without replacing the CLI's defaults.
+//! A review ([`Ai::review`](super::Ai::review)) passes neither
 //! the server, the skill, nor `--resume`, and `--no-session-persistence`
 //! keeps it out of the profile's sessions; one that may only read its
 //! conversation (module [`lookup`](super::lookup)) gets the server with
@@ -177,7 +179,28 @@ pub async fn run(command: Command, turn: &Turn<'_>) -> Result<String, Fault> {
 /// Spawn only. Dropping the process kills its whole process group.
 pub fn launch(mut command: Command, turn: &Turn<'_>, warm: bool) -> Result<super::Process, Fault> {
     configure(&mut command, turn, warm);
-    super::spawn(command)
+    let file = if turn.channel_system.is_empty() {
+        None
+    } else {
+        // NamedTempFile creates a new 0600 file. Production commands put it
+        // in the account's private tmp, never in its shared working directory.
+        let directory = command
+            .as_std()
+            .get_envs()
+            .find_map(|(key, value)| (key == "TMPDIR").then_some(value).flatten());
+        let mut file = match directory {
+            Some(directory) => tempfile::NamedTempFile::new_in(directory),
+            None => tempfile::NamedTempFile::new(),
+        }
+        .map_err(|_| Fault::Unavailable)?;
+        std::io::Write::write_all(file.as_file_mut(), turn.channel_system.as_bytes())
+            .map_err(|_| Fault::Unavailable)?;
+        command.arg("--append-system-prompt-file").arg(file.path());
+        Some(file)
+    };
+    let mut process = super::spawn(command)?;
+    process.1 = file;
+    Ok(process)
 }
 
 fn initialize() -> Value {
@@ -978,6 +1001,123 @@ mod tests {
         assert!(!reviewed.iter().any(|arg| arg.contains("system-prompt")));
         assert!(!reviewed.iter().any(|arg| arg == MEMORY_SKILL));
         assert!(!reviewed.iter().any(|arg| arg == REPLAY));
+    }
+
+    #[tokio::test]
+    async fn channel_instructions_append_privately_for_every_tool_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+
+        const SYSTEM: &str = "channel guide; owner instructions; SOUL-93b2\n\n";
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let (requests, served) = crate::ai::lookup::serve(None, true, vec![]);
+        // Full tools, lookup only, no tools, then an ordinary one-shot run.
+        for mode in 0..4 {
+            for user in [
+                "MEMORY-42 USER-91 history-73 message-1 now-1",
+                "MEMORY-13 USER-27 history-82 message-2 now-2",
+            ] {
+                let script = format!(
+                    r#"
+printf '%s\n' "$@" > '{record}/args'
+file=
+while [ "$#" -gt 0 ]; do
+  case "$1" in --append-system-prompt-file) shift; file=$1 ;; esac
+  shift
+done
+if [ -n "$file" ]; then cat "$file" > '{record}/system'; else : > '{record}/system'; fi
+read -r line || exit 1
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"croffle-init","response":{{}}}}}}'
+read -r line || exit 1
+printf '%s\n' "$line" > '{record}/user'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_id":"{SESSION}","result":""}}'
+"#,
+                    record = dir.path().display(),
+                );
+                let mut command = Command::new("/bin/sh");
+                command
+                    .arg("-c")
+                    .arg(script)
+                    .arg("claude")
+                    .env("TMPDIR", dir.path())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let (tx, _rx) = mpsc::channel(1);
+                let mut turn = Turn::new(user, "", None, &tx, crate::ai::IDLE);
+                turn.channel = mode == 0;
+                turn.isolated = mode != 0;
+                if mode < 3 {
+                    turn.channel_system = SYSTEM;
+                }
+                if mode == 1 {
+                    turn.lookup = Some(crate::ai::lookup::Lookup::new(&requests));
+                }
+                let process = launch(command, &turn, false).expect("launch");
+                let path = process.1.as_ref().map(|file| file.path().to_owned());
+                assert_eq!(path.is_some(), mode < 3);
+                if let Some(path) = &path {
+                    assert_eq!(path.parent(), Some(dir.path()));
+                    let metadata = std::fs::metadata(path).expect("private prompt file");
+                    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+                }
+                assert_eq!(run_child(process, &turn).await, Ok(SESSION.to_owned()));
+                assert!(path.as_ref().is_none_or(|path| !path.exists()));
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("system")).expect("system"),
+                    if mode < 3 { SYSTEM } else { "" }
+                );
+                let sent: Value = serde_json::from_str(
+                    &std::fs::read_to_string(dir.path().join("user")).expect("user"),
+                )
+                .expect("user JSON");
+                assert_eq!(sent["message"]["role"], "user");
+                assert_eq!(sent["message"]["content"], user);
+                let args = std::fs::read_to_string(dir.path().join("args")).expect("args");
+                assert!(!args.contains(SYSTEM));
+                assert!(!args.contains("SOUL-93b2"));
+                assert!(!args.contains(user));
+                assert!(!args.contains(super::super::context::MEMORY_SKILL));
+                assert!(!args.lines().any(|arg| {
+                    arg == "--system-prompt"
+                        || arg.starts_with("--system-prompt=")
+                        || arg == "--system-prompt-file"
+                        || arg == "--append-system-prompt"
+                        || arg.starts_with("--resume")
+                }));
+                assert!(args.lines().any(|arg| arg == "--no-session-persistence"));
+                assert_eq!(args.lines().any(|arg| arg == MCP_CONFIG), mode < 2);
+            }
+        }
+        drop(requests);
+        assert!(served.await.expect("lookup server").is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_channel_instructions_are_removed_on_cancellation() {
+        use std::process::Stdio;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let (tx, _rx) = mpsc::channel(1);
+        let mut turn = Turn::new("untrusted user data", "", None, &tx, crate::ai::IDLE);
+        turn.channel = true;
+        turn.channel_system = "owner instructions and SOUL";
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "read -r line"])
+            .env("TMPDIR", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let process = launch(command, &turn, false).expect("launch");
+        let path = process
+            .1
+            .as_ref()
+            .expect("private prompt")
+            .path()
+            .to_owned();
+        drop(process);
+        assert!(!path.exists());
     }
 
     #[tokio::test]

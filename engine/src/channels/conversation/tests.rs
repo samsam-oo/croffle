@@ -27,6 +27,7 @@ use crate::server;
 use crate::testing::Database;
 
 mod app;
+mod cache;
 mod history;
 mod progress;
 mod recall;
@@ -61,7 +62,8 @@ const SENSITIVE: &str = "the password is changed on Friday";
 
 /// A signed-in Claude Code that takes only an isolated run, with no tool or
 /// with nothing but the engine's own server, and records its prompt in
-/// `@DIR@/prompts` and which of the two it was, `isolated` or `scoped`, in
+/// `@DIR@/prompts`, its appended system instructions in `@DIR@/system-N`,
+/// and which of the two it was, `isolated` or `scoped`, in
 /// `@DIR@/modes`. Only a scoped one may have the web tools of the CLI, which
 /// it records as a line in `@DIR@/web`; it says the lines of `@DIR@/frames`
 /// before its answer, if there are any. It thinks while there is a `@DIR@/hold`, calls the tool
@@ -75,9 +77,15 @@ if [ "$1 $2 $3" = 'auth status --json' ]; then
   say '{"loggedIn":true}'
   exit 0
 fi
-unsaved= strict= bare= allowed= server= replay= web=
+unsaved= strict= bare= allowed= server= replay= web= append= system=
 for arg; do
+  if [ -n "$append" ]; then
+    system=$arg
+    append=
+    continue
+  fi
   case $arg in
+    --append-system-prompt-file) append=1 ;;
     --no-session-persistence) unsaved=1 ;;
     --strict-mcp-config) strict=1 ;;
     --tools=) bare=1 ;;
@@ -101,6 +109,12 @@ say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"requ
 IFS= read -r line || exit 3
 printf '%s\n' "$mode" >> '@DIR@/modes'
 [ -z "$web" ] || printf 'web\n' >> '@DIR@/web'
+n=$(wc -l < '@DIR@/modes' | tr -d ' ')
+if [ -n "$system" ]; then
+  cat "$system" > "@DIR@/system-$n"
+else
+  : > "@DIR@/system-$n"
+fi
 printf '%s\n' "$line" >> '@DIR@/prompts'
 while [ -e '@DIR@/hold' ]; do sleep 0.02; done
 if [ -e '@DIR@/lookup' ]; then
@@ -448,6 +462,32 @@ impl Live {
                 } else {
                     Ok(text.to_owned())
                 }
+            })
+            .collect()
+    }
+
+    /// The exact appended system instructions of each completed run so far.
+    fn systems(&self) -> Vec<String> {
+        (1..=self.modes().len())
+            .map(|n| {
+                fs::read_to_string(self.dir.path().join(format!("system-{n}")))
+                    .expect("system instructions")
+            })
+            .collect()
+    }
+
+    /// The complete user message of each run so far.
+    fn users(&self) -> Vec<String> {
+        let prompts = fs::read_to_string(self.dir.path().join("prompts")).unwrap_or_default();
+        prompts
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| {
+                let line: Value = serde_json::from_str(line).expect("a prompt");
+                line["message"]["content"]
+                    .as_str()
+                    .expect("text")
+                    .to_owned()
             })
             .collect()
     }
@@ -1113,6 +1153,9 @@ async fn an_alert_resolved_while_the_answer_is_written_is_in_the_only_one_posted
     assert_eq!(texts(&prompts[0]["history"]), ["checkout is down"]);
     assert_eq!(texts(&prompts[1]["history"]), ["checkout is resolved"]);
     assert_eq!(prompts[1]["message"]["text"], "is checkout still down?");
+    let systems = live.systems();
+    assert_eq!(systems[0], systems[1], "refresh keeps the cacheable prefix");
+    assert!(!systems[0].contains("checkout"));
     let calls = live.calls();
     assert_eq!(names(&calls), ["chat.postMessage"]);
     assert_eq!(calls[0].1["thread_ts"], MESSAGE);
@@ -1223,6 +1266,13 @@ async fn a_failed_webhook_is_recorded_once_outside_the_primary_chat() {
 async fn webhook_deliveries_share_a_chat_but_never_a_prompt() {
     let live = Live::start("Noted.").await;
     let pool = &live.db.pool;
+    sqlx::query(
+        "UPDATE croffle.documents SET content = CASE WHEN bot_id IS NULL THEN 'profile-note' \
+             ELSE lower(title) || '-note' END",
+    )
+    .execute(pool)
+    .await
+    .expect("write webhook documents");
     let config = json!({
         "name": "Builds", "provider": "incoming", "owner": live.c.config.owner, "enabled": true,
         "instructions": "Say what happened.",
@@ -1244,12 +1294,29 @@ async fn webhook_deliveries_share_a_chat_but_never_a_prompt() {
     }
 
     assert_eq!(live.modes(), ["scoped"; 2]);
+    assert_eq!(
+        live.systems(),
+        ["", ""],
+        "webhooks retain their user-only prompt"
+    );
     let prompts = fs::read_to_string(live.dir.path().join("prompts")).expect("prompts");
     let prompts: Vec<&str> = prompts.lines().collect();
     assert_eq!(prompts.len(), 2);
     assert!(prompts[0].contains("alpha") && prompts[0].contains("Say what happened."));
     assert!(prompts[1].contains("beta") && !prompts[1].contains("alpha"));
     assert!(!prompts[1].contains("Noted."));
+    for (user, data) in live.users().iter().zip(live.asked()) {
+        assert_eq!(data["soul"], "soul-note");
+        assert_eq!(data["memory"], "memory-note");
+        assert_eq!(data["user_profile"], "profile-note");
+        assert_eq!(
+            *user,
+            format!(
+                "{HOOK_GUIDE}{}\n\nYour owner's instructions:\nSay what happened.\n\nThe quoted data:\n{data}",
+                silence::GUIDE,
+            )
+        );
+    }
 
     let bot = bot_name(pool, c.config.owner).await.expect("bot");
     let shown = shown(&live.db).await;
@@ -1474,8 +1541,13 @@ async fn private_notes_reach_a_prompt_only_when_allowed() {
         let prompt = prompts.lines().last().expect("a prompt");
         assert_eq!(prompt.contains("memory-note"), memory, "{id}");
         assert_eq!(prompt.contains("profile-note"), profile, "{id}");
-        assert_eq!(prompt.contains("soul-note"), memory, "{id}");
+        assert!(!prompt.contains("soul-note"), "{id}");
         assert!(!prompt.contains("scout-note"));
+        let systems = live.systems();
+        let system = systems.last().expect("system instructions");
+        assert_eq!(system.contains("soul-note"), memory, "{id}");
+        assert!(!system.contains("memory-note") && !system.contains("profile-note"));
+        assert!(!system.contains("scout-note"));
     }
     live.db.drop().await;
 }

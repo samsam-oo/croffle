@@ -38,6 +38,18 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Discord and Slack prompt cache** (owner direction, 2027-01-01;
+  details drafted in proposed
+  [0427](docs/adr/0427-stable-channel-prompt-prefix.md)):
+  channel/silence guidance, owner instructions and permitted SOUL move to
+  Claude's appended system prompt or Codex's developer instructions.
+  MEMORY, USER, history, updates, the message, time and per-message learning
+  guidance stay untrusted user input. Existing sender/document gates, app
+  tools and fresh one-shot sessions remain; incoming webhooks are unchanged.
+  No UI, table or migration. Cache savings are unverified: the owner must
+  [compare two-message usage records before and after rollout and revert
+  the isolated change if cache reads do not grow](docs/channels.md#prompt-cache-rollout-and-rollback).
+
 - **Question-card pictures and photo answers** (owner approved H option A
   for both, 2027-01-01; details drafted in proposed
   [0435](docs/adr/0435-images-in-question-cards-and-photo-answers.md)):

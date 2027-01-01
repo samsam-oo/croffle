@@ -7467,6 +7467,18 @@ that webhooks are one-off channels; the rules below are drafted. Setup
 and commands are in [channels.md](channels.md). The rooms set through the
 environment ([M5 services](#m5-services)) are separate and unchanged.
 
+Proposed [ADR 0427](adr/0427-stable-channel-prompt-prefix.md) separates stable
+Discord/Slack instructions from per-message data for provider caching.
+Only the channel guides, owner instructions and already-permitted SOUL get
+system/developer weight. MEMORY and USER remain untrusted user input, as do
+history, updates and the current message; MEMORY/USER text is never promoted
+for cache reuse. SOUL keeps the existing sender/place sharing gate, including
+on a fresh session and when a different sender could reuse a prefix.
+Claude's appended instructions use a private `0600` temporary file rather
+than process arguments; it is removed after the process ends.
+This is not a new access grant or protection against prompt injection.
+Incoming webhook prompts are unchanged.
+
 - <a id="people-in-channels"></a>**Everyone the Access tab lets in acts with
   the bot's full reach** (proposed
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). A person
