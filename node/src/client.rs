@@ -587,6 +587,7 @@ pub struct Config {
     programs: Arc<Programs>,
     providers: croffle_provider::Registry,
     reports: Reports,
+    updates: crate::update::Runtime,
 }
 
 impl Config {
@@ -611,6 +612,7 @@ impl Config {
             programs: Arc::new(Programs::from_env(scopes)?),
             providers,
             reports: Reports::Log { id },
+            updates: crate::update::Runtime::new(true),
         })
     }
 
@@ -634,6 +636,7 @@ impl Config {
             programs: Arc::default(),
             providers: Default::default(),
             reports: Reports::Status(status),
+            updates: crate::update::Runtime::new(false),
         }
     }
 
@@ -912,9 +915,13 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             .await
             .map_err(|_| LOST)?;
         let vault = providers::negotiated(&config.engine, response.headers());
-        Ok::<_, &'static str>((socket, offered, vault))
+        let updates = response
+            .headers()
+            .get(wire::UPDATE_HEADER)
+            .is_some_and(|value| value == "1");
+        Ok::<_, &'static str>((socket, offered, vault, updates))
     };
-    let (mut socket, offered, vault) = tokio::select! {
+    let (mut socket, offered, vault, updates) = tokio::select! {
         connected = connect => match connected {
             Ok(connected) => connected,
             Err(reason) => return Outcome::Failed(reason),
@@ -947,6 +954,10 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
     if effective & wire::SHELL == 0 {
         crate::ops::stop_all(&config.root);
     }
+    if config.updates.authenticated().await.is_err() {
+        // Never orphan a child after its supervising service parent dies.
+        return Outcome::Shutdown;
+    }
     config.reports.connected(&config.engine, effective);
     let (sink, mut stream) = socket.split();
     let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
@@ -961,11 +972,13 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             granted,
             effective,
             vault,
+            updates,
         },
         shutdown,
         &mut writer,
     )
     .await;
+    config.updates.interrupted();
     // The writer may already be gone; then there is nobody to stop.
     let _ = stop.send(());
     // A handle that `serve` already saw finish must not be polled again.
@@ -1013,6 +1026,7 @@ struct Access {
     granted: u32,
     effective: u32,
     vault: bool,
+    updates: bool,
 }
 
 /// Serves one ready link until it ends.
@@ -1024,6 +1038,7 @@ async fn serve(
         granted,
         effective,
         vault,
+        updates,
     }: Access,
     shutdown: &mut watch::Receiver<bool>,
     writer: &mut JoinHandle<()>,
@@ -1036,6 +1051,9 @@ async fn serve(
     let mut reap = tokio::time::interval(Duration::from_secs(30));
     // Dropped with the link, which ends every task and MCP session of it.
     let mut tasks = JoinSet::new();
+    let mut updating = JoinSet::new();
+    let mut update_target = String::new();
+    let mut status_tick = tokio::time::interval(Duration::from_secs(1));
     let mut deadline = Instant::now() + IDLE_TIMEOUT;
     let mut in_use = false;
     // When a link in use without tasks counts as ready again.
@@ -1047,6 +1065,46 @@ async fn serve(
             () = sleep_until(deadline) => return Outcome::Failed("the engine stopped responding"),
             _ = reap.tick() => {
                 acp.expire();
+                continue;
+            }
+            _ = status_tick.tick() => {
+                if config.updates.authenticated().await.is_err() {
+                    return Outcome::Shutdown;
+                }
+                if updates {
+                    config.updates.announce(&tx, !tasks.is_empty() || acp.busy() || crate::ops::busy(&config.root) || screen.busy());
+                }
+                continue;
+            }
+            Some(prepared) = updating.join_next() => {
+                match prepared {
+                    Ok(Ok(candidate)) => {
+                        // Admission has been closed since before download. Abort and
+                        // join link tasks, then drain work that outlives the link.
+                        tasks.abort_all();
+                        while tasks.join_next().await.is_some() {}
+                        acp.close().await;
+                        crate::ops::close(&config.root).await;
+                        screen = Screen::new(tx.clone());
+                        crate::mcp::close_browsers().await;
+                        config.updates.set("restarting", &update_target, "");
+                        config.updates.announce(&tx, false);
+                        if let Err(error) = config.updates.restart(&update_target, candidate).await {
+                            config.updates.set("failed", &update_target, &error);
+                            config.updates.announce(&tx, false);
+                        } else {
+                            return Outcome::Shutdown;
+                        }
+                    }
+                    failure => {
+                        let error = match failure {
+                            Ok(Err(error)) => error,
+                            _ => "the update download failed".to_owned(),
+                        };
+                        config.updates.set("failed", &update_target, &error);
+                        config.updates.announce(&tx, !tasks.is_empty() || acp.busy() || crate::ops::busy(&config.root));
+                    }
+                }
                 continue;
             }
             Some(_) = tasks.join_next() => {
@@ -1075,6 +1133,62 @@ async fn serve(
             return Outcome::Failed(PROTOCOL);
         };
         match frame.kind.as_str() {
+            "update" if updates => {
+                let Ok(request) = serde_json::from_str::<crate::update::Request>(&frame.text)
+                else {
+                    return Outcome::Failed(PROTOCOL);
+                };
+                if !updating.is_empty() {
+                    config.updates.announce(&tx, true);
+                    continue;
+                }
+                let busy = !tasks.is_empty()
+                    || acp.busy()
+                    || crate::ops::busy(&config.root)
+                    || screen.busy();
+                match config.updates.admit(&request, busy) {
+                    Ok(()) => {
+                        update_target = request.version;
+                        config.updates.announce(&tx, busy);
+                        let config = Arc::clone(config);
+                        let tx = tx.clone();
+                        let target = update_target.clone();
+                        updating.spawn(async move { config.updates.prepare(&target, &tx).await });
+                    }
+                    Err(error) => {
+                        let target = if request.version == "0.0.0"
+                            || crate::release::validate_upgrade("0.0.0", &request.version).is_ok()
+                        {
+                            &request.version
+                        } else {
+                            ""
+                        };
+                        config.updates.set(
+                            if busy && !request.force {
+                                "busy"
+                            } else {
+                                "failed"
+                            },
+                            target,
+                            &error,
+                        );
+                        config.updates.announce(&tx, busy);
+                    }
+                }
+            }
+            "task" if !updating.is_empty() => {
+                let _ = tx.try_send(reply(frame.id, busy(frame.id), Vec::new()));
+            }
+            "vault" if vault && !updating.is_empty() => {
+                let _ = tx.try_send(providers::reply(frame.id, None));
+            }
+            "open" if !updating.is_empty() => {
+                let _ = tx.try_send(Frame {
+                    kind: "close".to_owned(),
+                    id: frame.id,
+                    ..Frame::default()
+                });
+            }
             "task" => {
                 if let Some(text) = acp.serve(&config.root, effective, frame.id, &frame.text) {
                     if tx.try_send(reply(frame.id, text, Vec::new())).is_err() {

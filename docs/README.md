@@ -197,8 +197,8 @@ list, closed until the user opens it,
 below a line that tells how many calls there were in a row, and live
 reply text revealed
 smoothly, and development reloads that let running replies finish (a turn
-cut by an engine stop fails as `interrupted`; work between bots then
-starts once more), several tool calls of one reply at the same time when
+cut by an engine stop ends as `interrupted`; only eligible work
+[starts again](adr/0419-engine-updates.md)), several tool calls of one reply at the same time when
 they cannot affect each other, an agent-only `/job` tool for commands that
 go on in the background on a node (neither tried with a real AI CLI), and a
 built-in
@@ -799,6 +799,9 @@ the project owner has not accepted yet; it is not a requirement.
 | [0417](adr/0417-room-provider-sessions.md) | Resume a bot's provider session within one room | proposed; owner-directed isolation, lifecycle drafted |
 | [0414](adr/0414-private-chat-reactions.md) | Private chat reactions | proposed; private reactions, natural bot use and any emoji owner-directed; the six quick reactions, the panel with every emoji and no number in one-to-one chats owner-confirmed; event-log/RPC/tool details, emoji data, skin tones and refusals drafted; `0207` index, coordinated client upgrade |
 | [0415](adr/0415-room-reactions.md) | Room reactions with any emoji and bot actors | proposed; validation, bounds, bot actors and negotiated peer compatibility drafted; the app as in 0414, and only the eight older emoji beside an older server; extends 0403 |
+| [0419](adr/0419-engine-updates.md) | Engine updates | proposed; brief interruption, reconnect and safe resumption owner-directed; bounded drain, recovery rules and checked Compose switch drafted |
+| [0420](adr/0420-node-updates.md) | Node updates | proposed; owner-directed update on request only; release checks, daemon restart, rollback and RPC drafted |
+| [0421](adr/0421-channel-reload.md) | Live channel settings | proposed; owner-directed changes without restarting the channel; connection lifecycle and delivery rules drafted |
 | [0428](adr/0428-chat-list-by-touch-and-a-menu-for-each-place.md) | The chat list by touch, and a menu for each place | proposed; owner directions with confirmed drafts, 2027-01-01: the ring on a chat's picture for replies too, a long press instead of the "…" button, copy buttons that keep their size, a menu for each place and none on an empty one; the folder dialog, what a refused copy does and places outside the drafts drafted; amends 0355, 0366 and 0398 in part |
 | [0429](adr/0429-individual-remembered-answers.md) | Review and forget individual remembered answers | proposed; owner direction 2027-01-01; engine RPCs |
 | [0430](adr/0430-settings-pages-drawers-and-asking-back.md) | Settings pages and chat drawers instead of tall dialogs, and how often a bot asks back | proposed; owner directions with confirmed drafts, 2027-01-01: tall dialogs as pages in Settings and drawers from a chat, a skill edited on its page, each choice of asking back explained, remembered answers forgotten one by one, every notification with a sentence, the message field's keys under Shortcuts; which dialogs count as tall and the question on Back drafted; amends 0404, 0384, 0402, 0178, 0429 and 0393 in part |

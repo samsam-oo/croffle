@@ -1,6 +1,8 @@
 # 0037 — Send during a reply and paged chat history
 
 - Status: proposed
+- Amended in part by [0419](0419-engine-updates.md) (proposed):
+  restart recovery for queued direct messages.
 - Date: 2026-12-20
 - Deciders: project owner
 - Amends: [0021](0021-m6-cli-ai-engines-multi-login-and-streaming.md)

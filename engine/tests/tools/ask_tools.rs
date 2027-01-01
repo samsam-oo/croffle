@@ -1588,3 +1588,68 @@ async fn each_bot_has_its_own_asking_mode() {
     );
     setup.harness.finish().await;
 }
+
+#[tokio::test]
+async fn definite_failure_releases_the_card_reservation_but_not_the_restart_fence() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let card = Card::new(
+        &setup,
+        &json!({
+            "title": "Continue",
+            "questions": [{"id": "next", "type": "text", "title": "What next?"}]
+        }),
+    )
+    .await;
+    let action = "/run echo partial";
+    let command = setup.spawn(setup.turn, action);
+    let (id, name, _) = setup.link.task().await;
+    assert_eq!(name, "shell");
+    let (blocked, calls, prior): (bool, Vec<u8>, Vec<u8>) = sqlx::query_as(
+        "SELECT t.restart_blocked, t.restart_calls, a.prior_calls \
+         FROM croffle.event_records t JOIN croffle.asking a ON a.turn = t.cursor \
+         WHERE a.request_id = $1",
+    )
+    .bind(&card.id)
+    .fetch_one(setup.pool())
+    .await
+    .expect("atomic checkpoint");
+    assert!(blocked);
+    assert_eq!(calls, prior);
+    assert!(
+        calls
+            .chunks_exact(tools::identity(action).len())
+            .any(|id| id == tools::identity(action))
+    );
+
+    // An explicit later answer can retry. Startup cannot replay the turn.
+    setup
+        .link
+        .answer(id, "partial\n[exit status 1]", false)
+        .await;
+    assert_eq!(
+        finished(command).await,
+        Ok("partial\n[exit status 1]".to_owned())
+    );
+    let (blocked, prior): (bool, Vec<u8>) = sqlx::query_as(
+        "SELECT t.restart_blocked, a.prior_calls FROM croffle.event_records t \
+         JOIN croffle.asking a ON a.turn = t.cursor WHERE a.request_id = $1",
+    )
+    .bind(&card.id)
+    .fetch_one(setup.pool())
+    .await
+    .expect("failure checkpoint");
+    assert!(
+        blocked,
+        "a failed script may already have changed external state"
+    );
+    assert!(
+        !prior
+            .chunks_exact(tools::identity(action).len())
+            .any(|id| id == tools::identity(action))
+    );
+    post(&setup, &setup.other.key, &card.cancel())
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+    assert_eq!(card.result().await["status"], "cancelled");
+    setup.harness.finish().await;
+}

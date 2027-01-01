@@ -508,13 +508,29 @@ pub async fn execute_classified(
     action: &str,
     effect: Option<Identity>,
 ) -> Result<ToolOutput, Fault> {
+    if !asking::recovery_allows(focus, action).await {
+        return Err(Fault::Conflict);
+    }
+    // Scheduling read hints are not evidence that an external program or
+    // server has no effects. Fence shell invocations and MCP discovery/calls
+    // even when they share a lane with reads.
+    let effect = effect.or_else(|| {
+        let (verb, body) = action.split_once(char::is_whitespace)?;
+        let external = verb == "/run"
+            || verb.starts_with("/run@")
+            || verb == "/mcp"
+                && serde_json::from_str::<Value>(body)
+                    .ok()
+                    .is_some_and(|value| matches!(value["op"].as_str(), Some("tools" | "call")));
+        external.then(|| identity(action))
+    });
     let Some(effect) = effect else {
         return perform(context, focus, action).await;
     };
     asking::before_effect(context, focus, effect).await?;
     let outcome = perform(context, focus, action).await;
-    // A refusal or a command reporting a definite failure is retryable.
-    // An unanswered dispatch, timeout or truncated result is not proof.
+    // A definite failure releases the card's reservation, not the turn's
+    // restart fence. Lost replies and uncertain deliveries keep both.
     let failed = match &outcome {
         Err(fault) => *fault != Fault::Unavailable,
         Ok(output) => match action.split_ascii_whitespace().next() {
@@ -572,10 +588,18 @@ async fn perform(context: &Context<'_>, focus: &Focus, action: &str) -> Result<T
         return read_recent(context, action, platform).await.map(Into::into);
     }
     let mut request = risk::parse(action)?.ok_or(Fault::Invalid)?;
+    let linked = if request.platform().is_some() {
+        Some(context.channels.linked(context.pool).await?)
+    } else {
+        None
+    };
     // A channel command is bound to the room linked now.
     let room = match request.platform() {
         Some(platform) => {
-            let room = context.channels.room(platform).ok_or(Fault::Unavailable)?;
+            let room = linked
+                .as_ref()
+                .and_then(|linked| linked.room(platform))
+                .ok_or(Fault::Unavailable)?;
             Some((platform, room))
         }
         None => None,
@@ -1415,9 +1439,9 @@ async fn read_recent(context: &Context<'_>, action: &str, platform: &str) -> Res
         .check(context.device, Kind::Device)
         .await?;
     logged(context, action).await?;
-    let room = context.channels.room(platform).ok_or(Fault::Unavailable);
     let outcome = async {
-        let room = room?;
+        let linked = context.channels.linked(context.pool).await?;
+        let room = linked.room(platform).ok_or(Fault::Unavailable)?;
         channel::legacy(context.pool, platform, room).await?;
         let text = context
             .channels

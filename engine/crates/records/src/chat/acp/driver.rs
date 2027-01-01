@@ -9,7 +9,7 @@ use sqlx::{Postgres, Transaction};
 use std::time::Duration;
 
 pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
-    sqlx::query("UPDATE croffle.acp_sessions SET state='failed',result='engine_restarted',ended_at=now(),updated_at=now(),
+    sqlx::query("UPDATE croffle.acp_sessions SET state='failed',result='engine_restarted: interrupted_unknown; work may have executed; inspect results, never resend automatically',ended_at=now(),updated_at=now(),
         pending=NULL,dispatch=NULL,queued='{}',wake=(state<>'stopping'),wake_turn=NULL WHERE ended_at IS NULL")
         .execute(pool).await?;
     Ok(())

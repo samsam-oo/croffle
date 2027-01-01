@@ -21,6 +21,8 @@ pub struct Base {
     pub pool: PgPool,
     pub auth: Auth,
     pub events: Events,
+    /// Installation-wide work admission and transport shutdown.
+    pub drain: crate::drain::Drain,
     /// Workspace-local resource invalidations shared by all app sessions.
     pub changes: Changes,
     /// Retained chunked RPC arguments, shared by this workspace's sessions.
@@ -38,6 +40,7 @@ impl Base {
             auth: Auth::for_account(pool.clone(), accounts.clone()),
             accounts,
             changes,
+            drain: crate::drain::Drain::default(),
             rpc_arguments: Arc::new(Semaphore::new(64 * 1024 * 1024)),
             rpc_uploads: Arc::new(Semaphore::new(6)),
             pool,

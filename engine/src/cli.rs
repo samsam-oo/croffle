@@ -15,13 +15,15 @@
 //!   the environment (refusing to start when one is set but invalid), start
 //!   the federation, shared room, schedule, document embedding, idle MEMORY review, and skill learning
 //!   workers (each bot's stored learning settings decide what the last two
-//!   do), serve HTTP until SIGTERM or Ctrl-C, which stop it at once, or
-//!   until SIGUSR1 (sent by the development
-//!   reloader) and then nothing is left to do: meanwhile it keeps serving
-//!   and answering messages and approvals, and starts no automatic turn;
-//!   a SIGTERM or Ctrl-C during that drain still stops it at once);
+//!   do), serve HTTP until SIGTERM or Ctrl-C: refuse new work across all
+//!   workspaces, wait up to five seconds for accepted work including ACP,
+//!   then notify connections to reconnect and close for at most one second.
+//!   SIGUSR1 keeps the development reload's unlimited drain and interactive
+//!   follow-ups; SIGTERM during it switches to the bounded production drain;
 //! - `healthcheck`: probe `/healthz` on the local engine and exit 0 only if
 //!   it reports ready;
+//! - `upgrade-check`: apply migrations and validate startup prerequisites,
+//!   then serve only `/healthz`, without recovery, turns or workers;
 //! - operator commands, which work on the database named by `DATABASE_URL`
 //!   (applying pending migrations first, except for those that only read:
 //!   `delete-invitation-rooms --dry-run` and `rooms-in-log status` refuse a
@@ -77,12 +79,16 @@ use crate::{
     people, script, secrets, server, web,
 };
 use tokio::net::TcpListener;
+
+mod shutdown;
+use shutdown::signal as shutdown_signal;
 use url::{Host, Url};
 
 const USAGE: &str = "\
 usage: croffle-engine [COMMAND]
   (no command)                          run the engine
   healthcheck                           exit 0 only if the local engine is ready
+  upgrade-check                         migrate and serve readiness only, without workers
   migrate-workspaces [--dry-run]        import existing member workspaces before startup
   pair <device|node> [ORIGIN]           print a one-time pairing link on the origin
                                         the app opens at (default http://localhost:8080)
@@ -154,6 +160,7 @@ impl Operation {
 enum Command {
     Run,
     Healthcheck,
+    UpgradeCheck,
     MigrateWorkspaces { dry_run: bool },
     Operate(Operation),
 }
@@ -173,8 +180,9 @@ pub fn main() -> ExitCode {
 #[tokio::main]
 async fn start(args: &[OsString]) -> ExitCode {
     match parse(args) {
-        Ok(Command::Run) => run().await,
+        Ok(Command::Run) => run(false).await,
         Ok(Command::Healthcheck) => run_healthcheck().await,
+        Ok(Command::UpgradeCheck) => run(true).await,
         Ok(Command::MigrateWorkspaces { dry_run }) => migrate_workspaces(dry_run).await,
         Ok(Command::Operate(operation)) => operate(operation).await,
         Err(problem) => {
@@ -198,6 +206,7 @@ fn parse(args: &[OsString]) -> Result<Command, Option<&'static str>> {
     let operation = match args.as_slice() {
         [] => return Ok(Command::Run),
         ["healthcheck"] => return Ok(Command::Healthcheck),
+        ["upgrade-check"] => return Ok(Command::UpgradeCheck),
         ["migrate-workspaces"] => return Ok(Command::MigrateWorkspaces { dry_run: false }),
         ["migrate-workspaces", "--dry-run"] => {
             return Ok(Command::MigrateWorkspaces { dry_run: true });
@@ -649,7 +658,7 @@ async fn delete_rooms(pool: &PgPool, total: i64) -> Result<(), Stopped> {
     Ok(())
 }
 
-async fn run() -> ExitCode {
+async fn run(upgrade_check: bool) -> ExitCode {
     let level = match logging::level_from_env() {
         Ok(level) => level,
         Err(err) => {
@@ -746,19 +755,21 @@ async fn run() -> ExitCode {
         pool.close().await;
         return ExitCode::FAILURE;
     }
-    if let Err(fault) = prepare(&pool, config.ai()).await {
-        tracing::error!(target: LOG, { ai.fault = fault.code() }, "cannot prepare the AI state");
-        pool.close().await;
-        return ExitCode::FAILURE;
-    }
-    if let Err(fault) = learning::initialize(&pool).await {
-        tracing::error!(
-            target: LOG,
-            { skill.fault = fault.code() },
-            "cannot prepare skill learning"
-        );
-        pool.close().await;
-        return ExitCode::FAILURE;
+    if !upgrade_check {
+        if let Err(fault) = prepare(&pool, config.ai()).await {
+            tracing::error!(target: LOG, { ai.fault = fault.code() }, "cannot prepare the AI state");
+            pool.close().await;
+            return ExitCode::FAILURE;
+        }
+        if let Err(fault) = learning::initialize(&pool).await {
+            tracing::error!(
+                target: LOG,
+                { skill.fault = fault.code() },
+                "cannot prepare skill learning"
+            );
+            pool.close().await;
+            return ExitCode::FAILURE;
+        }
     }
     let web_assets = web.as_ref().map(web::WebAssets::asset_count);
     let nodes = Hub::with_browser_socket(browser::SOCKET.into());
@@ -779,7 +790,7 @@ async fn run() -> ExitCode {
 
     // Registered before `listening` is logged, so a stop request sent as
     // soon as the engine reports readiness is never lost.
-    let shutdown = match shutdown_signal(state.drain().clone()) {
+    let shutdown = match shutdown_signal(state.clone(), upgrade_check) {
         Ok(shutdown) => shutdown,
         Err(err) => {
             tracing::error!(target: LOG, error = %err, "cannot handle stop signals");
@@ -795,7 +806,12 @@ async fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(fault) = state.start_accounts(config.ai()).await {
+    let accounts = if upgrade_check {
+        accounts::check_workspaces(&pool).await
+    } else {
+        state.start_accounts(config.ai()).await
+    };
+    if let Err(fault) = accounts {
         tracing::error!(
             target: LOG,
             { accounts.fault = fault.code() },
@@ -820,14 +836,26 @@ async fn run() -> ExitCode {
     }
 
     // The installation's outbox outlives suspension of any one account.
-    let app = http::router(state.clone());
-    let result = tokio::select! {
-        result = server::serve(listener, app, ingress.clone(), shutdown) => result,
-        never = federation::worker(&state) => match never {},
-        never = people::log::worker(&state) => match never {},
+    let result = if upgrade_check {
+        server::serve(
+            listener,
+            http::readiness_router(state.clone()),
+            ingress.clone(),
+            shutdown,
+        )
+        .await
+    } else {
+        let app = http::router(state.clone());
+        tokio::select! {
+            result = server::serve(listener, app, ingress.clone(), shutdown) => result,
+            never = federation::worker(&state) => match never {},
+            never = people::log::worker(&state) => match never {},
+        }
     };
     drop(state);
-    pool.close().await;
+    // Outstanding work may still hold a pool checkout after its deadline.
+    // Waiting on PgPool::close here would undo the bounded shutdown.
+    drop(pool);
     match result {
         Ok(()) => {
             tracing::info!(target: LOG, "stopped");
@@ -877,55 +905,6 @@ async fn run_healthcheck() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// Installs the stop handlers now and returns a future that resolves on
-/// SIGINT (Ctrl-C) or SIGTERM (sent by `docker stop`), or, after SIGUSR1
-/// (a development reload), once `drain` has finished: every reply,
-/// follow-up, and approved action is done, with no time limit beyond the
-/// turns' own. A
-/// stop signal during the drain still resolves at once. Handlers installed
-/// here catch signals that arrive before the future is first polled.
-#[cfg(unix)]
-fn shutdown_signal(drain: chat::Drain) -> std::io::Result<impl Future<Output = ()>> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut reload = signal(SignalKind::user_defined1())?;
-    Ok(async move {
-        let mut stop = std::pin::pin!(async {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-            }
-        });
-        tokio::select! {
-            () = &mut stop => {}
-            _ = reload.recv() => {
-                tracing::info!(
-                    target: LOG,
-                    { drain.active = drain.active() },
-                    "reload requested; draining"
-                );
-                tokio::select! {
-                    () = &mut stop => {}
-                    () = drain.finish() => tracing::info!(target: LOG, "drained"),
-                }
-            }
-        }
-        tracing::info!(target: LOG, "shutdown requested");
-    })
-}
-
-/// Installs the Ctrl-C handler now and returns a future that resolves on
-/// Ctrl-C.
-#[cfg(not(unix))]
-fn shutdown_signal(_drain: chat::Drain) -> std::io::Result<impl Future<Output = ()>> {
-    let mut ctrl_c = tokio::signal::windows::ctrl_c()?;
-    Ok(async move {
-        ctrl_c.recv().await;
-        tracing::info!(target: LOG, "shutdown requested");
-    })
 }
 
 #[cfg(test)]

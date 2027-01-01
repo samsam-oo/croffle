@@ -41,6 +41,7 @@
 //! `history` reads older messages of their conversations from the provider,
 //! for an AI that was allowed to.
 
+mod linked;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
@@ -95,6 +96,21 @@ pub enum Command<'a> {
 pub trait Sink: Send + Sync {
     /// The provider position stored by the last [`Sink::accept`], if any.
     async fn cursor(&self) -> Result<Option<String>, Fault>;
+    /// Live room selection; `None` unlinks intake without closing the
+    /// provider session. Fixed-room sinks use `configured`.
+    async fn room(&self, configured: &str) -> Result<Option<String>, Fault> {
+        Ok(Some(configured.to_owned()))
+    }
+    /// Stores data decoded for exactly this room selection. Live sinks
+    /// reject a selection that changed during decoding before acknowledging.
+    async fn accept_in(
+        &self,
+        _room: Option<&str>,
+        message: Option<Incoming>,
+        next: Option<&str>,
+    ) -> Result<(), Fault> {
+        self.accept(message, next).await
+    }
     /// Stores `message` unless it was stored before and moves the cursor to
     /// `next` (`None` keeps it), in one transaction. Acknowledge to the
     /// provider only after this returns `Ok`.
@@ -115,9 +131,17 @@ pub fn mocked() -> bool {
 pub trait Inbox: Send + Sync {
     /// The provider accepted the session.
     fn connected(&self);
-    /// Takes a message the session received; it counts as delivered only
-    /// after `Ok`.
-    async fn accept(&self, message: super::policy::Incoming) -> Result<(), Fault>;
+    /// Latest enabled configuration for this provider session. A replaced
+    /// credential or sponsor ends the old session instead of acknowledging
+    /// messages under the wrong connection.
+    async fn connection(&self) -> Result<super::registry::Connection, Fault>;
+    /// Takes a message decoded under `connection`; it counts as delivered
+    /// only after `Ok`. A concurrent settings change must not be acknowledged.
+    async fn accept(
+        &self,
+        connection: &super::registry::Connection,
+        message: super::policy::Incoming,
+    ) -> Result<(), Fault>;
 }
 
 /// A provider connection for one linked room.
@@ -125,6 +149,11 @@ pub trait Inbox: Send + Sync {
 pub trait Adapter: Send + Sync {
     fn platform(&self) -> &'static str;
     fn room(&self) -> &str;
+    /// Reuses this adapter's credentials with a different linked room.
+    /// Custom adapters that support only a fixed room refuse relinking.
+    fn relink(&self, _room: &str) -> Result<Arc<dyn Adapter>, Fault> {
+        Err(Fault::Unavailable)
+    }
     /// Runs one connected session, handing messages from the room to `sink`
     /// oldest first, until the provider ends it (`Ok`) or it fails.
     async fn receive(&self, sink: &dyn Sink) -> Result<(), Fault>;
@@ -267,7 +296,8 @@ impl Channels {
         })
     }
 
-    /// The linked room of `platform`, or `None` when it is not enabled.
+    /// The linked room of this snapshot, or `None` when it is not enabled.
+    /// Use [`Channels::linked`] before choosing a room for live work.
     pub fn room(&self, platform: &str) -> Option<&str> {
         self.adapter(platform).map(|adapter| adapter.room())
     }
@@ -297,13 +327,14 @@ impl Channels {
             } => (platform, Command::React { message, emoji }),
             _ => return Err(Fault::Invalid),
         };
-        let adapter = self.adapter(platform).ok_or(Fault::Unavailable)?;
+        let linked = self.linked(pool).await?;
+        let adapter = linked.adapter(platform).ok_or(Fault::Unavailable)?;
         if adapter.room() != room {
             return Err(Fault::Conflict);
         }
         let auth = Auth::new(pool.clone());
         auth.check(device, Kind::Device).await?;
-        auth.check(self.sponsor, Kind::Device)
+        auth.check(linked.sponsor, Kind::Device)
             .await
             .map_err(|_| Fault::Forbidden)?;
         let summary = match command {
@@ -350,10 +381,11 @@ impl Channels {
         if !risk::PLATFORMS.contains(&platform) {
             return Err(Fault::Invalid);
         }
-        let room = self.room(platform).ok_or(Fault::Unavailable)?;
+        let linked = self.linked(pool).await?;
+        let room = linked.room(platform).ok_or(Fault::Unavailable)?;
         let auth = Auth::new(pool.clone());
         auth.check(device, Kind::Device).await?;
-        auth.check(self.sponsor, Kind::Device)
+        auth.check(linked.sponsor, Kind::Device)
             .await
             .map_err(|_| Fault::Forbidden)?;
         let rows: Vec<(String, String, i64)> = sqlx::query_as(

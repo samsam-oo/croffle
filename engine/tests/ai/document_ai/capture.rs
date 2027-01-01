@@ -174,6 +174,7 @@ async fn clean(env: &Env) {
         env.pool.clone(),
         env.events.clone(),
         env.ai.clone(),
+        croffle_engine::chat::Drain::default(),
     ));
     let deadline = tokio::time::Instant::now() + WAIT;
     while sqlx::query_scalar::<_, bool>(

@@ -141,7 +141,8 @@ use tokio::time::{self, MissedTickBehavior};
 use super::chain::{self, Step};
 use super::due::{Start, advance, advance_cron};
 use super::{
-    Attached, Chat, Lease, Running, acp, close_open, event, handoff, job, notice, start_turn, tree,
+    Attached, Chat, Lease, Running, acp, close_open, event, handoff, job, notice, recovery,
+    restart, start_turn, tree,
 };
 use crate::Fault;
 use crate::ai::ledger::Kind;
@@ -244,6 +245,7 @@ enum Job {
     Command(job::Pending),
     Answer(answers::Pending),
     Acp(job::Pending),
+    Restart(restart::Pending),
 }
 
 impl Job {
@@ -255,6 +257,7 @@ impl Job {
             Self::Command(pending) => pending.session,
             Self::Answer(pending) => pending.session,
             Self::Acp(pending) => pending.session,
+            Self::Restart(pending) => pending.session,
         }
     }
 
@@ -266,6 +269,7 @@ impl Job {
             Self::Command(pending) => Label::Command(pending.id, pending.session),
             Self::Answer(pending) => Label::Answer(pending.cursor, pending.session),
             Self::Acp(pending) => Label::Acp(pending.id, pending.session),
+            Self::Restart(pending) => Label::Restart(pending.cursor, pending.session),
         }
     }
 }
@@ -283,6 +287,7 @@ enum Label {
     Command(i64, i64),
     Answer(i64, i64),
     Acp(i64, i64),
+    Restart(i64, i64),
 }
 
 impl Label {
@@ -309,6 +314,12 @@ impl Label {
             ),
             Self::Answer(cursor, session) => tracing::warn!(
                 answer.cursor = cursor,
+                session,
+                schedule.fault = fault.code(),
+                "{what}"
+            ),
+            Self::Restart(cursor, session) => tracing::warn!(
+                restart.cursor = cursor,
                 session,
                 schedule.fault = fault.code(),
                 "{what}"
@@ -383,8 +394,20 @@ async fn sweep(chat: &Chat, channels: &Channels, turns: &mut JoinSet<()>) -> Res
     let ended = job::pending(&chat.pool).await?;
     let answers = answers::pending(chat).await?;
     let coding = acp::pending(&chat.pool).await?;
+    let restarting = restart::pending(&chat.pool).await?;
     let mut due: Vec<(i64, Due)> = Vec::with_capacity(
-        schedules.len() + work.len() + notices.len() + ended.len() + answers.len() + coding.len(),
+        schedules.len()
+            + work.len()
+            + notices.len()
+            + ended.len()
+            + answers.len()
+            + coding.len()
+            + restarting.len(),
+    );
+    due.extend(
+        restarting
+            .into_iter()
+            .map(|pending| (pending.since, Due::Turn(Job::Restart(pending)))),
     );
     due.extend(
         answers
@@ -554,25 +577,18 @@ async fn record_run(
 
 /// An automatic turn as stored, to run under its lease in the lease's
 /// session.
-struct Begun {
-    device: i64,
-    bot: i64,
-    prompt: String,
-    prior_calls: Vec<u8>,
-    images: Option<Arc<[Picture]>>,
+pub(super) struct Begun {
+    pub(super) device: i64,
+    pub(super) bot: i64,
+    pub(super) prompt: String,
+    pub(super) prior_calls: Vec<u8>,
+    pub(super) images: Option<Arc<[Picture]>>,
+    pub(super) restored: Option<Result<Attached, Fault>>,
+    pub(super) read_only: bool,
     /// The event it answers.
-    cause: i64,
-    turn: i64,
-    lease: Lease,
-}
-
-/// What came of starting a schedule in a chat of its own.
-enum Apart {
-    Begun(Begun),
-    /// It was not started now.
-    Later,
-    /// Too few places for chats are left: it is to run in its home chat.
-    Full,
+    pub(super) cause: i64,
+    pub(super) turn: i64,
+    pub(super) lease: Lease,
 }
 
 /// Starts the automatic turn of `job` if it may run now, adding it to
@@ -593,11 +609,7 @@ async fn launch(
             id,
             session,
             new_chat: true,
-        } => match begin_apart(chat, *id, *session).await? {
-            Apart::Begun(begun) => Some(begun),
-            Apart::Later => None,
-            Apart::Full => begin(chat, job).await?,
-        },
+        } => begin_apart(chat, *id, *session).await?,
         _ => begin(chat, job).await?,
     };
     let Some(Begun {
@@ -606,6 +618,8 @@ async fn launch(
         prompt,
         prior_calls,
         images,
+        restored,
+        read_only,
         cause,
         turn,
         lease,
@@ -617,15 +631,16 @@ async fn launch(
     let kind = match job {
         Job::Schedule { .. } => Kind::Scheduled,
         Job::Answer(answer) if answer.hidden => Kind::Channel,
+        Job::Restart(pending) if pending.hidden => Kind::Channel,
         _ => Kind::Automatic,
     };
     // A follow-up member would receive the same prompt, including private
     // answers. A continuation belongs to its original bot alone.
-    let follow = !matches!(job, Job::Answer(_));
+    let follow = !matches!(job, Job::Answer(_) | Job::Restart(_));
     turns.spawn(async move {
         let _pass = pass;
-        let mut attached = Attached::default();
-        if let Some(images) = images {
+        let mut attached = restored.unwrap_or_else(|| Ok(Attached::default()));
+        if let (Some(images), Ok(attached)) = (images, &mut attached) {
             attached.images = images;
         }
         let calls = tools::Calls::default();
@@ -636,7 +651,8 @@ async fn launch(
             turn,
             prompt: &prompt,
             prior_calls: &prior_calls,
-            attached: Ok(&attached),
+            read_only,
+            attached: attached.as_ref().map_err(|fault| *fault),
             automatic: true,
             kind,
             model: None,
@@ -657,6 +673,9 @@ async fn launch(
 /// `None` when it was not started now.
 async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
     let session = job.session();
+    if !matches!(job, Job::Restart(_)) && recovery::waiting(&chat.pool, session).await? {
+        return Ok(None);
+    }
     // A place in the session's line keeps socket messages behind the turn.
     let ticket = match chat.queue(session) {
         Ok(ticket) => ticket,
@@ -674,6 +693,9 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
     };
     if let Job::Answer(answer) = job {
         return answers::claim(chat, answer, lease).await;
+    }
+    if let Job::Restart(pending) = job {
+        return restart::claim(chat, pending, lease).await;
     }
     let mut tx = chat.pool.begin().await?;
     let mut manual = false;
@@ -694,7 +716,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
             }
         }
         Job::Command(pending) => claim_command(&mut tx, pending, lease.token).await?,
-        Job::Answer(_) => unreachable!("answers claim their own continuation"),
+        Job::Answer(_) | Job::Restart(_) => unreachable!("continuations claim their own turn"),
         Job::Acp(pending) => {
             if lock_sponsored(&mut tx, pending.device, pending.session, lease.token).await? {
                 acp::claim(&mut tx, pending).await?
@@ -720,7 +742,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         Job::Work(pending) => handoff::mark_started(&mut tx, pending, turn).await?,
         Job::Notice(pending) => notice::mark_started(&mut tx, pending, turn).await?,
         Job::Command(pending) => job::mark_started(&mut tx, pending, turn).await?,
-        Job::Answer(_) => unreachable!("answers reuse their resolution event"),
+        Job::Answer(_) | Job::Restart(_) => unreachable!("continuations reuse their cause event"),
         Job::Acp(pending) => acp::started(&mut tx, pending, turn).await?,
     }
     chat.commit(tx).await?;
@@ -731,6 +753,8 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
         prompt: start.prompt,
         prior_calls: Vec::new(),
         images: None,
+        restored: None,
+        read_only: false,
         cause,
         turn,
         lease,
@@ -739,14 +763,24 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
 
 /// Opens a chat for the due prompt `id` of the chat `home` and stores the
 /// start of its turn there, as the module docs describe.
-async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
+async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Option<Begun>, Fault> {
     let mut tx = chat.pool.begin().await?;
     tree::lock(&mut tx).await?;
     if tree::places(&mut tx).await? < tree::RESERVED_CHATS {
-        return Ok(Apart::Full);
+        // Release the tree lock before falling back to the home chat.
+        tx.rollback().await?;
+        return begin(
+            chat,
+            &Job::Schedule {
+                id,
+                session: home,
+                new_chat: false,
+            },
+        )
+        .await;
     }
     let Some(device) = lock_approver(&mut tx, id).await? else {
-        return Ok(Apart::Later);
+        return Ok(None);
     };
     let Some(Occurrence {
         start,
@@ -755,7 +789,7 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
         manual,
     }) = claim_due(&mut tx, id, home, device, OWN_CHAT).await?
     else {
-        return Ok(Apart::Later);
+        return Ok(None);
     };
     let title = tree::scheduled_title(&start.text, &due);
     let link = (!gone).then_some(id);
@@ -767,12 +801,14 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
     record_run(&mut tx, id, device, cause, Some(turn), manual).await?;
     chat.commit(tx).await?;
     drop(recorded);
-    Ok(Apart::Begun(Begun {
+    Ok(Some(Begun {
         device: start.device,
         bot: start.bot,
         prompt: start.prompt,
         prior_calls: Vec::new(),
         images: None,
+        restored: None,
+        read_only: false,
         cause,
         turn,
         lease,
@@ -1039,7 +1075,7 @@ fn quote(out: &mut String, text: &str) {
 
 /// Locks the sponsor `device` and then `session` as [`lock_session`] does;
 /// `false` when the device is no longer active or the lease is lost.
-async fn lock_sponsored(
+pub(super) async fn lock_sponsored(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     session: i64,

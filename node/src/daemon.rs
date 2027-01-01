@@ -36,6 +36,11 @@ use serde::{Deserialize, Serialize};
 use crate::client::{Refused, read_private};
 use crate::paths::{LOCK, SETTINGS, STATE_ENV, beside};
 
+#[cfg(unix)]
+mod transaction;
+#[cfg(unix)]
+mod update;
+
 #[cfg(any(not(any(windows, target_os = "macos")), test))]
 mod linux;
 #[cfg(any(target_os = "macos", test))]
@@ -199,7 +204,8 @@ impl Settings {
     fn command(&self) -> Result<Command, String> {
         let exe = std::env::current_exe().map_err(|_| "could not locate the croffle executable")?;
         let mut command = Command::new(exe);
-        command.arg("run");
+        // Only the live Unix supervisor may add a fresh child capability.
+        command.arg("run").env_remove(crate::update::CONTROL_ENV);
         if self.computer_use {
             command.arg("--computer-use");
         }
@@ -371,18 +377,10 @@ pub fn uninstall(state: Option<&Path>) -> Result<bool, String> {
 }
 
 /// What the service manager starts: the node of `state` with its saved
-/// settings. On Unix it becomes `croffle run` and keeps its process id, which
-/// systemd and launchd watch; on Windows it stays and supervises it.
+/// settings. The Unix parent stays under systemd/launchd and supervises
+/// replacement children through authenticated reconnect or rollback.
 pub fn run(state: &Path) -> Result<(), String> {
     system::run(state)
-}
-
-/// Replaces this process with `command`; returns only the failure.
-#[cfg(unix)]
-fn exec(mut command: Command) -> String {
-    use std::os::unix::process::CommandExt;
-    let error = command.exec();
-    format!("could not start `croffle run`: {error}")
 }
 
 /// Opens `<state file>.log` to append to it, and starts it afresh when it has

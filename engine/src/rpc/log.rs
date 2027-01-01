@@ -207,8 +207,8 @@ impl Actions {
             .try_acquire_owned()
             .map_err(|_| Fault::Limited)?;
         // Taken before recording approval, so an accepted node dispatch
-        // cannot be stranded by a reloading engine sealing its drain.
-        let pass = state.chat.drain().interactive()?;
+        // cannot be stranded by the engine sealing its drain.
+        let pass = state.chat.drain().continuation()?;
         let state = state.clone();
         let checkpoints = self.delivered.clone();
         let (finished, waiting) = oneshot::channel();

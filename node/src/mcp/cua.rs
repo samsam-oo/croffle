@@ -1259,6 +1259,8 @@ pub(super) mod tests {
     #[test]
     fn croffle_settings_never_reach_the_driver() {
         assert!(hidden(OsStr::new("CROFFLE_NODE_STATE")));
+        assert!(hidden(OsStr::new(crate::update::CONTROL_ENV)));
+        assert!(hidden(OsStr::new("croffle_node_supervisor")));
         assert!(hidden(OsStr::new("croffle_node_scopes")));
         assert!(!hidden(OsStr::new("DISPLAY")));
         assert!(!hidden(OsStr::new("WAYLAND_DISPLAY")));

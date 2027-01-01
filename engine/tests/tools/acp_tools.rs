@@ -59,6 +59,41 @@ impl Setup {
 }
 
 #[tokio::test]
+async fn acp_drain_refuses_new_work_but_keeps_existing_worker_controls() {
+    let s = Setup::start().await;
+    let id = s.worker().await;
+    s.hub.drain().stop();
+    assert_eq!(
+        s.device_action("instruct", json!({"id":id,"text":"More work"}))
+            .await,
+        Err(Fault::Unavailable),
+    );
+    assert_eq!(
+        s.execute(&format!(
+            "/acp {}",
+            json!({
+                "op":"start","node":s.node.id,"folder":"shop","task":"New work",
+            })
+        ))
+        .await,
+        Err(Fault::Unavailable),
+    );
+    s.device_action("stop", json!({"id":id}))
+        .await
+        .expect("stop still works");
+    acp::pass(s.pool(), &s.hub)
+        .await
+        .expect("finish pending worker");
+    assert_eq!(s.detail(id).await["session"]["state"], "stopped");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.acp_sessions")
+        .fetch_one(s.pool())
+        .await
+        .expect("worker count");
+    assert_eq!(count, 1, "no new coding session was committed");
+    s.harness.finish().await;
+}
+
+#[tokio::test]
 async fn acp_permission_is_for_one_complete_request_and_never_for_the_bot() {
     let mut s = Setup::start().await;
     let id = s.worker().await;
@@ -158,7 +193,12 @@ async fn acp_questions_cap_sensitive_choices_and_auto_permissions() {
         3
     );
     acp::recover(s.pool()).await.expect("restart");
-    assert_eq!(s.detail(id).await["session"]["result"], "engine_restarted");
+    assert!(
+        s.detail(id).await["session"]["result"]
+            .as_str()
+            .expect("restart result")
+            .contains("interrupted_unknown")
+    );
     acp::pass(s.pool(), &s.hub).await.expect("no replay");
     s.harness.finish().await;
 }

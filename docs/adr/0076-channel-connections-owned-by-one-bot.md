@@ -1,6 +1,8 @@
 # 0076 — Channel connections: one platform bot is one croffle bot
 
 - Status: proposed
+- Amended in part by [0421](0421-channel-reload.md) (proposed):
+  live settings and delivery across connection changes.
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): item 5, webhooks and other bots that get an answer have the bot's
   tools.

@@ -8,8 +8,9 @@
 //! secure form's origin, field metadata and one-shot binding, never a page
 //! title, action URL or typed text; of a page's address only a hash that
 //! tells another one. None of this observation state is logged or stored.
-//! An untimed question separately checkpoints the identities of actions
-//! that might have changed something, not their inputs or outputs.
+//! Before dispatch, the turn durably checkpoints identities of actions
+//! that might change something, not their inputs or outputs. An untimed
+//! question inherits the same snapshot atomically for its continuation.
 //! Beside that it holds the MCP tools the turn already searched
 //! ([`Catalogs`]) and, in a turn nobody watches, the count of commands that
 //! keep failing the same way ([`Streak`]).

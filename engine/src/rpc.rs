@@ -95,6 +95,7 @@ pub async fn upgrade(
 #[derive(Debug)]
 enum Stop {
     Gone,
+    Reconnect,
     Close(Fault),
 }
 
@@ -181,7 +182,14 @@ struct Call {
 }
 
 async fn run(mut socket: WebSocket, mut state: AppState, from: Contact, origin: Arc<Origin>) {
-    let authenticated = time::timeout(AUTH_TIMEOUT, async {
+    let drain = state.drain().clone();
+    let authenticated = tokio::select! {
+        biased;
+        () = drain.reconnecting() => {
+            reconnect(&mut socket).await;
+            return;
+        }
+        result = time::timeout(AUTH_TIMEOUT, async {
         let auth = receive_auth(&mut socket).await?;
         let device =
             crate::accounts::routing::authenticate(&mut state, &auth.key, Kind::Device).await?;
@@ -190,11 +198,11 @@ async fn run(mut socket: WebSocket, mut state: AppState, from: Contact, origin: 
         let ready = frame(0, Payload::Ready(v1::RpcReady { device_id: device }));
         write(&mut socket, ready).await?;
         Ok::<_, Stop>((device, contacted))
-    })
-    .await;
+        }) => result,
+    };
     let (device, contacted) = match authenticated {
         Ok(Ok(result)) => result,
-        Ok(Err(Stop::Gone)) => return,
+        Ok(Err(Stop::Gone | Stop::Reconnect)) => return,
         Ok(Err(Stop::Close(fault))) => {
             close(&mut socket, fault).await;
             return;
@@ -216,6 +224,17 @@ async fn run(mut socket: WebSocket, mut state: AppState, from: Contact, origin: 
         (!contacted).then_some(from),
     )
     .await;
+    if matches!(result, Err(Stop::Reconnect)) {
+        let _ = time::timeout(
+            croffle_engine_core::drain::CLOSE_GRACE,
+            sink.send(Message::Close(Some(CloseFrame {
+                code: 1012,
+                reason: "reconnect".into(),
+            }))),
+        )
+        .await;
+        return;
+    }
     if let Err(Stop::Close(fault)) = result {
         let _ = time::timeout(
             SEND_TIMEOUT,
@@ -265,6 +284,7 @@ async fn serve(
     deferred_contact: Option<Contact>,
 ) -> Result<(), Stop> {
     let _connected = state.notifications.connected(device);
+    let drain = state.drain().clone();
     let session = Session {
         state,
         device,
@@ -298,6 +318,7 @@ async fn serve(
     loop {
         let has_calls = !calls.is_empty();
         tokio::select! {
+            () = drain.reconnecting() => return Err(Stop::Reconnect),
             result = &mut writing => return result,
             result = &mut validity => return result,
             result = &mut contacting, if contact_pending => {
@@ -629,6 +650,17 @@ async fn write_sink(sink: &mut SplitSink<WebSocket, Message>, frame: RpcFrame) -
     sink.send(Message::Binary(bytes.into()))
         .await
         .map_err(|_| Stop::Gone)
+}
+
+async fn reconnect(socket: &mut WebSocket) {
+    let _ = time::timeout(
+        croffle_engine_core::drain::CLOSE_GRACE,
+        socket.send(Message::Close(Some(CloseFrame {
+            code: 1012,
+            reason: "reconnect".into(),
+        }))),
+    )
+    .await;
 }
 
 async fn close(socket: &mut WebSocket, fault: Fault) {

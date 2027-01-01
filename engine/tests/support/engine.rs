@@ -81,8 +81,14 @@ impl EngineProcess {
     /// `BIND_ADDR`, `env`, and, unless `env` names one, an AI home of its
     /// own set, and waits for its `listening` log line.
     pub async fn start(database_url: &str, env: &[(&str, &str)]) -> Self {
+        Self::start_command(database_url, env, &[]).await
+    }
+
+    /// Runs an explicit long-lived command, such as the health-only candidate.
+    pub async fn start_command(database_url: &str, env: &[(&str, &str)], args: &[&str]) -> Self {
         let home = tempfile::tempdir().expect("temporary directory");
         let mut child = Command::new(BIN)
+            .args(args)
             .env_clear()
             .env(ai::HOME, home.path().join("ai"))
             .env("DATABASE_URL", database_url)

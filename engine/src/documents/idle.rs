@@ -298,11 +298,12 @@ pub mod dream;
 
 /// Runs a [`pass`] every 30 seconds until the engine stops, and after it the
 /// cleanup of filed notes, which keeps its own slower pace.
-pub async fn worker(pool: PgPool, events: Events, ai: Ai) {
+pub async fn worker(pool: PgPool, events: Events, ai: Ai, drain: crate::chat::Drain) {
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
+        let Ok(_pass) = drain.automatic() else { return };
         if let Err(fault) = pass(&pool, &events, &ai, QUIET).await {
             tracing::warn!(idle.fault = fault.code(), "idle review pass failed");
         }

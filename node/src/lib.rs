@@ -23,9 +23,11 @@ pub mod mcp;
 pub mod ops;
 pub mod paths;
 mod relay;
+mod release;
 pub mod screen;
 pub mod shutdown;
 #[cfg(all(test, unix))]
 #[path = "../provider/src/test_program.rs"]
 mod test_program;
+mod update;
 pub mod wire;

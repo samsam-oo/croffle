@@ -24,7 +24,7 @@ mod history;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, RandomState};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use reqwest::Method;
@@ -32,8 +32,8 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 
 use super::{
-    GATEWAY, HANDSHAKE, Handler, Link, MAX_INCOMING_CHARS, MAX_SAY_CHARS, Session, Sessions,
-    TEXT_TYPES, reaction, snowflake,
+    GATEWAY, HANDSHAKE, Handler, Link, MAX_INCOMING_CHARS, MAX_SAY_CHARS, Replay, Session,
+    Sessions, TEXT_TYPES, reaction, snowflake,
 };
 use crate::channels::commands::Operation;
 use crate::channels::registry::{Config, Connection, Secrets};
@@ -82,8 +82,14 @@ const WHOLE: [&str; 6] = [
 static CLIENT: LazyLock<Result<reqwest::Client, Fault>> = LazyLock::new(outbound::client);
 
 impl Sessions {
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, (i64, Session)>> {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Replay>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// End replay eligibility when the supervisor stops a connection, not
+    /// when an unrelated policy edit increments its settings revision.
+    pub fn forget(&self, id: &str) {
+        self.lock().remove(id);
     }
 }
 
@@ -149,32 +155,30 @@ struct Kept<'a> {
     sessions: &'a Sessions,
     c: &'a Connection,
     session: Option<Session>,
+    lifetime: Arc<()>,
 }
 
 impl<'a> Kept<'a> {
-    /// Takes the session of this revision or the one before. With more
-    /// changes in between `c` may have been disabled for a while, and what
-    /// was written then must not be replayed.
+    /// Policy revisions do not replace a provider session. Only the
+    /// supervisor ending this connection invalidates its replay position.
     fn take(sessions: &'a Sessions, c: &'a Connection) -> Self {
-        let session = sessions
-            .lock()
-            .remove(&c.id)
-            .filter(|(revision, _)| c.revision - revision <= 1)
-            .map(|(_, session)| session);
+        let mut saved = sessions.lock();
+        let replay = saved.entry(c.id.clone()).or_default();
         Self {
             sessions,
             c,
-            session,
+            session: replay.session.take(),
+            lifetime: Arc::clone(&replay.lifetime),
         }
     }
 }
 
 impl Drop for Kept<'_> {
     fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            self.sessions
-                .lock()
-                .insert(self.c.id.clone(), (self.c.revision, session));
+        if let Some(replay) = self.sessions.lock().get_mut(&self.c.id)
+            && Arc::ptr_eq(&replay.lifetime, &self.lifetime)
+        {
+            replay.session = self.session.take();
         }
     }
 }
@@ -196,18 +200,26 @@ impl Handler for Live<'_> {
     }
 
     async fn message(&self, data: &Value, _user: Option<&str>) -> Result<(), Fault> {
-        self.accept(self.intake.incoming(data).await).await
+        let c = self.inbox.connection().await?;
+        let intake = self.intake.updated(&c);
+        self.accept(&c, intake.incoming(data).await).await
     }
 
     async fn edited(&self, data: &Value) -> Result<(), Fault> {
-        self.accept(self.intake.edited(data).await).await
+        let c = self.inbox.connection().await?;
+        let intake = self.intake.updated(&c);
+        self.accept(&c, intake.edited(data).await).await
     }
 }
 
 impl Live<'_> {
-    async fn accept(&self, heard: Result<Option<policy::Incoming>, Fault>) -> Result<(), Fault> {
+    async fn accept(
+        &self,
+        c: &Connection,
+        heard: Result<Option<policy::Incoming>, Fault>,
+    ) -> Result<(), Fault> {
         match heard {
-            Ok(Some(message)) => self.inbox.accept(message).await,
+            Ok(Some(message)) => self.inbox.accept(c, message).await,
             Ok(None) => Ok(()),
             // A deleted channel stays unknown, so replaying the event would
             // never end.
@@ -223,9 +235,9 @@ impl Live<'_> {
 struct Intake<'a> {
     link: &'a Link,
     c: &'a Connection,
-    channels: Mutex<HashMap<String, Channel>>,
+    channels: Arc<Mutex<HashMap<String, Channel>>>,
     /// A hash of what each message said last, by its ID.
-    texts: Mutex<HashMap<String, u64>>,
+    texts: Arc<Mutex<HashMap<String, u64>>>,
     hasher: RandomState,
 }
 
@@ -243,9 +255,20 @@ impl<'a> Intake<'a> {
         Self {
             link,
             c,
-            channels: Mutex::default(),
-            texts: Mutex::default(),
+            channels: Arc::default(),
+            texts: Arc::default(),
             hasher: RandomState::new(),
+        }
+    }
+
+    /// Keep provider lookup and edit caches while replacing only policy.
+    fn updated<'b>(&'b self, c: &'b Connection) -> Intake<'b> {
+        Intake {
+            link: self.link,
+            c,
+            channels: Arc::clone(&self.channels),
+            texts: Arc::clone(&self.texts),
+            hasher: self.hasher.clone(),
         }
     }
 
@@ -1024,6 +1047,8 @@ fn pieces(text: &str) -> Result<Vec<&str>, Fault> {
 
 #[cfg(test)]
 pub(super) mod tests {
+    mod reload;
+
     use std::collections::VecDeque;
     #[test]
     fn incoming_bot_files_are_safe_metadata_and_file_only_messages_are_readable() {
@@ -2111,7 +2136,24 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_session_outlives_one_change_only() {
+    fn a_late_session_drop_cannot_restore_a_stopped_connections_replay() {
+        let c = connection();
+        let sessions = Sessions::default();
+        let mut kept = Kept::take(&sessions, &c);
+        kept.session = Some(Session {
+            id: "ended".into(),
+            url: GATEWAY.into(),
+            seq: Some(7),
+            user: BOT.into(),
+        });
+        sessions.forget(&c.id);
+        let replacement = Kept::take(&sessions, &c);
+        drop(kept);
+        drop(replacement);
+        assert!(Kept::take(&sessions, &c).session.is_none());
+    }
+    #[test]
+    fn a_session_survives_policy_edits_until_the_connection_stops() {
         let mut c = connection();
         c.id = "e".repeat(32);
         let sessions = Sessions::default();
@@ -2124,14 +2166,16 @@ pub(super) mod tests {
             user: BOT.into(),
         });
         drop(kept);
-        for (revision, resumed) in [(1, true), (2, true), (4, false), (4, false)] {
+        for revision in [1, 2, 4, 20] {
             c.revision = revision;
+            let kept = Kept::take(&sessions, &c);
             assert_eq!(
-                Kept::take(&sessions, &c).session.is_some(),
-                resumed,
-                "{revision}"
+                kept.session.as_ref().and_then(|session| session.seq),
+                Some(3)
             );
         }
+        sessions.forget(&c.id);
+        assert!(Kept::take(&sessions, &c).session.is_none());
     }
 
     #[test]

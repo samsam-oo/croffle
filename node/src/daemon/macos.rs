@@ -85,8 +85,8 @@ pub(super) mod manager {
     use std::time::Duration;
 
     use super::super::{
-        Installed, Service, Settings, directory, exec, note, open_log, read_definition, reason,
-        remove, write,
+        Installed, Service, Settings, directory, note, open_log, read_definition, reason, remove,
+        write,
     };
     use super::{LABEL, is_running, parse, plist};
     use crate::paths::{LOG, beside};
@@ -112,6 +112,7 @@ pub(super) mod manager {
 
     fn launchctl<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> Result<Output, String> {
         Command::new("/bin/launchctl")
+            .env_remove(crate::update::CONTROL_ENV)
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -217,12 +218,11 @@ pub(super) mod manager {
     pub(in super::super) fn run(state: &Path) -> Result<(), String> {
         // Without a log the node still runs.
         let log = open_log(state).ok();
-        let error = match start(state, log.as_ref()) {
-            Ok(command) => exec(command),
-            Err(error) => error,
-        };
-        note(log.as_ref(), &error);
-        Err(error)
+        let result = start(state, log.as_ref()).and_then(super::super::update::run);
+        if let Err(error) = &result {
+            note(log.as_ref(), error);
+        }
+        result
     }
 
     fn start(state: &Path, log: Option<&File>) -> Result<Command, String> {

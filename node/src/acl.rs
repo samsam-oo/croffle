@@ -77,6 +77,7 @@ pub(crate) fn powershell(script: &str) -> Option<std::process::Command> {
     let mut command =
         std::process::Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     command
+        .env_remove(crate::update::CONTROL_ENV)
         .args([
             "-NoLogo",
             "-NoProfile",

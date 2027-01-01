@@ -495,7 +495,7 @@ fn started(node: &mut Child) -> String {
 }
 
 #[test]
-fn the_service_becomes_run_with_exactly_the_saved_settings() {
+fn the_service_supervises_run_with_exactly_the_saved_settings() {
     let home = Home::new();
     home.paired(&home.state());
     let output = home.croffle(
@@ -517,7 +517,15 @@ fn the_service_becomes_run_with_exactly_the_saved_settings() {
         .spawn()
         .expect("croffle");
     let log = started(&mut node);
-    let proc = PathBuf::from(format!("/proc/{}", node.id()));
+    let children = fs::read_to_string(format!("/proc/{0}/task/{0}/children", node.id()))
+        .expect("supervised child");
+    let child: u32 = children
+        .split_whitespace()
+        .next()
+        .expect("one node child")
+        .parse()
+        .expect("child pid");
+    let proc = PathBuf::from(format!("/proc/{child}"));
     let words = |name: &str| -> Vec<String> {
         fs::read_to_string(proc.join(name))
             .expect("proc")
@@ -530,10 +538,16 @@ fn the_service_becomes_run_with_exactly_the_saved_settings() {
     let install = home.croffle(&["daemon", "install"], &[("CROFFLE_NODE_SCOPES", "files")]);
     home.then("systemctl", "echo inactive; exit 3");
     let blocked = home.croffle(&["daemon", "install"], &[]);
-    node.kill().expect("kill");
-    node.wait().expect("wait");
+    let pid = rustix::process::Pid::from_raw(i32::try_from(node.id()).expect("pid"))
+        .expect("nonzero pid");
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+        .expect("stop our service parent");
+    assert!(node.wait().expect("wait").success());
 
-    assert_eq!(arguments[1..], ["run"], "the same process");
+    assert_eq!(arguments[1..], ["run"]);
+    // Only the private supervisor descriptor is new; no saved node setting
+    // may be replaced by the manager parent's environment.
+    environment.retain(|entry| !entry.starts_with("CROFFLE_NODE_SUPERVISOR="));
     environment.sort();
     let mut expected = vec![
         "CROFFLE_NODE_SCOPES=files,screen".to_owned(),

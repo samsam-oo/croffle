@@ -625,10 +625,13 @@ async fn platform(
         ),
         ["channels", "100", "messages"] => {
             if changing.load(Ordering::Relaxed) {
-                sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-                    .execute(&pool)
-                    .await
-                    .expect("change the connection");
+                sqlx::query(
+                    "UPDATE croffle.channel_connections SET revision = revision + 1, \
+                     config = jsonb_set(config, '{enabled}', 'false')",
+                )
+                .execute(&pool)
+                .await
+                .expect("change the connection");
             }
             let message = json!({
                 "id": "200", "channel_id": "100", "type": 0, "content": "before the bot came",

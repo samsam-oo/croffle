@@ -95,6 +95,12 @@ impl Drop for Link {
 }
 
 impl Screen {
+    pub(crate) fn busy(&self) -> bool {
+        self.link
+            .as_ref()
+            .is_some_and(|link| !link.task.is_finished())
+    }
+
     /// Screen link that sends its frames to `tx`, serving the source chosen
     /// by [`VNC_PORT_ENV`] and the platform (see the module documentation).
     pub fn new(tx: mpsc::Sender<Frame>) -> Self {

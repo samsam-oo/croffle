@@ -691,10 +691,13 @@ async fn what_a_lookup_returned_is_no_news_any_more() {
     assert!(known.outdated(&source.read().await.expect("context")));
 
     // A changed connection ends the turn and tells the AI nothing.
-    sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-        .execute(pool)
-        .await
-        .expect("change the connection");
+    sqlx::query(
+        "UPDATE croffle.channel_connections SET revision = revision + 1, \
+         config = jsonb_set(config, '{enabled}', 'false')",
+    )
+    .execute(pool)
+    .await
+    .expect("change the connection");
     let (request, reply) = ask();
     let served = Lookups::new(&source)
         .serve(&source, &typing, &mut known, request)

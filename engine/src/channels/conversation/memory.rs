@@ -399,10 +399,13 @@ mod tests {
     #[tokio::test]
     async fn a_connection_changed_meanwhile_gets_nothing() {
         let (db, c) = setup().await;
-        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-            .execute(&db.pool)
-            .await
-            .expect("change the connection");
+        sqlx::query(
+            "UPDATE croffle.channel_connections SET revision = revision + 1, \
+             config = jsonb_set(config, '{enabled}', 'false')",
+        )
+        .execute(&db.pool)
+        .await
+        .expect("change the connection");
         let mut data = json!({});
         let added = add(&db.pool, &c, &from("1"), &c.config.rules, &mut data).await;
         assert_eq!(added, Err(Fault::Conflict));

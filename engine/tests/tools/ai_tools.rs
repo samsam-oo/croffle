@@ -69,6 +69,8 @@ mod mcp_oauth;
 mod mcp_tools;
 #[path = "nodes_tools.rs"]
 mod nodes_tools;
+#[path = "restart_tools.rs"]
+mod restart_tools;
 #[path = "schedule_tools.rs"]
 mod schedule_tools;
 #[path = "screen_tools.rs"]

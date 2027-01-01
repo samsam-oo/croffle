@@ -1,6 +1,8 @@
 # 0048 — Replies split at tool calls, compact tool steps, smooth streaming, and interrupted turns
 
 - Status: proposed
+- Amended in part by [0419](0419-engine-updates.md) (proposed):
+  production drain and recovery after interruption in items 7 and 8.
 - Date: 2026-12-20
 - Deciders: project owner
 - Amends, in part:

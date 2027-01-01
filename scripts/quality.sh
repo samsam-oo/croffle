@@ -322,6 +322,7 @@ step "rust: tests (ephemeral PostgreSQL)" rust_tests
 step "web: tests (incl. design rule tests)" web run test
 step "image: offline tests" bash image/tests/run.sh
 step "deploy: offline CLI installer tests" sh deploy/test-install-cli.sh
+step "deploy: isolated engine upgrade tests" bash deploy/test-upgrade-engine.sh
 
 # Machine config can turn incremental on for every profile; keep it off here.
 step "rust: release build" env CARGO_INCREMENTAL=0 cargo build --workspace --release --locked

@@ -203,6 +203,29 @@ mod tests {
         assert_eq!(hook.deliver(id, SECRET, "d-4", r#"{"run":3}"#).await, 403);
         assert_eq!(hook.stored().await, ["d-1", "d-3"]);
 
+        // The existing router reads the new signing key and configuration
+        // on its next delivery; no channel or engine restart is involved.
+        const REPLACEMENT: &str = "not-a-real-replacement-secret-0123456789";
+        let mut resumed = connection.config.clone();
+        resumed.instructions = "Read the updated build settings".into();
+        registry::save(
+            &pool,
+            device,
+            Some(id),
+            Some(2),
+            resumed,
+            Some(secrets(REPLACEMENT)),
+        )
+        .await
+        .expect("rotate and resume the hook");
+        assert_eq!(hook.deliver(id, SECRET, "d-4", r#"{"run":3}"#).await, 401);
+        assert_eq!(
+            hook.deliver(id, REPLACEMENT, "d-4", r#"{"run":3}"#).await,
+            202
+        );
+        assert_eq!(hook.deliver(id, REPLACEMENT, "d-5", first).await, 202);
+        assert_eq!(hook.stored().await, ["d-1", "d-3", "d-4"]);
+
         server.abort();
         database.drop().await;
     }

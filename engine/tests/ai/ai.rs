@@ -3598,6 +3598,19 @@ async fn login_chat_fallback_and_removal_never_leak() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn reload_signal_drains_accepted_replies_before_exit() {
+    signal_drains_accepted_replies(false).await;
+}
+
+/// SIGTERM rejects a new message without storing it, while the replies
+/// already accepted finish within the production grace period.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn termination_signal_drains_accepted_replies_and_rejects_new_turns() {
+    signal_drains_accepted_replies(true).await;
+}
+
+#[cfg(unix)]
+async fn signal_drains_accepted_replies(stopping: bool) {
     let db = TestDb::create().await;
     let (url, _) = db.url_with_password();
     let fakes = Fakes::new();
@@ -3681,25 +3694,53 @@ async fn reload_signal_drains_accepted_replies_before_exit() {
         .await;
     read_until(&mut ws, session, |event| event.kind == "user").await;
 
-    // The reload drains: the engine keeps serving and accepts follow-ups.
-    engine.signal("USR1");
-    engine.wait_for_log("reload requested; draining").await;
-    assert_eq!(request(addr, "GET", "/healthz", &[]).await.status, 200);
+    engine.signal(if stopping { "TERM" } else { "USR1" });
+    engine
+        .wait_for_log(if stopping {
+            "shutdown requested; draining"
+        } else {
+            "reload requested; draining"
+        })
+        .await;
+    assert_eq!(
+        request(addr, "GET", "/healthz", &[]).await.status,
+        if stopping { 503 } else { 200 },
+    );
     ws.send(send_chat(
         session,
         "third",
         Some(chat_model("codex", "gpt-fake-2")),
     ))
     .await;
-    read_until(&mut ws, session, |event| event.kind == "user").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    if stopping {
+        loop {
+            match ws.next().await {
+                Payload::Error(error) => {
+                    assert_eq!(error.code, "unavailable");
+                    break;
+                }
+                Payload::Event(event) => assert_ne!(event.kind, "user", "new turn was refused"),
+                other => panic!("unexpected action response: {other:?}"),
+            }
+        }
+    } else {
+        read_until(&mut ws, session, |event| event.kind == "user").await;
+    }
     assert!(engine.running(), "a held reply keeps the engine running");
 
-    // Every reply finishes in order, each ending streamed before the
-    // engine exits on its own.
+    // Every accepted reply is durable before exit. A restart close may
+    // precede delivery of the final log entry; reconnect replays that entry.
     fakes.open_gate();
-    for _ in 0..3 {
-        read_until(&mut ws, session, |event| event.kind == "assistant").await;
+    loop {
+        match ws.frame().await {
+            Some(Message::Close(Some(close))) => {
+                assert_eq!(u16::from(close.code), 1012);
+                assert_eq!(close.reason, "reconnect");
+                break;
+            }
+            Some(Message::Binary(_) | Message::Ping(_) | Message::Pong(_)) => {}
+            other => panic!("expected explicit restart close: {other:?}"),
+        }
     }
     drop(ws);
     let (output, log) = engine.exited().await;
@@ -3722,27 +3763,25 @@ async fn reload_signal_drains_accepted_replies_before_exit() {
         .filter(|(_, kind, _)| kind == "user")
         .map(|(cursor, _, _)| cursor.to_string())
         .collect();
-    assert_eq!(users.len(), 3, "{stored:?}");
+    assert_eq!(users.len(), if stopping { 2 } else { 3 }, "{stored:?}");
     let rows: Vec<(&str, &str)> = stored
         .iter()
         .map(|(_, kind, text)| (kind.as_str(), text.as_str()))
         .collect();
     let bye = "Hello from alpha\n\nBye.";
-    assert_eq!(
-        rows,
-        [
-            ("user", "first"),
-            ("ai_started", ""),
-            ("user", "second"),
-            ("user", "third"),
-            ("assistant", "held released"),
-            ("ai_started", users[1].as_str()),
-            ("assistant", bye),
-            ("ai_started", users[2].as_str()),
-            ("assistant", bye),
-        ],
-        "{stored:?}"
-    );
+    let mut expected = vec![("user", "first"), ("ai_started", ""), ("user", "second")];
+    if !stopping {
+        expected.push(("user", "third"));
+    }
+    expected.extend([
+        ("assistant", "held released"),
+        ("ai_started", users[1].as_str()),
+        ("assistant", bye),
+    ]);
+    if !stopping {
+        expected.extend([("ai_started", users[2].as_str()), ("assistant", bye)]);
+    }
+    assert_eq!(rows, expected, "{stored:?}");
     let open: i64 =
         sqlx::query_scalar("SELECT count(*) FROM croffle.sessions WHERE ai_turn IS NOT NULL")
             .fetch_one(&pool)

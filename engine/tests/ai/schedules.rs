@@ -49,6 +49,8 @@ mod handoffs;
 mod jobs;
 #[path = "notices.rs"]
 mod notices;
+#[path = "restart.rs"]
+mod restart;
 #[path = "schedule_archive.rs"]
 mod schedule_archive;
 #[path = "schedule_new_chat.rs"]

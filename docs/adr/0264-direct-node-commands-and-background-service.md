@@ -1,6 +1,8 @@
 # 0264 — Direct node commands and a background service
 
 - Status: proposed
+- Amended in part by [0420](0420-node-updates.md) (proposed):
+  requested updates of a running service.
 - Date: 2026-12-28
 - Deciders: project owner (details pending)
 - Owner direction, 2026-12-28 (summarized from Korean):

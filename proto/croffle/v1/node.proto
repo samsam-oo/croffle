@@ -45,6 +45,24 @@
 //   vault_result
 //           node to engine. id: vault request id. data: one UTF-8 value up
 //           to 65536 bytes, or empty on failure. Never a tool reply.
+//   update_status
+//           node to engine only after authenticated ready and negotiated
+//           x-croffle-node-update: 1. id=0, text is 1..4096 UTF-8 bytes of
+//           JSON {version,platform,daemon,can_update,busy,state,target,error}.
+//           Every field is required; daemon/can_update/busy are booleans,
+//           others strings. State: idle|busy|downloading|verifying|restarting|
+//           done|failed. target/error are empty when absent. Version is the
+//           product version, not a placeholder Rust workspace crate version.
+//           Busy includes ACP sessions/waits and background jobs.
+//   update  engine to node after update_status from that current link,
+//           id=0, text is 1..4096 bytes of JSON {version,force}; both required,
+//           version a stable X.Y.Z, force a boolean explicitly chosen by the
+//           user. Other fields (including URL) are forbidden. No downgrade,
+//           silent install or automatic retry. Node derives official GitHub
+//           artifact URLs locally, verifies the published checksum over HTTPS,
+//           and reports progress/result with update_status. There is currently
+//           no standalone-node release signature. A normal authenticated ready
+//           for the new version is the supervisor's restart-success signal.
 //   open    engine to node. id: positive screen stream id.
 //   opened  node to engine. id: the stream id, sent once the local stream is
 //           connected.
@@ -65,7 +83,7 @@ message NodeFrame {
   string kind = 1;
   // Task or stream id; positive where the kind uses it.
   uint64 id = 2;
-  // Node key (auth) or JSON-RPC message (task, result, mcp_result).
+  // Node key, JSON-RPC message, or dedicated update/update_status JSON.
   string text = 3;
   // Stream bytes, image, file data, or private vault payload.
   bytes data = 4;

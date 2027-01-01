@@ -201,10 +201,13 @@ async fn missing_scope(State((calls, pool)): State<Mock>, uri: Uri) -> String {
         calls.len() == 2
     };
     if changed {
-        sqlx::query("UPDATE croffle.channel_connections SET revision = revision + 1")
-            .execute(&pool)
-            .await
-            .expect("change the connection");
+        sqlx::query(
+            "UPDATE croffle.channel_connections SET revision = revision + 1, \
+                     config = jsonb_set(config, '{enabled}', 'false')",
+        )
+        .execute(&pool)
+        .await
+        .expect("change the connection");
     }
     json!({"ok": false, "error": "missing_scope", "detail": "private provider detail"}).to_string()
 }

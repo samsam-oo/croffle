@@ -120,6 +120,8 @@ fn validate(method: RpcMethod, meta: &RpcInvoke, size: usize) -> Result<(), Faul
         method,
         NodeSetScopes
             | NodeSetName
+            | NodeUpdateStatus
+            | NodeUpdateStart
             | NodeBotImport
             | NodeMcpCatalog
             | DeviceRevoke
@@ -311,6 +313,7 @@ fn read_only(method: RpcMethod) -> bool {
             | PeopleGet
             | PeoplePending
             | NodesList
+            | NodeUpdateStatus
             | LinkedNodeGet
             | NodeMcpCatalog
             | DevicesList
@@ -527,6 +530,8 @@ fn dispatch(
         NodeSetName => Box::pin(nodes::set_name(services(&state), target, request)),
         NodeBotImport => Box::pin(nodes::bot_import(services(&state), target, request)),
         NodeMcpCatalog => Box::pin(nodes::mcp::catalog(services(&state), target, headers!())),
+        NodeUpdateStatus => Box::pin(nodes::update::status(services(&state), target, headers!())),
+        NodeUpdateStart => Box::pin(nodes::update::start(services(&state), target, request)),
         DevicesList => Box::pin(api::devices(state, headers!())),
         DeviceRevoke => Box::pin(api::revoke_device(state, target, request)),
         ChatHistory => Box::pin(api::chat_history(state, request)),

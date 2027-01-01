@@ -1004,6 +1004,7 @@ impl Hub {
                 service: Service::at(path),
                 ..Shared::default()
             }),
+            ..Self::default()
         }
     }
 

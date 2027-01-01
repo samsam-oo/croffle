@@ -1494,6 +1494,7 @@ async fn nodes_report_their_host_name_and_keep_the_users_name() {
         .expect("upgrade accepted");
     assert!(response.headers().contains_key(HOSTNAME_HEADER));
     assert!(response.headers().contains_key(MCP_HEADER));
+    assert_eq!(response.headers()["x-croffle-node-update"], "1");
     assert_eq!(names(&hub, &pool).await, (None, None));
     let (first, _) = Node(ws)
         .authenticate_as(&node.key, SHELL, "studio-mac.local")

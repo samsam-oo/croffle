@@ -43,9 +43,8 @@ pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_HEADERS: usize = 64;
 /// Time a client has to send a complete request head.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// Time open HTTP connections get to finish after shutdown starts.
-/// Upgraded WebSocket connections are not waited for.
-pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// Shared bound for finishing HTTP and reconnecting upgraded connections.
+pub const SHUTDOWN_GRACE: Duration = crate::drain::CLOSE_GRACE;
 
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
@@ -130,7 +129,12 @@ pub async fn serve(
 
     drop(listener);
     stopping.send_replace(true);
-    let drained = async { while connections.join_next().await.is_some() {} };
+    let drained = async {
+        while connections.join_next().await.is_some() {}
+        // Upgrades leave the JoinSet, but retain their connection permits.
+        // Wait for their close frames under the same deadline as HTTP.
+        let _ = permits.acquire_many(MAX_CONNECTIONS as u32).await;
+    };
     if tokio::time::timeout(SHUTDOWN_GRACE, drained).await.is_err() {
         tracing::warn!("shutdown grace period elapsed with connections still open");
     }

@@ -52,6 +52,22 @@ impl Drop for Worker {
 }
 
 impl Workers {
+    /// A warm or waiting adapter still owns a session and must not be
+    /// interrupted by an update without the user's explicit force.
+    pub fn busy(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub async fn close(&mut self) {
+        let workers = std::mem::take(&mut self.0);
+        for worker in workers.values() {
+            worker.task.abort();
+        }
+        for mut worker in workers.into_values() {
+            let _ = (&mut worker.task).await;
+        }
+    }
+
     // Even a healthy socket can outlive the engine's database or dispatcher.
     // A warm worker is idle and can wait longer, but never accepts a new start.
     pub fn expire(&mut self) {

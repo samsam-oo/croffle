@@ -77,7 +77,7 @@ pub(super) mod manager {
     use std::time::Duration;
 
     use super::super::{
-        Installed, Service, Settings, directory, exec, read_definition, reason, remove, write,
+        Installed, Service, Settings, directory, read_definition, reason, remove, write,
     };
     use super::{parse, unit};
 
@@ -101,7 +101,9 @@ pub(super) mod manager {
             .find(|program| program.is_file())
             .ok_or_else(|| format!("{name} was not found"))?;
         let mut command = Command::new(program);
-        command.stdin(Stdio::null());
+        command
+            .env_remove(crate::update::CONTROL_ENV)
+            .stdin(Stdio::null());
         Ok(command)
     }
 
@@ -238,7 +240,7 @@ pub(super) mod manager {
     }
 
     pub(in super::super) fn run(state: &Path) -> Result<(), String> {
-        Err(exec(Settings::load(state)?.command()?))
+        super::super::update::run(Settings::load(state)?.command()?)
     }
 }
 

@@ -138,6 +138,8 @@ pub mod commands;
 pub mod mcp;
 pub mod observe;
 mod providers;
+mod releases;
+pub mod update;
 
 use observe::{Action, Observation};
 
@@ -567,6 +569,7 @@ pub async fn set_name(
 #[derive(Clone, Default)]
 pub struct Hub {
     shared: Arc<Shared>,
+    drain: croffle_engine_core::drain::Drain,
 }
 
 #[derive(Default)]
@@ -587,11 +590,26 @@ struct Table {
     links: HashMap<i64, Link>,
     tasks: HashMap<u64, Task>,
     provider_outcomes: providers::Outcomes,
+    updates: HashMap<i64, update::Tracked>,
     streams: HashMap<u64, Channel>,
     /// The browser session of each target and bot used so far.
     browsers: HashMap<(browser::Target, i64), Arc<browser::Session>>,
     /// Turns of the viewers that look at a browser, by target.
     looks: HashMap<browser::Target, browser::Looks>,
+}
+
+impl Table {
+    /// Check and enqueue under the same lock as the update request.
+    fn admit_work(&mut self, node: i64, conn: u64) -> Result<(), Fault> {
+        if self
+            .updates
+            .get_mut(&node)
+            .is_some_and(|update| update.updating(conn))
+        {
+            return Err(Fault::Conflict);
+        }
+        Ok(())
+    }
 }
 
 /// The current link of one node.
@@ -840,6 +858,17 @@ enum Kick {
 }
 
 impl Hub {
+    /// Share the installation's admission gate with coding workers.
+    #[must_use]
+    pub fn with_drain(mut self, drain: croffle_engine_core::drain::Drain) -> Self {
+        self.drain = drain;
+        self
+    }
+
+    pub fn drain(&self) -> &croffle_engine_core::drain::Drain {
+        &self.drain
+    }
+
     fn table(&self) -> MutexGuard<'_, Table> {
         self.shared
             .table
@@ -1442,6 +1471,7 @@ impl Hub {
                 _ => return Err(Fault::Forbidden),
             }
             let (conn, frames) = (link.conn, link.frames.clone());
+            table.admit_work(node, conn)?;
             let mcp = scope & MCP != 0;
             let limit = if mcp { MAX_MCP_TASKS } else { MAX_TASKS };
             let counts = |expected| !matches!(expected, Expected::Watch);
@@ -1561,6 +1591,7 @@ impl Hub {
                 .filter(|link| link.scopes & SCREEN != 0)
                 .ok_or(Fault::Unavailable)?;
             let (conn, frames) = (link.conn, link.frames.clone());
+            table.admit_work(node, conn)?;
             if table.streams.values().any(|channel| channel.node == node) {
                 return Err(Fault::Conflict);
             }
@@ -1775,12 +1806,20 @@ impl Drop for Attached {
             .is_some_and(|link| link.conn == conn);
         if removed {
             table.links.remove(&self.node);
+            if table
+                .updates
+                .get(&self.node)
+                .is_some_and(|update| !update.keep_on_disconnect())
+            {
+                table.updates.remove(&self.node);
+            }
         }
         table.tasks.retain(|_, task| task.conn != conn);
         table.streams.retain(|_, channel| channel.conn != conn);
         drop(table);
         if removed && let Some(changes) = &self.changes {
             changes.publish(croffle_proto::v1::RpcMethod::NodesList);
+            changes.publish(croffle_proto::v1::RpcMethod::NodeUpdateStatus);
             changes.publish(croffle_proto::v1::RpcMethod::VaultGet);
         }
     }
@@ -2050,6 +2089,9 @@ pub async fn upgrade<S: Route>(
     response
         .headers_mut()
         .insert(MCP_HEADER, HeaderValue::from_static("1"));
+    response
+        .headers_mut()
+        .insert(node_wire::UPDATE_HEADER, HeaderValue::from_static("1"));
     if address.https() {
         response
             .headers_mut()
@@ -2083,9 +2125,23 @@ struct Connection {
 
 impl Connection {
     async fn run(&mut self, state: impl Route) -> Stop {
-        match self.serve(state).await {
-            Ok(never) => match never {},
-            Err(stop) => stop,
+        let drain = state.services().drain.clone();
+        tokio::select! {
+            biased;
+            () = drain.reconnecting() => {
+                let _ = time::timeout(
+                    croffle_engine_core::drain::CLOSE_GRACE,
+                    self.socket.send(Message::Close(Some(CloseFrame {
+                        code: 1012,
+                        reason: "reconnect".into(),
+                    }))),
+                ).await;
+                Stop::Gone
+            }
+            result = self.serve(state) => match result {
+                Ok(never) => match never {},
+                Err(stop) => stop,
+            }
         }
     }
 
@@ -2134,7 +2190,10 @@ impl Connection {
             tokio::select! {
                 frame = self.receive() => {
                     let frame = frame?;
-                    if frame.kind == "vault_catalog" {
+                    if frame.kind == "update_status" {
+                        hub.update_status(node, attached.conn, &frame.text)?;
+                        state.changes.publish(croffle_proto::v1::RpcMethod::NodeUpdateStatus);
+                    } else if frame.kind == "vault_catalog" {
                         hub.register_providers(pool, node, attached.conn, self.address.https(), &frame.data)?;
                         state.changes.publish(croffle_proto::v1::RpcMethod::VaultGet);
                         tokio::spawn(crate::vault::warm_up(pool.clone(), hub.clone(), None));

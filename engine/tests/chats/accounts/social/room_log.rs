@@ -810,10 +810,16 @@ const RECORDS: &[&str] = &[
     "crates/core/src/db/importer.rs",
     "crates/records/src/chat/branch.rs",
     "crates/records/src/chat/handoff.rs",
+    // Effect fences on ai_started and waiting markers joined to narrow views.
+    "crates/records/src/chat/recovery.rs",
     "crates/tools/src/ai/tools/images/tests/generated.rs",
     "crates/tools/src/ai/tools/schedule/device.rs",
+    // Steering writes restart flags only, never reads event text.
+    "src/chat.rs",
     "src/chat/delete.rs",
     "src/chat/fork.rs",
+    // Recovery reads message text and attachments through croffle.events.
+    "src/chat/restart.rs",
     "src/chat/rewind.rs",
     "src/chat/tree/organize.rs",
     "src/inbox.rs",

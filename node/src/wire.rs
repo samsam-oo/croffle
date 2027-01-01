@@ -17,6 +17,11 @@
 //!   sent only when the engine's upgrade response has [`HOSTNAME_HEADER`].
 //! - `ready`, engine to node: `scopes` are the granted scopes, zero while the
 //!   node waits for approval.
+//! - `update`, engine to node after `ready` and [`UPDATE_HEADER`] version 1:
+//!   zero `id`, JSON `text` `{version,force}`, both fields required.
+//! - `update_status`, node to engine with that negotiation: zero `id`, JSON
+//!   `text` `{version,platform,daemon,can_update,busy,state,target,error}`.
+//!   Update texts are 1 to 4096 bytes; every other field is empty/zero.
 //! - `task`, engine to node: positive `id` equal to the numeric JSON-RPC id;
 //!   `text` is one MCP JSON-RPC request of 1 to [`MAX_TEXT`] UTF-8 bytes.
 //! - `result`, node to engine: the task `id`; `text` is the JSON-RPC response
@@ -82,6 +87,8 @@ pub const HOSTNAME_HEADER: &str = "x-croffle-node-hostname";
 pub const MCP_HEADER: &str = "x-croffle-node-mcp";
 /// Enables provider discovery after `ready` over HTTPS.
 pub const VAULT_HEADER: &str = "x-croffle-node-vault";
+/// Explicit daemon updates; both peers must negotiate protocol version 1.
+pub const UPDATE_HEADER: &str = "x-croffle-node-update";
 
 /// Length of the `auth` node key in hexadecimal characters.
 const KEY_LEN: usize = 64;
@@ -219,6 +226,12 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
             is_mask(frame.scopes),
         ),
         "ready" => (frame.id == 0, text == 0, data == 0, is_mask(frame.scopes)),
+        "update" | "update_status" => (
+            frame.id == 0,
+            (1..=4096).contains(&text),
+            data == 0,
+            frame.scopes == 0,
+        ),
         "task" => (
             frame.id > 0,
             (1..=MAX_TEXT).contains(&text),

@@ -99,9 +99,16 @@ pub fn configured(
     Ok(Some(Arc::new(discord)))
 }
 
-/// Sessions to resume in this workspace, by connection ID and revision.
+/// Sessions to resume in this workspace, by connection ID. The supervisor
+/// forgets them when the connection is disabled, transferred or removed.
 #[derive(Default)]
-pub struct Sessions(Mutex<BTreeMap<String, (i64, Session)>>);
+pub struct Sessions(Mutex<BTreeMap<String, Replay>>);
+
+#[derive(Default)]
+struct Replay {
+    session: Option<Session>,
+    lifetime: Arc<()>,
+}
 
 /// State kept between sessions so the next one can resume.
 #[derive(Clone)]
@@ -131,6 +138,7 @@ trait Handler: Send + Sync {
 }
 
 /// One bot token and the only origins it is sent to.
+#[derive(Clone)]
 struct Link {
     client: reqwest::Client,
     token: Zeroizing<String>,
@@ -400,13 +408,16 @@ impl Handler for Room<'_> {
     }
 
     async fn message(&self, data: &Value, user: Option<&str>) -> Result<(), Fault> {
-        if data["channel_id"].as_str() != Some(self.room) {
+        let room = self.sink.room(self.room).await?;
+        if room.is_none() || data["channel_id"].as_str() != room.as_deref() {
             return Ok(());
         }
         let Some(message) = said(data, user) else {
             return Ok(());
         };
-        self.sink.accept(Some(message), None).await
+        self.sink
+            .accept_in(room.as_deref(), Some(message), None)
+            .await
     }
 }
 
@@ -441,6 +452,17 @@ impl Adapter for Discord {
         &self.room
     }
 
+    fn relink(&self, room: &str) -> Result<Arc<dyn Adapter>, Fault> {
+        if !snowflake(room) {
+            return Err(Fault::Invalid);
+        }
+        Ok(Arc::new(Self {
+            link: self.link.clone(),
+            room: room.to_owned(),
+            // Another room starts at the live Gateway, not old-room replay.
+            session: Mutex::new(None),
+        }))
+    }
     async fn receive(&self, sink: &dyn Sink) -> Result<(), Fault> {
         let mut session = self.saved().clone();
         let room = Room {
@@ -537,6 +559,8 @@ fn closed(frame: Option<CloseFrame>, session: &mut Option<Session>) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    mod reload;
+
     use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
     use axum::Router;

@@ -74,6 +74,7 @@ pub struct Slack {
 }
 
 /// The Web API; callers name the token of each call.
+#[derive(Clone)]
 struct Api {
     client: reqwest::Client,
     url: Url,
@@ -526,11 +527,13 @@ impl Slack {
     async fn session(&self, link: &mut Link, sink: &dyn Sink) -> Result<(), Fault> {
         link.hello().await?;
         while let Some(envelope) = link.next().await? {
-            if let Some(message) = envelope
-                .get("payload")
-                .and_then(|payload| incoming(payload, &self.room))
-            {
-                sink.accept(Some(message), None).await?;
+            let room = sink.room(&self.room).await?;
+            if let Some(message) = room.as_deref().and_then(|room| {
+                envelope
+                    .get("payload")
+                    .and_then(|payload| incoming(payload, room))
+            }) {
+                sink.accept_in(room.as_deref(), Some(message), None).await?;
             }
             link.ack(&envelope).await?;
         }
@@ -548,6 +551,17 @@ impl Adapter for Slack {
         &self.room
     }
 
+    fn relink(&self, room: &str) -> Result<Arc<dyn Adapter>, Fault> {
+        if !channel(room) {
+            return Err(Fault::Invalid);
+        }
+        Ok(Arc::new(Self {
+            api: self.api.clone(),
+            bot: self.bot.clone(),
+            app: self.app.clone(),
+            room: room.to_owned(),
+        }))
+    }
     async fn receive(&self, sink: &dyn Sink) -> Result<(), Fault> {
         let mut link = self.api.open(&self.app).await?;
         let result = self.session(&mut link, sink).await;
@@ -573,6 +587,8 @@ impl Adapter for Slack {
 
 #[cfg(test)]
 mod tests {
+    mod reload;
+
     use std::net::SocketAddr;
     use std::sync::Mutex;
 

@@ -116,17 +116,21 @@ pub fn mention_text(card: &str, answers: &str) -> Result<String, Fault> {
     schema::mention_text(&card, &answers)
 }
 
-// Fingerprint before dispatch, including calls with an uncertain outcome.
-// Only a continuation refuses a repeat; reads and intentional repetitions
-// within one turn keep their usual behavior.
+// Fence before dispatch. Only an inherited continuation refuses an
+// identical successful or uncertain call.
 #[derive(Default)]
 pub(super) struct Effects {
     calls: Vec<u8>,
     inherited: usize,
-    waiting: bool,
+    read_only: bool,
 }
 
 impl Focus {
+    /// An interrupted-unknown report may inspect evidence, never act again.
+    pub fn recovery_read_only(&mut self) {
+        self.effects.get_mut().read_only = true;
+    }
+
     pub fn resume_after(&mut self, calls: &[u8]) {
         let effects = self.effects.get_mut();
         effects.calls.extend_from_slice(calls);
@@ -138,18 +142,14 @@ impl Effects {
     // Serialize snapshots with the card insert and with each other, but
     // never hold the lock while the tool actually runs.
     async fn checkpoint(&self, context: &Context<'_>) -> Result<(), Fault> {
-        if self.waiting {
-            sqlx::query(
-                "UPDATE croffle.asking SET prior_calls = $2 \
-                 WHERE turn = $1 AND expires_at IS NULL AND resume_turn IS NULL \
-                   AND (status = 'pending' OR answers IS NOT NULL)",
-            )
-            .bind(context.turn)
-            .bind(&self.calls)
-            .execute(context.pool)
-            .await?;
-        }
-        Ok(())
+        crate::chat::recovery::fence(
+            context.pool,
+            context.session,
+            context.bot,
+            context.turn,
+            &self.calls,
+        )
+        .await
     }
 }
 
@@ -165,12 +165,15 @@ pub(super) async fn before_effect(
     {
         return Err(Fault::Conflict);
     }
+    if effects.calls.len() + id.len() > crate::chat::recovery::MAX_CALL_BYTES {
+        return Err(Fault::Limited);
+    }
     effects.calls.extend_from_slice(&id);
     effects.checkpoint(context).await
 }
 
-/// Undo exactly one reservation. A separate successful call with the
-/// same identity must continue to prevent replay.
+/// Remove one failed attempt, preserving any identical successful call.
+/// Checkpointing still sets restart_blocked even if no digests remain.
 pub(super) async fn failed_effect(
     context: &Context<'_>,
     focus: &Focus,
@@ -187,6 +190,37 @@ pub(super) async fn failed_effect(
         effects.checkpoint(context).await?;
     }
     Ok(())
+}
+
+/// Unlike scheduling lanes or MCP read hints, this small allowlist is an
+/// execution restriction. Unknown and malformed tools fail closed; commands,
+/// browsers, settings, channels, MCP calls and all approval paths stay blocked.
+pub(super) async fn recovery_allows(focus: &Focus, action: &str) -> bool {
+    if !focus.effects.lock().await.read_only {
+        return true;
+    }
+    let Some((verb, body)) = action.split_once(char::is_whitespace) else {
+        return false;
+    };
+    if verb == "/read" || verb.starts_with("/read@") {
+        return true;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let Some(op) = value.get("op").and_then(Value::as_str) else {
+        return false;
+    };
+    match verb {
+        "/history" | "/files" => matches!(op, "list" | "read" | "search"),
+        "/doc" => matches!(op, "read" | "search" | "context" | "history"),
+        "/thread" => op == "read",
+        "/nodes" => op == "list",
+        "/job" => matches!(op, "list" | "read"),
+        "/acp" => matches!(op, "list" | "detail" | "body"),
+        "/bots" => matches!(op, "list" | "status" | "read"),
+        _ => false,
+    }
 }
 
 /// Remembers selected answers to an earlier card and answers `{"ok":true}`, or
@@ -306,7 +340,6 @@ pub(super) async fn execute(
                     return Err(Fault::Conflict);
                 }
                 tx.commit().await?;
-                focus.effects.lock().await.waiting = false;
                 return Ok(output);
             }
             // The turn ended, and the answers went with it.
@@ -433,9 +466,7 @@ async fn request(
     events::append_in(&mut tx, context.device, event).await?;
     tx.commit().await?;
     // The scheduler starts the next call only after began().
-    if let Some(mut effects) = checkpoint {
-        effects.waiting = true;
-    }
+    drop(checkpoint);
     context.events.notify();
     context.began(0);
     Ok(Some(request))

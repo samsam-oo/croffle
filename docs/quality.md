@@ -229,7 +229,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 8 | Type check, web | `pnpm --dir web run typecheck` |
 | 9 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo nextest run --workspace --locked --no-fail-fast`, then `cargo test --workspace --locked --doc` |
 | 10 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
-| 11 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
+| 11 | Tests, image scripts, CLI installer and engine upgrades (offline) | `bash image/tests/run.sh`, `sh deploy/test-install-cli.sh`, then `bash deploy/test-upgrade-engine.sh` |
 | 12 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
 | 13 | Build, web | `pnpm --dir web run build` |
 | 14 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `CROFFLE_E2E_PART=<part> node web/e2e/demo.mjs` for every part (with the environment below) |
@@ -697,6 +697,11 @@ prints a summary of the gates that passed. Gates, in order:
   Dependencies include Python 3 for ZIP fixtures, `jq`, GNU coreutils
   and tar, `gzip`, and glibc `ldd`.
   This does not test vendor signatures, real binaries or Docker mounts.
+  The image tests also build standalone node update assets with a fake
+  toolchain and check checksums, notices and failure cleanup.
+  `bash deploy/test-upgrade-engine.sh` exercises the checked engine
+  switch and failure paths with an isolated Compose substitute. Neither
+  test installs software, publishes a release or replaces a running service.
 - **End-to-end demo (gate 14).** `web/e2e/demo.mjs` drives the built app
   in the Playwright Chromium headless shell against the release
   `croffle-engine` (with `croffle-channel` beside it), the standalone

@@ -11,6 +11,7 @@ pub mod auth;
 pub mod changes;
 pub mod config;
 pub mod db;
+pub mod drain;
 pub mod events;
 pub mod guard;
 pub mod home;
