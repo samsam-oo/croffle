@@ -216,6 +216,63 @@ function askingModes() {
     })),
   };
 }
+/** The answers each bot remembers, the newest first. */
+const answers = new Map<number, readonly object[]>();
+function answersOf(bot: number): readonly { readonly id: string }[] {
+  let kept = answers.get(bot);
+  if (kept === undefined) {
+    const given: readonly (readonly [string, unknown, number])[] = [
+      ["1박에 얼마까지 괜찮아요?", "15만 원까지", 2],
+      ["보고서는 어떤 형식으로 받을까요?", "표 먼저, 설명은 세 줄 이내로", 4],
+      ["회의는 언제가 편해요?", "오후 2시 이후", 11],
+      ["코드 리뷰는 어떤 순서로 할까요?", ["안전", "속도", "읽기 쉬움"], 13],
+      ["메일을 보내기 전에 확인할까요?", true, 15],
+      ["한 번에 몇 개까지 보여 드릴까요?", 7.5, 20],
+      ["점심 약속은 어느 동네가 좋아요?", "성수동", 24],
+      ["번역문의 말투는 어떻게 할까요?", "해요체", 31],
+      ["발표 자료의 색은요?", "흰 바탕에 검은 글자", 33],
+      ["주간 보고는 언제 받을까요?", "금요일 오전", 40],
+      ["항공권은 경유도 괜찮아요?", false, 52],
+      ["사진은 어디에 모을까요?", "‘여행’ 폴더", 400],
+    ];
+    kept = given.map(([question, answer, days], index) => ({
+      id: String(bot * 100 + index).padStart(84, "0"),
+      topic: "",
+      question,
+      answer,
+      saved_at_ms: Date.now() - days * 24 * 60 * 60_000,
+      session_id: null,
+    }));
+    answers.set(bot, kept);
+  }
+  return kept as readonly { readonly id: string }[];
+}
+function listAnswers(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") return undefined;
+  const { bot_id, limit, before } = JSON.parse(body) as {
+    bot_id: number;
+    limit: number;
+    before?: string;
+  };
+  const all = answersOf(bot_id);
+  const from =
+    before === undefined ? 0 : all.findIndex((a) => a.id === before) + 1;
+  const page = all.slice(from, from + limit);
+  return {
+    answers: page,
+    total: all.length,
+    next: from + limit < all.length ? page.at(-1)?.id : null,
+  };
+}
+function deleteAnswer(body: BodyInit | null | undefined): unknown {
+  if (typeof body !== "string") return undefined;
+  const { bot_id, id } = JSON.parse(body) as { bot_id: number; id: string };
+  answers.set(
+    bot_id,
+    answersOf(bot_id).filter((answer) => answer.id !== id),
+  );
+  return { ok: true };
+}
 function saveAsking(body: BodyInit | null | undefined): unknown {
   if (typeof body !== "string") {
     return undefined;
@@ -225,9 +282,8 @@ function saveAsking(body: BodyInit | null | undefined): unknown {
     /** Left out when the bot's remembered answers are forgotten instead. */
     mode?: unknown;
   };
-  if (mode !== undefined) {
-    asking.set(id, mode);
-  }
+  if (mode === undefined) answers.set(id, []);
+  else asking.set(id, mode);
   return { ok: true };
 }
 /** Which accounts make each bot's pictures, likewise. */
@@ -1050,6 +1106,10 @@ function ai(
       return saveApprovals(body);
     case "GET /api/ai/asking":
       return askingModes();
+    case "POST /api/ai/asking/answers":
+      return listAnswers(body);
+    case "POST /api/ai/asking/answers/delete":
+      return deleteAnswer(body);
     case "POST /api/ai/asking":
       return saveAsking(body);
     case "GET /api/ai/images":

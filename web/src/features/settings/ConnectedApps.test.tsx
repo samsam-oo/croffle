@@ -711,6 +711,7 @@ describe("a link to a part of the connected apps", () => {
       return name;
     });
     expect(routes.toSorted()).toEqual([
+      "answers",
       "app-inbox",
       "approvals",
       "asking",

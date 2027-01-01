@@ -10,6 +10,8 @@ export const IMAGES_ID = "images";
 export const APPROVALS_ID = "approvals";
 export const PERMISSIONS_ID = "permissions";
 export const ASKING_ID = "asking";
+/** Not in the page itself: a page over it has all the answers. */
+export const ANSWERS_ID = "remembered-answers";
 export const LEARNING_ID = "learning";
 export const BROWSER_PROXY_ID = "browser-proxy";
 export const DELETE_BOT_ID = "delete-bot";
@@ -26,6 +28,7 @@ export const BOT_PANELS: ReadonlyMap<string, string> = new Map([
   ["approvals", APPROVALS_ID],
   ["permissions", PERMISSIONS_ID],
   ["asking", ASKING_ID],
+  ["answers", ANSWERS_ID],
   ["learning", LEARNING_ID],
   ["browser-proxy", BROWSER_PROXY_ID],
   ["delete-bot", DELETE_BOT_ID],
