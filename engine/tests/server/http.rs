@@ -486,7 +486,7 @@ async fn domain_rpc_rejects_unexpected_metadata_and_untrusted_arguments() {
             ..base.clone()
         },
         v1::RpcInvoke {
-            scopes: 31,
+            scopes: 1,
             ..base.clone()
         },
         v1::RpcInvoke {
