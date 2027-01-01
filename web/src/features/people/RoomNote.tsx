@@ -65,12 +65,13 @@ export function RoomNote({
       "
     >
       <p
-        tabIndex={linked ? -1 : undefined}
+        tabIndex={-1}
         aria-current={linked || undefined}
         className={cn(
           `
             max-w-full rounded-xl px-3 py-0.5 text-center text-xs wrap-anywhere
-            text-muted-foreground
+            text-muted-foreground transition-shadow duration-300
+            focus-visible:outline-none
           `,
           linked && "ring-2 ring-primary",
         )}

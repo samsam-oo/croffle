@@ -8,6 +8,7 @@ import {
   type UIEvent,
 } from "react";
 
+import { focusQuietly, highlightOnce } from "../../ui";
 import {
   anchorShift,
   captureAnchors,
@@ -420,16 +421,19 @@ export function useMessageLog({
         // The keyboard goes on from the message, unless it is in use
         // elsewhere, such as in a dialog.
         const active = document.activeElement;
+        const target = entry.querySelector<HTMLElement>(
+          '[aria-current], article[tabindex="-1"]',
+        );
         if (
           active === null ||
           active === document.body ||
           element.contains(active)
         ) {
-          entry
-            .querySelector<HTMLElement>(
-              '[aria-current], article[tabindex="-1"]',
-            )
-            ?.focus({ preventScroll: true });
+          focusQuietly(target);
+        }
+        // A message marks itself; a question or an approval does not.
+        if (target !== null && !target.hasAttribute("aria-current")) {
+          highlightOnce(target);
         }
         return;
       }

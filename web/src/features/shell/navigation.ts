@@ -25,7 +25,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { browserMoved } from "../../ui";
+import { browserMoved, focusQuietly, highlightOnce } from "../../ui";
 import { MAX_MEMBERS } from "../connection/tree";
 import type { Bot } from "../connection/types";
 import type { Item } from "../inbox/api";
@@ -1149,7 +1149,11 @@ export function openChannelApprovals(): void {
     navigate("chat", chat, "push", { stays: false });
   }
   navigate("settings", null);
-  document.getElementById(CHANNEL_APPROVALS_ID)?.focus();
+  const panel = document.getElementById(CHANNEL_APPROVALS_ID);
+  if (panel !== null) {
+    focusQuietly(panel);
+    highlightOnce(panel);
+  }
 }
 
 /** The ID `value` stands for: a positive decimal without leading zeros. */

@@ -965,6 +965,31 @@
   }
 }
 
+/*
+ * What a notification, a link or a search result leads to (ui/landing.ts).
+ * Its focus ring is left out until a key is pressed, and a card that is meant
+ * has the ring of a linked message once, which fades away.
+ */
+@layer utilities {
+  [data-quiet-focus]:focus-visible:not([aria-current="true"]) {
+    outline: none;
+  }
+
+  [data-highlight][data-highlight] {
+    transition: box-shadow 300ms var(--ease-standard);
+  }
+
+  [data-highlight][data-highlight="on"] {
+    box-shadow:
+      0 0 0 2px var(--background),
+      0 0 0 4px var(--primary);
+
+    @media (forced-colors: active) {
+      outline: 2px solid Highlight;
+    }
+  }
+}
+
 /* Text fields match :focus-visible even after a tap. On a phone, deepen
  * the fill behind the native caret instead. Leave validation rings, list
  * selection and the transparent field over mention highlights alone. */

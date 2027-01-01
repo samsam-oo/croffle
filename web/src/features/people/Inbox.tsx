@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { t, tx } from "../../i18n";
-import { Button, Textarea } from "../../ui";
+import { Button, focusQuietly, highlightOnce, Textarea } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import {
   ApprovalFrame,
@@ -97,9 +97,10 @@ function Question({
 }) {
   const card = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (selected) {
-      card.current?.focus({ preventScroll: true });
-      if (typeof card.current?.scrollIntoView === "function")
+    if (selected && card.current !== null) {
+      focusQuietly(card.current);
+      highlightOnce(card.current);
+      if (typeof card.current.scrollIntoView === "function")
         card.current.scrollIntoView({ block: "start" });
     }
   }, [selected]);

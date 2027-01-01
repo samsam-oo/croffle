@@ -77,26 +77,3 @@ export function messageAt(
     ) ?? null
   );
 }
-
-/** How long the message a link opened stays marked once in sight, in milliseconds. */
-const MARKED = 4000;
-
-/**
- * Calls `done` once the message a link opened was marked for a while, from
- * when the page is in sight: a link may open in a background tab. Returns
- * what gives up on it.
- */
-export function whileMarked(done: () => void): () => void {
-  let timer: number | undefined;
-  const start = () => {
-    if (timer === undefined && document.visibilityState !== "hidden") {
-      timer = window.setTimeout(done, MARKED);
-    }
-  };
-  start();
-  document.addEventListener("visibilitychange", start);
-  return () => {
-    document.removeEventListener("visibilitychange", start);
-    window.clearTimeout(timer);
-  };
-}

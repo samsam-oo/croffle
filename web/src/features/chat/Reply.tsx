@@ -250,10 +250,14 @@ export function Reply({
       {reply.state === "failed" ? (
         <p
           aria-current={(linked && wordless) || undefined}
-          tabIndex={linked && wordless ? -1 : undefined}
+          tabIndex={-1}
           className={cn(
-            "flex items-start gap-2 px-1 text-sm text-destructive",
-            linked && wordless && "outline-2 outline-ring",
+            `
+              flex items-start gap-2 rounded-sm px-1 text-sm text-destructive
+              transition-shadow duration-300 select-text
+              focus-visible:outline-none
+            `,
+            linked && wordless && "ring-2 ring-primary",
           )}
         >
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />

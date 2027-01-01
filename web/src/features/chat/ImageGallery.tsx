@@ -71,20 +71,19 @@ export function ImageGallery({
         role="group"
         aria-label={imagesLabel(count)}
         aria-current={linked || undefined}
-        tabIndex={linked ? -1 : undefined}
+        tabIndex={-1}
         data-slot="message-images"
         className={cn(
-          "max-w-full rounded-xl",
+          `
+            max-w-full rounded-xl transition-shadow duration-300
+            focus-visible:outline-none
+          `,
           alone
             ? "flex"
             : count === 2 || count === 4
               ? "grid image-grid grid-cols-2 gap-1"
               : "grid image-grid grid-cols-3 gap-1",
-          linked &&
-            `
-              ring-2 ring-primary ring-offset-2 ring-offset-background
-              focus-visible:outline-none
-            `,
+          linked && "ring-2 ring-primary ring-offset-2 ring-offset-background",
         )}
       >
         {Array.from({ length: count }, (_, index) => {

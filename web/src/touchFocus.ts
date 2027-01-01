@@ -1,4 +1,4 @@
-import { composes } from "./ui";
+import { composes, KEY_FOCUS } from "./ui";
 
 const NAVIGATION_KEYS: Record<string, true> = {
   Tab: true,
@@ -16,21 +16,26 @@ const NAVIGATION_KEYS: Record<string, true> = {
   F10: true,
 };
 
-/** Mark direct touch before focus moves, even when a control handles the event. */
+/**
+ * Mark direct touch before focus moves, even when a control handles the event,
+ * and likewise use of the keyboard (see `focusQuietly`).
+ */
 export function trackTouchFocus(): () => void {
   const root = document.documentElement;
   const attribute = "data-touch-focus";
   const reset = () => {
     root.removeAttribute(attribute);
+    root.removeAttribute(KEY_FOCUS);
   };
   const pointer = ({ pointerType }: PointerEvent) => {
+    root.removeAttribute(KEY_FOCUS);
     root.toggleAttribute(
       attribute,
       pointerType === "touch" || pointerType === "pen",
     );
   };
   const keyboard = (event: KeyboardEvent) => {
-    if (!root.hasAttribute(attribute) || composes(event)) return;
+    if (composes(event)) return;
     const { key, target } = event;
     // Space and Return also come from the on-screen keyboard while editing.
     if (
@@ -41,7 +46,8 @@ export function trackTouchFocus(): () => void {
       ((key === "Enter" || key === " ") &&
         !(target instanceof Element && target.matches(":read-write")))
     ) {
-      reset();
+      root.removeAttribute(attribute);
+      root.setAttribute(KEY_FOCUS, "");
     }
   };
 

@@ -153,16 +153,16 @@ export function MessageFiles({
       aria-label={filesLabel(count)}
       aria-busy={!there && !loaded.failed}
       aria-current={linked || undefined}
-      tabIndex={linked ? -1 : undefined}
+      tabIndex={-1}
       data-slot="message-files"
       className={cn(
-        "flex max-w-full flex-col gap-1 rounded-xl",
+        `
+          flex max-w-full flex-col gap-1 rounded-xl transition-shadow
+          duration-300
+          focus-visible:outline-none
+        `,
         mine ? "items-end" : "items-start",
-        linked &&
-          `
-            ring-2 ring-primary ring-offset-2 ring-offset-background
-            focus-visible:outline-none
-          `,
+        linked && "ring-2 ring-primary ring-offset-2 ring-offset-background",
       )}
     >
       {Array.from({ length: count }, (_, index) => {

@@ -11,6 +11,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { engineWith } from "../../test/engine";
+import { pressTwice } from "../../test/press";
 import { ChatNotifications } from "../inbox/preferences";
 import { currentRoute, navigate } from "../shell/navigation";
 import { AskingContext } from "../chat/asking/cards";
@@ -1558,7 +1559,8 @@ describe("Shared conversation", () => {
     expect(screen.queryByText(/^Nobody can join/u)).toBeNull();
     expect(screen.queryByRole("button", { name: /invite/iu })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Start room" }));
-    await user.click(
+    await pressTwice(
+      user,
       screen.getByRole("button", { name: "Close for everyone" }),
     );
     expect(submit.mock.calls).toEqual([
@@ -1691,7 +1693,7 @@ describe("Shared conversation", () => {
     expect(submit).not.toHaveBeenCalled();
     await user.click(title);
     const leave = screen.getByRole("button", { name: "Leave chat" });
-    await user.click(leave);
+    await pressTwice(user, leave);
     expect(submit).toHaveBeenCalledExactlyOnceWith({
       op: "close",
       room: "room",

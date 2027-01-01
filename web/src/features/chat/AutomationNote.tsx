@@ -169,11 +169,15 @@ export function AutomationNote({
           }
         >
           <p
-            tabIndex={linked ? -1 : undefined}
+            tabIndex={-1}
             aria-current={linked || undefined}
             className={cn(
-              "text-sm wrap-break-word whitespace-pre-wrap text-foreground",
-              linked && "outline-2 outline-ring",
+              `
+                rounded-sm text-sm wrap-break-word whitespace-pre-wrap
+                text-foreground transition-shadow duration-300 select-text
+                focus-visible:outline-none
+              `,
+              linked && "ring-2 ring-primary",
             )}
           >
             <PlainText text={text} />
