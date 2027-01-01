@@ -11,6 +11,7 @@
 
 #[cfg(any(windows, test))]
 mod acl;
+mod acp;
 #[cfg(unix)]
 pub mod browser_service;
 pub mod cli;

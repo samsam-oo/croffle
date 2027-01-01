@@ -1032,6 +1032,8 @@ async fn serve(
     let slots = Arc::new(Semaphore::new(MAX_TASKS));
     let watches = Arc::new(Semaphore::new(MAX_WATCHES));
     let relay = Relay::new(&config.root, &config.programs, effective);
+    let mut acp = crate::acp::Workers::default();
+    let mut reap = tokio::time::interval(Duration::from_secs(30));
     // Dropped with the link, which ends every task and MCP session of it.
     let mut tasks = JoinSet::new();
     let mut deadline = Instant::now() + IDLE_TIMEOUT;
@@ -1043,6 +1045,10 @@ async fn serve(
             () = stopped(shutdown) => return Outcome::Shutdown,
             _ = &mut *writer => return Outcome::Failed(LOST),
             () = sleep_until(deadline) => return Outcome::Failed("the engine stopped responding"),
+            _ = reap.tick() => {
+                acp.expire();
+                continue;
+            }
             Some(_) = tasks.join_next() => {
                 quiet = Instant::now() + BUSY_LINGER;
                 continue;
@@ -1070,6 +1076,12 @@ async fn serve(
         };
         match frame.kind.as_str() {
             "task" => {
+                if let Some(text) = acp.serve(&config.root, effective, frame.id, &frame.text) {
+                    if tx.try_send(reply(frame.id, text, Vec::new())).is_err() {
+                        return Outcome::Failed(LOST);
+                    }
+                    continue;
+                }
                 if relay.serve(frame.id, &frame.text, &tx, &mut tasks) {
                     continue;
                 }

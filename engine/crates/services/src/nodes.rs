@@ -132,6 +132,7 @@ use crate::vault::Inventory;
 mod import;
 pub use import::bot_import;
 
+mod acp;
 pub mod browser;
 pub mod commands;
 pub mod mcp;
