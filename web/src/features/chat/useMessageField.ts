@@ -182,6 +182,7 @@ export function useMessageField<T>({
   const formatAction = (anchor: Anchor, keyboard: boolean) => ({
     label: t("menu.format"),
     icon: Type,
+    more: true,
     onSelect: () => {
       openTools(anchor, keyboard);
     },

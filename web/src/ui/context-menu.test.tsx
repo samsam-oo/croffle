@@ -143,31 +143,17 @@ afterEach(() => {
 });
 
 describe("a right click", () => {
-  it("offers on an empty place what the workspace does now", () => {
-    const newChat = vi.fn();
+  it("offers nothing on an empty place, not even the browser's menu", () => {
     function Workspace() {
-      useWorkspaceShortcut("newChat", newChat);
-      useWorkspaceShortcut("settings", vi.fn());
-      useWorkspaceShortcut("inbox", null);
+      useWorkspaceShortcut("newChat", vi.fn());
       return <main>Nothing here</main>;
     }
     show(<Workspace />);
     expect(rightClick(screen.getByText("Nothing here"))).toBe(false);
-    expect(items()).toEqual(["New chat", "Open Settings"]);
-    const item = screen.getByRole("menuitem", { name: "New chat" });
-    expect(item).toHaveAccessibleDescription("Ctrl+N / Ctrl+Shift+O");
-    fireEvent.click(item);
-    expect(newChat).toHaveBeenCalledOnce();
     expect(items()).toBeNull();
   });
 
-  it("offers to reload where there is no workspace", () => {
-    show(<main>Pair</main>);
-    expect(rightClick(screen.getByText("Pair"))).toBe(false);
-    expect(items()).toEqual(["Reload"]);
-  });
-
-  it("offers a link first in a message, and follows it as a click does", async () => {
+  it("gives a link in a message a menu of its own, and follows it as a click does", async () => {
     const user = userEvent.setup();
     const follow = vi.fn((event: { preventDefault: () => void }) => {
       event.preventDefault();
@@ -184,7 +170,7 @@ describe("a right click", () => {
     const link = screen.getByRole("link", { name: "this" });
     expect(rightClick(link)).toBe(false);
     expect(screen.getAllByRole("menu")).toHaveLength(1);
-    expect(items()).toEqual(["Open link", "Copy link address", "Quote reply"]);
+    expect(items()).toEqual(["Open link", "Copy link address"]);
     choose("Open link");
     expect(follow).toHaveBeenCalledOnce();
 
@@ -198,7 +184,7 @@ describe("a right click", () => {
 
     link.focus();
     await user.keyboard("{Shift>}{F10}{/Shift}");
-    expect(items()).toEqual(["Open link", "Copy link address", "Quote reply"]);
+    expect(items()).toEqual(["Open link", "Copy link address"]);
     await user.keyboard("{Escape}");
     expect(link).toHaveFocus();
   });
@@ -219,7 +205,7 @@ describe("a right click", () => {
     fireEvent.pointerDown(chosen, { button: 2 });
     document.getSelection()?.selectAllChildren(screen.getByText("others"));
     fireEvent.contextMenu(screen.getByText("others"));
-    expect(items()).toEqual(["Reload"]);
+    expect(items()).toBeNull();
   });
 
   it("copies code and tables as text", async () => {
@@ -266,15 +252,15 @@ describe("a right click", () => {
     const picture = screen.getByRole("button").firstElementChild;
     if (picture === null) throw new Error("no picture");
     rightClick(picture);
-    expect(items()).toEqual(["Save image", "Open image"]);
-    choose("Open image");
+    expect(items()).toEqual(["View", "Save"]);
+    choose("View");
     expect(open).toHaveBeenCalledOnce();
     vi.stubGlobal("isTauri", true);
     rightClick(picture);
-    expect(items()).toEqual(["Open image"]);
+    expect(items()).toEqual(["View"]);
     fireEvent.keyDown(document.body, { key: "Escape" });
     rightClick(screen.getByTestId("avatar"));
-    expect(items()).toEqual(["Reload"]);
+    expect(items()).toBeNull();
   });
 
   it("stays with what already took it, such as a remote screen", () => {
@@ -466,18 +452,12 @@ describe("in a dialog", () => {
     expect(dialog).toBeInTheDocument();
 
     rightClick(screen.getByText("Choose a name."));
-    expect(items()).toEqual(["Close"]);
+    expect(items()).toBeNull();
+    rightClick(field());
     const scrim = dialog.parentElement ?? document.body;
     fireEvent.pointerDown(scrim);
     fireEvent.click(scrim);
     expect(items()).toBeNull();
     expect(dialog).toBeInTheDocument();
-  });
-
-  it("closes the dialog on request", () => {
-    open();
-    rightClick(screen.getByText("Choose a name."));
-    choose("Close");
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

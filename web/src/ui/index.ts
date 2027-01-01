@@ -44,7 +44,7 @@ export {
 export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";
 export { focusQuietly, highlightOnce, KEY_FOCUS, whileMarked } from "./landing";
-export { codeSource, tableSource } from "./menu-targets";
+export { codeSource, fileSource, tableSource } from "./menu-targets";
 export {
   MOVING,
   browserMoved,

@@ -777,7 +777,7 @@ describe("Conversation", () => {
     expect(log()).not.toHaveTextContent("*");
 
     // The source, markers included, is what gets copied.
-    await pickFromKeyboard(user, bubble("Codex(코덱스)"), "Copy");
+    await pickFromKeyboard(user, bubble("Codex(코덱스)"), "Copy message");
     await expect(navigator.clipboard.readText()).resolves.toBe(reply);
   });
 
@@ -925,7 +925,7 @@ describe("Conversation", () => {
       within(message).getByRole("link", { name: "liU+200Bnk" }),
     ).toBeInTheDocument();
 
-    await pickFromKeyboard(user, message, "Copy");
+    await pickFromKeyboard(user, message, "Copy message");
     await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
 
     // The same by the shortcut.
@@ -1752,7 +1752,7 @@ describe("Conversation", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     await user.pointer({ keys: "[MouseRight]", target: bubble });
-    await user.click(screen.getByRole("menuitem", { name: "Copy" }));
+    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
 
     await expect(navigator.clipboard.readText()).resolves.toBe(
       "hiU+200Bthere\nbye",
@@ -1792,7 +1792,7 @@ describe("Conversation", () => {
     const items = () =>
       screen.getAllByRole("menuitem").map((item) => item.textContent);
     await user.pointer({ keys: "[MouseRight]", target: first });
-    expect(items()[0]).toBe("Copy");
+    expect(items()[0]).toBe("Copy message");
     await user.keyboard("{Escape}");
 
     await user.keyboard("{Control>}");
@@ -1801,7 +1801,7 @@ describe("Conversation", () => {
     fireEvent.contextMenu(second);
     await user.pointer({ keys: "[/MouseLeft]", target: second });
     await user.keyboard("{/Control}");
-    expect(items()[0]).toBe("Copy");
+    expect(items()[0]).toBe("Copy message");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
@@ -4098,8 +4098,10 @@ describe("Conversation in a group", () => {
     );
     screen.getByRole("button", { name: /^Open profile for/u }).focus();
     await user.keyboard("{Shift>}{F10}{/Shift}");
-    await user.click(screen.getByRole("menuitem", { name: "Open profile" }));
-    expect(profiles.show).toHaveBeenCalledExactlyOnceWith(1);
+    expect(
+      screen.getAllByRole("menuitem").map(({ textContent }) => textContent),
+    ).toEqual(["New chat", "Bot settings"]);
+    await user.keyboard("{Escape}");
 
     rerender(
       <ProfileContext value={profiles}>
@@ -4308,7 +4310,7 @@ describe("Conversation in a group", () => {
       throw new Error("the text is not in a message bubble");
     }
     const written = '@"Ann" @Ada check **issue #3** for @"Ann"';
-    await pickFromKeyboard(user, message, "Copy");
+    await pickFromKeyboard(user, message, "Copy message");
     await expect(navigator.clipboard.readText()).resolves.toBe(written);
   });
 
@@ -5011,12 +5013,12 @@ describe("Conversation with a guest", () => {
     ]);
     // Only a guest's name shows; the header already tells the own bot's.
     for (const own of within(log()).getAllByText("Scout")) {
-      expect(own).toHaveClass("sr-only");
+      expect(own.closest(".sr-only")).not.toBeNull();
     }
     // On its run of calls and over its words.
     expect(within(log()).getAllByText("Ada")).toHaveLength(2);
     for (const guest of within(log()).getAllByText("Ada")) {
-      expect(guest).not.toHaveClass("sr-only");
+      expect(guest.closest(".sr-only")).toBeNull();
     }
     expect(within(log()).getByText("Ann")).not.toHaveClass("sr-only");
     expect(screen.getByText("Ann is replying")).toBeInTheDocument();

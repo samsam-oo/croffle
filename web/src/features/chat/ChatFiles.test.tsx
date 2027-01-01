@@ -405,7 +405,7 @@ describe("files of a message", () => {
     expect(fetched).toEqual([]);
   });
 
-  it("copies the names of files alone, and only the words beside files", async () => {
+  it("offers to save a file and to copy its name, and only the words beside files", async () => {
     const user = userEvent.setup();
     render(
       <Conversation
@@ -417,18 +417,19 @@ describe("files of a message", () => {
       />,
     );
     const write = vi.spyOn(navigator.clipboard, "writeText");
-    const copy = async (target: Element) => {
-      fireEvent.contextMenu(target);
-      await user.click(screen.getByRole("menuitem", { name: "Copy" }));
-    };
+    const items = () =>
+      screen.getAllByRole("menuitem").map(({ textContent }) => textContent);
     const [alone, beside] = await screen.findAllByRole("button", {
       name: /a\.csv/u,
     });
-    await copy(alone ?? document.body);
-    expect(write).toHaveBeenLastCalledWith("보고서.pdf\na.csv");
+    fireEvent.contextMenu(alone ?? document.body);
+    expect(items()).toEqual(["Save", "Copy name"]);
+    await user.click(screen.getByRole("menuitem", { name: "Copy name" }));
+    expect(write).toHaveBeenLastCalledWith("a.csv");
     fireEvent.contextMenu(beside ?? document.body);
     expect(screen.queryByRole("menu")).toBeNull();
-    await copy(screen.getByText("Compare these"));
+    fireEvent.contextMenu(screen.getByText("Compare these"));
+    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
     expect(write).toHaveBeenLastCalledWith("Compare these");
   });
 });

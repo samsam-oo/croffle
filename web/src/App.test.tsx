@@ -3231,7 +3231,6 @@ describe("chat explorer", () => {
     expect(engine.send).toHaveBeenLastCalledWith(32n, "how did it go?");
   });
 
-
   it("creates a bot through the engine, then opens a new chat to it once listed", async () => {
     const user = userEvent.setup();
     const { changeTree } = pendingChange();

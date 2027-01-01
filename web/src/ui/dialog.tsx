@@ -568,7 +568,6 @@ function PanelClose({ label, disabled }: { label: string; disabled: boolean }) {
         variant="ghost"
         size="icon"
         aria-label={label}
-        data-dialog-close=""
         disabled={disabled}
         className={cn(
           "absolute",
@@ -1226,7 +1225,6 @@ function ImageDialogPanel({
               variant="ghost"
               size="icon"
               aria-label={t("common.close")}
-              data-dialog-close=""
               className={cn(FLOATING)}
             >
               <XIcon aria-hidden="true" className="size-5" />

@@ -1926,7 +1926,11 @@ describe("Conversation opened by a link to a message", () => {
       fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
       return items;
     };
-    expect(menuOf("It is noon.")).toEqual(["Reply", "Copy", "Copy link"]);
-    expect(menuOf("Checking.")).toEqual(["Copy"]);
+    expect(menuOf("It is noon.")).toEqual([
+      "Reply",
+      "Copy message",
+      "Copy link",
+    ]);
+    expect(menuOf("Checking.")).toEqual(["Copy message"]);
   });
 });

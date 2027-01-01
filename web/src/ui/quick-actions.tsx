@@ -1,4 +1,4 @@
-import type { LucideIcon } from "lucide-react";
+import { ChevronRight, type LucideIcon } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -24,9 +24,11 @@ import {
   joined,
   leftToBrowser,
   notePress,
+  ownSections,
   selectedAt,
   selects,
   targetSections,
+  type Section,
 } from "./menu-targets";
 import type { MenuEvent } from "./menu-trigger";
 import { liftOff, visiblePart, type Lift } from "./lift";
@@ -44,6 +46,8 @@ export type QuickAction = {
   readonly shortcut?: string | undefined;
   /** Begins another group, below a line. */
   readonly apart?: boolean | undefined;
+  /** Opens more to choose from, which an arrow at the right end tells. */
+  readonly more?: boolean | undefined;
 } & (
   | { readonly onSelect: () => void }
   | { readonly copy: string | (() => Promise<boolean>) }
@@ -594,6 +598,12 @@ function Popup({
                   {action.shortcut}
                 </kbd>
               )}
+              {action.more === true && !touch ? (
+                <ChevronRight
+                  aria-hidden="true"
+                  className="ml-auto size-4 shrink-0 text-muted-foreground"
+                />
+              ) : null}
             </button>
           </Fragment>
         );
@@ -718,9 +728,11 @@ export function useLongPress(): (
  * focusable with `aria-haspopup="menu"`), from a menu button's `onClick`
  * (opens under it), and from `onPointerDown` where the
  * trigger's text is selectable. `open` handles `contextmenu`, the ContextMenu
- * key and Shift+F10 and calls `getActions` only then. The menu starts with
- * what is under the pointer inside the trigger (`targetSections`): selected
- * text, a link, a picture, code, or a table; a click has none of that. A
+ * key and Shift+F10 and calls `getActions` only then. A link, a picture, a
+ * file, code or a table under the pointer inside the trigger has a menu of its
+ * own instead (`ownSections`). Under a finger, or for selected text, the menu
+ * starts with it (`targetSections`) and goes on with the actions; a click has
+ * none of that. A
  * field inside is left to the menu of the page (`ContextMenu`), and so is all
  * for which there are no actions; a right click with Shift is the browser's.
  * `getActions` hears whether there is any of it, so that what it adds can tell
@@ -778,14 +790,21 @@ export function useQuickActions(): {
         selected = "",
         focus = trigger,
       ): boolean => {
+        const beside = (sections: readonly Section[]) =>
+          sections.some((section) => section.length > 0);
+        // A link, a picture or the like has a menu of its own. Under a finger
+        // it may be all there is of a message, which then has no other.
+        const own =
+          event.type === "click" || by === "touch" || selected !== ""
+            ? []
+            : ownSections(target, trigger);
         const under =
           event.type === "click"
             ? []
             : targetSections(target, trigger, selected);
-        const actions = joined([
-          ...under,
-          getActions(under.some((section) => section.length > 0)),
-        ]);
+        const actions = joined(
+          beside(own) ? own : [...under, getActions(beside(under))],
+        );
         if (actions.length === 0) {
           return false;
         }

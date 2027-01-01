@@ -3,7 +3,7 @@ import { FileText, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useT, type PlainKey } from "../../i18n";
-import { Button, cn } from "../../ui";
+import { Button, cn, fileSource } from "../../ui";
 import {
   isPendingId,
   type ChatFile,
@@ -170,6 +170,9 @@ export function MessageFiles({
         return (
           <Button
             key={index}
+            ref={
+              there && file !== undefined ? fileSource(file.name) : undefined
+            }
             variant="ghost"
             aria-keyshortcuts={
               onQuickActions === undefined ? undefined : "Shift+F10"

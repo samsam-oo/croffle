@@ -165,6 +165,13 @@ async function write(user: UserEvent, at: HTMLElement, text: string) {
   await user.paste(text);
 }
 
+/** Edits the message `text` from the bar below it. */
+async function pickEdit(user: UserEvent, text: string) {
+  await user.hover(within(log()).getByText(text));
+  // Nothing is laid out here, so the way to the bar would leave the message.
+  fireEvent.click(within(log()).getByRole("button", { name: "Edit" }));
+}
+
 /** The entry of the message `text`, not of one that quotes it. */
 function entryOf(text: string): HTMLElement {
   const entry = within(log()).getAllByText(text)[0]?.closest("li");
@@ -191,7 +198,7 @@ describe("editing a message", () => {
   it("takes it back, then sends the new text once as the same answer, and keeps the draft", async () => {
     const { user, branches, send } = setup();
     await write(user, field(), "My draft");
-    await pick(user, "Fix the image.", "Edit");
+    await pickEdit(user, "Fix the image.");
 
     expect(editor()).toHaveValue("Fix the image.");
     expect(editor()).toHaveFocus();
@@ -243,7 +250,7 @@ describe("editing a message", () => {
       bots: [bot, { id: 2, name: "Scout", sessionId: 20n }],
       events: [event(1, "user", "Original.")],
     });
-    await pick(user, "Original.", "Edit");
+    await pickEdit(user, "Original.");
     const input = editor() as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "앞@뒤" } });
     input.setSelectionRange(2, 2);
@@ -268,7 +275,7 @@ describe("editing a message", () => {
   it("stays open with its text when the engine refuses", async () => {
     const { user, branches, send } = setup();
     branches.rewind.mockRejectedValue(conflict());
-    await pick(user, "Fix the image.", "Edit");
+    await pickEdit(user, "Fix the image.");
     await write(user, editor(), " Quickly.");
     await user.keyboard("{Enter}");
 
@@ -288,7 +295,7 @@ describe("editing a message", () => {
   it("keeps the new text as a message not sent when only the sending fails", async () => {
     const { user, send, holdSend } = setup();
     send.mockReturnValue(false);
-    await pick(user, "Fix the image.", "Edit");
+    await pickEdit(user, "Fix the image.");
     await write(user, editor(), " Quickly.");
     await user.keyboard("{Enter}");
 
@@ -303,7 +310,7 @@ describe("editing a message", () => {
 
   it("closes when another device takes the message back, and keeps what was written", async () => {
     const { user, show } = setup();
-    await pick(user, "Thanks.", "Edit");
+    await pickEdit(user, "Thanks.");
     await write(user, editor(), " A lot.");
     show([...LOG.slice(0, 3), event(101, "chat_rewound", "4:4")]);
 
@@ -524,6 +531,6 @@ describe("forks", () => {
     await user.keyboard("{Shift>}{F10}{/Shift}");
     expect(
       screen.getAllByRole("menuitem").map((entry) => entry.textContent),
-    ).toEqual(["Reply", "Copy", "Copy link"]);
+    ).toEqual(["Reply", "Copy message", "Copy link"]);
   });
 });

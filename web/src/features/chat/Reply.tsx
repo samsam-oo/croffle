@@ -10,7 +10,7 @@ import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { usePacedLength } from "./paced";
-import { RowAvatar } from "./RowAvatar";
+import { RowAvatar, WithBotMenu } from "./RowAvatar";
 import { providerNames, replyErrorMessage } from "./text";
 import type { Reply as ReplyData } from "./timeline";
 
@@ -200,7 +200,7 @@ export function Reply({
     >
       {start ? (
         <Sender mine={false} shown={named}>
-          {name}
+          <WithBotMenu bot={bot}>{name}</WithBotMenu>
           {streaming ? (
             <span className="sr-only"> · {t("chat.reply.writing")}</span>
           ) : null}

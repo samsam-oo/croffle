@@ -1,16 +1,5 @@
-import {
-  Inbox,
-  Keyboard,
-  RotateCw,
-  Search,
-  Settings,
-  SquarePen,
-  X,
-  type LucideIcon,
-} from "lucide-react";
 import { useEffect } from "react";
 
-import { t } from "../i18n";
 import { haptic } from "../ios";
 import { fieldActions } from "./field-actions";
 import {
@@ -22,6 +11,7 @@ import {
   leftToBrowser,
   linkSections,
   notePress,
+  ownSections,
   selectedAt,
   targetSections,
   type Section,
@@ -29,12 +19,6 @@ import {
 import type { MenuEvent } from "./menu-trigger";
 import type { Anchor } from "./place";
 import { useMenu } from "./quick-actions";
-import {
-  shortcutCommand,
-  shortcutLabel,
-  workspaceAction,
-  type WorkspaceShortcut,
-} from "./shortcuts";
 
 /** What `addMenuActions` was given for an event on its way to the page. */
 const added = new WeakMap<Event, readonly (() => Section)[]>();
@@ -52,85 +36,14 @@ export function addMenuActions(
   added.set(nativeEvent, [...(added.get(nativeEvent) ?? []), getActions]);
 }
 
-/** What an empty place of the workspace offers. */
-const WORKSPACE: readonly (readonly [WorkspaceShortcut, LucideIcon])[] = [
-  ["newChat", SquarePen],
-  ["searchChats", Search],
-  ["inbox", Inbox],
-  ["settings", Settings],
-  ["shortcuts", Keyboard],
-];
-
-function workspaceActions(): Section {
-  return WORKSPACE.flatMap(([name, icon]) => {
-    const onSelect = workspaceAction(name);
-    return onSelect === null
-      ? []
-      : [
-          {
-            label: t(shortcutCommand(name).title),
-            icon,
-            shortcut: shortcutLabel(name),
-            onSelect,
-          },
-        ];
-  });
-}
-
-/** Closes `dialog` by its own button, or by Escape if it has none. */
-function closeActions(dialog: HTMLElement): Section {
-  const button =
-    dialog.querySelector<HTMLElement>("[data-dialog-close]") ??
-    dialog.querySelector<HTMLElement>('[data-slot="dialog-close"]');
-  if (button?.matches(":disabled") === true) {
-    return [];
-  }
-  return [
-    {
-      label: t("common.close"),
-      icon: X,
-      onSelect: () => {
-        if (button !== null) {
-          button.click();
-        } else {
-          dialog.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key: "Escape",
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-        }
-      },
-    },
-  ];
-}
-
-/** Where nothing else is, there is still a menu. */
-function emptyActions(dialog: HTMLElement | null): Section {
-  const actions = dialog === null ? workspaceActions() : closeActions(dialog);
-  return actions.length > 0
-    ? actions
-    : [
-        {
-          label: t("menu.reload"),
-          icon: RotateCw,
-          onSelect: () => {
-            window.location.reload();
-          },
-        },
-      ];
-}
-
 /**
  * The menu of the whole page, instead of the browser's or the app window's.
  * Render it once. It opens on every right click, the Menu key and Shift+F10
  * that nothing before it handled (`preventDefault`), as a message, a chat row
- * or a remote screen does: with what is under the pointer, what is added
- * there (`addMenuActions`), or else what the workspace or the open dialog
- * offers. Shift with a right click leaves a browser its own menu. So does a
- * long press anywhere but on a link or a picture, as the phone's handles for
- * text come with it.
+ * or a remote screen does: with what is under the pointer and what is added
+ * there (`addMenuActions`). An empty place has no menu at all. Shift with a
+ * right click leaves a browser its own menu. So does a long press anywhere but
+ * on a link or a picture, as the phone's handles for text come with it.
  */
 export function ContextMenu() {
   const { show, notify, menu } = useMenu();
@@ -151,7 +64,9 @@ export function ContextMenu() {
           ? [fieldActions(field, notify)]
           : by === "touch"
             ? linkSections(target, null)
-            : targetSections(target, null, selected);
+            : selected === ""
+              ? ownSections(target, null)
+              : targetSections(target, null, selected);
       if (by === "touch" && own.every((section) => section.length === 0)) {
         return;
       }
@@ -161,11 +76,14 @@ export function ContextMenu() {
         ...own,
         ...(added.get(event) ?? []).map((getActions) => getActions()),
       ]);
+      if (actions.length === 0) {
+        return;
+      }
       // A right press that kept the selection may not have focused it.
       field?.focus({ preventScroll: true });
       const focused = document.activeElement;
       show({
-        actions: actions.length > 0 ? actions : emptyActions(dialog),
+        actions,
         trigger: focused instanceof HTMLElement ? focused : document.body,
         layer: dialog ?? document.body,
         anchor,
