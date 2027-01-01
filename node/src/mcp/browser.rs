@@ -1940,42 +1940,47 @@ mod tests {
                     .gate
                     .want(Some(Proxy::parse(&value).expect(server)));
             };
-            want(121, "http://10.0.0.5:8080", None);
-            want(122, "socks5://10.0.0.6:1080", None);
-            want(123, "http://10.0.0.7:8080", Some("hunter2"));
-            let direct = arguments(120).await;
+            want(921, "http://10.0.0.5:8080", None);
+            want(922, "socks5://10.0.0.6:1080", None);
+            want(923, "http://10.0.0.7:8080", Some("hunter2"));
+            let direct = arguments(920).await;
             assert!(direct.starts_with("--host-resolver-rules=MAP localhost ~NOTFOUND,"));
             assert!(!direct.contains("proxy") && !direct.contains("MAP * "));
-            let first = arguments(121).await;
+            let first = arguments(921).await;
             assert!(first.contains("\n--proxy-server=http://10.0.0.5:8080\n"));
             assert!(
                 first.starts_with("--host-resolver-rules=MAP 10.0.0.5 10.0.0.5,MAP * ~NOTFOUND\n")
             );
-            let second = arguments(122).await;
+            let second = arguments(922).await;
             assert!(second.contains("\n--proxy-server=socks5://10.0.0.6:1080\n"));
             // Not even agent-browser learns a password.
-            let third = arguments(123).await;
+            let third = arguments(923).await;
             assert!(third.contains("\n--proxy-server=http://croffle-proxy.invalid:"));
             assert!(third.contains("=MAP croffle-proxy.invalid 127.0.0.1,MAP * ~NOTFOUND\n"));
             let env = fake.read("env");
             assert!(!env.contains("hunter2") && !env.contains("10.0.0.7"));
 
-            // A Chrome that runs on the profile of 121.
-            let profile = fake.dir.path().join("121/profile");
+            // A Chrome that runs on the profile of 921.
+            let profile = fake.dir.path().join("921/profile");
             let mut chrome = std::process::Command::new("sh")
-                .args(["-c", "sleep 60; :"])
+                .args(["-c", "echo; read -r _"])
                 .arg(&profile)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
                 .spawn()
                 .expect("process");
+            // `spawn` may return before /proc shows the new command line.
+            let started = chrome.stdout.as_mut().expect("output");
+            std::io::Read::read_exact(started, &mut [0]).expect("started");
             let lock = profile.join("SingletonLock");
             std::os::unix::fs::symlink(format!("host-{}", chrome.id()), &lock).expect("lock");
-            want(121, "http://10.0.0.8:8080", None);
-            assert_eq!(arguments(121).await, first);
-            turn(121).gate.want(None);
-            assert_eq!(arguments(121).await, first);
+            want(921, "http://10.0.0.8:8080", None);
+            assert_eq!(arguments(921).await, first);
+            turn(921).gate.want(None);
+            assert_eq!(arguments(921).await, first);
             chrome.kill().expect("end");
             chrome.wait().expect("ended");
-            assert_eq!(arguments(121).await, direct);
+            assert_eq!(arguments(921).await, direct);
         }
 
         #[tokio::test]
