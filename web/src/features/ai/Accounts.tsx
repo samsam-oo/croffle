@@ -148,6 +148,12 @@ export function Accounts({
   } | null>(null);
   const [failure, setFailure] = useState<Failed | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  /** A new name, shown until the accounts are loaded again. */
+  const [renamed, setRenamed] = useState<{
+    readonly id: number;
+    readonly label: string;
+    readonly before: readonly api.Account[];
+  } | null>(null);
 
   /** What the address opened last, and the accounts known at that moment. */
   const [arrival, setArrival] = useState({ openId, openView, accounts });
@@ -299,7 +305,8 @@ export function Accounts({
     }
     run(account.id, "rename", async () => {
       await api.renameAccount(engineKey, account.id, name);
-      await refresh();
+      setRenamed({ id: account.id, label: name, before: accounts });
+      changed();
       closeRow("replace");
       return t("accounts.renamed", { name });
     });
@@ -316,8 +323,16 @@ export function Accounts({
   };
 
   const locked = pending !== null || signing !== null;
+  const shown =
+    renamed?.before !== accounts
+      ? accounts
+      : accounts.map((account) =>
+          account.id === renamed.id
+            ? { ...account, label: renamed.label }
+            : account,
+        );
   const ordered = PROVIDERS.flatMap((provider) =>
-    accounts.filter((account) => account.provider === provider),
+    shown.filter((account) => account.provider === provider),
   );
 
   return (

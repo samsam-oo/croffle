@@ -771,7 +771,6 @@ export function EditServer({
   draft,
   signedIn,
   saving,
-  saved,
   onDraft,
   onSave,
 }: {
@@ -785,17 +784,12 @@ export function EditServer({
   readonly signedIn: boolean;
   /** This form is being saved. */
   readonly saving: boolean;
-  /** The last change was saved. */
-  readonly saved: boolean;
   readonly onDraft: (draft: ServerDraft) => void;
   readonly onSave: ServerFormProps["onSubmit"];
 }) {
   const name = draft.name ?? server.name;
   const connection = draft.connection ?? connectionOf(server);
-  const { changed, moved } = draftState(nodes, server, draft);
-  let status = "";
-  if (saving) status = t("mcp.saving");
-  else if (saved && !changed) status = t("mcp.saved");
+  const { moved } = draftState(nodes, server, draft);
   return (
     <ServerForm
       id={id}
@@ -829,7 +823,7 @@ export function EditServer({
           empty:-mt-4
         "
       >
-        {status}
+        {saving ? t("mcp.saving") : ""}
       </p>
     </ServerForm>
   );

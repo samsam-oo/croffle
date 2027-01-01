@@ -2630,6 +2630,22 @@ describe("Friends", () => {
     expect(window.location.pathname).toBe("/chats/people");
   });
 
+  it("says in the open question why a bot is still shared", async () => {
+    const { user, stopSharing } = await openAccess([research]);
+    await user.click(stopSharing("Inbox"));
+    const dialog = within(screen.getByRole("dialog"));
+    vi.stubGlobal("fetch", (path: string, init: RequestInit) =>
+      path === "/api/social" && typeof init.body === "string"
+        ? Promise.resolve(new Response(null, { status: 503 }))
+        : directory(path),
+    );
+    await user.click(dialog.getByRole("button", { name: "Stop sharing" }));
+    expect(await dialog.findByRole("alert")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await user.click(stopSharing("Inbox"));
+    expect(within(screen.getByRole("dialog")).queryByRole("alert")).toBeNull();
+  });
+
   it("keeps Message and Ask available without offering to share an empty roster", async () => {
     fake.set(makeEngine({ bots: [], tree: { chats: [], folders: [] } }));
     const { pane } = await openAccess([], []);

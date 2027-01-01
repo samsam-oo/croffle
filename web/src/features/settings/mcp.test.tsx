@@ -1889,6 +1889,13 @@ describe("editing an MCP server", () => {
     await user.type(input, text);
   }
 
+  /** What was saved closes its dialog. */
+  async function closed() {
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  }
+
   it("renames a server at its unchanged address and keeps its sign-in", async () => {
     engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", [])];
     engine.signIns.set(idOf(0), {
@@ -1921,27 +1928,31 @@ describe("editing an MCP server", () => {
     act(() => {
       form?.requestSubmit();
     });
-    expect(await dialog.findByText("Saved.")).toBeInTheDocument();
+    await closed();
     expect(changes()).toEqual([
       { op: "update", id: idOf(0), name: "DOCS", url: DOCS_URL },
     ]);
-    expect(await dialogOf("DOCS")).toBeInTheDocument();
-    expect(name).toHaveValue("DOCS");
-    expect(saveButton(dialog)).toBeDisabled();
-    expect(dialog.queryByText(WARNING)).toBeNull();
     expect(engine.servers[0]?.bot_ids).toEqual([1]);
+    const row = await rowButton("DOCS", "Signed in");
+    expect(row).toHaveFocus();
+  });
 
+  it("asks before an edit that was not saved goes", async () => {
+    engine.servers = [stored(1, "Docs", [1])];
+    const user = userEvent.setup();
+    render(<Page />);
+    const dialog = await openEdit(user, "Docs");
+    const name = field(dialog, "Server name");
     await user.type(name, "2");
-    expect(dialog.queryByText("Saved.")).toBeNull();
     await user.keyboard("{Escape}");
     await user.click(
       await screen.findByRole("button", { name: "Keep editing" }),
     );
-    expect(name).toHaveValue("DOCS2");
+    expect(name).toHaveValue("Docs2");
     // Nothing is lost anymore.
     await user.type(name, "{Backspace}");
-    await closeDialog(user, "DOCS");
-    expect(await rowButton("DOCS", "Signed in")).toBeInTheDocument();
+    await closeDialog(user, "Docs");
+    expect(changes()).toEqual([]);
   });
 
   it("says that another address ends the sign-in, then shows it ended", async () => {
@@ -1971,14 +1982,13 @@ describe("editing an MCP server", () => {
 
     await retype(user, url, `${DOCS_URL}/v2`);
     await user.click(saveButton(dialog));
-    expect(await dialog.findByText("Saved.")).toBeInTheDocument();
+    await closed();
     expect(changes()).toEqual([
       { op: "update", id: idOf(0), name: "Docs", url: `${DOCS_URL}/v2` },
     ]);
-    expect(dialog.queryByText(WARNING)).toBeNull();
-    await user.click(dialog.getByRole("button", { name: "Sign-in" }));
+    const again = within(await openSignIn(user, "Docs"));
     expect(
-      await dialog.findByRole("button", { name: "Start sign-in" }),
+      await again.findByRole("button", { name: "Start sign-in" }),
     ).toBeInTheDocument();
   });
 
@@ -1997,11 +2007,11 @@ describe("editing an MCP server", () => {
     await user.type(field(opened, "Endpoint URL"), "/v2");
     expect(opened.getByText(WARNING)).toBeInTheDocument();
     await user.click(saveButton(opened));
-    await opened.findByText("Saved.");
-    await user.click(opened.getByRole("button", { name: "Sign-in" }));
-    expect(opened.queryByRole("link")).toBeNull();
+    await closed();
+    const again = within(await openSignIn(user, "Docs"));
+    expect(again.queryByRole("link")).toBeNull();
     expect(
-      await opened.findByRole("button", { name: "Start sign-in" }),
+      await again.findByRole("button", { name: "Start sign-in" }),
     ).toBeEnabled();
   });
 
@@ -2023,7 +2033,7 @@ describe("editing an MCP server", () => {
     await user.type(field(dialog, "Command"), "npx");
     await user.type(field(dialog, "Arguments"), "-y{Enter}docs");
     await user.click(saveButton(dialog));
-    expect(await dialog.findByText("Saved.")).toBeInTheDocument();
+    await closed();
     expect(changes()).toEqual([
       {
         op: "update",
@@ -2034,11 +2044,8 @@ describe("editing an MCP server", () => {
       },
     ]);
     // Only the engine signs in.
-    expect(dialog.queryByRole("button", { name: "Sign-in" })).toBeNull();
-    expect(dialog.getByRole("button", { name: "Edit" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    const again = await openEdit(user, "Docs");
+    expect(again.queryByRole("button", { name: "Sign-in" })).toBeNull();
   });
 
   it.each([
@@ -2056,7 +2063,7 @@ describe("editing an MCP server", () => {
       expect(dialog.queryByRole("alert")).toBeNull();
       await retype(user, field(dialog, "Server name"), "Papers");
       await user.click(saveButton(dialog));
-      await dialog.findByText("Saved.");
+      await closed();
       const renamed = {
         op: "update",
         id: idOf(0),
@@ -2066,9 +2073,10 @@ describe("editing an MCP server", () => {
       };
       expect(changes()).toEqual([renamed]);
 
-      await retype(user, field(dialog, "Command"), "uvx");
-      await user.click(saveButton(dialog));
-      expect(dialog.getByRole("alert")).toHaveTextContent(/node/iu);
+      const again = await openEdit(user, "Papers");
+      await retype(user, field(again, "Command"), "uvx");
+      await user.click(saveButton(again));
+      expect(again.getByRole("alert")).toHaveTextContent(/node/iu);
       expect(changes()).toEqual([renamed]);
     },
   );
@@ -2082,7 +2090,7 @@ describe("editing an MCP server", () => {
     const dialog = await openEdit(user, "Notes");
     await retype(user, field(dialog, "Server name"), "Diary");
     await user.click(saveButton(dialog));
-    await dialog.findByText("Saved.");
+    await closed();
     const renamed = {
       op: "update",
       id: idOf(0),
@@ -2092,9 +2100,10 @@ describe("editing an MCP server", () => {
     };
     expect(changes()).toEqual([renamed]);
 
-    await user.type(field(dialog, "Endpoint URL"), "2");
-    await user.click(saveButton(dialog));
-    expect(dialog.getByRole("alert")).toHaveTextContent(
+    const again = await openEdit(user, "Diary");
+    await user.type(field(again, "Endpoint URL"), "2");
+    await user.click(saveButton(again));
+    expect(again.getByRole("alert")).toHaveTextContent(
       "Start the URL with http:// or https://.",
     );
     expect(changes()).toEqual([renamed]);
@@ -2136,7 +2145,7 @@ describe("editing an MCP server", () => {
     await user.click(dialog.getByRole("button", { name: "Bot access" }));
     await user.click(dialog.getByRole("button", { name: "Edit" }));
     await user.click(saveButton(dialog));
-    await dialog.findByText("Saved.");
+    await closed();
     expect(changes()).toHaveLength(2);
     expect(engine.servers[0]).toMatchObject({
       name: "Manual",
@@ -2181,6 +2190,8 @@ describe("editing an MCP server", () => {
       "update",
       "assign",
     ]);
+    // Going on in another section, the user keeps the dialog.
+    expect(await dialogOf("Manual")).toBeInTheDocument();
   });
 
   it("shows another device's change except in what was typed here", async () => {
@@ -2205,7 +2216,7 @@ describe("editing an MCP server", () => {
     });
     expect(field(dialog, "Server name")).toHaveValue("Mine");
     await user.click(saveButton(dialog));
-    await dialog.findByText("Saved.");
+    await closed();
     // A rename never brings the older address back.
     expect(changes()).toEqual([
       { op: "update", id: idOf(0), name: "Mine", url: `${DOCS_URL}/v3` },

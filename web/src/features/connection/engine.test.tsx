@@ -5138,6 +5138,34 @@ describe("chat tree", () => {
     ]);
   });
 
+  it("shows a new name and a new folder before the tree is read again", async () => {
+    const reply = (title: string) =>
+      treeReply([chatRow(1), chatRow(4, { title })]);
+    route("GET", TREE, 200, reply("Team"));
+    route("POST", TREE, 200, `{"id":4}`);
+    const { engine, state } = await online();
+    const titles = () => state().tree?.chats.map(({ title }) => title);
+    route("GET", TREE, 503, `{"error":"unavailable"}`);
+    await expect(
+      engine.changeTree({ op: "rename", kind: "chat", id: 4, title: "Plans" }),
+    ).resolves.toBe(4);
+    expect(titles()).toContain("Plans");
+    await expect(
+      engine.changeTree({ op: "folder", title: "Work" }),
+    ).resolves.toBe(4);
+    expect(state().tree?.folders).toContainEqual({
+      id: 4,
+      title: "Work",
+      archived: false,
+    });
+    route("GET", TREE, 200, reply("As the engine has it"));
+    engine.refresh();
+    await vi.waitFor(() => {
+      expect(titles()).toContain("As the engine has it");
+    });
+    expect(state().tree?.folders).toEqual([]);
+  });
+
   it("resolves an organize to its undo ID, or 0 when nothing changed", async () => {
     const { engine, state } = await online();
     const before = calls.length;

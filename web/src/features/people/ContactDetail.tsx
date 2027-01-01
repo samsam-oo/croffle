@@ -109,6 +109,7 @@ function ShareBots({
   const wide = useWide();
   const trigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState<readonly Choice[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const filter = usePickerSearch(wide, selected?.length ?? 0);
   if (selected === null && choices.length === 0) return null;
 
@@ -159,15 +160,19 @@ function ShareBots({
     });
   }
   async function share(selection: readonly Choice[]) {
+    setProblem(null);
     try {
-      await api.social({
-        op: "grant",
-        user: contact.id,
-        bot_ids: selection.map(({ id }) => id),
-      });
+      await api.social(
+        {
+          op: "grant",
+          user: contact.id,
+          bot_ids: selection.map(({ id }) => id),
+        },
+        setProblem,
+      );
       setSelected((current) => (current === selection ? null : current));
     } catch {
-      // The workspace reports the error; keep the selection for review.
+      // `setProblem` tells why here; keep the selection for review.
     }
   }
   return (
@@ -181,6 +186,7 @@ function ShareBots({
           disabled={api.busy}
           onClick={() => {
             filter.searchFor("");
+            setProblem(null);
             setSelected([]);
           }}
         >
@@ -257,6 +263,10 @@ function ShareBots({
               {stale && !api.busy ? (
                 <p role="alert" className="pb-2 text-base text-destructive">
                   {t("people.share.changed")}
+                </p>
+              ) : problem !== null ? (
+                <p role="alert" className="pb-2 text-base text-destructive">
+                  {problem}
                 </p>
               ) : null}
               <div className="grid grid-cols-2 gap-2">
