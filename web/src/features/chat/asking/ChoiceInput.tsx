@@ -13,6 +13,7 @@ import {
 import { BotAvatar } from "../../bots/BotAvatar";
 import { useMessageImages } from "../images";
 import { PlainText } from "../PlainText";
+import { Thumbnail } from "../Thumbnail";
 import { Enlarge, ScreenPicture } from "./Picture";
 import type { Option, Presentation, Question } from "./types";
 import { picksOf, valueOf, type WidgetProps } from "./widget";
@@ -189,7 +190,7 @@ function ImageChoices({
   const t = useT();
   const { image_cursor: cursor } = question;
   const count = Math.max(0, ...options.map(({ image = -1 }) => image + 1));
-  const { urls, retry } = useMessageImages(
+  const { images, retry } = useMessageImages(
     { key: deviceKey },
     BigInt(cursor ?? 0),
     count,
@@ -204,47 +205,56 @@ function ImageChoices({
     >
       {options.map((option) => {
         const { image } = option;
-        const url =
-          image === undefined || cursor === undefined ? null : urls.get(image);
+        const shown =
+          image === undefined || cursor === undefined
+            ? null
+            : images.get(image);
+        const missing = (
+          <span
+            className="
+              flex aspect-square w-full items-center justify-center rounded-t-lg
+              bg-surface-sunken text-muted-foreground
+            "
+          >
+            {shown === null ? (
+              <ImageOff aria-hidden="true" className="size-5" />
+            ) : (
+              <LoaderCircle
+                aria-hidden="true"
+                className="size-5 sign-in-spinner"
+              />
+            )}
+          </span>
+        );
         return choice(option, {
           className: "justify-start",
           cover:
-            typeof url === "string" ? (
-              <img
-                src={url}
-                alt=""
+            shown === null || shown === undefined ? (
+              missing
+            ) : (
+              <Thumbnail
+                decorative
+                image={shown}
                 className="
                   aspect-square w-full rounded-t-lg bg-surface-sunken
                   object-contain
                 "
-              />
-            ) : (
-              <span
-                className="
-                  flex aspect-square w-full items-center justify-center
-                  rounded-t-lg bg-surface-sunken text-muted-foreground
-                "
               >
-                {url === null ? (
-                  <ImageOff aria-hidden="true" className="size-5" />
-                ) : (
-                  <LoaderCircle
-                    aria-hidden="true"
-                    className="size-5 sign-in-spinner"
-                  />
-                )}
-              </span>
+                {missing}
+              </Thumbnail>
             ),
           overlay:
-            typeof url === "string" ? (
+            shown !== null && shown !== undefined ? (
               <Enlarge
-                url={url}
+                url={shown.url}
                 name={t("chatAsking.picture.of", { option: option.label })}
                 label={t("chatAsking.picture.openOf", {
                   option: option.label,
                 })}
               />
-            ) : url === null && image !== undefined && cursor !== undefined ? (
+            ) : shown === null &&
+              image !== undefined &&
+              cursor !== undefined ? (
               <Button
                 variant="secondary"
                 size="sm"

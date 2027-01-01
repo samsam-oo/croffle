@@ -8,10 +8,11 @@ import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { picture } from "../browser/session";
 import { invoke } from "../connection/domainRpc";
 import { RequestError } from "../connection/http";
-import { MAX_IMAGE_BYTES, type Engine } from "../connection";
+import { MAX_IMAGE_BYTES, type Engine, type SentImage } from "../connection";
 import { dataUrl } from "../connection/dataUrl";
+import { keepAs } from "./thumbnails";
 
-const NONE: ReadonlyMap<number, string | null> = new Map();
+const NONE: ReadonlyMap<number, SentImage | null> = new Map();
 
 /** The waits before asking again for what another server has yet to bring. */
 const WAITS_MS = [1000, 1000, 2000, 3000, 5000, 8000, 13_000, 21_000];
@@ -89,10 +90,10 @@ export async function chatImage(
 
 export interface MessageImages {
   /**
-   * The `data:` URL of each image by its index, null for one that could not
-   * be loaded; one still on its way is left out.
+   * Each image by its index, null for one that could not be loaded; one still
+   * on its way is left out.
    */
-  readonly urls: ReadonlyMap<number, string | null>;
+  readonly images: ReadonlyMap<number, SentImage | null>;
   /** Loads an image that failed again. */
   readonly retry: (index: number) => void;
 }
@@ -109,9 +110,9 @@ export function useMessageImages(
   active: boolean,
 ): MessageImages {
   const scope = active && key !== "" ? [key, log, cursor].join(":") : "";
-  const [held, setHeld] = useState({ scope, urls: NONE });
+  const [held, setHeld] = useState({ scope, images: NONE });
   if (held.scope !== scope) {
-    setHeld({ scope, urls: NONE });
+    setHeld({ scope, images: NONE });
   }
   const load = useRef<((index: number) => void) | null>(null);
 
@@ -126,11 +127,11 @@ export function useMessageImages(
       const own = new AbortController();
       asked.set(index, own);
       const signal = AbortSignal.any([abort.signal, own.signal]);
-      const settle = (url: string | null) => {
+      const settle = (image: SentImage | null) => {
         if (!signal.aborted) {
           setHeld((current) =>
             current.scope === scope
-              ? { scope, urls: new Map(current.urls).set(index, url) }
+              ? { scope, images: new Map(current.images).set(index, image) }
               : current,
           );
         }
@@ -142,7 +143,14 @@ export function useMessageImages(
           settle(null);
         },
       )
-        .then(dataUrl)
+        .then(async (image) => {
+          keepAs(
+            image,
+            `${key}:${String(log)}`,
+            `${String(cursor)}:${String(index)}`,
+          );
+          return { image, url: await dataUrl(image) };
+        })
         .then(settle, () => {
           settle(null);
         });
@@ -155,15 +163,15 @@ export function useMessageImages(
       load.current = null;
       abort.abort();
     };
-  }, [scope, key, cursor, count]);
+  }, [scope, key, log, cursor, count]);
 
   return {
-    urls: held.scope === scope ? held.urls : NONE,
+    images: held.scope === scope ? held.images : NONE,
     retry: (index) => {
       setHeld((current) => {
-        const urls = new Map(current.urls);
-        urls.delete(index);
-        return { ...current, urls };
+        const images = new Map(current.images);
+        images.delete(index);
+        return { ...current, images };
       });
       load.current?.(index);
     },

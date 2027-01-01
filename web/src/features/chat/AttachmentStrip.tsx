@@ -7,6 +7,7 @@ import type { AttachedFile, Attachment } from "./attachments";
 import { ImageViewer } from "./ImageViewer";
 import { FileLabel } from "./MessageFiles";
 import { fileSize } from "./text";
+import { Thumbnail } from "./Thumbnail";
 
 /** `keyboard`: by a key, so the focus was on the button that goes. */
 type OnRemove = (id: number, keyboard: boolean) => void;
@@ -81,7 +82,7 @@ export function AttachmentStrip({
         aria-busy={sending}
         className={cn("flex gap-2 overflow-x-auto p-1", className)}
       >
-        {images.map(({ id, url }, index) => (
+        {images.map(({ id, image, url }, index) => (
           <li
             key={id}
             className="
@@ -103,14 +104,14 @@ export function AttachmentStrip({
                 setShown(id);
                 setOpen(true);
               }}
-              className="overflow-hidden rounded-lg p-0"
+              className="relative overflow-hidden rounded-lg p-0"
             >
-              <img
-                src={url}
-                alt=""
-                data-picture=""
+              <Thumbnail
+                image={{ image, url }}
                 className="h-12 w-12 rounded-lg object-cover"
-              />
+              >
+                <span className="h-12 w-12" />
+              </Thumbnail>
             </Button>
             <RemoveButton
               id={id}

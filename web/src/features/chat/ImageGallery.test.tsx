@@ -356,6 +356,102 @@ describe("ImageGallery", () => {
   });
 });
 
+describe("the small copy a tile shows", () => {
+  const SMALL = "data:image/png;base64,c21hbGw=";
+  /** What the worker was asked for, and how to answer it. */
+  let jobs: {
+    readonly id: number;
+    readonly answer: (small: Blob | null) => Promise<void>;
+  }[] = [];
+
+  beforeEach(() => {
+    jobs = [];
+    vi.stubGlobal("OffscreenCanvas", vi.fn());
+    vi.stubGlobal(
+      "Worker",
+      class {
+        onmessage: ((event: { readonly data: unknown }) => void) | null = null;
+        readonly terminate = vi.fn();
+        postMessage({ id }: { readonly id: number }) {
+          jobs.push({
+            id,
+            answer: async (small) => {
+              await act(async () => {
+                this.onmessage?.({ data: { id, small } });
+                await new Promise((resolve) => {
+                  setTimeout(resolve, 20);
+                });
+              });
+            },
+          });
+        }
+      },
+    );
+  });
+
+  const tile = () => screen.getByRole("button", { name: "Open image 1" });
+  const painted = () =>
+    Array.from(tile().querySelectorAll("img"))
+      .filter((image) => !image.classList.contains("opacity-0"))
+      .map(({ src }) => src);
+  /** What its menu and dragging it out take. */
+  const original = () =>
+    tile().querySelector<HTMLImageElement>("img[data-picture]")?.src;
+  const small = () => new Blob(["small"], { type: "image/png" });
+
+  it("is painted instead of the picture, which its menu and the viewer keep", async () => {
+    const user = userEvent.setup();
+    render(
+      <ImageGallery engine={{ key: KEY, log: 41 }} cursor={7n} count={1} />,
+    );
+    await answer(0, reply(bytes(0)));
+    await waitFor(() => {
+      expect(jobs).toHaveLength(1);
+    });
+    expect(painted()).toEqual([]);
+    await jobs[0]?.answer(small());
+    expect(painted()).toEqual([SMALL]);
+    expect(original()).toBe(urlOf(0));
+    await user.click(tile());
+    expect(within(screen.getByRole("dialog")).getByRole("img")).toHaveAttribute(
+      "src",
+      urlOf(0),
+    );
+  });
+
+  it("leaves the picture itself where none can be made", async () => {
+    render(
+      <ImageGallery engine={{ key: KEY, log: 42 }} cursor={7n} count={1} />,
+    );
+    await answer(0, reply(bytes(0)));
+    await waitFor(() => {
+      expect(jobs).toHaveLength(1);
+    });
+    await jobs[0]?.answer(null);
+    expect(painted()).toEqual([urlOf(0)]);
+    expect(original()).toBe(urlOf(0));
+  });
+
+  it("is made once for a picture that is loaded again", async () => {
+    const gallery = (
+      <ImageGallery engine={{ key: KEY, log: 43 }} cursor={7n} count={1} />
+    );
+    const { unmount } = render(gallery);
+    await answer(0, reply(bytes(0)));
+    await waitFor(() => {
+      expect(jobs).toHaveLength(1);
+    });
+    await jobs[0]?.answer(small());
+    unmount();
+    render(gallery);
+    await answer(1, reply(bytes(0)));
+    await waitFor(() => {
+      expect(painted()).toEqual([SMALL]);
+    });
+    expect(jobs).toHaveLength(1);
+  });
+});
+
 describe("an image opened larger", () => {
   const control = (name: string) => screen.getByRole("button", { name });
   const picture = () =>

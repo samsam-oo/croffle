@@ -7,13 +7,15 @@ import { useMessageImages } from "./images";
 import { ImageViewer, Missing } from "./ImageViewer";
 import type { MessageMenuEvent } from "./MessageText";
 import { imagesLabel } from "./text";
+import { Thumbnail } from "./Thumbnail";
 import { useNear } from "./useNear";
 
 /**
  * The images of one chat message, in order: one alone keeps its shape, more
  * make a grid of square tiles. Each opens over the dimmed page, with the way
  * to the others. Their room is taken before they load, so the log never moves
- * as they come in, and those far out of view are not kept in memory. A
+ * as they come in, and those far out of view are not kept in memory. A tile
+ * shows a small copy (see `Thumbnail`), the viewer the picture itself. A
  * message sent from this page shows its own copies (`previews`), also once it
  * has an event, instead of loading what is already in sight.
  */
@@ -60,8 +62,9 @@ export function ImageGallery({
     onRetry?.();
     loaded.retry(index);
   };
-  const urlOf = (index: number) =>
-    own === undefined ? loaded.urls.get(index) : own[index]?.url;
+  const imageOf = (index: number) =>
+    own === undefined ? loaded.images.get(index) : own[index];
+  const shownImage = imageOf(shown);
   const alone = count === 1;
 
   return (
@@ -87,7 +90,20 @@ export function ImageGallery({
         )}
       >
         {Array.from({ length: count }, (_, index) => {
-          const image = urlOf(index);
+          const image = imageOf(index);
+          const missing = (
+            <span
+              className={cn(
+                `
+                  flex aspect-square flex-col items-center justify-center gap-1
+                  text-xs
+                `,
+                alone ? "image-alone max-w-full" : "w-full",
+              )}
+            >
+              <Missing failed={image === null} />
+            </span>
+          );
           const number = String(index + 1);
           return (
             <Button
@@ -116,34 +132,24 @@ export function ImageGallery({
                 }
               }}
               className={cn(
-                "overflow-hidden rounded-xl bg-muted p-0",
+                "relative overflow-hidden rounded-xl bg-muted p-0",
                 alone ? "max-w-full" : "w-full",
               )}
             >
-              {typeof image === "string" ? (
-                <img
-                  src={image}
-                  alt=""
-                  data-picture=""
+              {image === null || image === undefined ? (
+                missing
+              ) : (
+                <Thumbnail
+                  image={image}
                   className={cn(
                     "object-cover",
                     alone
                       ? "image-alone max-w-full min-w-24"
                       : "aspect-square w-full",
                   )}
-                />
-              ) : (
-                <span
-                  className={cn(
-                    `
-                      flex aspect-square flex-col items-center justify-center
-                      gap-1 text-xs
-                    `,
-                    alone ? "image-alone max-w-full" : "w-full",
-                  )}
                 >
-                  <Missing failed={image === null} />
-                </span>
+                  {missing}
+                </Thumbnail>
               )}
             </Button>
           );
@@ -155,7 +161,7 @@ export function ImageGallery({
         index={shown}
         count={count}
         onIndexChange={setShown}
-        url={urlOf(shown)}
+        url={shownImage === null ? null : shownImage?.url}
         onRetry={() => {
           retry(shown);
         }}
