@@ -2,6 +2,9 @@
 
 - Status: proposed
 - Date: 2026-12-31
+- Note (2027-01-01): [0407](0407-run-the-rust-tests-with-nextest.md),
+  proposed, replaces item 4 for `scripts/quality.sh`: nextest runs the tests
+  of all binaries side by side.
 - Deciders: project owner
 - Owner direction in chat, 2026-12-30 (summarized from Korean): split the one
   integration test binary of the engine into about four by area, to compile
